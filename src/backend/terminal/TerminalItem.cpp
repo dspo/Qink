@@ -1,10 +1,4 @@
 #include "TerminalItem.h"
-#include "boundary/ffi.h"
-#include "boundary/qt_ownership.h"
-
-#include "TerminalFont.h"
-#include "TerminalRenderer.h"
-#include "TerminalSession.h"
 
 #include <QByteArray>
 #include <QClipboard>
@@ -26,64 +20,55 @@
 #include <QWheelEvent>
 #include <QWindow>
 #include <QtWidgets/QApplication>
-
 #include <algorithm>
 #include <chrono>
 
+#include "TerminalFont.h"
+#include "TerminalRenderer.h"
+#include "TerminalSession.h"
+#include "boundary/ffi.h"
+#include "boundary/qt_ownership.h"
+
 namespace {
 // trace 用：沿父链找 terminalSheet 的 sheetId（区分多 sheet 时帧归属）
-QString traceSheetId(QQuickItem *item)
-{
+QString traceSheetId(QQuickItem *item) {
     for (QQuickItem *p = item; p; p = p->parentItem()) {
         const QVariant v = p->property("sheetId");
-        if (v.isValid())
-            return v.toString();
+        if (v.isValid()) return v.toString();
     }
     return QStringLiteral("-");
 }
-uint64_t steadyNowMs()
-{
+uint64_t steadyNowMs() {
     using namespace std::chrono;
     return uint64_t(duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count());
 }
 
 std::shared_ptr<const TerminalSnapshot> latestPublishedSnapshot(
-    const TerminalSession *session,
-    const std::shared_ptr<const TerminalSnapshot> &fallback)
-{
+    const TerminalSession *session, const std::shared_ptr<const TerminalSnapshot> &fallback) {
     if (session) {
-        if (auto snap = session->peek())
-            return snap;
+        if (auto snap = session->peek()) return snap;
     }
     return fallback;
 }
 
-bool snapshotHasSelection(const TerminalSnapshot *snap)
-{
-    if (!snap)
-        return false;
+bool snapshotHasSelection(const TerminalSnapshot *snap) {
+    if (!snap) return false;
     for (const auto &row : snap->screen_rows) {
-        if (!row)
-            continue;
+        if (!row) continue;
         for (const BgSpan &span : row->bg_spans)
-            if (span.selected)
-                return true;
+            if (span.selected) return true;
         for (const RenderedCell &cell : row->cells)
-            if (cell.selected)
-                return true;
+            if (cell.selected) return true;
     }
     return false;
 }
 
-std::optional<std::string> snapshotSelectedText(const TerminalSnapshot *snap)
-{
-    if (!snap)
-        return std::nullopt;
+std::optional<std::string> snapshotSelectedText(const TerminalSnapshot *snap) {
+    if (!snap) return std::nullopt;
     std::string out;
     bool any = false;
     for (const auto &row : snap->screen_rows) {
-        if (!row)
-            continue;
+        if (!row) continue;
         bool rowAny = false;
         std::string line;
         for (const RenderedCell &cell : row->cells) {
@@ -94,27 +79,20 @@ std::optional<std::string> snapshotSelectedText(const TerminalSnapshot *snap)
                 line.push_back(' ');
             }
         }
-        while (!line.empty() && line.back() == ' ')
-            line.pop_back();
-        if (!rowAny)
-            continue;
+        while (!line.empty() && line.back() == ' ') line.pop_back();
+        if (!rowAny) continue;
         any = true;
-        if (!out.empty())
-            out.push_back('\n');
+        if (!out.empty()) out.push_back('\n');
         out += line;
     }
     return any ? std::optional<std::string>(out) : std::nullopt;
 }
 
-HyperlinkResolver snapshotLinkResolver(
-    const std::shared_ptr<const TerminalSnapshot> &snap)
-{
-    if (!snap)
-        return {};
+HyperlinkResolver snapshotLinkResolver(const std::shared_ptr<const TerminalSnapshot> &snap) {
+    if (!snap) return {};
     return [snap](uint16_t col, uint16_t row) -> std::optional<std::string> {
         for (const HyperlinkRun &run : snap->hyperlinks) {
-            if (run.row == row && col >= run.startCol && col < run.endCol)
-                return run.url;
+            if (run.row == row && col >= run.startCol && col < run.endCol) return run.url;
         }
         return std::nullopt;
     };
@@ -132,7 +110,7 @@ constexpr int kCursorBlinkHalfMs = 500;
 
 // 滚轮一档（angleDelta 120）对应的滚回行数，与 xterm 保守值一致
 constexpr qreal kWheelLinesPerNotch = 3.0;
-} // namespace
+}  // namespace
 
 // ---- Qt::Key → 物理键位 + kitty 字面码点单表 ----
 // GhosttyKey 是物理键位（W3C code 语义），unshiftedCodepoint 是 kitty CSI u
@@ -142,125 +120,124 @@ constexpr qreal kWheelLinesPerNotch = 3.0;
 // 物理键位写（Key_Control=物理 ctrl / Key_Meta=物理 ⌘），macOS 的 ⌘/⌃ 位
 // 交换在 mapKey 出口统一补偿（见函数内注释）
 namespace {
-struct QtKeyMapEntry
-{
+struct QtKeyMapEntry {
     Qt::Key qt;
     GhosttyKey key;
-    uint32_t codepoint; // US 布局 unshifted 字面；0 = 功能键/修饰键/无字面
+    uint32_t codepoint;  // US 布局 unshifted 字面；0 = 功能键/修饰键/无字面
 };
 
 constexpr QtKeyMapEntry kQtKeyTable[] = {
     // 字母（unshifted = 小写字面）
-    { Qt::Key_A, GHOSTTY_KEY_A, uint32_t('a') },
-    { Qt::Key_B, GHOSTTY_KEY_B, uint32_t('b') },
-    { Qt::Key_C, GHOSTTY_KEY_C, uint32_t('c') },
-    { Qt::Key_D, GHOSTTY_KEY_D, uint32_t('d') },
-    { Qt::Key_E, GHOSTTY_KEY_E, uint32_t('e') },
-    { Qt::Key_F, GHOSTTY_KEY_F, uint32_t('f') },
-    { Qt::Key_G, GHOSTTY_KEY_G, uint32_t('g') },
-    { Qt::Key_H, GHOSTTY_KEY_H, uint32_t('h') },
-    { Qt::Key_I, GHOSTTY_KEY_I, uint32_t('i') },
-    { Qt::Key_J, GHOSTTY_KEY_J, uint32_t('j') },
-    { Qt::Key_K, GHOSTTY_KEY_K, uint32_t('k') },
-    { Qt::Key_L, GHOSTTY_KEY_L, uint32_t('l') },
-    { Qt::Key_M, GHOSTTY_KEY_M, uint32_t('m') },
-    { Qt::Key_N, GHOSTTY_KEY_N, uint32_t('n') },
-    { Qt::Key_O, GHOSTTY_KEY_O, uint32_t('o') },
-    { Qt::Key_P, GHOSTTY_KEY_P, uint32_t('p') },
-    { Qt::Key_Q, GHOSTTY_KEY_Q, uint32_t('q') },
-    { Qt::Key_R, GHOSTTY_KEY_R, uint32_t('r') },
-    { Qt::Key_S, GHOSTTY_KEY_S, uint32_t('s') },
-    { Qt::Key_T, GHOSTTY_KEY_T, uint32_t('t') },
-    { Qt::Key_U, GHOSTTY_KEY_U, uint32_t('u') },
-    { Qt::Key_V, GHOSTTY_KEY_V, uint32_t('v') },
-    { Qt::Key_W, GHOSTTY_KEY_W, uint32_t('w') },
-    { Qt::Key_X, GHOSTTY_KEY_X, uint32_t('x') },
-    { Qt::Key_Y, GHOSTTY_KEY_Y, uint32_t('y') },
-    { Qt::Key_Z, GHOSTTY_KEY_Z, uint32_t('z') },
+    {Qt::Key_A, GHOSTTY_KEY_A, uint32_t('a')},
+    {Qt::Key_B, GHOSTTY_KEY_B, uint32_t('b')},
+    {Qt::Key_C, GHOSTTY_KEY_C, uint32_t('c')},
+    {Qt::Key_D, GHOSTTY_KEY_D, uint32_t('d')},
+    {Qt::Key_E, GHOSTTY_KEY_E, uint32_t('e')},
+    {Qt::Key_F, GHOSTTY_KEY_F, uint32_t('f')},
+    {Qt::Key_G, GHOSTTY_KEY_G, uint32_t('g')},
+    {Qt::Key_H, GHOSTTY_KEY_H, uint32_t('h')},
+    {Qt::Key_I, GHOSTTY_KEY_I, uint32_t('i')},
+    {Qt::Key_J, GHOSTTY_KEY_J, uint32_t('j')},
+    {Qt::Key_K, GHOSTTY_KEY_K, uint32_t('k')},
+    {Qt::Key_L, GHOSTTY_KEY_L, uint32_t('l')},
+    {Qt::Key_M, GHOSTTY_KEY_M, uint32_t('m')},
+    {Qt::Key_N, GHOSTTY_KEY_N, uint32_t('n')},
+    {Qt::Key_O, GHOSTTY_KEY_O, uint32_t('o')},
+    {Qt::Key_P, GHOSTTY_KEY_P, uint32_t('p')},
+    {Qt::Key_Q, GHOSTTY_KEY_Q, uint32_t('q')},
+    {Qt::Key_R, GHOSTTY_KEY_R, uint32_t('r')},
+    {Qt::Key_S, GHOSTTY_KEY_S, uint32_t('s')},
+    {Qt::Key_T, GHOSTTY_KEY_T, uint32_t('t')},
+    {Qt::Key_U, GHOSTTY_KEY_U, uint32_t('u')},
+    {Qt::Key_V, GHOSTTY_KEY_V, uint32_t('v')},
+    {Qt::Key_W, GHOSTTY_KEY_W, uint32_t('w')},
+    {Qt::Key_X, GHOSTTY_KEY_X, uint32_t('x')},
+    {Qt::Key_Y, GHOSTTY_KEY_Y, uint32_t('y')},
+    {Qt::Key_Z, GHOSTTY_KEY_Z, uint32_t('z')},
     // 数字
-    { Qt::Key_0, GHOSTTY_KEY_DIGIT_0, uint32_t('0') },
-    { Qt::Key_1, GHOSTTY_KEY_DIGIT_1, uint32_t('1') },
-    { Qt::Key_2, GHOSTTY_KEY_DIGIT_2, uint32_t('2') },
-    { Qt::Key_3, GHOSTTY_KEY_DIGIT_3, uint32_t('3') },
-    { Qt::Key_4, GHOSTTY_KEY_DIGIT_4, uint32_t('4') },
-    { Qt::Key_5, GHOSTTY_KEY_DIGIT_5, uint32_t('5') },
-    { Qt::Key_6, GHOSTTY_KEY_DIGIT_6, uint32_t('6') },
-    { Qt::Key_7, GHOSTTY_KEY_DIGIT_7, uint32_t('7') },
-    { Qt::Key_8, GHOSTTY_KEY_DIGIT_8, uint32_t('8') },
-    { Qt::Key_9, GHOSTTY_KEY_DIGIT_9, uint32_t('9') },
+    {Qt::Key_0, GHOSTTY_KEY_DIGIT_0, uint32_t('0')},
+    {Qt::Key_1, GHOSTTY_KEY_DIGIT_1, uint32_t('1')},
+    {Qt::Key_2, GHOSTTY_KEY_DIGIT_2, uint32_t('2')},
+    {Qt::Key_3, GHOSTTY_KEY_DIGIT_3, uint32_t('3')},
+    {Qt::Key_4, GHOSTTY_KEY_DIGIT_4, uint32_t('4')},
+    {Qt::Key_5, GHOSTTY_KEY_DIGIT_5, uint32_t('5')},
+    {Qt::Key_6, GHOSTTY_KEY_DIGIT_6, uint32_t('6')},
+    {Qt::Key_7, GHOSTTY_KEY_DIGIT_7, uint32_t('7')},
+    {Qt::Key_8, GHOSTTY_KEY_DIGIT_8, uint32_t('8')},
+    {Qt::Key_9, GHOSTTY_KEY_DIGIT_9, uint32_t('9')},
     // 主区标点（US 布局 unshifted 字面）
-    { Qt::Key_Minus, GHOSTTY_KEY_MINUS, uint32_t('-') },
-    { Qt::Key_Equal, GHOSTTY_KEY_EQUAL, uint32_t('=') },
-    { Qt::Key_BracketLeft, GHOSTTY_KEY_BRACKET_LEFT, uint32_t('[') },
-    { Qt::Key_BracketRight, GHOSTTY_KEY_BRACKET_RIGHT, uint32_t(']') },
-    { Qt::Key_Backslash, GHOSTTY_KEY_BACKSLASH, uint32_t('\\') },
-    { Qt::Key_Semicolon, GHOSTTY_KEY_SEMICOLON, uint32_t(';') },
-    { Qt::Key_Apostrophe, GHOSTTY_KEY_QUOTE, uint32_t('\'') },
-    { Qt::Key_Comma, GHOSTTY_KEY_COMMA, uint32_t(',') },
-    { Qt::Key_Period, GHOSTTY_KEY_PERIOD, uint32_t('.') },
-    { Qt::Key_Slash, GHOSTTY_KEY_SLASH, uint32_t('/') },
-    { Qt::Key_QuoteLeft, GHOSTTY_KEY_BACKQUOTE, uint32_t('`') },
-    { Qt::Key_yen, GHOSTTY_KEY_INTL_YEN, 0xA5 },
-    { Qt::Key_Space, GHOSTTY_KEY_SPACE, 0x20 },
+    {Qt::Key_Minus, GHOSTTY_KEY_MINUS, uint32_t('-')},
+    {Qt::Key_Equal, GHOSTTY_KEY_EQUAL, uint32_t('=')},
+    {Qt::Key_BracketLeft, GHOSTTY_KEY_BRACKET_LEFT, uint32_t('[')},
+    {Qt::Key_BracketRight, GHOSTTY_KEY_BRACKET_RIGHT, uint32_t(']')},
+    {Qt::Key_Backslash, GHOSTTY_KEY_BACKSLASH, uint32_t('\\')},
+    {Qt::Key_Semicolon, GHOSTTY_KEY_SEMICOLON, uint32_t(';')},
+    {Qt::Key_Apostrophe, GHOSTTY_KEY_QUOTE, uint32_t('\'')},
+    {Qt::Key_Comma, GHOSTTY_KEY_COMMA, uint32_t(',')},
+    {Qt::Key_Period, GHOSTTY_KEY_PERIOD, uint32_t('.')},
+    {Qt::Key_Slash, GHOSTTY_KEY_SLASH, uint32_t('/')},
+    {Qt::Key_QuoteLeft, GHOSTTY_KEY_BACKQUOTE, uint32_t('`')},
+    {Qt::Key_yen, GHOSTTY_KEY_INTL_YEN, 0xA5},
+    {Qt::Key_Space, GHOSTTY_KEY_SPACE, 0x20},
     // 功能键（无字面）
-    { Qt::Key_Tab, GHOSTTY_KEY_TAB, 0 },
-    { Qt::Key_Backtab, GHOSTTY_KEY_TAB, 0 }, // shift+tab：逻辑键同 TAB，shift 由 mods 携带
-    { Qt::Key_Enter, GHOSTTY_KEY_ENTER, 0 },
-    { Qt::Key_Return, GHOSTTY_KEY_ENTER, 0 },
-    { Qt::Key_Backspace, GHOSTTY_KEY_BACKSPACE, 0 },
-    { Qt::Key_Escape, GHOSTTY_KEY_ESCAPE, 0 },
-    { Qt::Key_Insert, GHOSTTY_KEY_INSERT, 0 },
-    { Qt::Key_Delete, GHOSTTY_KEY_DELETE, 0 },
-    { Qt::Key_Home, GHOSTTY_KEY_HOME, 0 },
-    { Qt::Key_End, GHOSTTY_KEY_END, 0 },
-    { Qt::Key_PageUp, GHOSTTY_KEY_PAGE_UP, 0 },
-    { Qt::Key_PageDown, GHOSTTY_KEY_PAGE_DOWN, 0 },
-    { Qt::Key_Left, GHOSTTY_KEY_ARROW_LEFT, 0 },
-    { Qt::Key_Right, GHOSTTY_KEY_ARROW_RIGHT, 0 },
-    { Qt::Key_Up, GHOSTTY_KEY_ARROW_UP, 0 },
-    { Qt::Key_Down, GHOSTTY_KEY_ARROW_DOWN, 0 },
-    { Qt::Key_F1, GHOSTTY_KEY_F1, 0 },
-    { Qt::Key_F2, GHOSTTY_KEY_F2, 0 },
-    { Qt::Key_F3, GHOSTTY_KEY_F3, 0 },
-    { Qt::Key_F4, GHOSTTY_KEY_F4, 0 },
-    { Qt::Key_F5, GHOSTTY_KEY_F5, 0 },
-    { Qt::Key_F6, GHOSTTY_KEY_F6, 0 },
-    { Qt::Key_F7, GHOSTTY_KEY_F7, 0 },
-    { Qt::Key_F8, GHOSTTY_KEY_F8, 0 },
-    { Qt::Key_F9, GHOSTTY_KEY_F9, 0 },
-    { Qt::Key_F10, GHOSTTY_KEY_F10, 0 },
-    { Qt::Key_F11, GHOSTTY_KEY_F11, 0 },
-    { Qt::Key_F12, GHOSTTY_KEY_F12, 0 },
-    { Qt::Key_F13, GHOSTTY_KEY_F13, 0 },
-    { Qt::Key_F14, GHOSTTY_KEY_F14, 0 },
-    { Qt::Key_F15, GHOSTTY_KEY_F15, 0 },
-    { Qt::Key_F16, GHOSTTY_KEY_F16, 0 },
-    { Qt::Key_F17, GHOSTTY_KEY_F17, 0 },
-    { Qt::Key_F18, GHOSTTY_KEY_F18, 0 },
-    { Qt::Key_F19, GHOSTTY_KEY_F19, 0 },
-    { Qt::Key_F20, GHOSTTY_KEY_F20, 0 },
-    { Qt::Key_F21, GHOSTTY_KEY_F21, 0 },
-    { Qt::Key_F22, GHOSTTY_KEY_F22, 0 },
-    { Qt::Key_F23, GHOSTTY_KEY_F23, 0 },
-    { Qt::Key_F24, GHOSTTY_KEY_F24, 0 },
-    { Qt::Key_F25, GHOSTTY_KEY_F25, 0 },
-    { Qt::Key_Print, GHOSTTY_KEY_PRINT_SCREEN, 0 },
-    { Qt::Key_ScrollLock, GHOSTTY_KEY_SCROLL_LOCK, 0 },
-    { Qt::Key_Pause, GHOSTTY_KEY_PAUSE, 0 },
-    { Qt::Key_Menu, GHOSTTY_KEY_CONTEXT_MENU, 0 },
-    { Qt::Key_Help, GHOSTTY_KEY_HELP, 0 },
-    { Qt::Key_CapsLock, GHOSTTY_KEY_CAPS_LOCK, 0 },
-    { Qt::Key_NumLock, GHOSTTY_KEY_NUM_LOCK, 0 },
+    {Qt::Key_Tab, GHOSTTY_KEY_TAB, 0},
+    {Qt::Key_Backtab, GHOSTTY_KEY_TAB, 0},  // shift+tab：逻辑键同 TAB，shift 由 mods 携带
+    {Qt::Key_Enter, GHOSTTY_KEY_ENTER, 0},
+    {Qt::Key_Return, GHOSTTY_KEY_ENTER, 0},
+    {Qt::Key_Backspace, GHOSTTY_KEY_BACKSPACE, 0},
+    {Qt::Key_Escape, GHOSTTY_KEY_ESCAPE, 0},
+    {Qt::Key_Insert, GHOSTTY_KEY_INSERT, 0},
+    {Qt::Key_Delete, GHOSTTY_KEY_DELETE, 0},
+    {Qt::Key_Home, GHOSTTY_KEY_HOME, 0},
+    {Qt::Key_End, GHOSTTY_KEY_END, 0},
+    {Qt::Key_PageUp, GHOSTTY_KEY_PAGE_UP, 0},
+    {Qt::Key_PageDown, GHOSTTY_KEY_PAGE_DOWN, 0},
+    {Qt::Key_Left, GHOSTTY_KEY_ARROW_LEFT, 0},
+    {Qt::Key_Right, GHOSTTY_KEY_ARROW_RIGHT, 0},
+    {Qt::Key_Up, GHOSTTY_KEY_ARROW_UP, 0},
+    {Qt::Key_Down, GHOSTTY_KEY_ARROW_DOWN, 0},
+    {Qt::Key_F1, GHOSTTY_KEY_F1, 0},
+    {Qt::Key_F2, GHOSTTY_KEY_F2, 0},
+    {Qt::Key_F3, GHOSTTY_KEY_F3, 0},
+    {Qt::Key_F4, GHOSTTY_KEY_F4, 0},
+    {Qt::Key_F5, GHOSTTY_KEY_F5, 0},
+    {Qt::Key_F6, GHOSTTY_KEY_F6, 0},
+    {Qt::Key_F7, GHOSTTY_KEY_F7, 0},
+    {Qt::Key_F8, GHOSTTY_KEY_F8, 0},
+    {Qt::Key_F9, GHOSTTY_KEY_F9, 0},
+    {Qt::Key_F10, GHOSTTY_KEY_F10, 0},
+    {Qt::Key_F11, GHOSTTY_KEY_F11, 0},
+    {Qt::Key_F12, GHOSTTY_KEY_F12, 0},
+    {Qt::Key_F13, GHOSTTY_KEY_F13, 0},
+    {Qt::Key_F14, GHOSTTY_KEY_F14, 0},
+    {Qt::Key_F15, GHOSTTY_KEY_F15, 0},
+    {Qt::Key_F16, GHOSTTY_KEY_F16, 0},
+    {Qt::Key_F17, GHOSTTY_KEY_F17, 0},
+    {Qt::Key_F18, GHOSTTY_KEY_F18, 0},
+    {Qt::Key_F19, GHOSTTY_KEY_F19, 0},
+    {Qt::Key_F20, GHOSTTY_KEY_F20, 0},
+    {Qt::Key_F21, GHOSTTY_KEY_F21, 0},
+    {Qt::Key_F22, GHOSTTY_KEY_F22, 0},
+    {Qt::Key_F23, GHOSTTY_KEY_F23, 0},
+    {Qt::Key_F24, GHOSTTY_KEY_F24, 0},
+    {Qt::Key_F25, GHOSTTY_KEY_F25, 0},
+    {Qt::Key_Print, GHOSTTY_KEY_PRINT_SCREEN, 0},
+    {Qt::Key_ScrollLock, GHOSTTY_KEY_SCROLL_LOCK, 0},
+    {Qt::Key_Pause, GHOSTTY_KEY_PAUSE, 0},
+    {Qt::Key_Menu, GHOSTTY_KEY_CONTEXT_MENU, 0},
+    {Qt::Key_Help, GHOSTTY_KEY_HELP, 0},
+    {Qt::Key_CapsLock, GHOSTTY_KEY_CAPS_LOCK, 0},
+    {Qt::Key_NumLock, GHOSTTY_KEY_NUM_LOCK, 0},
     // 修饰键（按物理键位写；macOS 交换在 mapKey 出口补偿）。AltGr 是物理
     // 右 Alt（Windows/Linux 的布局切换键；Windows 上按下时 Qt 同时置
     // Ctrl+Alt 修饰位），键位语义即 ALT_RIGHT
-    { Qt::Key_Shift, GHOSTTY_KEY_SHIFT_LEFT, 0 },
-    { Qt::Key_Control, GHOSTTY_KEY_CONTROL_LEFT, 0 },
-    { Qt::Key_Alt, GHOSTTY_KEY_ALT_LEFT, 0 },
-    { Qt::Key_Meta, GHOSTTY_KEY_META_LEFT, 0 },
-    { Qt::Key_AltGr, GHOSTTY_KEY_ALT_RIGHT, 0 },
-    { Qt::Key_Henkan, GHOSTTY_KEY_CONVERT, 0 },
-    { Qt::Key_Muhenkan, GHOSTTY_KEY_NON_CONVERT, 0 },
+    {Qt::Key_Shift, GHOSTTY_KEY_SHIFT_LEFT, 0},
+    {Qt::Key_Control, GHOSTTY_KEY_CONTROL_LEFT, 0},
+    {Qt::Key_Alt, GHOSTTY_KEY_ALT_LEFT, 0},
+    {Qt::Key_Meta, GHOSTTY_KEY_META_LEFT, 0},
+    {Qt::Key_AltGr, GHOSTTY_KEY_ALT_RIGHT, 0},
+    {Qt::Key_Henkan, GHOSTTY_KEY_CONVERT, 0},
+    {Qt::Key_Muhenkan, GHOSTTY_KEY_NON_CONVERT, 0},
 };
 
 // 小键盘（KeypadModifier 区分主区同键位）：Qt 把小键盘数字/运算键报成主区
@@ -268,108 +245,93 @@ constexpr QtKeyMapEntry kQtKeyTable[] = {
 // 方向键不受影响）。legacy 模式下库把 keypad 键按非 keypad 等价键编码
 //（kitty 规范 Legacy functional keys 一节），disambiguate 下按 NUMPAD 专属
 // 号编码——表只负责把物理键位交对，编码形态由库按当前模式决定
-struct QtKeypadMapEntry
-{
+struct QtKeypadMapEntry {
     Qt::Key qt;
     GhosttyKey key;
-    uint32_t codepoint; // 小键盘字面（与主区同字符）
+    uint32_t codepoint;  // 小键盘字面（与主区同字符）
 };
 
 constexpr QtKeypadMapEntry kQtKeypadTable[] = {
-    { Qt::Key_0, GHOSTTY_KEY_NUMPAD_0, uint32_t('0') },
-    { Qt::Key_1, GHOSTTY_KEY_NUMPAD_1, uint32_t('1') },
-    { Qt::Key_2, GHOSTTY_KEY_NUMPAD_2, uint32_t('2') },
-    { Qt::Key_3, GHOSTTY_KEY_NUMPAD_3, uint32_t('3') },
-    { Qt::Key_4, GHOSTTY_KEY_NUMPAD_4, uint32_t('4') },
-    { Qt::Key_5, GHOSTTY_KEY_NUMPAD_5, uint32_t('5') },
-    { Qt::Key_6, GHOSTTY_KEY_NUMPAD_6, uint32_t('6') },
-    { Qt::Key_7, GHOSTTY_KEY_NUMPAD_7, uint32_t('7') },
-    { Qt::Key_8, GHOSTTY_KEY_NUMPAD_8, uint32_t('8') },
-    { Qt::Key_9, GHOSTTY_KEY_NUMPAD_9, uint32_t('9') },
-    { Qt::Key_Plus, GHOSTTY_KEY_NUMPAD_ADD, uint32_t('+') },
-    { Qt::Key_Minus, GHOSTTY_KEY_NUMPAD_SUBTRACT, uint32_t('-') },
-    { Qt::Key_Asterisk, GHOSTTY_KEY_NUMPAD_MULTIPLY, uint32_t('*') },
-    { Qt::Key_Slash, GHOSTTY_KEY_NUMPAD_DIVIDE, uint32_t('/') },
-    { Qt::Key_Period, GHOSTTY_KEY_NUMPAD_DECIMAL, uint32_t('.') },
+    {Qt::Key_0, GHOSTTY_KEY_NUMPAD_0, uint32_t('0')},
+    {Qt::Key_1, GHOSTTY_KEY_NUMPAD_1, uint32_t('1')},
+    {Qt::Key_2, GHOSTTY_KEY_NUMPAD_2, uint32_t('2')},
+    {Qt::Key_3, GHOSTTY_KEY_NUMPAD_3, uint32_t('3')},
+    {Qt::Key_4, GHOSTTY_KEY_NUMPAD_4, uint32_t('4')},
+    {Qt::Key_5, GHOSTTY_KEY_NUMPAD_5, uint32_t('5')},
+    {Qt::Key_6, GHOSTTY_KEY_NUMPAD_6, uint32_t('6')},
+    {Qt::Key_7, GHOSTTY_KEY_NUMPAD_7, uint32_t('7')},
+    {Qt::Key_8, GHOSTTY_KEY_NUMPAD_8, uint32_t('8')},
+    {Qt::Key_9, GHOSTTY_KEY_NUMPAD_9, uint32_t('9')},
+    {Qt::Key_Plus, GHOSTTY_KEY_NUMPAD_ADD, uint32_t('+')},
+    {Qt::Key_Minus, GHOSTTY_KEY_NUMPAD_SUBTRACT, uint32_t('-')},
+    {Qt::Key_Asterisk, GHOSTTY_KEY_NUMPAD_MULTIPLY, uint32_t('*')},
+    {Qt::Key_Slash, GHOSTTY_KEY_NUMPAD_DIVIDE, uint32_t('/')},
+    {Qt::Key_Period, GHOSTTY_KEY_NUMPAD_DECIMAL, uint32_t('.')},
     // 小键盘回车：Qt::Key_Enter 本就是小键盘位（Key_Return 是主区回车）；
     // 功能键无字面 codepoint（编码器按 kitty 功能键表推导）
-    { Qt::Key_Enter, GHOSTTY_KEY_NUMPAD_ENTER, 0 },
+    {Qt::Key_Enter, GHOSTTY_KEY_NUMPAD_ENTER, 0},
 };
-} // namespace
+}  // namespace
 
-GhosttyKey TerminalItem::mapKey(Qt::Key key)
-{
+GhosttyKey TerminalItem::mapKey(Qt::Key key) {
     for (const auto &entry : kQtKeyTable) {
-        if (entry.qt != key)
-            continue;
+        if (entry.qt != key) continue;
 #if defined(Q_OS_MACOS)
         // macOS（#11 同源平台事实，Qt 源 qnsview_keys.mm:221-236 实证）：修饰
         // 键本体 Key 与修饰位随同一交换——物理 ⌃ 报 Key_Meta、物理 ⌘ 报
         // Key_Control。出口统一换回物理键位，修饰键本体事件（kitty
         // report_all 模式会编码）才 key/mods 一致
-        if (entry.key == GHOSTTY_KEY_CONTROL_LEFT)
-            return GHOSTTY_KEY_META_LEFT;
-        if (entry.key == GHOSTTY_KEY_META_LEFT)
-            return GHOSTTY_KEY_CONTROL_LEFT;
+        if (entry.key == GHOSTTY_KEY_CONTROL_LEFT) return GHOSTTY_KEY_META_LEFT;
+        if (entry.key == GHOSTTY_KEY_META_LEFT) return GHOSTTY_KEY_CONTROL_LEFT;
 #endif
         return entry.key;
     }
     return GHOSTTY_KEY_UNIDENTIFIED;
 }
 
-GhosttyMods TerminalItem::mapModifiers(Qt::KeyboardModifiers modifiers)
-{
+GhosttyMods TerminalItem::mapModifiers(Qt::KeyboardModifiers modifiers) {
     GhosttyMods mods = 0;
-    if (modifiers & Qt::ShiftModifier)
-        mods |= GHOSTTY_MODS_SHIFT;
+    if (modifiers & Qt::ShiftModifier) mods |= GHOSTTY_MODS_SHIFT;
 #if defined(Q_OS_MACOS)
     // macOS（#11 同源平台事实）：Qt 默认交换物理 ⌘/⌃——⌘ 报 ControlModifier、
     // ⌃ 报 MetaModifier。GhosttyMods 是物理键位语义，必须换回来：不补偿则
     // 物理 ⌃ 组合被编成 SUPER（上游 legacy 编码在 macOS 对 SUPER 零输出，
     // readline 全家 ⌃A/⌃E/⌃C/⌃D 静默失效），物理 ⌘ 组合反而被编成 CTRL
     // （⌘D 发 0x04 EOF / ⌘Z 发 0x1A 等 C0 误码伤 shell）
-    if (modifiers & Qt::ControlModifier)
-        mods |= GHOSTTY_MODS_SUPER;
-    if (modifiers & Qt::MetaModifier)
-        mods |= GHOSTTY_MODS_CTRL;
+    if (modifiers & Qt::ControlModifier) mods |= GHOSTTY_MODS_SUPER;
+    if (modifiers & Qt::MetaModifier) mods |= GHOSTTY_MODS_CTRL;
 #else
-    if (modifiers & Qt::ControlModifier)
-        mods |= GHOSTTY_MODS_CTRL;
-    if (modifiers & Qt::MetaModifier)
-        mods |= GHOSTTY_MODS_SUPER;
+    if (modifiers & Qt::ControlModifier) mods |= GHOSTTY_MODS_CTRL;
+    if (modifiers & Qt::MetaModifier) mods |= GHOSTTY_MODS_SUPER;
 #endif
-    if (modifiers & Qt::AltModifier)
-        mods |= GHOSTTY_MODS_ALT;
+    if (modifiers & Qt::AltModifier) mods |= GHOSTTY_MODS_ALT;
     return mods;
 }
 
 // ---- unshifted codepoint：与 mapKey 同一张单表（见 kQtKeyTable 注释）----
-uint32_t TerminalItem::unshiftedCodepoint(Qt::Key key)
-{
+uint32_t TerminalItem::unshiftedCodepoint(Qt::Key key) {
     for (const auto &entry : kQtKeyTable)
-        if (entry.qt == key)
-            return entry.codepoint;
+        if (entry.qt == key) return entry.codepoint;
     return 0;
 }
 
 // Qt 鼠标按钮 → 编码器按钮：左/中/右直映；Qt 的 back/forward 侧键落
 // EIGHT/NINE（xterm SGR 协议按钮 8/9——FOUR/FIVE 已被垂直滚轮占用，
 // SIX/SEVEN 是水平滚轮）。表外按钮回 UNKNOWN（motion 语义，零输出）
-GhosttyMouseButton TerminalItem::mapMouseButton(Qt::MouseButton button)
-{
+GhosttyMouseButton TerminalItem::mapMouseButton(Qt::MouseButton button) {
     switch (button) {
-    case Qt::LeftButton:
-        return GHOSTTY_MOUSE_BUTTON_LEFT;
-    case Qt::RightButton:
-        return GHOSTTY_MOUSE_BUTTON_RIGHT;
-    case Qt::MiddleButton:
-        return GHOSTTY_MOUSE_BUTTON_MIDDLE;
-    case Qt::BackButton:
-        return GHOSTTY_MOUSE_BUTTON_EIGHT;
-    case Qt::ForwardButton:
-        return GHOSTTY_MOUSE_BUTTON_NINE;
-    default:
-        return GHOSTTY_MOUSE_BUTTON_UNKNOWN;
+        case Qt::LeftButton:
+            return GHOSTTY_MOUSE_BUTTON_LEFT;
+        case Qt::RightButton:
+            return GHOSTTY_MOUSE_BUTTON_RIGHT;
+        case Qt::MiddleButton:
+            return GHOSTTY_MOUSE_BUTTON_MIDDLE;
+        case Qt::BackButton:
+            return GHOSTTY_MOUSE_BUTTON_EIGHT;
+        case Qt::ForwardButton:
+            return GHOSTTY_MOUSE_BUTTON_NINE;
+        default:
+            return GHOSTTY_MOUSE_BUTTON_UNKNOWN;
     }
 }
 
@@ -378,37 +340,32 @@ namespace {
 //（macOS 物理 ⌃C 报 "\x03"、Linux Ctrl+X 报控制字节）不是文本输入，
 // 不能据此判定修饰被消费——那些组合要照常走 ctrl 编码。C1 同理排除
 //（vendored key/event.h 的 set_utf8 契约同款边界）
-bool isProducedText(const QString &text)
-{
-    if (text.isEmpty())
-        return false;
+bool isProducedText(const QString &text) {
+    if (text.isEmpty()) return false;
     for (const QChar &ch : text) {
-        if (ch.category() == QChar::Other_Control)
-            return false;
+        if (ch.category() == QChar::Other_Control) return false;
     }
     return true;
 }
 
 // 文本首字符的码点（代理对合一；空串 0）——与 unshifted 码点比对用
-uint32_t firstCodepoint(const QString &text)
-{
+uint32_t firstCodepoint(const QString &text) {
     const QStringView view(text);
-    if (view.isEmpty())
-        return 0;
+    if (view.isEmpty()) return 0;
     const char16_t first = view.front().unicode();
-    if (QChar::isHighSurrogate(first) && view.size() > 1
-            && QChar::isLowSurrogate(view[1].unicode())) {
+    if (QChar::isHighSurrogate(first) && view.size() > 1 &&
+        QChar::isLowSurrogate(view[1].unicode())) {
         return QChar::surrogateToUcs4(first, view[1].unicode());
     }
     return first;
 }
-} // namespace
+}  // namespace
 
 // ---- Qt 键事件 → 编码事件（纯函数；keypad 分流/文本消费判定都在这里，
 // 事件处理器只投递）----
-TerminalSession::TerminalKeyEvent TerminalItem::mapKeyEvent(
-    GhosttyKeyAction action, const QKeyEvent &event, bool preeditActive)
-{
+TerminalSession::TerminalKeyEvent TerminalItem::mapKeyEvent(GhosttyKeyAction action,
+                                                            const QKeyEvent &event,
+                                                            bool preeditActive) {
     TerminalSession::TerminalKeyEvent out;
     out.action = action;
     out.composing = preeditActive;
@@ -437,8 +394,7 @@ TerminalSession::TerminalKeyEvent TerminalItem::mapKeyEvent(
 
     // 布局文本只在 press/repeat 带（release 走逻辑键推导，sendKeyEvent
     // 旧约定）；无键位又无文本的事件（纯布局热键等）由调用方过滤
-    const QString layoutText =
-        action == GHOSTTY_KEY_ACTION_RELEASE ? QString() : event.text();
+    const QString layoutText = action == GHOSTTY_KEY_ACTION_RELEASE ? QString() : event.text();
     const bool producedText = !keypadHit && isProducedText(layoutText);
     if (!keypadHit) {
         out.utf8 = layoutText.toUtf8();
@@ -471,10 +427,9 @@ TerminalSession::TerminalKeyEvent TerminalItem::mapKeyEvent(
         // 与布局产物同来（Windows 默认把 AltGr 报成 Ctrl+Alt；德语
         // AltGr+Q → "@"）。无 GroupSwitch、无正文的 Ctrl+Alt 是真修饰组合，
         // 照常编码 ctrl+alt；平台上的裸 ALT 不消费（Alt+B/F 的词移动面）
-        const bool altGr = (qtMods & Qt::GroupSwitchModifier) != 0
-            || ((out.mods & GHOSTTY_MODS_CTRL) && (out.mods & GHOSTTY_MODS_ALT));
-        if (altGr)
-            out.consumedMods |= out.mods & (GHOSTTY_MODS_CTRL | GHOSTTY_MODS_ALT);
+        const bool altGr = (qtMods & Qt::GroupSwitchModifier) != 0 ||
+                           ((out.mods & GHOSTTY_MODS_CTRL) && (out.mods & GHOSTTY_MODS_ALT));
+        if (altGr) out.consumedMods |= out.mods & (GHOSTTY_MODS_CTRL | GHOSTTY_MODS_ALT);
 #endif
         // Shift 只有「真把字符变了」才算被文本消费（Shift+A 的 "A"、
         // Option+Shift+A 的 "Å"）。Shift+Space 的文本与 unshifted 同字，
@@ -485,8 +440,8 @@ TerminalSession::TerminalKeyEvent TerminalItem::mapKeyEvent(
         // 别的真修饰还在场时（⌃⇧A）不消费：Shift 是组合的一部分，编码器
         // 要带着它出 CSI 97;6u。先消费 ALT 再看剩下的是否只有 SHIFT，
         // Option+Shift+A（"Å"）因此两个修饰都消费、文本原样上屏
-        if ((out.mods & ~out.consumedMods) == GHOSTTY_MODS_SHIFT
-                && firstCodepoint(layoutText) != out.unshiftedCodepoint)
+        if ((out.mods & ~out.consumedMods) == GHOSTTY_MODS_SHIFT &&
+            firstCodepoint(layoutText) != out.unshiftedCodepoint)
             out.consumedMods |= GHOSTTY_MODS_SHIFT;
     }
     return out;
@@ -494,9 +449,7 @@ TerminalSession::TerminalKeyEvent TerminalItem::mapKeyEvent(
 
 // ---- item ----
 
-TerminalItem::TerminalItem(QQuickItem *parent)
-    : QQuickItem(parent)
-{
+TerminalItem::TerminalItem(QQuickItem *parent) : QQuickItem(parent) {
     // 渲染入口：updatePaintNode 产出 TerminalFrameNode（§6.1）
     setFlag(ItemHasContents, true);
     // IME：候选框跟随 + preedit overlay（inputMethodQuery/Event，§6.4）
@@ -505,8 +458,8 @@ TerminalItem::TerminalItem(QQuickItem *parent)
     setActiveFocusOnTab(true);
     // 全按键：左键点击获焦 + 选区手势；中/右/侧键进 TUI 跟踪模式编码
     //（无跟踪时编码器零输出，事件吞掉不向上传播）
-    setAcceptedMouseButtons(Qt::LeftButton | Qt::MiddleButton | Qt::RightButton
-                            | Qt::BackButton | Qt::ForwardButton);
+    setAcceptedMouseButtons(Qt::LeftButton | Qt::MiddleButton | Qt::RightButton | Qt::BackButton |
+                            Qt::ForwardButton);
     // TUI any-event 跟踪（vim/htop 的无按键移动上报）；有按键拖拽走
     // mouseMoveEvent，按下期间 Quick 不投 hover，不会双发
     setAcceptHoverEvents(true);
@@ -518,18 +471,16 @@ TerminalItem::TerminalItem(QQuickItem *parent)
     connect(m_session, &TerminalSession::exited, this, &TerminalItem::exited);
     connect(m_session, &TerminalSession::failed, this, &TerminalItem::failed);
     connect(m_session, &TerminalSession::titleChanged, this, [this](const QString &title) {
-        if (m_title == title)
-            return;
+        if (m_title == title) return;
         m_title = title;
         emit titleChanged();
     });
     // 帧内容入口一律走 refresh()（GUI 线程 polish 建帧），不直接 update()
     connect(m_session, &TerminalSession::frameReady, this, &TerminalItem::refresh);
     // 应用层能力接线（§4.7 parity，PR6）：bell/通知直通，进度镜像属性后转发
-    connect(m_session, &TerminalSession::bellReceived,
-            this, &TerminalItem::bellReceived);
-    connect(m_session, &TerminalSession::notificationReceived,
-            this, &TerminalItem::notificationReceived);
+    connect(m_session, &TerminalSession::bellReceived, this, &TerminalItem::bellReceived);
+    connect(m_session, &TerminalSession::notificationReceived, this,
+            &TerminalItem::notificationReceived);
     connect(m_session, &TerminalSession::progressChanged, this, [this] {
         m_progressState = m_session->progressState();
         m_progressPercent = m_session->progressPercent();
@@ -554,18 +505,16 @@ TerminalItem::TerminalItem(QQuickItem *parent)
                 int(qBound<uint64_t>(1, *next > now ? *next - now : 1, 60000ull)));
             m_blinkTimer->start();
         } else {
-            m_blinkTimer->stop(); // 闲置 >= 60s：resting 常亮，无需再唤醒
+            m_blinkTimer->stop();  // 闲置 >= 60s：resting 常亮，无需再唤醒
         }
-        if (changed)
-            refresh();
+        if (changed) refresh();
     });
 
     // 拖选靠边自动滚动：每 50ms 滚 1 行并继续延伸选区（opencode poll_edge_scroll）
     m_edgeScrollTimer = steer::boundary::qt::createQt<QTimer>(this);
     m_edgeScrollTimer->setInterval(50);
     connect(m_edgeScrollTimer, &QTimer::timeout, this, [this] {
-        if (!m_leftSelecting || m_edgeScrollDir == 0 || !m_session)
-            return;
+        if (!m_leftSelecting || m_edgeScrollDir == 0 || !m_session) return;
         m_session->scrollViewport(m_edgeScrollDir);
         const QPoint cell = viewportCellForEdge(m_edgeScrollDir);
         m_session->selectionDrag(cell.x(), cell.y(), 0, QPointF(), 0, 0);
@@ -579,15 +528,13 @@ TerminalItem::TerminalItem(QQuickItem *parent)
     m_startSettle->setSingleShot(true);
     m_startSettle->setInterval(kStartupSettleMs);
     connect(m_startSettle, &QTimer::timeout, this, [this] {
-        if (m_startRequested)
-            startPendingSession();
+        if (m_startRequested) startPendingSession();
     });
     m_startFallback = steer::boundary::qt::createQt<QTimer>(this);
     m_startFallback->setSingleShot(true);
     m_startFallback->setInterval(kStartupFallbackMs);
     connect(m_startFallback, &QTimer::timeout, this, [this] {
-        if (m_startRequested)
-            startPendingSession();
+        if (m_startRequested) startPendingSession();
     });
 
     // DPR 感知：window 就位（含 effectiveDevicePixelRatio）后重配字形度量；
@@ -595,8 +542,7 @@ TerminalItem::TerminalItem(QQuickItem *parent)
     // ItemDevicePixelRatioHasChanged 兜住（#8）。software 后备检测挂在
     // sceneGraph 初始化之后（graphicsApi 此时才定型）
     connect(this, &QQuickItem::windowChanged, this, [this](QQuickWindow *window) {
-        if (!window)
-            return;
+        if (!window) return;
         applyFontMetrics();
         checkSoftwareBackend();
         // 跨屏 DPR 变化（#8）：Qt::UniqueConnection 不支持 lambda 槽，这里
@@ -606,8 +552,7 @@ TerminalItem::TerminalItem(QQuickItem *parent)
         // mode 1004 焦点上报的第二路：窗口活动态翻转（后台窗口里的终端
         // sheet 不得抢报 CSI I，见 updateFocusReporting）。窗口失活时 Qt
         // 保留 item 的 activeFocus，只靠 activeFocusChanged 探不到
-        connect(window, &QWindow::activeChanged, this,
-                &TerminalItem::updateFocusReporting);
+        connect(window, &QWindow::activeChanged, this, &TerminalItem::updateFocusReporting);
         connect(window, &QQuickWindow::sceneGraphInitialized, this,
                 &TerminalItem::checkSoftwareBackend, Qt::UniqueConnection);
     });
@@ -621,34 +566,29 @@ TerminalItem::~TerminalItem() = default;
 // ---- 帧管线（两相）：refresh → polish → updatePolish 建帧（GUI 线程）→
 // updatePaintNode 收帧（渲染线程）----
 
-void TerminalItem::refresh()
-{
+void TerminalItem::refresh() {
     // 隐藏不建帧：polish() 会顺带请求窗口出帧，后台页签的终端持续输出时
     // 不能让它每批输出都把窗口叫醒。积压的变更由 ItemVisibleHasChanged
     // 回场时的一次 polish 兜住（那一次无条件重建）
-    if (!isVisible())
-        return;
+    if (!isVisible()) return;
     polish();
 }
 
-void TerminalItem::updatePolish()
-{
+void TerminalItem::updatePolish() {
     QQuickItem::updatePolish();
     // polish 排队期间被隐藏：这一轮跳过，回场时补建
-    if (!isVisible())
-        return;
+    if (!isVisible()) return;
     rebuildFrame();
     // 帧就绪才让渲染线程来取：单独的 update() 只会再贴一遍旧 m_frame
     update();
 }
 
-void TerminalItem::rebuildFrame()
-{
+void TerminalItem::rebuildFrame() {
     // 结构护栏：vt 快照读取、atlas shaping/光栅化、QTimer 启停、
     // updateInputMethod 全是 GUI 线程私有事，本函数只许 updatePolish 进来
     const bool onGuiThread = QThread::currentThread() == thread();
     Q_ASSERT(onGuiThread);
-    Q_UNUSED(onGuiThread); // release 构建断言被编译掉
+    Q_UNUSED(onGuiThread);  // release 构建断言被编译掉
 
     // 上一帧的 atlas 位图句柄先放手：下面的光栅化要写 atlas，握着共享引用
     // 会让 QImage 写时复制把整幅 atlas 拷一遍
@@ -664,9 +604,9 @@ void TerminalItem::rebuildFrame()
         }
         // 权威 canonical size 变化（CSI 8t/DECCOLM/peer control）→ 视图按新
         // 尺寸重建网格：cols/rows 属性跟随快照（不再用旧像素折算覆盖）。
-        if (m_snap && m_sessionStartSent
-                && (int(m_snap->cols) != m_cols || int(m_snap->rows) != m_rows)
-                && m_snap->cols > 0 && m_snap->rows > 0) {
+        if (m_snap && m_sessionStartSent &&
+            (int(m_snap->cols) != m_cols || int(m_snap->rows) != m_rows) && m_snap->cols > 0 &&
+            m_snap->rows > 0) {
             m_cols = m_snap->cols;
             m_rows = m_snap->rows;
             emit colsChanged();
@@ -674,14 +614,20 @@ void TerminalItem::rebuildFrame()
         }
     }
     updateOverlayState(m_snap.get());
-    if (m_snap && buildTerminalFrame(*m_snap, &m_atlas, &frame, frameOptions(), &m_rowCache, m_snapGen)) {
-        if (qEnvironmentVariableIsSet("STEER_TERMINAL_TRACE")
-            && (frame.cols != m_frame.cols || frame.rows != m_frame.rows)) {
-            qDebug().noquote() << QStringLiteral("[term] frame grid %1x%2 -> %3x%4 dpr=%5 obj=%6 vis=%7 sheet=%8")
-                .arg(m_frame.cols).arg(m_frame.rows).arg(frame.cols).arg(frame.rows)
-                .arg(devicePixelRatio())
-                .arg(steer::boundary::ffi::pointerValue(this), 0, 16).arg(isVisible())
-            .arg(traceSheetId(this));
+    if (m_snap &&
+        buildTerminalFrame(*m_snap, &m_atlas, &frame, frameOptions(), &m_rowCache, m_snapGen)) {
+        if (qEnvironmentVariableIsSet("STEER_TERMINAL_TRACE") &&
+            (frame.cols != m_frame.cols || frame.rows != m_frame.rows)) {
+            qDebug().noquote()
+                << QStringLiteral("[term] frame grid %1x%2 -> %3x%4 dpr=%5 obj=%6 vis=%7 sheet=%8")
+                       .arg(m_frame.cols)
+                       .arg(m_frame.rows)
+                       .arg(frame.cols)
+                       .arg(frame.rows)
+                       .arg(devicePixelRatio())
+                       .arg(steer::boundary::ffi::pointerValue(this), 0, 16)
+                       .arg(isVisible())
+                       .arg(traceSheetId(this));
         }
         consumeFrame(frame);
         m_frame = frame;
@@ -696,8 +642,7 @@ void TerminalItem::rebuildFrame()
     m_frameDpr = devicePixelRatio();
 }
 
-void TerminalItem::consumeFrame(const TerminalFrameData &frame)
-{
+void TerminalItem::consumeFrame(const TerminalFrameData &frame) {
     const int lastX = m_lastCursor.x;
     const int lastY = m_lastCursor.y;
     m_lastCursor = frame.cursor;
@@ -710,14 +655,13 @@ void TerminalItem::consumeFrame(const TerminalFrameData &frame)
         syncBlinkTimer();
     }
     if (lastX != m_lastCursor.x || lastY != m_lastCursor.y)
-        updateInputMethod(); // ImCursorRectangle 跟手（候选框重定位）
+        updateInputMethod();  // ImCursorRectangle 跟手（候选框重定位）
 }
 
-TerminalFrameOptions TerminalItem::frameOptions() const
-{
+TerminalFrameOptions TerminalItem::frameOptions() const {
     TerminalFrameOptions options;
     options.cursorBlinkOn = m_cursorBlinkOn;
-    options.paddingPx = paddingPx(); // 建帧格原点 = item 左上角 + padding
+    options.paddingPx = paddingPx();  // 建帧格原点 = item 左上角 + padding
     if (!m_preeditText.isEmpty()) {
         options.preedit.visible = true;
         // 锚定光标头格（光标停在宽字符尾格时块含头格，preedit 从块头起）
@@ -731,8 +675,7 @@ TerminalFrameOptions TerminalItem::frameOptions() const
     options.findAccent = m_darkTheme ? QColor(0x8b, 0x7c, 0xf6) : QColor(0x6d, 0x5a, 0xe0);
     if (m_snap) {
         for (const LinkRun &run : m_hoverRuns) {
-            if (run.row >= m_snap->screen_rows.size() || !m_snap->screen_rows[run.row])
-                continue;
+            if (run.row >= m_snap->screen_rows.size() || !m_snap->screen_rows[run.row]) continue;
             QColor fg = QColor(m_snap->fg.r, m_snap->fg.g, m_snap->fg.b);
             const TerminalRow &row = *m_snap->screen_rows[run.row];
             if (run.startCol < row.cells.size()) {
@@ -750,77 +693,60 @@ TerminalFrameOptions TerminalItem::frameOptions() const
     return options;
 }
 
-void TerminalItem::setFontSize(qreal logicalPixelSize)
-{
-    if (logicalPixelSize <= 0 || qFuzzyCompare(logicalPixelSize, m_fontSize))
-        return;
+void TerminalItem::setFontSize(qreal logicalPixelSize) {
+    if (logicalPixelSize <= 0 || qFuzzyCompare(logicalPixelSize, m_fontSize)) return;
     m_fontSize = logicalPixelSize;
     emit fontSizeChanged();
     applyFontMetrics();
 }
 
-void TerminalItem::setPadding(qreal logicalPx)
-{
+void TerminalItem::setPadding(qreal logicalPx) {
     const qreal clamped = qMax(0.0, logicalPx);
-    if (qFuzzyCompare(clamped, m_padding))
-        return;
+    if (qFuzzyCompare(clamped, m_padding)) return;
     m_padding = clamped;
     emit paddingChanged();
-    syncGridSize(); // 可用网格区变了 → cols/rows 重折算
-    refresh();      // 建帧格原点随 padding 平移
+    syncGridSize();  // 可用网格区变了 → cols/rows 重折算
+    refresh();       // 建帧格原点随 padding 平移
 }
 
-QSGNode *TerminalItem::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *)
-{
+QSGNode *TerminalItem::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *) {
     auto *node = static_cast<TerminalFrameNode *>(oldNode);
-    if (!node)
-        node = steer::boundary::qt::createQt<TerminalFrameNode>();
+    if (!node) node = steer::boundary::qt::createQt<TerminalFrameNode>();
     // 只搬运不可变帧：m_frame 与 atlas 快照是 GUI 线程在 updatePolish 建好的
     //（GUI 此刻被阻塞，只读安全）。这里不读 vt 快照、不碰 atlas、不启停
     // 计时器——真实窗口下本函数在渲染线程（Qt 文档契约）。帧为空（session
     // 未就绪）时节点只画整幅背景
-    node->setFrame(m_frame, window(), QSizeF(width(), height()), m_frameDpr,
-                   m_atlasImage, m_atlasVersion);
+    node->setFrame(m_frame, window(), QSizeF(width(), height()), m_frameDpr, m_atlasImage,
+                   m_atlasVersion);
     return node;
 }
 
-void TerminalItem::start(const QString &shellPath, const QString &cwd)
-{
+void TerminalItem::start(const QString &shellPath, const QString &cwd) {
     // 已交给 session 的请求不接新参（session 契约一实例一起，重启由上层
     // 新建实例）；挂起中的重复调用只更新参数，兜底计时以首个请求起算
-    if (m_sessionStartSent)
-        return;
+    if (m_sessionStartSent) return;
     m_pendingShellPath = shellPath;
     m_pendingCwd = cwd;
     m_startRequested = true;
-    syncGridSize(); // 网格已达下限则立即起，否则挂起
+    syncGridSize();  // 网格已达下限则立即起，否则挂起
     // 兜底只武装在挂起路径上：已放行（挂起被消费）不付 2s 延迟
-    if (m_startRequested && !m_startFallback->isActive())
-        m_startFallback->start();
+    if (m_startRequested && !m_startFallback->isActive()) m_startFallback->start();
 }
 
-void TerminalItem::terminate(int graceMs)
-{
-    if (m_session)
-        m_session->terminate(graceMs);
+void TerminalItem::terminate(int graceMs) {
+    if (m_session) m_session->terminate(graceMs);
 }
 
-qint64 TerminalItem::pid() const
-{
-    return m_session ? m_session->pid() : -1;
-}
+qint64 TerminalItem::pid() const { return m_session ? m_session->pid() : -1; }
 
-void TerminalItem::attentionBeep()
-{
+void TerminalItem::attentionBeep() {
     // 系统提示音（bell 听觉半边，§4.7 parity）。QApplication::beep 依赖
     // Widgets 平台集成：headless 测试进程（纯 QGuiApplication/QCoreApplication）
     // 判空跳过，offscreen 平台无声——不给离屏自检埋响动
-    if (qobject_cast<QApplication *>(QCoreApplication::instance()))
-        QApplication::beep();
+    if (qobject_cast<QApplication *>(QCoreApplication::instance())) QApplication::beep();
 }
 
-void TerminalItem::applyFontMetrics(qreal dprOverride)
-{
+void TerminalItem::applyFontMetrics(qreal dprOverride) {
     // 没有权威覆盖值时读窗口当前 DPR（windowChanged/screenChanged 路径）；
     // 读窗口而不读 devicePixelRatio()——后者返回的是「已生效 DPR」，会
     // 让屏幕 DPR 变化永远看不出差异
@@ -828,9 +754,7 @@ void TerminalItem::applyFontMetrics(qreal dprOverride)
     const qreal dpr = dprOverride > 0 ? dprOverride : (windowDpr > 0 ? windowDpr : 1.0);
     // windowChanged / screenChanged / ItemDevicePixelRatioHasChanged 会重叠
     // 触发：度量没变就不重置 atlas 缓存（configure 是全量清空）
-    if (qFuzzyCompare(m_appliedDpr, dpr)
-        && qFuzzyCompare(m_appliedFontSize, m_fontSize))
-        return;
+    if (qFuzzyCompare(m_appliedDpr, dpr) && qFuzzyCompare(m_appliedFontSize, m_fontSize)) return;
     m_appliedDpr = dpr;
     m_appliedFontSize = m_fontSize;
 
@@ -840,18 +764,15 @@ void TerminalItem::applyFontMetrics(qreal dprOverride)
     const int oldWidth = m_atlas.cellWidth();
     const int oldHeight = m_atlas.cellHeight();
     m_atlas.configure(font, dpr);
-    if (oldWidth == m_atlas.cellWidth() && oldHeight == m_atlas.cellHeight())
-        return;
+    if (oldWidth == m_atlas.cellWidth() && oldHeight == m_atlas.cellHeight()) return;
     emit cellMetricsChanged();
     m_session->setCellPixelSize(m_atlas.cellWidth(), m_atlas.cellHeight());
     syncGridSize();
-    refresh(); // atlas 重配：旧 UV 整体作废，必须重建帧
+    refresh();  // atlas 重配：旧 UV 整体作废，必须重建帧
 }
 
-void TerminalItem::syncGridSize()
-{
-    if (m_atlas.cellWidth() <= 0 || m_atlas.cellHeight() <= 0)
-        return;
+void TerminalItem::syncGridSize() {
+    if (m_atlas.cellWidth() <= 0 || m_atlas.cellHeight() <= 0) return;
     const qreal dpr = window() ? window()->effectiveDevicePixelRatio() : 1.0;
     // 可用网格区 = item 全区 − 两侧 padding（#6：文字内缩、底色满幅兜底）
     const qreal padPx = m_padding * dpr;
@@ -860,12 +781,21 @@ void TerminalItem::syncGridSize()
     // 诊断逃生舱（同 STEER_METRICS_DUMP 先例）：resize 链逐跳落日志，现场
     // 「屏随边缘平移 / 右缘擦除」一类问题靠它定位断在哪一跳
     if (qEnvironmentVariableIsSet("STEER_TERMINAL_TRACE")) {
-        qDebug().noquote() << QStringLiteral("[term] syncGrid item=%1x%2 dpr=%3 cell=%4x%5 -> %6x%7 (was %8x%9) obj=%10 vis=%11 sheet=%12")
-            .arg(width()).arg(height()).arg(dpr)
-            .arg(m_atlas.cellWidth()).arg(m_atlas.cellHeight())
-            .arg(cols).arg(rows).arg(m_cols).arg(m_rows)
-            .arg(steer::boundary::ffi::pointerValue(this), 0, 16).arg(isVisible())
-            .arg(traceSheetId(this));
+        qDebug().noquote() << QStringLiteral(
+                                  "[term] syncGrid item=%1x%2 dpr=%3 cell=%4x%5 -> %6x%7 (was "
+                                  "%8x%9) obj=%10 vis=%11 sheet=%12")
+                                  .arg(width())
+                                  .arg(height())
+                                  .arg(dpr)
+                                  .arg(m_atlas.cellWidth())
+                                  .arg(m_atlas.cellHeight())
+                                  .arg(cols)
+                                  .arg(rows)
+                                  .arg(m_cols)
+                                  .arg(m_rows)
+                                  .arg(steer::boundary::ffi::pointerValue(this), 0, 16)
+                                  .arg(isVisible())
+                                  .arg(traceSheetId(this));
     }
     if (cols != m_cols || rows != m_rows) {
         m_cols = cols;
@@ -894,34 +824,28 @@ void TerminalItem::syncGridSize()
 // m_sessionStartSent 防重复（session 契约一实例一起）；网格用当前
 // cols/rows——后两条路径允许小于下限（钳到 ≥1：度量未就位的 0 会被 session
 // 判非法尺寸直接 failed）
-void TerminalItem::startPendingSession()
-{
-    if (!m_startRequested || m_sessionStartSent)
-        return;
+void TerminalItem::startPendingSession() {
+    if (!m_startRequested || m_sessionStartSent) return;
     m_startRequested = false;
     m_sessionStartSent = true;
     m_startSettle->stop();
     m_startFallback->stop();
     const QByteArray shellEnv = qgetenv("SHELL");
     const QString shell = m_pendingShellPath.isEmpty()
-        ? (shellEnv.isEmpty() ? QLatin1String(kFallbackShell)
-                              : QString::fromLocal8Bit(shellEnv))
-        : m_pendingShellPath;
+                              ? (shellEnv.isEmpty() ? QLatin1String(kFallbackShell)
+                                                    : QString::fromLocal8Bit(shellEnv))
+                              : m_pendingShellPath;
     m_startedIn = m_pendingCwd.isEmpty() ? QDir::currentPath() : m_pendingCwd;
     m_session->setOwnerKey(m_ownerKey);
-    m_session->start(shell, m_pendingCwd, {}, (std::max)(1, m_cols),
-        (std::max)(1, m_rows));
+    m_session->start(shell, m_pendingCwd, {}, (std::max)(1, m_cols), (std::max)(1, m_rows));
 }
 
-void TerminalItem::geometryChange(const QRectF &newGeometry, const QRectF &oldGeometry)
-{
+void TerminalItem::geometryChange(const QRectF &newGeometry, const QRectF &oldGeometry) {
     QQuickItem::geometryChange(newGeometry, oldGeometry);
-    if (newGeometry.size() != oldGeometry.size())
-        syncGridSize();
+    if (newGeometry.size() != oldGeometry.size()) syncGridSize();
 }
 
-void TerminalItem::itemChange(ItemChange change, const ItemChangeData &value)
-{
+void TerminalItem::itemChange(ItemChange change, const ItemChangeData &value) {
     QQuickItem::itemChange(change, value);
     // #8：窗口跨屏或系统显示缩放变化时 Qt 先更新 item 的 DPR 再发本变更；
     // 重配字形度量（像素字号 × 新 DPR、格子列行随度量重折算）。DPR 用
@@ -954,65 +878,52 @@ void TerminalItem::itemChange(ItemChange change, const ItemChangeData &value)
     }
 }
 
-void TerminalItem::checkSoftwareBackend()
-{
-    if (!window())
-        return;
+void TerminalItem::checkSoftwareBackend() {
+    if (!window()) return;
     // 自定义 QSGMaterial 在 software 后备下不可渲染（§6.3）：标记 + 告警，占位在
     // TerminalSheet 叠显（session 照常跑）。权威查询是 rendererInterface——
     // QQuickWindow::graphicsApi() 是静态预判，文档明言「不把 scene graph
     // 后端算进去」：QT_QUICK_BACKEND=software 下它仍报 Metal，靠它检测会把
     // software 后备误判成可用（PR5 自检实锤；SG 未初始化时 rendererInterface
     // 报 Unknown，初检保守落 false，sceneGraphInitialized 回调重判）
-    const bool software = window()->rendererInterface()->graphicsApi()
-        == QSGRendererInterface::GraphicsApi::Software;
-    if (software)
-        qWarning() << "TerminalItem: software 渲染后备，集成终端无法渲染（占位叠显）";
-    if (software == m_softwareFallback)
-        return;
+    const bool software =
+        window()->rendererInterface()->graphicsApi() == QSGRendererInterface::GraphicsApi::Software;
+    if (software) qWarning() << "TerminalItem: software 渲染后备，集成终端无法渲染（占位叠显）";
+    if (software == m_softwareFallback) return;
     m_softwareFallback = software;
     emit softwareFallbackChanged();
 }
 
 // ---- 几何折算（item 逻辑坐标 ↔ surface 设备像素 ↔ 格子）----
 
-qreal TerminalItem::devicePixelRatio() const
-{
+qreal TerminalItem::devicePixelRatio() const {
     // 已生效 DPR 优先（atlas/渲染目标/网格全部按它折算，鼠标/IME 映射
     // 必须同一坐标系）；尚未配置时退回窗口 DPR
-    if (m_appliedDpr > 0)
-        return m_appliedDpr;
+    if (m_appliedDpr > 0) return m_appliedDpr;
     const qreal dpr = window() ? window()->effectiveDevicePixelRatio() : 1.0;
     return dpr > 0.0 ? dpr : 1.0;
 }
 
-QPointF TerminalItem::devicePos(const QPointF &itemPos) const
-{
+QPointF TerminalItem::devicePos(const QPointF &itemPos) const {
     const qreal dpr = devicePixelRatio();
     return QPointF(itemPos.x() * dpr, itemPos.y() * dpr);
 }
 
-QSizeF TerminalItem::surfacePixelSize() const
-{
+QSizeF TerminalItem::surfacePixelSize() const {
     const qreal dpr = devicePixelRatio();
     return QSizeF(width() * dpr, height() * dpr);
 }
 
-qreal TerminalItem::paddingPx() const
-{
-    return m_padding * devicePixelRatio();
-}
+qreal TerminalItem::paddingPx() const { return m_padding * devicePixelRatio(); }
 
-QPointF TerminalItem::gridDevicePos(const QPointF &itemPos) const
-{
+QPointF TerminalItem::gridDevicePos(const QPointF &itemPos) const {
     // item 设备像素 → 格原点坐标系（减 padding；padding 区落负值，消费侧
     // cellAt 钳回网格内）
     const qreal pad = paddingPx();
     return devicePos(itemPos) - QPointF(pad, pad);
 }
 
-QSizeF TerminalItem::gridSurfaceSize() const
-{
+QSizeF TerminalItem::gridSurfaceSize() const {
     // 格原点坐标系的视口尺寸（encoder/gesture 的坐标语义是「原点即格子
     // 原点」，见 TerminalSession::encodeMouse 注释）
     const qreal pad = paddingPx();
@@ -1021,25 +932,20 @@ QSizeF TerminalItem::gridSurfaceSize() const
                   qMax<qreal>(0.0, surface.height() - 2 * pad));
 }
 
-QSizeF TerminalItem::cellPixelSize() const
-{
+QSizeF TerminalItem::cellPixelSize() const {
     return QSizeF(m_atlas.cellWidth(), m_atlas.cellHeight());
 }
 
-QPoint TerminalItem::cellAt(const QPointF &itemPos) const
-{
+QPoint TerminalItem::cellAt(const QPointF &itemPos) const {
     const QSizeF cell = cellPixelSize();
-    if (cell.width() <= 0 || cell.height() <= 0)
-        return QPoint(0, 0);
+    if (cell.width() <= 0 || cell.height() <= 0) return QPoint(0, 0);
     const QPointF p = gridDevicePos(itemPos);
     return QPoint(qBound(0, int(p.x() / cell.width()), qMax(0, m_cols - 1)),
                   qBound(0, int(p.y() / cell.height()), qMax(0, m_rows - 1)));
 }
 
-void TerminalItem::restartCursorBlink()
-{
-    if (!m_cursorBlinking || !isVisible())
-        return;
+void TerminalItem::restartCursorBlink() {
+    if (!m_cursorBlinking || !isVisible()) return;
     // 击键即「用户在看」：重置相位锁定状态机到亮半周期（并解除 60s resting）
     const uint64_t now = steadyNowMs();
     m_cursorBlink.restart(now);
@@ -1047,12 +953,10 @@ void TerminalItem::restartCursorBlink()
     m_cursorBlinkOn = true;
     m_blinkTimer->setInterval(kCursorBlinkHalfMs);
     m_blinkTimer->start();
-    if (!wasOn)
-        refresh(); // 光标正处在灭的半周期：立刻亮起，不等下一次计时翻转
+    if (!wasOn) refresh();  // 光标正处在灭的半周期：立刻亮起，不等下一次计时翻转
 }
 
-void TerminalItem::syncBlinkTimer()
-{
+void TerminalItem::syncBlinkTimer() {
     const uint64_t now = steadyNowMs();
     const bool need = m_cursorBlinking && isVisible() && !m_cursorBlink.resting(now);
     if (need) {
@@ -1080,33 +984,28 @@ void TerminalItem::syncBlinkTimer()
 // 激活直接续用），单查 hasActiveFocus 会让后台窗口里的终端在程序开了
 // 1004 后继续抢报 CSI I/O。两路变化沿（activeFocusChanged /
 // 窗口 activeChanged）都汇到本出口，变化才发
-void TerminalItem::updateFocusReporting()
-{
-    const bool focused =
-        hasActiveFocus() && window() && window()->isActive();
-    if (int(focused) == m_reportedFocus)
-        return;
+void TerminalItem::updateFocusReporting() {
+    const bool focused = hasActiveFocus() && window() && window()->isActive();
+    if (int(focused) == m_reportedFocus) return;
     m_reportedFocus = int(focused);
-    if (m_session)
-        m_session->sendFocus(focused);
+    if (m_session) m_session->sendFocus(focused);
 }
 
 // ---- 键盘 ----
 
 namespace {
-bool isModifierKey(Qt::Key key)
-{
+bool isModifierKey(Qt::Key key) {
     switch (key) {
-    case Qt::Key_Shift:
-    case Qt::Key_Control:
-    case Qt::Key_Alt:
-    case Qt::Key_Meta:
-    case Qt::Key_AltGr:
-    case Qt::Key_CapsLock:
-    case Qt::Key_NumLock:
-        return true;
-    default:
-        return false;
+        case Qt::Key_Shift:
+        case Qt::Key_Control:
+        case Qt::Key_Alt:
+        case Qt::Key_Meta:
+        case Qt::Key_AltGr:
+        case Qt::Key_CapsLock:
+        case Qt::Key_NumLock:
+            return true;
+        default:
+            return false;
     }
 }
 
@@ -1114,15 +1013,11 @@ bool isModifierKey(Qt::Key key)
 // 物理 ⌃V 的合成事件（⌘V 图片转发的编码源）。macOS 的物理 ⌃ 报
 // MetaModifier（mapModifiers 同源平台事实），⌘V 事件本身（SUPER+V）直接
 // 投会被标成 SUPER 而失去 ⌃V 语义，必须换事件重投
-QKeyEvent physicalCtrlV(QEvent::Type type)
-{
-    return QKeyEvent(type, Qt::Key_V, Qt::MetaModifier);
-}
+QKeyEvent physicalCtrlV(QEvent::Type type) { return QKeyEvent(type, Qt::Key_V, Qt::MetaModifier); }
 #endif
-} // namespace
+}  // namespace
 
-TerminalItem::ClipboardShortcut TerminalItem::matchClipboardShortcut(const QKeyEvent &event)
-{
+TerminalItem::ClipboardShortcut TerminalItem::matchClipboardShortcut(const QKeyEvent &event) {
 #if defined(Q_OS_MACOS)
     // macOS（#11 根因）：Qt 默认交换物理 Ctrl/Cmd——物理 ⌘ 报
     // Qt::ControlModifier、物理 ⌃ 报 Qt::MetaModifier。按 MetaModifier 猜
@@ -1141,13 +1036,10 @@ TerminalItem::ClipboardShortcut TerminalItem::matchClipboardShortcut(const QKeyE
     // 非 macOS：Ctrl+C 是 SIGINT 不能吞，剪贴板走 Ctrl+Shift+C/V（显式
     // 匹配，避免 QKeySequence::Copy 在 X11/Wayland 上落到 Ctrl+C）
     const Qt::KeyboardModifiers mods = event.modifiers();
-    const Qt::KeyboardModifiers ctrlShift =
-        Qt::ControlModifier | Qt::ShiftModifier;
+    const Qt::KeyboardModifiers ctrlShift = Qt::ControlModifier | Qt::ShiftModifier;
     if (mods == ctrlShift) {
-        if (event.key() == Qt::Key_C)
-            return ClipboardShortcut::Copy;
-        if (event.key() == Qt::Key_V)
-            return ClipboardShortcut::Paste;
+        if (event.key() == Qt::Key_C) return ClipboardShortcut::Copy;
+        if (event.key() == Qt::Key_V) return ClipboardShortcut::Paste;
     }
 #endif
     // Shift+Insert：粘贴别名（三平台终端惯例；macOS 上 QKeySequence::Paste
@@ -1157,8 +1049,7 @@ TerminalItem::ClipboardShortcut TerminalItem::matchClipboardShortcut(const QKeyE
     return ClipboardShortcut::None;
 }
 
-void TerminalItem::keyPressEvent(QKeyEvent *event)
-{
+void TerminalItem::keyPressEvent(QKeyEvent *event) {
     if (!m_session) {
         event->accept();
         return;
@@ -1266,8 +1157,8 @@ void TerminalItem::keyPressEvent(QKeyEvent *event)
 
     // Shift+方向键微调选区（已有选区时 Nudge；无选区照常送程序）
     const auto selectionSnap = latestPublishedSnapshot(m_session, m_snap);
-    if (shift && !primary && !alt && snapshotHasSelection(selectionSnap.get())
-            && (key == Qt::Key_Left || key == Qt::Key_Right || key == Qt::Key_Up || key == Qt::Key_Down)) {
+    if (shift && !primary && !alt && snapshotHasSelection(selectionSnap.get()) &&
+        (key == Qt::Key_Left || key == Qt::Key_Right || key == Qt::Key_Up || key == Qt::Key_Down)) {
         const int16_t dx = key == Qt::Key_Left ? -1 : key == Qt::Key_Right ? 1 : 0;
         const int16_t dy = key == Qt::Key_Up ? -1 : key == Qt::Key_Down ? 1 : 0;
         m_session->select(SelectionOp::nudge(dx, dy));
@@ -1279,9 +1170,9 @@ void TerminalItem::keyPressEvent(QKeyEvent *event)
     }
 
     // Shift+Enter（kitty flags==0）：发 ESC CR 并回底（多行输入工具语义）
-    if (shift && !primary && !alt && (key == Qt::Key_Return || key == Qt::Key_Enter)
-            && (!m_snap || m_snap->kitty_keyboard_flags == 0)) {
-        m_session->write_bytes({ 0x1b, '\r' });
+    if (shift && !primary && !alt && (key == Qt::Key_Return || key == Qt::Key_Enter) &&
+        (!m_snap || m_snap->kitty_keyboard_flags == 0)) {
+        m_session->write_bytes({0x1b, '\r'});
         m_session->scroll(ScrollOp::bottom());
         restartCursorBlink();
         refresh();
@@ -1295,93 +1186,91 @@ void TerminalItem::keyPressEvent(QKeyEvent *event)
     // Ctrl+C（SIGINT）；非 macOS 的 Ctrl+Shift+C 无选区是合法终端输入
     const ClipboardShortcut shortcut = matchClipboardShortcut(*event);
     switch (shortcut) {
-    case ClipboardShortcut::Copy:
-        // 复制是显式用户动作（低频）：保留同步确认，避免选区刚建立、快照尚未
-        // 发布的窗口误判成无选区而把 ⌘C 变成 SIGINT。
-        if (m_session->hasSelection()) {
-            // 富文本复制：同时写 plain + html（S3）
-            QString text = m_session->selectionText();
-            const QString html = m_session->selectionHtml();
-            if (QGuiApplication::clipboard()) {
-                if (!html.isEmpty()) {
-                    auto *mime = steer::boundary::qt::createQt<QMimeData>();
-                    mime->setText(text);
-                    mime->setHtml(html);
-                    QGuiApplication::clipboard()->setMimeData(mime);
-                } else {
-                    QGuiApplication::clipboard()->setText(text);
+        case ClipboardShortcut::Copy:
+            // 复制是显式用户动作（低频）：保留同步确认，避免选区刚建立、快照尚未
+            // 发布的窗口误判成无选区而把 ⌘C 变成 SIGINT。
+            if (m_session->hasSelection()) {
+                // 富文本复制：同时写 plain + html（S3）
+                QString text = m_session->selectionText();
+                const QString html = m_session->selectionHtml();
+                if (QGuiApplication::clipboard()) {
+                    if (!html.isEmpty()) {
+                        auto *mime = steer::boundary::qt::createQt<QMimeData>();
+                        mime->setText(text);
+                        mime->setHtml(html);
+                        QGuiApplication::clipboard()->setMimeData(mime);
+                    } else {
+                        QGuiApplication::clipboard()->setText(text);
+                    }
                 }
+                restartCursorBlink();
+                m_consumedShortcut = shortcut;
+                m_consumedKeys.insert(event->key());
+                event->accept();
+                return;
             }
-            restartCursorBlink();
-            m_consumedShortcut = shortcut;
-            m_consumedKeys.insert(event->key());
-            event->accept();
-            return;
-        }
 #if defined(Q_OS_MACOS)
-        resetView();
-        m_session->sendKey({ .action = GHOSTTY_KEY_ACTION_PRESS,
-            .key = GHOSTTY_KEY_C,
-            .mods = GHOSTTY_MODS_CTRL,
-            .unshiftedCodepoint = unshiftedCodepoint(Qt::Key_C) });
-        restartCursorBlink();
-        m_consumedShortcut = shortcut;
-        m_consumedKeys.insert(event->key());
-        event->accept();
-        return;
-#else
-        break;
-#endif
-    case ClipboardShortcut::Paste: {
-        QClipboard *clipboard = QGuiApplication::clipboard();
-        const QString clipboardText = clipboard ? clipboard->text() : QString();
-#if defined(Q_OS_MACOS)
-        const QMimeData *mime = clipboardText.isEmpty() && clipboard ? clipboard->mimeData() : nullptr;
-        if (mime && mime->hasImage()) {
-            QKeyEvent ctrlVPress = physicalCtrlV(QEvent::KeyPress);
-            QKeyEvent ctrlVRelease = physicalCtrlV(QEvent::KeyRelease);
             resetView();
-            sendKeyEvent(GHOSTTY_KEY_ACTION_PRESS, &ctrlVPress);
-            sendKeyEvent(GHOSTTY_KEY_ACTION_RELEASE, &ctrlVRelease);
+            m_session->sendKey({.action = GHOSTTY_KEY_ACTION_PRESS,
+                                .key = GHOSTTY_KEY_C,
+                                .mods = GHOSTTY_MODS_CTRL,
+                                .unshiftedCodepoint = unshiftedCodepoint(Qt::Key_C)});
+            restartCursorBlink();
+            m_consumedShortcut = shortcut;
+            m_consumedKeys.insert(event->key());
+            event->accept();
+            return;
+#else
+            break;
+#endif
+        case ClipboardShortcut::Paste: {
+            QClipboard *clipboard = QGuiApplication::clipboard();
+            const QString clipboardText = clipboard ? clipboard->text() : QString();
+#if defined(Q_OS_MACOS)
+            const QMimeData *mime =
+                clipboardText.isEmpty() && clipboard ? clipboard->mimeData() : nullptr;
+            if (mime && mime->hasImage()) {
+                QKeyEvent ctrlVPress = physicalCtrlV(QEvent::KeyPress);
+                QKeyEvent ctrlVRelease = physicalCtrlV(QEvent::KeyRelease);
+                resetView();
+                sendKeyEvent(GHOSTTY_KEY_ACTION_PRESS, &ctrlVPress);
+                sendKeyEvent(GHOSTTY_KEY_ACTION_RELEASE, &ctrlVRelease);
+                restartCursorBlink();
+                m_consumedShortcut = shortcut;
+                m_consumedKeys.insert(event->key());
+                event->accept();
+                return;
+            }
+#endif
+            if (!clipboardText.isEmpty()) pasteFromClipboard();
             restartCursorBlink();
             m_consumedShortcut = shortcut;
             m_consumedKeys.insert(event->key());
             event->accept();
             return;
         }
-#endif
-        if (!clipboardText.isEmpty())
-            pasteFromClipboard();
-        restartCursorBlink();
-        m_consumedShortcut = shortcut;
-        m_consumedKeys.insert(event->key());
-        event->accept();
-        return;
-    }
-    case ClipboardShortcut::SelectAll:
-        m_session->selectAll();
-        refresh();
-        restartCursorBlink();
-        m_consumedShortcut = shortcut;
-        m_consumedKeys.insert(event->key());
-        event->accept();
-        return;
-    case ClipboardShortcut::None:
-        break;
+        case ClipboardShortcut::SelectAll:
+            m_session->selectAll();
+            refresh();
+            restartCursorBlink();
+            m_consumedShortcut = shortcut;
+            m_consumedKeys.insert(event->key());
+            event->accept();
+            return;
+        case ClipboardShortcut::None:
+            break;
     }
 
     m_consumedShortcut = ClipboardShortcut::None;
     // 普通击键：清选区 + 若滚离底部则回底（reset_view，S10）
-    if (!isModifierKey(key))
-        resetView();
+    if (!isModifierKey(key)) resetView();
     restartCursorBlink();
     sendKeyEvent(event->isAutoRepeat() ? GHOSTTY_KEY_ACTION_REPEAT : GHOSTTY_KEY_ACTION_PRESS,
                  event);
     event->accept();
 }
 
-void TerminalItem::keyReleaseEvent(QKeyEvent *event)
-{
+void TerminalItem::keyReleaseEvent(QKeyEvent *event) {
     if (m_pasteDialogOpen || m_osc8DialogOpen) {
         event->accept();
         return;
@@ -1405,10 +1294,8 @@ void TerminalItem::keyReleaseEvent(QKeyEvent *event)
     event->accept();
 }
 
-void TerminalItem::sendKeyEvent(GhosttyKeyAction action, QKeyEvent *event)
-{
-    if (!m_session)
-        return;
+void TerminalItem::sendKeyEvent(GhosttyKeyAction action, QKeyEvent *event) {
+    if (!m_session) return;
     // 映射决策全在纯函数（keypad 分流/修饰/文本消费）；无键位又无文本的
     // 事件（纯布局热键等）不投递。preedit（IME 组合）活动期间的事件打
     // composing 标，由 sendKey 在边界拒收：那些键属于输入法通道，编码进
@@ -1416,8 +1303,7 @@ void TerminalItem::sendKeyEvent(GhosttyKeyAction action, QKeyEvent *event)
     // inputMethodEvent 的键盘同路径（不带 composing 标），不受影响
     const TerminalSession::TerminalKeyEvent key =
         mapKeyEvent(action, *event, /*preeditActive=*/!m_preeditText.isEmpty());
-    if (key.key == GHOSTTY_KEY_UNIDENTIFIED && key.utf8.isEmpty())
-        return;
+    if (key.key == GHOSTTY_KEY_UNIDENTIFIED && key.utf8.isEmpty()) return;
     m_session->sendKey(key);
 }
 
@@ -1426,13 +1312,12 @@ void TerminalItem::sendKeyEvent(GhosttyKeyAction action, QKeyEvent *event)
 // 编码（同一格原点坐标与 padding 折算；无跟踪时编码器零输出，事件只吞掉
 // 不传播）；选区手势保持左键专属
 
-void TerminalItem::mousePressEvent(QMouseEvent *event)
-{
+void TerminalItem::mousePressEvent(QMouseEvent *event) {
     if (m_pasteDialogOpen || m_osc8DialogOpen) {
         event->accept();
         return;
     }
-    forceActiveFocus(); // 点击获焦（焦点策略语义的显式兜底；全按键一致）
+    forceActiveFocus();  // 点击获焦（焦点策略语义的显式兜底；全按键一致）
     if (!m_session) {
         event->accept();
         return;
@@ -1454,15 +1339,15 @@ void TerminalItem::mousePressEvent(QMouseEvent *event)
             return;
         }
         m_session->sendMouse(GHOSTTY_MOUSE_ACTION_PRESS, button, mapModifiers(mods), device,
-            gridSurfaceSize(), cellPixelSize());
+                             gridSurfaceSize(), cellPixelSize());
         m_pressedMouseButton = event->button();
         event->accept();
         return;
     }
     if (button != GHOSTTY_MOUSE_BUTTON_LEFT) {
         if (button != GHOSTTY_MOUSE_BUTTON_UNKNOWN) {
-            m_session->sendMouse(GHOSTTY_MOUSE_ACTION_PRESS, button,
-                mapModifiers(mods), device, gridSurfaceSize(), cellPixelSize());
+            m_session->sendMouse(GHOSTTY_MOUSE_ACTION_PRESS, button, mapModifiers(mods), device,
+                                 gridSurfaceSize(), cellPixelSize());
             m_pressedMouseButton = event->button();
         }
         event->accept();
@@ -1473,11 +1358,12 @@ void TerminalItem::mousePressEvent(QMouseEvent *event)
     // Shift+click 扩展选区（S4；不是链接点击时）
     const auto selectionSnap = latestPublishedSnapshot(m_session, m_snap);
     if (shift && !primary && !alt && snapshotHasSelection(selectionSnap.get())) {
-        const bool url = m_snap
-            && TerminalLinks::isUrlAt(*m_snap, uint16_t(cell.x()), uint16_t(cell.y()),
-                snapshotLinkResolver(m_snap));
+        const bool url =
+            m_snap && TerminalLinks::isUrlAt(*m_snap, uint16_t(cell.x()), uint16_t(cell.y()),
+                                             snapshotLinkResolver(m_snap));
         if (!url) {
-            m_session->select(SelectionOp::extend(GridPoint::viewport(uint16_t(cell.x()), uint16_t(cell.y()))));
+            m_session->select(
+                SelectionOp::extend(GridPoint::viewport(uint16_t(cell.x()), uint16_t(cell.y()))));
             restartCursorBlink();
             refresh();
             event->accept();
@@ -1497,7 +1383,7 @@ void TerminalItem::mousePressEvent(QMouseEvent *event)
     // 格原点系（减 padding）
     if (!shift) {
         m_session->sendMouse(GHOSTTY_MOUSE_ACTION_PRESS, button, mapModifiers(mods), device,
-            gridSurfaceSize(), cellPixelSize());
+                             gridSurfaceSize(), cellPixelSize());
         m_pressedMouseButton = event->button();
     }
     // 选区手势：press 建锚点（同一位置连击由手势识别为双击词/三击行）。
@@ -1510,8 +1396,7 @@ void TerminalItem::mousePressEvent(QMouseEvent *event)
     event->accept();
 }
 
-void TerminalItem::mouseReleaseEvent(QMouseEvent *event)
-{
+void TerminalItem::mouseReleaseEvent(QMouseEvent *event) {
     if (m_pasteDialogOpen || m_osc8DialogOpen) {
         event->accept();
         return;
@@ -1520,8 +1405,7 @@ void TerminalItem::mouseReleaseEvent(QMouseEvent *event)
         event->accept();
         return;
     }
-    if (m_edgeScrollTimer)
-        m_edgeScrollTimer->stop();
+    if (m_edgeScrollTimer) m_edgeScrollTimer->stop();
     m_edgeScrollDir = 0;
     const QPointF pos = event->position();
     const QPointF device = gridDevicePos(pos);
@@ -1529,7 +1413,8 @@ void TerminalItem::mouseReleaseEvent(QMouseEvent *event)
     if (button == GHOSTTY_MOUSE_BUTTON_LEFT) {
         if (m_pressedMouseButton == Qt::LeftButton) {
             m_session->sendMouse(GHOSTTY_MOUSE_ACTION_RELEASE, button,
-                mapModifiers(event->modifiers()), device, gridSurfaceSize(), cellPixelSize());
+                                 mapModifiers(event->modifiers()), device, gridSurfaceSize(),
+                                 cellPixelSize());
             m_pressedMouseButton = Qt::NoButton;
         }
         if (m_leftSelecting) {
@@ -1541,15 +1426,14 @@ void TerminalItem::mouseReleaseEvent(QMouseEvent *event)
         return;
     }
     if (button != GHOSTTY_MOUSE_BUTTON_UNKNOWN && m_pressedMouseButton == event->button()) {
-        m_session->sendMouse(GHOSTTY_MOUSE_ACTION_RELEASE, button,
-            mapModifiers(event->modifiers()), device, gridSurfaceSize(), cellPixelSize());
+        m_session->sendMouse(GHOSTTY_MOUSE_ACTION_RELEASE, button, mapModifiers(event->modifiers()),
+                             device, gridSurfaceSize(), cellPixelSize());
         m_pressedMouseButton = Qt::NoButton;
     }
     event->accept();
 }
 
-void TerminalItem::mouseMoveEvent(QMouseEvent *event)
-{
+void TerminalItem::mouseMoveEvent(QMouseEvent *event) {
     if (m_pasteDialogOpen || m_osc8DialogOpen) {
         event->accept();
         return;
@@ -1558,8 +1442,8 @@ void TerminalItem::mouseMoveEvent(QMouseEvent *event)
         event->accept();
         return;
     }
-    const Qt::MouseButtons dragButtons = Qt::LeftButton | Qt::MiddleButton
-        | Qt::RightButton | Qt::BackButton | Qt::ForwardButton;
+    const Qt::MouseButtons dragButtons =
+        Qt::LeftButton | Qt::MiddleButton | Qt::RightButton | Qt::BackButton | Qt::ForwardButton;
     if (!(event->buttons() & dragButtons)) {
         event->accept();
         return;
@@ -1569,13 +1453,13 @@ void TerminalItem::mouseMoveEvent(QMouseEvent *event)
     const QSizeF surface = gridSurfaceSize();
     if (m_pressedMouseButton != Qt::NoButton) {
         m_session->sendMouse(GHOSTTY_MOUSE_ACTION_MOTION, GHOSTTY_MOUSE_BUTTON_UNKNOWN,
-            mapModifiers(event->modifiers()), device, surface, cellPixelSize());
+                             mapModifiers(event->modifiers()), device, surface, cellPixelSize());
     }
     if ((event->buttons() & Qt::LeftButton) && m_leftSelecting) {
         const QPoint cell = cellAt(pos);
         m_dragCell = cell;
-        m_session->selectionDrag(cell.x(), cell.y(), qint64(event->timestamp()),
-            device, surface.width(), surface.height());
+        m_session->selectionDrag(cell.x(), cell.y(), qint64(event->timestamp()), device,
+                                 surface.width(), surface.height());
         // 靠边自动滚动（S7）：指针在网格上下 padding 外时启动 50ms 定时器
         const qreal pad = m_padding * devicePixelRatio();
         int dir = 0;
@@ -1585,12 +1469,10 @@ void TerminalItem::mouseMoveEvent(QMouseEvent *event)
             dir = 1;
         if (dir != 0) {
             m_edgeScrollDir = dir;
-            if (m_edgeScrollTimer && !m_edgeScrollTimer->isActive())
-                m_edgeScrollTimer->start();
+            if (m_edgeScrollTimer && !m_edgeScrollTimer->isActive()) m_edgeScrollTimer->start();
         } else {
             m_edgeScrollDir = 0;
-            if (m_edgeScrollTimer)
-                m_edgeScrollTimer->stop();
+            if (m_edgeScrollTimer) m_edgeScrollTimer->stop();
         }
         (void)pad;
         refresh();
@@ -1598,8 +1480,7 @@ void TerminalItem::mouseMoveEvent(QMouseEvent *event)
     event->accept();
 }
 
-void TerminalItem::hoverMoveEvent(QHoverEvent *event)
-{
+void TerminalItem::hoverMoveEvent(QHoverEvent *event) {
     if (!m_session) {
         event->accept();
         return;
@@ -1609,8 +1490,8 @@ void TerminalItem::hoverMoveEvent(QHoverEvent *event)
     if (tracking && !(mods & Qt::ShiftModifier)) {
         // TUI any-event 跟踪：无按键移动也上报（格原点系，减 padding）
         m_session->sendMouse(GHOSTTY_MOUSE_ACTION_MOTION, GHOSTTY_MOUSE_BUTTON_UNKNOWN,
-            mapModifiers(mods), gridDevicePos(event->position()),
-            gridSurfaceSize(), cellPixelSize());
+                             mapModifiers(mods), gridDevicePos(event->position()),
+                             gridSurfaceSize(), cellPixelSize());
         clearHover();
     } else {
         updateHover(event->position(), mods);
@@ -1618,8 +1499,7 @@ void TerminalItem::hoverMoveEvent(QHoverEvent *event)
     event->accept();
 }
 
-void TerminalItem::wheelEvent(QWheelEvent *event)
-{
+void TerminalItem::wheelEvent(QWheelEvent *event) {
     if (m_pasteDialogOpen || m_osc8DialogOpen) {
         event->accept();
         return;
@@ -1642,8 +1522,7 @@ void TerminalItem::wheelEvent(QWheelEvent *event)
             const TerminalSession::MouseWheelFlow flow =
                 angle.x() > 0 ? TerminalSession::MouseWheelFlow::Right
                               : TerminalSession::MouseWheelFlow::Left;
-            m_session->sendMouseWheel(flow, mapModifiers(mods), device,
-                                      surface, cellPixelSize());
+            m_session->sendMouseWheel(flow, mapModifiers(mods), device, surface, cellPixelSize());
         }
         event->accept();
         return;
@@ -1665,14 +1544,13 @@ void TerminalItem::wheelEvent(QWheelEvent *event)
         }
         m_scrollRemainder += -qreal(angleY) / 120.0 * kWheelLinesPerNotch;
         lines = int(m_scrollRemainder);
-        if (lines != 0)
-            m_scrollRemainder -= qreal(lines);
+        if (lines != 0) m_scrollRemainder -= qreal(lines);
     }
 
     // 优先 TUI 跟踪模式（Shift 旁路，S11/S15）
     if (!shift) {
-        if (m_session->sendMouseWheel(angleY > 0 || (lines < 0), mapModifiers(mods),
-                                      device, surface, cellPixelSize())) {
+        if (m_session->sendMouseWheel(angleY > 0 || (lines < 0), mapModifiers(mods), device,
+                                      surface, cellPixelSize())) {
             // 转发给 TUI 的滚轮结束本地选区（不清也无害；worker 侧命令顺序
             // 保证随后的选区查询看到清除结果），无需先同步回查选区。
             m_session->clearSelection();
@@ -1687,10 +1565,10 @@ void TerminalItem::wheelEvent(QWheelEvent *event)
     }
     // alt screen 且无 tracking（或 Shift 旁路）：xterm alt-scroll 语义发箭头
     if (altScreen) {
-        const KeyInput key = KeyInput::press(lines < 0 ? GHOSTTY_KEY_ARROW_UP : GHOSTTY_KEY_ARROW_DOWN);
+        const KeyInput key =
+            KeyInput::press(lines < 0 ? GHOSTTY_KEY_ARROW_UP : GHOSTTY_KEY_ARROW_DOWN);
         const int count = qMin(qAbs(lines), 50);
-        for (int i = 0; i < count; ++i)
-            m_session->send_key(key);
+        for (int i = 0; i < count; ++i) m_session->send_key(key);
         event->accept();
         return;
     }
@@ -1702,36 +1580,32 @@ void TerminalItem::wheelEvent(QWheelEvent *event)
 
 // ---- IME（§6.4：候选框跟随光标 + preedit overlay）----
 
-QVariant TerminalItem::inputMethodQuery(Qt::InputMethodQuery query) const
-{
+QVariant TerminalItem::inputMethodQuery(Qt::InputMethodQuery query) const {
     switch (query) {
-    case Qt::ImEnabled:
-        return true;
-    case Qt::ImHints:
-        // 终端输入：关自动大写与输入联想替换（shell 命令行不是文本编辑框）
-        return int(Qt::ImhNoAutoUppercase | Qt::ImhNoPredictiveText);
-    case Qt::ImCursorRectangle: {
-        // 候选框跟随终端光标：光标 cell × 格子设备像素，折回 item 逻辑坐标
-        //（Qt Quick 契约：inputMethodQuery 返回 item 本地坐标，场景变换由
-        // 画布统一处理）；加 padding 偏移与渲染格原点对齐（候选框贴住光标格）
-        if (!m_lastCursor.inViewport || m_atlas.cellWidth() <= 0
-            || m_atlas.cellHeight() <= 0)
-            return QRectF();
-        const qreal dpr = devicePixelRatio();
-        const qreal cw = qreal(m_atlas.cellWidth()) / dpr;
-        const qreal ch = qreal(m_atlas.cellHeight()) / dpr;
-        // 宽字符尾格锚定头格（光标块含头格，候选框对齐块头）
-        const int x =
-            m_lastCursor.wideTail ? qMax(0, m_lastCursor.x - 1) : m_lastCursor.x;
-        return QRectF(m_padding + x * cw, m_padding + m_lastCursor.y * ch, cw, ch);
-    }
-    default:
-        return QQuickItem::inputMethodQuery(query);
+        case Qt::ImEnabled:
+            return true;
+        case Qt::ImHints:
+            // 终端输入：关自动大写与输入联想替换（shell 命令行不是文本编辑框）
+            return int(Qt::ImhNoAutoUppercase | Qt::ImhNoPredictiveText);
+        case Qt::ImCursorRectangle: {
+            // 候选框跟随终端光标：光标 cell × 格子设备像素，折回 item 逻辑坐标
+            //（Qt Quick 契约：inputMethodQuery 返回 item 本地坐标，场景变换由
+            // 画布统一处理）；加 padding 偏移与渲染格原点对齐（候选框贴住光标格）
+            if (!m_lastCursor.inViewport || m_atlas.cellWidth() <= 0 || m_atlas.cellHeight() <= 0)
+                return QRectF();
+            const qreal dpr = devicePixelRatio();
+            const qreal cw = qreal(m_atlas.cellWidth()) / dpr;
+            const qreal ch = qreal(m_atlas.cellHeight()) / dpr;
+            // 宽字符尾格锚定头格（光标块含头格，候选框对齐块头）
+            const int x = m_lastCursor.wideTail ? qMax(0, m_lastCursor.x - 1) : m_lastCursor.x;
+            return QRectF(m_padding + x * cw, m_padding + m_lastCursor.y * ch, cw, ch);
+        }
+        default:
+            return QQuickItem::inputMethodQuery(query);
     }
 }
 
-void TerminalItem::inputMethodEvent(QInputMethodEvent *event)
-{
+void TerminalItem::inputMethodEvent(QInputMethodEvent *event) {
     // commit 串经键盘同路径写 Pty（文本事件由 ghostty_key_encoder 按 utf8
     // 文本编码）；preedit（组合中文本）留在 item 侧 overlay 渲染、不进 vt
     // 状态——preedit 变化触发重绘（synchronize 经 frameOptions 读到）
@@ -1741,13 +1615,12 @@ void TerminalItem::inputMethodEvent(QInputMethodEvent *event)
             const auto selectionSnap = latestPublishedSnapshot(m_session, m_snap);
             const bool hadSelection = snapshotHasSelection(selectionSnap.get());
             m_session->clearSelection();
-            if (hadSelection)
-                refresh(); // 选区高亮退出
+            if (hadSelection) refresh();  // 选区高亮退出
             // commit 串无键位（纯文本事件）：UNIDENTIFIED + utf8，编码器按
             // utf8 文本编码
-            m_session->sendKey({ .action = GHOSTTY_KEY_ACTION_PRESS,
-                .key = GHOSTTY_KEY_UNIDENTIFIED,
-                .utf8 = utf8 });
+            m_session->sendKey({.action = GHOSTTY_KEY_ACTION_PRESS,
+                                .key = GHOSTTY_KEY_UNIDENTIFIED,
+                                .utf8 = utf8});
             restartCursorBlink();
         }
     }
@@ -1763,34 +1636,28 @@ void TerminalItem::inputMethodEvent(QInputMethodEvent *event)
     if (m_preeditText != newPreedit || m_preeditCursor != newCursor) {
         m_preeditText = newPreedit;
         m_preeditCursor = m_preeditText.isEmpty() ? 0 : newCursor;
-        refresh(); // preedit overlay 是帧的一部分（frameOptions）
+        refresh();  // preedit overlay 是帧的一部分（frameOptions）
     }
     event->accept();
 }
 
-
 // ======================= UI 长尾实现 =======================
 
-void TerminalItem::setOwnerKey(const QString &key)
-{
-    if (m_ownerKey == key)
-        return;
+void TerminalItem::setOwnerKey(const QString &key) {
+    if (m_ownerKey == key) return;
     m_ownerKey = key;
-    if (m_session)
-        m_session->setOwnerKey(key);
+    if (m_session) m_session->setOwnerKey(key);
     emit ownerKeyChanged();
 }
 
-void TerminalItem::updateOverlayState(const TerminalSnapshot *snap)
-{
-    if (!snap)
-        return;
+void TerminalItem::updateOverlayState(const TerminalSnapshot *snap) {
+    if (!snap) return;
     const double total = double(snap->scrollbar.total);
     const double offset = double(snap->scrollbar.offset);
     const double len = double(snap->scrollbar.len);
     const bool atBottom = snap->scrollbar.at_bottom;
-    if (total != m_scrollTotal || offset != m_scrollOffset || len != m_scrollLen
-            || atBottom != m_scrollAtBottom) {
+    if (total != m_scrollTotal || offset != m_scrollOffset || len != m_scrollLen ||
+        atBottom != m_scrollAtBottom) {
         m_scrollTotal = total;
         m_scrollOffset = offset;
         m_scrollLen = len;
@@ -1812,10 +1679,8 @@ void TerminalItem::updateOverlayState(const TerminalSnapshot *snap)
     }
 }
 
-void TerminalItem::openFind()
-{
-    if (!m_session)
-        return;
+void TerminalItem::openFind() {
+    if (!m_session) return;
     if (m_findOpen) {
         // 已打开：聚焦/全选由 QML 负责；这里仅刷新
         return;
@@ -1829,8 +1694,7 @@ void TerminalItem::openFind()
             m_snap = snap;
             m_snapGen = m_session->generation();
         }
-        if (auto sel = snapshotSelectedText(snap.get()))
-            prefill = sel;
+        if (auto sel = snapshotSelectedText(snap.get())) prefill = sel;
     }
     if (auto q = TerminalUx::FindBar::prefillQuery(prefill)) {
         const QString query = QString::fromStdString(*q);
@@ -1844,32 +1708,25 @@ void TerminalItem::openFind()
     refresh();
 }
 
-void TerminalItem::closeFind()
-{
-    if (!m_findOpen && m_findQuery.isEmpty())
-        return;
+void TerminalItem::closeFind() {
+    if (!m_findOpen && m_findQuery.isEmpty()) return;
     m_findOpen = false;
     m_findQuery.clear();
     m_findCount.clear();
     m_findHasMatches = false;
-    if (m_session)
-        m_session->find(std::nullopt);
+    if (m_session) m_session->find(std::nullopt);
     emit findOpenChanged();
     emit findQueryChanged();
     emit findCountChanged();
     refresh();
-    if (isVisible())
-        forceActiveFocus();
+    if (isVisible()) forceActiveFocus();
 }
 
-void TerminalItem::setFindQuery(const QString &query)
-{
-    if (m_findQuery == query)
-        return;
+void TerminalItem::setFindQuery(const QString &query) {
+    if (m_findQuery == query) return;
     m_findQuery = query;
     emit findQueryChanged();
-    if (!m_session)
-        return;
+    if (!m_session) return;
     if (query.isEmpty()) {
         m_session->find(std::nullopt);
         m_findCount.clear();
@@ -1881,24 +1738,18 @@ void TerminalItem::setFindQuery(const QString &query)
     refresh();
 }
 
-void TerminalItem::findStep(bool older)
-{
-    if (!m_session || !m_findOpen)
-        return;
+void TerminalItem::findStep(bool older) {
+    if (!m_session || !m_findOpen) return;
     m_session->find_step(older);
     refresh();
 }
 
-void TerminalItem::pasteFromClipboard()
-{
-    if (!m_session)
-        return;
+void TerminalItem::pasteFromClipboard() {
+    if (!m_session) return;
     QClipboard *clipboard = QGuiApplication::clipboard();
-    if (!clipboard)
-        return;
+    if (!clipboard) return;
     const QString text = clipboard->text();
-    if (text.isEmpty())
-        return;
+    if (text.isEmpty()) return;
     const bool bracketed = m_snap && m_snap->bracketed_paste;
     const auto judged = TerminalUx::PasteGuard::judge(text.toStdString(), bracketed);
     resetView();
@@ -1911,17 +1762,17 @@ void TerminalItem::pasteFromClipboard()
     m_pendingPasteText = text;
     const auto preview = TerminalUx::PasteGuard::preview(text.toStdString());
     m_pastePreviewTitle = preview.totalLines <= 1
-        ? QStringLiteral("粘贴命令？")
-        : QStringLiteral("粘贴 %1 行？").arg(preview.totalLines);
+                              ? QStringLiteral("粘贴命令？")
+                              : QStringLiteral("粘贴 %1 行？").arg(preview.totalLines);
     QString previewText;
     for (size_t i = 0; i < preview.lines.size(); ++i) {
-        if (i)
-            previewText += QLatin1Char('\n');
+        if (i) previewText += QLatin1Char('\n');
         previewText += QString::fromStdString(preview.lines[i]);
     }
     if (preview.moreLines) {
         const size_t remaining = preview.totalLines > preview.lines.size()
-            ? preview.totalLines - preview.lines.size() : 0;
+                                     ? preview.totalLines - preview.lines.size()
+                                     : 0;
         previewText += QStringLiteral("\n… (+%1…)").arg(remaining);
     }
     m_pastePreviewText = previewText;
@@ -1929,10 +1780,8 @@ void TerminalItem::pasteFromClipboard()
     emit pasteDialogChanged();
 }
 
-void TerminalItem::confirmPaste()
-{
-    if (!m_pasteDialogOpen)
-        return;
+void TerminalItem::confirmPaste() {
+    if (!m_pasteDialogOpen) return;
     const QString text = QString::fromStdString(
         TerminalUx::PasteGuard::withoutLastBreak(m_pendingPasteText.toStdString()));
     m_pasteDialogOpen = false;
@@ -1948,23 +1797,18 @@ void TerminalItem::confirmPaste()
     }
 }
 
-void TerminalItem::cancelPaste()
-{
-    if (!m_pasteDialogOpen)
-        return;
+void TerminalItem::cancelPaste() {
+    if (!m_pasteDialogOpen) return;
     m_pasteDialogOpen = false;
     m_pendingPasteText.clear();
     m_pastePreviewText.clear();
     m_pastePreviewTitle.clear();
     emit pasteDialogChanged();
-    if (isVisible())
-        forceActiveFocus();
+    if (isVisible()) forceActiveFocus();
 }
 
-bool TerminalItem::followLinkAt(const QPoint &cell, Qt::KeyboardModifiers mods)
-{
-    if (!m_session)
-        return false;
+bool TerminalItem::followLinkAt(const QPoint &cell, Qt::KeyboardModifiers mods) {
+    if (!m_session) return false;
     std::shared_ptr<const TerminalSnapshot> snap;
     const uint64_t gen = m_session->generation();
     if (m_snap && gen == m_snapGen)
@@ -1974,61 +1818,47 @@ bool TerminalItem::followLinkAt(const QPoint &cell, Qt::KeyboardModifiers mods)
         m_snap = fresh;
         m_snapGen = m_session->generation();
     }
-    if (!snap)
-        return false;
+    if (!snap) return false;
     const auto target = TerminalLinks::at(*snap, uint16_t(cell.x()), uint16_t(cell.y()),
-        snapshotLinkResolver(snap));
-    if (!target)
-        return false;
+                                          snapshotLinkResolver(snap));
+    if (!target) return false;
     const bool primary = mods & Qt::ControlModifier;
     const bool shift = mods & Qt::ShiftModifier;
     // file 引用 Shift-only 不打开（Shift 只对 URL/OSC8 生效）
-    if (target->kind == LinkTarget::Kind::File && shift && !primary)
-        return true;
+    if (target->kind == LinkTarget::Kind::File && shift && !primary) return true;
     openLinkTarget(*target, shift);
     return true;
 }
 
-void TerminalItem::openWebLink(const QString &url, bool shift)
-{
+void TerminalItem::openWebLink(const QString &url, bool shift) {
     const std::string raw = url.trimmed().toStdString();
-    if (TerminalLinks::isHttpWithCredentials(raw))
-        return; // 带凭据 URL 拒绝交给系统浏览器
+    if (TerminalLinks::isHttpWithCredentials(raw)) return;  // 带凭据 URL 拒绝交给系统浏览器
     const QUrl target(url.trimmed(), QUrl::StrictMode);
-    if (!target.isValid())
-        return;
+    if (!target.isValid()) return;
     const QString scheme = target.scheme().toLower();
-    if (scheme != QLatin1String("http") && scheme != QLatin1String("https"))
-        return;
+    if (scheme != QLatin1String("http") && scheme != QLatin1String("https")) return;
     // 宿主策略交由 QML（TerminalSheet Connections）：当前默认外部浏览器，
     // shift 原样透传，保留非 Shift 切内置 WebEngine sheet 的接入点。
     emit webLinkActivated(target.toString(), shift);
 }
 
-void TerminalItem::openWebLinkExternally(const QString &url)
-{
+void TerminalItem::openWebLinkExternally(const QString &url) {
     const std::string raw = url.trimmed().toStdString();
-    if (TerminalLinks::isHttpWithCredentials(raw))
-        return;
+    if (TerminalLinks::isHttpWithCredentials(raw)) return;
     const QUrl target(url.trimmed(), QUrl::StrictMode);
-    if (!target.isValid())
-        return;
+    if (!target.isValid()) return;
     const QString scheme = target.scheme().toLower();
-    if (scheme != QLatin1String("http") && scheme != QLatin1String("https"))
-        return;
+    if (scheme != QLatin1String("http") && scheme != QLatin1String("https")) return;
     QDesktopServices::openUrl(target);
 }
 
-void TerminalItem::openLocalLink(const QString &href)
-{
+void TerminalItem::openLocalLink(const QString &href) {
     const QString trimmed = href.trimmed();
-    if (trimmed.isEmpty())
-        return;
+    if (trimmed.isEmpty()) return;
     const std::string raw = trimmed.toStdString();
     for (char ch : raw) {
         const auto c = static_cast<unsigned char>(ch);
-        if (c < 0x20 || c == 0x7F)
-            return;
+        if (c < 0x20 || c == 0x7F) return;
     }
     const QString lower = trimmed.toLower();
     if (lower.startsWith(QLatin1String("http://")) || lower.startsWith(QLatin1String("https://"))) {
@@ -2039,11 +1869,9 @@ void TerminalItem::openLocalLink(const QString &href)
         return;
     QString path;
     if (lower.startsWith(QLatin1String("file:"))) {
-        if (TerminalLinks::isRawUncHref(raw))
-            return;
+        if (TerminalLinks::isRawUncHref(raw)) return;
         const QUrl url(trimmed, QUrl::StrictMode);
-        if (!url.isValid() || !url.isLocalFile())
-            return;
+        if (!url.isValid() || !url.isLocalFile()) return;
         path = url.toLocalFile();
     } else {
         if (trimmed.startsWith(QLatin1String("//")) || trimmed.startsWith(QLatin1String("\\\\")))
@@ -2073,7 +1901,10 @@ void TerminalItem::openLocalLink(const QString &href)
                 // 检查 prev 后全数字
                 bool digits2 = true;
                 for (const QChar ch : path.mid(prev + 1, colon - prev - 1)) {
-                    if (!ch.isDigit()) { digits2 = false; break; }
+                    if (!ch.isDigit()) {
+                        digits2 = false;
+                        break;
+                    }
                 }
                 if (digits2)
                     path = path.left(prev);
@@ -2084,13 +1915,11 @@ void TerminalItem::openLocalLink(const QString &href)
             }
         }
     }
-    if (path.isEmpty())
-        return;
+    if (path.isEmpty()) return;
     QDesktopServices::openUrl(QUrl::fromLocalFile(path));
 }
 
-void TerminalItem::openLinkTarget(const LinkTarget &target, bool shift)
-{
+void TerminalItem::openLinkTarget(const LinkTarget &target, bool shift) {
     if (target.kind == LinkTarget::Kind::Osc8) {
         const std::string raw = target.url;
         if (TerminalLinks::isHttpWithCredentials(raw) || TerminalLinks::isRawUncHref(raw)) {
@@ -2108,8 +1937,7 @@ void TerminalItem::openLinkTarget(const LinkTarget &target, bool shift)
             m_osc8Url = QString::fromStdString(raw);
             const Osc8Display disp = TerminalLinks::formatOsc8Target(raw);
             QString host = QString::fromStdString(disp.hostPrefix + disp.host + disp.hostSuffix);
-            if (host.isEmpty())
-                host = QString::fromStdString(raw);
+            if (host.isEmpty()) host = QString::fromStdString(raw);
             m_osc8Host = host;
             m_osc8DialogOpen = true;
             emit osc8DialogChanged();
@@ -2131,19 +1959,17 @@ void TerminalItem::openLinkTarget(const LinkTarget &target, bool shift)
         return;
     }
     // File reference：按终端 shell cwd（OSC 7）或启动目录解析为绝对路径
-    std::string folder = m_startedIn.isEmpty() ? QDir::currentPath().toStdString()
-                                               : m_startedIn.toStdString();
+    std::string folder =
+        m_startedIn.isEmpty() ? QDir::currentPath().toStdString() : m_startedIn.toStdString();
     if (m_snap)
         folder = TerminalLinks::shellFolder(*m_snap, folder, true,
-            QSysInfo::machineHostName().toStdString());
+                                            QSysInfo::machineHostName().toStdString());
     const std::string resolved = TerminalLinks::resolveFilePath(target, folder);
     openLocalLink(QString::fromStdString(resolved));
 }
 
-void TerminalItem::confirmOsc8()
-{
-    if (!m_osc8DialogOpen)
-        return;
+void TerminalItem::confirmOsc8() {
+    if (!m_osc8DialogOpen) return;
     m_osc8DialogOpen = false;
     const auto target = m_pendingOsc8Target;
     const bool shift = m_pendingOsc8Shift;
@@ -2152,64 +1978,53 @@ void TerminalItem::confirmOsc8()
     m_osc8Url.clear();
     m_osc8Host.clear();
     emit osc8DialogChanged();
-    if (!target)
-        return;
+    if (!target) return;
     const QString url = QString::fromStdString(target->url).trimmed();
-    if (TerminalLinks::isHttpWithCredentials(target->url))
-        return;
-    if (TerminalLinks::isRawUncHref(target->url)
-            || url.toLower().startsWith(QLatin1String("file:"))) {
+    if (TerminalLinks::isHttpWithCredentials(target->url)) return;
+    if (TerminalLinks::isRawUncHref(target->url) ||
+        url.toLower().startsWith(QLatin1String("file:"))) {
         openLocalLink(url);
     } else {
         openWebLink(url, shift);
     }
-    if (isVisible())
-        forceActiveFocus();
+    if (isVisible()) forceActiveFocus();
 }
 
-void TerminalItem::cancelOsc8()
-{
-    if (!m_osc8DialogOpen)
-        return;
+void TerminalItem::cancelOsc8() {
+    if (!m_osc8DialogOpen) return;
     m_osc8DialogOpen = false;
     m_pendingOsc8Target.reset();
     m_osc8Visible.clear();
     m_osc8Url.clear();
     m_osc8Host.clear();
     emit osc8DialogChanged();
-    if (isVisible())
-        forceActiveFocus();
+    if (isVisible()) forceActiveFocus();
 }
 
-void TerminalItem::scrollToRow(int row)
-{
-    if (!m_session)
-        return;
+void TerminalItem::scrollToRow(int row) {
+    if (!m_session) return;
     m_session->scroll(ScrollOp::row(size_t(std::max(row, 0))));
     refresh();
 }
 
 void TerminalItem::applyHostTheme(bool dark, const QColor &fg, const QColor &bg,
-    const QColor &cursor, const QColor &accent, const QColor &success, const QColor &danger)
-{
+                                  const QColor &cursor, const QColor &accent, const QColor &success,
+                                  const QColor &danger) {
     auto toRgb = [](const QColor &c) {
-        return Rgb { uint8_t(qBound(0, c.red(), 255)), uint8_t(qBound(0, c.green(), 255)),
-            uint8_t(qBound(0, c.blue(), 255)) };
+        return Rgb{uint8_t(qBound(0, c.red(), 255)), uint8_t(qBound(0, c.green(), 255)),
+                   uint8_t(qBound(0, c.blue(), 255))};
     };
-    const TerminalTheme theme = TerminalTheme::fromPal(dark, toRgb(fg), toRgb(bg), toRgb(cursor),
-        toRgb(accent), toRgb(success), toRgb(danger));
+    const TerminalTheme theme = TerminalTheme::fromPal(
+        dark, toRgb(fg), toRgb(bg), toRgb(cursor), toRgb(accent), toRgb(success), toRgb(danger));
     m_darkTheme = dark;
     m_hostThemeApplied = true;
-    if (m_session)
-        m_session->setTheme(theme);
+    if (m_session) m_session->setTheme(theme);
     emit themeChanged();
     refresh();
 }
 
-void TerminalItem::resetView()
-{
-    if (!m_session)
-        return;
+void TerminalItem::resetView() {
+    if (!m_session) return;
     bool changed = false;
     const auto selectionSnap = latestPublishedSnapshot(m_session, m_snap);
     if (snapshotHasSelection(selectionSnap.get())) {
@@ -2220,12 +2035,10 @@ void TerminalItem::resetView()
         m_session->scroll(ScrollOp::bottom());
         changed = true;
     }
-    if (changed)
-        refresh();
+    if (changed) refresh();
 }
 
-void TerminalItem::updateHover(const QPointF &itemPos, Qt::KeyboardModifiers mods)
-{
+void TerminalItem::updateHover(const QPointF &itemPos, Qt::KeyboardModifiers mods) {
     if (!m_session || !m_snap) {
         clearHover();
         return;
@@ -2251,8 +2064,8 @@ void TerminalItem::updateHover(const QPointF &itemPos, Qt::KeyboardModifiers mod
         return;
     }
     const bool follow = primary || (shift && TerminalLinks::isUrlAt(*m_snap, col, row, resolver));
-    const bool changed = m_hoverCol != int(col) || m_hoverRow != int(row)
-        || m_hoverFollow != follow || m_hoverRuns != runs;
+    const bool changed = m_hoverCol != int(col) || m_hoverRow != int(row) ||
+                         m_hoverFollow != follow || m_hoverRuns != runs;
     m_hoverCol = col;
     m_hoverRow = row;
     m_hoverFollow = follow;
@@ -2265,14 +2078,11 @@ void TerminalItem::updateHover(const QPointF &itemPos, Qt::KeyboardModifiers mod
         else
             setCursor(QCursor(Qt::IBeamCursor));
     }
-    if (changed)
-        refresh();
+    if (changed) refresh();
 }
 
-void TerminalItem::clearHover()
-{
-    if (m_hoverCol == -1 && m_hoverRuns.empty() && !m_pointerCursor)
-        return;
+void TerminalItem::clearHover() {
+    if (m_hoverCol == -1 && m_hoverRuns.empty() && !m_pointerCursor) return;
     m_hoverCol = -1;
     m_hoverRow = -1;
     m_hoverFollow = false;
@@ -2284,8 +2094,7 @@ void TerminalItem::clearHover()
     refresh();
 }
 
-void TerminalItem::showContextMenu(const QPointF &itemPos)
-{
+void TerminalItem::showContextMenu(const QPointF &itemPos) {
     // 菜单壳在 QML（Steer/TerminalSheet.qml 的 StyledMenu，拒绝 Qt Widgets 的
     // QMenu 路线）：C++ 只按当前快照决定 Copy 可用性并把点击坐标交给 QML 弹出。
     const auto menuSnap = latestPublishedSnapshot(m_session, m_snap);
@@ -2297,13 +2106,10 @@ void TerminalItem::showContextMenu(const QPointF &itemPos)
     emit contextMenuRequested(itemPos.x(), itemPos.y());
 }
 
-void TerminalItem::invokeContextMenuAction(const QString &actionId)
-{
-    if (!m_session)
-        return;
+void TerminalItem::invokeContextMenuAction(const QString &actionId) {
+    if (!m_session) return;
     if (actionId == QLatin1String("copy")) {
-        if (!m_session->hasSelection())
-            return;
+        if (!m_session->hasSelection()) return;
         const QString text = m_session->selectionText();
         const QString html = m_session->selectionHtml();
         if (QGuiApplication::clipboard()) {
@@ -2329,8 +2135,7 @@ void TerminalItem::invokeContextMenuAction(const QString &actionId)
     }
 }
 
-QPoint TerminalItem::viewportCellForEdge(int dir) const
-{
+QPoint TerminalItem::viewportCellForEdge(int dir) const {
     const int rows = m_snap ? qMax(1, int(m_snap->rows)) : qMax(1, m_rows);
     const int x = qBound(0, m_dragCell.x(), qMax(0, m_cols - 1));
     const int y = dir < 0 ? 0 : rows - 1;

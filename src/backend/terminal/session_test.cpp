@@ -2,27 +2,25 @@
 // 纯 QCoreApplication（offscreen 无需 GUI）。覆盖：VT/快照契约、权威 replay/
 // checkpoint/attach/roles/observer/takeover/canonical size/查询应答、session
 // 状态机/输入/滚动/选区/find/marks、程序化 resize、退出保留与 remove 幂等。
-#include "TerminalSession.h"
-#include "VtCore.h"
-#include "Theme.h"
-#include "authority/TerminalAuthority.h"
-#include "session/ConnectionState.h"
-#include "session/PublishState.h"
-#include "authority/ReplayBuffer.h"
-
 #include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QThread>
-
 #include <cstdio>
 #include <string>
+
+#include "TerminalSession.h"
+#include "Theme.h"
+#include "VtCore.h"
+#include "authority/ReplayBuffer.h"
+#include "authority/TerminalAuthority.h"
+#include "session/ConnectionState.h"
+#include "session/PublishState.h"
 
 namespace {
 
 int g_checks = 0;
 int g_fail = 0;
-void check(bool ok, const char *what)
-{
+void check(bool ok, const char *what) {
     ++g_checks;
     if (!ok) {
         ++g_fail;
@@ -32,8 +30,7 @@ void check(bool ok, const char *what)
     }
 }
 
-void pump(int ms)
-{
+void pump(int ms) {
     QElapsedTimer t;
     t.start();
     while (t.elapsed() < ms) {
@@ -43,37 +40,33 @@ void pump(int ms)
 }
 
 template <typename Pred>
-bool waitUntil(Pred pred, int timeoutMs = 6000)
-{
+bool waitUntil(Pred pred, int timeoutMs = 6000) {
     QElapsedTimer t;
     t.start();
     while (t.elapsed() < timeoutMs) {
         QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
-        if (pred())
-            return true;
+        if (pred()) return true;
         QThread::msleep(2);
     }
     return pred();
 }
 
-std::string snapshotText(const TerminalSnapshot &snap)
-{
+std::string snapshotText(const TerminalSnapshot &snap) {
     std::string out;
     for (const auto &row : snap.screen_rows) {
-        if (!row)
-            continue;
+        if (!row) continue;
         out += row->trimmedText();
         out.push_back('\n');
     }
     return out;
 }
 
-void testVtSnapshotAndTheme()
-{
+void testVtSnapshotAndTheme() {
     VtCore core;
     std::string err;
     check(core.init(40, 10, 1000, TerminalTheme::opencodeDark(), &err), "VtCore init");
-    core.feed("\x1b]2;MyTitle\x07\x1b]7;file:///tmp/steer-test\x07hello \x1b[31mred\x1b[0m\r\nworld\r\n");
+    core.feed(
+        "\x1b]2;MyTitle\x07\x1b]7;file:///tmp/steer-test\x07hello \x1b[31mred\x1b[0m\r\nworld\r\n");
     TerminalSnapshot s;
     check(core.buildSnapshot(&s), "VtCore snapshot");
     check(s.cols == 40 && s.rows == 10, "snapshot dims");
@@ -85,8 +78,7 @@ void testVtSnapshotAndTheme()
     bool red = false;
     for (size_t i = 6; i < 9 && i < s.screen_rows[0]->cells.size(); ++i) {
         const Rgb c = s.screen_rows[0]->cells[i].fg;
-        if (c.r == 0xe0 && c.g == 0x6c && c.b == 0x75)
-            red = true;
+        if (c.r == 0xe0 && c.g == 0x6c && c.b == 0x75) red = true;
     }
     check(red, "SGR red extracted");
     check(s.written == 66, "written byte count");
@@ -97,7 +89,8 @@ void testVtSnapshotAndTheme()
     core.setTheme(light);
     TerminalSnapshot ls;
     core.buildSnapshot(&ls);
-    check(ls.bg.r == 0xfc && ls.fg.r == 0x21 && ls.selection_alpha == 0.20f, "light theme snapshot");
+    check(ls.bg.r == 0xfc && ls.fg.r == 0x21 && ls.selection_alpha == 0.20f,
+          "light theme snapshot");
     check(ls.screen_rows[0] && ls.screen_rows[0]->text.find("hello") == 0, "theme keeps content");
 
     // 选区 / find / hyperlink / marks
@@ -108,14 +101,14 @@ void testVtSnapshotAndTheme()
     check(html && html->find("<") != std::string::npos, "selected html");
     core.find("WORLD");
     core.buildSnapshot(&s);
-    check(s.find && s.find->total == 1 && s.find->hits.size() == 1
-            && s.find->hits[0].row == 1, "find case-insensitive hit");
+    check(s.find && s.find->total == 1 && s.find->hits.size() == 1 && s.find->hits[0].row == 1,
+          "find case-insensitive hit");
     core.findStep(true);
     core.findStep(false);
     core.find(std::nullopt);
     core.feed("\x1b]8;;https://example.com\x1b\\link\x1b]8;;\x1b\\\r\n");
     check(core.hyperlinkAt(0, 2) == std::optional<std::string>("https://example.com"),
-        "OSC8 hyperlink");
+          "OSC8 hyperlink");
 
     VtCore marked;
     marked.init(40, 5, 100, TerminalTheme::opencodeDark());
@@ -125,13 +118,12 @@ void testVtSnapshotAndTheme()
     check(!ms.marks.empty() && ms.marks.front().second.exit == 0, "OSC133 marks in snapshot");
 }
 
-void testAuthorityLifecycleAndRoles()
-{
+void testAuthorityLifecycleAndRoles() {
     TerminalService::instance().resetForTests();
     TerminalCreate create;
     create.owner = "auth-owner";
     create.command = "/bin/sh";
-    create.args = { "-c", "printf 'hello\\r\\nworld'; sleep 0.15" };
+    create.args = {"-c", "printf 'hello\\r\\nworld'; sleep 0.15"};
     create.cols = 40;
     create.rows = 10;
     auto handle = TerminalService::instance().ensure("auth-owner", create);
@@ -147,8 +139,8 @@ void testAuthorityLifecycleAndRoles()
     auto c2 = auth->attach("ctrl-2", 0, Role::Controller, false);
     check(c2.role == Role::Observer, "second controller without takeover -> observer");
     // observer 输入/控制无效（不崩溃）
-    auth->input("obs-1", 40, 10, { 'x' });
-    auth->replyToPty("obs-1", { 'y' });
+    auth->input("obs-1", 40, 10, {'x'});
+    auth->replyToPty("obs-1", {'y'});
 
     // takeover：旧 controller 收 ControllerChanged ours=false
     auto c3 = auth->attach("ctrl-3", 0, Role::Controller, true);
@@ -156,8 +148,7 @@ void testAuthorityLifecycleAndRoles()
     bool oldChanged = false;
     AuthorityEvent ev;
     while (c1.subscription->tryPop(&ev)) {
-        if (ev.kind == AuthorityEvent::Kind::ControllerChanged && !ev.ours)
-            oldChanged = true;
+        if (ev.kind == AuthorityEvent::Kind::ControllerChanged && !ev.ours) oldChanged = true;
     }
     check(oldChanged, "takeover notifies old controller ControllerChanged(ours=false)");
 
@@ -173,8 +164,7 @@ void testAuthorityLifecycleAndRoles()
                 output.append(ev.bytes.begin(), ev.bytes.end());
             }
             if (ev.kind == AuthorityEvent::Kind::ReplayComplete) gotReplay = true;
-            if (ev.kind == AuthorityEvent::Kind::Exited)
-                gotExit = true;
+            if (ev.kind == AuthorityEvent::Kind::Exited) gotExit = true;
         }
         pump(5);
     }
@@ -182,16 +172,15 @@ void testAuthorityLifecycleAndRoles()
     auto late = auth->attach("late-observer", auth->replayTail(), Role::Observer, false);
     bool lateExit = false;
     while (late.subscription->tryPop(&ev)) {
-        if (ev.kind == AuthorityEvent::Kind::Exited)
-            lateExit = true;
+        if (ev.kind == AuthorityEvent::Kind::Exited) lateExit = true;
     }
     check(lateExit, "attach after exit still delivers Exited with final state retained");
     auto snap = auth->snapshot();
     check(snap.info.status == ProcessStatusKind::Exited && snap.info.exit_code == 0,
-        "process info retained Exited(0)");
-    check(snap.text.find("hello") != std::string::npos
-            && snap.text.find("world") != std::string::npos,
-        "snapshot plain text retained");
+          "process info retained Exited(0)");
+    check(snap.text.find("hello") != std::string::npos &&
+              snap.text.find("world") != std::string::npos,
+          "snapshot plain text retained");
     check(!snap.checkpoint.empty(), "checkpoint VT bytes present");
     auto rows = auth->readRows(1);
     check(!rows.empty() && rows.back().find("world") != std::string::npos, "readRows tail");
@@ -209,24 +198,29 @@ void testAuthorityLifecycleAndRoles()
     check(!TerminalService::instance().remove(handle.id, 0), "remove idempotent second");
 }
 
-void testSessionViewFlow()
-{
+void testSessionViewFlow() {
     TerminalService::instance().resetForTests();
     auto *s = new TerminalSession();
     bool started = false, exited = false;
     int code = -1;
     QObject::connect(s, &TerminalSession::started, [&] { started = true; });
-    QObject::connect(s, &TerminalSession::exited, [&](int c) { exited = true; code = c; });
+    QObject::connect(s, &TerminalSession::exited, [&](int c) {
+        exited = true;
+        code = c;
+    });
     s->setOwnerKey("view-owner");
     QStringList args;
     args << "-c" << "printf 'abc\\r\\ndef'; sleep 0.2";
     s->start("/bin/sh", "/tmp", {}, 50, 12, args);
     check(waitUntil([&] { return started; }, 4000), "session started signal");
-    check(waitUntil([&] {
-        auto snap = s->snapshot();
-        return snap && snapshotText(*snap).find("abc") != std::string::npos
-            && snapshotText(*snap).find("def") != std::string::npos;
-    }, 4000), "view snapshot receives replay output");
+    check(waitUntil(
+              [&] {
+                  auto snap = s->snapshot();
+                  return snap && snapshotText(*snap).find("abc") != std::string::npos &&
+                         snapshotText(*snap).find("def") != std::string::npos;
+              },
+              4000),
+          "view snapshot receives replay output");
     auto snap = s->snapshot();
     check(snap && snap->cols == 50 && snap->rows == 12, "snapshot canonical dims");
     // selection/find on view
@@ -237,21 +231,20 @@ void testSessionViewFlow()
     check(!s->hasSelection(), "view clearSelection");
     // keyboard/mouse encode via view (PTY echo) tested in input_test; here ensure methods safe
     s->sendFocus(true);
-    s->sendMouse(GHOSTTY_MOUSE_ACTION_MOTION, GHOSTTY_MOUSE_BUTTON_UNKNOWN, 0,
-        QPointF(4, 4), QSizeF(400, 240), QSizeF(8, 18));
+    s->sendMouse(GHOSTTY_MOUSE_ACTION_MOTION, GHOSTTY_MOUSE_BUTTON_UNKNOWN, 0, QPointF(4, 4),
+                 QSizeF(400, 240), QSizeF(8, 18));
     check(!s->sendMouseWheel(true, 0, QPointF(4, 4), QSizeF(400, 240), QSizeF(8, 18)),
-        "wheel without tracking returns false");
+          "wheel without tracking returns false");
     check(waitUntil([&] { return exited; }, 5000), "session exited signal");
     check(code == 0, "exit code 0");
     check(s->status().kind == SessionStatusKind::Exited, "session status Exited");
     auto finalSnap = s->snapshot();
     check(finalSnap && snapshotText(*finalSnap).find("abc") != std::string::npos,
-        "final snapshot available after exited");
+          "final snapshot available after exited");
     delete s;
 }
 
-void testSessionInteractiveAndResize()
-{
+void testSessionInteractiveAndResize() {
     TerminalService::instance().resetForTests();
     auto *s = new TerminalSession();
     bool started = false, exited = false;
@@ -263,16 +256,22 @@ void testSessionInteractiveAndResize()
     check(waitUntil([&] { return started; }, 4000), "interactive started");
     pump(100);
     s->write(QByteArrayLiteral("printf '\\033[31mcolor\\033[0m'\r"));
-    check(waitUntil([&] {
-        auto snap = s->snapshot();
-        return snap && snapshotText(*snap).find("color") != std::string::npos;
-    }, 4000), "interactive input/output");
+    check(waitUntil(
+              [&] {
+                  auto snap = s->snapshot();
+                  return snap && snapshotText(*snap).find("color") != std::string::npos;
+              },
+              4000),
+          "interactive input/output");
     // programmatic resize CSI 8 ; rows ; cols t → canonical size
     s->write(QByteArrayLiteral("printf '\\033[8;20;70t'\r"));
-    check(waitUntil([&] {
-        auto snap = s->snapshot();
-        return snap && snap->cols == 70 && snap->rows == 20;
-    }, 4000), "CSI 8t canonical resize reflected in view snapshot");
+    check(waitUntil(
+              [&] {
+                  auto snap = s->snapshot();
+                  return snap && snap->cols == 70 && snap->rows == 20;
+              },
+              4000),
+          "CSI 8t canonical resize reflected in view snapshot");
 
     // authority query ownership: DA VT520 answered once by authority
     // 程序输出查询并由 sleep 占住前台（避免交互 shell 的 line editor 吃掉
@@ -280,7 +279,8 @@ void testSessionInteractiveAndResize()
     s->write(QByteArrayLiteral("printf '\\033[c'; sleep 0.5\r"));
     bool daOk = false;
     {
-        QElapsedTimer dt; dt.start();
+        QElapsedTimer dt;
+        dt.start();
         while (dt.elapsed() < 2500) {
             if (auto snap = s->snapshot()) {
                 if (snapshotText(*snap).find("?65;22c") != std::string::npos) {
@@ -296,20 +296,19 @@ void testSessionInteractiveAndResize()
     pump(150);
     const std::string after = snapshotText(*s->snapshot());
     size_t first = after.find("?65;22c");
-    size_t second = first == std::string::npos ? std::string::npos
-                                               : after.find("?65;22c", first + 1);
+    size_t second =
+        first == std::string::npos ? std::string::npos : after.find("?65;22c", first + 1);
     check(first != std::string::npos && second == std::string::npos,
-        "DA reply not duplicated by view VT");
+          "DA reply not duplicated by view VT");
     s->write(QByteArrayLiteral("\x04"));
     s->terminate(300);
     check(waitUntil([&] { return exited; }, 5000), "interactive terminate -> exited");
     delete s;
 }
 
-} // namespace
+}  // namespace
 
-int main(int argc, char **argv)
-{
+int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     testVtSnapshotAndTheme();
     testAuthorityLifecycleAndRoles();

@@ -14,15 +14,15 @@
 // 施加 rlimits + 平台沙箱（macOS seatbelt / Linux seccomp+landlock），并把落地
 // 报表随 ready 帧回核心；详见 sandbox.h。多文件相对 import 在 M7-a 不支持
 // （loader 只认 engine:*）。
+#include <fcntl.h>
 #include <signal.h>
 #include <unistd.h>
 
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
-#include <fcntl.h>
-#include <cerrno>
 #include <cstring>
 #include <format>
 #include <fstream>
@@ -31,12 +31,12 @@
 #include <string_view>
 #include <vector>
 
+#include "harness/boundary/ffi.h"
 #include "harness/boundary/qjs.h"
 #include "harness/plugin/ipc.h"
 #include "harness/plugin/json_wire.h"
 #include "harness/plugin/sandbox.h"
 #include "quickjs.h"
-#include "harness/boundary/ffi.h"
 
 namespace {
 
@@ -70,18 +70,18 @@ struct HostState {
     std::vector<std::unique_ptr<AwaitState>> awaits;
 };
 
-int OnInterrupt(JSContext*, void* opaque) {
-    const auto* state = static_cast<const HostState*>(opaque);
+int OnInterrupt(JSContext *, void *opaque) {
+    const auto *state = static_cast<const HostState *>(opaque);
     return std::chrono::steady_clock::now() > state->deadline ? 1 : 0;
 }
 
-std::string ExceptionText(JSContext* ctx) {
+std::string ExceptionText(JSContext *ctx) {
     JSValue exception = JS_GetException(ctx);
     std::string text;
     if (JS_IsError(exception)) {
         JSValue message = JS_GetPropertyStr(ctx, exception, "message");
         if (JS_IsString(message)) {
-            const char* raw = JS_ToCString(ctx, message);
+            const char *raw = JS_ToCString(ctx, message);
             if (raw != nullptr) {
                 text = raw;
                 JS_FreeCString(ctx, raw);
@@ -90,7 +90,7 @@ std::string ExceptionText(JSContext* ctx) {
         JS_FreeValue(ctx, message);
     }
     if (text.empty()) {
-        const char* raw = JS_ToCString(ctx, exception);
+        const char *raw = JS_ToCString(ctx, exception);
         if (raw != nullptr) {
             text = raw;
             JS_FreeCString(ctx, raw);
@@ -101,7 +101,7 @@ std::string ExceptionText(JSContext* ctx) {
 }
 
 // JS 值 → JSON 文本（JSON.stringify；undefined/不可 stringify 的顶层 → null）。
-std::expected<std::string, std::string> Stringify(JSContext* ctx, JSValueConst value) {
+std::expected<std::string, std::string> Stringify(JSContext *ctx, JSValueConst value) {
     if (JS_IsUndefined(value)) return std::string("null");
     JSValue global = JS_GetGlobalObject(ctx);
     JSValue json = JS_GetPropertyStr(ctx, global, "JSON");
@@ -114,7 +114,7 @@ std::expected<std::string, std::string> Stringify(JSContext* ctx, JSValueConst v
         out = std::string("null");
     } else {
         std::size_t length = 0;
-        const char* text = JS_ToCStringLen(ctx, &length, result);
+        const char *text = JS_ToCStringLen(ctx, &length, result);
         if (text != nullptr) {
             out = std::string(text, length);
             JS_FreeCString(ctx, text);
@@ -129,25 +129,24 @@ std::expected<std::string, std::string> Stringify(JSContext* ctx, JSValueConst v
     return out;
 }
 
-JSValue JsonToJs(JSContext* ctx, const JsonValue& value) {
+JSValue JsonToJs(JSContext *ctx, const JsonValue &value) {
     if (value.is_null()) return JS_NULL;
     if (value.is_bool()) return JS_NewBool(ctx, value.as_bool());
     if (value.is_number()) {
         const double number = value.as_number();
-        if (std::isfinite(number) && number == std::trunc(number) &&
-            std::abs(number) <= 9.0e15)
+        if (std::isfinite(number) && number == std::trunc(number) && std::abs(number) <= 9.0e15)
             return JS_NewInt64(ctx, static_cast<std::int64_t>(number));
         return JS_NewFloat64(ctx, number);
     }
     if (value.is_string()) {
-        const std::string* text = value.as_string();
+        const std::string *text = value.as_string();
         return JS_NewStringLen(ctx, text->data(), text->size());
     }
     if (value.is_array()) {
         JSValue array = JS_NewArray(ctx);
         if (JS_IsException(array)) return array;
         std::uint32_t index = 0;
-        for (const auto& item : *value.as_array()) {
+        for (const auto &item : *value.as_array()) {
             JSValue converted = JsonToJs(ctx, item);
             if (JS_IsException(converted)) {
                 JS_FreeValue(ctx, array);
@@ -162,7 +161,7 @@ JSValue JsonToJs(JSContext* ctx, const JsonValue& value) {
     }
     JSValue object = JS_NewObject(ctx);
     if (JS_IsException(object)) return object;
-    for (const auto& [key, item] : *value.as_object()) {
+    for (const auto &[key, item] : *value.as_object()) {
         JSValue converted = JsonToJs(ctx, item);
         if (JS_IsException(converted)) {
             JS_FreeValue(ctx, object);
@@ -177,11 +176,11 @@ JSValue JsonToJs(JSContext* ctx, const JsonValue& value) {
 }
 
 // Promise 回调：通过 func_data[0] 的 int64 找回 AwaitState。
-JSValue AwaitResolve(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv, int,
-                     JSValueConst* func_data) {
+JSValue AwaitResolve(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv, int,
+                     JSValueConst *func_data) {
     std::int64_t raw = 0;
     JS_ToInt64(ctx, &raw, func_data[0]);  // 指针经 JS_NewInt64 存（<2^53 精确），用 ToInt64 取回
-    auto* state = harness::boundary::ffi::fromToken<AwaitState>(raw);
+    auto *state = harness::boundary::ffi::fromToken<AwaitState>(raw);
     if (!state->done) {
         state->done = true;
         state->value = argc > 0 ? JS_DupValue(ctx, argv[0]) : JS_UNDEFINED;
@@ -189,16 +188,16 @@ JSValue AwaitResolve(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv,
     return JS_UNDEFINED;
 }
 
-JSValue AwaitReject(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv, int,
-                    JSValueConst* func_data) {
+JSValue AwaitReject(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv, int,
+                    JSValueConst *func_data) {
     std::int64_t raw = 0;
     JS_ToInt64(ctx, &raw, func_data[0]);  // 指针经 JS_NewInt64 存（<2^53 精确），用 ToInt64 取回
-    auto* state = harness::boundary::ffi::fromToken<AwaitState>(raw);
+    auto *state = harness::boundary::ffi::fromToken<AwaitState>(raw);
     if (!state->done) {
         state->done = true;
         state->failed = true;
         if (argc > 0) {
-            const char* reason = JS_ToCString(ctx, argv[0]);
+            const char *reason = JS_ToCString(ctx, argv[0]);
             if (reason != nullptr) {
                 state->error = reason;
                 JS_FreeCString(ctx, reason);
@@ -211,9 +210,9 @@ JSValue AwaitReject(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv, 
 
 // 等 Promise 落定（必要时泵微任务）。非 thenable 直接复制值。
 // 成功时 *resolved 接管一个 owned 引用（调用方 Free）。
-bool AwaitSettled(JSContext* ctx, HostState* hostPtr, JSValueConst value, JSValue* resolved,
-                  std::string* error) {
-    auto& host = *hostPtr;
+bool AwaitSettled(JSContext *ctx, HostState *hostPtr, JSValueConst value, JSValue *resolved,
+                  std::string *error) {
+    auto &host = *hostPtr;
     JSValue probe = JS_GetPropertyStr(ctx, value, "then");
     const bool thenable = JS_IsFunction(ctx, probe);
     JS_FreeValue(ctx, probe);
@@ -223,7 +222,7 @@ bool AwaitSettled(JSContext* ctx, HostState* hostPtr, JSValueConst value, JSValu
     }
 
     auto holder = std::make_unique<AwaitState>();
-    AwaitState* state = holder.get();
+    AwaitState *state = holder.get();
     JSValue data = JS_NewInt64(ctx, harness::boundary::ffi::toToken(state));
     JSValue resolve = JS_NewCFunctionData(ctx, AwaitResolve, 1, 0, 1, &data);
     JSValue reject = JS_NewCFunctionData(ctx, AwaitReject, 1, 0, 1, &data);
@@ -247,10 +246,10 @@ bool AwaitSettled(JSContext* ctx, HostState* hostPtr, JSValueConst value, JSValu
     }
     JS_FreeValue(ctx, call);
 
-    JSRuntime* rt = JS_GetRuntime(ctx);
+    JSRuntime *rt = JS_GetRuntime(ctx);
     std::size_t pumps = 0;
     while (!state->done) {
-        JSContext* job_ctx = nullptr;
+        JSContext *job_ctx = nullptr;
         const int rc = JS_ExecutePendingJob(rt, &job_ctx);
         if (rc == 0) break;
         if (rc < 0) {  // 清掉 job 级异常（promise 反应已按 rejection 语义走 reject 回调）
@@ -286,9 +285,9 @@ bool AwaitSettled(JSContext* ctx, HostState* hostPtr, JSValueConst value, JSValu
 // ---- IPC 客户端：同步请求/响应（宿主单线程，block 等回包是预期行为）----
 enum class RpcStatus { Ok, Error, Disconnected };
 
-RpcStatus RpcCall(HostState* hostPtr, std::string_view method, JsonValue params, JsonValue* result,
-                  std::string* error) {
-    auto& host = *hostPtr;
+RpcStatus RpcCall(HostState *hostPtr, std::string_view method, JsonValue params, JsonValue *result,
+                  std::string *error) {
+    auto &host = *hostPtr;
     JsonValue request;
     const auto request_id = host.next_id++;
     request.Set("id", JsonValue(static_cast<double>(request_id)));
@@ -314,9 +313,9 @@ RpcStatus RpcCall(HostState* hostPtr, std::string_view method, JsonValue params,
             *error = "protocol error: " + parsed.error();
             return RpcStatus::Disconnected;
         }
-        const JsonValue& frame = *parsed;
-        const JsonValue* method_field = frame.Find("method");
-        const JsonValue* id_field = frame.Find("id");
+        const JsonValue &frame = *parsed;
+        const JsonValue *method_field = frame.Find("method");
+        const JsonValue *id_field = frame.Find("id");
         if (method_field != nullptr) {
             // 核心等待能力回包期间不应发起反向调用（CallPlugin 已在核心侧串行化）。
             if (id_field != nullptr && id_field->is_number()) {
@@ -325,8 +324,7 @@ RpcStatus RpcCall(HostState* hostPtr, std::string_view method, JsonValue params,
                 busy.Set("error", JsonValue("plugin busy: executing an engine call"));
                 std::string ignored;
                 (void)harness::plugin::WriteFrame(host.fd, busy.Dump(), &ignored);
-            } else if (method_field->is_string() &&
-                       *method_field->as_string() == "shutdown") {
+            } else if (method_field->is_string() && *method_field->as_string() == "shutdown") {
                 host.shutdown = true;
                 *error = "shutdown requested";
                 return RpcStatus::Disconnected;
@@ -340,18 +338,18 @@ RpcStatus RpcCall(HostState* hostPtr, std::string_view method, JsonValue params,
         }
         if (static_cast<std::uint64_t>(id_field->as_int64()) != request_id)
             continue;  // 迟到/无关回包
-        if (const JsonValue* failure = frame.Find("error")) {
+        if (const JsonValue *failure = frame.Find("error")) {
             *error = failure->is_string() ? *failure->as_string() : failure->Dump();
             return RpcStatus::Error;
         }
-        const JsonValue* value = frame.Find("result");
+        const JsonValue *value = frame.Find("result");
         *result = value != nullptr ? *value : JsonValue(nullptr);
         return RpcStatus::Ok;
     }
 }
 
-JSValue CapabilityCall(JSContext* ctx, const char* method, JsonValue params) {
-    auto* host = harness::boundary::quickjs::contextOpaque<HostState>(ctx);
+JSValue CapabilityCall(JSContext *ctx, const char *method, JsonValue params) {
+    auto *host = harness::boundary::quickjs::contextOpaque<HostState>(ctx);
     JsonValue result;
     std::string error;
     const RpcStatus status = RpcCall(host, method, std::move(params), &result, &error);
@@ -360,9 +358,9 @@ JSValue CapabilityCall(JSContext* ctx, const char* method, JsonValue params) {
 }
 
 // ---- engine:fs（全部经 RPC 由核心代做，宿主进程本身无文件系统能力）----
-JSValue FsReadFile(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+JSValue FsReadFile(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
     if (argc < 1) return JS_ThrowTypeError(ctx, "read_file(path, offset?, limit?) required");
-    const char* path = JS_ToCString(ctx, argv[0]);
+    const char *path = JS_ToCString(ctx, argv[0]);
     if (path == nullptr) return JS_EXCEPTION;
     JsonValue params;
     params.Set("path", JsonValue(path));
@@ -380,12 +378,12 @@ JSValue FsReadFile(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     return CapabilityCall(ctx, "engine:fs.read_file", std::move(params));
 }
 
-JSValue FsWriteFile(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+JSValue FsWriteFile(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
     if (argc < 2) return JS_ThrowTypeError(ctx, "write_file(path, content) required");
-    const char* path = JS_ToCString(ctx, argv[0]);
+    const char *path = JS_ToCString(ctx, argv[0]);
     if (path == nullptr) return JS_EXCEPTION;
     std::size_t length = 0;
-    const char* content = JS_ToCStringLen(ctx, &length, argv[1]);
+    const char *content = JS_ToCStringLen(ctx, &length, argv[1]);
     if (content == nullptr) {
         JS_FreeCString(ctx, path);
         return JS_EXCEPTION;
@@ -398,9 +396,9 @@ JSValue FsWriteFile(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) 
     return CapabilityCall(ctx, "engine:fs.write_file", std::move(params));
 }
 
-JSValue FsExists(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+JSValue FsExists(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
     if (argc < 1) return JS_ThrowTypeError(ctx, "exists(path) required");
-    const char* path = JS_ToCString(ctx, argv[0]);
+    const char *path = JS_ToCString(ctx, argv[0]);
     if (path == nullptr) return JS_EXCEPTION;
     JsonValue params;
     params.Set("path", JsonValue(path));
@@ -408,9 +406,9 @@ JSValue FsExists(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     return CapabilityCall(ctx, "engine:fs.exists", std::move(params));
 }
 
-JSValue FsListDir(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+JSValue FsListDir(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
     if (argc < 1) return JS_ThrowTypeError(ctx, "list_dir(path) required");
-    const char* path = JS_ToCString(ctx, argv[0]);
+    const char *path = JS_ToCString(ctx, argv[0]);
     if (path == nullptr) return JS_EXCEPTION;
     JsonValue params;
     params.Set("path", JsonValue(path));
@@ -419,12 +417,12 @@ JSValue FsListDir(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
 }
 
 // ---- engine:runtime（日志/事件同样回核心：宿主 stdout/stderr 不是业务出口）----
-JSValue RtLog(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+JSValue RtLog(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
     JsonValue params;
     // level/message 都以文本表达（message 非字符串时走 JSON.stringify），核心侧记录。
     std::string level = "info";
     if (argc > 0) {
-        const char* raw = JS_ToCString(ctx, argv[0]);
+        const char *raw = JS_ToCString(ctx, argv[0]);
         if (raw == nullptr) return JS_EXCEPTION;
         level = raw;
         JS_FreeCString(ctx, raw);
@@ -440,9 +438,9 @@ JSValue RtLog(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     return CapabilityCall(ctx, "engine:runtime.log", std::move(params));
 }
 
-JSValue RtEmit(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+JSValue RtEmit(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
     if (argc < 1) return JS_ThrowTypeError(ctx, "emit(type, payload?) required");
-    const char* raw_type = JS_ToCString(ctx, argv[0]);
+    const char *raw_type = JS_ToCString(ctx, argv[0]);
     if (raw_type == nullptr) return JS_EXCEPTION;
     std::string type = raw_type;
     JS_FreeCString(ctx, raw_type);
@@ -461,19 +459,17 @@ JSValue RtEmit(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
 }
 
 // ---- 模块注册：只有 RPC 代理模块，没有任何原生能力 ----
-int FsModuleInit(JSContext* ctx, JSModuleDef* module) {
-    JS_SetModuleExport(ctx, module, "read_file",
-                       JS_NewCFunction(ctx, FsReadFile, "read_file", 3));
+int FsModuleInit(JSContext *ctx, JSModuleDef *module) {
+    JS_SetModuleExport(ctx, module, "read_file", JS_NewCFunction(ctx, FsReadFile, "read_file", 3));
     JS_SetModuleExport(ctx, module, "write_file",
                        JS_NewCFunction(ctx, FsWriteFile, "write_file", 2));
     JS_SetModuleExport(ctx, module, "exists", JS_NewCFunction(ctx, FsExists, "exists", 1));
-    JS_SetModuleExport(ctx, module, "list_dir",
-                       JS_NewCFunction(ctx, FsListDir, "list_dir", 1));
+    JS_SetModuleExport(ctx, module, "list_dir", JS_NewCFunction(ctx, FsListDir, "list_dir", 1));
     return 0;
 }
 
-JSModuleDef* LoadFsModule(JSContext* ctx, const char* name) {
-    JSModuleDef* module = JS_NewCModule(ctx, name, FsModuleInit);
+JSModuleDef *LoadFsModule(JSContext *ctx, const char *name) {
+    JSModuleDef *module = JS_NewCModule(ctx, name, FsModuleInit);
     if (module == nullptr) return nullptr;
     JS_AddModuleExport(ctx, module, "read_file");
     JS_AddModuleExport(ctx, module, "write_file");
@@ -482,25 +478,25 @@ JSModuleDef* LoadFsModule(JSContext* ctx, const char* name) {
     return module;
 }
 
-int RuntimeModuleInit(JSContext* ctx, JSModuleDef* module) {
+int RuntimeModuleInit(JSContext *ctx, JSModuleDef *module) {
     JS_SetModuleExport(ctx, module, "log", JS_NewCFunction(ctx, RtLog, "log", 2));
     JS_SetModuleExport(ctx, module, "emit", JS_NewCFunction(ctx, RtEmit, "emit", 2));
     return 0;
 }
 
-JSModuleDef* LoadRuntimeModule(JSContext* ctx, const char* name) {
-    JSModuleDef* module = JS_NewCModule(ctx, name, RuntimeModuleInit);
+JSModuleDef *LoadRuntimeModule(JSContext *ctx, const char *name) {
+    JSModuleDef *module = JS_NewCModule(ctx, name, RuntimeModuleInit);
     if (module == nullptr) return nullptr;
     JS_AddModuleExport(ctx, module, "log");
     JS_AddModuleExport(ctx, module, "emit");
     return module;
 }
 
-char* NormalizeModule(JSContext* ctx, const char*, const char* name, void*) {
+char *NormalizeModule(JSContext *ctx, const char *, const char *name, void *) {
     return js_strdup(ctx, name);
 }
 
-JSModuleDef* LoadModule(JSContext* ctx, const char* name, void*) {
+JSModuleDef *LoadModule(JSContext *ctx, const char *name, void *) {
     if (std::strcmp(name, "engine:fs") == 0) return LoadFsModule(ctx, name);
     if (std::strcmp(name, "engine:runtime") == 0) return LoadRuntimeModule(ctx, name);
     // 其它模块（含本地相对 import）在 M7-a 不向插件开放。
@@ -510,7 +506,7 @@ JSModuleDef* LoadModule(JSContext* ctx, const char* name, void*) {
 
 // 白名单 intrinsic 基线（与 src/harness/worker.cpp InstallAgentIntrinsics 同构，
 // 固定 profile 防漏装；此处是独立最小进程，故不共享内部实现）。
-void InstallPluginIntrinsics(JSContext* ctx) {
+void InstallPluginIntrinsics(JSContext *ctx) {
     JS_AddIntrinsicBaseObjects(ctx);  // 必须最先（会安装全局 eval，稍后中和）
     JS_AddIntrinsicDate(ctx);
     JS_AddIntrinsicRegExp(ctx);
@@ -523,7 +519,7 @@ void InstallPluginIntrinsics(JSContext* ctx) {
     JS_AddIntrinsicEval(ctx);
 }
 
-bool ReadSourceFile(const std::string& path, std::string* source, std::string* error) {
+bool ReadSourceFile(const std::string &path, std::string *source, std::string *error) {
     std::ifstream file(path, std::ios::binary);
     if (!file) {
         *error = std::format("cannot open plugin source {}: {}", path, std::strerror(errno));
@@ -545,14 +541,14 @@ bool ReadSourceFile(const std::string& path, std::string* source, std::string* e
 }
 
 // ---- 帧写出工具 ----
-void SendFrame(HostState* hostPtr, const JsonValue& frame) {
-    auto& host = *hostPtr;
+void SendFrame(HostState *hostPtr, const JsonValue &frame) {
+    auto &host = *hostPtr;
     std::string error;
     if (!harness::plugin::WriteFrame(host.fd, frame.Dump(), &error)) host.disconnected = true;
 }
 
-void SendLoadError(HostState* hostPtr, std::string_view message) {
-    auto& host = *hostPtr;
+void SendLoadError(HostState *hostPtr, std::string_view message) {
+    auto &host = *hostPtr;
     JsonValue params;
     params.Set("message", JsonValue(std::string(message)));
     JsonValue frame;
@@ -561,8 +557,8 @@ void SendLoadError(HostState* hostPtr, std::string_view message) {
     SendFrame(&host, frame);
 }
 
-void ReplyResult(HostState* hostPtr, std::int64_t id, std::string_view result_json) {
-    auto& host = *hostPtr;
+void ReplyResult(HostState *hostPtr, std::int64_t id, std::string_view result_json) {
+    auto &host = *hostPtr;
     auto parsed = JsonValue::Parse(result_json);
     JsonValue frame;
     frame.Set("id", JsonValue(static_cast<double>(id)));
@@ -570,8 +566,8 @@ void ReplyResult(HostState* hostPtr, std::int64_t id, std::string_view result_js
     SendFrame(&host, frame);
 }
 
-void ReplyError(HostState* hostPtr, std::int64_t id, std::string_view error) {
-    auto& host = *hostPtr;
+void ReplyError(HostState *hostPtr, std::int64_t id, std::string_view error) {
+    auto &host = *hostPtr;
     JsonValue frame;
     frame.Set("id", JsonValue(static_cast<double>(id)));
     frame.Set("error", JsonValue(std::string(error)));
@@ -582,9 +578,9 @@ void ReplyError(HostState* hostPtr, std::int64_t id, std::string_view error) {
 // 含 TLA）→ 泵微任务直到落定 → 取命名空间作为 CallPlugin 的导出表。
 // source 由 main 在 OS 沙箱施加前读入（入口路径来自可信核心 argv，非插件输入），
 // 因此这里的求值只面对内存中的不可信文本，宿主不需要任何残留 fs 入口。
-bool LoadPluginSource(JSContext* ctx, HostState* hostPtr, const std::string& entry,
-                      const std::string& source, std::string* error) {
-    auto& host = *hostPtr;
+bool LoadPluginSource(JSContext *ctx, HostState *hostPtr, const std::string &entry,
+                      const std::string &source, std::string *error) {
+    auto &host = *hostPtr;
     host.deadline = std::chrono::steady_clock::now() + host.wall;
     JSValue compiled = JS_Eval(ctx, source.c_str(), source.size(), entry.c_str(),
                                JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
@@ -597,7 +593,7 @@ bool LoadPluginSource(JSContext* ctx, HostState* hostPtr, const std::string& ent
         *error = "plugin entry is not an ES module";
         return false;
     }
-    auto* module = static_cast<JSModuleDef*>(JS_VALUE_GET_PTR(compiled));
+    auto *module = static_cast<JSModuleDef *>(JS_VALUE_GET_PTR(compiled));
     JSValue evaluated = JS_EvalFunction(ctx, compiled);  // 所有权移交
     if (JS_IsException(evaluated)) {
         *error = ExceptionText(ctx);
@@ -624,16 +620,16 @@ bool LoadPluginSource(JSContext* ctx, HostState* hostPtr, const std::string& ent
     return true;
 }
 
-void SendReady(JSContext* ctx, HostState* hostPtr) {
-    auto& host = *hostPtr;
+void SendReady(JSContext *ctx, HostState *hostPtr) {
+    auto &host = *hostPtr;
     JsonValue::Array exports;
     if (!JS_IsUndefined(host.module_ns)) {
-        JSPropertyEnum* table = nullptr;
+        JSPropertyEnum *table = nullptr;
         std::uint32_t count = 0;
         if (JS_GetOwnPropertyNames(ctx, &table, &count, host.module_ns,
                                    JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY) == 0) {
             for (std::uint32_t i = 0; i < count; ++i) {
-                const char* name = JS_AtomToCString(ctx, table[i].atom);
+                const char *name = JS_AtomToCString(ctx, table[i].atom);
                 if (name == nullptr) continue;
                 // 只上报可调用函数：CallPlugin 的唯一合法目标（工具发现也依赖这一语义）。
                 JSValue value = JS_GetPropertyStr(ctx, host.module_ns, name);
@@ -658,10 +654,10 @@ void SendReady(JSContext* ctx, HostState* hostPtr) {
 }
 
 // 核心 → 插件：调用导出的函数（参数 JSON 数组，返回值 JSON 文本）。
-void HandleCall(JSContext* ctx, HostState* hostPtr, std::int64_t id, const JsonValue& params) {
-    auto& host = *hostPtr;
+void HandleCall(JSContext *ctx, HostState *hostPtr, std::int64_t id, const JsonValue &params) {
+    auto &host = *hostPtr;
     const std::string name = params.GetString("name");
-    const JsonValue* args = params.Find("args");
+    const JsonValue *args = params.Find("args");
     if (name.empty() || args == nullptr || !args->is_array()) {
         ReplyError(&host, id, "call: name (string) and args (array) required");
         return;
@@ -678,7 +674,7 @@ void HandleCall(JSContext* ctx, HostState* hostPtr, std::int64_t id, const JsonV
     }
     std::vector<JSValue> argv;
     argv.reserve(args->as_array()->size());
-    for (const auto& item : *args->as_array()) {
+    for (const auto &item : *args->as_array()) {
         JSValue value = JsonToJs(ctx, item);
         if (JS_IsException(value)) {
             for (JSValue arg : argv) JS_FreeValue(ctx, arg);
@@ -717,8 +713,8 @@ void HandleCall(JSContext* ctx, HostState* hostPtr, std::int64_t id, const JsonV
     ReplyResult(&host, id, *json);
 }
 
-void Serve(JSContext* ctx, HostState* hostPtr) {
-    auto& host = *hostPtr;
+void Serve(JSContext *ctx, HostState *hostPtr) {
+    auto &host = *hostPtr;
     while (!host.shutdown && !host.disconnected) {
         std::string text;
         std::string error;
@@ -726,11 +722,11 @@ void Serve(JSContext* ctx, HostState* hostPtr) {
         if (status != FrameStatus::Ok) return;
         auto parsed = JsonValue::Parse(text);
         if (!parsed) return;
-        const JsonValue& frame = *parsed;
-        const JsonValue* method = frame.Find("method");
-        const JsonValue* id = frame.Find("id");
+        const JsonValue &frame = *parsed;
+        const JsonValue *method = frame.Find("method");
+        const JsonValue *id = frame.Find("id");
         if (method == nullptr || !method->is_string()) continue;  // 迟到回包无意义
-        const std::string& name = *method->as_string();
+        const std::string &name = *method->as_string();
         if (id == nullptr) {
             if (name == "shutdown") {
                 host.shutdown = true;
@@ -748,9 +744,9 @@ void Serve(JSContext* ctx, HostState* hostPtr) {
 }
 
 // 正常退出：先释放 C 侧持有的 JSValue，再释放 context/runtime（Debug 下无 GC 泄漏）。
-void CleanupRuntime(JSContext* ctx, JSRuntime* rt, HostState* hostPtr) {
-    auto& host = *hostPtr;
-    for (auto& await : host.awaits) {
+void CleanupRuntime(JSContext *ctx, JSRuntime *rt, HostState *hostPtr) {
+    auto &host = *hostPtr;
+    for (auto &await : host.awaits) {
         if (!JS_IsUndefined(await->value)) JS_FreeValue(ctx, await->value);
         await->value = JS_UNDEFINED;
     }
@@ -762,7 +758,7 @@ void CleanupRuntime(JSContext* ctx, JSRuntime* rt, HostState* hostPtr) {
     JS_FreeRuntime(rt);
 }
 
-bool ParseUnsigned(std::string_view text, std::uint64_t* out) {
+bool ParseUnsigned(std::string_view text, std::uint64_t *out) {
     if (text.empty()) return false;
     std::uint64_t value = 0;
     for (const char c : text) {
@@ -776,7 +772,7 @@ bool ParseUnsigned(std::string_view text, std::uint64_t* out) {
 
 }  // namespace
 
-int main(int argc, char** argv) {
+int main(int argc, char **argv) {
     if (argc < 3) {
         std::fprintf(stderr,
                      "usage: harness-plugin-host <ipc-fd> <entry.js> [--memory-mb N] "
@@ -819,7 +815,7 @@ int main(int argc, char** argv) {
     // 入口源码硬约束：宿主只做 JS_Eval，绝不 JS_ReadObject 不可信字节码。
     const auto dot = entry.rfind('.');
     std::string extension = dot == std::string::npos ? "" : entry.substr(dot);
-    for (char& c : extension)
+    for (char &c : extension)
         if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
     if (extension == ".qbc") {
         SendLoadError(&host, "bytecode entry is rejected for untrusted plugins");
@@ -842,7 +838,7 @@ int main(int argc, char** argv) {
         harness::plugin::ApplySandbox(memory_mb, wall_ms);
     host.sandbox_report = sandbox.ToJsonValue();
 
-    JSRuntime* rt = JS_NewRuntime();
+    JSRuntime *rt = JS_NewRuntime();
     if (rt == nullptr) {
         SendLoadError(&host, "cannot create plugin runtime");
         return 1;
@@ -851,7 +847,7 @@ int main(int argc, char** argv) {
     JS_SetMaxStackSize(rt, 1024 * 1024);
     JS_SetInterruptHandler(rt, OnInterrupt, &host);
 
-    JSContext* ctx = JS_NewContextRaw(rt);
+    JSContext *ctx = JS_NewContextRaw(rt);
     if (ctx == nullptr) {
         JS_FreeRuntime(rt);
         SendLoadError(&host, "cannot create plugin context");

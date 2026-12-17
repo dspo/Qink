@@ -3,8 +3,8 @@
 #include <algorithm>
 #include <cctype>
 #include <charconv>
-#include <cstring>
 #include <cstdlib>
+#include <cstring>
 #include <optional>
 #include <string_view>
 #include <unordered_set>
@@ -13,78 +13,64 @@ namespace TerminalLinks {
 
 namespace {
 
-std::optional<uint32_t> parseU32(std::string_view text)
-{
+std::optional<uint32_t> parseU32(std::string_view text) {
     uint32_t value = 0;
-    const auto [ptr, ec] =
-        std::from_chars(text.data(), text.data() + text.size(), value);
-    if (ec != std::errc{} || ptr != text.data() + text.size())
-        return std::nullopt;
+    const auto [ptr, ec] = std::from_chars(text.data(), text.data() + text.size(), value);
+    if (ec != std::errc{} || ptr != text.data() + text.size()) return std::nullopt;
     return value;
 }
 
-bool isUnicodeSpace(unsigned char c)
-{
+bool isUnicodeSpace(unsigned char c) {
     return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v';
 }
 
-std::string trimTrailing(const std::string &s, const char *chars)
-{
+std::string trimTrailing(const std::string &s, const char *chars) {
     size_t end = s.size();
-    while (end > 0 && std::strchr(chars, s[end - 1]))
-        --end;
+    while (end > 0 && std::strchr(chars, s[end - 1])) --end;
     return s.substr(0, end);
 }
 
-bool startsWithCI(const std::string &s, const std::string &prefix)
-{
-    if (s.size() < prefix.size())
-        return false;
+bool startsWithCI(const std::string &s, const std::string &prefix) {
+    if (s.size() < prefix.size()) return false;
     for (size_t i = 0; i < prefix.size(); ++i) {
-        if (std::tolower(static_cast<unsigned char>(s[i]))
-                != std::tolower(static_cast<unsigned char>(prefix[i])))
+        if (std::tolower(static_cast<unsigned char>(s[i])) !=
+            std::tolower(static_cast<unsigned char>(prefix[i])))
             return false;
     }
     return true;
 }
 
-struct LogicalLine
-{
+struct LogicalLine {
     std::string text;
-    std::vector<std::pair<uint16_t, uint16_t>> cells; // per char (col,row) (宽尾/多码点 cluster 多 char 同 cell)
+    std::vector<std::pair<uint16_t, uint16_t>>
+        cells;  // per char (col,row) (宽尾/多码点 cluster 多 char 同 cell)
     std::optional<size_t> at;
 };
 
-LogicalLine lineAt(const TerminalSnapshot &snap, uint16_t col, uint16_t row)
-{
+LogicalLine lineAt(const TerminalSnapshot &snap, uint16_t col, uint16_t row) {
     LogicalLine out;
-    if (row >= snap.screen_rows.size() || !snap.screen_rows[row])
-        return out;
+    if (row >= snap.screen_rows.size() || !snap.screen_rows[row]) return out;
     int first = row;
-    while (first > 0 && first < int(snap.screen_rows.size())
-            && first - 1 < int(snap.screen_rows.size())
-            && snap.screen_rows[size_t(first - 1)]
-            && snap.screen_rows[size_t(first - 1)]->wrapped)
+    while (first > 0 && first < int(snap.screen_rows.size()) &&
+           first - 1 < int(snap.screen_rows.size()) && snap.screen_rows[size_t(first - 1)] &&
+           snap.screen_rows[size_t(first - 1)]->wrapped)
         --first;
     int last = row;
-    while (last + 1 < int(snap.screen_rows.size()) && snap.screen_rows[size_t(last)]
-            && snap.screen_rows[size_t(last)]->wrapped)
+    while (last + 1 < int(snap.screen_rows.size()) && snap.screen_rows[size_t(last)] &&
+           snap.screen_rows[size_t(last)]->wrapped)
         ++last;
     std::optional<size_t> lastCharByte;
     for (int r = first; r <= last; ++r) {
         const auto &rp = snap.screen_rows[size_t(r)];
-        if (!rp)
-            continue;
+        if (!rp) continue;
         const TerminalRow &tr = *rp;
         for (size_t c = 0; c < tr.cells.size() && c < snap.cols; ++c) {
             const RenderedCell &cell = tr.cells[c];
             if (cell.flags.contains(CellFlags::WideSpacerTail)) {
-                if (r == row && int(c) == col)
-                    out.at = lastCharByte;
+                if (r == row && int(c) == col) out.at = lastCharByte;
                 continue;
             }
-            if (r == row && int(c) == col)
-                out.at = out.text.size();
+            if (r == row && int(c) == col) out.at = out.text.size();
             if (const auto ch = cell.grapheme.singleChar()) {
                 std::string s;
                 if (*ch < 0x80) {
@@ -128,80 +114,68 @@ LogicalLine lineAt(const TerminalSnapshot &snap, uint16_t col, uint16_t row)
         if (tr.wrapped) {
             const size_t used = std::min<size_t>(tr.cells.size(), snap.cols);
             for (size_t c = used; c < snap.cols; ++c) {
-                if (r == row && int(c) == col)
-                    out.at = out.text.size();
+                if (r == row && int(c) == col) out.at = out.text.size();
                 out.text.push_back(' ');
                 out.cells.emplace_back(uint16_t(c), uint16_t(r));
                 lastCharByte = out.text.size() - 1;
             }
         }
     }
-    if (row != uint16_t(last) && !snap.screen_rows[row])
-        return {};
+    if (row != uint16_t(last) && !snap.screen_rows[row]) return {};
     return out;
 }
 
-std::optional<std::pair<size_t, size_t>> tokenRange(const std::string &text, size_t at)
-{
-    if (at >= text.size())
-        return std::nullopt;
-    auto charAt = [&](size_t i) -> uint32_t {
-        return static_cast<unsigned char>(text[i]);
-    };
-    if (isTokenStop(charAt(at)))
-        return std::nullopt;
+std::optional<std::pair<size_t, size_t>> tokenRange(const std::string &text, size_t at) {
+    if (at >= text.size()) return std::nullopt;
+    auto charAt = [&](size_t i) -> uint32_t { return static_cast<unsigned char>(text[i]); };
+    if (isTokenStop(charAt(at))) return std::nullopt;
     size_t start = at;
-    while (start > 0 && !isTokenStop(charAt(start - 1)))
-        --start;
+    while (start > 0 && !isTokenStop(charAt(start - 1))) --start;
     size_t end = at;
-    while (end < text.size() && !isTokenStop(charAt(end)))
-        ++end;
-    while (start < end && (text[start] == '(' || text[start] == '[' || text[start] == '{'))
-        ++start;
-    if (start >= end || start > at)
-        return std::nullopt;
-    return std::pair { start, end };
+    while (end < text.size() && !isTokenStop(charAt(end))) ++end;
+    while (start < end && (text[start] == '(' || text[start] == '[' || text[start] == '{')) ++start;
+    if (start >= end || start > at) return std::nullopt;
+    return std::pair{start, end};
 }
 
-bool isNumericName(const std::string &p)
-{
-    if (p.empty())
-        return false;
+bool isNumericName(const std::string &p) {
+    if (p.empty()) return false;
     for (char raw : p) {
         const auto c = static_cast<unsigned char>(raw);
-        if (!std::isdigit(c) && c != '.')
-            return false;
+        if (!std::isdigit(c) && c != '.') return false;
     }
     return true;
 }
 
-std::string lowercaseHost(std::string host)
-{
-    for (char &c : host)
-        c = char(std::tolower(static_cast<unsigned char>(c)));
-    while (host.size() > 6 && host.ends_with(".local"))
-        host.resize(host.size() - 6);
+std::string lowercaseHost(std::string host) {
+    for (char &c : host) c = char(std::tolower(static_cast<unsigned char>(c)));
+    while (host.size() > 6 && host.ends_with(".local")) host.resize(host.size() - 6);
     return host;
 }
 
-bool isUnsafeDisplayChar(uint32_t cp)
-{
-    return cp <= 0x1F || (cp >= 0x7F && cp <= 0x9F) || cp == 0x061C
-        || (cp >= 0x200B && cp <= 0x200F) || (cp >= 0x202A && cp <= 0x202E)
-        || cp == 0x2060 || (cp >= 0x2066 && cp <= 0x2069) || cp == 0xFEFF;
+bool isUnsafeDisplayChar(uint32_t cp) {
+    return cp <= 0x1F || (cp >= 0x7F && cp <= 0x9F) || cp == 0x061C ||
+           (cp >= 0x200B && cp <= 0x200F) || (cp >= 0x202A && cp <= 0x202E) || cp == 0x2060 ||
+           (cp >= 0x2066 && cp <= 0x2069) || cp == 0xFEFF;
 }
 
-std::string stripUnsafeDisplay(const std::string &raw, bool *hadUnsafe)
-{
+std::string stripUnsafeDisplay(const std::string &raw, bool *hadUnsafe) {
     std::string out;
     *hadUnsafe = false;
     for (size_t i = 0; i < raw.size();) {
         const unsigned char c = static_cast<unsigned char>(raw[i]);
         uint32_t cp = c;
         size_t len = 1;
-        if ((c & 0xE0) == 0xC0 && i + 1 < raw.size()) { cp = c & 0x1F; len = 2; }
-        else if ((c & 0xF0) == 0xE0 && i + 2 < raw.size()) { cp = c & 0x0F; len = 3; }
-        else if ((c & 0xF8) == 0xF0 && i + 3 < raw.size()) { cp = c & 0x07; len = 4; }
+        if ((c & 0xE0) == 0xC0 && i + 1 < raw.size()) {
+            cp = c & 0x1F;
+            len = 2;
+        } else if ((c & 0xF0) == 0xE0 && i + 2 < raw.size()) {
+            cp = c & 0x0F;
+            len = 3;
+        } else if ((c & 0xF8) == 0xF0 && i + 3 < raw.size()) {
+            cp = c & 0x07;
+            len = 4;
+        }
         for (size_t k = 1; k < len; ++k)
             cp = (cp << 6) | (static_cast<unsigned char>(raw[i + k]) & 0x3F);
         if (isUnsafeDisplayChar(cp))
@@ -213,8 +187,7 @@ std::string stripUnsafeDisplay(const std::string &raw, bool *hadUnsafe)
     return out;
 }
 
-std::string capChars(const std::string &s, size_t maxChars, bool *truncated)
-{
+std::string capChars(const std::string &s, size_t maxChars, bool *truncated) {
     size_t count = 0;
     size_t i = 0;
     *truncated = false;
@@ -225,40 +198,36 @@ std::string capChars(const std::string &s, size_t maxChars, bool *truncated)
         }
         const unsigned char c = static_cast<unsigned char>(s[i]);
         size_t len = 1;
-        if ((c & 0xE0) == 0xC0) len = 2;
-        else if ((c & 0xF0) == 0xE0) len = 3;
-        else if ((c & 0xF8) == 0xF0) len = 4;
+        if ((c & 0xE0) == 0xC0)
+            len = 2;
+        else if ((c & 0xF0) == 0xE0)
+            len = 3;
+        else if ((c & 0xF8) == 0xF0)
+            len = 4;
         i += std::min(len, s.size() - i);
         ++count;
     }
-    if (truncated)
-        return s.substr(0, i) + "\xE2\x80\xA6";
+    if (truncated) return s.substr(0, i) + "\xE2\x80\xA6";
     return s;
 }
 
-} // namespace
+}  // namespace
 
-bool isTokenStop(uint32_t cp)
-{
+bool isTokenStop(uint32_t cp) {
     if (cp < 128) {
         const char c = char(cp);
-        if (isUnicodeSpace(static_cast<unsigned char>(c)))
-            return true;
+        if (isUnicodeSpace(static_cast<unsigned char>(c))) return true;
         return c == '"' || c == '\'' || c == '`' || c == '<' || c == '>' || c == '|';
     }
     return cp == 0x3000 || cp == 0x00A0;
 }
 
-bool looksLikePath(const std::string &path)
-{
-    if (path.empty() || path.size() > 1024)
-        return false;
-    if (path.find("://") != std::string::npos)
-        return false;
+bool looksLikePath(const std::string &path) {
+    if (path.empty() || path.size() > 1024) return false;
+    if (path.find("://") != std::string::npos) return false;
     const size_t slash = std::max(path.find_last_of('/'), path.find_last_of('\\'));
     const std::string name = slash == std::string::npos ? path : path.substr(slash + 1);
-    if (name.empty())
-        return false;
+    if (name.empty()) return false;
     bool hasExt = false;
     const size_t dot = name.rfind('.');
     if (dot != std::string::npos && dot > 0 && dot + 1 < name.size()) {
@@ -274,45 +243,39 @@ bool looksLikePath(const std::string &path)
             }
         }
     }
-    const bool separated = (path.find('/') != std::string::npos || path.find('\\') != std::string::npos)
-        && !name.empty();
+    const bool separated =
+        (path.find('/') != std::string::npos || path.find('\\') != std::string::npos) &&
+        !name.empty();
     return (hasExt || separated) && !isNumericName(name);
 }
 
-std::optional<std::pair<size_t, std::string>> urlSlice(const std::string &word)
-{
+std::optional<std::pair<size_t, std::string>> urlSlice(const std::string &word) {
     size_t best = std::string::npos;
-    for (const char *scheme : { "https://", "http://", "file://" }) {
+    for (const char *scheme : {"https://", "http://", "file://"}) {
         const size_t pos = word.find(scheme);
-        if (pos != std::string::npos)
-            best = std::min(best, pos);
+        if (pos != std::string::npos) best = std::min(best, pos);
     }
-    if (best == std::string::npos)
-        return std::nullopt;
+    if (best == std::string::npos) return std::nullopt;
     std::string candidate = word.substr(best);
     while (true) {
         const std::string before = candidate;
         candidate = trimTrailing(candidate, ".,;:!?");
-        if (!candidate.empty() && (candidate.back() == ')' || candidate.back() == ']'
-                || candidate.back() == '}')) {
+        if (!candidate.empty() &&
+            (candidate.back() == ')' || candidate.back() == ']' || candidate.back() == '}')) {
             const char close = candidate.back();
             const char open = close == ')' ? '(' : close == ']' ? '[' : '{';
             const auto opens = std::count(candidate.begin(), candidate.end(), open);
             const auto closes = std::count(candidate.begin(), candidate.end(), close);
-            if (opens < closes)
-                candidate.pop_back();
+            if (opens < closes) candidate.pop_back();
         }
-        if (candidate == before)
-            break;
+        if (candidate == before) break;
     }
     const size_t schemePos = candidate.find("://");
-    if (schemePos == std::string::npos || candidate.size() <= schemePos + 3)
-        return std::nullopt;
-    return std::pair { best, candidate };
+    if (schemePos == std::string::npos || candidate.size() <= schemePos + 3) return std::nullopt;
+    return std::pair{best, candidate};
 }
 
-std::optional<ParsedFile> parseFile(const std::string &wordIn, const std::string &rest)
-{
+std::optional<ParsedFile> parseFile(const std::string &wordIn, const std::string &rest) {
     std::string word = trimTrailing(wordIn, ".,;:)]");
     ParsedFile out;
     std::string path = word;
@@ -321,8 +284,7 @@ std::optional<ParsedFile> parseFile(const std::string &wordIn, const std::string
     const size_t open = path.rfind('(');
     if (open != std::string::npos) {
         std::string tail = path.substr(open + 1);
-        if (!tail.empty() && tail.back() == ')')
-            tail.pop_back();
+        if (!tail.empty() && tail.back() == ')') tail.pop_back();
         const size_t comma = tail.find(',');
         const std::string first = tail.substr(0, comma);
         if (const auto n = parseU32(first); n && looksLikePath(path.substr(0, open))) {
@@ -334,11 +296,9 @@ std::optional<ParsedFile> parseFile(const std::string &wordIn, const std::string
     // path:line:col / path:line
     for (int iter = 0; iter < 2; ++iter) {
         const size_t colon = path.rfind(':');
-        if (colon == std::string::npos || colon <= 1)
-            break;
+        if (colon == std::string::npos || colon <= 1) break;
         const std::string num = path.substr(colon + 1);
-        if (num.empty())
-            break;
+        if (num.empty()) break;
         bool digits = true;
         for (char raw : num) {
             const auto c = static_cast<unsigned char>(raw);
@@ -347,11 +307,9 @@ std::optional<ParsedFile> parseFile(const std::string &wordIn, const std::string
                 break;
             }
         }
-        if (!digits)
-            break;
+        if (!digits) break;
         const auto parsedLine = parseU32(num);
-        if (!parsedLine)
-            break;
+        if (!parsedLine) break;
         line = *parsedLine;
         path = path.substr(0, colon);
     }
@@ -360,31 +318,27 @@ std::optional<ParsedFile> parseFile(const std::string &wordIn, const std::string
         // path 为 File/at 且 rest 形如 ` "a.py", line 9`（整段引用）。
         std::string r = rest;
         size_t i = 0;
-        while (i < r.size() && (r[i] == ' ' || r[i] == '\t'))
-            ++i;
+        while (i < r.size() && (r[i] == ' ' || r[i] == '\t')) ++i;
         bool parsedRest = false;
         if (i < r.size() && (r[i] == '"' || r[i] == '\'')) {
             const char quote = r[i];
             const std::string tail = std::string(1, quote) + ", line ";
             size_t pos = r.find(tail, i + 1);
             if (pos == std::string::npos && r.compare(i, tail.size(), tail) == 0)
-                pos = i; // rest 从闭引号开始：token 是引号内文件名
+                pos = i;  // rest 从闭引号开始：token 是引号内文件名
             if (pos != std::string::npos) {
                 const std::string quoted = r.substr(i + 1, pos - i - 1);
                 size_t j = pos + tail.size();
-                while (j < r.size() && (r[j] == ' ' || r[j] == '\t'))
-                    ++j;
+                while (j < r.size() && (r[j] == ' ' || r[j] == '\t')) ++j;
                 size_t start = j;
-                while (j < r.size() && std::isdigit(static_cast<unsigned char>(r[j])))
-                    ++j;
+                while (j < r.size() && std::isdigit(static_cast<unsigned char>(r[j]))) ++j;
                 if (j > start && (path == "File" || path == "file" || path == "at")) {
                     path = quoted;
                     parsedRest = true;
                 }
                 if (j > start) {
                     line = parseU32(std::string_view(r).substr(start, j - start));
-                    if (!line)
-                        return std::nullopt;
+                    if (!line) return std::nullopt;
                 }
             }
         }
@@ -394,60 +348,48 @@ std::optional<ParsedFile> parseFile(const std::string &wordIn, const std::string
         }
         (void)parsedRest;
     }
-    if (!looksLikePath(path))
-        return std::nullopt;
+    if (!looksLikePath(path)) return std::nullopt;
     out.path = path;
     out.line = line;
     return out;
 }
 
-bool cellIsPlainStop(const TerminalSnapshot &snap, int col, int row)
-{
+bool cellIsPlainStop(const TerminalSnapshot &snap, int col, int row) {
     if (row < 0 || row >= int(snap.screen_rows.size()) || col < 0 || col >= int(snap.cols))
         return true;
     const auto &tp = snap.screen_rows[size_t(row)];
-    if (!tp)
-        return true;
-    if (size_t(col) >= tp->cells.size())
-        return true;
+    if (!tp) return true;
+    if (size_t(col) >= tp->cells.size()) return true;
     const RenderedCell &cell = tp->cells[size_t(col)];
-    if (cell.flags.contains(CellFlags::WideSpacerTail))
-        return false;
-    if (const auto ch = cell.grapheme.singleChar())
-        return isTokenStop(*ch);
+    if (cell.flags.contains(CellFlags::WideSpacerTail)) return false;
+    if (const auto ch = cell.grapheme.singleChar()) return isTokenStop(*ch);
     return cell.grapheme.isEmpty();
 }
 
-std::string osc8VisibleText(const TerminalSnapshot &snap, uint16_t col, uint16_t row)
-{
-    if (row >= snap.screen_rows.size() || !snap.screen_rows[row])
-        return {};
+std::string osc8VisibleText(const TerminalSnapshot &snap, uint16_t col, uint16_t row) {
+    if (row >= snap.screen_rows.size() || !snap.screen_rows[row]) return {};
     const TerminalRow &tr = *snap.screen_rows[row];
-    if (col >= tr.cells.size() || !tr.cells[col].flags.contains(CellFlags::Hyperlink))
-        return {};
+    if (col >= tr.cells.size() || !tr.cells[col].flags.contains(CellFlags::Hyperlink)) return {};
     int a = col;
     int b = col;
-    while (a > 0 && tr.cells[size_t(a - 1)].flags.contains(CellFlags::Hyperlink))
-        --a;
-    while (b + 1 < int(tr.cells.size()) && tr.cells[size_t(b + 1)].flags.contains(CellFlags::Hyperlink))
+    while (a > 0 && tr.cells[size_t(a - 1)].flags.contains(CellFlags::Hyperlink)) --a;
+    while (b + 1 < int(tr.cells.size()) &&
+           tr.cells[size_t(b + 1)].flags.contains(CellFlags::Hyperlink))
         ++b;
     std::string out;
     for (int i = a; i <= b; ++i) {
         const RenderedCell &cell = tr.cells[size_t(i)];
-        if (cell.flags.contains(CellFlags::WideSpacerTail))
-            continue;
+        if (cell.flags.contains(CellFlags::WideSpacerTail)) continue;
         tr.pushCellText(cell, &out);
     }
     const auto first = out.find_first_not_of(" \t");
     const auto last = out.find_last_not_of(" \t");
-    if (first == std::string::npos)
-        return {};
+    if (first == std::string::npos) return {};
     return out.substr(first, last - first + 1);
 }
 
 std::optional<LinkTarget> at(const TerminalSnapshot &snap, uint16_t col, uint16_t row,
-    const HyperlinkResolver &resolver)
-{
+                             const HyperlinkResolver &resolver) {
     if (row >= snap.screen_rows.size() || !snap.screen_rows[row] || col >= snap.cols)
         return std::nullopt;
     const TerminalRow &tr = *snap.screen_rows[row];
@@ -463,17 +405,15 @@ std::optional<LinkTarget> at(const TerminalSnapshot &snap, uint16_t col, uint16_
         }
         return std::nullopt;
     }
-    if (cellIsPlainStop(snap, col, row))
-        return std::nullopt;
+    if (cellIsPlainStop(snap, col, row)) return std::nullopt;
 
     // ASCII fast path
-    if (tr.ascii_1to1 && col < tr.cells.size()
-            && !(row > 0 && snap.screen_rows[row - 1] && snap.screen_rows[row - 1]->wrapped)
-            && !(tr.wrapped && row + 1 < snap.screen_rows.size())) {
+    if (tr.ascii_1to1 && col < tr.cells.size() &&
+        !(row > 0 && snap.screen_rows[row - 1] && snap.screen_rows[row - 1]->wrapped) &&
+        !(tr.wrapped && row + 1 < snap.screen_rows.size())) {
         const std::string &text = tr.text;
         const auto range = tokenRange(text, col);
-        if (!range)
-            return std::nullopt;
+        if (!range) return std::nullopt;
         const std::string word = text.substr(range->first, range->second - range->first);
         if (auto u = urlSlice(word)) {
             LinkTarget t;
@@ -492,11 +432,9 @@ std::optional<LinkTarget> at(const TerminalSnapshot &snap, uint16_t col, uint16_
         return std::nullopt;
     }
     const LogicalLine line = lineAt(snap, col, row);
-    if (!line.at)
-        return std::nullopt;
+    if (!line.at) return std::nullopt;
     const auto range = tokenRange(line.text, *line.at);
-    if (!range)
-        return std::nullopt;
+    if (!range) return std::nullopt;
     const std::string word = line.text.substr(range->first, range->second - range->first);
     if (auto u = urlSlice(word)) {
         LinkTarget t;
@@ -516,34 +454,29 @@ std::optional<LinkTarget> at(const TerminalSnapshot &snap, uint16_t col, uint16_
 }
 
 std::vector<LinkRun> span(const TerminalSnapshot &snap, uint16_t col, uint16_t row,
-    const HyperlinkResolver &resolver)
-{
+                          const HyperlinkResolver &resolver) {
     std::vector<LinkRun> runs;
-    if (row >= snap.screen_rows.size() || !snap.screen_rows[row] || col >= snap.cols)
-        return runs;
+    if (row >= snap.screen_rows.size() || !snap.screen_rows[row] || col >= snap.cols) return runs;
     const TerminalRow &tr = *snap.screen_rows[row];
     if (col < tr.cells.size() && tr.cells[col].flags.contains(CellFlags::Hyperlink)) {
         int a = col;
         int b = col;
-        while (a > 0 && tr.cells[size_t(a - 1)].flags.contains(CellFlags::Hyperlink))
-            --a;
-        while (b + 1 < int(tr.cells.size()) && tr.cells[size_t(b + 1)].flags.contains(CellFlags::Hyperlink))
+        while (a > 0 && tr.cells[size_t(a - 1)].flags.contains(CellFlags::Hyperlink)) --a;
+        while (b + 1 < int(tr.cells.size()) &&
+               tr.cells[size_t(b + 1)].flags.contains(CellFlags::Hyperlink))
             ++b;
-        runs.push_back({ row, uint16_t(a), uint16_t(b + 1) });
+        runs.push_back({row, uint16_t(a), uint16_t(b + 1)});
         return runs;
     }
     (void)resolver;
-    if (cellIsPlainStop(snap, col, row))
-        return runs;
-    if (!at(snap, col, row, resolver))
-        return runs;
-    if (tr.ascii_1to1 && col < tr.cells.size()
-            && !(row > 0 && snap.screen_rows[row - 1] && snap.screen_rows[row - 1]->wrapped)
-            && !(tr.wrapped && row + 1 < snap.screen_rows.size())) {
+    if (cellIsPlainStop(snap, col, row)) return runs;
+    if (!at(snap, col, row, resolver)) return runs;
+    if (tr.ascii_1to1 && col < tr.cells.size() &&
+        !(row > 0 && snap.screen_rows[row - 1] && snap.screen_rows[row - 1]->wrapped) &&
+        !(tr.wrapped && row + 1 < snap.screen_rows.size())) {
         const std::string &text = tr.text;
         const auto range = tokenRange(text, col);
-        if (!range)
-            return runs;
+        if (!range) return runs;
         const std::string word = text.substr(range->first, range->second - range->first);
         size_t start = range->first;
         size_t end = range->second;
@@ -556,15 +489,13 @@ std::vector<LinkRun> span(const TerminalSnapshot &snap, uint16_t col, uint16_t r
             end = range->first + trimmed.size();
         }
         if (start < end)
-            runs.push_back({ row, uint16_t(start), uint16_t(std::min<size_t>(end, snap.cols)) });
+            runs.push_back({row, uint16_t(start), uint16_t(std::min<size_t>(end, snap.cols))});
         return runs;
     }
     const LogicalLine line = lineAt(snap, col, row);
-    if (!line.at)
-        return runs;
+    if (!line.at) return runs;
     const auto range = tokenRange(line.text, *line.at);
-    if (!range)
-        return runs;
+    if (!range) return runs;
     const std::string word = line.text.substr(range->first, range->second - range->first);
     size_t start = range->first;
     size_t end = range->second;
@@ -583,31 +514,24 @@ std::vector<LinkRun> span(const TerminalSnapshot &snap, uint16_t col, uint16_t r
         if (!out.empty() && out.back().row == r && c <= out.back().endCol)
             out.back().endCol = uint16_t(std::max<int>(out.back().endCol, c + w));
         else
-            out.push_back({ r, c, uint16_t(c + w) });
+            out.push_back({r, c, uint16_t(c + w)});
     }
     return out;
 }
 
 bool isUrlAt(const TerminalSnapshot &snap, uint16_t col, uint16_t row,
-    const HyperlinkResolver &resolver)
-{
-    if (row >= snap.screen_rows.size() || !snap.screen_rows[row] || col >= snap.cols)
-        return false;
+             const HyperlinkResolver &resolver) {
+    if (row >= snap.screen_rows.size() || !snap.screen_rows[row] || col >= snap.cols) return false;
     const TerminalRow &tr = *snap.screen_rows[row];
-    if (col < tr.cells.size() && tr.cells[col].flags.contains(CellFlags::Hyperlink))
-        return true;
+    if (col < tr.cells.size() && tr.cells[col].flags.contains(CellFlags::Hyperlink)) return true;
     auto target = at(snap, col, row, resolver);
-    if (!target)
-        return false;
-    if (target->kind == LinkTarget::Kind::Url)
-        return true;
-    if (target->kind == LinkTarget::Kind::Osc8)
-        return true;
+    if (!target) return false;
+    if (target->kind == LinkTarget::Kind::Url) return true;
+    if (target->kind == LinkTarget::Kind::Osc8) return true;
     return false;
 }
 
-std::string percentDecode(const std::string &s)
-{
+std::string percentDecode(const std::string &s) {
     std::string out;
     out.reserve(s.size());
     auto hex = [](char c) -> int {
@@ -631,22 +555,17 @@ std::string percentDecode(const std::string &s)
     return out;
 }
 
-bool isLocalOsc7Host(const std::string &host, const std::string &localHostname)
-{
+bool isLocalOsc7Host(const std::string &host, const std::string &localHostname) {
     const std::string h = lowercaseHost(host);
-    if (h.empty() || h == "localhost" || h == "127.0.0.1" || h == "::1")
-        return true;
-    if (!localHostname.empty())
-        return h == lowercaseHost(localHostname);
+    if (h.empty() || h == "localhost" || h == "127.0.0.1" || h == "::1") return true;
+    if (!localHostname.empty()) return h == lowercaseHost(localHostname);
     const char *env = std::getenv("HOSTNAME");
-    if (!env)
-        env = std::getenv("HOST");
+    if (!env) env = std::getenv("HOST");
     return env && h == lowercaseHost(env);
 }
 
-std::string shellFolder(const TerminalSnapshot &snap, const std::string &startedIn,
-    bool isLocal, const std::string &localHostname)
-{
+std::string shellFolder(const TerminalSnapshot &snap, const std::string &startedIn, bool isLocal,
+                        const std::string &localHostname) {
     std::string pwd = snap.pwd;
     if (!startsWithCI(pwd, "file://")) {
         // 非 file://：trim whitespace 与引号
@@ -658,35 +577,29 @@ std::string shellFolder(const TerminalSnapshot &snap, const std::string &started
         return p.empty() ? startedIn : p;
     }
     std::string rest = pwd.substr(7);
-    if (rest.empty() || rest[0] == '/')
-        return startedIn; // 无 host 或 // 形式
+    if (rest.empty() || rest[0] == '/') return startedIn;  // 无 host 或 // 形式
     const size_t slash = rest.find('/');
-    if (slash == std::string::npos)
-        return startedIn;
+    if (slash == std::string::npos) return startedIn;
     std::string host = percentDecode(rest.substr(0, slash));
     for (char raw : host) {
         const auto c = static_cast<unsigned char>(raw);
-        if (c <= 0x20 || c == 0x7F || c == '\\')
-            return startedIn;
+        if (c <= 0x20 || c == 0x7F || c == '\\') return startedIn;
     }
-    if (isLocal && !isLocalOsc7Host(host, localHostname))
-        return startedIn;
+    if (isLocal && !isLocalOsc7Host(host, localHostname)) return startedIn;
     std::string decoded = percentDecode(rest.substr(slash));
-    if (decoded.empty() || decoded.rfind("//", 0) == 0 || decoded.rfind("/\\", 0) == 0
-            || decoded[0] == '\\')
+    if (decoded.empty() || decoded.rfind("//", 0) == 0 || decoded.rfind("/\\", 0) == 0 ||
+        decoded[0] == '\\')
         return startedIn;
-    if (decoded.size() >= 3 && decoded[0] == '/' && std::isalpha(static_cast<unsigned char>(decoded[1]))
-            && decoded[2] == ':')
+    if (decoded.size() >= 3 && decoded[0] == '/' &&
+        std::isalpha(static_cast<unsigned char>(decoded[1])) && decoded[2] == ':')
         decoded.erase(0, 1);
     return decoded;
 }
 
-std::string resolveFilePath(const LinkTarget &target, const std::string &folder)
-{
+std::string resolveFilePath(const LinkTarget &target, const std::string &folder) {
     std::string path = target.path;
     for (char &c : path)
-        if (c == '\\')
-            c = '/';
+        if (c == '\\') c = '/';
     const bool absolute = !path.empty() && path[0] == '/';
     std::string out;
     if (absolute || folder.empty()) {
@@ -694,21 +607,16 @@ std::string resolveFilePath(const LinkTarget &target, const std::string &folder)
     } else {
         std::string f = folder;
         for (char &c : f)
-            if (c == '\\')
-                c = '/';
-        while (f.size() > 1 && f.back() == '/')
-            f.pop_back();
-        while (path.rfind("./", 0) == 0)
-            path.erase(0, 2);
+            if (c == '\\') c = '/';
+        while (f.size() > 1 && f.back() == '/') f.pop_back();
+        while (path.rfind("./", 0) == 0) path.erase(0, 2);
         out = f + "/" + path;
     }
-    if (target.line)
-        out += ":" + std::to_string(*target.line);
+    if (target.line) out += ":" + std::to_string(*target.line);
     return out;
 }
 
-bool isHttpWithCredentials(const std::string &href)
-{
+bool isHttpWithCredentials(const std::string &href) {
     std::string raw = href;
     // trim
     size_t a = 0, b = raw.size();
@@ -716,34 +624,31 @@ bool isHttpWithCredentials(const std::string &href)
     while (b > a && std::isspace(static_cast<unsigned char>(raw[b - 1]))) --b;
     raw = raw.substr(a, b - a);
     size_t schemeLen = 0;
-    if (startsWithCI(raw, "http://")) schemeLen = 7;
-    else if (startsWithCI(raw, "https://")) schemeLen = 8;
-    else return false;
+    if (startsWithCI(raw, "http://"))
+        schemeLen = 7;
+    else if (startsWithCI(raw, "https://"))
+        schemeLen = 8;
+    else
+        return false;
     std::string rest = raw.substr(schemeLen);
     const size_t delim = rest.find_first_of("/?#");
     const std::string authority = delim == std::string::npos ? rest : rest.substr(0, delim);
-    if (authority.empty())
-        return false;
+    if (authority.empty()) return false;
     for (char ch : authority) {
         const auto uc = static_cast<unsigned char>(ch);
-        if (uc <= 0x20 || uc == 0x7F)
-            return false;
+        if (uc <= 0x20 || uc == 0x7F) return false;
     }
     const size_t at = authority.rfind('@');
-    if (at == std::string::npos)
-        return false;
+    if (at == std::string::npos) return false;
     const std::string hostPort = authority.substr(at + 1);
-    if (hostPort.empty())
-        return false;
-    if (hostPort[0] == '[')
-        return hostPort.find(']') != std::string::npos;
+    if (hostPort.empty()) return false;
+    if (hostPort[0] == '[') return hostPort.find(']') != std::string::npos;
     const size_t colon = hostPort.rfind(':');
     const std::string host = colon == std::string::npos ? hostPort : hostPort.substr(0, colon);
     return !host.empty();
 }
 
-bool isRawUncHref(const std::string &href)
-{
+bool isRawUncHref(const std::string &href) {
     std::string raw = href;
     size_t a = 0, b = raw.size();
     while (a < b && std::isspace(static_cast<unsigned char>(raw[a]))) ++a;
@@ -752,41 +657,34 @@ bool isRawUncHref(const std::string &href)
     auto hasUnsafe = [](const std::string &s) {
         for (size_t i = 0; i < s.size(); ++i) {
             const unsigned char c = static_cast<unsigned char>(s[i]);
-            if (c <= 0x1F || c == 0x7F)
-                return true;
+            if (c <= 0x1F || c == 0x7F) return true;
         }
         return false;
     };
     auto hasUnc = [](const std::string &s) {
-        return s.rfind("//", 0) == 0 || s.rfind("\\\\", 0) == 0 || s.find(std::string("/?") + "?/") != std::string::npos;
+        return s.rfind("//", 0) == 0 || s.rfind("\\\\", 0) == 0 ||
+               s.find(std::string("/?") + "?/") != std::string::npos;
     };
-    if (hasUnsafe(raw))
-        return true;
+    if (hasUnsafe(raw)) return true;
     std::string lower;
     lower.reserve(raw.size());
-    for (char c : raw)
-        lower.push_back(char(std::tolower(static_cast<unsigned char>(c))));
+    for (char c : raw) lower.push_back(char(std::tolower(static_cast<unsigned char>(c))));
     if (lower.rfind("file:", 0) == 0) {
         std::string rest = lower.substr(5);
-        if (rest.rfind("\\\\", 0) == 0)
-            return true;
+        if (rest.rfind("\\\\", 0) == 0) return true;
         if (rest.rfind("//", 0) == 0) {
             const std::string tail = rest.substr(2);
             const std::string host = tail.substr(0, tail.find('/'));
-            if (!host.empty() && host != "localhost")
-                return true;
-            if (tail.rfind("//", 0) == 0)
-                return true;
+            if (!host.empty() && host != "localhost") return true;
+            if (tail.rfind("//", 0) == 0) return true;
         }
     }
-    if (hasUnc(raw))
-        return true;
+    if (hasUnc(raw)) return true;
     const std::string decoded = percentDecode(raw);
     return hasUnsafe(decoded) || hasUnc(decoded);
 }
 
-Osc8Display formatOsc8Target(const std::string &raw)
-{
+Osc8Display formatOsc8Target(const std::string &raw) {
     Osc8Display out;
     std::string trimmed = raw;
     size_t a = 0, b = trimmed.size();
@@ -834,8 +732,7 @@ Osc8Display formatOsc8Target(const std::string &raw)
             bool allDigits = !port.empty();
             for (char ch : port) {
                 const auto uc = static_cast<unsigned char>(ch);
-                if (!std::isdigit(uc))
-                    allDigits = false;
+                if (!std::isdigit(uc)) allDigits = false;
             }
             if (allDigits) {
                 host = hostPort.substr(0, colon);
@@ -843,8 +740,7 @@ Osc8Display formatOsc8Target(const std::string &raw)
             }
         }
     }
-    for (char &c : host)
-        c = char(std::tolower(static_cast<unsigned char>(c)));
+    for (char &c : host) c = char(std::tolower(static_cast<unsigned char>(c)));
     bool hostIdn = false;
     for (char ch : host) {
         const auto uc = static_cast<unsigned char>(ch);
@@ -853,31 +749,30 @@ Osc8Display formatOsc8Target(const std::string &raw)
             break;
         }
     }
-    if (host.find("xn--") != std::string::npos)
-        hostIdn = true;
+    if (host.find("xn--") != std::string::npos) hostIdn = true;
     out.hasIdn = hostIdn;
     // registrable 拆分（多段 TLD 表）
     std::string stripped = host;
     bool trailingDot = !stripped.empty() && stripped.back() == '.';
-    if (trailingDot)
-        stripped.pop_back();
+    if (trailingDot) stripped.pop_back();
     std::vector<std::string> labels;
     size_t pos = 0;
     while (pos <= stripped.size()) {
         const size_t dot = stripped.find('.', pos);
-        labels.push_back(stripped.substr(pos, dot == std::string::npos ? std::string::npos : dot - pos));
-        if (dot == std::string::npos)
-            break;
+        labels.push_back(
+            stripped.substr(pos, dot == std::string::npos ? std::string::npos : dot - pos));
+        if (dot == std::string::npos) break;
         pos = dot + 1;
     }
-    static const char *multi[] = { "co.uk", "org.uk", "gov.uk", "ac.uk", "com.au", "net.au",
-        "org.au", "co.jp", "ne.jp", "or.jp", "com.br", "co.nz", "co.kr", "com.cn", "com.tw",
-        "com.sg", "com.hk", "co.in", "co.za", "com.mx" };
+    static const char *multi[] = {"co.uk",  "org.uk", "gov.uk", "ac.uk",  "com.au",
+                                  "net.au", "org.au", "co.jp",  "ne.jp",  "or.jp",
+                                  "com.br", "co.nz",  "co.kr",  "com.cn", "com.tw",
+                                  "com.sg", "com.hk", "co.in",  "co.za",  "com.mx"};
     size_t splitAt = 0;
     if (labels.size() >= 3 && !stripped.empty() && stripped[0] != '[' && !isNumericName(stripped)) {
         const std::string lastTwo = labels[labels.size() - 2] + "." + labels.back();
-        const std::string lastThree = labels.size() >= 3
-            ? labels[labels.size() - 3] + "." + lastTwo : lastTwo;
+        const std::string lastThree =
+            labels.size() >= 3 ? labels[labels.size() - 3] + "." + lastTwo : lastTwo;
         bool multiHit = false;
         for (const char *m : multi) {
             if (lastTwo == m) {
@@ -886,17 +781,14 @@ Osc8Display formatOsc8Target(const std::string &raw)
                 break;
             }
         }
-        if (!multiHit)
-            splitAt = labels.size() - 2;
+        if (!multiHit) splitAt = labels.size() - 2;
     }
     if (splitAt > 0) {
-        for (size_t i = 0; i < splitAt; ++i)
-            out.hostPrefix += (i ? "." : "") + labels[i];
+        for (size_t i = 0; i < splitAt; ++i) out.hostPrefix += (i ? "." : "") + labels[i];
         out.hostPrefix += ".";
         for (size_t i = splitAt; i < labels.size(); ++i)
             out.host += (i > splitAt ? "." : "") + labels[i];
-        if (trailingDot)
-            out.host += ".";
+        if (trailingDot) out.host += ".";
     } else {
         out.host = host;
     }
@@ -906,22 +798,18 @@ Osc8Display formatOsc8Target(const std::string &raw)
     return out;
 }
 
-bool osc8NeedsConfirm(const std::string &visible, const std::string &url)
-{
+bool osc8NeedsConfirm(const std::string &visible, const std::string &url) {
     std::string trimmed = url;
     size_t a = 0, b = trimmed.size();
     while (a < b && std::isspace(static_cast<unsigned char>(trimmed[a]))) ++a;
     while (b > a && std::isspace(static_cast<unsigned char>(trimmed[b - 1]))) --b;
     trimmed = trimmed.substr(a, b - a);
-    if (!startsWithCI(trimmed, "http://") && !startsWithCI(trimmed, "https://"))
-        return true;
+    if (!startsWithCI(trimmed, "http://") && !startsWithCI(trimmed, "https://")) return true;
     bool unsafeVisible = false;
     const std::string visClean = stripUnsafeDisplay(visible, &unsafeVisible);
-    if (unsafeVisible)
-        return true;
+    if (unsafeVisible) return true;
     const Osc8Display disp = formatOsc8Target(trimmed);
-    if (disp.hadUnsafeChars || disp.hasIdn || disp.hasUserinfo)
-        return true;
+    if (disp.hadUnsafeChars || disp.hasIdn || disp.hasUserinfo) return true;
     std::string visTrim = visClean;
     size_t va = 0, vb = visTrim.size();
     while (va < vb && std::isspace(static_cast<unsigned char>(visTrim[va]))) ++va;
@@ -930,41 +818,36 @@ bool osc8NeedsConfirm(const std::string &visible, const std::string &url)
     return visTrim != trimmed;
 }
 
-} // namespace TerminalLinks
+}  // namespace TerminalLinks
 
 // HoverSpanCache implementation (must be outside anonymous namespace)
 namespace TerminalLinks {
 
-void HoverSpanCache::reset()
-{
-    for (auto &s : m_slots)
-        s = Slot {};
+void HoverSpanCache::reset() {
+    for (auto &s : m_slots) s = Slot{};
     m_stamp = 0;
     m_hits = 0;
     m_misses = 0;
     m_hasLast = false;
-    m_lastSlot = Slot {};
+    m_lastSlot = Slot{};
 }
 
 void HoverSpanCache::expandLogicalLine(const TerminalSnapshot &snap, uint16_t row,
-    std::vector<uint16_t> *rows, uint32_t *firstRow)
-{
+                                       std::vector<uint16_t> *rows, uint32_t *firstRow) {
     int first = row;
-    while (first > 0 && size_t(first - 1) < snap.screen_rows.size()
-            && snap.screen_rows[size_t(first - 1)]
-            && snap.screen_rows[size_t(first - 1)]->wrapped)
+    while (first > 0 && size_t(first - 1) < snap.screen_rows.size() &&
+           snap.screen_rows[size_t(first - 1)] && snap.screen_rows[size_t(first - 1)]->wrapped)
         --first;
     int last = row;
-    while (last + 1 < int(snap.screen_rows.size()) && size_t(last) < snap.screen_rows.size()
-            && snap.screen_rows[size_t(last)] && snap.screen_rows[size_t(last)]->wrapped)
+    while (last + 1 < int(snap.screen_rows.size()) && size_t(last) < snap.screen_rows.size() &&
+           snap.screen_rows[size_t(last)] && snap.screen_rows[size_t(last)]->wrapped)
         ++last;
-    for (int r = first; r <= last; ++r)
-        rows->push_back(uint16_t(r));
+    for (int r = first; r <= last; ++r) rows->push_back(uint16_t(r));
     *firstRow = uint32_t(first);
 }
 
-HoverSpanCache::Key HoverSpanCache::makeKey(const TerminalSnapshot &snap, uint16_t col, uint16_t row)
-{
+HoverSpanCache::Key HoverSpanCache::makeKey(const TerminalSnapshot &snap, uint16_t col,
+                                            uint16_t row) {
     Key k;
     k.cols = snap.cols;
     k.rowCount = uint32_t(snap.screen_rows.size());
@@ -978,13 +861,12 @@ HoverSpanCache::Key HoverSpanCache::makeKey(const TerminalSnapshot &snap, uint16
         if (r < snap.screen_rows.size() && snap.screen_rows[r])
             k.lines.emplace_back(snap.screen_rows[r]->id, snap.screen_rows[r]->content_hash);
         else
-            k.lines.emplace_back(RowId {}, 0);
+            k.lines.emplace_back(RowId{}, 0);
     }
     return k;
 }
 
-HoverSpanCache::Slot *HoverSpanCache::find(const Key &key)
-{
+HoverSpanCache::Slot *HoverSpanCache::find(const Key &key) {
     for (auto &s : m_slots) {
         if (s.valid && s.key == key) {
             s.stamp = ++m_stamp;
@@ -994,8 +876,7 @@ HoverSpanCache::Slot *HoverSpanCache::find(const Key &key)
     return nullptr;
 }
 
-HoverSpanCache::Slot &HoverSpanCache::store(const Key &key)
-{
+HoverSpanCache::Slot &HoverSpanCache::store(const Key &key) {
     if (m_hasLast && m_lastKey == key && m_lastSlot.valid) {
         Slot &s = m_slots[0];
         s = m_lastSlot;
@@ -1009,8 +890,7 @@ HoverSpanCache::Slot &HoverSpanCache::store(const Key &key)
             victim = &s;
             break;
         }
-        if (s.stamp < victim->stamp)
-            victim = &s;
+        if (s.stamp < victim->stamp) victim = &s;
     }
     victim->valid = true;
     victim->key = key;
@@ -1021,9 +901,8 @@ HoverSpanCache::Slot &HoverSpanCache::store(const Key &key)
     return *victim;
 }
 
-std::vector<LinkRun> HoverSpanCache::spans(const TerminalSnapshot &snap, uint16_t col,
-    uint16_t row, const HyperlinkResolver &resolver)
-{
+std::vector<LinkRun> HoverSpanCache::spans(const TerminalSnapshot &snap, uint16_t col, uint16_t row,
+                                           const HyperlinkResolver &resolver) {
     const Key key = makeKey(snap, col, row);
     if (m_hasLast && m_lastKey == key && m_lastSlot.valid && m_lastSlot.runsValid) {
         ++m_hits;
@@ -1055,8 +934,7 @@ std::vector<LinkRun> HoverSpanCache::spans(const TerminalSnapshot &snap, uint16_
 }
 
 bool HoverSpanCache::isUrlAt(const TerminalSnapshot &snap, uint16_t col, uint16_t row,
-    const HyperlinkResolver &resolver)
-{
+                             const HyperlinkResolver &resolver) {
     const Key key = makeKey(snap, col, row);
     if (m_hasLast && m_lastKey == key && m_lastSlot.valid && m_lastSlot.urlAt) {
         ++m_hits;
@@ -1067,16 +945,14 @@ bool HoverSpanCache::isUrlAt(const TerminalSnapshot &snap, uint16_t col, uint16_
         slot = &store(key);
     else
         ++m_hits;
-    if (!slot->urlAt)
-        slot->urlAt = TerminalLinks::isUrlAt(snap, col, row, resolver);
+    if (!slot->urlAt) slot->urlAt = TerminalLinks::isUrlAt(snap, col, row, resolver);
     m_hasLast = true;
     m_lastKey = key;
     m_lastSlot = *slot;
     return slot->urlAt.value_or(false);
 }
 
-size_t HoverSpanCache::estimatedBytes() const
-{
+size_t HoverSpanCache::estimatedBytes() const {
     size_t n = sizeof(*this);
     for (const auto &s : m_slots) {
         n += s.key.lines.capacity() * sizeof(std::pair<RowId, uint64_t>);
@@ -1085,4 +961,4 @@ size_t HoverSpanCache::estimatedBytes() const
     return n;
 }
 
-} // namespace TerminalLinks
+}  // namespace TerminalLinks

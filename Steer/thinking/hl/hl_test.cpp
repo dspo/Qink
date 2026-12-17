@@ -4,48 +4,37 @@
 //   capture→token 映射、缓存命中语义、分段与整块一致性、空白实体化；
 //   AnsiHighlighter：SGR 8/256/truecolor、粗体/斜体/下划线、OSC/CSI 剔除。
 // 验证：ctest -R hl_test 或 ./build/hl_test（逐条 PASS/FAIL，退出码非 0 即失败）
-#include "AnsiHighlighter.h"
-#include "TsHighlighter.h"
-
 #include <QCoreApplication>
 #include <QVariantMap>
-
 #include <cstdio>
+
+#include "AnsiHighlighter.h"
+#include "TsHighlighter.h"
 
 namespace {
 
 int g_failures = 0;
 
-void check(bool ok, const char *what)
-{
+void check(bool ok, const char *what) {
     std::printf("%s %s\n", ok ? "PASS" : "FAIL", what);
-    if (!ok)
-        ++g_failures;
+    if (!ok) ++g_failures;
 }
 
-bool contains(const QString &haystack, const QString &needle)
-{
-    return haystack.contains(needle);
-}
+bool contains(const QString &haystack, const QString &needle) { return haystack.contains(needle); }
 
 // name 节点所在 span 的 token 色（"#rrggbb"）；无 span 包裹返回空串
-QString spanColor(const QString &html, const QString &name)
-{
+QString spanColor(const QString &html, const QString &name) {
     const qsizetype pos = html.indexOf(name + QLatin1String("</span>"));
-    if (pos < 0)
-        return {};
+    if (pos < 0) return {};
     const qsizetype spanStart = html.lastIndexOf(QLatin1String("<span"), pos);
-    if (spanStart < 0)
-        return {};
+    if (spanStart < 0) return {};
     const QString span = html.mid(spanStart, pos - spanStart);
     const qsizetype c = span.indexOf(QLatin1String("color:#"));
-    if (c < 0)
-        return {};
+    if (c < 0) return {};
     return span.mid(c + 6, 7);
 }
 
-QVariantMap testTokens()
-{
+QVariantMap testTokens() {
     // 槽位色取互异的可断言值（真色相由 Theme 注入，这里只验映射管道）。
     // 全槽位给足：缺槽回退内置调色板且随深/浅轴变化，会污染深浅一致性断言。
     QVariantMap tokens;
@@ -70,10 +59,9 @@ QVariantMap testTokens()
     return tokens;
 }
 
-} // namespace
+}  // namespace
 
-int main(int argc, char *argv[])
-{
+int main(int argc, char *argv[]) {
     QCoreApplication app(argc, argv);
 
     TsHighlighter ts;
@@ -140,14 +128,13 @@ int main(int argc, char *argv[])
     for (const QString &seg : segs) {
         const qsizetype opens = seg.count(QStringLiteral("<span"));
         const qsizetype closes = seg.count(QStringLiteral("</span>"));
-        if (opens != closes)
-            balanced = false;
+        if (opens != closes) balanced = false;
     }
     check(balanced, "span pairs balanced per segment");
 
     // ---- 空白实体化 ----
-    const QString ws = ts.highlight(QStringLiteral("a\tb & c\n"), QStringLiteral("json"),
-                                    true, tokens);
+    const QString ws =
+        ts.highlight(QStringLiteral("a\tb & c\n"), QStringLiteral("json"), true, tokens);
     check(contains(ws, QStringLiteral("&nbsp;&nbsp;&nbsp;&nbsp;")), "tab entity-ized");
     check(contains(ws, QStringLiteral("&amp;")), "ampersand escaped");
     check(contains(ws, QStringLiteral("<br/>")), "newline as br");
@@ -166,14 +153,16 @@ int main(int argc, char *argv[])
     check(contains(a1, QStringLiteral("font-weight:bold")), "bold attribute");
     check(!contains(a1, QStringLiteral("\x1b")), "escape bytes stripped");
     // 注意：\x07 后立刻断字符串字面量再拼接，防止 \x 转义吞掉后续 hex 字符
-    const QString a2 = ansi.toHtml(QStringLiteral("\x1b]0;title\x07" "after\x1b[38;5;196mdeep\x1b[0m"),
+    const QString a2 = ansi.toHtml(QStringLiteral("\x1b]0;title\x07"
+                                                  "after\x1b[38;5;196mdeep\x1b[0m"),
                                    true, aTokens);
     check(contains(a2, QStringLiteral("after")), "OSC title stripped, text kept");
     check(!contains(a2, QStringLiteral("title<")), "OSC payload dropped");
     check(contains(a2, QStringLiteral("#")), "256-color resolved to hex");
     const QString a3 = ansi.toHtml(QStringLiteral("\x1b[38;2;10;20;30mtc\x1b[0m"), true, aTokens);
     check(contains(a3, QStringLiteral("#0a141e")), "truecolor passthrough");
-    const QString a4 = ansi.toHtml(QStringLiteral("\x1b[4mun\x1b[0m \x1b[9mst\x1b[0m"), true, aTokens);
+    const QString a4 =
+        ansi.toHtml(QStringLiteral("\x1b[4mun\x1b[0m \x1b[9mst\x1b[0m"), true, aTokens);
     check(contains(a4, QStringLiteral("text-decoration:underline")), "underline");
     check(contains(a4, QStringLiteral("line-through")), "strikethrough");
     const QString a5 = ansi.toHtml(QStringLiteral("\x1b[3mit\x1b[0m"), true, aTokens);
@@ -188,7 +177,8 @@ int main(int argc, char *argv[])
     const QString a6 = ansi.toHtml(QStringLiteral("\x1b[7minv\x1b[0m"), true, invTokens);
     check(contains(a6, QStringLiteral("background-color:#111111")), "inverse background");
     // 暗淡：向 defaultBg 混 50%（(17,17,17)+(247,247,249) → #848485）
-    const QString a7 = ansi.toHtml(QStringLiteral("\x1b[2mdim\x1b[0m \x1b[0mbright"), true, invTokens);
+    const QString a7 =
+        ansi.toHtml(QStringLiteral("\x1b[2mdim\x1b[0m \x1b[0mbright"), true, invTokens);
     check(contains(a7, QStringLiteral("#848485")), "faint blended toward default bg");
 
     if (g_failures == 0) {

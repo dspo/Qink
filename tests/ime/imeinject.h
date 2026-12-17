@@ -14,12 +14,13 @@
 // Qt Quick Test runtime 只暴露给用例「QML 投递管线」级事件（mouse/key 同理），
 // 本 helper 与之同口径：注入级、非 OS 级。
 
-#include <QtCore/QCoreApplication>
-#include <QtCore/QObject>
 #include <QtGui/qevent.h>
 #include <QtGui/qtextformat.h>
+
 #include <QVariant>
 #include <QVariantList>
+#include <QtCore/QCoreApplication>
+#include <QtCore/QObject>
 
 class ImeInject : public QObject {
     Q_OBJECT
@@ -34,8 +35,9 @@ public:
         QTextCharFormat fmt;
         fmt.setFontUnderline(true);
         QList<QInputMethodEvent::Attribute> attrs;
-        attrs.append(QInputMethodEvent::Attribute(
-            QInputMethodEvent::TextFormat, 0, static_cast<int>(preeditText.length()), QVariant(fmt)));
+        attrs.append(QInputMethodEvent::Attribute(QInputMethodEvent::TextFormat, 0,
+                                                  static_cast<int>(preeditText.length()),
+                                                  QVariant(fmt)));
         QInputMethodEvent event(preeditText, attrs);
         QCoreApplication::sendEvent(item, &event);
         return event.isAccepted();

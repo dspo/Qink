@@ -13,10 +13,9 @@
 //   4. Exec/Spawn 透传：echo 回环、cwd 越界拒绝、writable_roots 越界拒绝
 //      （fail-closed）、超时 → timed_out、预置 abort → aborted（不产子进程）、
 //      Spawn cwd 越界拒绝 + 句柄读写环回（所有权 shared_ptr 交调用方）。
-#include "execworld/SteerExecutionWorld.h"
-
+#include <harness/process/process.h>
+#include <harness/process/spawn.h>
 #include <sys/stat.h>
-
 #include <unistd.h>
 
 #include <atomic>
@@ -34,39 +33,38 @@
 #include <thread>
 #include <vector>
 
-#include <harness/process/process.h>
-#include <harness/process/spawn.h>
+#include "execworld/SteerExecutionWorld.h"
 
 namespace fs = std::filesystem;
 using harness::process::ExecOptions;
 using harness::process::ExecResult;
-using harness::process::SpawnOptions;
 using harness::process::SpawnedProcess;
+using harness::process::SpawnOptions;
 
 static int g_fail = 0;
-static void Check(bool cond, const char* name) {
+static void Check(bool cond, const char *name) {
     std::printf("%s %s\n", cond ? "PASS" : "FAIL", name);
     if (!cond) ++g_fail;
 }
 
 // mkdtemp 夹具：/tmp 在 macOS 是 /private/tmp 的符号链接——构造后经 Confine
 // canonicalize 落到 /private/tmp/...，顺带覆盖 canonicalize 边界。
-static std::string MakeTempDir(const char* prefix) {
+static std::string MakeTempDir(const char *prefix) {
     std::string tmpl = std::string("/tmp/") + prefix + "-XXXXXX";
     std::vector<char> buf(tmpl.begin(), tmpl.end());
     buf.push_back('\0');
-    const char* dir = mkdtemp(buf.data());
+    const char *dir = mkdtemp(buf.data());
     return dir != nullptr ? std::string(dir) : std::string();
 }
 
-static bool WriteRaw(const std::string& path, const std::string& content) {
+static bool WriteRaw(const std::string &path, const std::string &content) {
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
     out << content;
     return static_cast<bool>(out);
 }
 
 // 断言 Confine 拒绝且错误文案含 "outside workspace"。
-static bool Denied(const SteerExecutionWorld& world, const std::string& path) {
+static bool Denied(const SteerExecutionWorld &world, const std::string &path) {
     const std::expected<fs::path, std::string> r = world.Confine(path);
     return !r && r.error().find("outside workspace") != std::string::npos;
 }
@@ -106,11 +104,10 @@ int main() {
         // workspace 内 a/../b：归一后落在围栏内 → 放行，且返回 canonical 路径
         std::error_code ec;
         const fs::path canon = fs::weakly_canonical(fs::path(root) / "hello.txt", ec);
-        const std::expected<fs::path, std::string> r =
-            world.Confine(root + "/sub/../hello.txt");
+        const std::expected<fs::path, std::string> r = world.Confine(root + "/sub/../hello.txt");
         Check(r && *r == canon, "fence.allow_dotdot_inside");
-        const std::expected<std::string, std::string> abs = world.AbsolutePath(
-            root + "/sub/../hello.txt");
+        const std::expected<std::string, std::string> abs =
+            world.AbsolutePath(root + "/sub/../hello.txt");
         Check(abs && *abs == canon.string(), "fence.absolutepath_returns_canonical");
     }
 
@@ -133,8 +130,8 @@ int main() {
 
     // ---- 3. 并发安全 ----
     {
-        constexpr int kWorkers = 8;      // 围栏判定 + fs 委派 hammer
-        constexpr int kSetters = 2;      // 幂等值反复写配置面（压 mutex）
+        constexpr int kWorkers = 8;  // 围栏判定 + fs 委派 hammer
+        constexpr int kSetters = 2;  // 幂等值反复写配置面（压 mutex）
         constexpr int kIters = 300;
         std::atomic<int> bad{0};
         std::error_code ec;
@@ -148,7 +145,8 @@ int main() {
                     if (world.Confine("/etc/passwd")) ++bad;
                     if (auto r = world.ReadFile(root + "/hammer.txt"); !r || *r != "hammer") ++bad;
                     if (auto r = world.AbsolutePath(root + "/hammer.txt");
-                        !r || *r != canon.string()) ++bad;
+                        !r || *r != canon.string())
+                        ++bad;
                     (void)world.WriteFile(root + "/w" + tid + ".txt", "x");
                 }
             });
@@ -173,8 +171,7 @@ int main() {
               "exec.echo_roundtrip");
     }
     {
-        const std::expected<ExecResult, std::string> r =
-            world.Exec("pwd", {.cwd = "/etc"});
+        const std::expected<ExecResult, std::string> r = world.Exec("pwd", {.cwd = "/etc"});
         Check(!r && r.error().find("outside workspace") != std::string::npos,
               "exec.cwd_outside_deny");
     }
@@ -221,12 +218,11 @@ int main() {
     }
     {
         // cat 无缓冲回环（tr 对管道输出块缓冲，不保证及时可读）
-        const std::expected<std::shared_ptr<SpawnedProcess>, std::string> s = world.Spawn(
-            "cat");
+        const std::expected<std::shared_ptr<SpawnedProcess>, std::string> s = world.Spawn("cat");
         bool ok = s.has_value();
         if (s) {
-            ok = static_cast<bool>(s->get()->WriteLine("ping")) && s->get()->WaitReadable(
-                     std::chrono::milliseconds(2000)).value_or(false);
+            ok = static_cast<bool>(s->get()->WriteLine("ping")) &&
+                 s->get()->WaitReadable(std::chrono::milliseconds(2000)).value_or(false);
             if (ok) {
                 char buf[32] = {};
                 const std::expected<std::size_t, std::string> n =
@@ -265,7 +261,7 @@ int main() {
         Check(killed == 3, "ledger.terminate_count");
         // Kill 幂等：句柄收尾（WaitForExit）不悬、台账归零
         bool reaped = true;
-        for (auto& p : held) {
+        for (auto &p : held) {
             (void)p->WaitForExit();
             reaped = reaped && p->TryReap().has_value();
         }

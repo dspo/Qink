@@ -15,13 +15,13 @@ inline constexpr std::size_t kMaxFrameBytes = 64 * 1024 * 1024;
 enum class FrameStatus { Ok, Closed, Error };
 
 // 读一帧到 payload（覆盖写）；Closed = 对端关闭/EOF，Error = 协议或 I/O 错误。
-[[nodiscard]] FrameStatus ReadFrame(int fd, std::string* payload, std::string* error);
+[[nodiscard]] FrameStatus ReadFrame(int fd, std::string *payload, std::string *error);
 
 // 写一帧（header + payload 一次缓冲写出，处理 EINTR/部分写）；失败返回 false。
-[[nodiscard]] bool WriteFrame(int fd, std::string_view payload, std::string* error);
+[[nodiscard]] bool WriteFrame(int fd, std::string_view payload, std::string *error);
 
 // socketpair 的通用初始化：CLOEXEC + 不触发 SIGPIPE（macOS SO_NOSIGPIPE）。
 // 核心与宿主创建 IPC 通道时统一走这里，避免遗漏导致写已死对端时进程被 SIGPIPE 杀掉。
-[[nodiscard]] bool ConfigureIpcSocket(int fd, std::string* error);
+[[nodiscard]] bool ConfigureIpcSocket(int fd, std::string *error);
 
 }  // namespace harness::plugin

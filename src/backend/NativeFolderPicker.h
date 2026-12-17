@@ -1,10 +1,11 @@
 #pragma once
 
+#include <QtQml/qqml.h>
+#include <QtQml/qqmlengine.h>
+
 #include <QObject>
 #include <QStringList>
 #include <QVariant>
-#include <QtQml/qqml.h>
-#include <QtQml/qqmlengine.h>
 
 // 原生多选目录面板（进程内 API，无 sidecar、无 helper 进程、无 IPC）：
 //   macOS   NSOpenPanel（Obj-C++，beginWithCompletionHandler 异步回调——

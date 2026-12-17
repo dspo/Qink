@@ -35,14 +35,14 @@
 namespace harness::codemode {
 
 // ---- 预算与护栏 ----
-inline constexpr std::size_t kDefaultMaxOutputTokens = 10000;  // @options 缺省软预算
-inline constexpr std::size_t kCharsPerToken = 4;               // token 估算：chars/4
-inline constexpr std::size_t kMaxOutputChars = 16 * 1024 * 1024;    // 硬上限：输出字符
-inline constexpr std::size_t kMaxOutputItems = 100000;              // 硬上限：输出项数
-inline constexpr std::size_t kMaxStoreValueChars = 256 * 1024;      // store 单值 256 Ki
-inline constexpr std::size_t kMaxStoreTotalChars = 1024 * 1024;     // store 总量 1 Mi
-inline constexpr std::size_t kMemoryLimitBytes = 256 * 1024 * 1024; // VM 堆上限
-inline constexpr std::size_t kStackLimitBytes = 1024 * 1024;        // VM 栈上限
+inline constexpr std::size_t kDefaultMaxOutputTokens = 10000;        // @options 缺省软预算
+inline constexpr std::size_t kCharsPerToken = 4;                     // token 估算：chars/4
+inline constexpr std::size_t kMaxOutputChars = 16 * 1024 * 1024;     // 硬上限：输出字符
+inline constexpr std::size_t kMaxOutputItems = 100000;               // 硬上限：输出项数
+inline constexpr std::size_t kMaxStoreValueChars = 256 * 1024;       // store 单值 256 Ki
+inline constexpr std::size_t kMaxStoreTotalChars = 1024 * 1024;      // store 总量 1 Mi
+inline constexpr std::size_t kMemoryLimitBytes = 256 * 1024 * 1024;  // VM 堆上限
+inline constexpr std::size_t kStackLimitBytes = 1024 * 1024;         // VM 栈上限
 // 单次连续 VM 活动（drain 相位）上限：无 @options deadline 时的兜底熔断——
 // while(true){} 与 while(true) await null 都必须死（与 Worker::interrupt_sla_ms
 // 同 posture）。设了 deadline 时熔断只看 deadline（显式预算即契约）。
@@ -77,7 +77,7 @@ struct ParsedSource {
 
 // ---- 结果面（port types.rs）----
 enum class ErrorKind { Script, Timeout, Aborted, Sandbox };
-[[nodiscard]] const char* ErrorKindName(ErrorKind kind);  // "Script"/"Timeout"/"Aborted"/"Sandbox"
+[[nodiscard]] const char *ErrorKindName(ErrorKind kind);  // "Script"/"Timeout"/"Aborted"/"Sandbox"
 
 // 为什么失败。Script=脚本自身（语法/抛错/输出超限）；Timeout=@options deadline；
 // Aborted=宿主取消；Sandbox=VM/护栏层（hang、熔断、槽位排队超时、VM 内部破损），
@@ -105,7 +105,7 @@ struct OutputItem {
 
 // 一次嵌套工具调用的状态（port types.rs CallStatus/CallRecord）。
 enum class CallStatus { Ok, Error, Cancelled };
-[[nodiscard]] const char* CallStatusName(CallStatus status);  // "ok"/"error"/"cancelled"
+[[nodiscard]] const char *CallStatusName(CallStatus status);  // "ok"/"error"/"cancelled"
 // 按发射序记录（与完成序无关）；终态未落定的调用按构造保持 Cancelled。
 struct CallRecord {
     std::string name;
@@ -122,9 +122,9 @@ struct StoreWrites {
 
 // 一次执行的完整结果（失败也是结果：error 置位，失败前的 partial output 保留）。
 struct ExecResult {
-    std::vector<OutputItem> output;   // 发射序全量项
-    std::string text;                 // 渲染文本（body + console 块），软截断后
-    std::string full_output;          // 非空 = text 被软截断前的全文
+    std::vector<OutputItem> output;  // 发射序全量项
+    std::string text;                // 渲染文本（body + console 块），软截断后
+    std::string full_output;         // 非空 = text 被软截断前的全文
     bool truncated = false;
     std::optional<std::string> value;  // return 值的 JSON 文本；nullopt = 无返回/失败
     std::optional<ExecError> error;    // nullopt = 成功
@@ -140,9 +140,8 @@ struct ExecResult {
 // 尾部 <console_output> 块；超过 max_output_tokens（估算 chars/4）时保留头尾、
 // 中间置 omission marker，全文经 truncated/full_output 带出。
 [[nodiscard]] std::string RenderOutput(std::span<const OutputItem> items,
-                                       std::size_t max_output_tokens,
-                                       bool* truncated = nullptr,
-                                       std::string* full_output = nullptr);
+                                       std::size_t max_output_tokens, bool *truncated = nullptr,
+                                       std::string *full_output = nullptr);
 
 // prelude store 写入 payload 解码：`[["k","json"]]`（set）/ `[["k"]]`（delete）。
 // 形状非法 = VM 内 JSON.stringify 被篡改 → 错误（宿主不可信任此类流量）。
@@ -220,8 +219,8 @@ private:
 
 // ---- VM 执行（port sandbox.rs）----
 struct VmParams {
-    std::string code;         // ParseSource 产出的 code（options 行已置空）
-    SourceOptions options;    // max_output_tokens / timeout_ms
+    std::string code;       // ParseSource 产出的 code（options 行已置空）
+    SourceOptions options;  // max_output_tokens / timeout_ms
 };
 
 // 在**调用线程**上运行一个 VM 到完成：全新 JSRuntime + JSContext（raw + 白名单
@@ -233,7 +232,7 @@ struct VmParams {
 // kMaxConcurrentExecutions 并发，排队超 kExecutionQueueTimeout → Sandbox）。
 // 阻塞语义：专用后台线程调用；abort 标志可空（宿主取消面）。
 // 永不抛出、永不 Err：一切失败收敛为 ExecResult.error。
-[[nodiscard]] ExecResult RunVm(const VmParams& params, std::atomic<bool>* abort = nullptr,
-                               ToolBridge* bridge = nullptr);
+[[nodiscard]] ExecResult RunVm(const VmParams &params, std::atomic<bool> *abort = nullptr,
+                               ToolBridge *bridge = nullptr);
 
 }  // namespace harness::codemode

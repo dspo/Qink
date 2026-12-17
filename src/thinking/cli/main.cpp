@@ -3,8 +3,6 @@
 // pi 格式会话的落盘/恢复/枚举由 business/session*.js 在 JS 层实现；CLI 只装配 __config
 // 并运行脚本，业务脚本经 engine:runtime.print 写 raw JSON 到 stdout（CLI 直接转发）。
 // LLM 配置经环境变量：ANTHROPIC_BASE_URL / ANTHROPIC_API_KEY / ANTHROPIC_MODEL。
-#include "harness/harness.h"
-
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -13,19 +11,21 @@
 #include <memory>
 #include <string>
 
+#include "harness/harness.h"
+
 namespace fs = std::filesystem;
 using harness::Engine;
 
-static std::string Env(const char* k, const char* def = "") {
-    const char* v = std::getenv(k);
+static std::string Env(const char *k, const char *def = "") {
+    const char *v = std::getenv(k);
     return v ? v : def;
 }
 
 static std::string SessionsDir() { return Env("HARNESS_SESSIONS", "sessions"); }
 
-static std::string Option(int argc, char** argv, const std::string& name, const std::string& def);
+static std::string Option(int argc, char **argv, const std::string &name, const std::string &def);
 
-static bool HasFlag(int argc, char** argv, const std::string& name) {
+static bool HasFlag(int argc, char **argv, const std::string &name) {
     for (int i = 1; i < argc; i++)
         if (name == argv[i]) return true;
     return false;
@@ -33,7 +33,7 @@ static bool HasFlag(int argc, char** argv, const std::string& name) {
 
 // --workers N（或 HARNESS_WORKERS）：N>0 启用 Worker 线程池（会话按 id 亲和路由）；
 // 缺省/0 保持单 Worker 内联（默认路径）。
-static std::unique_ptr<Engine> MakeEngine(int argc, char** argv) {
+static std::unique_ptr<Engine> MakeEngine(int argc, char **argv) {
     const std::string v = Option(argc, argv, "--workers", Env("HARNESS_WORKERS", "0"));
     const int n = std::atoi(v.c_str());
     if (n <= 0) return std::make_unique<Engine>();
@@ -41,15 +41,15 @@ static std::unique_ptr<Engine> MakeEngine(int argc, char** argv) {
         harness::EngineOptions{.worker_count = static_cast<unsigned>(n)});
 }
 
-static void PrintEvents(const harness::RunResult& r) {
-    for (const auto& [type, payload] : r.events)
+static void PrintEvents(const harness::RunResult &r) {
+    for (const auto &[type, payload] : r.events)
         std::printf("{\"type\":\"%s\",\"payload\":%s}\n", type.c_str(), payload.c_str());
     std::fflush(stdout);
 }
 
 // 运行业务脚本：config 注入 globalThis.__config；事件 JSONL 走 stdout，错误走 stderr。
-static int RunScript(const std::string& script, const std::map<std::string, std::string>& config,
-                     int argc, char** argv) {
+static int RunScript(const std::string &script, const std::map<std::string, std::string> &config,
+                     int argc, char **argv) {
     auto e = MakeEngine(argc, argv);
     auto r = e->RunFile(script, config);
     PrintEvents(r);
@@ -58,33 +58,42 @@ static int RunScript(const std::string& script, const std::map<std::string, std:
 }
 
 // LLM 配置：CLI  flag 优先，环境变量回退，最后默认值。
-static std::map<std::string, std::string> LlmConfig(int argc, char** argv, const std::string& input,
-                                                    const std::string& sessionPath) {
+static std::map<std::string, std::string> LlmConfig(int argc, char **argv, const std::string &input,
+                                                    const std::string &sessionPath) {
     return {
         {"input", input},
         {"sessionPath", sessionPath},
         {"wire", Option(argc, argv, "--wire-api", Env("ANTHROPIC_WIRE_API", "anthropic-messages"))},
-        {"baseUrl", Option(argc, argv, "--endpoint", Env("ANTHROPIC_BASE_URL", "https://api.anthropic.com"))},
+        {"baseUrl",
+         Option(argc, argv, "--endpoint", Env("ANTHROPIC_BASE_URL", "https://api.anthropic.com"))},
         {"apiKey", Option(argc, argv, "--apikey", Env("ANTHROPIC_API_KEY", ""))},
         {"model", Option(argc, argv, "--model", Env("ANTHROPIC_MODEL", "claude-sonnet-4-5"))},
-        {"reasoningEffort", Option(argc, argv, "--reasoning-effort", Env("ANTHROPIC_REASONING_EFFORT", ""))},
+        {"reasoningEffort",
+         Option(argc, argv, "--reasoning-effort", Env("ANTHROPIC_REASONING_EFFORT", ""))},
         // Provider 路由/降级（M15-c）：虚拟模型 routes JSON + 有序 fallback 列表（逗号分隔或
         // JSON 数组）；缺省空 → identity 路由、无降级（既有行为不变）。
-        {"virtualModels", Option(argc, argv, "--virtual-models", Env("HARNESS_VIRTUAL_MODELS", ""))},
-        {"fallbackModels", Option(argc, argv, "--fallback-models", Env("HARNESS_FALLBACK_MODELS", ""))},
+        {"virtualModels",
+         Option(argc, argv, "--virtual-models", Env("HARNESS_VIRTUAL_MODELS", ""))},
+        {"fallbackModels",
+         Option(argc, argv, "--fallback-models", Env("HARNESS_FALLBACK_MODELS", ""))},
         // 有界重试（M11）：缺省 5；显式 0 = 不重试（受控环境/降级回归用）。
         {"maxRetries", Option(argc, argv, "--max-retries", Env("HARNESS_MAX_RETRIES", ""))},
         // prompt-cache 断点保留级别（M9-b）：short（缺省 5m）| long（1h TTL）| none（无断点）。
-        {"cacheRetention", Option(argc, argv, "--cache-retention", Env("ANTHROPIC_CACHE_RETENTION", ""))},
+        {"cacheRetention",
+         Option(argc, argv, "--cache-retention", Env("ANTHROPIC_CACHE_RETENTION", ""))},
         // prompt-cache warming（M16-a）：缺省关；TTL 毫秒（缺省 300000）与价格 JSON 可配。
         // 仅长活会话有意义（CLI 单 run 结束即 exit，warming 定时器在 exit 前取消）。
         {"cacheWarming", Option(argc, argv, "--cache-warming", Env("HARNESS_CACHE_WARMING", ""))},
         {"cacheTtlMs", Option(argc, argv, "--cache-ttl-ms", Env("HARNESS_CACHE_TTL_MS", ""))},
-        {"cacheWarmingPrices", Option(argc, argv, "--cache-warming-prices", Env("HARNESS_CACHE_WARMING_PRICES", ""))},
+        {"cacheWarmingPrices",
+         Option(argc, argv, "--cache-warming-prices", Env("HARNESS_CACHE_WARMING_PRICES", ""))},
         // 上下文管理（M12）：窗口 / 输出预留 / 保留段预算 / 压缩开关（缺省 200000/16384/20000/on）。
-        {"contextWindow", Option(argc, argv, "--context-window", Env("HARNESS_CONTEXT_WINDOW", ""))},
-        {"reserveTokens", Option(argc, argv, "--reserve-tokens", Env("HARNESS_RESERVE_TOKENS", ""))},
-        {"keepRecentTokens", Option(argc, argv, "--keep-recent-tokens", Env("HARNESS_KEEP_RECENT_TOKENS", ""))},
+        {"contextWindow",
+         Option(argc, argv, "--context-window", Env("HARNESS_CONTEXT_WINDOW", ""))},
+        {"reserveTokens",
+         Option(argc, argv, "--reserve-tokens", Env("HARNESS_RESERVE_TOKENS", ""))},
+        {"keepRecentTokens",
+         Option(argc, argv, "--keep-recent-tokens", Env("HARNESS_KEEP_RECENT_TOKENS", ""))},
         {"compaction", Option(argc, argv, "--compaction", Env("HARNESS_COMPACTION", ""))},
         // 控制流（M13-b）：安全轮数上限（缺省 200；0 = 不限）。
         {"maxTurns", Option(argc, argv, "--max-turns", Env("HARNESS_MAX_TURNS", ""))},
@@ -102,7 +111,8 @@ static std::map<std::string, std::string> LlmConfig(int argc, char** argv, const
         {"mcpServers", Option(argc, argv, "--mcp-servers", Env("HARNESS_MCP_SERVERS", ""))},
         // 访问模式（M8-b）：Full Access（缺省）| Sandbox + writable roots（逗号分隔或 JSON 数组）。
         {"accessMode", Option(argc, argv, "--access-mode", Env("HARNESS_ACCESS_MODE", ""))},
-        {"writableRoots", Option(argc, argv, "--writable-roots", Env("HARNESS_WRITABLE_ROOTS", ""))},
+        {"writableRoots",
+         Option(argc, argv, "--writable-roots", Env("HARNESS_WRITABLE_ROOTS", ""))},
         // 可重入业务入口（P0b-2）：interactive=1 → agent.js 顶层走交互式长活会话
         //（onCommand 接 dispatch routes，cfg.input 作首轮种子）；缺省单 run 即退出。
         {"interactive", Option(argc, argv, "--interactive", Env("HARNESS_INTERACTIVE", ""))},
@@ -110,43 +120,47 @@ static std::map<std::string, std::string> LlmConfig(int argc, char** argv, const
     };
 }
 
-static std::string Option(int argc, char** argv, const std::string& name, const std::string& def) {
+static std::string Option(int argc, char **argv, const std::string &name, const std::string &def) {
     for (int i = 1; i < argc - 1; i++)
         if (name == argv[i]) return argv[i + 1];
     return def;
 }
 
-int main(int argc, char** argv) {
+int main(int argc, char **argv) {
     if (argc < 2) {
-        std::fprintf(stderr,
-                     "usage:\n"
-                     "  harness run <script.js|script.qbc>   (extension selects dev source /"
-                     " delivery bytecode)\n"
-                     "  harness new [--cwd DIR] [--dir SESSIONS]\n"
-                     "  harness prompt <sid> <text> [--script agent.js] [--dir SESSIONS]\n"
-                     "  harness resume <sid> [text] [--script agent.js] [--dir SESSIONS]\n"
-                     "  harness list [--dir SESSIONS]\n"
-                     "\nWorker pool: --workers N (or HARNESS_WORKERS; default 0 = single inline worker)\n"
-                     "\nAccess mode: --access-mode full-access|sandbox  --writable-roots a,b\n"
-                     "  (or HARNESS_ACCESS_MODE / HARNESS_WRITABLE_ROOTS; default full-access)\n"
-                     "\nLLM flags (prompt/resume; env fallback): --wire-api anthropic-messages|openai-completions|openai-responses\n"
-                     "  --endpoint URL  --apikey KEY  --model M  --reasoning-effort low|medium|high\n"
-                     "  --cache-retention short|long|none  (or ANTHROPIC_CACHE_RETENTION; default short)\n"
-                     "  --cache-warming on|off  --cache-ttl-ms N  --cache-warming-prices JSON\n"
-                     "  (or HARNESS_CACHE_WARMING / HARNESS_CACHE_TTL_MS / HARNESS_CACHE_WARMING_PRICES;\n"
-                     "   default off / 300000 / built-in table; idle warming needs a long-lived host)\n"
-                     "  --context-window N  --reserve-tokens N  --keep-recent-tokens N  --compaction on|off\n"
-                     "  (or HARNESS_CONTEXT_WINDOW / HARNESS_RESERVE_TOKENS / HARNESS_KEEP_RECENT_TOKENS /\n"
-                     "   HARNESS_COMPACTION; defaults 200000 / 16384 / 20000 / on)\n"
-                     "  --max-turns N  (or HARNESS_MAX_TURNS; default 200, 0 = unlimited)\n"
-                     "  --max-retries N  (or HARNESS_MAX_RETRIES; default 5, 0 = no retry)\n"
-                     "  --tool-output-max-chars N  --spill on|off  --spill-dir DIR  --spill-inline-chars N\n"
-                     "  (or HARNESS_TOOL_OUTPUT_MAX_CHARS / HARNESS_SPILL / HARNESS_SPILL_DIR /\n"
-                     "   HARNESS_SPILL_INLINE_CHARS; defaults 30000 / on / <session>.spill / 30000)\n"
-                     "  --virtual-models '{\"fast\":{\"model\":\"claude-haiku\"}}'  (virtual model routes)\n"
-                     "  --fallback-models a,b  (ordered fallback chain; comma list or JSON array)\n"
-                     "  --plugins a/plugin.json[,b/plugin.json]  (third-party plugin manifests)\n"
-                     "  --mcp-servers '[{\"name\":\"s\",\"command\":\"cmd\",\"args\":[]}]'  (MCP servers JSON)\n");
+        std::fprintf(
+            stderr,
+            "usage:\n"
+            "  harness run <script.js|script.qbc>   (extension selects dev source /"
+            " delivery bytecode)\n"
+            "  harness new [--cwd DIR] [--dir SESSIONS]\n"
+            "  harness prompt <sid> <text> [--script agent.js] [--dir SESSIONS]\n"
+            "  harness resume <sid> [text] [--script agent.js] [--dir SESSIONS]\n"
+            "  harness list [--dir SESSIONS]\n"
+            "\nWorker pool: --workers N (or HARNESS_WORKERS; default 0 = single inline worker)\n"
+            "\nAccess mode: --access-mode full-access|sandbox  --writable-roots a,b\n"
+            "  (or HARNESS_ACCESS_MODE / HARNESS_WRITABLE_ROOTS; default full-access)\n"
+            "\nLLM flags (prompt/resume; env fallback): --wire-api "
+            "anthropic-messages|openai-completions|openai-responses\n"
+            "  --endpoint URL  --apikey KEY  --model M  --reasoning-effort low|medium|high\n"
+            "  --cache-retention short|long|none  (or ANTHROPIC_CACHE_RETENTION; default short)\n"
+            "  --cache-warming on|off  --cache-ttl-ms N  --cache-warming-prices JSON\n"
+            "  (or HARNESS_CACHE_WARMING / HARNESS_CACHE_TTL_MS / HARNESS_CACHE_WARMING_PRICES;\n"
+            "   default off / 300000 / built-in table; idle warming needs a long-lived host)\n"
+            "  --context-window N  --reserve-tokens N  --keep-recent-tokens N  --compaction "
+            "on|off\n"
+            "  (or HARNESS_CONTEXT_WINDOW / HARNESS_RESERVE_TOKENS / HARNESS_KEEP_RECENT_TOKENS /\n"
+            "   HARNESS_COMPACTION; defaults 200000 / 16384 / 20000 / on)\n"
+            "  --max-turns N  (or HARNESS_MAX_TURNS; default 200, 0 = unlimited)\n"
+            "  --max-retries N  (or HARNESS_MAX_RETRIES; default 5, 0 = no retry)\n"
+            "  --tool-output-max-chars N  --spill on|off  --spill-dir DIR  --spill-inline-chars N\n"
+            "  (or HARNESS_TOOL_OUTPUT_MAX_CHARS / HARNESS_SPILL / HARNESS_SPILL_DIR /\n"
+            "   HARNESS_SPILL_INLINE_CHARS; defaults 30000 / on / <session>.spill / 30000)\n"
+            "  --virtual-models '{\"fast\":{\"model\":\"claude-haiku\"}}'  (virtual model routes)\n"
+            "  --fallback-models a,b  (ordered fallback chain; comma list or JSON array)\n"
+            "  --plugins a/plugin.json[,b/plugin.json]  (third-party plugin manifests)\n"
+            "  --mcp-servers '[{\"name\":\"s\",\"command\":\"cmd\",\"args\":[]}]'  (MCP servers "
+            "JSON)\n");
         return 2;
     }
     std::string cmd = argv[1];
@@ -166,7 +180,8 @@ int main(int argc, char** argv) {
         }
         // 访问模式 flags（M8-b）：--config 显式给的键优先，其次 flag/env，缺省 Full Access。
         if (config.find("accessMode") == config.end())
-            config["accessMode"] = Option(argc, argv, "--access-mode", Env("HARNESS_ACCESS_MODE", ""));
+            config["accessMode"] =
+                Option(argc, argv, "--access-mode", Env("HARNESS_ACCESS_MODE", ""));
         if (config.find("writableRoots") == config.end())
             config["writableRoots"] =
                 Option(argc, argv, "--writable-roots", Env("HARNESS_WRITABLE_ROOTS", ""));
@@ -204,7 +219,8 @@ int main(int argc, char** argv) {
         }
         auto cfg = LlmConfig(argc, argv, input, path);
         const std::string wire = cfg["wire"];
-        if (wire != "anthropic-messages" && wire != "openai-completions" && wire != "openai-responses") {
+        if (wire != "anthropic-messages" && wire != "openai-completions" &&
+            wire != "openai-responses") {
             std::fprintf(stderr,
                          "unsupported --wire-api %s (supported: anthropic-messages|"
                          "openai-completions|openai-responses)\n",

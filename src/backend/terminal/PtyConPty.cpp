@@ -1,11 +1,10 @@
 #include "Pty.h"
 
-#if defined(Q_OS_WIN) // 平台分册：Windows 11 ConPTY（macOS/Linux 上是空编译单元）
-
-#include <QDir>
+#if defined(Q_OS_WIN)  // 平台分册：Windows 11 ConPTY（macOS/Linux 上是空编译单元）
 
 #include <windows.h>
 
+#include <QDir>
 #include <string>
 #include <vector>
 
@@ -14,13 +13,10 @@ namespace {
 // 单参数加引号：按 Windows 命令行解析规则转义——引号前补一个反斜杠，
 // 反斜杠串只在「后随引号」或「行尾（收引号）」时翻倍，其余原样。
 // 空参数写成 ""。
-std::wstring quoteArg(const QString &raw)
-{
+std::wstring quoteArg(const QString &raw) {
     const std::wstring s = raw.toStdWString();
-    if (s.empty())
-        return L"\"\"";
-    if (s.find_first_of(L" \t\"") == std::wstring::npos)
-        return s;
+    if (s.empty()) return L"\"\"";
+    if (s.find_first_of(L" \t\"") == std::wstring::npos) return s;
     std::wstring out;
     out.reserve(s.size() + 2);
     out.push_back(L'"');
@@ -50,8 +46,7 @@ std::wstring quoteArg(const QString &raw)
 }
 
 // lpApplicationName 置空，整行命令按 Windows 解析规则拼出
-std::wstring buildCommandLine(const QString &shellPath, const QStringList &args)
-{
+std::wstring buildCommandLine(const QString &shellPath, const QStringList &args) {
     std::wstring cmd = quoteArg(shellPath);
     for (const QString &a : args) {
         cmd.push_back(L' ');
@@ -62,8 +57,7 @@ std::wstring buildCommandLine(const QString &shellPath, const QStringList &args)
 
 // §4.7：显式环境块——NAME=VALUE 串接、按名不区分大小写排序、双 NUL 收尾。
 // TERM/COLORTERM 已由 Pty::start 统一注入
-std::vector<wchar_t> buildEnvironmentBlock(const QVariantMap &env)
-{
+std::vector<wchar_t> buildEnvironmentBlock(const QVariantMap &env) {
     QStringList lines;
     lines.reserve(env.size());
     for (auto it = env.cbegin(); it != env.cend(); ++it)
@@ -79,14 +73,13 @@ std::vector<wchar_t> buildEnvironmentBlock(const QVariantMap &env)
     return block;
 }
 
-QString lastError(const char *what)
-{
+QString lastError(const char *what) {
     return QStringLiteral("%1 失败：GetLastError=%2")
         .arg(QLatin1String(what))
         .arg(ulong(GetLastError()));
 }
 
-} // namespace
+}  // namespace
 
 // ---------------------------------------------------------------------------
 // 启动（§4.3）：CreatePipe×2 → CreatePseudoConsole → 关 ConPTY 已持有的
@@ -96,10 +89,8 @@ QString lastError(const char *what)
 // （构建脚本、dev server）；CREATE_SUSPENDED 下先绑 job 再 resume，防止
 // 子进程抢在绑定前派生逃逸的孙进程。
 // ---------------------------------------------------------------------------
-QString Pty::spawnProcess(const QString &shellPath, const QStringList &args,
-                          const QString &cwd, const QVariantMap &env,
-                          int cols, int rows)
-{
+QString Pty::spawnProcess(const QString &shellPath, const QStringList &args, const QString &cwd,
+                          const QVariantMap &env, int cols, int rows) {
     HANDLE inRead = nullptr;
     HANDLE inWrite = nullptr;
     HANDLE outRead = nullptr;
@@ -114,22 +105,16 @@ QString Pty::spawnProcess(const QString &shellPath, const QStringList &args,
             HeapFree(GetProcessHeap(), 0, attrList);
             attrList = nullptr;
         }
-        if (pcon)
-            ClosePseudoConsole(pcon);
-        if (inRead)
-            CloseHandle(inRead);
-        if (inWrite)
-            CloseHandle(inWrite);
-        if (outRead)
-            CloseHandle(outRead);
-        if (outWrite)
-            CloseHandle(outWrite);
+        if (pcon) ClosePseudoConsole(pcon);
+        if (inRead) CloseHandle(inRead);
+        if (inWrite) CloseHandle(inWrite);
+        if (outRead) CloseHandle(outRead);
+        if (outWrite) CloseHandle(outWrite);
         return why;
     };
 
     // 两根匿名管道：应用写 in_write → ConPTY 读 in_read；ConPTY 写 out_write → 应用读 out_read
-    if (!CreatePipe(&inRead, &inWrite, nullptr, 0))
-        return failWith(lastError("CreatePipe(输入)"));
+    if (!CreatePipe(&inRead, &inWrite, nullptr, 0)) return failWith(lastError("CreatePipe(输入)"));
     if (!CreatePipe(&outRead, &outWrite, nullptr, 0))
         return failWith(lastError("CreatePipe(输出)"));
 
@@ -149,14 +134,12 @@ QString Pty::spawnProcess(const QString &shellPath, const QStringList &args,
     SIZE_T attrSize = 0;
     // 先探属性表大小（这次调用必然返回 FALSE，只为取 attrSize）
     InitializeProcThreadAttributeList(nullptr, 1, 0, &attrSize);
-    attrList = static_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(
-        HeapAlloc(GetProcessHeap(), 0, attrSize));
-    if (!attrList)
-        return failWith(QStringLiteral("HeapAlloc(属性表) 失败"));
+    attrList = static_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(HeapAlloc(GetProcessHeap(), 0, attrSize));
+    if (!attrList) return failWith(QStringLiteral("HeapAlloc(属性表) 失败"));
     if (!InitializeProcThreadAttributeList(attrList, 1, 0, &attrSize))
         return failWith(lastError("InitializeProcThreadAttributeList"));
-    if (!UpdateProcThreadAttribute(attrList, 0, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
-                                   pcon, sizeof(pcon), nullptr, nullptr))
+    if (!UpdateProcThreadAttribute(attrList, 0, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, pcon,
+                                   sizeof(pcon), nullptr, nullptr))
         return failWith(lastError("UpdateProcThreadAttribute"));
 
     const std::wstring cmd = buildCommandLine(shellPath, args);
@@ -167,22 +150,20 @@ QString Pty::spawnProcess(const QString &shellPath, const QStringList &args,
 
     PROCESS_INFORMATION pi;
     ZeroMemory(&pi, sizeof(pi));
-    const BOOL ok = CreateProcessW(
-        nullptr, cmd.data(), nullptr, nullptr, FALSE,
-        EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED,
-        envBlock.empty() ? nullptr : static_cast<LPVOID>(envBlock.data()),
-        hasCwd ? cwdW.c_str() : nullptr, &si.StartupInfo, &pi);
-    if (!ok)
-        return failWith(lastError("CreateProcessW"));
+    const BOOL ok =
+        CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE,
+                       EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED,
+                       envBlock.empty() ? nullptr : static_cast<LPVOID>(envBlock.data()),
+                       hasCwd ? cwdW.c_str() : nullptr, &si.StartupInfo, &pi);
+    if (!ok) return failWith(lastError("CreateProcessW"));
 
     HANDLE job = CreateJobObjectW(nullptr, nullptr);
     if (job) {
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION info;
         ZeroMemory(&info, sizeof(info));
         info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, &info,
-                                     sizeof(info))
-            || !AssignProcessToJobObject(pi.hProcess, job)) {
+        if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, &info, sizeof(info)) ||
+            !AssignProcessToJobObject(pi.hProcess, job)) {
             TerminateProcess(pi.hProcess, 1);
             CloseHandle(pi.hProcess);
             CloseHandle(pi.hThread);
@@ -194,7 +175,7 @@ QString Pty::spawnProcess(const QString &shellPath, const QStringList &args,
     m_pcon = pcon;
     m_inWrite = inWrite;
     m_outRead = outRead;
-    m_outWrite = outWrite; // 应用副本：销毁第③步显式关，读端才见 EOF
+    m_outWrite = outWrite;  // 应用副本：销毁第③步显式关，读端才见 EOF
     m_process = pi.hProcess;
     m_thread = pi.hThread;
     m_job = job;
@@ -203,15 +184,13 @@ QString Pty::spawnProcess(const QString &shellPath, const QStringList &args,
     return {};
 }
 
-bool Pty::writePlatform(const QByteArray &data)
-{
+bool Pty::writePlatform(const QByteArray &data) {
     const char *p = data.constData();
     qint64 left = data.size();
     while (left > 0) {
         DWORD n = 0;
         const DWORD chunk = static_cast<DWORD>(qMin<qint64>(left, 1 << 20));
-        if (!WriteFile(static_cast<HANDLE>(m_inWrite), p, chunk, &n, nullptr)
-            || n == 0)
+        if (!WriteFile(static_cast<HANDLE>(m_inWrite), p, chunk, &n, nullptr) || n == 0)
             return false;
         p += n;
         left -= n;
@@ -219,10 +198,8 @@ bool Pty::writePlatform(const QByteArray &data)
     return true;
 }
 
-void Pty::resizePlatform(int cols, int rows)
-{
-    if (m_pcon == nullptr)
-        return;
+void Pty::resizePlatform(int cols, int rows) {
+    if (m_pcon == nullptr) return;
     // ResizePseudoConsole 会从输出管道注入 VT 重绘序列——预期行为（§4.6），
     // vt 层正常消化，渲染器对「resize 后画面重排」有预期
     const COORD size = {static_cast<SHORT>(cols), static_cast<SHORT>(rows)};
@@ -232,20 +209,17 @@ void Pty::resizePlatform(int cols, int rows)
 // 读线程主体：匿名管道阻塞 ReadFile，不用 OVERLAPPED/IOCP——ConPTY 官方
 // 示例与 Windows Terminal 都是专用阻塞读线程。退出靠 ERROR_BROKEN_PIPE：
 // teardown 第③步显式关 out_write 应用副本后才触发。
-void Pty::readerLoop()
-{
+void Pty::readerLoop() {
     char buf[65536];
     DWORD n = 0;
     for (;;) {
-        if (m_stop.load(std::memory_order_relaxed))
-            break;
+        if (m_stop.load(std::memory_order_relaxed)) break;
         if (!ReadFile(static_cast<HANDLE>(m_outRead), buf, sizeof(buf), &n, nullptr)) {
             const DWORD err = GetLastError();
             Q_UNUSED(err);
-            break; // ERROR_BROKEN_PIPE/ERROR_NO_DATA = 正常收尾；其他错误也退出
+            break;  // ERROR_BROKEN_PIPE/ERROR_NO_DATA = 正常收尾；其他错误也退出
         }
-        if (n == 0)
-            break;
+        if (n == 0) break;
         appendOutput(buf, qint64(n));
     }
     reapAndPostExit();
@@ -253,25 +227,20 @@ void Pty::readerLoop()
 
 // 读线程收尾兜底：正常路径 teardownConPty 已在 GUI 线程收码并 deliverExit，
 // 这里只接「读线程没经 teardown 就醒了」的错误路径。有界轮询，绝不无限等。
-void Pty::reapAndPostExit()
-{
-    if (m_exitPosted.load(std::memory_order_relaxed))
-        return;
-    if (m_process == nullptr)
-        return;
+void Pty::reapAndPostExit() {
+    if (m_exitPosted.load(std::memory_order_relaxed)) return;
+    if (m_process == nullptr) return;
     int code = 1;
-    for (int i = 0; i < 1000; ++i) { // ≤10s
+    for (int i = 0; i < 1000; ++i) {  // ≤10s
         if (WaitForSingleObject(static_cast<HANDLE>(m_process), 10) == WAIT_OBJECT_0) {
             DWORD ec = 1;
             GetExitCodeProcess(static_cast<HANDLE>(m_process), &ec);
             code = static_cast<int>(ec);
             break;
         }
-        if (m_stop.load(std::memory_order_relaxed))
-            break;
+        if (m_stop.load(std::memory_order_relaxed)) break;
     }
-    QMetaObject::invokeMethod(
-        this, [this, code] { deliverExit(code); }, Qt::QueuedConnection);
+    QMetaObject::invokeMethod(this, [this, code] { deliverExit(code); }, Qt::QueuedConnection);
 }
 
 // §4.4 ConPTY 五步销毁，顺序写反会死锁（ClosePseudoConsole 阻塞等 drain）：
@@ -284,40 +253,39 @@ void Pty::reapAndPostExit()
 //      TerminateProcess；
 //   ⑤ 关 hProcess/hThread → DeleteProcThreadAttributeList → 关 job
 //      （KILL_ON_JOB_CLOSE 触发杀树兜底）。
-void Pty::teardownConPty(int graceMs)
-{
-    if (m_inWrite) { // ①
+void Pty::teardownConPty(int graceMs) {
+    if (m_inWrite) {  // ①
         CloseHandle(static_cast<HANDLE>(m_inWrite));
         m_inWrite = nullptr;
     }
-    if (m_pcon) { // ②
+    if (m_pcon) {  // ②
         ClosePseudoConsole(static_cast<HPCON>(m_pcon));
         m_pcon = nullptr;
     }
-    if (m_outWrite) { // ③
+    if (m_outWrite) {  // ③
         CloseHandle(static_cast<HANDLE>(m_outWrite));
         m_outWrite = nullptr;
     }
-    { // ④（前半）前置：读线程可能睡在「缓冲超软上限」的条件变量上（appendOutput
-      // 的背压等待），锁内置停旗 + 唤醒后才能 join——否则 join 等一个睡着的人
+    {   // ④（前半）前置：读线程可能睡在「缓冲超软上限」的条件变量上（appendOutput
+        // 的背压等待），锁内置停旗 + 唤醒后才能 join——否则 join 等一个睡着的人
         std::lock_guard<std::mutex> lock(m_mutex);
         m_stop.store(true);
     }
     m_spaceCondition.notify_all();
-    if (m_reader.joinable()) // ④（前半）：读线程退场后才动它的句柄
+    if (m_reader.joinable())  // ④（前半）：读线程退场后才动它的句柄
         m_reader.join();
     int code = 1;
-    if (m_process) { // ④（后半）：宽限内等退出，到点强杀
+    if (m_process) {  // ④（后半）：宽限内等退出，到点强杀
         const HANDLE h = static_cast<HANDLE>(m_process);
         if (WaitForSingleObject(h, static_cast<DWORD>(graceMs)) == WAIT_TIMEOUT) {
             TerminateProcess(h, 1);
-            WaitForSingleObject(h, 10000); // TerminateProcess 后必落，给足余量
+            WaitForSingleObject(h, 10000);  // TerminateProcess 后必落，给足余量
         }
         DWORD ec = 1;
         GetExitCodeProcess(h, &ec);
         code = static_cast<int>(ec);
     }
-    if (m_process) { // ⑤
+    if (m_process) {  // ⑤
         CloseHandle(static_cast<HANDLE>(m_process));
         m_process = nullptr;
     }
@@ -330,11 +298,11 @@ void Pty::teardownConPty(int graceMs)
         HeapFree(GetProcessHeap(), 0, m_attrList);
         m_attrList = nullptr;
     }
-    if (m_job) { // 关 job 句柄即杀树兜底
+    if (m_job) {  // 关 job 句柄即杀树兜底
         CloseHandle(static_cast<HANDLE>(m_job));
         m_job = nullptr;
     }
-    if (m_outRead) { // 读线程已 join，读端副本现在才能关
+    if (m_outRead) {  // 读线程已 join，读端副本现在才能关
         CloseHandle(static_cast<HANDLE>(m_outRead));
         m_outRead = nullptr;
     }
@@ -345,48 +313,41 @@ void Pty::teardownConPty(int graceMs)
 // 自然退出轮询（GUI 线程 50ms 一拍）：ConPTY 的输出管道不因子进程退出而
 // EOF（conhost 还活着），读线程收不到信号，只能由这里发现进程已退，
 // 再走五步收尾（进程已死，宽限取 0）。
-void Pty::pollProcessExit()
-{
-    if (!m_running || m_terminating || m_exitPosted.load(std::memory_order_relaxed)
-        || m_process == nullptr)
+void Pty::pollProcessExit() {
+    if (!m_running || m_terminating || m_exitPosted.load(std::memory_order_relaxed) ||
+        m_process == nullptr)
         return;
-    if (WaitForSingleObject(static_cast<HANDLE>(m_process), 0) == WAIT_OBJECT_0)
-        teardownConPty(0);
+    if (WaitForSingleObject(static_cast<HANDLE>(m_process), 0) == WAIT_OBJECT_0) teardownConPty(0);
 }
 
-void Pty::escalate(int)
-{
+void Pty::escalate(int) {
     // Unix 专用升级链；Windows 的宽限语义在 teardown 第④步兑现
 }
 
-void Pty::pollForegroundCommand()
-{
+void Pty::pollForegroundCommand() {
     // 前台命令追踪（#5）Unix 专用：Windows 无 tcgetpgrp 对等物（ConPTY
     // 下前台进程组概念不外露，GetConsoleProcessList 廉价语义也不同），
     // 不建轮询表、不发 foregroundChanged——TerminalSession 标题合成自动
     // 回退纯 OSC，平台不对称是显式决策（§7.2 同款）
 }
 
-void Pty::closeMaster()
-{
+void Pty::closeMaster() {
     // master 概念归 Unix；Windows 句柄统一在 teardownConPty 释放
 }
 
 // 析构兜底（同步，不 emit）：五步一次走完，grace=0 即宽限内立即强杀；
 // 已自然收尾的对象只剩 join 读线程。
-void Pty::shutdownSync()
-{
+void Pty::shutdownSync() {
     if (m_running) {
         teardownConPty(0);
         return;
     }
-    { // 读线程可能仍睡在缓冲软上限的条件变量上（GUI 久堵后的兜底路径），先唤醒再 join
+    {  // 读线程可能仍睡在缓冲软上限的条件变量上（GUI 久堵后的兜底路径），先唤醒再 join
         std::lock_guard<std::mutex> lock(m_mutex);
         m_stop.store(true);
     }
     m_spaceCondition.notify_all();
-    if (m_reader.joinable())
-        m_reader.join();
+    if (m_reader.joinable()) m_reader.join();
 }
 
-#endif // Q_OS_WIN
+#endif  // Q_OS_WIN

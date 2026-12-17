@@ -1,9 +1,10 @@
 #pragma once
 
+#include <QtQml/qqml.h>
+
 #include <QObject>
 #include <QString>
 #include <QVariantMap>
-#include <QtQml/qqml.h>
 
 namespace steer::host {
 
@@ -75,4 +76,4 @@ private:
     QString m_pageState;
 };
 
-} // namespace steer::host
+}  // namespace steer::host

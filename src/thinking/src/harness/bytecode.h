@@ -16,8 +16,6 @@
 // 本容器只允许**可信第一方**交付物；第三方插件必须源码加载并走沙箱（§15）。
 #pragma once
 
-#include "quickjs.h"
-
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -26,6 +24,8 @@
 #include <string>
 #include <string_view>
 #include <vector>
+
+#include "quickjs.h"
 
 namespace harness::qbc {
 
@@ -95,7 +95,8 @@ inline std::string AbiDisplay(std::uint32_t abi) {
     detail::WriteU32(out, 4, AbiVersion());
     detail::WriteU32(out, 8, static_cast<std::uint32_t>(payload.size()));
     detail::WriteU32(out, 12, Checksum(payload));
-    std::copy(payload.begin(), payload.end(), out.begin() + static_cast<std::ptrdiff_t>(kHeaderSize));
+    std::copy(payload.begin(), payload.end(),
+              out.begin() + static_cast<std::ptrdiff_t>(kHeaderSize));
     return out;
 }
 

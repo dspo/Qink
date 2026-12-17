@@ -3,7 +3,6 @@
 #include <QByteArray>
 #include <QMap>
 #include <QString>
-
 #include <functional>
 
 class QObject;
@@ -62,4 +61,4 @@ void warmUp();
 // 这是 CJK 交互的前提。任一在位即 no-op，不覆盖用户自选的 locale
 void ensureLocale(QMap<QString, QString> *env);
 
-} // namespace LoginShellEnv
+}  // namespace LoginShellEnv

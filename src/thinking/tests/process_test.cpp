@@ -27,23 +27,23 @@ using harness::process::ExecOptions;
 using harness::process::kMaxOutputBytes;
 
 static int g_fail = 0;
-static void Check(bool cond, const char* name) {
+static void Check(bool cond, const char *name) {
     std::printf("%s %s\n", cond ? "PASS" : "FAIL", name);
     if (!cond) ++g_fail;
 }
 
 // 唯一临时目录（mkdtemp），用完整体回收
-static std::string MakeTempDir(const char* tmpl_name) {
+static std::string MakeTempDir(const char *tmpl_name) {
     std::string tmpl = (fs::temp_directory_path() / tmpl_name).string() + "-XXXXXX";
     std::vector<char> vbuf(tmpl.begin(), tmpl.end());
     vbuf.push_back('\0');
-    const char* d = ::mkdtemp(vbuf.data());
+    const char *d = ::mkdtemp(vbuf.data());
     return d != nullptr ? std::string(d) : std::string();
 }
 
 static int64_t ElapsedMs(std::chrono::steady_clock::time_point t0) {
-    return std::chrono::duration_cast<std::chrono::milliseconds>(
-               std::chrono::steady_clock::now() - t0)
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() -
+                                                                 t0)
         .count();
 }
 
@@ -51,8 +51,7 @@ int main() {
     // stdout 捕获 + 正常退出
     {
         auto r = Exec("echo hello-tjs");
-        Check(r && r->out == "hello-tjs\n" && r->err.empty() && r->exit_code == 0 &&
-                  !r->timed_out,
+        Check(r && r->out == "hello-tjs\n" && r->err.empty() && r->exit_code == 0 && !r->timed_out,
               "exec.stdout_capture");
     }
     // 非 0 退出码
@@ -122,7 +121,8 @@ int main() {
     }
     // 双流大输出（stdout+stderr 同时灌，验证两管道各自排空）
     {
-        auto r = Exec("yes out 2>/dev/null | head -c 1500000 & yes err | head -c 1500000 1>&2; wait");
+        auto r =
+            Exec("yes out 2>/dev/null | head -c 1500000 & yes err | head -c 1500000 1>&2; wait");
         Check(r && r->out.size() == 1500000 && r->err.size() == 1500000 &&
                   r->out.starts_with("out") && r->err.starts_with("err"),
               "exec.both_streams_drain");
@@ -147,8 +147,7 @@ int main() {
         });
         const auto t0 = std::chrono::steady_clock::now();
         auto r = Exec("sleep 30",
-                      ExecOptions{.timeout = std::chrono::milliseconds(30000),
-                                  .abort_flag = flag});
+                      ExecOptions{.timeout = std::chrono::milliseconds(30000), .abort_flag = flag});
         const int64_t ms = ElapsedMs(t0);
         // 128+SIGKILL 证明子进程确被 SIGKILL 且已被 waitpid reap（无僵尸）；
         // 快速返回证明短路了 30s timeout。
@@ -163,8 +162,7 @@ int main() {
         const std::string marker = dir + "/ran";
         const auto t0 = std::chrono::steady_clock::now();
         auto r = Exec("touch '" + marker + "'",
-                      ExecOptions{.timeout = std::chrono::milliseconds(30000),
-                                  .abort_flag = flag});
+                      ExecOptions{.timeout = std::chrono::milliseconds(30000), .abort_flag = flag});
         std::error_code ec;
         Check(r && r->aborted && ElapsedMs(t0) < 1000 && !fs::exists(marker, ec),
               "exec.abort_preset_flag_no_spawn");
@@ -180,8 +178,8 @@ int main() {
             flag->aborted.store(true);
         });
         const std::string cmd = "sh -c 'sleep 2; touch " + marker + "' & sleep 30";
-        auto r = Exec(cmd, ExecOptions{.timeout = std::chrono::milliseconds(30000),
-                                       .abort_flag = flag});
+        auto r =
+            Exec(cmd, ExecOptions{.timeout = std::chrono::milliseconds(30000), .abort_flag = flag});
         std::this_thread::sleep_for(std::chrono::milliseconds(2500));  // 等过计划写点
         std::error_code ec;
         Check(r && r->aborted && !fs::exists(marker, ec),
@@ -205,13 +203,12 @@ int main() {
             fs::create_directories(root, ec);
             const std::string inside = root + "/inside.txt";
             const std::string outside = dir + "/outside.txt";
-            const ExecOptions conf = ExecOptions{
-                .cwd = dir, .writable_roots = std::vector<std::string>{root}};
+            const ExecOptions conf =
+                ExecOptions{.cwd = dir, .writable_roots = std::vector<std::string>{root}};
 
             // in-root 写放行（且 stdout 照常捕获）
             auto rin = Exec("printf sandbox-ok > '" + inside + "'; cat '" + inside + "'", conf);
-            Check(rin && rin->exit_code == 0 && rin->out == "sandbox-ok" &&
-                      fs::exists(inside, ec),
+            Check(rin && rin->exit_code == 0 && rin->out == "sandbox-ok" && fs::exists(inside, ec),
                   "exec.sandbox_write_inside_root_allowed");
 
             // out-of-root 写拒绝（root 的父目录也不放行）且文件不落盘
@@ -230,9 +227,9 @@ int main() {
                   "exec.sandbox_read_outside_allowed");
 
             // 空 roots = 全盘禁写（fail-closed，不因空表退化为不约束）
-            auto rempty = Exec("printf nope > '" + inside + "'",
-                               ExecOptions{.cwd = dir,
-                                           .writable_roots = std::vector<std::string>{}});
+            auto rempty =
+                Exec("printf nope > '" + inside + "'",
+                     ExecOptions{.cwd = dir, .writable_roots = std::vector<std::string>{}});
             std::ifstream preserved(inside);
             const std::string kept((std::istreambuf_iterator<char>(preserved)),
                                    std::istreambuf_iterator<char>());

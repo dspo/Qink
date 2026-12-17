@@ -5,14 +5,13 @@
 
 namespace steer::host {
 
-QString stateRoot()
-{
+QString stateRoot() {
     QString root = qEnvironmentVariable("STEER_STATE_ROOT");
     if (root.isEmpty()) {
-        root = QDir(QStandardPaths::writableLocation(QStandardPaths::HomeLocation))
-                   .filePath(".steer");
+        root =
+            QDir(QStandardPaths::writableLocation(QStandardPaths::HomeLocation)).filePath(".steer");
     }
     return root;
 }
 
-} // namespace steer::host
+}  // namespace steer::host

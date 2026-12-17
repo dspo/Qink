@@ -22,16 +22,6 @@
 // 生命周期：shared_ptr<LlmStream>，引用方 = JS opaque + CurlLoop 在飞 Transfer + 已投递任务
 // lambda。线程归属：传输结果（error / http_status / finished）只在 loop 线程落地（curl 线程
 // 经 ApplyFinish 任务回传）；raw / paused / 投递门 / 响应头快照受 mu 保护。
-#include "harness/boundary/qjs.h"
-#include "harness/boundary/system.h"
-#include "harness/harness.h"
-#include "harness/llm/anthropic.h"
-#include "harness/llm/curl_loop.h"
-#include "harness/llm/openai.h"
-#include "harness/llm/sse_parser.h"
-#include "harness/llm/stream_event.h"
-#include "harness/boundary/ffi.h"
-
 #include <curl/curl.h>
 
 #include <algorithm>
@@ -48,12 +38,23 @@
 #include <variant>
 #include <vector>
 
+#include "harness/boundary/ffi.h"
+#include "harness/boundary/qjs.h"
+#include "harness/boundary/system.h"
+#include "harness/harness.h"
+#include "harness/llm/anthropic.h"
+#include "harness/llm/curl_loop.h"
+#include "harness/llm/openai.h"
+#include "harness/llm/sse_parser.h"
+#include "harness/llm/stream_event.h"
+
 namespace harness {
 
 namespace {
 
 // wire → 适配器（三方言同形接口：OnFrame(SseFrame, vector<StreamEvent>&)）。
-using WireAdapter = std::variant<llm::AnthropicAdapter, llm::OpenAIChatAdapter, llm::OpenAIResponsesAdapter>;
+using WireAdapter =
+    std::variant<llm::AnthropicAdapter, llm::OpenAIChatAdapter, llm::OpenAIResponsesAdapter>;
 
 // curl 线程 → loop 线程的传输结果（FinishOnCurl 计算，ApplyFinish 落地）。
 struct TransportResult {
@@ -65,14 +66,14 @@ struct TransportResult {
 };
 
 struct LlmStream : std::enable_shared_from_this<LlmStream> {
-    Worker* worker = nullptr;                  // 仅 loop 线程使用（StreamBegin/StreamEnd）
-    std::shared_ptr<Worker::PostGate> gate;    // 投递门禁块：跨线程投递；Worker 停机/析构后安全丢弃
-    Session* session = nullptr;
-    JSContext* ctx = nullptr;
+    Worker *worker = nullptr;                // 仅 loop 线程使用（StreamBegin/StreamEnd）
+    std::shared_ptr<Worker::PostGate> gate;  // 投递门禁块：跨线程投递；Worker 停机/析构后安全丢弃
+    Session *session = nullptr;
+    JSContext *ctx = nullptr;
     std::string url, body;
     std::vector<std::string> headers;
-    long timeout_ms = 0;  // >0 → CURLOPT_TIMEOUT_MS；缺省不限总时长
-    bool include_raw = false;  // req.includeRaw：raw 帧透传（debug 诊断，缺省关闭）
+    long timeout_ms = 0;            // >0 → CURLOPT_TIMEOUT_MS；缺省不限总时长
+    bool include_raw = false;       // req.includeRaw：raw 帧透传（debug 诊断，缺省关闭）
     std::uint64_t transfer_id = 0;  // CurlLoop 传输 id（Resume/Abort 的 key）；仅 loop 线程读写
 
     std::atomic<bool> cancelled{false};
@@ -91,7 +92,7 @@ struct LlmStream : std::enable_shared_from_this<LlmStream> {
     static constexpr size_t kMaxEvents = 256;
     llm::SseParser parser;
     WireAdapter adapter;  // 默认 AnthropicAdapter（variant 首分支）
-    PendingPromise* pending_next = nullptr;
+    PendingPromise *pending_next = nullptr;
 
     // observability（M8-a）：llm.chat span 随流生命周期结束（loop 线程）；error 只计一次。
     std::string span_id;
@@ -103,7 +104,7 @@ struct LlmStream : std::enable_shared_from_this<LlmStream> {
     std::mutex mu;
     std::deque<std::string> raw;  // curl 线程 → loop（有界：块数 + 字节数）
     size_t raw_bytes = 0;
-    static constexpr size_t kMaxRawChunks = 64;     // 高水位：达到即暂停生产者
+    static constexpr size_t kMaxRawChunks = 64;  // 高水位：达到即暂停生产者
     static constexpr size_t kMaxRawBytes = 1024 * 1024;
     static constexpr size_t kResumeRawChunks = 32;  // 低水位：双低于才 Resume
     static constexpr size_t kResumeRawBytes = 512 * 1024;
@@ -119,13 +120,13 @@ struct LlmStream : std::enable_shared_from_this<LlmStream> {
     // 析构不得触碰 Worker / JS（可能在 curl 线程或 Worker 析构线程上运行）：只有互斥量 /
     // deque / string / atomic 成员销毁。成员声明即全部默认销毁，无需自定义。
 
-    void PullAndDeliver();                        // loop 线程
-    void ApplyFinish(TransportResult&& r);        // loop 线程
-    void Cancel();                                // loop 线程
-    void RequestAbort();                          // loop 线程（Cancel / finalizer）
-    [[nodiscard]] CURL* SetupCurl(curl_slist* hdrs);  // curl 线程（Transfer::Setup）
+    void PullAndDeliver();                             // loop 线程
+    void ApplyFinish(TransportResult &&r);             // loop 线程
+    void Cancel();                                     // loop 线程
+    void RequestAbort();                               // loop 线程（Cancel / finalizer）
+    [[nodiscard]] CURL *SetupCurl(curl_slist *hdrs);   // curl 线程（Transfer::Setup）
     void FinishOnCurl(CURLcode code, long http_code);  // curl 线程（Transfer::OnDone）
-    void EndSpanOnce();                           // loop 线程
+    void EndSpanOnce();                                // loop 线程
     // 任意线程：经门禁块投递到 loop 线程（停机后丢弃；Worker 析构后仍安全）。
     void Post(std::function<void()> fn) const { Worker::PostTo(gate, std::move(fn)); }
 
@@ -136,7 +137,7 @@ struct LlmStream : std::enable_shared_from_this<LlmStream> {
 
     // 是否已见到 wire 终态信号（由各 adapter 判定）；缺省 false 的流在收束时按截断报错。
     [[nodiscard]] bool AdapterTerminalSeen() const {
-        return std::visit([](const auto& a) { return a.saw_terminal(); }, adapter);
+        return std::visit([](const auto &a) { return a.saw_terminal(); }, adapter);
     }
 
     void MaybeEnd() {
@@ -159,46 +160,58 @@ void LlmStream::EndSpanOnce() {
                              (!error.empty() || was_cancelled) ? "error" : "ok");
 }
 
-JSValue EventToJS(JSContext* ctx, const llm::StreamEvent& e) {
+JSValue EventToJS(JSContext *ctx, const llm::StreamEvent &e) {
     JSValue o = JS_NewObject(ctx);
     JS_SetPropertyStr(ctx, o, "type", JS_NewString(ctx, llm::StreamEventTypeName(e.type)));
-    if (e.contentIndex >= 0) JS_SetPropertyStr(ctx, o, "contentIndex", JS_NewInt32(ctx, e.contentIndex));
+    if (e.contentIndex >= 0)
+        JS_SetPropertyStr(ctx, o, "contentIndex", JS_NewInt32(ctx, e.contentIndex));
     // text 恒为字符串（空 delta 也给 ""），避免 JS 侧 += undefined 污染累积
     JS_SetPropertyStr(ctx, o, "text", JS_NewString(ctx, e.text.c_str()));
-    if (!e.toolCallId.empty()) JS_SetPropertyStr(ctx, o, "toolCallId", JS_NewString(ctx, e.toolCallId.c_str()));
-    if (!e.toolName.empty()) JS_SetPropertyStr(ctx, o, "toolName", JS_NewString(ctx, e.toolName.c_str()));
-    if (!e.stopReason.empty()) JS_SetPropertyStr(ctx, o, "stopReason", JS_NewString(ctx, e.stopReason.c_str()));
+    if (!e.toolCallId.empty())
+        JS_SetPropertyStr(ctx, o, "toolCallId", JS_NewString(ctx, e.toolCallId.c_str()));
+    if (!e.toolName.empty())
+        JS_SetPropertyStr(ctx, o, "toolName", JS_NewString(ctx, e.toolName.c_str()));
+    if (!e.stopReason.empty())
+        JS_SetPropertyStr(ctx, o, "stopReason", JS_NewString(ctx, e.stopReason.c_str()));
     if (!e.error.empty()) JS_SetPropertyStr(ctx, o, "error", JS_NewString(ctx, e.error.c_str()));
-    if (!e.errorType.empty()) JS_SetPropertyStr(ctx, o, "errorType", JS_NewString(ctx, e.errorType.c_str()));
+    if (!e.errorType.empty())
+        JS_SetPropertyStr(ctx, o, "errorType", JS_NewString(ctx, e.errorType.c_str()));
     if (e.httpStatus) JS_SetPropertyStr(ctx, o, "httpStatus", JS_NewInt32(ctx, e.httpStatus));
     if (e.retryAfterMs) JS_SetPropertyStr(ctx, o, "retryAfterMs", JS_NewInt64(ctx, e.retryAfterMs));
-    if (!e.requestId.empty()) JS_SetPropertyStr(ctx, o, "requestId", JS_NewString(ctx, e.requestId.c_str()));
-    if (!e.errorBody.empty()) JS_SetPropertyStr(ctx, o, "errorBody", JS_NewString(ctx, e.errorBody.c_str()));
-    if (!e.signature.empty()) JS_SetPropertyStr(ctx, o, "signature", JS_NewString(ctx, e.signature.c_str()));
-    if (!e.redactedData.empty()) JS_SetPropertyStr(ctx, o, "redactedData", JS_NewString(ctx, e.redactedData.c_str()));
-    if (!e.provider.empty()) JS_SetPropertyStr(ctx, o, "provider", JS_NewString(ctx, e.provider.c_str()));
+    if (!e.requestId.empty())
+        JS_SetPropertyStr(ctx, o, "requestId", JS_NewString(ctx, e.requestId.c_str()));
+    if (!e.errorBody.empty())
+        JS_SetPropertyStr(ctx, o, "errorBody", JS_NewString(ctx, e.errorBody.c_str()));
+    if (!e.signature.empty())
+        JS_SetPropertyStr(ctx, o, "signature", JS_NewString(ctx, e.signature.c_str()));
+    if (!e.redactedData.empty())
+        JS_SetPropertyStr(ctx, o, "redactedData", JS_NewString(ctx, e.redactedData.c_str()));
+    if (!e.provider.empty())
+        JS_SetPropertyStr(ctx, o, "provider", JS_NewString(ctx, e.provider.c_str()));
     if (!e.providerData.empty())
         JS_SetPropertyStr(ctx, o, "providerData", JS_NewString(ctx, e.providerData.c_str()));
     if (e.inputTokens) JS_SetPropertyStr(ctx, o, "inputTokens", JS_NewInt64(ctx, e.inputTokens));
     if (e.outputTokens) JS_SetPropertyStr(ctx, o, "outputTokens", JS_NewInt64(ctx, e.outputTokens));
     if (e.reasoningTokens)
         JS_SetPropertyStr(ctx, o, "reasoningTokens", JS_NewInt64(ctx, e.reasoningTokens));
-    if (e.cacheReadTokens) JS_SetPropertyStr(ctx, o, "cacheReadTokens", JS_NewInt64(ctx, e.cacheReadTokens));
-    if (e.cacheWriteTokens) JS_SetPropertyStr(ctx, o, "cacheWriteTokens", JS_NewInt64(ctx, e.cacheWriteTokens));
+    if (e.cacheReadTokens)
+        JS_SetPropertyStr(ctx, o, "cacheReadTokens", JS_NewInt64(ctx, e.cacheReadTokens));
+    if (e.cacheWriteTokens)
+        JS_SetPropertyStr(ctx, o, "cacheWriteTokens", JS_NewInt64(ctx, e.cacheWriteTokens));
     if (e.cacheWrite1hTokens)
         JS_SetPropertyStr(ctx, o, "cacheWrite1hTokens", JS_NewInt64(ctx, e.cacheWrite1hTokens));
     if (!e.raw.empty()) JS_SetPropertyStr(ctx, o, "raw", JS_NewString(ctx, e.raw.c_str()));
     return o;
 }
 
-JSValue IterResult(JSContext* ctx, JSValue value, bool done) {
+JSValue IterResult(JSContext *ctx, JSValue value, bool done) {
     JSValue o = JS_NewObject(ctx);
     JS_SetPropertyStr(ctx, o, "value", value);
     JS_SetPropertyStr(ctx, o, "done", JS_NewBool(ctx, done));
     return o;
 }
 
-JSValue ResolvedPromise(JSContext* ctx, JSValue value) {
+JSValue ResolvedPromise(JSContext *ctx, JSValue value) {
     JSValue funcs[2];
     JSValue p = JS_NewPromiseCapability(ctx, funcs);
     JSValue r = JS_Call(ctx, funcs[0], JS_UNDEFINED, 1, &value);
@@ -253,14 +266,14 @@ void LlmStream::PullAndDeliver() {
             if (!chunk.empty()) {
                 parsed.clear();
                 parser.Feed(chunk, &parsed);
-                for (auto& f : parsed) pending_frames.push_back(std::move(f));
+                for (auto &f : parsed) pending_frames.push_back(std::move(f));
                 continue;  // 本 chunk 可能未凑出完整帧：继续拉下一 chunk
             }
             if (finished && !parser_flushed) {
                 parsed.clear();
                 parser.Flush(&parsed);
                 parser_flushed = true;
-                for (auto& f : parsed) pending_frames.push_back(std::move(f));
+                for (auto &f : parsed) pending_frames.push_back(std::move(f));
                 if (!pending_frames.empty()) continue;
             }
             break;
@@ -268,13 +281,13 @@ void LlmStream::PullAndDeliver() {
         llm::SseFrame frame = std::move(pending_frames.front());
         pending_frames.pop_front();
         std::vector<llm::StreamEvent> evs;
-        if (auto* anthropic = std::get_if<llm::AnthropicAdapter>(&adapter))
+        if (auto *anthropic = std::get_if<llm::AnthropicAdapter>(&adapter))
             anthropic->OnFrame(frame, &evs);
-        else if (auto* chat = std::get_if<llm::OpenAIChatAdapter>(&adapter))
+        else if (auto *chat = std::get_if<llm::OpenAIChatAdapter>(&adapter))
             chat->OnFrame(frame, &evs);
-        else if (auto* responses = std::get_if<llm::OpenAIResponsesAdapter>(&adapter))
+        else if (auto *responses = std::get_if<llm::OpenAIResponsesAdapter>(&adapter))
             responses->OnFrame(frame, &evs);
-        for (auto& e : evs) {
+        for (auto &e : evs) {
             if (e.type == llm::StreamEventType::Error) {
                 saw_error_event = true;
                 if (e.errorType.empty()) e.errorType = "provider";
@@ -329,11 +342,11 @@ void LlmStream::PullAndDeliver() {
         if (!events.empty()) {
             llm::StreamEvent e = std::move(events.front());
             events.pop_front();
-            PendingPromise* pp = pending_next;
+            PendingPromise *pp = pending_next;
             pending_next = nullptr;
             ResolveOnWorker(pp, IterResult(ctx, EventToJS(ctx, e), false));
         } else if (flushed) {
-            PendingPromise* pp = pending_next;
+            PendingPromise *pp = pending_next;
             pending_next = nullptr;
             ResolveOnWorker(pp, IterResult(ctx, JS_UNDEFINED, true));
         }
@@ -375,7 +388,7 @@ void LlmStream::Cancel() {
     pending_frames.clear();
     events.clear();
     if (pending_next) {
-        PendingPromise* pp = pending_next;
+        PendingPromise *pp = pending_next;
         pending_next = nullptr;
         JSValue err = JS_NewError(ctx);
         JS_SetPropertyStr(ctx, err, "name", JS_NewString(ctx, "AbortError"));
@@ -391,7 +404,7 @@ void LlmStream::Cancel() {
 
 // loop 线程：传输结果落地（curl 线程经 FinishOnCurl 回传）。finished 置位后无条件拉取一次，
 // 把 EOF flush / 错误事件交付给 JS。
-void LlmStream::ApplyFinish(TransportResult&& r) {
+void LlmStream::ApplyFinish(TransportResult &&r) {
     if (finished) return;  // 传输只完成一次；防御
     http_status = r.http_status;
     error = std::move(r.error);
@@ -412,8 +425,8 @@ bool HeaderNameEquals(std::string_view a, std::string_view b) {
     return true;
 }
 
-void ParseRetryAfter(LlmStream* sPtr, std::string_view value) {
-    auto& s = *sPtr;
+void ParseRetryAfter(LlmStream *sPtr, std::string_view value) {
+    auto &s = *sPtr;
     if (value.empty()) return;
     bool digits = true;
     for (char c : value) {
@@ -441,8 +454,8 @@ void ParseRetryAfter(LlmStream* sPtr, std::string_view value) {
     s.retry_after_ms = ms;
 }
 // ---- 响应头捕获（Retry-After / request-id / Location；curl 线程写，持 mu）----
-size_t HeaderCb(char* buffer, size_t size, size_t nitems, void* ud) {
-    auto* s = static_cast<LlmStream*>(ud);
+size_t HeaderCb(char *buffer, size_t size, size_t nitems, void *ud) {
+    auto *s = static_cast<LlmStream *>(ud);
     const size_t n = size * nitems;
     std::string_view line(buffer, n);
     while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) line.remove_suffix(1);
@@ -450,14 +463,16 @@ size_t HeaderCb(char* buffer, size_t size, size_t nitems, void* ud) {
     if (colon == std::string_view::npos) return n;
     std::string_view name = line.substr(0, colon);
     std::string_view value = line.substr(colon + 1);
-    while (!value.empty() && (value.front() == ' ' || value.front() == '\t')) value.remove_prefix(1);
+    while (!value.empty() && (value.front() == ' ' || value.front() == '\t'))
+        value.remove_prefix(1);
     while (!value.empty() && (value.back() == ' ' || value.back() == '\t')) value.remove_suffix(1);
     std::scoped_lock lk(s->mu);
     if (HeaderNameEquals(name, "retry-after")) {
         ParseRetryAfter(s, value);
     } else if (s->request_id.empty() &&
                (HeaderNameEquals(name, "request-id") || HeaderNameEquals(name, "x-request-id") ||
-                HeaderNameEquals(name, "anthropic-request-id") || HeaderNameEquals(name, "openai-request-id"))) {
+                HeaderNameEquals(name, "anthropic-request-id") ||
+                HeaderNameEquals(name, "openai-request-id"))) {
         s->request_id = std::string(value);
     } else if (HeaderNameEquals(name, "location")) {
         s->location = std::string(value);
@@ -469,8 +484,8 @@ size_t HeaderCb(char* buffer, size_t size, size_t nitems, void* ud) {
 // 队列满 → 置 paused（由不满变满记一次 llm.stream_backpressure_events）并返回 PAUSE，不消费
 // 本块；curl 保留该块、把 socket 移出 poll，等 loop 侧 Resume 后重投。n==0 是 unpause 后的
 // kick 空块：无数据可消费，返回 0（= n）即成功。
-size_t WriteCb(char* ptr, size_t size, size_t nmemb, void* ud) {
-    auto* s = static_cast<LlmStream*>(ud);
+size_t WriteCb(char *ptr, size_t size, size_t nmemb, void *ud) {
+    auto *s = static_cast<LlmStream *>(ud);
     const size_t n = size * nmemb;
     if (n == 0) return 0;
     bool need_post = false;
@@ -500,14 +515,14 @@ size_t WriteCb(char* ptr, size_t size, size_t nmemb, void* ud) {
     return n;
 }
 
-int ProgressCb(void* ud, curl_off_t, curl_off_t, curl_off_t, curl_off_t) {
-    auto* s = static_cast<LlmStream*>(ud);
+int ProgressCb(void *ud, curl_off_t, curl_off_t, curl_off_t, curl_off_t) {
+    auto *s = static_cast<LlmStream *>(ud);
     return s->cancelled.load() ? 1 : 0;
 }
 
 // ---- curl 线程：构造 easy（全部 setopt 在此；Transfer::Setup）----
-CURL* LlmStream::SetupCurl(curl_slist* hdrs) {
-    CURL* easy = curl_easy_init();
+CURL *LlmStream::SetupCurl(curl_slist *hdrs) {
+    CURL *easy = curl_easy_init();
     if (easy == nullptr) return nullptr;
     curl_easy_setopt(easy, CURLOPT_URL, url.c_str());
     curl_easy_setopt(easy, CURLOPT_POST, 1L);
@@ -572,7 +587,7 @@ void LlmStream::FinishOnCurl(CURLcode code, long http_code) {
 
 // curl_slist RAII：append 链式返回新表头，reset(release()) 保证任何路径都释放。
 struct SlistDeleter {
-    void operator()(curl_slist* p) const { curl_slist_free_all(p); }
+    void operator()(curl_slist *p) const { curl_slist_free_all(p); }
 };
 using Slist = std::unique_ptr<curl_slist, SlistDeleter>;
 
@@ -582,9 +597,9 @@ struct LlmTransfer final : llm::CurlLoop::Transfer {
     explicit LlmTransfer(std::shared_ptr<LlmStream> stream) : s(std::move(stream)) {}
     ~LlmTransfer() override = default;  // slist 随 RAII 释放（停机未回调 OnDone 时的兜底）
 
-    [[nodiscard]] CURL* Setup() override {
-        for (const auto& h : s->headers) hdrs.reset(curl_slist_append(hdrs.release(), h.c_str()));
-        CURL* easy = s->SetupCurl(hdrs.get());
+    [[nodiscard]] CURL *Setup() override {
+        for (const auto &h : s->headers) hdrs.reset(curl_slist_append(hdrs.release(), h.c_str()));
+        CURL *easy = s->SetupCurl(hdrs.get());
         if (easy == nullptr) {
             // curl_easy_init 失败（仅 OOM）：不会有 OnDone，此处直接按 CurlLoop 契约收尾。
             s->FinishOnCurl(CURLE_FAILED_INIT, 0);
@@ -605,13 +620,13 @@ private:
 };
 
 // ---- JS 绑定 ----
-LlmStream* StreamOf(JSContext* ctx, JSValueConst v) {
+LlmStream *StreamOf(JSContext *ctx, JSValueConst v) {
     const JSClassID id = RuntimeClassId(JS_GetRuntime(ctx), HarnessClassSlot::LlmStream);
     return boundary::quickjs::borrowShared<LlmStream>(v, id);
 }
 
-JSValue LlmNext(JSContext* ctx, JSValueConst this_val, int, JSValueConst*) {
-    LlmStream* s = StreamOf(ctx, this_val);
+JSValue LlmNext(JSContext *ctx, JSValueConst this_val, int, JSValueConst *) {
+    LlmStream *s = StreamOf(ctx, this_val);
     if (!s) return JS_ThrowTypeError(ctx, "stream released");
     if (s->cancelled.load()) return ResolvedPromise(ctx, IterResult(ctx, JS_UNDEFINED, true));
     if (!s->events.empty()) {
@@ -628,7 +643,7 @@ JSValue LlmNext(JSContext* ctx, JSValueConst this_val, int, JSValueConst*) {
     JSValue funcs[2];
     JSValue promise = JS_NewPromiseCapability(ctx, funcs);
     if (JS_IsException(promise)) return promise;
-    auto* pp = boundary::ffi::createCallbackState<PendingPromise>();
+    auto *pp = boundary::ffi::createCallbackState<PendingPromise>();
     pp->ctx = ctx;
     pp->resolve = funcs[0];
     pp->reject = funcs[1];
@@ -638,28 +653,28 @@ JSValue LlmNext(JSContext* ctx, JSValueConst this_val, int, JSValueConst*) {
     return promise;
 }
 
-JSValue LlmCancel(JSContext* ctx, JSValueConst this_val, int, JSValueConst*) {
-    LlmStream* s = StreamOf(ctx, this_val);
+JSValue LlmCancel(JSContext *ctx, JSValueConst this_val, int, JSValueConst *) {
+    LlmStream *s = StreamOf(ctx, this_val);
     if (s) s->Cancel();
     return JS_UNDEFINED;
 }
 
-JSValue LlmReturn(JSContext* ctx, JSValueConst this_val, int, JSValueConst*) {
-    LlmStream* s = StreamOf(ctx, this_val);
+JSValue LlmReturn(JSContext *ctx, JSValueConst this_val, int, JSValueConst *) {
+    LlmStream *s = StreamOf(ctx, this_val);
     if (s) s->Cancel();  // for await break → 取消
     return ResolvedPromise(ctx, IterResult(ctx, JS_UNDEFINED, true));
 }
 
-JSValue LlmIter(JSContext* ctx, JSValueConst this_val, int, JSValueConst*) {
+JSValue LlmIter(JSContext *ctx, JSValueConst this_val, int, JSValueConst *) {
     return JS_DupValue(ctx, this_val);
 }
 // loop 线程（JS_FreeRuntime 内亦然，loop 可能已关）：只做 JS 清理 + RequestAbort + span 收尾。
 // 不 join：curl 线程毫秒级完成 Abort，回包经门禁块投递（停机则丢弃，Worker 析构后仍安全）。
-void StreamFinalizer(JSRuntime* rt, JSValueConst val) {
+void StreamFinalizer(JSRuntime *rt, JSValueConst val) {
     const JSClassID id = RuntimeClassId(rt, HarnessClassSlot::LlmStream);
     auto sp = boundary::quickjs::takeShared<LlmStream>(val, id);
     if (!sp) return;
-    LlmStream* s = sp.get();
+    LlmStream *s = sp.get();
     s->RequestAbort();
     if (s->pending_next) {
         JS_FreeValue(s->ctx, s->pending_next->resolve);
@@ -678,9 +693,9 @@ void StreamFinalizer(JSRuntime* rt, JSValueConst val) {
     // sp 析构释放 JS 侧引用；在飞 Transfer / 已投递任务仍持有的引用保证它们安全跑完。
 }
 
-JSValue LlmChat(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+JSValue LlmChat(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
     if (argc < 1) return JS_ThrowTypeError(ctx, "llm.chat(req) requires req");
-    Session* sess = boundary::quickjs::contextOpaque<Session>(ctx);
+    Session *sess = boundary::quickjs::contextOpaque<Session>(ctx);
     auto s = std::make_shared<LlmStream>();
     s->worker = sess->worker;
     s->gate = sess->worker->post_gate();  // 跨线程投递门禁块（curl 线程回包用）
@@ -743,13 +758,15 @@ JSValue LlmChat(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
 
     // 自动 span（§9.1）：llm.chat 覆盖整段流（transport + SSE 消费 + 工具调用事件）；
     // 父 span 取当前活动 span（agent turn / tool.execute），否则挂会话根。
-    s->span_id = sess->tracer.start_span("llm.chat", {
-        {"llm.url", s->url},
-        {"llm.wire", wire.empty() ? "anthropic-messages" : wire},
-    });
+    s->span_id = sess->tracer.start_span(
+        "llm.chat", {
+                        {"llm.url", s->url},
+                        {"llm.wire", wire.empty() ? "anthropic-messages" : wire},
+                    });
     obs::Metrics::Instance().inc("llm.requests_total");
 
-    JSValue obj = JS_NewObjectClass(ctx, RuntimeClassId(JS_GetRuntime(ctx), HarnessClassSlot::LlmStream));
+    JSValue obj =
+        JS_NewObjectClass(ctx, RuntimeClassId(JS_GetRuntime(ctx), HarnessClassSlot::LlmStream));
     if (JS_IsException(obj)) return obj;
     boundary::quickjs::attachShared<LlmStream>(obj, s);
     JS_SetPropertyStr(ctx, obj, "next", JS_NewCFunction(ctx, LlmNext, "next", 0));
@@ -795,14 +812,14 @@ JSValue LlmChat(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     return obj;
 }
 
-int LlmInit(JSContext* ctx, JSModuleDef* m) {
+int LlmInit(JSContext *ctx, JSModuleDef *m) {
     JS_SetModuleExport(ctx, m, "chat", JS_NewCFunction(ctx, LlmChat, "chat", 1));
     return 0;
 }
 
 }  // namespace
 
-void RegisterLlmClass(JSRuntime* rt) {
+void RegisterLlmClass(JSRuntime *rt) {
     static std::once_flag curl_once;
     std::call_once(curl_once, [] { curl_global_init(CURL_GLOBAL_DEFAULT); });
     JSClassDef def{};
@@ -811,8 +828,8 @@ void RegisterLlmClass(JSRuntime* rt) {
     (void)RegisterRuntimeClass(rt, HarnessClassSlot::LlmStream, &def);
 }
 
-JSModuleDef* LoadLlmModule(JSContext* ctx, const char* name) {
-    JSModuleDef* m = JS_NewCModule(ctx, name, LlmInit);
+JSModuleDef *LoadLlmModule(JSContext *ctx, const char *name) {
+    JSModuleDef *m = JS_NewCModule(ctx, name, LlmInit);
     if (!m) return nullptr;
     JS_AddModuleExport(ctx, m, "chat");
     return m;

@@ -9,7 +9,6 @@
 #include <QRegularExpression>
 #include <QStringList>
 #include <QVariantMap>
-
 #include <algorithm>
 #include <array>
 #include <vector>
@@ -61,8 +60,7 @@ enum Style : int {
 constexpr Style StyleIgnore = static_cast<Style>(255);
 constexpr int kStyleCount = static_cast<int>(StyleCount);
 
-struct StyleDef
-{
+struct StyleDef {
     const char *slot;
     bool bold;
     bool italic;
@@ -92,8 +90,7 @@ constexpr std::array<StyleDef, kStyleCount> kStyleDefs = {{
 }};
 
 // token 缺槽时的回退色（深/浅两套，沿用 P1 实验调色板观感）
-std::array<QString, kStyleCount> makeStyles(bool dark, const QVariantMap &tokens)
-{
+std::array<QString, kStyleCount> makeStyles(bool dark, const QVariantMap &tokens) {
     std::array<QString, kStyleCount> styles;
     for (int i = 0; i < kStyleCount; ++i) {
         const StyleDef &def = kStyleDefs[size_t(i)];
@@ -101,104 +98,106 @@ std::array<QString, kStyleCount> makeStyles(bool dark, const QVariantMap &tokens
         if (!color.startsWith(QLatin1Char('#')))
             color = QLatin1Char('#') + QLatin1String(dark ? def.fallbackDark : def.fallbackLight);
         QString css = QStringLiteral("color:") + color;
-        if (def.bold)
-            css += QLatin1String(";font-weight:700");
-        if (def.italic)
-            css += QLatin1String(";font-style:italic");
+        if (def.bold) css += QLatin1String(";font-weight:700");
+        if (def.italic) css += QLatin1String(";font-style:italic");
         styles[size_t(i)] = css;
     }
     return styles;
 }
 
 // 捕获名 → 主题槽位。未知/非着色语义捕获（@spell、@embedded 等）返回可忽略值。
-Style styleForCaptureName(const QString &name)
-{
-    if (name == QLatin1String("string.special.key"))
-        return StyleKey;
-    if (name.startsWith(QLatin1String("comment")))
-        return StyleComment;
-    if (name.startsWith(QLatin1String("keyword")))
-        return StyleKeyword;
+Style styleForCaptureName(const QString &name) {
+    if (name == QLatin1String("string.special.key")) return StyleKey;
+    if (name.startsWith(QLatin1String("comment"))) return StyleComment;
+    if (name.startsWith(QLatin1String("keyword"))) return StyleKeyword;
     if (name.startsWith(QLatin1String("string.escape")) || name == QLatin1String("escape"))
         return StyleEscape;
-    if (name.startsWith(QLatin1String("string.regexp")))
-        return StyleRegex;
-    if (name.startsWith(QLatin1String("string")))
-        return StyleString;
-    if (name.startsWith(QLatin1String("number")) || name == QLatin1String("float")
-        || name == QLatin1String("integer")) {
+    if (name.startsWith(QLatin1String("string.regexp"))) return StyleRegex;
+    if (name.startsWith(QLatin1String("string"))) return StyleString;
+    if (name.startsWith(QLatin1String("number")) || name == QLatin1String("float") ||
+        name == QLatin1String("integer")) {
         return StyleNumber;
     }
-    if (name.startsWith(QLatin1String("constant")) || name == QLatin1String("boolean")
-        || name == QLatin1String("builtin")) {
+    if (name.startsWith(QLatin1String("constant")) || name == QLatin1String("boolean") ||
+        name == QLatin1String("builtin")) {
         return StyleConstant;
     }
-    if (name.startsWith(QLatin1String("function")) || name == QLatin1String("method")
-        || name == QLatin1String("constructor")) {
+    if (name.startsWith(QLatin1String("function")) || name == QLatin1String("method") ||
+        name == QLatin1String("constructor")) {
         return StyleFunction;
     }
-    if (name.startsWith(QLatin1String("type")) || name == QLatin1String("class")
-        || name == QLatin1String("struct") || name == QLatin1String("enum")
-        || name == QLatin1String("interface") || name.startsWith(QLatin1String("namespace"))
-        || name.startsWith(QLatin1String("module"))) {
+    if (name.startsWith(QLatin1String("type")) || name == QLatin1String("class") ||
+        name == QLatin1String("struct") || name == QLatin1String("enum") ||
+        name == QLatin1String("interface") || name.startsWith(QLatin1String("namespace")) ||
+        name.startsWith(QLatin1String("module"))) {
         return StyleType;
     }
-    if (name.startsWith(QLatin1String("operator")))
-        return StyleOperator;
+    if (name.startsWith(QLatin1String("operator"))) return StyleOperator;
     if (name.startsWith(QLatin1String("property")) || name == QLatin1String("field"))
         return StyleProperty;
     if (name.startsWith(QLatin1String("variable")) || name == QLatin1String("parameter"))
         return StyleVariable;
-    if (name.startsWith(QLatin1String("punctuation")) || name == QLatin1String("delimiter")
-        || name == QLatin1String("bracket")) {
+    if (name.startsWith(QLatin1String("punctuation")) || name == QLatin1String("delimiter") ||
+        name == QLatin1String("bracket")) {
         return StylePunctuation;
     }
-    if (name.startsWith(QLatin1String("preproc")) || name == QLatin1String("include")
-        || name == QLatin1String("define") || name == QLatin1String("macro")) {
+    if (name.startsWith(QLatin1String("preproc")) || name == QLatin1String("include") ||
+        name == QLatin1String("define") || name == QLatin1String("macro")) {
         return StylePreproc;
     }
-    if (name.startsWith(QLatin1String("label")))
-        return StyleLabel;
-    if (name.startsWith(QLatin1String("tag")))
-        return StyleKeyword;
-    if (name.startsWith(QLatin1String("attribute")))
-        return StyleProperty;
-    if (name == QLatin1String("spell") || name == QLatin1String("nospell")
-        || name == QLatin1String("conceal") || name == QLatin1String("embedded")
-        || name == QLatin1String("text") || name == QLatin1String("none")
-        || name.startsWith(QLatin1String("injection"))) {
+    if (name.startsWith(QLatin1String("label"))) return StyleLabel;
+    if (name.startsWith(QLatin1String("tag"))) return StyleKeyword;
+    if (name.startsWith(QLatin1String("attribute"))) return StyleProperty;
+    if (name == QLatin1String("spell") || name == QLatin1String("nospell") ||
+        name == QLatin1String("conceal") || name == QLatin1String("embedded") ||
+        name == QLatin1String("text") || name == QLatin1String("none") ||
+        name.startsWith(QLatin1String("injection"))) {
         return StyleIgnore;
     }
     return StyleDefault;
 }
 
 // 捕获重叠时的涂色优先级：高者后涂、覆盖低者。语义越具体优先级越高。
-int priorityForStyle(Style style)
-{
+int priorityForStyle(Style style) {
     switch (style) {
-    case StylePunctuation: return 10;
-    case StyleVariable: return 20;
-    case StyleOperator: return 40;
-    case StyleProperty: return 50;
-    case StyleType: return 55;
-    case StyleFunction: return 60;
-    case StyleNumber:
-    case StyleConstant:
-    case StyleBuiltin: return 65;
-    case StyleString: return 70;
-    case StyleLabel: return 72;
-    case StyleKey: return 75;
-    case StyleKeyword: return 80;
-    case StyleRegex: return 88;
-    case StyleEscape: return 90;
-    case StylePreproc: return 96;
-    case StyleComment: return 100;
-    default: return 0;
+        case StylePunctuation:
+            return 10;
+        case StyleVariable:
+            return 20;
+        case StyleOperator:
+            return 40;
+        case StyleProperty:
+            return 50;
+        case StyleType:
+            return 55;
+        case StyleFunction:
+            return 60;
+        case StyleNumber:
+        case StyleConstant:
+        case StyleBuiltin:
+            return 65;
+        case StyleString:
+            return 70;
+        case StyleLabel:
+            return 72;
+        case StyleKey:
+            return 75;
+        case StyleKeyword:
+            return 80;
+        case StyleRegex:
+            return 88;
+        case StyleEscape:
+            return 90;
+        case StylePreproc:
+            return 96;
+        case StyleComment:
+            return 100;
+        default:
+            return 0;
     }
 }
 
-struct CaptureSpan
-{
+struct CaptureSpan {
     uint32_t start;
     uint32_t end;
     int priority;
@@ -207,49 +206,38 @@ struct CaptureSpan
 
 // tree-sitter 的 C API 只存储 predicate steps，不代求值（query.c 无求值路径）。
 // highlights.scm 大量依赖 #match?，不实现会把所有 identifier 误涂成 @constant。
-QString captureText(const TSQueryMatch &match, uint16_t captureId, const QByteArray &source)
-{
+QString captureText(const TSQueryMatch &match, uint16_t captureId, const QByteArray &source) {
     for (uint16_t i = 0; i < match.capture_count; ++i) {
         const TSQueryCapture &capture = match.captures[i];
-        if (capture.index != captureId)
-            continue;
+        if (capture.index != captureId) continue;
         const uint32_t start = ts_node_start_byte(capture.node);
         uint32_t end = ts_node_end_byte(capture.node);
-        if (end > uint32_t(source.size()))
-            end = uint32_t(source.size());
-        if (end <= start)
-            return {};
+        if (end > uint32_t(source.size())) end = uint32_t(source.size());
+        if (end <= start) return {};
         return QString::fromUtf8(source.constData() + start, int(end - start));
     }
     return {};
 }
 
 bool predicateSatisfied(const QString &name, const QStringList &args,
-                        QHash<QString, QRegularExpression> &regexCache)
-{
-    if (name == QLatin1String("eq?"))
-        return args.size() >= 2 && args.at(0) == args.at(1);
-    if (name == QLatin1String("not-eq?"))
-        return args.size() >= 2 && args.at(0) != args.at(1);
+                        QHash<QString, QRegularExpression> &regexCache) {
+    if (name == QLatin1String("eq?")) return args.size() >= 2 && args.at(0) == args.at(1);
+    if (name == QLatin1String("not-eq?")) return args.size() >= 2 && args.at(0) != args.at(1);
     if (name == QLatin1String("any-of?")) {
-        if (args.size() < 2)
-            return true;
+        if (args.size() < 2) return true;
         return args.mid(1).contains(args.at(0));
     }
     if (name == QLatin1String("not-any-of?")) {
-        if (args.size() < 2)
-            return true;
+        if (args.size() < 2) return true;
         return !args.mid(1).contains(args.at(0));
     }
     if (name == QLatin1String("match?") || name == QLatin1String("not-match?")) {
-        if (args.size() < 2)
-            return true;
+        if (args.size() < 2) return true;
         // 语义：#match? @capture "regex" → args[0] 是被测文本，args[1] 是正则。
         const QString &subject = args.at(0);
         const QString &pattern = args.at(1);
         auto it = regexCache.find(pattern);
-        if (it == regexCache.end())
-            it = regexCache.insert(pattern, QRegularExpression(pattern));
+        if (it == regexCache.end()) it = regexCache.insert(pattern, QRegularExpression(pattern));
         const bool matched = it.value().isValid() && it.value().match(subject).hasMatch();
         return name == QLatin1String("match?") ? matched : !matched;
     }
@@ -258,13 +246,11 @@ bool predicateSatisfied(const QString &name, const QStringList &args,
 }
 
 bool predicatesSatisfied(TSQuery *query, const TSQueryMatch &match, const QByteArray &source,
-                         QHash<QString, QRegularExpression> &regexCache)
-{
+                         QHash<QString, QRegularExpression> &regexCache) {
     uint32_t stepCount = 0;
-    const TSQueryPredicateStep *steps = ts_query_predicates_for_pattern(
-        query, match.pattern_index, &stepCount);
-    if (!steps || stepCount == 0)
-        return true;
+    const TSQueryPredicateStep *steps =
+        ts_query_predicates_for_pattern(query, match.pattern_index, &stepCount);
+    if (!steps || stepCount == 0) return true;
 
     uint32_t i = 0;
     while (i < stepCount) {
@@ -283,22 +269,18 @@ bool predicatesSatisfied(TSQuery *query, const TSQueryMatch &match, const QByteA
                 args.append(captureText(match, uint16_t(steps[i].value_id), source));
             } else {
                 uint32_t length = 0;
-                const char *value = ts_query_string_value_for_id(query, steps[i].value_id,
-                                                                 &length);
+                const char *value = ts_query_string_value_for_id(query, steps[i].value_id, &length);
                 args.append(QString::fromUtf8(value, int(length)));
             }
             ++i;
         }
-        if (i < stepCount)
-            ++i; // Done
-        if (!predicateSatisfied(name, args, regexCache))
-            return false;
+        if (i < stepCount) ++i;  // Done
+        if (!predicateSatisfied(name, args, regexCache)) return false;
     }
     return true;
 }
 
-struct LanguageSpec
-{
+struct LanguageSpec {
     const char *key;
     const char *query;
     const char *extraQuery;
@@ -314,33 +296,25 @@ const LanguageSpec kSpecs[] = {
      "JavaScript · tree-sitter-javascript v0.25.0", ""},
     {"typescript", "typescript.scm", nullptr, tree_sitter_typescript,
      "TypeScript · tree-sitter-typescript v0.23.2", ""},
-    {"tsx", "typescript.scm", nullptr, tree_sitter_tsx,
-     "TSX · tree-sitter-typescript v0.23.2", ""},
-    {"python", "python.scm", nullptr, tree_sitter_python,
-     "Python · tree-sitter-python v0.25.0", ""},
-    {"cpp", "cpp.scm", "c.scm", tree_sitter_cpp,
-     "C++ · tree-sitter-cpp v0.23.4",
+    {"tsx", "typescript.scm", nullptr, tree_sitter_tsx, "TSX · tree-sitter-typescript v0.23.2", ""},
+    {"python", "python.scm", nullptr, tree_sitter_python, "Python · tree-sitter-python v0.25.0",
+     ""},
+    {"cpp", "cpp.scm", "c.scm", tree_sitter_cpp, "C++ · tree-sitter-cpp v0.23.4",
      "query = 上游 c.scm + cpp.scm 叠加（cpp 上游仅 70 行增量规则）"},
-    {"c", "c.scm", nullptr, tree_sitter_cpp,
-     "C ≈ tree-sitter-cpp v0.23.4", "以 C++ 语法库近似解析 C"},
-    {"bash", "bash.scm", nullptr, tree_sitter_bash,
-     "Bash · tree-sitter-bash v0.25.1", ""},
-    {"json", "json.scm", nullptr, tree_sitter_json,
-     "JSON · tree-sitter-json v0.24.8", ""},
-    {"rust", "rust.scm", nullptr, tree_sitter_rust,
-     "Rust · tree-sitter-rust v0.24.2", ""},
-    {"go", "go.scm", nullptr, tree_sitter_go,
-     "Go · tree-sitter-go v0.25.0", ""},
+    {"c", "c.scm", nullptr, tree_sitter_cpp, "C ≈ tree-sitter-cpp v0.23.4",
+     "以 C++ 语法库近似解析 C"},
+    {"bash", "bash.scm", nullptr, tree_sitter_bash, "Bash · tree-sitter-bash v0.25.1", ""},
+    {"json", "json.scm", nullptr, tree_sitter_json, "JSON · tree-sitter-json v0.24.8", ""},
+    {"rust", "rust.scm", nullptr, tree_sitter_rust, "Rust · tree-sitter-rust v0.24.2", ""},
+    {"go", "go.scm", nullptr, tree_sitter_go, "Go · tree-sitter-go v0.25.0", ""},
     {"markdown", "markdown.scm", nullptr, tree_sitter_markdown,
      "Markdown(block) · tree-sitter-markdown v0.5.4",
      "只纳 block 语法；行内强调/行内代码以词法器回退观感兜底"},
 };
 
-const LanguageSpec *findSpec(const QString &key)
-{
+const LanguageSpec *findSpec(const QString &key) {
     for (const LanguageSpec &spec : kSpecs) {
-        if (key == QLatin1String(spec.key))
-            return &spec;
+        if (key == QLatin1String(spec.key)) return &spec;
     }
     return nullptr;
 }
@@ -349,17 +323,14 @@ const LanguageSpec *findSpec(const QString &key)
 // 代码缩进与换行必须显式转义
 // 按逐字符样式表输出 [from, to) 的彩色 span HTML（span 配对不跨段泄漏）
 QString emitRange(const QString &code, const std::vector<uint8_t> &styleAt,
-                  const std::array<QString, kStyleCount> &styles, qsizetype from,
-                  qsizetype to)
-{
+                  const std::array<QString, kStyleCount> &styles, qsizetype from, qsizetype to) {
     QString html;
     html.reserve((to - from) * 3);
     int current = int(StyleDefault);
     for (qsizetype i = from; i < to; ++i) {
         const int style = int(styleAt[size_t(i)]);
         if (style != current) {
-            if (current != int(StyleDefault))
-                html += QLatin1String("</span>");
+            if (current != int(StyleDefault)) html += QLatin1String("</span>");
             if (style != int(StyleDefault)) {
                 html += QLatin1String("<span style=\"");
                 html += styles[size_t(style)];
@@ -369,46 +340,41 @@ QString emitRange(const QString &code, const std::vector<uint8_t> &styleAt,
         }
         const QChar ch = code.at(i);
         switch (ch.unicode()) {
-        case '\n':
-            html += QLatin1String("<br/>");
-            break;
-        case '\r':
-            break;
-        case '\t':
-            html += QLatin1String("&nbsp;&nbsp;&nbsp;&nbsp;");
-            break;
-        case ' ':
-            html += QLatin1String("&nbsp;");
-            break;
-        case '&':
-            html += QLatin1String("&amp;");
-            break;
-        case '<':
-            html += QLatin1String("&lt;");
-            break;
-        case '>':
-            html += QLatin1String("&gt;");
-            break;
-        default:
-            html += ch;
-            break;
+            case '\n':
+                html += QLatin1String("<br/>");
+                break;
+            case '\r':
+                break;
+            case '\t':
+                html += QLatin1String("&nbsp;&nbsp;&nbsp;&nbsp;");
+                break;
+            case ' ':
+                html += QLatin1String("&nbsp;");
+                break;
+            case '&':
+                html += QLatin1String("&amp;");
+                break;
+            case '<':
+                html += QLatin1String("&lt;");
+                break;
+            case '>':
+                html += QLatin1String("&gt;");
+                break;
+            default:
+                html += ch;
+                break;
         }
     }
-    if (current != int(StyleDefault))
-        html += QLatin1String("</span>");
+    if (current != int(StyleDefault)) html += QLatin1String("</span>");
     return html;
 }
 
-} // namespace
+}  // namespace
 
-struct TsHighlighter::LanguageEntry
-{
-    ~LanguageEntry()
-    {
-        if (query)
-            ts_query_delete(query);
-        if (parser)
-            ts_parser_delete(parser);
+struct TsHighlighter::LanguageEntry {
+    ~LanguageEntry() {
+        if (query) ts_query_delete(query);
+        if (parser) ts_parser_delete(parser);
     }
 
     const TSLanguage *language = nullptr;
@@ -419,15 +385,11 @@ struct TsHighlighter::LanguageEntry
     QString error;
 };
 
-TsHighlighter::TsHighlighter(QObject *parent)
-    : QObject(parent)
-{
-}
+TsHighlighter::TsHighlighter(QObject *parent) : QObject(parent) {}
 
 TsHighlighter::~TsHighlighter() = default;
 
-QString TsHighlighter::canonicalKey(const QString &lang)
-{
+QString TsHighlighter::canonicalKey(const QString &lang) {
     static const QHash<QString, QString> aliases = {
         {QStringLiteral("js"), QStringLiteral("javascript")},
         {QStringLiteral("javascript"), QStringLiteral("javascript")},
@@ -461,27 +423,21 @@ QString TsHighlighter::canonicalKey(const QString &lang)
     return aliases.value(lang.trimmed().toLower());
 }
 
-QString TsHighlighter::readQueryResource(const QString &name)
-{
+QString TsHighlighter::readQueryResource(const QString &name) {
     QFile file(QStringLiteral(":/ts-queries/") + name);
-    if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
-        return {};
+    if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) return {};
     return QString::fromUtf8(file.readAll());
 }
 
-TsHighlighter::LanguageEntry *TsHighlighter::entryFor(const QString &lang)
-{
+TsHighlighter::LanguageEntry *TsHighlighter::entryFor(const QString &lang) {
     const QString key = canonicalKey(lang);
-    if (key.isEmpty())
-        return nullptr;
+    if (key.isEmpty()) return nullptr;
 
     const auto existing = m_languages.find(key);
-    if (existing != m_languages.end())
-        return existing->second.get();
+    if (existing != m_languages.end()) return existing->second.get();
 
     const LanguageSpec *spec = findSpec(key);
-    if (!spec)
-        return nullptr;
+    if (!spec) return nullptr;
 
     auto entry = std::make_unique<LanguageEntry>();
     entry->label = QString::fromUtf8(spec->label);
@@ -499,20 +455,19 @@ TsHighlighter::LanguageEntry *TsHighlighter::entryFor(const QString &lang)
     if (entry->error.isEmpty()) {
         QString source = readQueryResource(QString::fromLatin1(spec->query));
         if (spec->extraQuery)
-            source = readQueryResource(QString::fromLatin1(spec->extraQuery))
-                + QLatin1Char('\n') + source;
+            source = readQueryResource(QString::fromLatin1(spec->extraQuery)) + QLatin1Char('\n') +
+                     source;
         if (source.isEmpty()) {
             entry->error = QStringLiteral("query resource missing");
         } else {
             const QByteArray bytes = source.toUtf8();
             uint32_t offset = 0;
             TSQueryError type = TSQueryErrorNone;
-            entry->query = ts_query_new(entry->language, bytes.constData(),
-                                        uint32_t(bytes.size()), &offset, &type);
+            entry->query = ts_query_new(entry->language, bytes.constData(), uint32_t(bytes.size()),
+                                        &offset, &type);
             if (!entry->query) {
-                entry->error = QStringLiteral("query error type=%1 offset=%2")
-                                   .arg(int(type))
-                                   .arg(offset);
+                entry->error =
+                    QStringLiteral("query error type=%1 offset=%2").arg(int(type)).arg(offset);
             }
         }
     }
@@ -522,16 +477,13 @@ TsHighlighter::LanguageEntry *TsHighlighter::entryFor(const QString &lang)
     return raw;
 }
 
-QStringList TsHighlighter::highlightSegmentsUncached(const QString &code,
-                                                     LanguageEntry *entry, bool dark,
-                                                     const QVariantMap &tokens,
-                                                     int segmentLines)
-{
+QStringList TsHighlighter::highlightSegmentsUncached(const QString &code, LanguageEntry *entry,
+                                                     bool dark, const QVariantMap &tokens,
+                                                     int segmentLines) {
     const QByteArray utf8 = code.toUtf8();
-    TSTree *tree = ts_parser_parse_string(entry->parser, nullptr, utf8.constData(),
-                                          uint32_t(utf8.size()));
-    if (!tree)
-        return {};
+    TSTree *tree =
+        ts_parser_parse_string(entry->parser, nullptr, utf8.constData(), uint32_t(utf8.size()));
+    if (!tree) return {};
 
     // UTF-16 下标 → UTF-8 字节偏移。QML 字符串含中文注释时必须精确映射。
     const qsizetype length = code.size();
@@ -560,28 +512,24 @@ QStringList TsHighlighter::highlightSegmentsUncached(const QString &code,
     TSQueryMatch match;
     QHash<QString, QRegularExpression> regexCache;
     while (ts_query_cursor_next_match(cursor, &match)) {
-        if (!predicatesSatisfied(entry->query, match, utf8, regexCache))
-            continue;
+        if (!predicatesSatisfied(entry->query, match, utf8, regexCache)) continue;
         for (uint16_t c = 0; c < match.capture_count; ++c) {
             const TSQueryCapture &capture = match.captures[c];
             uint32_t nameLength = 0;
-            const char *name = ts_query_capture_name_for_id(entry->query, capture.index,
-                                                            &nameLength);
+            const char *name =
+                ts_query_capture_name_for_id(entry->query, capture.index, &nameLength);
             const Style style = styleForCaptureName(QString::fromLatin1(name, int(nameLength)));
-            if (style == StyleIgnore || style == StyleDefault)
-                continue;
+            if (style == StyleIgnore || style == StyleDefault) continue;
 
             const uint32_t startByte = ts_node_start_byte(capture.node);
             const uint32_t endByte = ts_node_end_byte(capture.node);
-            if (endByte <= startByte || endByte > uint32_t(utf8.size()))
-                continue;
+            if (endByte <= startByte || endByte > uint32_t(utf8.size())) continue;
 
             const auto begin = std::lower_bound(unitToByte.begin(), unitToByte.end(), startByte);
             const auto end = std::lower_bound(unitToByte.begin(), unitToByte.end(), endByte);
             const uint32_t start = uint32_t(begin - unitToByte.begin());
             const uint32_t stop = uint32_t(end - unitToByte.begin());
-            if (stop <= start || stop > uint32_t(length))
-                continue;
+            if (stop <= start || stop > uint32_t(length)) continue;
             spans.push_back({start, stop, priorityForStyle(style), style});
         }
     }
@@ -589,13 +537,11 @@ QStringList TsHighlighter::highlightSegmentsUncached(const QString &code,
     ts_tree_delete(tree);
 
     std::vector<uint8_t> styleAt(static_cast<size_t>(length), uint8_t{StyleDefault});
-    std::stable_sort(spans.begin(), spans.end(),
-                     [](const CaptureSpan &a, const CaptureSpan &b) {
-                         return a.priority < b.priority;
-                     });
+    std::stable_sort(spans.begin(), spans.end(), [](const CaptureSpan &a, const CaptureSpan &b) {
+        return a.priority < b.priority;
+    });
     for (const CaptureSpan &span : spans) {
-        std::fill(styleAt.begin() + span.start, styleAt.begin() + span.end,
-                  uint8_t(span.style));
+        std::fill(styleAt.begin() + span.start, styleAt.begin() + span.end, uint8_t(span.style));
     }
 
     const auto styles = makeStyles(dark, tokens);
@@ -607,11 +553,9 @@ QStringList TsHighlighter::highlightSegmentsUncached(const QString &code,
     qsizetype segStart = 0;
     int lineInSeg = 0;
     for (qsizetype i = 0; i < length; ++i) {
-        if (code.at(i) != QLatin1Char('\n'))
-            continue;
+        if (code.at(i) != QLatin1Char('\n')) continue;
         ++lineInSeg;
-        if (lineInSeg < segLines && i + 1 < length)
-            continue;
+        if (lineInSeg < segLines && i + 1 < length) continue;
         segments.append(emitRange(code, styleAt, styles, segStart, i + 1));
         segStart = i + 1;
         lineInSeg = 0;
@@ -621,15 +565,11 @@ QStringList TsHighlighter::highlightSegmentsUncached(const QString &code,
     return segments;
 }
 
-QStringList TsHighlighter::highlightSegments(const QString &code, const QString &lang,
-                                             bool dark, const QVariantMap &tokens,
-                                             int segmentLines)
-{
-    if (code.isEmpty())
-        return {};
+QStringList TsHighlighter::highlightSegments(const QString &code, const QString &lang, bool dark,
+                                             const QVariantMap &tokens, int segmentLines) {
+    if (code.isEmpty()) return {};
     LanguageEntry *entry = entryFor(lang);
-    if (!entry || !entry->parser || !entry->query)
-        return {};
+    if (!entry || !entry->parser || !entry->query) return {};
 
     const int segLines = segmentLines <= 0 ? kDefaultSegmentLines : segmentLines;
     // (hash, lang, theme) 缓存，U1 词法器键语义同构；theme 轴锚定 keyword 槽位
@@ -648,8 +588,7 @@ QStringList TsHighlighter::highlightSegments(const QString &code, const QString 
     }
 
     const QStringList segments = highlightSegmentsUncached(code, entry, dark, tokens, segLines);
-    if (segments.isEmpty())
-        return {};
+    if (segments.isEmpty()) return {};
     if (m_cache.size() >= kCacheLimit) {
         m_cache.clear();
         m_cacheOrder.clear();
@@ -660,48 +599,39 @@ QStringList TsHighlighter::highlightSegments(const QString &code, const QString 
 }
 
 QString TsHighlighter::highlight(const QString &code, const QString &lang, bool dark,
-                                 const QVariantMap &tokens)
-{
+                                 const QVariantMap &tokens) {
     const QStringList segments = highlightSegments(code, lang, dark, tokens, 0);
     return segments.join(QLatin1String(""));
 }
 
-bool TsHighlighter::supports(const QString &lang)
-{
+bool TsHighlighter::supports(const QString &lang) {
     LanguageEntry *entry = entryFor(lang);
     return entry && entry->query;
 }
 
-QString TsHighlighter::languageLabel(const QString &lang)
-{
+QString TsHighlighter::languageLabel(const QString &lang) {
     LanguageEntry *entry = entryFor(lang);
     return entry ? entry->label : QString();
 }
 
-QString TsHighlighter::queryError(const QString &lang)
-{
+QString TsHighlighter::queryError(const QString &lang) {
     LanguageEntry *entry = entryFor(lang);
-    if (!entry)
-        return QStringLiteral("unsupported");
+    if (!entry) return QStringLiteral("unsupported");
     return entry->error;
 }
 
 double TsHighlighter::benchmarkMs(const QString &code, const QString &lang, bool dark,
-                                  int iterations)
-{
+                                  int iterations) {
     const int count = qBound(1, iterations, 200);
     LanguageEntry *entry = entryFor(lang);
-    if (!entry || !entry->parser || !entry->query)
-        return -1.0;
+    if (!entry || !entry->parser || !entry->query) return -1.0;
 
     QElapsedTimer timer;
     timer.start();
     for (int i = 0; i < count; ++i) {
         // uncached 直跑：计的是 parse+query+emit，不是缓存查询
-        const QStringList segments = highlightSegmentsUncached(code, entry, dark,
-                                                               QVariantMap(), 0);
-        if (segments.isEmpty())
-            return -1.0;
+        const QStringList segments = highlightSegmentsUncached(code, entry, dark, QVariantMap(), 0);
+        if (segments.isEmpty()) return -1.0;
     }
     const qint64 ns = timer.nsecsElapsed();
     return double(ns) / 1'000'000.0 / count;

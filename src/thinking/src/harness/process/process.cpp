@@ -3,8 +3,6 @@
 // 错误一律 std::expected / std::string（std::format 拼装）。
 #include "harness/process/process.h"
 
-#include "harness/process/posix.h"
-
 #include <poll.h>
 #include <signal.h>
 #include <sys/wait.h>
@@ -23,6 +21,8 @@
 #include <thread>
 #include <utility>
 #include <vector>
+
+#include "harness/process/posix.h"
 
 #if defined(__linux__)
 #include <fcntl.h>
@@ -70,9 +70,9 @@ private:
 // seatbelt（sandbox-exec）：deny-default 基座 + 每个 writable root 一条 file-write*
 // 放行。基座允许读（本里程碑只守写）、子进程派生、/dev/null、sysctl 与平台偏好 IPC；
 // 网络不设围栏（Sandbox 的语义是文件写约束，不是网络隔离）。
-constexpr const char* kSandboxExecPath = "/usr/bin/sandbox-exec";
+constexpr const char *kSandboxExecPath = "/usr/bin/sandbox-exec";
 
-constexpr const char* kSeatbeltBase = R"((version 1)
+constexpr const char *kSeatbeltBase = R"((version 1)
 (deny default)
 (allow process-exec)
 (allow process-fork)
@@ -94,7 +94,7 @@ constexpr const char* kSeatbeltBase = R"((version 1)
 )";
 
 // XPC 服务启动保持关闭（deny-default 之上的显式收口；写在放行之后，seatbelt 取最后匹配）。
-constexpr const char* kSeatbeltFinalDenies = R"((deny mach-lookup (xpc-service-name-prefix ""))
+constexpr const char *kSeatbeltFinalDenies = R"((deny mach-lookup (xpc-service-name-prefix ""))
 )";
 
 // seatbelt 文法字符串转义：反斜杠与双引号。roots 来自会话配置（可信调用方），
@@ -111,9 +111,9 @@ constexpr const char* kSeatbeltFinalDenies = R"((deny mach-lookup (xpc-service-n
 
 // 每个 root：file-write* 放行整棵子树；边界目录自身禁止 rename/unlink（否则边界
 // 可从策略名下挪走）。
-[[nodiscard]] std::string BuildSeatbeltProfile(const std::vector<std::string>& roots) {
+[[nodiscard]] std::string BuildSeatbeltProfile(const std::vector<std::string> &roots) {
     std::string profile = kSeatbeltBase;
-    for (const std::string& root : roots) {
+    for (const std::string &root : roots) {
         const std::string quoted = SeatbeltQuote(root);
         profile += "(allow file-write* (subpath \"" + quoted + "\"))\n";
         profile += "(deny file-write-unlink (require-all (literal \"" + quoted +
@@ -134,12 +134,11 @@ constexpr const char* kSeatbeltFinalDenies = R"((deny mach-lookup (xpc-service-n
 // roots 子树可写，其余 handled 权利一律拒绝；读/执行不 handle（保持广域）。
 // 规则在 fork 前建好（需要 open + 分配），子进程只做 restrict syscall。
 [[nodiscard]] std::expected<int, std::string> PrepareLandlock(
-    const std::vector<std::string>& roots) {
+    const std::vector<std::string> &roots) {
     const long abi = LandlockAbi();
     if (abi < 1) {
-        return std::unexpected(std::format(
-            "sandbox: landlock unavailable ({})",
-            abi < 0 ? std::strerror(errno) : "no ABI"));
+        return std::unexpected(std::format("sandbox: landlock unavailable ({})",
+                                           abi < 0 ? std::strerror(errno) : "no ABI"));
     }
     std::uint64_t handled = LANDLOCK_ACCESS_FS_WRITE_FILE | LANDLOCK_ACCESS_FS_REMOVE_DIR |
                             LANDLOCK_ACCESS_FS_REMOVE_FILE | LANDLOCK_ACCESS_FS_MAKE_CHAR |
@@ -152,29 +151,29 @@ constexpr const char* kSeatbeltFinalDenies = R"((deny mach-lookup (xpc-service-n
 #ifdef LANDLOCK_ACCESS_FS_TRUNCATE
     if (abi >= 3) handled |= LANDLOCK_ACCESS_FS_TRUNCATE;
 #endif
-    struct landlock_ruleset_attr attr {};
+    struct landlock_ruleset_attr attr{};
     attr.handled_access_fs = handled;
     const int ruleset =
         static_cast<int>(::syscall(__NR_landlock_create_ruleset, &attr, sizeof(attr), 0));
     if (ruleset < 0) {
-        return std::unexpected(std::format("sandbox: landlock_create_ruleset: {}",
-                                           std::strerror(errno)));
+        return std::unexpected(
+            std::format("sandbox: landlock_create_ruleset: {}", std::strerror(errno)));
     }
     // path_beneath 规则；access 必须是 handled 的子集。
-    const auto add_rule = [&](const std::string& path, std::uint64_t access) -> std::string {
+    const auto add_rule = [&](const std::string &path, std::uint64_t access) -> std::string {
         const int fd = ::open(path.c_str(), O_PATH | O_CLOEXEC);
         if (fd < 0) return std::format("open {}: {}", path, std::strerror(errno));
-        struct landlock_path_beneath_attr rule {};
+        struct landlock_path_beneath_attr rule{};
         rule.allowed_access = access;
         rule.parent_fd = fd;
-        const int rc = static_cast<int>(::syscall(__NR_landlock_add_rule, ruleset,
-                                                  LANDLOCK_RULE_PATH_BENEATH, &rule, 0));
+        const int rc = static_cast<int>(
+            ::syscall(__NR_landlock_add_rule, ruleset, LANDLOCK_RULE_PATH_BENEATH, &rule, 0));
         const int saved = errno;
         ::close(fd);
         if (rc != 0) return std::format("landlock_add_rule {}: {}", path, std::strerror(saved));
         return {};
     };
-    for (const std::string& root : roots) {
+    for (const std::string &root : roots) {
         if (const std::string error = add_rule(root, handled); !error.empty()) {
             ::close(ruleset);
             return std::unexpected("sandbox: " + error);
@@ -199,8 +198,8 @@ bool SandboxConfinementAvailable() {
 #endif
 }
 
-std::expected<ExecResult, std::string> Exec(const std::string& command,
-                                            const ExecOptions& options) {
+std::expected<ExecResult, std::string> Exec(const std::string &command,
+                                            const ExecOptions &options) {
     // 已取消：不产子进程（取消后立即失败，命令不产生任何副作用；exit_code 无进程 → -1）
     if (options.abort_flag && options.abort_flag->aborted.load(std::memory_order_relaxed)) {
         ExecResult cancelled;
@@ -219,13 +218,13 @@ std::expected<ExecResult, std::string> Exec(const std::string& command,
 
     // ---- Sandbox 预检与 exec 参数准备（fork 前完成所有分配：子进程只做 syscall/exec）----
     std::vector<std::string> exec_argv_storage;
-    std::vector<char*> exec_argv;
+    std::vector<char *> exec_argv;
     Fd landlock_ruleset;
     if (options.writable_roots.has_value()) {
         // roots 归一：weakly_canonical（已存在前缀解析 symlink，/tmp → /private/tmp 等），
         // 保证围栏比较的是真实路径；去重保持配置序。
         std::vector<std::string> roots;
-        for (const std::string& raw : *options.writable_roots) {
+        for (const std::string &raw : *options.writable_roots) {
             std::error_code ec;
             const std::string canon = fs::weakly_canonical(fs::path{raw}, ec).string();
             if (ec) {
@@ -237,11 +236,10 @@ std::expected<ExecResult, std::string> Exec(const std::string& command,
 #if defined(__APPLE__)
         if (!SandboxConfinementAvailable()) {
             return std::unexpected(std::format(
-                "sandbox: platform confinement unavailable ({} not executable)",
-                kSandboxExecPath));
+                "sandbox: platform confinement unavailable ({} not executable)", kSandboxExecPath));
         }
-        exec_argv_storage = {kSandboxExecPath, "-p", BuildSeatbeltProfile(roots), "--",
-                             "/bin/sh", "-c", command};
+        exec_argv_storage = {
+            kSandboxExecPath, "-p", BuildSeatbeltProfile(roots), "--", "/bin/sh", "-c", command};
 #elif defined(__linux__) && defined(HARNESS_HAS_LANDLOCK)
         auto prepared = PrepareLandlock(roots);
         if (!prepared) return std::unexpected(prepared.error());
@@ -252,7 +250,7 @@ std::expected<ExecResult, std::string> Exec(const std::string& command,
 #endif
         if (!exec_argv_storage.empty()) {
             exec_argv.reserve(exec_argv_storage.size() + 1);
-            for (std::string& arg : exec_argv_storage) exec_argv.push_back(arg.data());
+            for (std::string &arg : exec_argv_storage) exec_argv.push_back(arg.data());
             exec_argv.push_back(nullptr);
         }
     }
@@ -312,7 +310,7 @@ std::expected<ExecResult, std::string> Exec(const std::string& command,
             WriteChildErr("sh: exec sandbox wrapper failed, errno=");  // 仅 exec 失败才到达
             ::_exit(127);
         }
-        ::execl("/bin/sh", "sh", "-c", command.c_str(), static_cast<char*>(nullptr));
+        ::execl("/bin/sh", "sh", "-c", command.c_str(), static_cast<char *>(nullptr));
         WriteChildErr("sh: exec /bin/sh failed, errno=");  // 仅 exec 失败才到达
         ::_exit(127);
     }
@@ -373,10 +371,10 @@ std::expected<ExecResult, std::string> Exec(const std::string& command,
             const bool is_out = fds[i].fd == out_read.get();
             const ssize_t got = ::read(fds[i].fd, buf.data(), buf.size());
             if (got > 0) {
-                auto& sink = is_out ? res.out : res.err;
+                auto &sink = is_out ? res.out : res.err;
                 if (sink.size() < kMaxOutputBytes) {
-                    const size_t take = std::min(static_cast<size_t>(got),
-                                                 kMaxOutputBytes - sink.size());
+                    const size_t take =
+                        std::min(static_cast<size_t>(got), kMaxOutputBytes - sink.size());
                     sink.append(buf.data(), take);
                 }  // 超 cap：不再积累（管道仍被排空，子进程不会写阻塞）
             } else if (got == 0 || errno != EINTR) {

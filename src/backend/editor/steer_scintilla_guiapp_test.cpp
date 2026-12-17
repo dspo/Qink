@@ -6,7 +6,6 @@
 // 引擎面全空、编辑操作全空转。验证：ctest -R scintilla_edit_guiapp
 #include <QtGui/QColor>
 #include <QtGui/QGuiApplication>
-
 #include <cstdio>
 
 #include "SteerScintillaEdit.h"
@@ -15,8 +14,7 @@ namespace {
 
 int g_failures = 0;
 
-void check(bool ok, const char *what)
-{
+void check(bool ok, const char *what) {
     if (ok) {
         std::printf("PASS: %s\n", what);
     } else {
@@ -25,10 +23,9 @@ void check(bool ok, const char *what)
     }
 }
 
-} // namespace
+}  // namespace
 
-int main(int argc, char **argv)
-{
+int main(int argc, char **argv) {
     qputenv("QT_QPA_PLATFORM", "offscreen");
     QGuiApplication app(argc, argv);
 
@@ -59,7 +56,7 @@ int main(int argc, char **argv)
     editor.composePreedit(QStringLiteral("拼音"));
     check(!editor.composing(), "降级 composePreedit 不置 composing（无引擎空转）");
     editor.commitPreedit(QStringLiteral("拼音"));
-    editor.commitPreedit(QStringLiteral("")); // 取消组合
+    editor.commitPreedit(QStringLiteral(""));  // 取消组合
     editor.pressReturn();
     check(editor.text().isEmpty(), "降级 IME/Return 合成空转后 text() 仍空");
     check(!editor.composing(), "降级合成全程 composing 恒否");
@@ -67,8 +64,8 @@ int main(int argc, char **argv)
     // 诊断/锚定/主题冒烟：点值零向量、主题重发不崩
     const QPointF p = editor.pointFromPosition(0);
     check(p.x() == 0.0 && p.y() == 0.0, "pointFromPosition 零向量");
-    editor.applyTheme(QColor(10, 200, 30), QColor(200, 10, 30),
-        QColor(30, 10, 200), QColor(42, 35, 64));
+    editor.applyTheme(QColor(10, 200, 30), QColor(200, 10, 30), QColor(30, 10, 200),
+                      QColor(42, 35, 64));
     editor.setSize(QSizeF(200, 96));
 
     if (g_failures == 0) {

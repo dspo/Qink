@@ -2,14 +2,13 @@
 
 #include <QFont>
 #include <QHash>
-#include <QHashFunctions> // QtPrivate::QHashCombine（GlyphKey 的 qHash）
+#include <QHashFunctions>  // QtPrivate::QHashCombine（GlyphKey 的 qHash）
 #include <QImage>
 #include <QList>
 #include <QRect>
 #include <QSize>
 #include <QString>
 #include <QVector>
-
 #include <cstdint>
 #include <utility>
 
@@ -34,8 +33,7 @@
 //     takeDirtyRegions() 拷走子图后按矩形增量上传 GPU。
 // 布局细节：atlas 左上角 (0,0) 恒保留 2×2 全透明像素（blankRect），「无字形
 // 仅背景」的实例 UV 指向它，省掉着色器分支。
-class GlyphAtlas
-{
+class GlyphAtlas {
 public:
     GlyphAtlas();
 
@@ -79,7 +77,7 @@ public:
     // 脏区数量超上限时合并为整图矩形，防 uploads 数组无限膨胀。
     struct Region {
         QRect rect;
-        QImage image; // rect 尺寸的子图拷贝，RGBA8888
+        QImage image;  // rect 尺寸的子图拷贝，RGBA8888
     };
     QList<Region> takeDirtyRegions();
 
@@ -89,22 +87,19 @@ private:
         bool bold = false;
         bool italic = false;
         bool wide = false;
-        friend bool operator==(const GlyphKey &a, const GlyphKey &b) noexcept
-        {
-            return a.bold == b.bold && a.italic == b.italic
-                && a.wide == b.wide && a.text == b.text;
+        friend bool operator==(const GlyphKey &a, const GlyphKey &b) noexcept {
+            return a.bold == b.bold && a.italic == b.italic && a.wide == b.wide && a.text == b.text;
         }
         // C++17：带默认实参的 friend 必须是定义，就地给出
-        friend size_t qHash(const GlyphKey &key, size_t seed = 0) noexcept
-        {
+        friend size_t qHash(const GlyphKey &key, size_t seed = 0) noexcept {
             return qHashMulti(seed, key.text, key.bold, key.italic, key.wide);
         }
     };
 
     struct Slot {
-        GlyphKey key;        // 占用者；空槽 text 为空
-        Rect rect;           // 槽位自带坐标（与数组下标解耦，扩容不迁移像素）
-        quint64 lastUse = 0; // LRU 时间戳（m_useCounter）
+        GlyphKey key;         // 占用者；空槽 text 为空
+        Rect rect;            // 槽位自带坐标（与数组下标解耦，扩容不迁移像素）
+        quint64 lastUse = 0;  // LRU 时间戳（m_useCounter）
     };
     struct Entry {
         Rect rect;
@@ -120,21 +115,21 @@ private:
     QFont variantFont(bool bold, bool italic) const;
 
     QFont m_baseFont;
-    QFont m_variants[2][2]; // [bold][italic]
+    QFont m_variants[2][2];  // [bold][italic]
     qreal m_dpr = 1.0;
     int m_cellWidth = 0;
     int m_cellHeight = 0;
     int m_ascent = 0;
 
-    QImage m_image;                    // Format_RGBA8888（直通 alpha，非预乘）
+    QImage m_image;  // Format_RGBA8888（直通 alpha，非预乘）
     QHash<GlyphKey, Entry> m_entries;
-    QVector<Slot> m_slots;             // 槽位池（key.text 为空即空闲）
-    QVector<int> m_freeSlots;          // 空闲槽位下标（LRU 逐出/越界防御回收）
-    int m_nextCol = 0;                 // 行游标：下一个新槽位的列（像素）
-    int m_nextRow = 0;                 // 行游标：下一个新槽位的行
-    quint64 m_version = 1;             // 任何像素变动 +1（消费者按代数取增量）
-    quint64 m_epoch = 0;               // configure 代数（字体/字号/DPR 重配）
-    quint64 m_evictions = 0;           // LRU 槽位复用代数（旧引用 UV 失效）
+    QVector<Slot> m_slots;     // 槽位池（key.text 为空即空闲）
+    QVector<int> m_freeSlots;  // 空闲槽位下标（LRU 逐出/越界防御回收）
+    int m_nextCol = 0;         // 行游标：下一个新槽位的列（像素）
+    int m_nextRow = 0;         // 行游标：下一个新槽位的行
+    quint64 m_version = 1;     // 任何像素变动 +1（消费者按代数取增量）
+    quint64 m_epoch = 0;       // configure 代数（字体/字号/DPR 重配）
+    quint64 m_evictions = 0;   // LRU 槽位复用代数（旧引用 UV 失效）
     quint64 m_useCounter = 1;
     QList<QRect> m_dirty;
     bool m_configured = false;

@@ -22,10 +22,6 @@
 //   阻塞等待工具结果不计入 burst）
 #include "harness/codemode/codemode.h"
 
-#include "harness/boundary/qjs.h"
-#include "harness/harness.h"  // JsValue / Stringify / JsonStringify
-#include "simdjson.h"
-
 #include <algorithm>
 #include <chrono>
 #include <cstring>
@@ -33,6 +29,10 @@
 #include <string_view>
 #include <thread>
 #include <utility>
+
+#include "harness/boundary/qjs.h"
+#include "harness/harness.h"  // JsValue / Stringify / JsonStringify
+#include "simdjson.h"
 
 namespace harness::codemode {
 
@@ -44,7 +44,7 @@ using clock = std::chrono::steady_clock;
 // 移植自  prelude.js（M4-b 补齐 hostCall 桥接与 image）：无 toolsJson/storeJson
 // 注入（工具声明面 = M4-c）；tools.<name> 经 hostCall 跨线程派发，未传 toolCallback
 // 时保持 M4-a stub 语义（调用即 reject）。
-constexpr const char* kPrelude = R"PRELUDEJS("use strict";
+constexpr const char *kPrelude = R"PRELUDEJS("use strict";
 // codemode 沙箱环境契约 —— 移植自自有仓库  -tools-pipe prelude.js。
 //
 // 本文件在每次执行的全新 VM 内求值，求值结果是一个工厂：
@@ -444,7 +444,7 @@ constexpr const char* kPrelude = R"PRELUDEJS("use strict";
 )PRELUDEJS";
 
 // ---- 沙箱白名单 intrinsic（architecture.md §5.3 最小面）----
-bool InstallSandboxIntrinsics(JSContext* ctx) {
+bool InstallSandboxIntrinsics(JSContext *ctx) {
     // 全新 runtime 且未装 module loader：import（含动态 import）恒失败 ——
     // engine:* 能力 / fetch / fs / process / timers / require 一概不存在。
     if (JS_AddIntrinsicBaseObjects(ctx) < 0) return false;  // 最先（安装全局 eval，稍后中和）
@@ -465,14 +465,14 @@ bool InstallSandboxIntrinsics(JSContext* ctx) {
 }
 
 // 读字符串属性（undefined → 空串表示「无」）。
-std::string PropStr(JSContext* ctx, JSValueConst v, const char* key) {
+std::string PropStr(JSContext *ctx, JSValueConst v, const char *key) {
     JsValue p(ctx, JS_GetPropertyStr(ctx, v, key));
     return JS_IsUndefined(p.get()) ? std::string() : Stringify(ctx, p.get());
 }
 
 // Stringify 可能因不可序列化值抛异常（JSON.stringify throw）——吞掉并清栈，
 // 保持 ctx 干净（JsonStringify 自身不清理）。
-std::string SafeStringify(JSContext* ctx, JSValueConst v) {
+std::string SafeStringify(JSContext *ctx, JSValueConst v) {
     std::string s = Stringify(ctx, v);
     if (JS_HasException(ctx)) {
         JsValue dropped(ctx, JS_GetException(ctx));
@@ -482,19 +482,23 @@ std::string SafeStringify(JSContext* ctx, JSValueConst v) {
 
 // 被抛值 → prelude 错误 JSON 形状（{"name","message","stack"} 或 {"message"}）。
 // 脚本可把 name/message 设成任何值 → 全部强转；强转抛出则占位。
-std::string DescribeErrorValue(JSContext* ctx, JSValueConst e) {
+std::string DescribeErrorValue(JSContext *ctx, JSValueConst e) {
     JSValue obj = JS_NewObject(ctx);
     if (JS_IsError(e)) {
         const std::string name = PropStr(ctx, e, "name");
         const std::string message = PropStr(ctx, e, "message");
         const std::string stack = PropStr(ctx, e, "stack");
         JS_SetPropertyStr(ctx, obj, "name",
-                          JS_NewStringLen(ctx, (name.empty() ? "Error" : name).c_str(), (name.empty() ? 5 : name.size())));
-        JS_SetPropertyStr(ctx, obj, "message", JS_NewStringLen(ctx, message.data(), message.size()));
-        if (!stack.empty()) JS_SetPropertyStr(ctx, obj, "stack", JS_NewStringLen(ctx, stack.data(), stack.size()));
+                          JS_NewStringLen(ctx, (name.empty() ? "Error" : name).c_str(),
+                                          (name.empty() ? 5 : name.size())));
+        JS_SetPropertyStr(ctx, obj, "message",
+                          JS_NewStringLen(ctx, message.data(), message.size()));
+        if (!stack.empty())
+            JS_SetPropertyStr(ctx, obj, "stack", JS_NewStringLen(ctx, stack.data(), stack.size()));
     } else {
         const std::string message = SafeStringify(ctx, e);
-        JS_SetPropertyStr(ctx, obj, "message", JS_NewStringLen(ctx, message.data(), message.size()));
+        JS_SetPropertyStr(ctx, obj, "message",
+                          JS_NewStringLen(ctx, message.data(), message.size()));
     }
     std::string json = JsonStringify(ctx, obj);
     JS_FreeValue(ctx, obj);
@@ -505,7 +509,7 @@ std::string DescribeErrorValue(JSContext* ctx, JSValueConst e) {
 
 // 取走并描述 ctx 上的异常（清栈）。uncatchable 的 interrupted
 // （JS_ThrowInterrupted，v0.18 InternalError 恒 uncatchable）→ *interrupt = true。
-std::string TakeException(JSContext* ctx, bool* interrupt = nullptr) {
+std::string TakeException(JSContext *ctx, bool *interrupt = nullptr) {
     JsValue e(ctx, JS_GetException(ctx));
     if (interrupt) *interrupt = false;
     if (JS_IsUndefined(e.get())) return "{\"message\":\"an unknown error occurred\"}";
@@ -513,7 +517,7 @@ std::string TakeException(JSContext* ctx, bool* interrupt = nullptr) {
         JsValue msg(ctx, JS_GetPropertyStr(ctx, e.get(), "message"));
         if (JS_IsString(msg.get())) {
             size_t len = 0;
-            const char* s = JS_ToCStringLen(ctx, &len, msg.get());
+            const char *s = JS_ToCStringLen(ctx, &len, msg.get());
             const bool is = s != nullptr && std::string_view(s, len) == "interrupted";
             JS_FreeCString(ctx, s);
             if (is) {
@@ -526,7 +530,7 @@ std::string TakeException(JSContext* ctx, bool* interrupt = nullptr) {
 }
 
 // prelude 错误 JSON → Script 错误（name 折进 message，四向分类不变；port lib.rs）。
-ExecError ScriptErrorFromJson(JSContext* ctx, const std::string& json) {
+ExecError ScriptErrorFromJson(JSContext *ctx, const std::string &json) {
     JsValue v(ctx, JS_ParseJSON(ctx, json.c_str(), static_cast<size_t>(json.size()), "<error>"));
     if (JS_IsException(v.get())) {
         JsValue dropped(ctx, JS_GetException(ctx));
@@ -567,23 +571,23 @@ private:
     std::size_t active_ = 0;
 };
 
-ExecutionSlots& Slots() {
+ExecutionSlots &Slots() {
     static ExecutionSlots slots;
     return slots;
 }
 
 // ---- 驱动状态：宿主原生函数与驱动循环共享（同一 VM 线程，无锁）----
 struct Drive {
-    ExecResult* res = nullptr;
-    std::atomic<bool>* abort = nullptr;
-    ToolBridge* bridge = nullptr;      // M4-b：非空 = 工具桥接模式
-    const SourceOptions* options = nullptr;
-    clock::time_point deadline{};      // options->timeout_ms 时有效
-    clock::time_point burst_start{};   // SLA 基准（每个 drain 相位重置）
-    bool done = false;                 // prelude hostDone 已上报
+    ExecResult *res = nullptr;
+    std::atomic<bool> *abort = nullptr;
+    ToolBridge *bridge = nullptr;  // M4-b：非空 = 工具桥接模式
+    const SourceOptions *options = nullptr;
+    clock::time_point deadline{};     // options->timeout_ms 时有效
+    clock::time_point burst_start{};  // SLA 基准（每个 drain 相位重置）
+    bool done = false;                // prelude hostDone 已上报
     bool ok = false;
-    std::string payload;               // ok: value 的 JSON 文本；!ok: error 的 JSON 文本
-    std::string writes = "[]";         // ok: store 写入 JSON
+    std::string payload;        // ok: value 的 JSON 文本；!ok: error 的 JSON 文本
+    std::string writes = "[]";  // ok: store 写入 JSON
 
     [[nodiscard]] bool Aborted() const { return abort && abort->load(std::memory_order_relaxed); }
     [[nodiscard]] bool DeadlineHit(const clock::time_point now) const {
@@ -602,11 +606,12 @@ struct Drive {
 };
 
 // 中断发生时的分类（镜像中断处理器的优先级：abort → deadline → SLA）。
-ExecError InterruptError(const Drive& d) {
+ExecError InterruptError(const Drive &d) {
     if (d.Aborted()) return {ErrorKind::Aborted, "Execution aborted", {}};
     if (d.DeadlineHit(clock::now()))
         return {ErrorKind::Timeout,
-                std::format("Execution timed out after {} ms", d.options->timeout_ms.value()), {}};
+                std::format("Execution timed out after {} ms", d.options->timeout_ms.value()),
+                {}};
     return {ErrorKind::Sandbox,
             std::format("the script was interrupted after over {} ms of continuous VM activity "
                         "without yielding (a tight loop? codemode scripts must await regularly)",
@@ -615,15 +620,15 @@ ExecError InterruptError(const Drive& d) {
 }
 
 // 中断处理器（quickjs 按 opcode 预算轮询）：uncatchable interrupted 异常熔断。
-int OnInterrupt(JSContext*, void* opaque) {
-    return static_cast<Drive*>(opaque)->Interrupted() ? 1 : 0;
+int OnInterrupt(JSContext *, void *opaque) {
+    return static_cast<Drive *>(opaque)->Interrupted() ? 1 : 0;
 }
 
 // 读 C 字符串参数（JS string → std::string；非串/转换失败 → 空串）。
-std::string ArgStr(JSContext* ctx, JSValueConst v) {
+std::string ArgStr(JSContext *ctx, JSValueConst v) {
     if (!JS_IsString(v)) return {};
     size_t len = 0;
-    if (const char* s = JS_ToCStringLen(ctx, &len, v)) {
+    if (const char *s = JS_ToCStringLen(ctx, &len, v)) {
         std::string out(s, len);
         JS_FreeCString(ctx, s);
         return out;
@@ -635,8 +640,8 @@ std::string ArgStr(JSContext* ctx, JSValueConst v) {
 // ---- 宿主原生函数（工厂参数进入 prelude，从不是全局）----
 // 工具调用出口（仅桥接模式注入）：把 {id, name, argsJson} 推过桥（立即返回，Promise
 // 并发不被阻塞——port bridge.rs「Call 消息按脚本序同步到达」语义）。
-JSValue HostCall(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
-    auto* d = boundary::quickjs::contextOpaque<Drive>(ctx);
+JSValue HostCall(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
+    auto *d = boundary::quickjs::contextOpaque<Drive>(ctx);
     if (!d->bridge || d->done) return JS_UNDEFINED;
     ToolCallItem call;
     int64_t id = 0;
@@ -648,8 +653,8 @@ JSValue HostCall(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     return JS_UNDEFINED;
 }
 
-JSValue HostOutput(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
-    auto* d = boundary::quickjs::contextOpaque<Drive>(ctx);
+JSValue HostOutput(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
+    auto *d = boundary::quickjs::contextOpaque<Drive>(ctx);
     if (d->done) return JS_UNDEFINED;  // done 之后不再追加（prelude 已先挡）
     const std::string kind = argc > 0 ? ArgStr(ctx, argv[0]) : std::string();
     if (kind == "image") {
@@ -666,8 +671,8 @@ JSValue HostOutput(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     return JS_UNDEFINED;
 }
 
-JSValue HostDone(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
-    auto* d = boundary::quickjs::contextOpaque<Drive>(ctx);
+JSValue HostDone(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
+    auto *d = boundary::quickjs::contextOpaque<Drive>(ctx);
     if (d->done) return JS_UNDEFINED;  // 幂等（exit 的 EXIT rejection 二次到达无害）
     d->done = true;
     d->ok = argc > 0 && JS_ToBool(ctx, argv[0]) == 1;
@@ -688,7 +693,8 @@ JSValue HostDone(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
 size_t Utf8Count(std::string_view s) {
     size_t n = 0;
     for (char c : s)
-        if (static_cast<unsigned char>(c) < 0x80 || (static_cast<unsigned char>(c) & 0xC0) != 0x80) ++n;
+        if (static_cast<unsigned char>(c) < 0x80 || (static_cast<unsigned char>(c) & 0xC0) != 0x80)
+            ++n;
     return n;
 }
 
@@ -708,8 +714,7 @@ size_t Utf8Boundary(std::string_view s, size_t cp_count) {
 // ---- 源指令（port source.rs）----
 std::expected<ParsedSource, std::string> ParseSource(std::string_view input) {
     constexpr std::string_view kPrefix = "// @options:";
-    constexpr std::string_view kSupported =
-        "`max_output_tokens` and `timeout_ms`";
+    constexpr std::string_view kSupported = "`max_output_tokens` and `timeout_ms`";
     const auto trim_view = [](std::string_view s) {
         const auto b = s.find_first_not_of(" \t\r\n");
         if (b == std::string_view::npos) return std::string_view{};
@@ -725,7 +730,8 @@ std::expected<ParsedSource, std::string> ParseSource(std::string_view input) {
     if (newline == std::string_view::npos) {
         // 单行：要么普通代码，要么无 body 的 options 行。
         if (trim_view(input).starts_with(kPrefix)) {
-            return std::unexpected("The @options line must be followed by JavaScript source on subsequent lines");
+            return std::unexpected(
+                "The @options line must be followed by JavaScript source on subsequent lines");
         }
         return ParsedSource{std::string(input), {}};
     }
@@ -736,11 +742,13 @@ std::expected<ParsedSource, std::string> ParseSource(std::string_view input) {
     // 首个换行之后的全部内容；前导 \n 保持 options 行为空行 → 脚本行号不变。
     const std::string_view rest = input.substr(newline);
     if (trim_view(rest).empty()) {
-        return std::unexpected("The @options line must be followed by JavaScript source on subsequent lines");
+        return std::unexpected(
+            "The @options line must be followed by JavaScript source on subsequent lines");
     }
     const std::string_view directive = trim_view(first_line.substr(kPrefix.size()));
     if (directive.empty()) {
-        return std::unexpected(std::format("@options must be a JSON object with supported fields {}", kSupported));
+        return std::unexpected(
+            std::format("@options must be a JSON object with supported fields {}", kSupported));
     }
     simdjson::dom::parser parser;
     simdjson::dom::element doc;
@@ -749,7 +757,8 @@ std::expected<ParsedSource, std::string> ParseSource(std::string_view input) {
             "@options must be valid JSON with supported fields {}: parse error", kSupported));
     }
     if (!doc.is_object()) {
-        return std::unexpected(std::format("@options must be a JSON object with supported fields {}", kSupported));
+        return std::unexpected(
+            std::format("@options must be a JSON object with supported fields {}", kSupported));
     }
     SourceOptions options;
     for (auto field : simdjson::dom::object(doc)) {
@@ -757,7 +766,8 @@ std::expected<ParsedSource, std::string> ParseSource(std::string_view input) {
         if (key == "max_output_tokens") {
             uint64_t v = 0;
             if (field.value.get(v) != simdjson::SUCCESS) {
-                return std::unexpected("@options field `max_output_tokens` must be a non-negative integer");
+                return std::unexpected(
+                    "@options field `max_output_tokens` must be a non-negative integer");
             }
             options.max_output_tokens = static_cast<std::size_t>(v);
         } else if (key == "timeout_ms") {
@@ -776,27 +786,27 @@ std::expected<ParsedSource, std::string> ParseSource(std::string_view input) {
 
 // ---- 渲染与软截断（port types.rs render_output）----
 std::string RenderOutput(std::span<const OutputItem> items, std::size_t max_output_tokens,
-                         bool* truncated, std::string* full_output) {
+                         bool *truncated, std::string *full_output) {
     std::string body;
     std::string console;
-    for (const auto& item : items) {
+    for (const auto &item : items) {
         // image 项不贡献文本（独立作为 image 输出携带；port types.rs）。
-        const auto* t = std::get_if<TextItem>(&item.body);
+        const auto *t = std::get_if<TextItem>(&item.body);
         if (!t) continue;
-        std::string& sink = item.console ? console : body;
+        std::string &sink = item.console ? console : body;
         if (!sink.empty()) sink.push_back('\n');
         sink += t->text;
     }
     std::string full = std::move(body);
     if (!console.empty()) {
-        const std::string block =
-            std::format("<console_output>\n{}\n</console_output>", console);
+        const std::string block = std::format("<console_output>\n{}\n</console_output>", console);
         if (!full.empty()) full.push_back('\n');
         full += block;
     }
 
-    const std::size_t budget =
-        max_output_tokens > (SIZE_MAX / kCharsPerToken) ? SIZE_MAX : max_output_tokens * kCharsPerToken;
+    const std::size_t budget = max_output_tokens > (SIZE_MAX / kCharsPerToken)
+                                   ? SIZE_MAX
+                                   : max_output_tokens * kCharsPerToken;
     const std::size_t total = Utf8Count(full);
     if (total <= budget) {
         if (truncated) *truncated = false;
@@ -823,12 +833,13 @@ std::expected<StoreWrites, std::string> ParseWrites(std::string_view payload) {
     {
         auto err = parser.parse(std::string(payload)).get(doc);
         if (err != simdjson::SUCCESS) {
-            return std::unexpected(std::format("store writes are not valid JSON: {}",
-                                               simdjson::error_message(err)));
+            return std::unexpected(
+                std::format("store writes are not valid JSON: {}", simdjson::error_message(err)));
         }
     }
     simdjson::dom::array entries;
-    if (doc.get(entries) != simdjson::SUCCESS) return std::unexpected("store writes are not an array");
+    if (doc.get(entries) != simdjson::SUCCESS)
+        return std::unexpected("store writes are not an array");
     StoreWrites writes;
     for (auto entry : entries) {
         simdjson::dom::array parts;
@@ -861,22 +872,25 @@ std::expected<StoreWrites, std::string> ParseWrites(std::string_view payload) {
     return writes;
 }
 
-const char* CallStatusName(CallStatus status) {
+const char *CallStatusName(CallStatus status) {
     switch (status) {
-        case CallStatus::Ok: return "ok";
-        case CallStatus::Error: return "error";
-        case CallStatus::Cancelled: return "cancelled";
+        case CallStatus::Ok:
+            return "ok";
+        case CallStatus::Error:
+            return "error";
+        case CallStatus::Cancelled:
+            return "cancelled";
     }
     return "cancelled";
 }
 
 // ---- VM 执行（port sandbox.rs / lib.rs execute）----
-ExecResult RunVm(const VmParams& params, std::atomic<bool>* abort, ToolBridge* bridge) {
+ExecResult RunVm(const VmParams &params, std::atomic<bool> *abort, ToolBridge *bridge) {
     // 到达即计时（槽位排队超时的墙钟 = 排队等待本身，port lib.rs pre-slot 语义）。
     const auto entered = clock::now();
     const auto entered_ms = [&] {
-        return std::chrono::duration_cast<std::chrono::duration<double, std::milli>>(
-                   clock::now() - entered)
+        return std::chrono::duration_cast<std::chrono::duration<double, std::milli>>(clock::now() -
+                                                                                     entered)
             .count();
     };
     ExecResult res;
@@ -889,16 +903,18 @@ ExecResult RunVm(const VmParams& params, std::atomic<bool>* abort, ToolBridge* b
     // ---- 进程级执行槽：到达序排队，超时以 Sandbox 收尾（宿主资源失败非脚本错误）；
     // 授予后才开表——排队不计入 run 墙钟与 @options deadline（port lib.rs）----
     if (!Slots().Acquire()) {
-        return sandbox_fail(std::format("another codemode execution holds the process-wide slot; "
-                                        "waited {}s", kExecutionQueueTimeout.count()));
+        return sandbox_fail(
+            std::format("another codemode execution holds the process-wide slot; "
+                        "waited {}s",
+                        kExecutionQueueTimeout.count()));
     }
     struct SlotGuard {
         ~SlotGuard() { Slots().Release(); }
     } slot_guard;
     const auto started = clock::now();
     const auto wall_ms = [&] {
-        return std::chrono::duration_cast<std::chrono::duration<double, std::milli>>(
-                   clock::now() - started)
+        return std::chrono::duration_cast<std::chrono::duration<double, std::milli>>(clock::now() -
+                                                                                     started)
             .count();
     };
 
@@ -916,12 +932,12 @@ ExecResult RunVm(const VmParams& params, std::atomic<bool>* abort, ToolBridge* b
         return res;
     };
 
-    JSRuntime* rt = JS_NewRuntime();
+    JSRuntime *rt = JS_NewRuntime();
     if (!rt) return sandbox_fail("the QuickJS runtime could not be created");
     // RAII：ctx 先释 → GC → runtime 释（JS_FreeRuntime 的 gc_obj_list 断言为硬验收）。
     struct VmGuard {
-        JSRuntime* rt;
-        JSContext* ctx;
+        JSRuntime *rt;
+        JSContext *ctx;
         ~VmGuard() {
             if (ctx) JS_FreeContext(ctx);
             if (rt) {
@@ -937,10 +953,11 @@ ExecResult RunVm(const VmParams& params, std::atomic<bool>* abort, ToolBridge* b
     JS_SetInterruptHandler(rt, OnInterrupt, &d);
 
     guard.ctx = JS_NewContextRaw(rt);
-    JSContext* ctx = guard.ctx;
+    JSContext *ctx = guard.ctx;
     if (!ctx) return sandbox_fail("the QuickJS context could not be created");
     boundary::quickjs::attachContextOpaque(ctx, &d);
-    if (!InstallSandboxIntrinsics(ctx)) return sandbox_fail("the sandbox intrinsics could not be installed");
+    if (!InstallSandboxIntrinsics(ctx))
+        return sandbox_fail("the sandbox intrinsics could not be installed");
 
     // ---- prelude：求值 → 工厂 → api { run, settle, pendingCount } ----
     d.burst_start = clock::now();
@@ -965,8 +982,8 @@ ExecResult RunVm(const VmParams& params, std::atomic<bool>* abort, ToolBridge* b
 
     // ---- 脚本：async function body 包装（：前缀保持单行 → 栈行号 = 源码行号）----
     std::string wrapper = "(async (tools, console) => {" + params.code + "\n})";
-    JsValue script_fn(ctx,
-                      JS_Eval(ctx, wrapper.c_str(), wrapper.size(), "codemode.js", JS_EVAL_TYPE_GLOBAL));
+    JsValue script_fn(
+        ctx, JS_Eval(ctx, wrapper.c_str(), wrapper.size(), "codemode.js", JS_EVAL_TYPE_GLOBAL));
     if (JS_IsException(script_fn.get())) {
         res.error = ScriptErrorFromJson(ctx, TakeException(ctx));
         res.wall_time_ms = wall_ms();
@@ -990,7 +1007,7 @@ ExecResult RunVm(const VmParams& params, std::atomic<bool>* abort, ToolBridge* b
     // ---- 驱动循环：排空 job 队列（job 间查中断）→ 投递工具结果 → done/hang 判定 ----
     for (;;) {
         d.burst_start = clock::now();  // SLA 基准：每个 drain 相位重置
-        JSContext* job_ctx = nullptr;
+        JSContext *job_ctx = nullptr;
         int n = 0;
         while ((n = JS_ExecutePendingJob(rt, &job_ctx)) > 0) {
             if (d.Interrupted()) return interrupt_finish();
@@ -1012,7 +1029,7 @@ ExecResult RunVm(const VmParams& params, std::atomic<bool>* abort, ToolBridge* b
                 if (!JS_IsFunction(ctx, settle_fn.get())) {
                     return sandbox_fail("the sandbox prelude is missing its settle hook");
                 }
-                for (const ToolResultItem& r : results) {
+                for (const ToolResultItem &r : results) {
                     if (d.Interrupted()) return interrupt_finish();
                     JSValue sargs[3] = {JS_NewInt64(ctx, static_cast<int64_t>(r.call_id)),
                                         JS_NewBool(ctx, r.ok),
@@ -1076,18 +1093,23 @@ ExecResult RunVm(const VmParams& params, std::atomic<bool>* abort, ToolBridge* b
         res.error = ScriptErrorFromJson(ctx, d.payload);
     }
     bool truncated = false;
-    res.text = RenderOutput(res.output, params.options.max_output_tokens, &truncated, &res.full_output);
+    res.text =
+        RenderOutput(res.output, params.options.max_output_tokens, &truncated, &res.full_output);
     res.truncated = truncated;
     res.wall_time_ms = wall_ms();
     return res;
 }
 
-const char* ErrorKindName(ErrorKind kind) {
+const char *ErrorKindName(ErrorKind kind) {
     switch (kind) {
-        case ErrorKind::Script: return "Script";
-        case ErrorKind::Timeout: return "Timeout";
-        case ErrorKind::Aborted: return "Aborted";
-        case ErrorKind::Sandbox: return "Sandbox";
+        case ErrorKind::Script:
+            return "Script";
+        case ErrorKind::Timeout:
+            return "Timeout";
+        case ErrorKind::Aborted:
+            return "Aborted";
+        case ErrorKind::Sandbox:
+            return "Sandbox";
     }
     return "Script";
 }

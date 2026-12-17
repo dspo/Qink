@@ -1,7 +1,5 @@
 #pragma once
 
-#include "SidecarFraming.h"
-
 #include <QByteArray>
 #include <QList>
 #include <QMap>
@@ -10,9 +8,10 @@
 #include <QString>
 #include <QStringList>
 #include <QVariantMap>
-
 #include <functional>
 #include <memory>
+
+#include "SidecarFraming.h"
 
 namespace steer::host {
 
@@ -176,7 +175,7 @@ private:
     // 控制路由/宿主路由的 UTF-8 形态：每帧切分后按字节比对，省去逐帧转码
     const QByteArray m_controlRouteBytes;
     const QByteArray m_hostRouteBytes;
-    QList<QByteArray> m_outQueue;    // 启动完成前到达的待写帧（已包装，含分帧标记）
+    QList<QByteArray> m_outQueue;  // 启动完成前到达的待写帧（已包装，含分帧标记）
     QStringList m_stderrTail;
     // 握手版本不匹配的后端程序路径：本次运行不再对它自动重启（避免每条
     // 命令重启一次）；换了程序路径（env 指向别的后端）则允许再试
@@ -190,4 +189,4 @@ private:
     QMap<QString, QString> m_probedEnv;
 };
 
-} // namespace steer::host
+}  // namespace steer::host

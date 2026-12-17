@@ -16,10 +16,6 @@
 //     CLIPBOARD/NOTIFICATION/PROGRESS/RESET。视图不接 DA/SIZE/checksum/
 //     resize_window，避免与权威双应答。
 
-#include "GhosttyVt.h"
-#include "Types.h"
-#include "boundary/ffi.h"
-
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -29,8 +25,11 @@
 #include <utility>
 #include <vector>
 
-struct GhosttyCallbacks
-{
+#include "GhosttyVt.h"
+#include "Types.h"
+#include "boundary/ffi.h"
+
+struct GhosttyCallbacks {
     bool writePty = true;
 
     std::function<void()> bell;
@@ -45,15 +44,16 @@ struct GhosttyCallbacks
     std::function<void(std::string title, std::string body)> notification;
     std::function<void(int state, int percent)> progress;
     // 返回结果码并填充已解码内容；wrapper 负责在回调内 reply。
-    std::function<GhosttyClipboardWriteResult(GhosttyClipboardLocation location,
-        bool clear, const std::vector<std::pair<std::string, std::string>> &contents)>
+    std::function<GhosttyClipboardWriteResult(
+        GhosttyClipboardLocation location, bool clear,
+        const std::vector<std::pair<std::string, std::string>> &contents)>
         clipboardWrite;
     // 返回 true 并填充文本则 SUCCESS，否则 DENIED（fail-closed）。
-    std::function<bool(bool granted, GhosttyClipboardLocation location, std::string *outText)> clipboardRead;
+    std::function<bool(bool granted, GhosttyClipboardLocation location, std::string *outText)>
+        clipboardRead;
 };
 
-struct GhosttyTerminalMeta
-{
+struct GhosttyTerminalMeta {
     uint16_t cols = 0;
     uint16_t rows = 0;
     uint64_t scrollbarTotal = 0;
@@ -65,8 +65,7 @@ struct GhosttyTerminalMeta
     uint8_t kittyFlags = 0;
 };
 
-class GhosttyTerminal
-{
+class GhosttyTerminal {
 public:
     GhosttyTerminal();
     ~GhosttyTerminal();
@@ -74,14 +73,14 @@ public:
     GhosttyTerminal(const GhosttyTerminal &) = delete;
     GhosttyTerminal &operator=(const GhosttyTerminal &) = delete;
 
-    bool init(uint16_t cols, uint16_t rows, GhosttyCallbacks callbacks = {}, std::string *error = nullptr);
+    bool init(uint16_t cols, uint16_t rows, GhosttyCallbacks callbacks = {},
+              std::string *error = nullptr);
     bool valid() const { return m_terminal != nullptr; }
     GhosttyTerminalRaw raw() const { return m_terminal; }
 
     void reset();
     void feed(const uint8_t *data, size_t len);
-    void feed(const std::string &bytes)
-    {
+    void feed(const std::string &bytes) {
         feed(steer::boundary::ffi::bytesOf(bytes.data()), bytes.size());
     }
     void resize(uint16_t cols, uint16_t rows, uint32_t cellWPx = 0, uint32_t cellHPx = 0);
@@ -115,7 +114,8 @@ public:
 
     std::optional<std::string> hyperlinkAt(uint16_t col, uint32_t row) const;
     bool gridRef(GhosttyPointTag tag, uint16_t col, uint32_t row, GhosttyGridRef *out) const;
-    bool pointFromGridRef(const GhosttyGridRef &ref, GhosttyPointTag tag, uint16_t *col, uint32_t *row) const;
+    bool pointFromGridRef(const GhosttyGridRef &ref, GhosttyPointTag tag, uint16_t *col,
+                          uint32_t *row) const;
 
     // 终端状态串（用于 checkpoint / snapshot text）
     std::string formatPlain(bool unwrap = true, bool trim = true) const;
@@ -125,24 +125,27 @@ public:
 private:
     struct CallbackState;
     static CallbackState *stateOf(void *userdata);
-    static void onWritePty(GhosttyTerminalRaw terminal, void *userdata, const uint8_t *data, size_t len);
+    static void onWritePty(GhosttyTerminalRaw terminal, void *userdata, const uint8_t *data,
+                           size_t len);
     static void onBell(GhosttyTerminalRaw terminal, void *userdata);
     static void onTitleChanged(GhosttyTerminalRaw terminal, void *userdata);
     static void onPwdChanged(GhosttyTerminalRaw terminal, void *userdata);
     static bool onColorScheme(GhosttyTerminalRaw terminal, void *userdata, GhosttyColorScheme *out);
     static bool onSize(GhosttyTerminalRaw terminal, void *userdata, GhosttySizeReportSize *out);
-    static bool onDeviceAttributes(GhosttyTerminalRaw terminal, void *userdata, GhosttyDeviceAttributes *out);
+    static bool onDeviceAttributes(GhosttyTerminalRaw terminal, void *userdata,
+                                   GhosttyDeviceAttributes *out);
     static void onRenderHold(GhosttyTerminalRaw terminal, void *userdata, bool held);
-    static void onResizeWindow(GhosttyTerminalRaw terminal, void *userdata, const GhosttyTerminalResizeWindow *request);
+    static void onResizeWindow(GhosttyTerminalRaw terminal, void *userdata,
+                               const GhosttyTerminalResizeWindow *request);
     static void onReset(GhosttyTerminalRaw terminal, void *userdata);
     static void onDesktopNotification(GhosttyTerminalRaw terminal, void *userdata,
-        const GhosttyTerminalDesktopNotification *notification);
+                                      const GhosttyTerminalDesktopNotification *notification);
     static void onProgressReport(GhosttyTerminalRaw terminal, void *userdata,
-        const GhosttyTerminalProgressReport *report);
+                                 const GhosttyTerminalProgressReport *report);
     static void onClipboardWrite(GhosttyTerminalRaw terminal, void *userdata,
-        const GhosttyClipboardWrite *write);
+                                 const GhosttyClipboardWrite *write);
     static void onClipboardRead(GhosttyTerminalRaw terminal, void *userdata,
-        const GhosttyClipboardRead *read);
+                                const GhosttyClipboardRead *read);
 
     GhosttyTerminalRaw m_terminal = nullptr;
     std::unique_ptr<CallbackState> m_state;

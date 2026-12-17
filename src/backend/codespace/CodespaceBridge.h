@@ -1,13 +1,14 @@
 #pragma once
 
-#include "host/SheetBridge.h"
+#include <QtQml/qqml.h>
 
 #include <QObject>
 #include <QString>
 #include <QStringList>
 #include <QVariantMap>
-#include <QtQml/qqml.h>
 #include <functional>
+
+#include "host/SheetBridge.h"
 
 class QFileSystemWatcher;
 class QTimer;
@@ -87,20 +88,23 @@ private:
     void doGitStage(int id, const QString &root, const QStringList &paths);
     void doGitUnstage(int id, const QString &root, const QStringList &paths);
     void doGitCommit(int id, const QString &root, const QString &message);
-    void doGitCommitPaths(int id, const QString &root, const QString &message, const QStringList &paths);
-    void doGitStageHunk(int id, const QString &root, const QString &path, const QString &hunk, bool reverse);
+    void doGitCommitPaths(int id, const QString &root, const QString &message,
+                          const QStringList &paths);
+    void doGitStageHunk(int id, const QString &root, const QString &path, const QString &hunk,
+                        bool reverse);
     void doChangelists(int id, const QString &root);
     void doChangelistCreate(int id, const QString &root, const QString &name);
     void doChangelistRename(int id, const QString &root, const QString &clId, const QString &name);
     void doChangelistDelete(int id, const QString &root, const QString &clId);
     void doChangelistAssign(int id, const QString &root, const QString &path, const QString &clId);
-    void doSearch(int id, const QString &root, const QString &query, bool regex, bool caseInsensitive, int limit);
+    void doSearch(int id, const QString &root, const QString &query, bool regex,
+                  bool caseInsensitive, int limit);
     void doGitAmend(int id, const QString &root, const QString &message, bool noEdit);
     void doGitReplace(int id, const QString &root, const QString &query, const QString &replacement,
                       bool regex, bool caseInsensitive, const QStringList &paths);
     void doGitRebase(int id, const QString &root, const QString &base, const QStringList &todo);
 
-    QString m_root;          // canonical 绝对路径
+    QString m_root;  // canonical 绝对路径
     QString m_uiState;
     QFileSystemWatcher *m_watcher = nullptr;
     QTimer *m_debounce = nullptr;

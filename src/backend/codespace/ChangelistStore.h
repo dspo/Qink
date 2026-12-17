@@ -19,5 +19,6 @@ public:
     // 删除分组（default 不可删；其文件归 default）→ {ok}
     static QVariantMap remove(const QString &root, const QString &id);
     // 归类文件到分组（changelistId=default 即取消归类）→ {ok}
-    static QVariantMap assign(const QString &root, const QString &path, const QString &changelistId);
+    static QVariantMap assign(const QString &root, const QString &path,
+                              const QString &changelistId);
 };

@@ -1,29 +1,28 @@
 // ThinkingLink 实现（P0c）。头文件为架构注释主册，此处只留接线细节。
 #include "ThinkingLink.h"
-#include "boundary/qt_ownership.h"
 
-#include "execworld/SteerExecutionWorld.h"
-#include "harness/harness.h"
-#include "harness/seam.h"
-
-#include <QtConcurrent>
 #include <QDir>
-#include <QFileInfo>
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonParseError>
 #include <QMetaObject>
 #include <QUuid>
-#include <QVector>
 #include <QVariantMap>
-
+#include <QVector>
+#include <QtConcurrent>
 #include <algorithm>
 #include <chrono>
 #include <map>
 #include <utility>
 #include <vector>
+
+#include "boundary/qt_ownership.h"
+#include "execworld/SteerExecutionWorld.h"
+#include "harness/harness.h"
+#include "harness/seam.h"
 
 namespace {
 
@@ -102,10 +101,8 @@ QVariantList WalkFiles(SteerExecutionWorld *world, const QString &root, const QS
             const QString name = QString::fromStdString(de.name);
             const QString full = cur.path + QLatin1Char('/') + name;
             const bool isDir = de.info.is_dir;
-            if (isDir && cur.depth + 1 < kFilesMaxDepth)
-                todo.push_back({full, cur.depth + 1});
-            if (!needle.isEmpty() && !name.toLower().contains(needle))
-                continue;
+            if (isDir && cur.depth + 1 < kFilesMaxDepth) todo.push_back({full, cur.depth + 1});
+            if (!needle.isEmpty() && !name.toLower().contains(needle)) continue;
             list.append(QVariantMap{
                 {"path", full},
                 {"kind", isDir ? QStringLiteral("dir") : QStringLiteral("file")},
@@ -125,8 +122,7 @@ QVariantList ReadPiModels(SteerExecutionWorld *world, const QString &agentDir) {
     auto readJson = [world](const QString &path) -> QJsonDocument {
         const auto content = world->ReadFile(path.toStdString());
         if (!content.has_value()) return {};
-        return QJsonDocument::fromJson(
-            QByteArray::fromStdString(content.value()));
+        return QJsonDocument::fromJson(QByteArray::fromStdString(content.value()));
     };
     const QJsonDocument models = readJson(base + QStringLiteral("models.json"));
     if (!models.isObject()) return {};
@@ -149,9 +145,9 @@ QVariantList ReadPiModels(SteerExecutionWorld *world, const QString &agentDir) {
         // openai-responses）且带 baseUrl/models 的 custom providers（其它方言/覆盖面缺口由
         // model_source 事件如实上报）。
         const QString api = provider.value("api").toString();
-        if (api != QStringLiteral("anthropic-messages")
-            && api != QStringLiteral("openai-completions")
-            && api != QStringLiteral("openai-responses")) {
+        if (api != QStringLiteral("anthropic-messages") &&
+            api != QStringLiteral("openai-completions") &&
+            api != QStringLiteral("openai-responses")) {
             continue;
         }
         if (provider.value("baseUrl").toString().isEmpty()) continue;
@@ -159,8 +155,9 @@ QVariantList ReadPiModels(SteerExecutionWorld *world, const QString &agentDir) {
         if (modelDefs.isEmpty()) continue;
         // 真实 Pi auth.json 形态 type:"api_key"（兼容别名 "api"）；只判存在不取值。
         const QString authType = auth.value(providerId).toObject().value("type").toString();
-        const bool hasKey = (authType == QStringLiteral("api_key") || authType == QStringLiteral("api"))
-                            && !auth.value(providerId).toObject().value("key").toString().isEmpty();
+        const bool hasKey =
+            (authType == QStringLiteral("api_key") || authType == QStringLiteral("api")) &&
+            !auth.value(providerId).toObject().value("key").toString().isEmpty();
         if (firstProvider.isEmpty()) firstProvider = providerId;
         if (firstKeyedProvider.isEmpty() && hasKey) firstKeyedProvider = providerId;
         const QString providerName = provider.value("name").toString(providerId);
@@ -184,23 +181,23 @@ QVariantList ReadPiModels(SteerExecutionWorld *world, const QString &agentDir) {
     // provider 首模型 → 首行。与 pi-config.ts 缺省策略一致。
     const QString defProvider = settings.value("defaultProvider").toString();
     const QString defModel = settings.value("defaultModel").toString();
-    QString currentKey =
-        rows.isEmpty() ? QString()
-                       : rows.first().item.value("provider").toString() + QLatin1Char('/')
-                             + rows.first().item.value("id").toString();
+    QString currentKey = rows.isEmpty()
+                             ? QString()
+                             : rows.first().item.value("provider").toString() + QLatin1Char('/') +
+                                   rows.first().item.value("id").toString();
     for (const Row &row : rows) {
         if (row.hasKey) {
-            currentKey = row.item.value("provider").toString() + QLatin1Char('/')
-                         + row.item.value("id").toString();
+            currentKey = row.item.value("provider").toString() + QLatin1Char('/') +
+                         row.item.value("id").toString();
             break;
         }
     }
     if (!defProvider.isEmpty() && !defModel.isEmpty()) {
         const QString wanted = defProvider + QLatin1Char('/') + defModel;
         for (const Row &row : rows) {
-            if (row.item.value("provider").toString() + QLatin1Char('/')
-                    + row.item.value("id").toString()
-                == wanted) {
+            if (row.item.value("provider").toString() + QLatin1Char('/') +
+                    row.item.value("id").toString() ==
+                wanted) {
                 currentKey = wanted;
                 break;
             }
@@ -210,10 +207,9 @@ QVariantList ReadPiModels(SteerExecutionWorld *world, const QString &agentDir) {
     list.reserve(rows.size());
     for (const Row &row : rows) {
         QVariantMap item = row.item;
-        item.insert("current",
-                    item.value("provider").toString() + QLatin1Char('/')
-                            + item.value("id").toString()
-                        == currentKey);
+        item.insert("current", item.value("provider").toString() + QLatin1Char('/') +
+                                       item.value("id").toString() ==
+                                   currentKey);
         list.append(item);
     }
     return list;
@@ -235,21 +231,25 @@ ThinkingLink::ThinkingLink(QObject *parent) : QObject(parent) {
     m_piAgentDir = resolvePiAgentDir();
     // 本地五条内建（suggest `/` 源；契约「本地五条保留」——业务广告面合并归
     // emitCommandsMerged，见 requestCommands）。
-    m_localCommands.append(QVariantMap{{"name", "compact"}, {"detail", QStringLiteral("压缩上下文")}});
+    m_localCommands.append(
+        QVariantMap{{"name", "compact"}, {"detail", QStringLiteral("压缩上下文")}});
     m_localCommands.append(QVariantMap{{"name", "model"}, {"detail", QStringLiteral("切换模型")}});
     m_localCommands.append(QVariantMap{{"name", "fork"}, {"detail", QStringLiteral("分叉会话")}});
-    m_localCommands.append(QVariantMap{{"name", "rename"}, {"detail", QStringLiteral("重命名会话")}});
+    m_localCommands.append(
+        QVariantMap{{"name", "rename"}, {"detail", QStringLiteral("重命名会话")}});
     m_localCommands.append(QVariantMap{{"name", "export"}, {"detail", QStringLiteral("导出转录")}});
     // 审批模式初值（P3 泳道 J）：STEER_THINKING_APPROVAL=ask 定初值，缺省/其他值
     // 一律 sandbox（与 startSession 旧 env 语义同口径）；运行期切换走
     // setApprovalMode（会话存活期经 set_approval 命令即时生效）。
     m_approvalMode = qEnvironmentVariable("STEER_THINKING_APPROVAL") == QLatin1String("ask")
-                         ? QStringLiteral("ask") : QStringLiteral("sandbox");
+                         ? QStringLiteral("ask")
+                         : QStringLiteral("sandbox");
     // 访问模式初值（sendWithMode 面）：STEER_THINKING_ACCESS=full 定 full，缺省/
     // 其他值一律 sandbox（缺省档零行为变化）；运行期切换走 setAccessMode（会话
     // 存活期经 set_access 命令 + world 围栏 toggle 即时生效）。
     m_accessMode = qEnvironmentVariable("STEER_THINKING_ACCESS") == QLatin1String("full")
-                       ? QStringLiteral("full") : QStringLiteral("sandbox");
+                       ? QStringLiteral("full")
+                       : QStringLiteral("sandbox");
     // 推理力度初值（fix6）：缺省 off（business 缺省 = 不注入 thinking，零行为变化）。
     m_effort = QStringLiteral("off");
 }
@@ -353,10 +353,10 @@ void ThinkingLink::open(const QString &sessionId, const QString &workspaceRoot) 
     const QString sessionsDir = QFileInfo(slotPtr->jsonlPath).absolutePath();
     if (!QDir().mkpath(sessionsDir)) {
         slotPtr->failed = true;
-        emit sessionEvent(QStringLiteral("link_error"),
-                   QVariantMap{{"message",
-                                QStringLiteral("sessions dir create failed: %1")
-                                    .arg(sessionsDir)}});
+        emit sessionEvent(
+            QStringLiteral("link_error"),
+            QVariantMap{
+                {"message", QStringLiteral("sessions dir create failed: %1").arg(sessionsDir)}});
         emitStateChanged();
         return;
     }
@@ -411,9 +411,8 @@ void ThinkingLink::startSession(SessionSlot *slotPtr) {
     const std::string entry = m_engine->entry_path();
     if (entry.empty() || !QFile::exists(QString::fromStdString(entry))) {
         emit sessionEvent(QStringLiteral("link_error"),
-                   QVariantMap{{"message",
-                                QStringLiteral("thinking entry not found: %1")
-                                    .arg(QString::fromStdString(entry))}});
+                          QVariantMap{{"message", QStringLiteral("thinking entry not found: %1")
+                                                      .arg(QString::fromStdString(entry))}});
         slot.failed = true;
         emitStateChanged();
         return;
@@ -456,8 +455,7 @@ void ThinkingLink::startSession(SessionSlot *slotPtr) {
         const std::string t(type);
         const std::string p(payload);
         std::string text;
-        if (t == "message_update" || t == "reasoning_update")
-            text = extractDelta(p).toStdString();
+        if (t == "message_update" || t == "reasoning_update") text = extractDelta(p).toStdString();
         sinkSlot->frame.Push(t, std::move(text), std::move(p));
         bool expected = false;
         if (m_kickPending.compare_exchange_strong(expected, true)) {
@@ -468,9 +466,8 @@ void ThinkingLink::startSession(SessionSlot *slotPtr) {
     slot.handle = m_engine->StartEntry(config, options);
     if (slot.handle == nullptr) {
         emit sessionEvent(QStringLiteral("link_error"),
-                   QVariantMap{{"message",
-                                QStringLiteral("StartEntry failed (entry: %1)")
-                                    .arg(QString::fromStdString(entry))}});
+                          QVariantMap{{"message", QStringLiteral("StartEntry failed (entry: %1)")
+                                                      .arg(QString::fromStdString(entry))}});
         slot.failed = true;
         emitStateChanged();
         return;
@@ -493,8 +490,7 @@ void ThinkingLink::drainFrame() {
             // 发行。总装发现补上：P0c 期 drainFrame 只静默应用，busy 翻转不出信号，
             // sheet 的 busy 面与 graceful drain 的 busy 落定全断）。后台槽位保持
             // 静默（头文件「多活会话」节）
-            if (active && applyState(&slot, type, active, m_shown))
-                emitStateChanged();
+            if (active && applyState(&slot, type, active, m_shown)) emitStateChanged();
             if (type == QLatin1String("commands")) {
                 // 业务广告命令回执（requestCommands 的 get_commands 应答，dispatch.ts
                 // → agent.ts commands 事件）：与本地五条合并去重后补发 commandsReady。
@@ -505,22 +501,20 @@ void ThinkingLink::drainFrame() {
                 // P3-H queue 面板（契约外运维面）：dispatch.ts 入队/改写/摘除与 agent.ts
                 // drain 后推的待发快照 → queueReady(list)。仅 active 会话外发（多活
                 // 会话语义同 event 信号；后台槽位静默，重绑定走 requestQueue 重拉）。
-                if (active)
-                    emit queueReady(queuePayloadToList(e.payload));
+                if (active) emit queueReady(queuePayloadToList(e.payload));
                 continue;
             }
-            if (active)
-                emit sessionEvent(type, payloadToVariant(e.payload));
+            if (active) emit sessionEvent(type, payloadToVariant(e.payload));
             // 非活跃槽位：状态已静默应用（busy/unread），事件不外发——落盘 JSONL
             // 权威，重绑定走快照（方案 §7 背压同源语义，头文件「多活会话」节）。
         }
         const quint64 dropped = slot.frame.dropped();
         if (active && dropped != slot.droppedReported) {
             // 背压计数告警（方案 §7）：增量一次性透出，UI 断档走 snapshot resync。
-            emit sessionEvent(QStringLiteral("backpressure"),
-                       QVariantMap{{"dropped",
-                                    static_cast<qint64>(dropped - slot.droppedReported)},
-                                   {"total", static_cast<qint64>(dropped)}});
+            emit sessionEvent(
+                QStringLiteral("backpressure"),
+                QVariantMap{{"dropped", static_cast<qint64>(dropped - slot.droppedReported)},
+                            {"total", static_cast<qint64>(dropped)}});
             slot.droppedReported = dropped;
         }
     }
@@ -539,8 +533,8 @@ bool ThinkingLink::applyState(SessionSlot *slotPtr, const QString &type, bool ac
         if (!active || !shown) slot.unread = true;  // 后台收尾：新动静待阅
     } else if (type == QLatin1String("aborted")) {
         slot.busy = false;  // 用户取消不算 failed（error/fatal 才是失败分类）
-    } else if (type == QLatin1String("error") || type == QLatin1String("fatal")
-               || type == QLatin1String("link_error")) {
+    } else if (type == QLatin1String("error") || type == QLatin1String("fatal") ||
+               type == QLatin1String("link_error")) {
         slot.busy = false;
         slot.failed = true;
     }
@@ -555,8 +549,8 @@ void ThinkingLink::sweepSettled() {
         // 缓冲残尾已在本 tick 上文排空。
         // mkpath 失败槽（failed=true、handle=null）无业务落定信号，一并回收
         //（五轮评审 minor2：否则 activeSessions 永不归零）
-        if ((slot->handle == nullptr && slot->failed)
-                || (slot->handle != nullptr && slot->handle->entry_settled())) {
+        if ((slot->handle == nullptr && slot->failed) ||
+            (slot->handle != nullptr && slot->handle->entry_settled())) {
             closeSlot(slot);
             removedActive = removedActive || (slot == m_active);
             it = m_sessions.erase(it);
@@ -591,8 +585,7 @@ void ThinkingLink::emitCommandsMerged(const std::string &payload) {
     const QVariantMap map = doc.isObject() ? doc.object().toVariantMap() : QVariantMap{};
     QVariantList merged = m_localCommands;
     QStringList localNames;
-    for (const QVariant &c : merged)
-        localNames << c.toMap().value("name").toString();
+    for (const QVariant &c : merged) localNames << c.toMap().value("name").toString();
     const QVariantList items = map.value("items").toList();
     for (const QVariant &item : items) {
         const QString name = item.toMap().value("name").toString();
@@ -617,8 +610,7 @@ void ThinkingLink::sendUser(const QString &text, const QVariant &quotes) {
         // UI 篇 §10 schema：[{text, comment, source{rowId, blockId, start, end}, anchors?}]
         // 原样随 user_message 注入，引用块 prompt 装配归业务（dispatch.ts 透传）。
         QJsonArray arr;
-        for (const QVariant &q : quotes.toList())
-            arr.append(QJsonValue::fromVariant(q));
+        for (const QVariant &q : quotes.toList()) arr.append(QJsonValue::fromVariant(q));
         cmd.insert("quotes", arr);
     }
     pushCommand(QString::fromUtf8(QJsonDocument(cmd).toJson(QJsonDocument::Compact)));
@@ -649,8 +641,7 @@ void ThinkingLink::sendWithMode(const QString &text, const QString &mode, const 
     cmd.insert("mode", mode);
     if (quotes.canConvert<QVariantList>()) {
         QJsonArray arr;
-        for (const QVariant &q : quotes.toList())
-            arr.append(QJsonValue::fromVariant(q));
+        for (const QVariant &q : quotes.toList()) arr.append(QJsonValue::fromVariant(q));
         cmd.insert("quotes", arr);
     }
     pushCommand(QString::fromUtf8(QJsonDocument(cmd).toJson(QJsonDocument::Compact)));
@@ -729,8 +720,7 @@ void ThinkingLink::forkFromRow(const QString &fromRowId) {
     cmd.insert("cmd", QStringLiteral("fork_session"));
     // 评审 B-4：空串 = 「全量副本」语义——不插字段，走业务缺省 leaf 全量副本
     //（插了空串 dispatch 会当显式截断点解析 → unknown_row，菜单项 100% 失败）
-    if (!fromRowId.isEmpty())
-        cmd.insert("fromRowId", fromRowId);
+    if (!fromRowId.isEmpty()) cmd.insert("fromRowId", fromRowId);
     pushCommand(QString::fromUtf8(QJsonDocument(cmd).toJson(QJsonDocument::Compact)));
 }
 
@@ -741,8 +731,7 @@ void ThinkingLink::rewindFiles(const QString &turnId, const QVariant &paths) {
     if (paths.canConvert<QVariantList>()) {
         // paths 过滤清单（null/空 = 检查点全量恢复；业务侧按围栏断言逐路径校验）。
         QJsonArray arr;
-        for (const QVariant &p : paths.toList())
-            arr.append(QJsonValue::fromVariant(p));
+        for (const QVariant &p : paths.toList()) arr.append(QJsonValue::fromVariant(p));
         cmd.insert("paths", arr);
     }
     pushCommand(QString::fromUtf8(QJsonDocument(cmd).toJson(QJsonDocument::Compact)));
@@ -760,8 +749,7 @@ void ThinkingLink::setApprovalMode(const QString &mode) {
     //（dispatch set_approval 校验同口径）。三档纪律统一（N-6，评审 B1 裁决，与
     // setAccessMode/setEffort 同口径）：非法入参严格 return 保持原值，不静默归一
     // 覆盖现值；同值幂等不重发命令。QML 调用面只传合法枚举（已核）。
-    if (mode != QLatin1String("ask") && mode != QLatin1String("sandbox"))
-        return;
+    if (mode != QLatin1String("ask") && mode != QLatin1String("sandbox")) return;
     if (mode == m_approvalMode) return;
     m_approvalMode = mode;
     emit approvalModeChanged();
@@ -780,8 +768,7 @@ void ThinkingLink::setAccessMode(const QString &mode) {
     // set_access 校验同口径）。三档纪律统一（N-6，评审 B1 裁决，与 setApprovalMode/
     // setEffort 同口径）：非法入参严格 return 保持原值，不静默归一覆盖现值；同值
     // 幂等不重发命令。QML 调用面只传合法枚举（已核）；业务 dispatch 侧另有严格校验。
-    if (mode != QLatin1String("full") && mode != QLatin1String("sandbox"))
-        return;
+    if (mode != QLatin1String("full") && mode != QLatin1String("sandbox")) return;
     if (mode == m_accessMode) return;
     m_accessMode = mode;
     emit accessModeChanged();
@@ -805,15 +792,15 @@ void ThinkingLink::setEffort(const QString &level) {
     //（N-6，评审 B1 裁决，与 setApprovalMode/setAccessMode 同口径）：非法入参严格
     // return 保持原值，不静默归一覆盖现值；同值幂等不重发命令。QML 调用面只传合法
     // 枚举（Composer effortMenu 五档 + effortLabels 白名单守卫，已核）。
-    if (level != QLatin1String("off") && level != QLatin1String("low")
-            && level != QLatin1String("medium") && level != QLatin1String("high")
-            && level != QLatin1String("max"))
+    if (level != QLatin1String("off") && level != QLatin1String("low") &&
+        level != QLatin1String("medium") && level != QLatin1String("high") &&
+        level != QLatin1String("max"))
         return;
     if (level == m_effort) return;
     m_effort = level;
     emit effortChanged();
     // 已存活会话运行期生效：PostCommand{cmd:"set_effort", effort} → 业务 dispatch
-    // → cfg.reasoningEffort 写回（buildBody 每请求现取，下一请求即生效）+ 
+    // → cfg.reasoningEffort 写回（buildBody 每请求现取，下一请求即生效）+
     // effort_changed 事件回流。新 open 的会话经 startSession config["reasoningEffort"]
     // 读同一成员拿当前值。无活跃会话时仅翻转真源（选择钮即时联动）。
     QJsonObject cmd;
@@ -950,10 +937,10 @@ void ThinkingLink::reloadEntry(const QString &entryPath) {
         // 入口不可读时保持旧版本并 link_error（HotReload 返回 false）。
         if (!nextEntry.empty() && m_engine != nullptr) {
             if (!m_engine->HotReload(nextEntry, kReloadDrainTimeout)) {
-                emit sessionEvent(QStringLiteral("link_error"),
-                           QVariantMap{{"message",
-                                        QStringLiteral("HotReload failed (entry: %1)")
-                                            .arg(entryPath)}});
+                emit sessionEvent(
+                    QStringLiteral("link_error"),
+                    QVariantMap{{"message",
+                                 QStringLiteral("HotReload failed (entry: %1)").arg(entryPath)}});
             }
         }
     }

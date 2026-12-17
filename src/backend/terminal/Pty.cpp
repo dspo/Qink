@@ -1,11 +1,10 @@
 #include "Pty.h"
-#include "boundary/qt_ownership.h"
-
-#include "TermProfile.h"
 
 #include <QTimer>
-
 #include <utility>
+
+#include "TermProfile.h"
+#include "boundary/qt_ownership.h"
 
 // Pty 公共逻辑（平台分册见 PtyPosix.cpp / PtyConPty.cpp）。
 // 本文件刻意只写三平台一致的部分：生命周期编排、背压合并（§5.2）、
@@ -23,10 +22,9 @@ constexpr qint64 kPendingSoftCapBytes = 4 * 1024 * 1024;
 // proc_pidpath 读）的折中。GUI 线程 QTimer 调度，仅 running 时在跑
 constexpr int kForegroundPollMs = 300;
 
-} // namespace
+}  // namespace
 
-Pty::Pty(QObject *parent) : QObject(parent)
-{
+Pty::Pty(QObject *parent) : QObject(parent) {
 #if defined(Q_OS_WIN)
     // ConPTY 特有：自然退出轮询（输出管道不因子进程退出而 EOF，
     // 读线程收不到信号，只能由 GUI 线程低频查进程句柄）
@@ -41,8 +39,7 @@ Pty::Pty(QObject *parent) : QObject(parent)
 #endif
 }
 
-Pty::~Pty()
-{
+Pty::~Pty() {
 #if defined(Q_OS_WIN)
     if (m_exitPoll) {
         m_exitPoll->stop();
@@ -61,10 +58,8 @@ Pty::~Pty()
     shutdownSync();
 }
 
-void Pty::start(const QString &shellPath, const QString &cwd,
-                const QVariantMap &envIn, int cols, int rows,
-                const QStringList &args)
-{
+void Pty::start(const QString &shellPath, const QString &cwd, const QVariantMap &envIn, int cols,
+                int rows, const QStringList &args) {
     if (m_running) {
         qWarning("Pty::start: 已在运行（pid=%lld），忽略重复启动", static_cast<long long>(m_pid));
         return;
@@ -74,8 +69,7 @@ void Pty::start(const QString &shellPath, const QString &cwd,
         return;
     }
     // 复用防御：上一世的读线程必须已收尸才能重生
-    if (m_reader.joinable())
-        m_reader.join();
+    if (m_reader.joinable()) m_reader.join();
     m_stop.store(false);
     m_exitPosted.store(false);
     m_terminating = false;
@@ -101,10 +95,8 @@ void Pty::start(const QString &shellPath, const QString &cwd,
 #endif
     env.insert(QStringLiteral("COLORTERM"), QStringLiteral("truecolor"));
 
-    if (cols <= 0)
-        cols = 80;
-    if (rows <= 0)
-        rows = 24;
+    if (cols <= 0) cols = 80;
+    if (rows <= 0) rows = 24;
 
     const QString reason = spawnProcess(shellPath, args, cwd, env, cols, rows);
     if (!reason.isEmpty()) {
@@ -129,32 +121,24 @@ void Pty::start(const QString &shellPath, const QString &cwd,
 #endif
 }
 
-void Pty::write(const QByteArray &data)
-{
-    if (!m_running || data.isEmpty())
-        return;
+void Pty::write(const QByteArray &data) {
+    if (!m_running || data.isEmpty()) return;
     writePlatform(data);
 }
 
-void Pty::resize(int cols, int rows)
-{
-    if (!m_running || cols <= 0 || rows <= 0)
-        return;
+void Pty::resize(int cols, int rows) {
+    if (!m_running || cols <= 0 || rows <= 0) return;
     // §4.6：只在整数格子变化时触系统调用，相同尺寸 no-op
-    if (cols == m_cols && rows == m_rows)
-        return;
+    if (cols == m_cols && rows == m_rows) return;
     resizePlatform(cols, rows);
     m_cols = cols;
     m_rows = rows;
 }
 
-void Pty::terminate(int graceMs)
-{
-    if (!m_running || m_terminating || m_pid <= 0)
-        return;
+void Pty::terminate(int graceMs) {
+    if (!m_running || m_terminating || m_pid <= 0) return;
     m_terminating = true;
-    if (graceMs < 0)
-        graceMs = 0;
+    if (graceMs < 0) graceMs = 0;
 #if defined(Q_OS_WIN)
     m_exitPoll->stop();
     // 五步销毁一次走完（①②③④⑤）；宽限在 ④ 里兑现为
@@ -166,12 +150,10 @@ void Pty::terminate(int graceMs)
     // 两级定时器都用 this 做上下文：对象销毁即自动作废。
     escalate(0);
     QTimer::singleShot(graceMs, this, [this] {
-        if (m_running && !m_exitPosted.load())
-            escalate(1);
+        if (m_running && !m_exitPosted.load()) escalate(1);
     });
     QTimer::singleShot(graceMs * 2, this, [this] {
-        if (m_running && !m_exitPosted.load())
-            escalate(2);
+        if (m_running && !m_exitPosted.load()) escalate(2);
     });
 #endif
 }
@@ -185,8 +167,7 @@ void Pty::terminate(int graceMs)
 // 上等 pumpOutput 腾空间（notify_all 唤醒）再继续读。等待前必须先把通知
 // 投出去——顺序反了会出现「标志已翻、invokeMethod 未发」的窗口，读线程
 // 睡着而 GUI 永不知情，双双挂死。
-void Pty::appendOutput(const char *data, qint64 len)
-{
+void Pty::appendOutput(const char *data, qint64 len) {
     bool needInvoke = false;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
@@ -196,21 +177,19 @@ void Pty::appendOutput(const char *data, qint64 len)
             needInvoke = true;
         }
     }
-    if (needInvoke)
-        QMetaObject::invokeMethod(this, &Pty::pumpOutput, Qt::QueuedConnection);
+    if (needInvoke) QMetaObject::invokeMethod(this, &Pty::pumpOutput, Qt::QueuedConnection);
     {
         // predicate 含 m_stop：shutdownSync/teardown 置位后必须能唤醒收尸，
         // 缓冲超没超上限都得放行（join 不能等一个睡着的读线程）
         std::unique_lock<std::mutex> lock(m_mutex);
         m_spaceCondition.wait(lock, [this] {
-            return m_stop.load(std::memory_order_relaxed)
-                || m_pending.size() <= kPendingSoftCapBytes;
+            return m_stop.load(std::memory_order_relaxed) ||
+                   m_pending.size() <= kPendingSoftCapBytes;
         });
     }
 }
 
-void Pty::pumpOutput()
-{
+void Pty::pumpOutput() {
     QByteArray batch;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
@@ -219,25 +198,20 @@ void Pty::pumpOutput()
     }
     // 放锁后再唤醒：等空间的读线程醒来重抢锁不与 drain 互顶
     m_spaceCondition.notify_all();
-    if (!batch.isEmpty())
-        emit readyRead(batch);
+    if (!batch.isEmpty()) emit readyRead(batch);
 }
 
 // 退出收尾（读线程经 queued invoke 投到 GUI 线程，或 Windows teardown 同步调用）：
 // 关 master（§4.4 末步）→ 翻一次性闸 → emit exited。
 // Unix 不清 m_pid：exited 之后测试/诊断还要用 pid 验证进程组已清。
-void Pty::deliverExit(int code)
-{
-    if (m_exitPosted.exchange(true))
-        return;
+void Pty::deliverExit(int code) {
+    if (m_exitPosted.exchange(true)) return;
 #if defined(Q_OS_WIN)
-    if (m_exitPoll)
-        m_exitPoll->stop();
+    if (m_exitPoll) m_exitPoll->stop();
 #else
     // 前台追踪随会话终止：停表 + 补一发空闲（若有命令在跑），上层标题
     // 合成回退 OSC。先于 closeMaster——停表后轮询不再摸 master fd
-    if (m_foregroundPoll)
-        m_foregroundPoll->stop();
+    if (m_foregroundPoll) m_foregroundPoll->stop();
     if (!m_foregroundCommand.isEmpty()) {
         m_foregroundCommand.clear();
         emit foregroundChanged(QString());

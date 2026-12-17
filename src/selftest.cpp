@@ -8,6 +8,7 @@
 // X 组（STEER_SELFTEST_RESTORE=1）：持久化重启环——夹具在引擎装载前播入
 // 隔离的状态根，断言 v1 布局按 restore 策略还原、关闭/归档立即持久化。
 #include "selftest.h"
+
 #include "selftest_util.h"
 
 namespace SteerSelfTest {
@@ -18,8 +19,7 @@ namespace SteerSelfTest {
 //   右组 web（manual）：恢复为占位（RestoreGateSheet），titleCache 落页签，
 //   描述符带 params.url 供「重新打开」后验证种子。
 // id/nid 全部写实。Workspaces 在构造函数里读盘，夹具必须先于引擎装载落盘。
-void seedRestoreFixture()
-{
+void seedRestoreFixture() {
     const QString root = qEnvironmentVariable("STEER_STATE_ROOT");
     if (root.isEmpty()) {
         qWarning() << "selftest: RESTORE 夹具需要 STEER_STATE_ROOT";
@@ -34,84 +34,92 @@ void seedRestoreFixture()
     const QString cid2 = QStringLiteral("c-fixture-2");
 
     const QJsonObject registry{
-        {"containers", QJsonArray{
-            QJsonObject{
-                {"id", cid},
-                {"cwd", QStringLiteral("/tmp/steer-fixture")},
-                {"createdAt", 1700000000000.0},
-                {"updatedAt", 1700000000000.0},
-                {"archived", false},
-            },
-            // 本轮从未打开的容器：归档它时 persistContainer 必须拒绝投影，
-            // 磁盘布局原样保留（N1 回归——曾把真实布局抹成空画布）
-            QJsonObject{
-                {"id", cid2},
-                {"cwd", QStringLiteral("/tmp/steer-fixture-2")},
-                {"createdAt", 1700000000000.0},
-                {"updatedAt", 1700000000000.0},
-                {"archived", false},
-            },
-        }},
+        {"containers",
+         QJsonArray{
+             QJsonObject{
+                 {"id", cid},
+                 {"cwd", QStringLiteral("/tmp/steer-fixture")},
+                 {"createdAt", 1700000000000.0},
+                 {"updatedAt", 1700000000000.0},
+                 {"archived", false},
+             },
+             // 本轮从未打开的容器：归档它时 persistContainer 必须拒绝投影，
+             // 磁盘布局原样保留（N1 回归——曾把真实布局抹成空画布）
+             QJsonObject{
+                 {"id", cid2},
+                 {"cwd", QStringLiteral("/tmp/steer-fixture-2")},
+                 {"createdAt", 1700000000000.0},
+                 {"updatedAt", 1700000000000.0},
+                 {"archived", false},
+             },
+         }},
         {"activeContainerId", cid},
     };
     const QJsonObject projects{
         {"v", 1},
         // 项目读侧投影夹具（PR multi-root）：旧单根形状（只有 path 字段，Zu
         // 同源）兼容投影成单根 primary；多根形状 path 投影主根
-        {"projects", QJsonArray{
-            QJsonObject{
-                {"id", QStringLiteral("p-legacy-1")},
-                {"name", QStringLiteral("旧单根项目")},
-                {"path", QStringLiteral("/tmp/steer-fixture")},
-                {"position", 0},
-            },
-            QJsonObject{
-                {"id", QStringLiteral("p-roots-1")},
-                {"name", QStringLiteral("多根项目")},
-                {"roots", QJsonArray{
-                    QJsonObject{{"path", QStringLiteral("/tmp/steer-fixture")},
-                                {"primary", false}},
-                    QJsonObject{{"path", QStringLiteral("/tmp/steer-fixture-2")},
-                                {"primary", true}},
-                }},
-                {"position", 1},
-            },
-        }},
+        {"projects",
+         QJsonArray{
+             QJsonObject{
+                 {"id", QStringLiteral("p-legacy-1")},
+                 {"name", QStringLiteral("旧单根项目")},
+                 {"path", QStringLiteral("/tmp/steer-fixture")},
+                 {"position", 0},
+             },
+             QJsonObject{
+                 {"id", QStringLiteral("p-roots-1")},
+                 {"name", QStringLiteral("多根项目")},
+                 {"roots",
+                  QJsonArray{
+                      QJsonObject{{"path", QStringLiteral("/tmp/steer-fixture")},
+                                  {"primary", false}},
+                      QJsonObject{{"path", QStringLiteral("/tmp/steer-fixture-2")},
+                                  {"primary", true}},
+                  }},
+                 {"position", 1},
+             },
+         }},
         {"membership", QJsonObject{}},
     };
     const QJsonObject fixtureLayout{
         {"v", 1},
-        {"root", QJsonObject{
-            {"type", QStringLiteral("split")},
-            {"nid", QStringLiteral("n1")},
-            {"axis", QStringLiteral("h")},
-            {"sizes", QJsonArray{0.5, 0.5}},
-            {"children", QJsonArray{
-                QJsonObject{{"type", QStringLiteral("tabs")},
-                            {"nid", QStringLiteral("n2")},
-                            {"sheets", QJsonArray{sessionId}}},
-                QJsonObject{{"type", QStringLiteral("tabs")},
-                            {"nid", QStringLiteral("n3")},
-                            {"sheets", QJsonArray{webId}}},
-            }},
-        }},
+        {"root",
+         QJsonObject{
+             {"type", QStringLiteral("split")},
+             {"nid", QStringLiteral("n1")},
+             {"axis", QStringLiteral("h")},
+             {"sizes", QJsonArray{0.5, 0.5}},
+             {"children",
+              QJsonArray{
+                  QJsonObject{{"type", QStringLiteral("tabs")},
+                              {"nid", QStringLiteral("n2")},
+                              {"sheets", QJsonArray{sessionId}}},
+                  QJsonObject{{"type", QStringLiteral("tabs")},
+                              {"nid", QStringLiteral("n3")},
+                              {"sheets", QJsonArray{webId}}},
+              }},
+         }},
         {"active", QJsonObject{{"n2", 0}, {"n3", 0}}},
         {"zoom", QStringLiteral("")},
-        {"sheets", QJsonObject{
-            {sessionId, QJsonObject{
-                {"kind", QStringLiteral("session")},
-                {"restore", QStringLiteral("auto")},
-                {"titleCache", QStringLiteral("夹具会话")},
-                {"params", QJsonObject{}},
-            }},
-            {webId, QJsonObject{
-                {"kind", QStringLiteral("web")},
-                {"restore", QStringLiteral("manual")},
-                {"titleCache", QStringLiteral("夹具网页标题")},
-                {"params", QJsonObject{
-                    {"url", QStringLiteral("qrc:///steer/selftest-title/index.html")}}},
-            }},
-        }},
+        {"sheets",
+         QJsonObject{
+             {sessionId,
+              QJsonObject{
+                  {"kind", QStringLiteral("session")},
+                  {"restore", QStringLiteral("auto")},
+                  {"titleCache", QStringLiteral("夹具会话")},
+                  {"params", QJsonObject{}},
+              }},
+             {webId,
+              QJsonObject{
+                  {"kind", QStringLiteral("web")},
+                  {"restore", QStringLiteral("manual")},
+                  {"titleCache", QStringLiteral("夹具网页标题")},
+                  {"params",
+                   QJsonObject{{"url", QStringLiteral("qrc:///steer/selftest-title/index.html")}}},
+              }},
+         }},
     };
 
     const auto write = [&root](const QString &name, const QJsonObject &obj) {
@@ -125,32 +133,36 @@ void seedRestoreFixture()
     write(QStringLiteral("registry.json"), registry);
     write(QStringLiteral("projects.json"), projects);
     write(QStringLiteral("layouts/c-fixture-1.json"), fixtureLayout);
-    write(QStringLiteral("layouts/c-fixture-2.json"), QJsonObject{
-        {"v", 1},
-        {"root", QJsonObject{
-            {"type", QStringLiteral("tabs")},
-            {"nid", QStringLiteral("n1")},
-            {"sheets", QJsonArray{web2Id}},
-        }},
-        {"active", QJsonObject{{"n1", 0}}},
-        {"zoom", QStringLiteral("")},
-        {"sheets", QJsonObject{
-            {web2Id, QJsonObject{
-                {"kind", QStringLiteral("web")},
-                {"restore", QStringLiteral("manual")},
-                {"titleCache", QStringLiteral("未打开容器的页签")},
-                {"params", QJsonObject{
-                    {"url", QStringLiteral("qrc:///steer/selftest-title/index.html")}}},
-            }},
-        }},
-    });
+    write(QStringLiteral("layouts/c-fixture-2.json"),
+          QJsonObject{
+              {"v", 1},
+              {"root",
+               QJsonObject{
+                   {"type", QStringLiteral("tabs")},
+                   {"nid", QStringLiteral("n1")},
+                   {"sheets", QJsonArray{web2Id}},
+               }},
+              {"active", QJsonObject{{"n1", 0}}},
+              {"zoom", QStringLiteral("")},
+              {"sheets",
+               QJsonObject{
+                   {web2Id,
+                    QJsonObject{
+                        {"kind", QStringLiteral("web")},
+                        {"restore", QStringLiteral("manual")},
+                        {"titleCache", QStringLiteral("未打开容器的页签")},
+                        {"params",
+                         QJsonObject{
+                             {"url", QStringLiteral("qrc:///steer/selftest-title/index.html")}}},
+                    }},
+               }},
+          });
 }
 
 // ---- 占位回归夹具（STEER_SELFTEST_PLACEHOLDER=1）：两容器（A 活动单会话、
 // B 双会话分屏）。切容器中途的派生 updateCounts 曾把「已搁置但仍挂 active 名」
 // 的容器按活树读，误回收其句柄——本夹具钉死该中间态不再伤句柄
-void seedPlaceholderFixture()
-{
+void seedPlaceholderFixture() {
     const QString root = qEnvironmentVariable("STEER_STATE_ROOT");
     if (root.isEmpty()) {
         qWarning() << "selftest: PH 夹具需要 STEER_STATE_ROOT";
@@ -171,37 +183,51 @@ void seedPlaceholderFixture()
         };
     };
     const QJsonObject registry{
-        {"containers", QJsonArray{
-            QJsonObject{{"id", cidA}, {"cwd", QStringLiteral("/tmp/steer-ph")},
-                        {"createdAt", 1700000000000.0}, {"updatedAt", 1700000000000.0},
-                        {"archived", false}},
-            QJsonObject{{"id", cidB}, {"cwd", QStringLiteral("/tmp/steer-ph")},
-                        {"createdAt", 1700000000001.0}, {"updatedAt", 1700000000001.0},
-                        {"archived", false}},
-        }},
+        {"containers",
+         QJsonArray{
+             QJsonObject{{"id", cidA},
+                         {"cwd", QStringLiteral("/tmp/steer-ph")},
+                         {"createdAt", 1700000000000.0},
+                         {"updatedAt", 1700000000000.0},
+                         {"archived", false}},
+             QJsonObject{{"id", cidB},
+                         {"cwd", QStringLiteral("/tmp/steer-ph")},
+                         {"createdAt", 1700000000001.0},
+                         {"updatedAt", 1700000000001.0},
+                         {"archived", false}},
+         }},
         {"activeContainerId", cidA},
     };
     const QJsonObject projects{{"v", 1}, {"projects", QJsonArray{}}, {"membership", QJsonObject{}}};
     const QJsonObject layoutA{
         {"v", 1},
-        {"root", QJsonObject{{"type", QStringLiteral("tabs")}, {"nid", QStringLiteral("n1")},
+        {"root", QJsonObject{{"type", QStringLiteral("tabs")},
+                             {"nid", QStringLiteral("n1")},
                              {"sheets", QJsonArray{sa}}}},
-        {"active", QJsonObject{{"n1", 0}}}, {"zoom", QStringLiteral("")},
+        {"active", QJsonObject{{"n1", 0}}},
+        {"zoom", QStringLiteral("")},
         {"sheets", QJsonObject{{sa, desc(QStringLiteral("PH 会话 A"))}}},
     };
     const QJsonObject layoutB{
         {"v", 1},
-        {"root", QJsonObject{
-            {"type", QStringLiteral("split")}, {"nid", QStringLiteral("n3")},
-            {"axis", QStringLiteral("h")}, {"sizes", QJsonArray{0.5, 0.5}},
-            {"children", QJsonArray{
-                QJsonObject{{"type", QStringLiteral("tabs")}, {"nid", QStringLiteral("n1")},
-                            {"sheets", QJsonArray{sb1}}},
-                QJsonObject{{"type", QStringLiteral("tabs")}, {"nid", QStringLiteral("n2")},
-                            {"sheets", QJsonArray{sb2}}},
-            }},
-        }},
-        {"active", QJsonObject{{"n1", 0}, {"n2", 0}}}, {"zoom", QStringLiteral("")},
+        {"root",
+         QJsonObject{
+             {"type", QStringLiteral("split")},
+             {"nid", QStringLiteral("n3")},
+             {"axis", QStringLiteral("h")},
+             {"sizes", QJsonArray{0.5, 0.5}},
+             {"children",
+              QJsonArray{
+                  QJsonObject{{"type", QStringLiteral("tabs")},
+                              {"nid", QStringLiteral("n1")},
+                              {"sheets", QJsonArray{sb1}}},
+                  QJsonObject{{"type", QStringLiteral("tabs")},
+                              {"nid", QStringLiteral("n2")},
+                              {"sheets", QJsonArray{sb2}}},
+              }},
+         }},
+        {"active", QJsonObject{{"n1", 0}, {"n2", 0}}},
+        {"zoom", QStringLiteral("")},
         {"sheets", QJsonObject{{sb1, desc(QStringLiteral("PH 会话 B1"))},
                                {sb2, desc(QStringLiteral("PH 会话 B2"))}}},
     };
@@ -236,14 +262,12 @@ int runNotify(QQuickWindow *window, QQuickItem *selfTest);
 // BADGE 组合入口（定义见 selftest_badge.cpp；同款所有权纪律）
 int runBadge(QQuickWindow *window, QQuickItem *selfTest);
 
-int run(QQmlApplicationEngine *engine)
-{
+int run(QQmlApplicationEngine *engine) {
     // 注：自检串行锁在 main.cpp 装载 Main QML（建窗/抢焦点）之前就已取得，
     // 持有到进程退出（issues-1209 issue_5；锁不在此处，免得建窗后才串行化）。
     QQuickWindow *window = nullptr;
     for (QObject *root : engine->rootObjects()) {
-        if ((window = qobject_cast<QQuickWindow *>(root)))
-            break;
+        if ((window = qobject_cast<QQuickWindow *>(root))) break;
     }
     QQuickItem *selfTest = findRootItem(engine, "selfTest");
     if (!window || !selfTest) {
@@ -255,24 +279,19 @@ int run(QQmlApplicationEngine *engine)
 
     QQuickItem *canvas = findItem(window->contentItem(), "canvasView");
     check(canvas != nullptr, "找到 canvasView");
-    if (!canvas)
-        return 2;
+    if (!canvas) return 2;
 
-    if (qEnvironmentVariableIsSet("STEER_SELFTEST_PLACEHOLDER"))
-        return runPlaceholder(selfTest);
-    if (qEnvironmentVariableIsSet("STEER_SELFTEST_RESTORE"))
-        return runRestore(window, selfTest);
-    if (qEnvironmentVariableIsSet("STEER_SELFTEST_TERMINATE"))
-        return runTerminate(selfTest);
+    if (qEnvironmentVariableIsSet("STEER_SELFTEST_PLACEHOLDER")) return runPlaceholder(selfTest);
+    if (qEnvironmentVariableIsSet("STEER_SELFTEST_RESTORE")) return runRestore(window, selfTest);
+    if (qEnvironmentVariableIsSet("STEER_SELFTEST_TERMINATE")) return runTerminate(selfTest);
     if (qEnvironmentVariableIsSet("STEER_SELFTEST_THINKING_SHEET"))
         return runThinkingSheet(window, selfTest);
     if (qEnvironmentVariableIsSet("STEER_SELFTEST_SCINTILLA_SPLIT_FUZZ")) {
         if (qEnvironmentVariable("QT_QPA_PLATFORM") == QLatin1String("offscreen")) {
-            qDebug().noquote()
-                << "SKIP  SCINTILLA_SPLIT_FUZZ：offscreen 的 paint 恒在 GUI 线程"
-                   "（threaded render loop 才有被测面）；真实屏下"
-                   " STEER_SELFTEST_SCINTILLA_SPLIT_FUZZ=1 直跑本组";
-            return 0; // 五轮评审 minor1：SKIP 即早退，不落穿跑全量默认组
+            qDebug().noquote() << "SKIP  SCINTILLA_SPLIT_FUZZ：offscreen 的 paint 恒在 GUI 线程"
+                                  "（threaded render loop 才有被测面）；真实屏下"
+                                  " STEER_SELFTEST_SCINTILLA_SPLIT_FUZZ=1 直跑本组";
+            return 0;  // 五轮评审 minor1：SKIP 即早退，不落穿跑全量默认组
         } else {
             return runScintillaFuzz(window, selfTest, canvas);
         }
@@ -285,19 +304,15 @@ int run(QQmlApplicationEngine *engine)
         return runTerminalSheet(window, selfTest);
     if (qEnvironmentVariableIsSet("STEER_SELFTEST_SUBSESSION"))
         return runSubsession(window, selfTest);
-    if (qEnvironmentVariableIsSet("STEER_SELFTEST_SETTINGS"))
-        return runSettings(window, selfTest);
+    if (qEnvironmentVariableIsSet("STEER_SELFTEST_SETTINGS")) return runSettings(window, selfTest);
     if (qEnvironmentVariableIsSet("STEER_SELFTEST_CAPABILITIES"))
         return runCapabilities(window, selfTest);
-    if (qEnvironmentVariableIsSet("STEER_SELFTEST_EVENTS"))
-        return runEvents(window, selfTest);
-    if (qEnvironmentVariableIsSet("STEER_SELFTEST_NOTIFY"))
-        return runNotify(window, selfTest);
-    if (qEnvironmentVariableIsSet("STEER_SELFTEST_BADGE"))
-        return runBadge(window, selfTest);
+    if (qEnvironmentVariableIsSet("STEER_SELFTEST_EVENTS")) return runEvents(window, selfTest);
+    if (qEnvironmentVariableIsSet("STEER_SELFTEST_NOTIFY")) return runNotify(window, selfTest);
+    if (qEnvironmentVariableIsSet("STEER_SELFTEST_BADGE")) return runBadge(window, selfTest);
 
     runShellGroups(window, selfTest, canvas);
     return runPiGroups(window, selfTest);
 }
 
-} // namespace SteerSelfTest
+}  // namespace SteerSelfTest

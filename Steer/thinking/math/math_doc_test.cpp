@@ -24,8 +24,7 @@ namespace {
 
 int g_failures = 0;
 
-void check(bool ok, const QString &what)
-{
+void check(bool ok, const QString &what) {
     if (ok) {
         std::printf("PASS %s\n", qPrintable(what));
     } else {
@@ -35,34 +34,31 @@ void check(bool ok, const QString &what)
 }
 
 // 读文档里第一个数学对象的属性
-QTextCharFormat firstObjectFormat(QTextDocument *doc)
-{
+QTextCharFormat firstObjectFormat(QTextDocument *doc) {
     for (QTextBlock block = doc->begin(); block.isValid(); block = block.next()) {
         for (auto it = block.begin(); !it.atEnd(); ++it) {
             const QTextFragment fragment = it.fragment();
-            if (fragment.isValid()
-                && fragment.charFormat().objectType() == MathObjectHandler::ObjectType)
+            if (fragment.isValid() &&
+                fragment.charFormat().objectType() == MathObjectHandler::ObjectType)
                 return fragment.charFormat();
         }
     }
     return {};
 }
 
-int firstObjectPos(QTextDocument *doc)
-{
+int firstObjectPos(QTextDocument *doc) {
     for (QTextBlock block = doc->begin(); block.isValid(); block = block.next()) {
         for (auto it = block.begin(); !it.atEnd(); ++it) {
             const QTextFragment fragment = it.fragment();
-            if (fragment.isValid()
-                && fragment.charFormat().objectType() == MathObjectHandler::ObjectType)
+            if (fragment.isValid() &&
+                fragment.charFormat().objectType() == MathObjectHandler::ObjectType)
                 return fragment.position();
         }
     }
     return -1;
 }
 
-QString writePng(const QTemporaryDir &dir, const QString &name, const QColor &fill)
-{
+QString writePng(const QTemporaryDir &dir, const QString &name, const QColor &fill) {
     QImage image(90, 40, QImage::Format_ARGB32_Premultiplied);
     image.fill(fill);
     const QString path = dir.filePath(name);
@@ -70,10 +66,9 @@ QString writePng(const QTemporaryDir &dir, const QString &name, const QColor &fi
     return path;
 }
 
-} // namespace
+}  // namespace
 
-int main(int argc, char **argv)
-{
+int main(int argc, char **argv) {
     QGuiApplication app(argc, argv);
 
     MathDoc docObj;
@@ -110,14 +105,10 @@ int main(int argc, char **argv)
     check(fmt.objectType() == MathObjectHandler::ObjectType, "对象类型正确");
     check(fmt.property(MathObjectHandler::PropTex).toString() == QStringLiteral("E=mc^2"),
           "PropTex 元数据在位");
-    check(fmt.property(MathObjectHandler::PropDisplay).toBool() == false,
-          "行内态 display=false");
-    check(fmt.property(MathObjectHandler::PropFontSize).toDouble() == 16.0,
-          "对象记录量化字号");
-    check(int(fmt.property(MathObjectHandler::PropWidth).toDouble()) > 0,
-          "占位宽度>0");
-    check(fmt.verticalAlignment() == QTextCharFormat::AlignBaseline,
-          "竖排对齐 AlignBaseline");
+    check(fmt.property(MathObjectHandler::PropDisplay).toBool() == false, "行内态 display=false");
+    check(fmt.property(MathObjectHandler::PropFontSize).toDouble() == 16.0, "对象记录量化字号");
+    check(int(fmt.property(MathObjectHandler::PropWidth).toDouble()) > 0, "占位宽度>0");
+    check(fmt.verticalAlignment() == QTextCharFormat::AlignBaseline, "竖排对齐 AlignBaseline");
 
     // ---- 选区重建 $tex$ / $$tex$$ ----
     const int total = td.characterCount() - 1;
@@ -144,7 +135,9 @@ int main(int argc, char **argv)
                     {QStringLiteral("display"), true}},
     };
     const QString md = QStringLiteral(
-        "## 行内标题\n\n动能 \uE000" "0\uE001 与 display 态 \uE000" "1\uE001 混排。\n\n**粗体**保真。");
+        "## 行内标题\n\n动能 \uE000"
+        "0\uE001 与 display 态 \uE000"
+        "1\uE001 混排。\n\n**粗体**保真。");
     const int mdPlaced = doc->setMarkdownDoc(&mdTd, md, mdSpans, false);
     check(mdPlaced == 2, "markdown 路径 2 个令牌全部换为对象");
     check(doc->objectCountDoc(&mdTd) == 2, "markdown 文档对象计数 2");
@@ -167,8 +160,8 @@ int main(int argc, char **argv)
     doc->setHtmlDoc(&td, html2, false);
     const QTextCharFormat fmt2 = firstObjectFormat(&td);
     const double scale = 20.5 / 16.0;
-    check(fmt2.property(MathObjectHandler::PropPng).toString()
-              == QFileInfo(goodPng).absoluteFilePath(),
+    check(fmt2.property(MathObjectHandler::PropPng).toString() ==
+              QFileInfo(goodPng).absoluteFilePath(),
           "黑图回退引用小档 PNG");
     check(qAbs(fmt2.property(MathObjectHandler::PropWidth).toDouble() - 42 * scale) < 0.01,
           "回退宽度等比缩放");
@@ -180,14 +173,13 @@ int main(int argc, char **argv)
     doc->registerRendered(QStringLiteral("E=mc^2"), 20.5, false, false, goodPng2, 54, 18, 14, 5);
     doc->setHtmlDoc(&td, html2, false);
     const QTextCharFormat fmt3 = firstObjectFormat(&td);
-    check(fmt3.property(MathObjectHandler::PropPng).toString()
-              == QFileInfo(goodPng2).absoluteFilePath(),
+    check(fmt3.property(MathObjectHandler::PropPng).toString() ==
+              QFileInfo(goodPng2).absoluteFilePath(),
           "同档正常图覆盖回退");
 
     // ---- cut 内核（重建 + 删除）----
     doc->setFontPixels(16.0);
-    const QString html3 = QStringLiteral(
-        "<p>保留我 <span data-tex=\"E=mc^2\">p</span> 尾巴</p>");
+    const QString html3 = QStringLiteral("<p>保留我 <span data-tex=\"E=mc^2\">p</span> 尾巴</p>");
     doc->setHtmlDoc(&td, html3, false);
     const int beforeCut = td.characterCount();
     const int objPos = firstObjectPos(&td);
@@ -212,8 +204,8 @@ int main(int argc, char **argv)
     const QTextCharFormat fmtDark = firstObjectFormat(&td);
     check(fmtDark.property(MathObjectHandler::PropDark).toBool() == true,
           "dark 片段 PropDark 在位");
-    check(fmtDark.property(MathObjectHandler::PropPng).toString()
-              == QFileInfo(lightPng).absoluteFilePath(),
+    check(fmtDark.property(MathObjectHandler::PropPng).toString() ==
+              QFileInfo(lightPng).absoluteFilePath(),
           "dark 片段引用 dark 档 PNG（与 light 档同 tex 不串键）");
 
     // 跨色借用：dark 请求一个仅 light 档已渲染的键（@20.5#lt goodPng2 在
@@ -225,8 +217,8 @@ int main(int argc, char **argv)
     const QTextCharFormat fmtBorrow = firstObjectFormat(&borrowTd);
     check(fmtBorrow.property(MathObjectHandler::PropDark).toBool() == true,
           "借用片段 PropDark 记录请求档");
-    check(fmtBorrow.property(MathObjectHandler::PropPng).toString()
-              == QFileInfo(goodPng2).absoluteFilePath(),
+    check(fmtBorrow.property(MathObjectHandler::PropPng).toString() ==
+              QFileInfo(goodPng2).absoluteFilePath(),
           "未渲染新色档先跨色借用已渲染反色条目");
     check(qAbs(fmtBorrow.property(MathObjectHandler::PropWidth).toDouble() - 54.0) < 0.01,
           "借用条目几何与反色档一致");
@@ -240,12 +232,11 @@ int main(int argc, char **argv)
     lruDoc->setFontPixels(16.0);
     const QString lruPng = writePng(dir, QStringLiteral("lru.png"), QColor(0, 0, 0, 0));
     for (int i = 0; i < 264; ++i) {
-        lruDoc->registerRendered(QStringLiteral("lrutex%1").arg(i), 16.0, false, false, lruPng,
-                                 42, 14, 11, 4);
+        lruDoc->registerRendered(QStringLiteral("lrutex%1").arg(i), 16.0, false, false, lruPng, 42,
+                                 14, 11, 4);
     }
     QTextDocument lruTdOld;
-    const QString htmlLruOld = QStringLiteral(
-        "<p><span data-tex=\"lrutex0\">p</span></p>");
+    const QString htmlLruOld = QStringLiteral("<p><span data-tex=\"lrutex0\">p</span></p>");
     lruDoc->setHtmlDoc(&lruTdOld, htmlLruOld, false);
     const QTextCharFormat fmtLruOld = firstObjectFormat(&lruTdOld);
     check(fmtLruOld.property(MathObjectHandler::PropPng).toString().isEmpty(),
@@ -253,12 +244,11 @@ int main(int argc, char **argv)
     check(lruDoc->pendingCount() > 0, "被淘汰键重发渲染请求（可回注重建）");
     const int pendingAfterOld = lruDoc->pendingCount();
     QTextDocument lruTdNew;
-    const QString htmlLruNew = QStringLiteral(
-        "<p><span data-tex=\"lrutex263\">p</span></p>");
+    const QString htmlLruNew = QStringLiteral("<p><span data-tex=\"lrutex263\">p</span></p>");
     lruDoc->setHtmlDoc(&lruTdNew, htmlLruNew, false);
     const QTextCharFormat fmtLruNew = firstObjectFormat(&lruTdNew);
-    check(fmtLruNew.property(MathObjectHandler::PropPng).toString()
-              == QFileInfo(lruPng).absoluteFilePath(),
+    check(fmtLruNew.property(MathObjectHandler::PropPng).toString() ==
+              QFileInfo(lruPng).absoluteFilePath(),
           "最新键在驻直接命中（真图路径）");
     check(lruDoc->pendingCount() == pendingAfterOld, "命中键不再进渲染队列");
     check(lruDoc->entryCount() == 256, "渲染条目 LRU 收敛到容量上限");
@@ -271,23 +261,21 @@ int main(int argc, char **argv)
     MathDoc *phDoc = &phDocObj;
     phDoc->setFontPixels(16.0);
     const QString phBlack = writePng(dir, QStringLiteral("ph_black.png"), QColor(0, 0, 0, 255));
-    constexpr int kPhTexCount = 300; // 256 上限 + 44 个溢出键
+    constexpr int kPhTexCount = 300;  // 256 上限 + 44 个溢出键
     for (int i = 0; i < kPhTexCount; ++i) {
         const QString tex = QStringLiteral("phtex%1").arg(i);
         for (int attempt = 0; attempt < 4; ++attempt)
             phDoc->registerRendered(tex, 16.0, false, false, phBlack, 42, 14, 11, 4);
-        check(phDoc->pendingCount() == 0,
-              QStringLiteral("占位键 %1 登记后不滞留渲染队列").arg(i));
+        check(phDoc->pendingCount() == 0, QStringLiteral("占位键 %1 登记后不滞留渲染队列").arg(i));
     }
     check(phDoc->entryCount() == 256, "占位路径同入 LRU：条目数收敛到容量上限");
     QTextDocument phTdEvicted;
-    const QString htmlPhEvicted = QStringLiteral(
-        "<p><span data-tex=\"phtex0\">p</span></p>");
+    const QString htmlPhEvicted = QStringLiteral("<p><span data-tex=\"phtex0\">p</span></p>");
     phDoc->setHtmlDoc(&phTdEvicted, htmlPhEvicted, false);
     check(phDoc->pendingCount() == 1, "被淘汰占位键回占位并重发渲染请求");
     QTextDocument phTdResident;
-    const QString htmlPhResident = QStringLiteral(
-        "<p><span data-tex=\"phtex%1\">p</span></p>").arg(kPhTexCount - 1);
+    const QString htmlPhResident =
+        QStringLiteral("<p><span data-tex=\"phtex%1\">p</span></p>").arg(kPhTexCount - 1);
     phDoc->setHtmlDoc(&phTdResident, htmlPhResident, false);
     check(phDoc->pendingCount() == 1, "在驻占位键直接命中（不再进渲染队列）");
 
@@ -301,9 +289,9 @@ int main(int argc, char **argv)
     ghostDoc->setHtmlDoc(ghostTd, ghostHtml, false);
     check(ghostDoc->objectCountDoc(ghostTd) == 1, "销毁前对象已在文档");
     const QString ghostPng = writePng(dir, QStringLiteral("ghost.png"), QColor(0, 0, 0, 0));
-    delete ghostTd; // delegate 销毁：注册表只剩 QPointer 空引用
-    ghostDoc->registerRendered(QStringLiteral("E=mc^2"), 16.0, false, false, ghostPng, 42, 14,
-                               11, 4); // 回注触发 relayoutPlaceholders 扫描注册表
+    delete ghostTd;  // delegate 销毁：注册表只剩 QPointer 空引用
+    ghostDoc->registerRendered(QStringLiteral("E=mc^2"), 16.0, false, false, ghostPng, 42, 14, 11,
+                               4);  // 回注触发 relayoutPlaceholders 扫描注册表
     check(true, "delegate 销毁后 relayout 不崩（空引用跳过不解引用）");
     QTextDocument ghostFreshTd;
     check(ghostDoc->setHtmlDoc(&ghostFreshTd, ghostHtml, false) == 1,
@@ -327,7 +315,7 @@ int main(int argc, char **argv)
         check(rdoc.renderer() == &a, "拒绝后 renderer 不变");
         check(rdoc.acquireRenderer(&a), "同对象重复 acquire 幂等返真");
         check(rendererSignals == 1, "幂等 acquire 不重发广播");
-        rdoc.releaseRenderer(&b); // 非注册者 release 无效
+        rdoc.releaseRenderer(&b);  // 非注册者 release 无效
         check(rdoc.renderer() == &a, "非注册者 release 不动真源");
         rdoc.releaseRenderer(&a);
         check(rdoc.renderer() == nullptr, "注册者 release 让位");
@@ -351,8 +339,7 @@ int main(int argc, char **argv)
         int requests = 0;
         QObject::connect(&jdoc, &MathDoc::renderRequested,
                          [&](const QString &, double, bool, bool) { ++requests; });
-        const QString alphaHtml = QStringLiteral(
-            "<p><span data-tex=\"\\alpha\">p</span></p>");
+        const QString alphaHtml = QStringLiteral("<p><span data-tex=\"\\alpha\">p</span></p>");
         QTextDocument jtd;
         jdoc.setHtmlDoc(&jtd, alphaHtml, false);
         check(jdoc.pendingCount() == 1, "cache miss 进 pending");
@@ -376,10 +363,8 @@ int main(int argc, char **argv)
               "字号档区分键");
         check(k1 != kdoc.cacheFileKey(QStringLiteral("E=mc^2"), 16.0, true, false),
               "display 区分键");
-        check(k1 != kdoc.cacheFileKey(QStringLiteral("E=mc^2"), 16.0, false, true),
-              "dark 区分键");
-        check(k1 != kdoc.cacheFileKey(QStringLiteral("E=mc^3"), 16.0, false, false),
-              "tex 区分键");
+        check(k1 != kdoc.cacheFileKey(QStringLiteral("E=mc^2"), 16.0, false, true), "dark 区分键");
+        check(k1 != kdoc.cacheFileKey(QStringLiteral("E=mc^3"), 16.0, false, false), "tex 区分键");
         MathDoc kdoc2;
         check(k1 == kdoc2.cacheFileKey(QStringLiteral("E=mc^2"), 16.0, false, false),
               "cacheFileKey 跨实例确定（落盘文件名进程间稳定）");
@@ -394,8 +379,9 @@ int main(int argc, char **argv)
         adoc.registerRendered(QStringLiteral("\\beta"), 16.0, false, false, okPng, 42, 14, 11, 4);
         check(adoc.entryCount() == 1, "完整 PNG 正常登记");
         check(!QImage(okPng).isNull(), "原子收尾后最终路径 PNG 完整可解码");
-        check(QDir(dir.path()).entryList({QStringLiteral("atomic_ok.png.*")}, QDir::Files).isEmpty(),
-              "原子收尾无残留临时文件（commit 已 rename）");
+        check(
+            QDir(dir.path()).entryList({QStringLiteral("atomic_ok.png.*")}, QDir::Files).isEmpty(),
+            "原子收尾无残留临时文件（commit 已 rename）");
         // 残缺 PNG（截断头）：拒绝登记 + 重发渲染请求（坏文件永不进缓存灰框）
         const QString badPng = dir.filePath(QStringLiteral("atomic_bad.png"));
         {
@@ -412,8 +398,8 @@ int main(int argc, char **argv)
         check(adoc.pendingCount() == 1 && req == 1, "残缺 PNG 重发渲染请求（可重渲覆写）");
         // 重试耗尽降级占位（坏产物永不登记，pending 清键不堵死）
         for (int i = 0; i < 3; ++i)
-            adoc.registerRendered(QStringLiteral("\\gamma"), 16.0, false, false, badPng,
-                                  42, 14, 11, 4);
+            adoc.registerRendered(QStringLiteral("\\gamma"), 16.0, false, false, badPng, 42, 14, 11,
+                                  4);
         check(adoc.pendingCount() == 0, "残缺重试耗尽 pending 清键");
         QTextDocument atd;
         adoc.setHtmlDoc(&atd, QStringLiteral("<p><span data-tex=\"\\gamma\">p</span></p>"), false);

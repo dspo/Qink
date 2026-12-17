@@ -10,4 +10,4 @@ namespace steer::host {
 // 值随进程环境而变（自检用 qputenv 隔离到临时目录），所以每次用都现读，不缓存
 QString stateRoot();
 
-} // namespace steer::host
+}  // namespace steer::host

@@ -1,11 +1,11 @@
 #pragma once
 
+#include <QtQml/qqmlregistration.h>
+
 #include <QObject>
 #include <QString>
 #include <QStringList>
 #include <QVariantMap>
-#include <QtQml/qqmlregistration.h>
-
 #include <map>
 #include <memory>
 
@@ -27,8 +27,7 @@ struct TSQuery;
 // 语法库白名单（10 语言，逐仓 tag LICENSE 实证 MIT）：
 // javascript / typescript / tsx / python / cpp / c / bash / json / rust / go /
 // markdown(block)。白名单外返回空串，QML 侧回退词法器。
-class TsHighlighter : public QObject
-{
+class TsHighlighter : public QObject {
     Q_OBJECT
     QML_ELEMENT
     QML_SINGLETON
@@ -38,17 +37,15 @@ public:
     ~TsHighlighter() override;
 
     // 整块高亮。lang 不在白名单或 query 失败返回空串（QML 侧回退词法器）。
-    Q_INVOKABLE QString highlight(const QString &code, const QString &lang,
-                                  bool dark,
+    Q_INVOKABLE QString highlight(const QString &code, const QString &lang, bool dark,
                                   const QVariantMap &tokens = QVariantMap());
 
     // 分段高亮：整块一次 parse（跨段上下文着色正确），按 segmentLines 行切段，
     // 返回每段 HTML（各段独立 span 配对，顺序拼接与整块结果逐字符一致）。
     // QML 侧 Column+Repeater 按段堆叠 delegate，消 >120 行单块 RichText 的
     // 排版尖峰（实验微基准 250 行 112ms/块）。
-    Q_INVOKABLE QStringList highlightSegments(const QString &code, const QString &lang,
-                                              bool dark, const QVariantMap &tokens,
-                                              int segmentLines = 120);
+    Q_INVOKABLE QStringList highlightSegments(const QString &code, const QString &lang, bool dark,
+                                              const QVariantMap &tokens, int segmentLines = 120);
 
     Q_INVOKABLE bool supports(const QString &lang);
     Q_INVOKABLE QString languageLabel(const QString &lang);
@@ -62,9 +59,8 @@ public:
 
 private:
     struct LanguageEntry;
-    QStringList highlightSegmentsUncached(const QString &code, LanguageEntry *entry,
-                                          bool dark, const QVariantMap &tokens,
-                                          int segmentLines);
+    QStringList highlightSegmentsUncached(const QString &code, LanguageEntry *entry, bool dark,
+                                          const QVariantMap &tokens, int segmentLines);
     LanguageEntry *entryFor(const QString &lang);
     static QString canonicalKey(const QString &lang);
     static QString readQueryResource(const QString &name);

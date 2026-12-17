@@ -1,10 +1,12 @@
 // WebEngineInit 实现（P3 泳道 J）。架构注释主册在头文件，此处只留接线细节。
 #include "WebEngineInit.h"
-#include "boundary/qt_ownership.h"
+
+#include <QtWebEngineQuick/qtwebenginequickglobal.h>
 
 #include <QJSEngine>
 #include <QQmlEngine>
-#include <QtWebEngineQuick/qtwebenginequickglobal.h>
+
+#include "boundary/qt_ownership.h"
 
 QObject *WebEngineInit::create(QQmlEngine *qmlEngine, QJSEngine *jsEngine) {
     Q_UNUSED(qmlEngine)

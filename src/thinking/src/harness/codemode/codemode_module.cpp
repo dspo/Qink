@@ -12,10 +12,6 @@
 // 失败也是结果（ExecuteResult.error 四向分类：Script/Timeout/Aborted/Sandbox），
 // execute 永不 reject —— partial output 保留。
 // 导出：execute(source, options?, toolCallback?) → Promise<ExecuteResult>。
-#include "harness/harness.h"
-#include "harness/boundary/qjs.h"
-#include "harness/codemode/codemode.h"
-
 #include <pthread.h>
 
 #include <atomic>
@@ -30,6 +26,10 @@
 #include <type_traits>
 #include <utility>
 #include <variant>
+
+#include "harness/boundary/qjs.h"
+#include "harness/codemode/codemode.h"
+#include "harness/harness.h"
 
 namespace harness {
 
@@ -46,16 +46,16 @@ inline constexpr std::size_t kVmThreadStackBytes = 4 * 1024 * 1024;
 // RAII pthread（可指定栈大小的 std::thread 替身）：析构兜底 join，杜绝泄漏/悬垂。
 // F 一次性任务经堆上 trampoline 接管（unique_ptr 持有，跑完即释）。
 class VmThread {
-  public:
+public:
     VmThread() = default;
     ~VmThread() {
         if (started_ && !joined_) pthread_join(tid_, nullptr);
     }
-    VmThread(const VmThread&) = delete;
-    VmThread& operator=(const VmThread&) = delete;
+    VmThread(const VmThread &) = delete;
+    VmThread &operator=(const VmThread &) = delete;
 
     template <class F>
-    bool Start(F&& fn) {
+    bool Start(F &&fn) {
         pthread_attr_t attr;
         if (pthread_attr_init(&attr) != 0) return false;
         const bool sized = pthread_attr_setstacksize(&attr, kVmThreadStackBytes) == 0;
@@ -66,7 +66,7 @@ class VmThread {
         // trampoline 接管所有权（C ABI 边界：release 后由 pthread 回调收进 unique_ptr；
         // 创建失败路径收回 unique_ptr，不散落裸 new/delete）。
         auto job = std::make_unique<std::decay_t<F>>(std::forward<F>(fn));
-        auto* rawJob = job.release();
+        auto *rawJob = job.release();
         const int rc = pthread_create(&tid_, &attr, &Trampoline<std::decay_t<F>>, rawJob);
         pthread_attr_destroy(&attr);
         if (rc != 0) {
@@ -84,10 +84,10 @@ class VmThread {
         }
     }
 
-  private:
+private:
     template <class F>
-    static void* Trampoline(void* p) {
-        std::unique_ptr<F> fn(static_cast<F*>(p));
+    static void *Trampoline(void *p) {
+        std::unique_ptr<F> fn(static_cast<F *>(p));
         (*fn)();
         return nullptr;
     }
@@ -103,7 +103,7 @@ double ElapsedMs(std::chrono::steady_clock::time_point t0) {
         .count();
 }
 
-JSValue ResolvedPromise(JSContext* ctx, JSValue value) {
+JSValue ResolvedPromise(JSContext *ctx, JSValue value) {
     JSValue funcs[2];
     JSValue p = JS_NewPromiseCapability(ctx, funcs);
     JSValue r = JS_Call(ctx, funcs[0], JS_UNDEFINED, 1, &value);
@@ -115,7 +115,7 @@ JSValue ResolvedPromise(JSContext* ctx, JSValue value) {
 }
 
 // ExecResult → ExecuteResult JS 对象（结果契约见 engine.d.ts）。
-JSValue BuildResult(JSContext* ctx, const codemode::ExecResult& r) {
+JSValue BuildResult(JSContext *ctx, const codemode::ExecResult &r) {
     JSValue o = JS_NewObject(ctx);
     JS_SetPropertyStr(ctx, o, "text", JS_NewStringLen(ctx, r.text.data(), r.text.size()));
     JS_SetPropertyStr(ctx, o, "value",
@@ -124,14 +124,14 @@ JSValue BuildResult(JSContext* ctx, const codemode::ExecResult& r) {
     JSValue output = JS_NewArray(ctx);
     for (size_t i = 0; i < r.output.size(); ++i) {
         JSValue item = JS_NewObject(ctx);
-        if (const auto* img = std::get_if<codemode::ImageItem>(&r.output[i].body)) {
+        if (const auto *img = std::get_if<codemode::ImageItem>(&r.output[i].body)) {
             JS_SetPropertyStr(ctx, item, "type", JS_NewString(ctx, "image"));
             JS_SetPropertyStr(ctx, item, "data",
                               JS_NewStringLen(ctx, img->data.data(), img->data.size()));
             JS_SetPropertyStr(ctx, item, "mimeType",
                               JS_NewStringLen(ctx, img->mime.data(), img->mime.size()));
         } else {
-            const auto& t = std::get<codemode::TextItem>(r.output[i].body);
+            const auto &t = std::get<codemode::TextItem>(r.output[i].body);
             JS_SetPropertyStr(ctx, item, "type", JS_NewString(ctx, "text"));
             JS_SetPropertyStr(ctx, item, "text",
                               JS_NewStringLen(ctx, t.text.data(), t.text.size()));
@@ -174,9 +174,9 @@ JSValue BuildResult(JSContext* ctx, const codemode::ExecResult& r) {
     }
     JSValue del = JS_NewArray(ctx);
     for (size_t i = 0; i < r.store_writes.del.size(); ++i) {
-        JS_SetPropertyUint32(ctx, del, static_cast<uint32_t>(i),
-                             JS_NewStringLen(ctx, r.store_writes.del[i].data(),
-                                             r.store_writes.del[i].size()));
+        JS_SetPropertyUint32(
+            ctx, del, static_cast<uint32_t>(i),
+            JS_NewStringLen(ctx, r.store_writes.del[i].data(), r.store_writes.del[i].size()));
     }
     JSValue writes = JS_NewObject(ctx);
     JS_SetPropertyStr(ctx, writes, "set", set);
@@ -189,12 +189,13 @@ JSValue BuildResult(JSContext* ctx, const codemode::ExecResult& r) {
         JSValue c = JS_NewObject(ctx);
         JS_SetPropertyStr(ctx, c, "name",
                           JS_NewStringLen(ctx, r.calls[i].name.data(), r.calls[i].name.size()));
-        JS_SetPropertyStr(ctx, c, "status", JS_NewString(ctx, codemode::CallStatusName(r.calls[i].status)));
+        JS_SetPropertyStr(ctx, c, "status",
+                          JS_NewString(ctx, codemode::CallStatusName(r.calls[i].status)));
         JS_SetPropertyStr(ctx, c, "durationMs", JS_NewFloat64(ctx, r.calls[i].duration_ms));
         JS_SetPropertyStr(ctx, c, "error",
-                          r.calls[i].error
-                              ? JS_NewStringLen(ctx, r.calls[i].error->data(), r.calls[i].error->size())
-                              : JS_NULL);
+                          r.calls[i].error ? JS_NewStringLen(ctx, r.calls[i].error->data(),
+                                                             r.calls[i].error->size())
+                                           : JS_NULL);
         JS_SetPropertyUint32(ctx, calls, static_cast<uint32_t>(i), c);
     }
     JS_SetPropertyStr(ctx, o, "calls", calls);
@@ -213,7 +214,7 @@ struct ToolCallState {
     std::chrono::steady_clock::time_point started;
 };
 
-void ToolCallFinalizer(JSRuntime* rt, JSValueConst v) {
+void ToolCallFinalizer(JSRuntime *rt, JSValueConst v) {
     // 释放 opaque 持有的 shared_ptr 引用（投递链早于 GC 的情形由引用计数兜底）。
     const JSClassID id = RuntimeClassId(rt, HarnessClassSlot::CodemodeToolCall);
     static_cast<void>(boundary::quickjs::takeShared<ToolCallState>(v, id));
@@ -223,7 +224,7 @@ void ToolCallFinalizer(JSRuntime* rt, JSValueConst v) {
 
 // per-runtime 注册（worker.cpp Worker() 调用）：class id 由 RuntimeClassIds 表按 runtime
 // 分配（QuickJS class id 是 per-runtime 索引，不是进程全局常量）。
-void RegisterCodemodeClass(JSRuntime* rt) {
+void RegisterCodemodeClass(JSRuntime *rt) {
     JSClassDef def{};
     def.class_name = "CodemodeToolCall";
     def.finalizer = ToolCallFinalizer;
@@ -236,7 +237,7 @@ namespace {
 // fwd(state, ok, payload)。同步抛错 / reject / JSON 序列化失败统一收敛为 fwd(0, 文本)
 // —— 沙箱侧 reject(new Error(文本))，可捕获。fwd 以 state 为首参（reaction 链持引用
 // 的载体），C 侧凭 class opaque 取回状态。
-constexpr const char* kDispatchHelper = R"JS((function (cb, name, args, state, fwd) {
+constexpr const char *kDispatchHelper = R"JS((function (cb, name, args, state, fwd) {
   let p;
   try {
     p = Promise.resolve(cb(name, args === undefined ? {} : args));
@@ -267,19 +268,19 @@ constexpr const char* kDispatchHelper = R"JS((function (cb, name, args, state, f
 // （ExecJob 模式），析构 join，生命周期无悬垂。abort 原子标志是宿主取消面（M4-c 接
 // cancel；M4-b 无人置位）。
 class CodemodeJob : public std::enable_shared_from_this<CodemodeJob> {
-  public:
-    Worker* worker = nullptr;
-    Session* session = nullptr;
-    JSContext* ctx = nullptr;
-    PendingPromise* pp = nullptr;  // BridgeAsync 创建，仅 loop 线程读写
+public:
+    Worker *worker = nullptr;
+    Session *session = nullptr;
+    JSContext *ctx = nullptr;
+    PendingPromise *pp = nullptr;  // BridgeAsync 创建，仅 loop 线程读写
     codemode::VmParams params;     // ParseSource 产物（loop 线程写入，后台只读）
     std::shared_ptr<std::atomic<bool>> abort;
     std::shared_ptr<codemode::ToolBridge> bridge;  // M4-b：传了 toolCallback 时非空
-    JSValue tool_callback = JS_UNDEFINED;    // 主 ctx：execute 的 toolCallback（dup 持有）
-    JSValue tool_settled = JS_UNDEFINED;     // 主 ctx：落定出口 C 函数（fwd 实现体）
-    JSValue dispatch_helper = JS_UNDEFINED;  // 主 ctx：kDispatchHelper 求值产物
-    VmThread thread;                         // 大栈 VM 线程（见 kVmThreadStackBytes）
-    codemode::ExecResult result;             // 后台写 → post → loop 读（post 建立 happens-before）
+    JSValue tool_callback = JS_UNDEFINED;          // 主 ctx：execute 的 toolCallback（dup 持有）
+    JSValue tool_settled = JS_UNDEFINED;           // 主 ctx：落定出口 C 函数（fwd 实现体）
+    JSValue dispatch_helper = JS_UNDEFINED;        // 主 ctx：kDispatchHelper 求值产物
+    VmThread thread;                               // 大栈 VM 线程（见 kVmThreadStackBytes）
+    codemode::ExecResult result;  // 后台写 → post → loop 读（post 建立 happens-before）
 
     // ---- 桥接编排状态（仅主循环线程读写）----
     std::vector<codemode::CallRecord> records;  // 发射序预登记
@@ -345,8 +346,9 @@ class CodemodeJob : public std::enable_shared_from_this<CodemodeJob> {
         }
         SetRecord(slot, record_error ? codemode::CallStatus::Error : codemode::CallStatus::Ok,
                   ElapsedMs(started),
-                  record_error ? std::optional<std::string>(err_text.empty() ? "the tool failed" : err_text)
-                               : std::nullopt);
+                  record_error
+                      ? std::optional<std::string>(err_text.empty() ? "the tool failed" : err_text)
+                      : std::nullopt);
         if (in_flight > 0) --in_flight;
         if (bridge) bridge->PushResult({call_id, ok, std::move(payload)});
     }
@@ -374,8 +376,9 @@ class CodemodeJob : public std::enable_shared_from_this<CodemodeJob> {
         ResolveOnWorker(pp, BuildResult(ctx, result));
     }
 
-  private:
-    void SetRecord(size_t slot, codemode::CallStatus status, double ms, std::optional<std::string> error) {
+private:
+    void SetRecord(size_t slot, codemode::CallStatus status, double ms,
+                   std::optional<std::string> error) {
         if (slot >= records.size()) return;  // 防御（槽位由派发面预登记，恒有效）
         records[slot].status = status;
         records[slot].duration_ms = ms;
@@ -392,10 +395,10 @@ class CodemodeJob : public std::enable_shared_from_this<CodemodeJob> {
         const size_t slot = records.size() - 1;
 
         if (in_flight >= codemode::kMaxInFlightCalls) {
-            const std::string msg =
-                std::format("too many concurrent tool calls: the limit is {}. "
-                            "Await some calls before issuing more.",
-                            codemode::kMaxInFlightCalls);
+            const std::string msg = std::format(
+                "too many concurrent tool calls: the limit is {}. "
+                "Await some calls before issuing more.",
+                codemode::kMaxInFlightCalls);
             SetRecord(slot, codemode::CallStatus::Error, 0.0, msg);
             bridge->PushResult({call.call_id, false, msg});
             return;
@@ -403,10 +406,12 @@ class CodemodeJob : public std::enable_shared_from_this<CodemodeJob> {
 
         // args JSON → 主 ctx 值（prelude JSON.stringify 的产物；非法 = 契约被破坏 →
         // 宿主不信任桥接流量，按错误拒绝）。
-        JsValue args(ctx, JS_ParseJSON(ctx, call.args_json.c_str(), call.args_json.size(), "<tool-args>"));
+        JsValue args(
+            ctx, JS_ParseJSON(ctx, call.args_json.c_str(), call.args_json.size(), "<tool-args>"));
         if (JS_IsException(args.get())) {
             JsValue dropped(ctx, JS_GetException(ctx));
-            SetRecord(slot, codemode::CallStatus::Error, 0.0, "the call arguments are not valid JSON");
+            SetRecord(slot, codemode::CallStatus::Error, 0.0,
+                      "the call arguments are not valid JSON");
             bridge->PushResult({call.call_id, false, "the call arguments are not valid JSON"});
             return;
         }
@@ -418,20 +423,19 @@ class CodemodeJob : public std::enable_shared_from_this<CodemodeJob> {
         st->slot = slot;
         st->started = std::chrono::steady_clock::now();
 
-        JSValue sink = JS_NewObjectClass(ctx, RuntimeClassId(JS_GetRuntime(ctx), HarnessClassSlot::CodemodeToolCall));
+        JSValue sink = JS_NewObjectClass(
+            ctx, RuntimeClassId(JS_GetRuntime(ctx), HarnessClassSlot::CodemodeToolCall));
         if (JS_IsException(sink)) {
             JS_FreeValue(ctx, sink);
             --in_flight;
-            SetRecord(slot, codemode::CallStatus::Error, 0.0, "the tool call sink could not be created");
+            SetRecord(slot, codemode::CallStatus::Error, 0.0,
+                      "the tool call sink could not be created");
             bridge->PushResult({call.call_id, false, "the tool call sink could not be created"});
             return;
         }
         boundary::quickjs::attachShared<ToolCallState>(sink, std::move(st));  // finalizer 释放引用
-        JSValue cargs[5] = {tool_callback,
-                            JS_NewStringLen(ctx, call.name.data(), call.name.size()),
-                            args.get(),
-                            sink,
-                            tool_settled};
+        JSValue cargs[5] = {tool_callback, JS_NewStringLen(ctx, call.name.data(), call.name.size()),
+                            args.get(), sink, tool_settled};
         JsValue unused(ctx, JS_Call(ctx, dispatch_helper, JS_UNDEFINED, 5, cargs));
         JS_FreeValue(ctx, sink);
         JS_FreeValue(ctx, cargs[1]);
@@ -452,19 +456,18 @@ class CodemodeJob : public std::enable_shared_from_this<CodemodeJob> {
 };
 
 // fwd(state, ok, payload) —— toolCallback Promise 的落定出口（主循环微任务内）。
-JSValue OnToolSettled(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
-    const JSClassID id =
-        RuntimeClassId(JS_GetRuntime(ctx), HarnessClassSlot::CodemodeToolCall);
-    ToolCallState* holder =
+JSValue OnToolSettled(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
+    const JSClassID id = RuntimeClassId(JS_GetRuntime(ctx), HarnessClassSlot::CodemodeToolCall);
+    ToolCallState *holder =
         argc > 0 ? boundary::quickjs::borrowShared<ToolCallState>(argv[0], id) : nullptr;
     if (!holder) return JS_ThrowTypeError(ctx, "codemode tool settle: invalid call state");
-    const ToolCallState& st = *holder;
+    const ToolCallState &st = *holder;
     int ok = 0;
     if (argc > 1) JS_ToInt32(ctx, &ok, argv[1]);
     std::string payload;
     if (argc > 2 && JS_IsString(argv[2])) {
         size_t len = 0;
-        if (const char* s = JS_ToCStringLen(ctx, &len, argv[2])) {
+        if (const char *s = JS_ToCStringLen(ctx, &len, argv[2])) {
             payload.assign(s, len);
             JS_FreeCString(ctx, s);
         }
@@ -475,16 +478,17 @@ JSValue OnToolSettled(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv
 
 // options 形状：{ maxOutputTokens?, timeoutMs? }。显式参数覆盖 @options 指令
 // （默认值 < @options < options 参数）。
-JSValue CodemodeExecute(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+JSValue CodemodeExecute(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
     if (argc < 1 || !JS_IsString(argv[0]))
-        return JS_ThrowTypeError(ctx, "execute(source, options?, toolCallback?) requires a source string");
-    Session* sess = boundary::quickjs::contextOpaque<Session>(ctx);
+        return JS_ThrowTypeError(
+            ctx, "execute(source, options?, toolCallback?) requires a source string");
+    Session *sess = boundary::quickjs::contextOpaque<Session>(ctx);
     auto job = std::make_shared<CodemodeJob>();
     job->worker = sess->worker;
     job->session = sess;
     job->ctx = ctx;
     size_t slen = 0;
-    const char* s = JS_ToCStringLen(ctx, &slen, argv[0]);
+    const char *s = JS_ToCStringLen(ctx, &slen, argv[0]);
     if (!s) return JS_EXCEPTION;  // 转换抛出的异常透传
     std::string source(s, slen);
     JS_FreeCString(ctx, s);
@@ -515,7 +519,8 @@ JSValue CodemodeExecute(JSContext* ctx, JSValueConst, int argc, JSValueConst* ar
             }
             if (!(v >= 1) || v > 4294967295.0) {
                 JS_FreeValue(ctx, t);
-                return JS_ThrowTypeError(ctx, "execute: maxOutputTokens must be a positive integer");
+                return JS_ThrowTypeError(ctx,
+                                         "execute: maxOutputTokens must be a positive integer");
             }
             max_tokens = static_cast<std::size_t>(v);
         }
@@ -556,7 +561,9 @@ JSValue CodemodeExecute(JSContext* ctx, JSValueConst, int argc, JSValueConst* ar
     // ---- M4-b 桥接装配：钩子注入（须在 VM 线程启动前，此后只读）+ 主 ctx helper ----
     if (!JS_IsUndefined(job->tool_callback)) {
         job->bridge = std::make_shared<codemode::ToolBridge>();
-        job->bridge->on_call_enqueued = [job] { job->worker->post([job] { job->DispatchPendingCalls(); }); };
+        job->bridge->on_call_enqueued = [job] {
+            job->worker->post([job] { job->DispatchPendingCalls(); });
+        };
         job->tool_settled = JS_NewCFunction(ctx, OnToolSettled, "toolSettled", 3);
         if (JS_IsException(job->tool_settled)) return JS_EXCEPTION;
         JsValue helper(ctx, JS_Eval(ctx, kDispatchHelper, std::strlen(kDispatchHelper),
@@ -565,7 +572,7 @@ JSValue CodemodeExecute(JSContext* ctx, JSValueConst, int argc, JSValueConst* ar
         job->dispatch_helper = helper.release();
     }
 
-    return BridgeAsync(ctx, [job](PendingPromise* pp) {
+    return BridgeAsync(ctx, [job](PendingPromise *pp) {
         job->pp = pp;
         job->worker->StreamBegin();  // 撑住事件循环直到执行落定（非 uv 句柄线程）
         if (!job->thread.Start([job] { job->Run(); }))
@@ -573,15 +580,15 @@ JSValue CodemodeExecute(JSContext* ctx, JSValueConst, int argc, JSValueConst* ar
     });
 }
 
-int CodemodeInit(JSContext* ctx, JSModuleDef* m) {
+int CodemodeInit(JSContext *ctx, JSModuleDef *m) {
     JS_SetModuleExport(ctx, m, "execute", JS_NewCFunction(ctx, CodemodeExecute, "execute", 3));
     return 0;
 }
 
 }  // namespace
 
-JSModuleDef* LoadCodemodeModule(JSContext* ctx, const char* name) {
-    JSModuleDef* m = JS_NewCModule(ctx, name, CodemodeInit);
+JSModuleDef *LoadCodemodeModule(JSContext *ctx, const char *name) {
+    JSModuleDef *m = JS_NewCModule(ctx, name, CodemodeInit);
     if (!m) return nullptr;
     JS_AddModuleExport(ctx, m, "execute");
     return m;

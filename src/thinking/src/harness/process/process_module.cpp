@@ -10,14 +10,6 @@
 // 导出：exec(command, options?) → Promise<{stdout, stderr, exitCode, timedOut}>。
 // M13-a 取消：options.signal（AbortSignal）→ 提取共享 AbortState 作 ExecOptions::abort_flag；
 // abort() 后进程组整组 SIGKILL，Promise reject 可捕获 AbortError（message="aborted"）。
-#include "harness/boundary/qjs.h"
-#include "harness/boundary/system.h"
-#include "harness/exec_world.h"
-#include "harness/harness.h"
-#include "harness/process/process.h"
-#include "harness/process/spawn.h"
-#include "harness/boundary/ffi.h"
-
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -34,6 +26,14 @@
 #include <utility>
 #include <vector>
 
+#include "harness/boundary/ffi.h"
+#include "harness/boundary/qjs.h"
+#include "harness/boundary/system.h"
+#include "harness/exec_world.h"
+#include "harness/harness.h"
+#include "harness/process/process.h"
+#include "harness/process/spawn.h"
+
 namespace harness {
 
 namespace {
@@ -41,10 +41,10 @@ namespace {
 // 单次 exec 的跨线程作业：thread lambda 与投递 lambda 各持一个 shared_ptr，
 // 析构 join（未 join 的 std::thread 析构 = terminate），生命周期无悬垂。
 struct ExecJob : std::enable_shared_from_this<ExecJob> {
-    Worker* worker = nullptr;
-    Session* session = nullptr;
-    JSContext* ctx = nullptr;
-    PendingPromise* pp = nullptr;  // BridgeAsync 创建，仅 loop 线程读写
+    Worker *worker = nullptr;
+    Session *session = nullptr;
+    JSContext *ctx = nullptr;
+    PendingPromise *pp = nullptr;  // BridgeAsync 创建，仅 loop 线程读写
     std::string command;           // 启动后只读（后台线程访问）
     process::ExecOptions opts;     // 同上
     // 提交时解析的 ExecutionWorld provider 快照：后台线程只经此快照执行；
@@ -66,8 +66,7 @@ struct ExecJob : std::enable_shared_from_this<ExecJob> {
     // 起线程失败等同步收尾：也要落定 Promise，不悬死会话 drain 计数。
     void Fail(std::string message) {
         auto sp = shared_from_this();
-        worker->post(
-            [sp, message]() { sp->Deliver(std::unexpected(std::move(message))); });
+        worker->post([sp, message]() { sp->Deliver(std::unexpected(std::move(message))); });
     }
 
     // ---- loop 线程：join 后台 → StreamEnd → 落定 Promise ----
@@ -107,16 +106,16 @@ struct ExecJob : std::enable_shared_from_this<ExecJob> {
 
 constexpr std::size_t kMaxQueuedLines = 4096;
 constexpr std::size_t kReadChunkBytes = 16384;
-constexpr int kIdlePollMs = 100;       // 空闲轮询：退出探测与 finalizer join 的延迟上限
-constexpr int kQueueFullPollMs = 10;   // 背压暂停期间的退出探测粒度
+constexpr int kIdlePollMs = 100;      // 空闲轮询：退出探测与 finalizer join 的延迟上限
+constexpr int kQueueFullPollMs = 10;  // 背压暂停期间的退出探测粒度
 
-JSValue PlainError(JSContext* ctx, const std::string& msg) {
+JSValue PlainError(JSContext *ctx, const std::string &msg) {
     JSValue err = JS_NewError(ctx);  // PlainError（可捕获；v0.18 InternalError 不可捕获）
     JS_SetPropertyStr(ctx, err, "message", JS_NewString(ctx, msg.c_str()));
     return err;
 }
 
-JSValue ResolvedPromise(JSContext* ctx, JSValue value) {
+JSValue ResolvedPromise(JSContext *ctx, JSValue value) {
     JSValue funcs[2];
     JSValue promise = JS_NewPromiseCapability(ctx, funcs);
     if (JS_IsException(promise)) {
@@ -132,9 +131,9 @@ JSValue ResolvedPromise(JSContext* ctx, JSValue value) {
 }
 
 struct SpawnState {
-    Worker* worker = nullptr;
-    Session* session = nullptr;
-    JSContext* ctx = nullptr;
+    Worker *worker = nullptr;
+    Session *session = nullptr;
+    JSContext *ctx = nullptr;
     std::shared_ptr<process::SpawnedProcess> child;
 
     // 行队列：reader 线程生产（q_mu），loop 线程消费。q_eof/q_read_error 在流终态置位。
@@ -144,8 +143,8 @@ struct SpawnState {
     std::string q_read_error;
 
     // 以下仅 loop 线程访问。
-    std::deque<PendingPromise*> waiting;  // readLine FIFO（尚未有行可交付）
-    PendingPromise* exited_pp = nullptr;  // exited Promise（同时承担 handle 存活计数）
+    std::deque<PendingPromise *> waiting;  // readLine FIFO（尚未有行可交付）
+    PendingPromise *exited_pp = nullptr;   // exited Promise（同时承担 handle 存活计数）
     bool exit_resolved = false;
     bool keepalive = true;
     bool ctx_alive = true;
@@ -154,9 +153,9 @@ struct SpawnState {
     std::jthread reader;
 
     ~SpawnState();
-    void Pump();             // loop：把已到达的行/EOF 交给排队的 readLine
-    void ExitTask(int code); // loop：落定 exited + 释放 keepalive
-    void Shutdown();         // loop（finalizer）：kill + join + 释放全部 JS 引用
+    void Pump();              // loop：把已到达的行/EOF 交给排队的 readLine
+    void ExitTask(int code);  // loop：落定 exited + 释放 keepalive
+    void Shutdown();          // loop（finalizer）：kill + join + 释放全部 JS 引用
 };
 
 SpawnState::~SpawnState() {
@@ -171,7 +170,7 @@ SpawnState::~SpawnState() {
 void SpawnState::Pump() {
     if (!ctx_alive) return;
     for (;;) {
-        PendingPromise* pp = nullptr;
+        PendingPromise *pp = nullptr;
         std::string line;
         std::string error;
         bool at_eof = false;
@@ -207,7 +206,7 @@ void SpawnState::ExitTask(int code) {
     if (!ctx_alive || exit_resolved) return;
     exit_resolved = true;
     child->CloseStdin();  // 进程已退出：后续 write 立即报错（而非撞 EPIPE）
-    if (PendingPromise* pp = std::exchange(exited_pp, nullptr)) {
+    if (PendingPromise *pp = std::exchange(exited_pp, nullptr)) {
         ResolveOnWorker(pp, JS_NewInt32(ctx, code));
     }
     if (keepalive) {
@@ -220,16 +219,16 @@ void SpawnState::Shutdown() {
     stopping.store(true, std::memory_order_relaxed);
     ctx_alive = false;  // 排队中的投递任务此后只释放引用，不触碰 ctx
     if (child) child->Kill();
-    if (reader.joinable()) reader.join();  // Kill 解除 poll/waitpid 等待，秒级返回
+    if (reader.joinable()) reader.join();   // Kill 解除 poll/waitpid 等待，秒级返回
     if (child) (void)child->WaitForExit();  // 读线程提前退出时也立即 reap（无僵尸）
-    for (PendingPromise* pp : waiting) {
+    for (PendingPromise *pp : waiting) {
         JS_FreeValue(ctx, pp->resolve);
         JS_FreeValue(ctx, pp->reject);
         session->DecPending();
         boundary::ffi::destroyCallbackState(pp);
     }
     waiting.clear();
-    if (PendingPromise* pp = std::exchange(exited_pp, nullptr)) {
+    if (PendingPromise *pp = std::exchange(exited_pp, nullptr)) {
         JS_FreeValue(ctx, pp->resolve);
         JS_FreeValue(ctx, pp->reject);
         session->DecPending();
@@ -243,11 +242,11 @@ void SpawnState::Shutdown() {
 }
 
 // 行批量入队（reader 线程）：纯 std::string 跨线程，绝无 JSValue。
-void PushLines(const std::shared_ptr<SpawnState>& s, std::vector<std::string> lines) {
+void PushLines(const std::shared_ptr<SpawnState> &s, std::vector<std::string> lines) {
     if (lines.empty()) return;
     {
         std::scoped_lock lk(s->q_mu);
-        for (std::string& line : lines) s->q.push_back(std::move(line));
+        for (std::string &line : lines) s->q.push_back(std::move(line));
     }
     s->worker->post([s] { s->Pump(); });
 }
@@ -341,20 +340,20 @@ void SpawnReaderMain(std::shared_ptr<SpawnState> s) {
     }
 }
 
-SpawnState* SpawnHolder(JSContext* ctx, JSValueConst value) {
+SpawnState *SpawnHolder(JSContext *ctx, JSValueConst value) {
     const JSClassID id = RuntimeClassId(JS_GetRuntime(ctx), HarnessClassSlot::Spawn);
     return boundary::quickjs::borrowShared<SpawnState>(value, id);
 }
 
-JSValue SpawnWrite(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
-    auto* holder = SpawnHolder(ctx, this_val);
+JSValue SpawnWrite(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    auto *holder = SpawnHolder(ctx, this_val);
     if (!holder) return JS_ThrowTypeError(ctx, "write: not a ProcessHandle");
     if (argc < 1 || !JS_IsString(argv[0]))
         return JS_ThrowTypeError(ctx, "write(line) requires a string");
-    SpawnState& s = *holder;
+    SpawnState &s = *holder;
     if (!s.ctx_alive) return JS_Throw(ctx, PlainError(ctx, "spawn: process handle released"));
     size_t len = 0;
-    const char* text = JS_ToCStringLen(ctx, &len, argv[0]);
+    const char *text = JS_ToCStringLen(ctx, &len, argv[0]);
     if (!text) return JS_EXCEPTION;
     std::string line(text, len);
     JS_FreeCString(ctx, text);
@@ -364,10 +363,10 @@ JSValue SpawnWrite(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst
     return JS_UNDEFINED;
 }
 
-JSValue SpawnReadLine(JSContext* ctx, JSValueConst this_val, int, JSValueConst*) {
-    auto* holder = SpawnHolder(ctx, this_val);
+JSValue SpawnReadLine(JSContext *ctx, JSValueConst this_val, int, JSValueConst *) {
+    auto *holder = SpawnHolder(ctx, this_val);
     if (!holder) return JS_ThrowTypeError(ctx, "readLine: not a ProcessHandle");
-    SpawnState& s = *holder;
+    SpawnState &s = *holder;
     if (!s.ctx_alive) return JS_Throw(ctx, PlainError(ctx, "spawn: process handle released"));
 
     std::string line;
@@ -394,7 +393,7 @@ JSValue SpawnReadLine(JSContext* ctx, JSValueConst this_val, int, JSValueConst*)
     JSValue funcs[2];
     JSValue promise = JS_NewPromiseCapability(ctx, funcs);
     if (JS_IsException(promise)) return promise;
-    auto* pp = boundary::ffi::createCallbackState<PendingPromise>();
+    auto *pp = boundary::ffi::createCallbackState<PendingPromise>();
     pp->ctx = ctx;
     pp->resolve = funcs[0];
     pp->reject = funcs[1];
@@ -404,30 +403,29 @@ JSValue SpawnReadLine(JSContext* ctx, JSValueConst this_val, int, JSValueConst*)
     return promise;
 }
 
-JSValue SpawnKill(JSContext* ctx, JSValueConst this_val, int, JSValueConst*) {
-    auto* holder = SpawnHolder(ctx, this_val);
+JSValue SpawnKill(JSContext *ctx, JSValueConst this_val, int, JSValueConst *) {
+    auto *holder = SpawnHolder(ctx, this_val);
     if (!holder) return JS_ThrowTypeError(ctx, "kill: not a ProcessHandle");
     holder->child->Kill();  // 幂等；整组 SIGKILL，退出经 exited 落定
     return JS_UNDEFINED;
 }
 
-void SpawnFinalizer(JSRuntime* rt, JSValueConst val) {
+void SpawnFinalizer(JSRuntime *rt, JSValueConst val) {
     const JSClassID id = RuntimeClassId(rt, HarnessClassSlot::Spawn);
     auto state = boundary::quickjs::takeShared<SpawnState>(val, id);
     if (state) state->Shutdown();
 }
 
-JSValue ProcSpawn(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+JSValue ProcSpawn(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
     if (argc < 1 || !JS_IsString(argv[0]))
         return JS_ThrowTypeError(ctx, "spawn(command, options?) requires a command string");
     process::SpawnOptions opts;
     if (argc > 1 && !JS_IsUndefined(argv[1]) && !JS_IsNull(argv[1])) {
-        if (!JS_IsObject(argv[1]))
-            return JS_ThrowTypeError(ctx, "spawn: options must be {cwd?}");
+        if (!JS_IsObject(argv[1])) return JS_ThrowTypeError(ctx, "spawn: options must be {cwd?}");
         JSValue cwd = JS_GetPropertyStr(ctx, argv[1], "cwd");
         if (JS_IsString(cwd)) {
             size_t len = 0;
-            const char* text = JS_ToCStringLen(ctx, &len, cwd);
+            const char *text = JS_ToCStringLen(ctx, &len, cwd);
             if (!text) {
                 JS_FreeValue(ctx, cwd);
                 return JS_EXCEPTION;
@@ -441,7 +439,7 @@ JSValue ProcSpawn(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
         JS_FreeValue(ctx, cwd);
     }
     size_t clen = 0;
-    const char* command_text = JS_ToCStringLen(ctx, &clen, argv[0]);
+    const char *command_text = JS_ToCStringLen(ctx, &clen, argv[0]);
     if (!command_text) return JS_EXCEPTION;
     std::string command(command_text, clen);
     JS_FreeCString(ctx, command_text);
@@ -451,13 +449,14 @@ JSValue ProcSpawn(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     auto spawned = world->Spawn(command, opts);
     if (!spawned) return JS_Throw(ctx, PlainError(ctx, spawned.error()));
 
-    Session* sess = boundary::quickjs::contextOpaque<Session>(ctx);
+    Session *sess = boundary::quickjs::contextOpaque<Session>(ctx);
     auto state = std::make_shared<SpawnState>();
     state->worker = sess->worker;
     state->session = sess;
     state->ctx = ctx;
     state->child = std::move(*spawned);
-    JsValue handle(ctx, JS_NewObjectClass(ctx, RuntimeClassId(JS_GetRuntime(ctx), HarnessClassSlot::Spawn)));
+    JsValue handle(
+        ctx, JS_NewObjectClass(ctx, RuntimeClassId(JS_GetRuntime(ctx), HarnessClassSlot::Spawn)));
     if (JS_IsException(handle.get())) return handle.release();  // state 析构 Kill+reap
 
     // exited Promise 同时是 handle 存活期的会话 pending 计数：drain 不会在子进程
@@ -465,7 +464,7 @@ JSValue ProcSpawn(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     JSValue funcs[2];
     JSValue exited = JS_NewPromiseCapability(ctx, funcs);
     if (JS_IsException(exited)) return exited;
-    auto* pp = boundary::ffi::createCallbackState<PendingPromise>();
+    auto *pp = boundary::ffi::createCallbackState<PendingPromise>();
     pp->ctx = ctx;
     pp->resolve = funcs[0];
     pp->reject = funcs[1];
@@ -474,11 +473,9 @@ JSValue ProcSpawn(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     state->exited_pp = pp;
 
     // pid/exited 只读（无 JS_PROP_WRITABLE）：严格模式下赋值抛 TypeError。
-    JS_DefinePropertyValueStr(ctx, handle.get(), "pid",
-                              JS_NewInt32(ctx, state->child->pid()),
+    JS_DefinePropertyValueStr(ctx, handle.get(), "pid", JS_NewInt32(ctx, state->child->pid()),
                               JS_PROP_ENUMERABLE | JS_PROP_CONFIGURABLE);
-    JS_SetPropertyStr(ctx, handle.get(), "write",
-                      JS_NewCFunction(ctx, SpawnWrite, "write", 1));
+    JS_SetPropertyStr(ctx, handle.get(), "write", JS_NewCFunction(ctx, SpawnWrite, "write", 1));
     JS_SetPropertyStr(ctx, handle.get(), "readLine",
                       JS_NewCFunction(ctx, SpawnReadLine, "readLine", 0));
     JS_SetPropertyStr(ctx, handle.get(), "kill", JS_NewCFunction(ctx, SpawnKill, "kill", 0));
@@ -493,14 +490,15 @@ JSValue ProcSpawn(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
         return JS_Throw(ctx, PlainError(ctx, "spawn: cannot start reader thread"));
     }
     state->reader = std::move(*readerStarted);
-    boundary::quickjs::attachShared<SpawnState>(handle.get(), state);  // 所有权移交 JS 对象（finalizer 释放）
+    boundary::quickjs::attachShared<SpawnState>(handle.get(),
+                                                state);  // 所有权移交 JS 对象（finalizer 释放）
     return handle.release();
 }
 
 // options 形状：字符串 = cwd 简写（位置参数）；对象 = {cwd?, timeoutMs?, writableRoots?, signal?}。
 // writableRoots（M8-b Sandbox）：字符串数组 → 子进程写围栏 roots（空表 = 全盘禁写）；
 // 缺省 = Full Access 不约束。返回 false 表示 JS 异常已挂起（调用方返回 JS_EXCEPTION）。
-bool ParseWritableRoots(JSContext* ctx, JSValueConst options, process::ExecOptions* opts) {
+bool ParseWritableRoots(JSContext *ctx, JSValueConst options, process::ExecOptions *opts) {
     JSValue roots = JS_GetPropertyStr(ctx, options, "writableRoots");
     if (JS_IsUndefined(roots)) {
         JS_FreeValue(ctx, roots);
@@ -531,7 +529,7 @@ bool ParseWritableRoots(JSContext* ctx, JSValueConst options, process::ExecOptio
             break;
         }
         size_t n = 0;
-        const char* s = JS_ToCStringLen(ctx, &n, item);
+        const char *s = JS_ToCStringLen(ctx, &n, item);
         JS_FreeValue(ctx, item);
         if (!s) {
             ok = false;  // 转换异常已挂起
@@ -547,7 +545,7 @@ bool ParseWritableRoots(JSContext* ctx, JSValueConst options, process::ExecOptio
 
 // options.signal（M13-a）：AbortSignal → 共享 AbortState（跨线程取消标志）；缺省/空 =
 // 不可取消。显式给了非 AbortSignal → TypeError（绝不静默退化为不可取消）。
-bool ParseSignal(JSContext* ctx, JSValueConst options, process::ExecOptions* opts) {
+bool ParseSignal(JSContext *ctx, JSValueConst options, process::ExecOptions *opts) {
     JSValue signal = JS_GetPropertyStr(ctx, options, "signal");
     if (JS_IsUndefined(signal) || JS_IsNull(signal)) {
         JS_FreeValue(ctx, signal);
@@ -563,16 +561,16 @@ bool ParseSignal(JSContext* ctx, JSValueConst options, process::ExecOptions* opt
     return true;
 }
 
-JSValue ProcExec(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+JSValue ProcExec(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
     if (argc < 1 || !JS_IsString(argv[0]))
         return JS_ThrowTypeError(ctx, "exec(command, options?) requires a command string");
-    Session* sess = boundary::quickjs::contextOpaque<Session>(ctx);
+    Session *sess = boundary::quickjs::contextOpaque<Session>(ctx);
     auto job = std::make_shared<ExecJob>();
     job->worker = sess->worker;
     job->session = sess;
     job->ctx = ctx;
     size_t clen = 0;
-    const char* c = JS_ToCStringLen(ctx, &clen, argv[0]);
+    const char *c = JS_ToCStringLen(ctx, &clen, argv[0]);
     if (!c) return JS_EXCEPTION;  // 转换抛出的异常透传
     job->command.assign(c, clen);
     JS_FreeCString(ctx, c);
@@ -580,7 +578,7 @@ JSValue ProcExec(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     if (argc > 1 && !JS_IsUndefined(argv[1]) && !JS_IsNull(argv[1])) {
         if (JS_IsString(argv[1])) {
             size_t wlen = 0;
-            const char* w = JS_ToCStringLen(ctx, &wlen, argv[1]);
+            const char *w = JS_ToCStringLen(ctx, &wlen, argv[1]);
             if (!w) return JS_EXCEPTION;
             job->opts.cwd.assign(w, wlen);
             JS_FreeCString(ctx, w);
@@ -588,7 +586,7 @@ JSValue ProcExec(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
             JSValue cwd = JS_GetPropertyStr(ctx, argv[1], "cwd");
             if (JS_IsString(cwd)) {
                 size_t wlen = 0;
-                const char* w = JS_ToCStringLen(ctx, &wlen, cwd);
+                const char *w = JS_ToCStringLen(ctx, &wlen, cwd);
                 if (!w) {
                     JS_FreeValue(ctx, cwd);
                     return JS_EXCEPTION;
@@ -615,9 +613,9 @@ JSValue ProcExec(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
             if (!ParseWritableRoots(ctx, argv[1], &job->opts)) return JS_EXCEPTION;
             if (!ParseSignal(ctx, argv[1], &job->opts)) return JS_EXCEPTION;
         } else {
-            return JS_ThrowTypeError(
-                ctx,
-                "exec: options must be a cwd string or {cwd?, timeoutMs?, writableRoots?, signal?}");
+            return JS_ThrowTypeError(ctx,
+                                     "exec: options must be a cwd string or {cwd?, timeoutMs?, "
+                                     "writableRoots?, signal?}");
         }
     }
 
@@ -627,7 +625,7 @@ JSValue ProcExec(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     if (!job->world)
         return JS_Throw(ctx, PlainError(ctx, "process.exec: no execution world provider"));
 
-    return BridgeAsync(ctx, [job](PendingPromise* pp) {
+    return BridgeAsync(ctx, [job](PendingPromise *pp) {
         job->pp = pp;
         job->worker->StreamBegin();  // 撑住事件循环直到 exec 落定（std::thread 非 uv 句柄）
         auto started = boundary::startThread([job] { job->Run(); });
@@ -639,11 +637,11 @@ JSValue ProcExec(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
 }
 
 // 平台写围栏可用性（诊断/自测用；不可用时带 writableRoots 的 exec 会 reject）。
-JSValue ProcSandboxAvailable(JSContext* ctx, JSValueConst, int, JSValueConst*) {
+JSValue ProcSandboxAvailable(JSContext *ctx, JSValueConst, int, JSValueConst *) {
     return JS_NewBool(ctx, process::SandboxConfinementAvailable());
 }
 
-int ProcessInit(JSContext* ctx, JSModuleDef* m) {
+int ProcessInit(JSContext *ctx, JSModuleDef *m) {
     JS_SetModuleExport(ctx, m, "exec", JS_NewCFunction(ctx, ProcExec, "exec", 2));
     JS_SetModuleExport(ctx, m, "spawn", JS_NewCFunction(ctx, ProcSpawn, "spawn", 2));
     JS_SetModuleExport(ctx, m, "sandboxAvailable",
@@ -653,15 +651,15 @@ int ProcessInit(JSContext* ctx, JSModuleDef* m) {
 
 }  // namespace
 
-void RegisterSpawnClass(JSRuntime* rt) {
+void RegisterSpawnClass(JSRuntime *rt) {
     JSClassDef def{};
     def.class_name = "ProcessHandle";
     def.finalizer = SpawnFinalizer;
     (void)RegisterRuntimeClass(rt, HarnessClassSlot::Spawn, &def);
 }
 
-JSModuleDef* LoadProcessModule(JSContext* ctx, const char* name) {
-    JSModuleDef* m = JS_NewCModule(ctx, name, ProcessInit);
+JSModuleDef *LoadProcessModule(JSContext *ctx, const char *name) {
+    JSModuleDef *m = JS_NewCModule(ctx, name, ProcessInit);
     if (!m) return nullptr;
     JS_AddModuleExport(ctx, m, "exec");
     JS_AddModuleExport(ctx, m, "spawn");

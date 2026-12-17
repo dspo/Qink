@@ -68,21 +68,20 @@ public:
     std::string start_span(std::string name, Attributes attributes = {},
                            std::string parent_span_id = {});
     // 结束 span：追加属性 + 状态；未知/已结束 id 返回 false。
-    bool end_span(std::string_view span_id, Attributes attributes = {},
-                  std::string status = "ok");
+    bool end_span(std::string_view span_id, Attributes attributes = {}, std::string status = "ok");
     // 结束全部未结束 span（会话异常收尾：agent loop 抛错/中断时不留悬空 span）。
     void end_open_spans(std::string status);
 
-    [[nodiscard]] const std::string& trace_id() const { return trace_id_; }
+    [[nodiscard]] const std::string &trace_id() const { return trace_id_; }
     // 活动栈顶 span（隐式父）；无活动 span → 空串。
     [[nodiscard]] std::string current_span_id() const;
     // 首个 span（会话根 "session"）id；供 session.destroy 显式挂根。
     [[nodiscard]] std::string root_span_id() const;
-    [[nodiscard]] const std::vector<Span>& spans() const { return spans_; }
+    [[nodiscard]] const std::vector<Span> &spans() const { return spans_; }
     [[nodiscard]] bool empty() const { return spans_.empty(); }
 
 private:
-    [[nodiscard]] Span* find(std::string_view span_id);
+    [[nodiscard]] Span *find(std::string_view span_id);
     // 已完成 span 保留上限：长会话（7×24 agent）不无界增长；超限先淘汰最早完成的 span
     // （未结束 span 永不淘汰，保证 end/write 语义）。
     static constexpr size_t kMaxRetainedSpans = 10000;
@@ -96,7 +95,7 @@ private:
 // counter（只增）/ gauge（瞬时值）/ histogram（固定桶 + count/sum/min/max）。
 class Metrics {
 public:
-    static Metrics& Instance();
+    static Metrics &Instance();
 
     // counter：n 缺省 1；负数按 0 处理（counter 单调）。
     void inc(std::string_view name, double n = 1.0);
@@ -129,7 +128,7 @@ private:
         bool has_value = false;
         std::vector<uint64_t> buckets;
     };
-    static void ObserveLocked(Histogram* h, double value);
+    static void ObserveLocked(Histogram *h, double value);
 
     mutable std::mutex mu_;
     std::map<std::string, double, std::less<>> counters_;
@@ -140,17 +139,17 @@ private:
 };
 
 // histogram 显式桶边界（毫秒语义，够覆盖 event_loop_lag / drain / bytecode load）。
-inline constexpr std::array<double, 12> kHistogramBounds{
-    1, 5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000};
+inline constexpr std::array<double, 12> kHistogramBounds{1,   5,   10,   25,   50,   100,
+                                                         250, 500, 1000, 2500, 5000, 10000};
 
 // ---- OTLP 兼容导出（手写 JSON，零依赖）----
 
 // 生成 OTLP/JSON 文档：resourceSpans（本会话 span 树）+ resourceMetrics（进程 metrics 快照）。
-[[nodiscard]] std::string BuildOtlpJson(const Tracer& tracer, std::string_view session_id);
+[[nodiscard]] std::string BuildOtlpJson(const Tracer &tracer, std::string_view session_id);
 
 // 追加一行 JSON 文档到 HARNESS_OTEL_FILE 指定的文件（flock 跨进程/线程安全；文件缺失则创建）。
 // 返回 false：未配置或 IO 失败。
-bool ExportTelemetryToConfiguredFile(const Tracer& tracer, std::string_view session_id);
+bool ExportTelemetryToConfiguredFile(const Tracer &tracer, std::string_view session_id);
 // 低层：追加到指定路径（open O_APPEND + flock + write + unlock）。
 [[nodiscard]] bool AppendTelemetryFile(std::string_view path, std::string_view document);
 // HARNESS_OTEL_FILE 值；空串 = 未配置。

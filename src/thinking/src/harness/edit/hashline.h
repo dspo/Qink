@@ -40,8 +40,7 @@ namespace harness::edit {
 
 // 写盘风格还原（edit.rs persist）：apply 只见 LF 行数组，落盘前恢复原文件的
 // BOM / CRLF 行尾 / 结尾换行，使每次编辑是最小内容增量而非全文件重排。
-[[nodiscard]] std::string Persist(std::string_view lf_text, bool crlf, bool bom,
-                                  bool trailing_nl);
+[[nodiscard]] std::string Persist(std::string_view lf_text, bool crlf, bool bom, bool trailing_nl);
 
 // ---- patch 模型（parser.rs CORE 子集）----
 
@@ -111,28 +110,28 @@ struct ApplyResult {
 // （行号不漂移）；消费区间（Swap/Del）重叠、插入点落入消费区间 → 报错
 // all-or-nothing。SWAP 体回声上下文的边界修剪（repair_boundaries）同 。
 [[nodiscard]] std::expected<ApplyResult, std::string> Apply(std::string_view lf_text,
-                                                            const std::vector<Op>& ops);
+                                                            const std::vector<Op> &ops);
 
 // ---- unified diff ----
 
 // 依据 ApplyResult 的出身表生成 unified diff（3 行上下文，`---/+++/<path>` 头，
 // `@@ -a,b +c,d @@` hunk 头）。出身表即实际变换，精确无启发式。
-[[nodiscard]] std::string UnifiedDiff(std::string_view old_lf, const ApplyResult& applied,
+[[nodiscard]] std::string UnifiedDiff(std::string_view old_lf, const ApplyResult &applied,
                                       std::string_view path);
 
 // ---- EditFile：读 → 验 tag → 应用 → 原子写 ----
 
 struct EditResult {
-    std::string new_tag;                 // 编辑后内容的 tag（模型下一次编辑的锚）
-    std::string diff;                    // unified diff（空串 = 无变化）
-    std::vector<std::string> warnings;   // parser 容错警告（透传给模型）
+    std::string new_tag;                // 编辑后内容的 tag（模型下一次编辑的锚）
+    std::string diff;                   // unified diff（空串 = 无变化）
+    std::vector<std::string> warnings;  // parser 容错警告（透传给模型）
 };
 
 // 单文件 hashline 编辑：读原始字节 → 逐 section 校验 tag（不匹配 → stale 错误，
 // 文案区分「漂移」与「本会话从未铸造」）→ 应用 → Persist 风格还原 → 原子写
 // （jsonl::WriteAtomic：同目录临时文件 + fsync + rename）。全量校验通过才写。
 // patch 的 section path 仅作展示；落盘文件以 path 参数为准（engine:edit 契约）。
-[[nodiscard]] std::expected<EditResult, std::string> EditFile(const std::string& path,
+[[nodiscard]] std::expected<EditResult, std::string> EditFile(const std::string &path,
                                                               std::string_view patch);
 
 // ---- tag 出身登记（进程局部，区分「漂移」与「从未铸造」）----

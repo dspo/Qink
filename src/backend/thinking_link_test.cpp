@@ -3,8 +3,6 @@
 // GUI）；fixtures 为确定性回声/洪水/围栏/粘滞入口（thinking_tests/fixtures/，零网
 // 络零 LLM），echo.js 经 harness_qbc_compile 产出 .qbc 做双态事件序列对照。
 // 验证：ctest -R thinking_link 或 ./build/thinking_link_test。
-#include "ThinkingLink.h"
-
 #include <QCoreApplication>
 #include <QDir>
 #include <QElapsedTimer>
@@ -16,11 +14,12 @@
 #include <QTimer>
 #include <QVariantList>
 #include <QVariantMap>
-
 #include <cstdio>
 #include <functional>
 #include <utility>
 #include <vector>
+
+#include "ThinkingLink.h"
 
 #ifndef STEER_THINKING_BUSINESS_ENTRY
 #define STEER_THINKING_BUSINESS_ENTRY ""
@@ -81,10 +80,10 @@ public:
                 });
         connect(&link, &ThinkingLink::modelsReady, this,
                 [this](const QVariantList &list) { modelLists.append(list); });
-        connect(&link, &ThinkingLink::stateChanged, this,
-                [this](bool busy, bool unread, bool failed) {
-                    states.append(QVariantMap{{"busy", busy}, {"unread", unread}, {"failed", failed}});
-                });
+        connect(
+            &link, &ThinkingLink::stateChanged, this, [this](bool busy, bool unread, bool failed) {
+                states.append(QVariantMap{{"busy", busy}, {"unread", unread}, {"failed", failed}});
+            });
     }
     void Reset() {
         steps.clear();
@@ -155,14 +154,11 @@ QString SessionPath(const QString &root, const QString &id) {
 void MakeTree(const QString &root) {
     QDir().mkpath(root + QStringLiteral("/sub"));
     QFile a1(root + QStringLiteral("/a1.txt"));
-    if (!a1.open(QIODevice::WriteOnly | QIODevice::Truncate))
-        qFatal("MakeTree: open a1 failed");
+    if (!a1.open(QIODevice::WriteOnly | QIODevice::Truncate)) qFatal("MakeTree: open a1 failed");
     QFile a2(root + QStringLiteral("/a2.txt"));
-    if (!a2.open(QIODevice::WriteOnly | QIODevice::Truncate))
-        qFatal("MakeTree: open a2 failed");
+    if (!a2.open(QIODevice::WriteOnly | QIODevice::Truncate)) qFatal("MakeTree: open a2 failed");
     QFile b1(root + QStringLiteral("/sub/b1.txt"));
-    if (!b1.open(QIODevice::WriteOnly | QIODevice::Truncate))
-        qFatal("MakeTree: open b1 failed");
+    if (!b1.open(QIODevice::WriteOnly | QIODevice::Truncate)) qFatal("MakeTree: open b1 failed");
 }
 
 // ⓪ 会话目录首建（真机审查回归）：root 下无 .steer/thinking/sessions 时 open
@@ -246,8 +242,8 @@ void ScenarioEchoAndRecovery(const QString &entry) {
         // 语义比较（快照经 QVariant 往返，键序与原始 JSONL 行可能重排）。
         QVariantMap withoutSeq = e;
         withoutSeq.remove(QStringLiteral("rowSeq"));
-        const QJsonDocument lineDoc = QJsonDocument::fromJson(
-            lines[static_cast<qsizetype>(i)].toUtf8());
+        const QJsonDocument lineDoc =
+            QJsonDocument::fromJson(lines[static_cast<qsizetype>(i)].toUtf8());
         if (lineDoc.object().toVariantMap() != withoutSeq) rowsMatch = false;
     }
     Check(rowsMatch, "recovery.snapshot_matches_jsonl");
@@ -376,7 +372,8 @@ void ScenarioMultiSessionRootFence(const QString &entry) {
 
 // ⑤ HotReload drain（item 4）：在途会话先 drain（自然落定）再切入口代际；新会话
 // 首事件携新代际标记；旧会话事件不串代。强释分支：stubborn 入口永不落定 → 有界强释。
-void ScenarioHotReloadDrain(const QString &entryA, const QString &entryV2, const QString &stubborn) {
+void ScenarioHotReloadDrain(const QString &entryA, const QString &entryV2,
+                            const QString &stubborn) {
     QTemporaryDir dir;
     const QString root = dir.path();
     LinkHarness h;
@@ -445,7 +442,8 @@ void ScenarioCommands(const QString &businessEntry) {
     Check(WaitFor([&] { return h.commandLists.size() >= 2; }, 15000), "commands.business_reply");
     if (h.commandLists.size() >= 2) {
         QStringList merged;
-        for (const QVariant &c : h.commandLists.back()) merged << c.toMap().value("name").toString();
+        for (const QVariant &c : h.commandLists.back())
+            merged << c.toMap().value("name").toString();
         // 合并面 = 本地五条 ∪ 业务广告（compact/model/fork 已在本地 → 并集仍五条；
         // 业务回执链路 get_commands → commands 事件 → 合并去重必须打通）。
         Check(merged.join(',') == "compact,model,fork,rename,export", "commands.merged_dedup");
@@ -501,8 +499,7 @@ void ScenarioQueue(const QString &businessEntry) {
     h.link.open(QString(), root);
     h.link.requestQueue();
     Check(WaitFor([&] { return queueLists.size() >= 1; }, 15000), "queue.idle_snapshot_reply");
-    if (!queueLists.isEmpty())
-        Check(queueLists.back().isEmpty(), "queue.idle_items_empty");
+    if (!queueLists.isEmpty()) Check(queueLists.back().isEmpty(), "queue.idle_items_empty");
     h.link.queueEdit(QStringLiteral("q1"), QStringLiteral("x"));
     h.link.queueRemove(QStringLiteral("q1"));
     Settle(800);
@@ -557,14 +554,16 @@ void ScenarioSetEffort(const QString &businessEntry) {
 
     // 翻回 off：合法档双向（off 是合法档位而非「未设」），命令再次发射。
     h.link.setEffort(QStringLiteral("off"));
-    Check(h.link.effort() == QStringLiteral("off") && effortSignals == 2,
-          "effort.flip_back_off");
-    Check(WaitFor([&] {
-        int n = 0;
-        for (const Step &s : h.steps)
-            if (s.type == "effort_changed") ++n;
-        return n >= 2;
-    }, 15000), "effort.off_command_reaches_business");
+    Check(h.link.effort() == QStringLiteral("off") && effortSignals == 2, "effort.flip_back_off");
+    Check(WaitFor(
+              [&] {
+                  int n = 0;
+                  for (const Step &s : h.steps)
+                      if (s.type == "effort_changed") ++n;
+                  return n >= 2;
+              },
+              15000),
+          "effort.off_command_reaches_business");
 
     h.link.close();
     WaitFor([&] { return h.link.activeSessions() == 0; }, 15000);
@@ -662,7 +661,8 @@ int main(int argc, char **argv) {
         bool parity = jsSteps.size() == qbcSteps.size() && !qbcSteps.empty();
         if (parity) {
             for (size_t i = 0; i < jsSteps.size(); ++i)
-                if (jsSteps[i].type != qbcSteps[i].type || jsSteps[i].payload != qbcSteps[i].payload)
+                if (jsSteps[i].type != qbcSteps[i].type ||
+                    jsSteps[i].payload != qbcSteps[i].payload)
                     parity = false;
         }
         Check(parity, "qbc_parity.event_sequences_identical");
@@ -695,8 +695,7 @@ int main(int argc, char **argv) {
         if (QFile::exists(realModels)) {
             LinkHarness h;
             h.link.requestModels();
-            Check(WaitFor([&] { return !h.modelLists.isEmpty(); }, 5000),
-                  "real_pi_models.ready");
+            Check(WaitFor([&] { return !h.modelLists.isEmpty(); }, 5000), "real_pi_models.ready");
             Check(!h.modelLists.isEmpty() && !h.modelLists.front().isEmpty(),
                   "real_pi_models.nonempty");
         } else {

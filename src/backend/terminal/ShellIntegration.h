@@ -7,7 +7,6 @@
 
 #include <QString>
 #include <QStringList>
-
 #include <optional>
 #include <vector>
 
@@ -15,8 +14,7 @@ namespace ShellIntegration {
 
 enum class Shell { Pwsh, PowerShell, Cmd, GitBash, Wsl };
 
-struct Launch
-{
+struct Launch {
     QString command;
     QStringList args;
 };
@@ -43,6 +41,6 @@ bool isConfigured(const QString &marksJsonPath, Shell shell);
 
 // 在已有 argv 上应用 marks 注入（返回是否改写了 command/args）
 bool applyToLaunch(QString *program, QStringList *args, const QString &dataDir,
-    const std::vector<Shell> &marks);
+                   const std::vector<Shell> &marks);
 
-} // namespace ShellIntegration
+}  // namespace ShellIntegration

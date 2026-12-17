@@ -5,7 +5,6 @@
 #include <QString>
 #include <QStringList>
 #include <QVariantMap>
-
 #include <atomic>
 #include <condition_variable>
 #include <mutex>
@@ -50,9 +49,8 @@ public:
     // 能力契约）、COLORTERM=truecolor。args 供 `sh -c "…"` 类脚手架与测试
     // 用；终端页签的真实场景是交互式 shell，传默认空表。成功发 started()，
     // 失败发 failed(reason)，只发其一。
-    Q_INVOKABLE void start(const QString &shellPath, const QString &cwd,
-                           const QVariantMap &env, int cols, int rows,
-                           const QStringList &args = {});
+    Q_INVOKABLE void start(const QString &shellPath, const QString &cwd, const QVariantMap &env,
+                           int cols, int rows, const QStringList &args = {});
 
     // 用户输入 → master / 输入管道。同步写（薄层不做异步写队列）；
     // 未运行时静默丢弃。
@@ -90,19 +88,18 @@ signals:
 private:
     // 平台实现分册：PtyPosix.cpp（Q_OS_UNIX）/ PtyConPty.cpp（Q_OS_WIN）。
     // spawnProcess 返回空串表示成功，否则是给 failed() 的原因文本。
-    QString spawnProcess(const QString &shellPath, const QStringList &args,
-                         const QString &cwd, const QVariantMap &env,
-                         int cols, int rows);
+    QString spawnProcess(const QString &shellPath, const QStringList &args, const QString &cwd,
+                         const QVariantMap &env, int cols, int rows);
     bool writePlatform(const QByteArray &data);
     void resizePlatform(int cols, int rows);
-    void readerLoop();        // 读线程主体：阻塞读 → appendOutput
-    void reapAndPostExit();   // 读线程收尾：等进程退出 → deliverExit
-    void escalate(int stage); // Unix 终止升级：0=SIGHUP 1=组TERM 2=组KILL
-    void pollForegroundCommand(); // Unix 前台追踪一拍（PtyPosix.cpp；Windows 分册空实现）
+    void readerLoop();             // 读线程主体：阻塞读 → appendOutput
+    void reapAndPostExit();        // 读线程收尾：等进程退出 → deliverExit
+    void escalate(int stage);      // Unix 终止升级：0=SIGHUP 1=组TERM 2=组KILL
+    void pollForegroundCommand();  // Unix 前台追踪一拍（PtyPosix.cpp；Windows 分册空实现）
     void closeMaster();
-    void shutdownSync();              // 析构兜底：join 读线程 + 有界强杀
-    void teardownConPty(int graceMs); // Windows 五步销毁（顺序即防死锁）
-    void pollProcessExit();           // Windows 自然退出轮询
+    void shutdownSync();               // 析构兜底：join 读线程 + 有界强杀
+    void teardownConPty(int graceMs);  // Windows 五步销毁（顺序即防死锁）
+    void pollProcessExit();            // Windows 自然退出轮询
 
     // 读线程 → GUI 线程：追加进累积缓冲；「无在途通知」false→true 时投一次
     // drain；缓冲超软上限（kPendingSoftCapBytes，4MB）则读线程在条件变量上
@@ -118,13 +115,14 @@ private Q_SLOTS:
 private:
     void deliverExit(int code);
 
-    std::thread m_reader;                 // 每 PTY 一个阻塞读线程（§8）
-    std::atomic_bool m_stop{false};       // 析构兜底的停机旗（读线程轮询）
-    std::atomic_bool m_exitPosted{false}; // exited 只发一次的闸
-    mutable std::mutex m_mutex;           // 保护下面两项（读线程 ↔ GUI drain）
-    QByteArray m_pending;                 // 累积缓冲（互斥锁保护；软上限见 appendOutput）
-    std::condition_variable m_spaceCondition; // 缓冲超软上限时读线程在此等 pumpOutput 腾空间（背压第二道闸）
-    bool m_notifyQueued = false;          // 「无在途通知」标志（§5.2 单飞）
+    std::thread m_reader;                  // 每 PTY 一个阻塞读线程（§8）
+    std::atomic_bool m_stop{false};        // 析构兜底的停机旗（读线程轮询）
+    std::atomic_bool m_exitPosted{false};  // exited 只发一次的闸
+    mutable std::mutex m_mutex;            // 保护下面两项（读线程 ↔ GUI drain）
+    QByteArray m_pending;                  // 累积缓冲（互斥锁保护；软上限见 appendOutput）
+    std::condition_variable
+        m_spaceCondition;         // 缓冲超软上限时读线程在此等 pumpOutput 腾空间（背压第二道闸）
+    bool m_notifyQueued = false;  // 「无在途通知」标志（§5.2 单飞）
 
     // 以下仅 GUI 线程触达，无锁
     bool m_running = false;
@@ -134,19 +132,19 @@ private:
     qint64 m_pid = -1;
 #if defined(Q_OS_WIN)
     // Windows 句柄以 void* 持有，头文件不引入 windows.h
-    void *m_pcon = nullptr;     // HPCON
-    void *m_inWrite = nullptr;  // 应用→ConPTY 输入写端（销毁第①步关）
-    void *m_outRead = nullptr;  // ConPTY→应用输出读端（读线程持有）
-    void *m_outWrite = nullptr; // 输出写端的应用副本（销毁第③步显式关，§4.4）
-    void *m_process = nullptr;  // hProcess
-    void *m_thread = nullptr;   // hThread
-    void *m_job = nullptr;      // Job Object（销毁第⑤步关句柄即杀树）
-    void *m_attrList = nullptr; // PROC_THREAD_ATTRIBUTE_LIST（第⑤步释放）
+    void *m_pcon = nullptr;      // HPCON
+    void *m_inWrite = nullptr;   // 应用→ConPTY 输入写端（销毁第①步关）
+    void *m_outRead = nullptr;   // ConPTY→应用输出读端（读线程持有）
+    void *m_outWrite = nullptr;  // 输出写端的应用副本（销毁第③步显式关，§4.4）
+    void *m_process = nullptr;   // hProcess
+    void *m_thread = nullptr;    // hThread
+    void *m_job = nullptr;       // Job Object（销毁第⑤步关句柄即杀树）
+    void *m_attrList = nullptr;  // PROC_THREAD_ATTRIBUTE_LIST（第⑤步释放）
     // ConPTY 的输出管道不因子进程退出而关（conhost 还活着），自然退出靠
     // GUI 线程低频轮询进程句柄发现，随后走五步收尾
     QTimer *m_exitPoll = nullptr;
 #else
-    int m_masterFd = -1; // pty master（CLOEXEC；读线程 poll，销毁时关）
+    int m_masterFd = -1;  // pty master（CLOEXEC；读线程 poll，销毁时关）
     // 前台命令追踪（#5，仅 Unix）：GUI 线程低频轮询表 + 最近一次上报的
     // 命令名（变化才发信号，300ms 一拍不刷队列）。仅 running 时跑
     QTimer *m_foregroundPoll = nullptr;

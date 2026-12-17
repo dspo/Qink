@@ -1,13 +1,14 @@
 #pragma once
 
-#include "SidecarProcess.h"
+#include <QtQml/qqml.h>
 
 #include <QByteArray>
 #include <QObject>
 #include <QPointer>
 #include <QString>
 #include <QVariantMap>
-#include <QtQml/qqml.h>
+
+#include "SidecarProcess.h"
 
 namespace steer::plugin {
 
@@ -148,17 +149,17 @@ private:
 
     QPointer<SidecarProcess> m_process;
     QString m_address;
-    bool m_registered = false;       // 当前地址已在进程的频道表里
+    bool m_registered = false;  // 当前地址已在进程的频道表里
     bool m_established = false;
-    bool m_deleteOnClose = false;    // 命令式建的（父为进程句柄）：close 后 deleteLater
-    bool m_closing = false;          // close 已发、等 ack（或等进程事件收口）
-    bool m_forceSent = false;        // 关闭中已重发过 graceMs 0 的强制 close（只发一次）
-    QVariantMap m_openParams;        // 上次 channel.open 的参数（establish 省略参数时复用）
-    QString m_state;                 // sidecar 最近报告的状态（封闭词汇）
-    QVariantMap m_stateData;         // 最近一份状态随附数据（不透明）
-    qint64 m_lastActiveAt = 0;       // 随状态报告的最近活动时刻（未报为 0）
-    QString m_summary;               // 随状态报告的人话（可空）
+    bool m_deleteOnClose = false;  // 命令式建的（父为进程句柄）：close 后 deleteLater
+    bool m_closing = false;        // close 已发、等 ack（或等进程事件收口）
+    bool m_forceSent = false;      // 关闭中已重发过 graceMs 0 的强制 close（只发一次）
+    QVariantMap m_openParams;      // 上次 channel.open 的参数（establish 省略参数时复用）
+    QString m_state;               // sidecar 最近报告的状态（封闭词汇）
+    QVariantMap m_stateData;       // 最近一份状态随附数据（不透明）
+    qint64 m_lastActiveAt = 0;     // 随状态报告的最近活动时刻（未报为 0）
+    QString m_summary;             // 随状态报告的人话（可空）
     QJSValue m_filter;
 };
 
-} // namespace steer::plugin
+}  // namespace steer::plugin

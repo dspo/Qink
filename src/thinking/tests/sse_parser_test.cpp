@@ -10,15 +10,15 @@
 using namespace harness::llm;
 
 static int g_fail = 0;
-static void Check(bool cond, const char* name) {
+static void Check(bool cond, const char *name) {
     std::printf("%s %s\n", cond ? "PASS" : "FAIL", name);
     if (!cond) ++g_fail;
 }
 
 // 帧序列转储（半包/粘包等价性比较用）。
-static std::string Dump(const std::vector<SseFrame>& frames) {
+static std::string Dump(const std::vector<SseFrame> &frames) {
     std::string s;
-    for (const auto& f : frames) {
+    for (const auto &f : frames) {
         s += f.event;
         s += "|";
         s += f.data;
@@ -38,7 +38,7 @@ static std::vector<SseFrame> ParseSliced(std::string_view s, size_t slice) {
     return frames;
 }
 
-static const char* kMixedEolSse =
+static const char *kMixedEolSse =
     "event: message_start\r\n"
     "data: {\"type\":\"message_start\"}\r\n"
     "\r\n"

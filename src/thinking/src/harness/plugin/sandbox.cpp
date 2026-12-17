@@ -49,7 +49,7 @@ constexpr std::uint64_t kAddressSpaceHeadroom = 64 * kMebibyte;
 // wall_ms 是单次执行片配额；RLIMIT_CPU 是进程累计 CPU，故加宽裕量，避免正常
 // 多调用插件被误杀，同时仍给死循环一个独立于 InterruptHandler 的 OS 兜底。
 constexpr std::uint64_t kCpuGraceSeconds = 5;
-constexpr std::uint64_t kNoFileLimit = 64;   // IPC fd + source + stdio + qjs 足够
+constexpr std::uint64_t kNoFileLimit = 64;               // IPC fd + source + stdio + qjs 足够
 constexpr std::uint64_t kFileSizeLimit = 1 * kMebibyte;  // 插件无 fs 能力，只留诊断余量
 // 宿主自身 1 个；fork/clone 一律 EAGAIN。Linux 的 RLIMIT_NPROC 把线程也计入，
 // 而宿主设计为单线程（无 std::thread/jthread），故 1 安全且能硬阻断进程派生。
@@ -60,19 +60,19 @@ constexpr std::uint64_t kProcessLimit = 1;
 [[nodiscard]] SandboxLimitStatus ApplyLimit(int resource, std::uint64_t target) {
     SandboxLimitStatus status;
     status.target = target;
-    struct rlimit current {};
+    struct rlimit current{};
     if (::getrlimit(resource, &current) != 0) {
         status.error = std::format("getrlimit: {}", std::strerror(errno));
         return status;
     }
     rlim_t next = static_cast<rlim_t>(target);
     if (current.rlim_max != RLIM_INFINITY && next > current.rlim_max) next = current.rlim_max;
-    const struct rlimit desired {next, next};
+    const struct rlimit desired{next, next};
     if (::setrlimit(resource, &desired) != 0) {
         status.error = std::format("setrlimit: {}", std::strerror(errno));
         return status;
     }
-    struct rlimit applied {};
+    struct rlimit applied{};
     if (::getrlimit(resource, &applied) != 0 || applied.rlim_cur != next) {
         status.error = "limit not enforced after setrlimit";
         return status;
@@ -82,7 +82,7 @@ constexpr std::uint64_t kProcessLimit = 1;
     return status;
 }
 
-void LogLimitFailure(const char* name, const SandboxLimitStatus& status) {
+void LogLimitFailure(const char *name, const SandboxLimitStatus &status) {
     if (status.applied) return;
     std::fprintf(stderr, "[plugin-host] sandbox: %s not applied (target=%llu): %s\n", name,
                  static_cast<unsigned long long>(status.target), status.error.c_str());
@@ -99,12 +99,12 @@ struct PlatformOutcome {
 // 等未归类操作由 seatbelt 放行（实测 malloc/pthread_create/socketpair 均可用）。
 // 宿主在读入入口源码之后才调用，所以 profile 不需要任何 file-read 例外。
 [[nodiscard]] PlatformOutcome ApplyMacosSeatbelt() {
-    static constexpr const char* kProfile =
+    static constexpr const char *kProfile =
         "(version 1)\n"
         "(deny default)\n"
         "(allow sysctl-read)\n"
         "(allow process-info* (target self))\n";
-    char* error = nullptr;
+    char *error = nullptr;
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
     const int rc = ::sandbox_init(kProfile, 0, &error);
@@ -114,14 +114,13 @@ struct PlatformOutcome {
         ::sandbox_free_error(error);
     }
 #pragma clang diagnostic pop
-    if (rc != 0)
-        return {"macos-seatbelt", false, detail.empty() ? "sandbox_init failed" : detail};
+    if (rc != 0) return {"macos-seatbelt", false, detail.empty() ? "sandbox_init failed" : detail};
     return {"macos-seatbelt", true, {}};
 }
 #endif
 
 #if defined(__linux__)
-[[nodiscard]] bool SetNoNewPrivs(std::string* error) {
+[[nodiscard]] bool SetNoNewPrivs(std::string *error) {
     if (::prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) {
         *error = std::format("prctl(PR_SET_NO_NEW_PRIVS): {}", std::strerror(errno));
         return false;
@@ -134,28 +133,26 @@ struct PlatformOutcome {
 [[nodiscard]] std::string ApplyLandlock() {
 #if defined(HARNESS_PLUGIN_HAS_LANDLOCK_HEADER) && defined(__NR_landlock_create_ruleset) && \
     defined(__NR_landlock_restrict_self)
-    const long abi = ::syscall(__NR_landlock_create_ruleset, nullptr, 0,
-                               LANDLOCK_CREATE_RULESET_VERSION);
+    const long abi =
+        ::syscall(__NR_landlock_create_ruleset, nullptr, 0, LANDLOCK_CREATE_RULESET_VERSION);
     if (abi < 1) {
-        return std::format("landlock unavailable: {}",
-                           abi < 0 ? std::strerror(errno) : "no ABI");
+        return std::format("landlock unavailable: {}", abi < 0 ? std::strerror(errno) : "no ABI");
     }
-    std::uint64_t handled = LANDLOCK_ACCESS_FS_EXECUTE | LANDLOCK_ACCESS_FS_WRITE_FILE |
-                            LANDLOCK_ACCESS_FS_REMOVE_DIR |
-                            LANDLOCK_ACCESS_FS_REMOVE_FILE | LANDLOCK_ACCESS_FS_MAKE_CHAR |
-                            LANDLOCK_ACCESS_FS_MAKE_DIR | LANDLOCK_ACCESS_FS_MAKE_REG |
-                            LANDLOCK_ACCESS_FS_MAKE_SOCK | LANDLOCK_ACCESS_FS_MAKE_FIFO |
-                            LANDLOCK_ACCESS_FS_MAKE_BLOCK | LANDLOCK_ACCESS_FS_MAKE_SYM;
+    std::uint64_t handled =
+        LANDLOCK_ACCESS_FS_EXECUTE | LANDLOCK_ACCESS_FS_WRITE_FILE | LANDLOCK_ACCESS_FS_REMOVE_DIR |
+        LANDLOCK_ACCESS_FS_REMOVE_FILE | LANDLOCK_ACCESS_FS_MAKE_CHAR |
+        LANDLOCK_ACCESS_FS_MAKE_DIR | LANDLOCK_ACCESS_FS_MAKE_REG | LANDLOCK_ACCESS_FS_MAKE_SOCK |
+        LANDLOCK_ACCESS_FS_MAKE_FIFO | LANDLOCK_ACCESS_FS_MAKE_BLOCK | LANDLOCK_ACCESS_FS_MAKE_SYM;
 #ifdef LANDLOCK_ACCESS_FS_REFER
     if (abi >= 2) handled |= LANDLOCK_ACCESS_FS_REFER;
 #endif
 #ifdef LANDLOCK_ACCESS_FS_TRUNCATE
     if (abi >= 3) handled |= LANDLOCK_ACCESS_FS_TRUNCATE;
 #endif
-    struct landlock_ruleset_attr attr {};
+    struct landlock_ruleset_attr attr{};
     attr.handled_access_fs = handled;
-    const int ruleset = static_cast<int>(
-        ::syscall(__NR_landlock_create_ruleset, &attr, sizeof(attr), 0));
+    const int ruleset =
+        static_cast<int>(::syscall(__NR_landlock_create_ruleset, &attr, sizeof(attr), 0));
     if (ruleset < 0) {
         return std::format("landlock_create_ruleset: {}", std::strerror(errno));
     }
@@ -197,12 +194,28 @@ struct PlatformOutcome {
                                static_cast<std::uint32_t>(offsetof(struct seccomp_data, nr))));
     const std::initializer_list<int> kAllowed = {
         // IPC（socketpair 已建立，仅剩读写）+ stdio 诊断
-        __NR_read, __NR_write, __NR_readv, __NR_writev, __NR_close, __NR_lseek, __NR_fstat,
+        __NR_read,
+        __NR_write,
+        __NR_readv,
+        __NR_writev,
+        __NR_close,
+        __NR_lseek,
+        __NR_fstat,
         // 内存 / 运行时
-        __NR_mmap, __NR_munmap, __NR_mprotect, __NR_mremap, __NR_madvise, __NR_brk,
-        __NR_membarrier, __NR_futex, __NR_sched_yield, __NR_sched_getaffinity,
+        __NR_mmap,
+        __NR_munmap,
+        __NR_mprotect,
+        __NR_mremap,
+        __NR_madvise,
+        __NR_brk,
+        __NR_membarrier,
+        __NR_futex,
+        __NR_sched_yield,
+        __NR_sched_getaffinity,
         // 时钟（InterruptHandler 的 deadline 依赖 steady_clock）
-        __NR_clock_gettime, __NR_clock_nanosleep, __NR_nanosleep,
+        __NR_clock_gettime,
+        __NR_clock_nanosleep,
+        __NR_nanosleep,
 #ifdef __NR_gettimeofday
         __NR_gettimeofday,
 #endif
@@ -210,25 +223,32 @@ struct PlatformOutcome {
         __NR_time,
 #endif
         // 信号（libc/C++ 运行时内部使用；不构成越权面）
-        __NR_rt_sigaction, __NR_rt_sigprocmask, __NR_rt_sigreturn, __NR_sigaltstack,
+        __NR_rt_sigaction,
+        __NR_rt_sigprocmask,
+        __NR_rt_sigreturn,
+        __NR_sigaltstack,
         // 身份只读 + 随机数（quickjs 运行时可能需要）
-        __NR_getpid, __NR_gettid, __NR_getuid, __NR_geteuid, __NR_getgid, __NR_getegid,
+        __NR_getpid,
+        __NR_gettid,
+        __NR_getuid,
+        __NR_geteuid,
+        __NR_getgid,
+        __NR_getegid,
         __NR_getrandom,
         // 退出
-        __NR_exit, __NR_exit_group, __NR_restart_syscall,
+        __NR_exit,
+        __NR_exit_group,
+        __NR_restart_syscall,
     };
     for (const int number : kAllowed) {
         program.push_back(
             BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, static_cast<std::uint32_t>(number), 0, 1));
         program.push_back(BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW));
     }
-    program.push_back(
-        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | (EPERM & SECCOMP_RET_DATA)));
+    program.push_back(BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | (EPERM & SECCOMP_RET_DATA)));
     if (program.size() > std::numeric_limits<unsigned short>::max())
         return "seccomp program too large";
-    struct sock_fprog filter {
-        static_cast<unsigned short>(program.size()), program.data()
-    };
+    struct sock_fprog filter{static_cast<unsigned short>(program.size()), program.data()};
     if (::prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &filter) != 0) {
         return std::format("prctl(PR_SET_SECCOMP): {}", std::strerror(errno));
     }
@@ -246,7 +266,7 @@ struct PlatformOutcome {
         outcome.error = std::move(no_new_privs_error);
         return outcome;
     }
-    const std::string landlock_error = ApplyLandlock();   // 空 = 成功
+    const std::string landlock_error = ApplyLandlock();      // 空 = 成功
     const std::string seccomp_error = ApplySeccompFilter();  // 空 = 成功
     if (seccomp_error.empty() && landlock_error.empty()) {
         return {"linux-seccomp+landlock", true, {}};
@@ -271,7 +291,7 @@ struct PlatformOutcome {
 #endif
 }
 
-[[nodiscard]] JsonValue LimitJson(const SandboxLimitStatus& status) {
+[[nodiscard]] JsonValue LimitJson(const SandboxLimitStatus &status) {
     JsonValue value;
     value.Set("target", JsonValue(static_cast<double>(status.target)));
     value.Set("applied", JsonValue(status.applied));
@@ -307,8 +327,7 @@ PluginSandboxReport ApplySandbox(std::uint64_t memory_mb, std::uint64_t wall_ms)
     PluginSandboxReport report;
     report.memory_mb = memory_mb;
     report.wall_ms = wall_ms;
-    const std::uint64_t cpu_seconds =
-        std::max<std::uint64_t>(1, wall_ms / 1000 + kCpuGraceSeconds);
+    const std::uint64_t cpu_seconds = std::max<std::uint64_t>(1, wall_ms / 1000 + kCpuGraceSeconds);
     const std::uint64_t address_space_bytes = memory_mb * kMebibyte + kAddressSpaceHeadroom;
 
     report.cpu = ApplyLimit(RLIMIT_CPU, cpu_seconds);

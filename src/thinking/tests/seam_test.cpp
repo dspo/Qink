@@ -7,10 +7,6 @@
 //  - 运行期热替换 provider 立即对新调用生效（同一 Engine 存活期间）；
 //  - 多线程 Resolve 稳定解析到 active provider；
 //  - 恢复 Local provider 后真实 fs 绑定行为正常（写/读/删回环）。
-#include "harness/exec_world.h"
-#include "harness/exec_world_local.h"
-#include "harness/harness.h"
-
 #include <unistd.h>
 
 #include <atomic>
@@ -24,6 +20,10 @@
 #include <utility>
 #include <vector>
 
+#include "harness/exec_world.h"
+#include "harness/exec_world_local.h"
+#include "harness/harness.h"
+
 namespace fs = std::filesystem;
 using harness::Engine;
 using harness::ExecutionWorld;
@@ -31,18 +31,18 @@ using harness::fs::DirEntry;
 using harness::fs::FileInfo;
 using harness::process::ExecOptions;
 using harness::process::ExecResult;
-using harness::process::SpawnOptions;
 using harness::process::SpawnedProcess;
+using harness::process::SpawnOptions;
 
 static int g_fail = 0;
-static void Check(bool cond, const char* name) {
+static void Check(bool cond, const char *name) {
     std::printf("%s %s\n", cond ? "PASS" : "FAIL", name);
     if (!cond) ++g_fail;
 }
 
-static bool HasEvent(const harness::RunResult& r, const std::string& type,
-                     const std::string& substr) {
-    for (const auto& [t, p] : r.events)
+static bool HasEvent(const harness::RunResult &r, const std::string &type,
+                     const std::string &substr) {
+    for (const auto &[t, p] : r.events)
         if (t == type && p.find(substr) != std::string::npos) return true;
     return false;
 }
@@ -53,19 +53,19 @@ class RecordingWorld final : public ExecutionWorld {
 public:
     explicit RecordingWorld(std::string tag) : tag_(std::move(tag)) {}
 
-    std::expected<std::string, std::string> ReadFile(const std::string& path, std::int64_t,
+    std::expected<std::string, std::string> ReadFile(const std::string &path, std::int64_t,
                                                      std::int64_t) override {
         read_file_calls.fetch_add(1, std::memory_order_relaxed);
         return tag_ + ":read:" + path;
     }
 
-    std::expected<std::vector<std::uint8_t>, std::string> ReadBytes(const std::string&,
+    std::expected<std::vector<std::uint8_t>, std::string> ReadBytes(const std::string &,
                                                                     std::size_t) override {
         read_bytes_calls.fetch_add(1, std::memory_order_relaxed);
         return std::vector<std::uint8_t>{0x53, 0x50, 0x59};  // "SPY"
     }
 
-    std::expected<void, std::string> WriteFile(const std::string& path,
+    std::expected<void, std::string> WriteFile(const std::string &path,
                                                std::string_view content) override {
         write_file_calls.fetch_add(1, std::memory_order_relaxed);
         write_path = path;
@@ -73,40 +73,39 @@ public:
         return {};
     }
 
-    std::expected<FileInfo, std::string> FileInfoOf(const std::string&) override {
+    std::expected<FileInfo, std::string> FileInfoOf(const std::string &) override {
         file_info_calls.fetch_add(1, std::memory_order_relaxed);
         return FileInfo{.size = 11, .mtime_ms = 123, .is_dir = false, .is_file = true};
     }
 
-    std::expected<std::vector<DirEntry>, std::string> ListDir(const std::string&) override {
+    std::expected<std::vector<DirEntry>, std::string> ListDir(const std::string &) override {
         list_dir_calls.fetch_add(1, std::memory_order_relaxed);
         return std::vector<DirEntry>{
             DirEntry{.name = tag_ + "-entry", .info = FileInfo{.size = 1, .is_file = true}}};
     }
 
-    std::expected<bool, std::string> CreateDir(const std::string&) override {
+    std::expected<bool, std::string> CreateDir(const std::string &) override {
         create_dir_calls.fetch_add(1, std::memory_order_relaxed);
         return true;
     }
 
-    std::expected<void, std::string> Remove(const std::string&) override {
+    std::expected<void, std::string> Remove(const std::string &) override {
         remove_calls.fetch_add(1, std::memory_order_relaxed);
         return {};
     }
 
-    std::expected<std::string, std::string> AbsolutePath(const std::string& path) override {
+    std::expected<std::string, std::string> AbsolutePath(const std::string &path) override {
         absolute_path_calls.fetch_add(1, std::memory_order_relaxed);
         return tag_ + ":abs:" + path;
     }
 
-    std::expected<ExecResult, std::string> Exec(const std::string&,
-                                                const ExecOptions&) override {
+    std::expected<ExecResult, std::string> Exec(const std::string &, const ExecOptions &) override {
         exec_calls.fetch_add(1, std::memory_order_relaxed);
         return ExecResult{.out = tag_ + ":exec", .err = "", .exit_code = 7, .timed_out = false};
     }
 
-    std::expected<std::shared_ptr<SpawnedProcess>, std::string> Spawn(const std::string&,
-                                                                     const SpawnOptions&) override {
+    std::expected<std::shared_ptr<SpawnedProcess>, std::string> Spawn(
+        const std::string &, const SpawnOptions &) override {
         spawn_calls.fetch_add(1, std::memory_order_relaxed);
         return std::unexpected(tag_ + ":spawn-disabled");
     }
@@ -121,7 +120,7 @@ public:
     std::atomic<int> absolute_path_calls{0};
     std::atomic<int> exec_calls{0};
     std::atomic<int> spawn_calls{0};
-    std::string write_path;     // 仅 loop 线程写；测试在会话结束后读
+    std::string write_path;  // 仅 loop 线程写；测试在会话结束后读
     std::string write_content;
 
 private:
@@ -132,7 +131,7 @@ static std::string MakeTempDir() {
     std::string tmpl = (fs::temp_directory_path() / "tjs-seam-selftest").string() + "-XXXXXX";
     std::vector<char> buf(tmpl.begin(), tmpl.end());
     buf.push_back('\0');
-    const char* d = ::mkdtemp(buf.data());
+    const char *d = ::mkdtemp(buf.data());
     return d != nullptr ? std::string(d) : std::string();
 }
 
@@ -143,7 +142,7 @@ int main() {
         Engine e;
         auto provider = harness::kExecutionWorld.Resolve();
         Check(provider != nullptr, "seam.boot_installs_default");
-        Check(dynamic_cast<harness::LocalExecutionWorld*>(provider.get()) != nullptr,
+        Check(dynamic_cast<harness::LocalExecutionWorld *>(provider.get()) != nullptr,
               "seam.default_is_local");
         Check(!harness::kExecutionWorld.InstallIfAbsent(provider),
               "seam.install_if_absent_idempotent");
@@ -203,7 +202,8 @@ int main() {
                   text, sliced, bytes, info, listing, created, abs,
                   names, again, result, spawnError,
                 });
-            )JS", "seam_route");
+            )JS",
+                                  "seam_route");
             Check(r.ok, "seam.route_eval_ok");
             Check(HasEvent(r, "result", "\"text\":\"spy:read:/p\""), "seam.route_read_file");
             Check(HasEvent(r, "result", "\"sliced\":\"spy:read:/p\""),
@@ -246,7 +246,8 @@ int main() {
                 import { read_file } from "engine:fs";
                 import { emit } from "engine:runtime";
                 emit("result", read_file("/swap"));
-            )JS", "seam_swap_before");
+            )JS",
+                                   "seam_swap_before");
             Check(r1.ok && HasEvent(r1, "result", "one:read:/swap"), "seam.swap_before");
 
             auto two = std::make_shared<RecordingWorld>("two");
@@ -255,7 +256,8 @@ int main() {
                 import { read_file } from "engine:fs";
                 import { emit } from "engine:runtime";
                 emit("result", read_file("/swap"));
-            )JS", "seam_swap_after");
+            )JS",
+                                   "seam_swap_after");
             Check(r2.ok && HasEvent(r2, "result", "two:read:/swap"), "seam.swap_after");
         }
         harness::kExecutionWorld.Install(original);
@@ -285,7 +287,7 @@ int main() {
     // ⑥ 恢复 Local 后的真实行为：绑定写/读/删回环（Local provider 直连 fs::）
     {
         auto local = harness::kExecutionWorld.Resolve();
-        Check(dynamic_cast<harness::LocalExecutionWorld*>(local.get()) != nullptr,
+        Check(dynamic_cast<harness::LocalExecutionWorld *>(local.get()) != nullptr,
               "seam.local_restored");
         const std::string dir = MakeTempDir();
         Check(!dir.empty(), "seam.temp_dir");
@@ -300,7 +302,8 @@ int main() {
                 const size = file_info(dir + "/probe.txt").size;
                 remove(dir);
                 emit("result", { text, size });
-            )JS", "seam_local_io", {{"dir", dir}});
+            )JS",
+                                  "seam_local_io", {{"dir", dir}});
             Check(r.ok && HasEvent(r, "result", "local-ok"), "seam.local_write_read");
             Check(HasEvent(r, "result", "\"size\":8"), "seam.local_file_info");
         }

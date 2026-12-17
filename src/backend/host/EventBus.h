@@ -1,9 +1,10 @@
 #pragma once
 
+#include <QtQml/qqml.h>
+
 #include <QObject>
 #include <QString>
 #include <QVariantMap>
-#include <QtQml/qqml.h>
 
 class QQmlEngine;
 class QJSEngine;
@@ -56,4 +57,4 @@ signals:
     void published(const QVariantMap &event);
 };
 
-} // namespace steer::host
+}  // namespace steer::host

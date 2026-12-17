@@ -1,66 +1,91 @@
 // M1 验收：Anthropic SSE 解析（纯内存，真实抓包形状；抗半包/粘包）。architecture.md §18 B1/B2。
-#include "harness/llm/anthropic.h"
-#include "harness/llm/sse_parser.h"
-
 #include <cstdio>
 #include <string>
 #include <vector>
 
+#include "harness/llm/anthropic.h"
+#include "harness/llm/sse_parser.h"
+
 using namespace harness::llm;
 
 static int g_fail = 0;
-static void Check(bool cond, const char* name) {
+static void Check(bool cond, const char *name) {
     std::printf("%s %s\n", cond ? "PASS" : "FAIL", name);
     if (!cond) ++g_fail;
 }
 
-static const char* kTextSse =
+static const char *kTextSse =
     "event: message_start\n"
-    "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"model\":\"claude-sonnet-4-5\",\"usage\":{\"input_tokens\":25,\"output_tokens\":1}}}\n\n"
+    "data: "
+    "{\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"model\":\"claude-sonnet-4-5\","
+    "\"usage\":{\"input_tokens\":25,\"output_tokens\":1}}}\n\n"
     "event: content_block_start\n"
-    "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n"
+    "data: "
+    "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":"
+    "\"\"}}\n\n"
     "event: content_block_delta\n"
-    "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hello\"}}\n\n"
+    "data: "
+    "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":"
+    "\"Hello\"}}\n\n"
     "event: content_block_delta\n"
-    "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\" world\"}}\n\n"
+    "data: "
+    "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\" "
+    "world\"}}\n\n"
     "event: content_block_stop\n"
     "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n"
     "event: message_delta\n"
-    "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":12}}\n\n"
+    "data: "
+    "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_"
+    "tokens\":12}}\n\n"
     "event: message_stop\n"
     "data: {\"type\":\"message_stop\"}\n\n";
 
-static const char* kToolSse =
+static const char *kToolSse =
     "event: message_start\n"
-    "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_2\",\"usage\":{\"input_tokens\":30,\"output_tokens\":1}}}\n\n"
+    "data: "
+    "{\"type\":\"message_start\",\"message\":{\"id\":\"msg_2\",\"usage\":{\"input_tokens\":30,"
+    "\"output_tokens\":1}}}\n\n"
     "event: content_block_start\n"
-    "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_01\",\"name\":\"get_weather\",\"input\":{}}}\n\n"
+    "data: "
+    "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":"
+    "\"toolu_01\",\"name\":\"get_weather\",\"input\":{}}}\n\n"
     "event: content_block_delta\n"
-    "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"city\\\":\"}}\n\n"
+    "data: "
+    "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\","
+    "\"partial_json\":\"{\\\"city\\\":\"}}\n\n"
     "event: content_block_delta\n"
-    "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"\\\"Paris\\\"}\"}}\n\n"
+    "data: "
+    "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\","
+    "\"partial_json\":\"\\\"Paris\\\"}\"}}\n\n"
     "event: content_block_stop\n"
     "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n"
     "event: message_delta\n"
-    "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":40}}\n\n"
+    "data: "
+    "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_"
+    "tokens\":40}}\n\n"
     "event: message_stop\n"
     "data: {\"type\":\"message_stop\"}\n\n";
 
 // prompt-cache 用量：message_start.message.usage 携带 read / creation / 1h TTL 桶。
-static const char* kCacheStartSse =
+static const char *kCacheStartSse =
     "event: message_start\n"
-    "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_3\",\"usage\":{\"input_tokens\":25,"
+    "data: "
+    "{\"type\":\"message_start\",\"message\":{\"id\":\"msg_3\",\"usage\":{\"input_tokens\":25,"
     "\"cache_read_input_tokens\":100,\"cache_creation_input_tokens\":50,"
     "\"cache_creation\":{\"ephemeral_1h_input_tokens\":20}}}}\n\n"
     "event: message_delta\n"
-    "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":5}}\n\n"
+    "data: "
+    "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_"
+    "tokens\":5}}\n\n"
     "event: message_stop\n"
     "data: {\"type\":\"message_stop\"}\n\n";
 
 // 部分网关把缓存计数放在 message_delta.usage：Usage 事件同样透出。
-static const char* kCacheDeltaSse =
+static const char *kCacheDeltaSse =
     "event: message_start\n"
-    "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_4\",\"usage\":{\"input_tokens\":25}}}\n\n"
+    "data: "
+    "{\"type\":\"message_start\",\"message\":{\"id\":\"msg_4\",\"usage\":{\"input_tokens\":25}}}"
+    "\n\n"
     "event: message_delta\n"
     "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},"
     "\"usage\":{\"output_tokens\":5,\"cache_read_input_tokens\":70,"
@@ -69,7 +94,7 @@ static const char* kCacheDeltaSse =
     "event: message_stop\n"
     "data: {\"type\":\"message_stop\"}\n\n";
 
-static std::vector<SseFrame> ParseSliced(const std::string& s, size_t slice) {
+static std::vector<SseFrame> ParseSliced(const std::string &s, size_t slice) {
     SseParser p;
     std::vector<SseFrame> frames;
     for (size_t i = 0; i < s.size(); i += slice) {
@@ -79,16 +104,16 @@ static std::vector<SseFrame> ParseSliced(const std::string& s, size_t slice) {
     return frames;
 }
 
-static int CountType(const std::vector<StreamEvent>& evs, StreamEventType t) {
+static int CountType(const std::vector<StreamEvent> &evs, StreamEventType t) {
     int n = 0;
-    for (const auto& e : evs) n += e.type == t ? 1 : 0;
+    for (const auto &e : evs) n += e.type == t ? 1 : 0;
     return n;
 }
 
-static std::vector<StreamEvent> Adapt(const std::vector<SseFrame>& frames) {
+static std::vector<StreamEvent> Adapt(const std::vector<SseFrame> &frames) {
     AnthropicAdapter a;
     std::vector<StreamEvent> evs;
-    for (const auto& f : frames) a.OnFrame(f, &evs);
+    for (const auto &f : frames) a.OnFrame(f, &evs);
     return evs;
 }
 
@@ -107,10 +132,16 @@ int main() {
     bool has_start = false, has_done = false;
     int64_t in_tok = 0, out_tok = 0;
     std::string stop;
-    for (const auto& e : textEvs) {
-        if (e.type == StreamEventType::MessageStart) { has_start = true; in_tok = e.inputTokens; }
+    for (const auto &e : textEvs) {
+        if (e.type == StreamEventType::MessageStart) {
+            has_start = true;
+            in_tok = e.inputTokens;
+        }
         if (e.type == StreamEventType::TextDelta) textBody += e.text;
-        if (e.type == StreamEventType::Usage) { out_tok = e.outputTokens; stop = e.stopReason; }
+        if (e.type == StreamEventType::Usage) {
+            out_tok = e.outputTokens;
+            stop = e.stopReason;
+        }
         if (e.type == StreamEventType::Done) has_done = true;
     }
     Check(has_start && in_tok == 25, "anthropic.text_message_start");
@@ -123,8 +154,12 @@ int main() {
     std::string args, tid, tname;
     bool tool_start = false, tool_end = false;
     std::string tstop;
-    for (const auto& e : tev) {
-        if (e.type == StreamEventType::ToolCallStart) { tool_start = true; tid = e.toolCallId; tname = e.toolName; }
+    for (const auto &e : tev) {
+        if (e.type == StreamEventType::ToolCallStart) {
+            tool_start = true;
+            tid = e.toolCallId;
+            tname = e.toolName;
+        }
         if (e.type == StreamEventType::ToolCallDelta) args += e.text;
         if (e.type == StreamEventType::ToolCallEnd) tool_end = true;
         if (e.type == StreamEventType::Usage) tstop = e.stopReason;
@@ -138,7 +173,7 @@ int main() {
     {
         auto cev = Adapt(ParseSliced(kCacheStartSse, 4096));
         bool start_ok = false;
-        for (const auto& e : cev) {
+        for (const auto &e : cev) {
             if (e.type != StreamEventType::MessageStart) continue;
             start_ok = e.inputTokens == 25 && e.cacheReadTokens == 100 &&
                        e.cacheWriteTokens == 50 && e.cacheWrite1hTokens == 20;
@@ -150,7 +185,7 @@ int main() {
     {
         auto cev = Adapt(ParseSliced(kCacheDeltaSse, 4096));
         bool usage_ok = false;
-        for (const auto& e : cev) {
+        for (const auto &e : cev) {
             if (e.type != StreamEventType::Usage) continue;
             usage_ok = e.outputTokens == 5 && e.stopReason == "end_turn" &&
                        e.cacheReadTokens == 70 && e.cacheWriteTokens == 30 &&
@@ -160,7 +195,9 @@ int main() {
     }
 
     // error 帧
-    SseFrame ef{"error", "{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}"};
+    SseFrame ef{"error",
+                "{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":"
+                "\"Overloaded\"}}"};
     std::vector<StreamEvent> eev;
     AnthropicAdapter a2;
     a2.OnFrame(ef, &eev);
@@ -172,9 +209,9 @@ int main() {
         AnthropicAdapter a;
         std::vector<StreamEvent> evs;
         a.OnFrame({"ping", ""}, &evs);
-        a.OnFrame({"message_start", ""}, &evs);                 // 空 data → 跳过
-        a.OnFrame({"some_unknown_event", "{\"x\":1}"}, &evs);   // 未知事件 → 跳过
-        a.OnFrame({"message", "[DONE]"}, &evs);                 // OpenAI 终止符 → Done
+        a.OnFrame({"message_start", ""}, &evs);                // 空 data → 跳过
+        a.OnFrame({"some_unknown_event", "{\"x\":1}"}, &evs);  // 未知事件 → 跳过
+        a.OnFrame({"message", "[DONE]"}, &evs);                // OpenAI 终止符 → Done
         Check(evs.size() == 1 && evs[0].type == StreamEventType::Done,
               "anthropic.robust_skip_empty_unknown");
     }
@@ -185,7 +222,7 @@ int main() {
         AnthropicAdapter a;
         std::vector<StreamEvent> evs;
         bool early = a.saw_terminal();
-        for (const auto& f : frames) a.OnFrame(f, &evs);
+        for (const auto &f : frames) a.OnFrame(f, &evs);
         Check(!early && a.saw_terminal(), "anthropic.saw_terminal_true_on_complete");
         AnthropicAdapter t;
         std::vector<StreamEvent> tevs;
@@ -198,15 +235,20 @@ int main() {
     {
         AnthropicAdapter a;
         std::vector<StreamEvent> evs;
-        a.OnFrame({"error", "{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}"}, &evs);
+        a.OnFrame({"error",
+                   "{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":"
+                   "\"Overloaded\"}}"},
+                  &evs);
         Check(evs.size() == 1 && evs[0].errorType == "provider" &&
                   evs[0].errorBody.find("overloaded_error") != std::string::npos,
               "anthropic.error_type_provider");
         // errorBody 不受 includeRaw 门控：include_raw=false 时 raw 为空但 errorBody 仍在
         AnthropicAdapter a_noraw(false);
         std::vector<StreamEvent> nrevs;
-        a_noraw.OnFrame({"error", "{\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\"}}"}, &nrevs);
-        Check(nrevs.size() == 1 && nrevs[0].errorBody.find("rate_limit_error") != std::string::npos &&
+        a_noraw.OnFrame({"error", "{\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\"}}"},
+                        &nrevs);
+        Check(nrevs.size() == 1 &&
+                  nrevs[0].errorBody.find("rate_limit_error") != std::string::npos &&
                   nrevs[0].raw.empty(),
               "anthropic.error_body_not_gated_by_include_raw");
         AnthropicAdapter b;
@@ -222,19 +264,19 @@ int main() {
         auto frames = ParseSliced(kTextSse, 4096);
         AnthropicAdapter a(false);
         std::vector<StreamEvent> evs;
-        for (const auto& f : frames) a.OnFrame(f, &evs);
+        for (const auto &f : frames) a.OnFrame(f, &evs);
         bool no_raw = true;
         bool saw_text = false;
-        for (const auto& e : evs) {
+        for (const auto &e : evs) {
             if (!e.raw.empty()) no_raw = false;
             if (e.type == StreamEventType::TextDelta) saw_text = true;
         }
         Check(no_raw && saw_text, "anthropic.include_raw_false_omits_raw");
         AnthropicAdapter b;
         std::vector<StreamEvent> bevs;
-        for (const auto& f : frames) b.OnFrame(f, &bevs);
+        for (const auto &f : frames) b.OnFrame(f, &bevs);
         bool has_raw = false;
-        for (const auto& e : bevs) {
+        for (const auto &e : bevs) {
             if (!e.raw.empty()) has_raw = true;
         }
         Check(has_raw, "anthropic.include_raw_true_keeps_raw");
@@ -242,27 +284,43 @@ int main() {
 
     // ---- Anthropic extended thinking：thinking_start/delta/end + signature（回放必需）----
     {
-        static const char* kThinkingSse =
+        static const char *kThinkingSse =
             "event: message_start\n"
-            "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_th\",\"usage\":{\"input_tokens\":30}}}\n\n"
+            "data: "
+            "{\"type\":\"message_start\",\"message\":{\"id\":\"msg_th\",\"usage\":{\"input_"
+            "tokens\":30}}}\n\n"
             "event: content_block_start\n"
-            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\",\"signature\":\"\"}}\n\n"
+            "data: "
+            "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":"
+            "\"thinking\",\"thinking\":\"\",\"signature\":\"\"}}\n\n"
             "event: content_block_delta\n"
-            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"Let me \"}}\n\n"
+            "data: "
+            "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\","
+            "\"thinking\":\"Let me \"}}\n\n"
             "event: content_block_delta\n"
-            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"think.\"}}\n\n"
+            "data: "
+            "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\","
+            "\"thinking\":\"think.\"}}\n\n"
             "event: content_block_delta\n"
-            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"sig_abc\"}}\n\n"
+            "data: "
+            "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"signature_delta\","
+            "\"signature\":\"sig_abc\"}}\n\n"
             "event: content_block_stop\n"
             "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n"
             "event: content_block_start\n"
-            "data: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n"
+            "data: "
+            "{\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"text\","
+            "\"text\":\"\"}}\n\n"
             "event: content_block_delta\n"
-            "data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"Answer\"}}\n\n"
+            "data: "
+            "{\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\","
+            "\"text\":\"Answer\"}}\n\n"
             "event: content_block_stop\n"
             "data: {\"type\":\"content_block_stop\",\"index\":1}\n\n"
             "event: message_delta\n"
-            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":9}}\n\n"
+            "data: "
+            "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{"
+            "\"output_tokens\":9}}\n\n"
             "event: message_stop\n"
             "data: {\"type\":\"message_stop\"}\n\n";
         auto evs = Adapt(ParseSliced(kThinkingSse, 4096));
@@ -270,7 +328,7 @@ int main() {
         int start_idx = -1, end_idx = -1, text_idx = -99;
         std::string th, sig, text;
         int thinking_end_count = 0;
-        for (const auto& e : evs) {
+        for (const auto &e : evs) {
             if (e.type == StreamEventType::ThinkingStart) {
                 start = true;
                 start_idx = e.contentIndex;
@@ -294,9 +352,11 @@ int main() {
 
     // ---- redacted_thinking：thinking_end 携 opaque data ----
     {
-        static const char* kRedactedSse =
+        static const char *kRedactedSse =
             "event: message_start\n"
-            "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_rd\",\"usage\":{\"input_tokens\":12}}}\n\n"
+            "data: "
+            "{\"type\":\"message_start\",\"message\":{\"id\":\"msg_rd\",\"usage\":{\"input_"
+            "tokens\":12}}}\n\n"
             "event: content_block_start\n"
             "data: {\"type\":\"content_block_start\",\"index\":0,"
             "\"content_block\":{\"type\":\"redacted_thinking\",\"data\":\"opaque==\"}}\n\n"
@@ -311,7 +371,7 @@ int main() {
         bool start = false, end = false;
         std::string data;
         int idx = -1;
-        for (const auto& e : evs) {
+        for (const auto &e : evs) {
             if (e.type == StreamEventType::ThinkingStart) start = true;
             if (e.type == StreamEventType::ThinkingEnd) {
                 end = true;
@@ -319,7 +379,8 @@ int main() {
                 data = e.redactedData;
             }
         }
-        Check(start && end && idx == 0 && data == "opaque==" && evs.back().type == StreamEventType::Done,
+        Check(start && end && idx == 0 && data == "opaque==" &&
+                  evs.back().type == StreamEventType::Done,
               "anthropic.redacted_thinking_stream");
     }
 
@@ -333,15 +394,17 @@ int main() {
                   evs[0].inputTokens == 0 && evs[0].cacheReadTokens == 0 &&
                   evs[0].cacheWriteTokens == 0 && evs[0].cacheWrite1hTokens == 0,
               "anthropic.message_start_without_message_key_zero_tokens");
-        Check(CountType(evs, StreamEventType::Error) == 0, "anthropic.message_start_without_message_no_error");
+        Check(CountType(evs, StreamEventType::Error) == 0,
+              "anthropic.message_start_without_message_no_error");
     }
     {
         // message 在、usage 缺：同上
         AnthropicAdapter a;
         std::vector<StreamEvent> evs;
-        a.OnFrame({"message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"msg_x\"}}"}, &evs);
-        Check(evs.size() == 1 && evs[0].type == StreamEventType::MessageStart && evs[0].inputTokens == 0 &&
-                  CountType(evs, StreamEventType::Error) == 0,
+        a.OnFrame({"message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"msg_x\"}}"},
+                  &evs);
+        Check(evs.size() == 1 && evs[0].type == StreamEventType::MessageStart &&
+                  evs[0].inputTokens == 0 && CountType(evs, StreamEventType::Error) == 0,
               "anthropic.message_start_without_usage_key_zero_tokens");
     }
     {
@@ -359,7 +422,8 @@ int main() {
         std::vector<StreamEvent> evs;
         a.OnFrame({"content_block_start", "{\"type\":\"content_block_start\",\"index\":0}"}, &evs);
         a.OnFrame({"content_block_delta",
-                   "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"signature_delta\","
+                   "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"signature_"
+                   "delta\","
                    "\"signature\":\"sig\"}}"},
                   &evs);
         a.OnFrame({"content_block_stop", "{\"type\":\"content_block_stop\",\"index\":0}"}, &evs);
@@ -377,8 +441,8 @@ int main() {
         AnthropicAdapter a;
         std::vector<StreamEvent> evs;
         a.OnFrame({"message_delta", "{\"type\":\"message_delta\"}"}, &evs);
-        Check(evs.size() == 1 && evs[0].type == StreamEventType::Usage && evs[0].outputTokens == 0 &&
-                  evs[0].stopReason.empty() && !a.saw_terminal(),
+        Check(evs.size() == 1 && evs[0].type == StreamEventType::Usage &&
+                  evs[0].outputTokens == 0 && evs[0].stopReason.empty() && !a.saw_terminal(),
               "anthropic.message_delta_without_usage_delta");
     }
     {

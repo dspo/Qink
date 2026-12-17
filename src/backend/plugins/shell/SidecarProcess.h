@@ -1,16 +1,17 @@
 #pragma once
 
-#include "SidecarDeclarations.h"
-#include "host/SidecarRuntime.h"
+#include <QtQml/qqml.h>
 
 #include <QHash>
-#include <memory>
 #include <QJSValue>
 #include <QObject>
 #include <QPointer>
 #include <QString>
 #include <QVariantMap>
-#include <QtQml/qqml.h>
+#include <memory>
+
+#include "SidecarDeclarations.h"
+#include "host/SidecarRuntime.h"
 
 namespace steer::plugin {
 
@@ -178,4 +179,4 @@ private:
     QJSValue m_filter;
 };
 
-} // namespace steer::plugin
+}  // namespace steer::plugin

@@ -11,33 +11,31 @@
 //      （macOS slave 首开归零坑；20 连发版归 ptysize_test 专测）
 #include "Pty.h"
 
+#include <unistd.h>
+
 #include <QCoreApplication>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFileInfo>
 #include <QProcessEnvironment>
 #include <QTimer>
-
 #include <cerrno>
 #include <csignal>
 #include <cstdio>
 #include <functional>
-#include <unistd.h>
 #include <vector>
 
 namespace {
 
 constexpr int kGlobalWatchdogMs = 180 * 1000;
 
-} // namespace
+}  // namespace
 
 // 裸 QObject（无 Q_OBJECT：只用 lambda connect，不声明信号槽）。
 // 相位串行推进：finish →（0ms 定时器）→ runNext，事件循环全程保持运转。
 class Runner : public QObject {
 public:
-    explicit Runner(const QVariantMap &env, const QString &cwd)
-        : m_env(env), m_cwd(cwd)
-    {
+    explicit Runner(const QVariantMap &env, const QString &cwd) : m_env(env), m_cwd(cwd) {
         // 全局心跳：洪泛相位用它证明事件循环没被输出洪泛饿死
         m_heart = new QTimer(this);
         connect(m_heart, &QTimer::timeout, this, [this] { ++m_ticks; });
@@ -53,7 +51,8 @@ public:
             [this] { phaseWinsize(); },
         };
 
-        std::fprintf(stdout, "pty_test: PTY 层 headless 回归开始（Unix 路径，QCoreApplication 无 GUI）\n");
+        std::fprintf(stdout,
+                     "pty_test: PTY 层 headless 回归开始（Unix 路径，QCoreApplication 无 GUI）\n");
         std::fflush(stdout);
         QTimer::singleShot(0, this, [this] { runNext(); });
     }
@@ -62,8 +61,7 @@ public:
 
 private:
     // ---- 相位脚手架 ----
-    void beginPhase(const char *name, int timeoutMs)
-    {
+    void beginPhase(const char *name, int timeoutMs) {
         m_name = name;
         m_phaseDone = false;
         m_acc.clear();
@@ -71,25 +69,20 @@ private:
         m_ticksAtStart = m_ticks;
         m_elapsed.start();
         QTimer::singleShot(timeoutMs, this, [this] {
-            if (!m_phaseDone)
-                fail(QStringLiteral("超时（单相位看门狗）"));
+            if (!m_phaseDone) fail(QStringLiteral("超时（单相位看门狗）"));
         });
     }
 
-    void pass(const QString &detail)
-    {
-        if (m_phaseDone)
-            return;
+    void pass(const QString &detail) {
+        if (m_phaseDone) return;
         m_phaseDone = true;
         std::fprintf(stdout, "[PASS] %s — %s\n", m_name, detail.toUtf8().constData());
         std::fflush(stdout);
         QTimer::singleShot(0, this, [this] { runNext(); });
     }
 
-    void fail(const QString &detail)
-    {
-        if (m_phaseDone)
-            return;
+    void fail(const QString &detail) {
+        if (m_phaseDone) return;
         m_phaseDone = true;
         ++failures;
         std::fprintf(stdout, "[FAIL] %s — %s\n", m_name, detail.toUtf8().constData());
@@ -97,11 +90,10 @@ private:
         QTimer::singleShot(0, this, [this] { runNext(); });
     }
 
-    void runNext()
-    {
+    void runNext() {
         if (m_index >= m_phases.size()) {
-            std::fprintf(stdout, "RESULT: %d/%d PASS\n",
-                         int(m_phases.size()) - failures, int(m_phases.size()));
+            std::fprintf(stdout, "RESULT: %d/%d PASS\n", int(m_phases.size()) - failures,
+                         int(m_phases.size()));
             std::fflush(stdout);
             QCoreApplication::exit(failures == 0 ? 0 : 1);
             return;
@@ -109,8 +101,7 @@ private:
         m_phases.at(m_index++)();
     }
 
-    Pty *newPty()
-    {
+    Pty *newPty() {
         auto *p = new Pty(this);
         connect(p, &Pty::failed, this, [this, p](const QString &reason) {
             fail(QStringLiteral("启动失败：%1").arg(reason));
@@ -120,8 +111,7 @@ private:
     }
 
     // ---- 测试矩阵 ----
-    void phaseEcho()
-    {
+    void phaseEcho() {
         beginPhase("1. echo loopback", 8000);
         Pty *p = newPty();
         connect(p, &Pty::readyRead, this, [this](const QByteArray &b) {
@@ -129,15 +119,16 @@ private:
             ++m_batches;
         });
         connect(p, &Pty::exited, this, [this, p](int code) {
-            const bool ok = code == 0 && m_acc.contains("hello-pty")
-                && m_acc.contains("xterm-256color") && m_acc.contains("truecolor")
-                && m_acc.contains(m_cwd.toUtf8());
+            const bool ok = code == 0 && m_acc.contains("hello-pty") &&
+                            m_acc.contains("xterm-256color") && m_acc.contains("truecolor") &&
+                            m_acc.contains(m_cwd.toUtf8());
             if (ok)
                 pass(QStringLiteral("exited=0 bytes=%1（含 hello-pty / TERM / COLORTERM / pwd）")
                          .arg(m_acc.size()));
             else
                 fail(QStringLiteral("exited=%1 bytes=%2 out=%3")
-                         .arg(code).arg(m_acc.size())
+                         .arg(code)
+                         .arg(m_acc.size())
                          .arg(QString::fromUtf8(m_acc.left(200))));
             p->deleteLater();
         });
@@ -146,13 +137,11 @@ private:
                   QStringLiteral("echo hello-pty; echo \"$TERM\"; echo \"$COLORTERM\"; pwd")});
     }
 
-    void phaseSigint()
-    {
+    void phaseSigint() {
         beginPhase("2. ctty + SIGINT", 8000);
         Pty *p = newPty();
-        connect(p, &Pty::started, this, [p] {
-            QTimer::singleShot(200, p, [p] { p->write(QByteArray("\x03", 1)); });
-        });
+        connect(p, &Pty::started, this,
+                [p] { QTimer::singleShot(200, p, [p] { p->write(QByteArray("\x03", 1)); }); });
         connect(p, &Pty::exited, this, [this, p](int code) {
             if (code == SIGINT)
                 pass(QStringLiteral("exited=%1（SIGINT 经控制终端送达前台组）").arg(code));
@@ -166,14 +155,13 @@ private:
                  {QStringLiteral("-c"), QStringLiteral("exec sleep 10")});
     }
 
-    void phaseResize()
-    {
+    void phaseResize() {
         beginPhase("3. resize", 8000);
         Pty *p = newPty();
         connect(p, &Pty::started, this, [p] {
             p->resize(120, 40);
-            p->resize(120, 40); // 相同尺寸：内部必须 no-op（§4.6）
-            p->resize(120, 39); // 变化：真正触 ioctl+SIGWINCH
+            p->resize(120, 40);  // 相同尺寸：内部必须 no-op（§4.6）
+            p->resize(120, 39);  // 变化：真正触 ioctl+SIGWINCH
         });
         connect(p, &Pty::exited, this, [this, p](int code) {
             if (code == 0)
@@ -186,13 +174,11 @@ private:
                  {QStringLiteral("-c"), QStringLiteral("sleep 1")});
     }
 
-    void phaseTerminate()
-    {
+    void phaseTerminate() {
         beginPhase("4. terminate 宽限", 10000);
         Pty *p = newPty();
-        connect(p, &Pty::started, this, [p] {
-            QTimer::singleShot(200, p, [p] { p->terminate(500); });
-        });
+        connect(p, &Pty::started, this,
+                [p] { QTimer::singleShot(200, p, [p] { p->terminate(500); }); });
         connect(p, &Pty::exited, this, [this, p](int code) {
             const qint64 ms = m_elapsed.elapsed();
             if (code != 0 && ms < 5000)
@@ -205,27 +191,26 @@ private:
                  {QStringLiteral("-c"), QStringLiteral("exec sleep 30")});
     }
 
-    void phaseTree()
-    {
+    void phaseTree() {
         beginPhase("5. 进程树清理", 15000);
         Pty *p = newPty();
-        connect(p, &Pty::started, this, [p] {
-            QTimer::singleShot(200, p, [p] { p->terminate(500); });
-        });
+        connect(p, &Pty::started, this,
+                [p] { QTimer::singleShot(200, p, [p] { p->terminate(500); }); });
         connect(p, &Pty::exited, this, [this, p](int code) {
             const qint64 pid = p->pid();
             // 缓一拍再断言：内核向同组孙进程派发 SIGHUP / 升级链兜底需要时间
             QTimer::singleShot(1500, this, [this, p, pid, code] {
-                const bool leaderGone = ::kill(static_cast<pid_t>(pid), 0) == -1
-                    && errno == ESRCH;
-                const bool groupGone = ::kill(static_cast<pid_t>(-pid), 0) == -1
-                    && errno == ESRCH;
+                const bool leaderGone = ::kill(static_cast<pid_t>(pid), 0) == -1 && errno == ESRCH;
+                const bool groupGone = ::kill(static_cast<pid_t>(-pid), 0) == -1 && errno == ESRCH;
                 if (code != 0 && leaderGone && groupGone)
-                    pass(QStringLiteral("exited=%1；leader 与整组均消亡（kill(pid,0)/kill(-pid,0) 均 ESRCH）")
+                    pass(QStringLiteral(
+                             "exited=%1；leader 与整组均消亡（kill(pid,0)/kill(-pid,0) 均 ESRCH）")
                              .arg(code));
                 else
                     fail(QStringLiteral("exited=%1 leaderGone=%2 groupGone=%3")
-                             .arg(code).arg(leaderGone).arg(groupGone));
+                             .arg(code)
+                             .arg(leaderGone)
+                             .arg(groupGone));
                 p->deleteLater();
             });
         });
@@ -235,8 +220,7 @@ private:
                  {QStringLiteral("-c"), QStringLiteral("sleep 60 & sleep 60; wait")});
     }
 
-    void phaseFlood()
-    {
+    void phaseFlood() {
         beginPhase("6. 背压洪泛", 30000);
         Pty *p = newPty();
         connect(p, &Pty::readyRead, this, [this](const QByteArray &b) {
@@ -249,27 +233,30 @@ private:
             // 批次数不设上限：单飞合并保证的是「队列深度恒 ≤1、数据零丢失」，
             // GUI 消费越快批次越小越多（每批≈两次 drain 之间的增量），这是设计行为；
             // 防饿死由心跳拍数证明
-            const bool ok = code == 0 && m_acc.size() >= 590000
-                && m_acc.size() <= 650000 && m_batches >= 2 && ticks >= 4;
+            const bool ok = code == 0 && m_acc.size() >= 590000 && m_acc.size() <= 650000 &&
+                            m_batches >= 2 && ticks >= 4;
             if (ok)
-                pass(QStringLiteral("exited=0 bytes=%1 batches=%2 心跳=%3 拍（单飞合并、循环未饿死）")
-                         .arg(m_acc.size()).arg(m_batches).arg(ticks));
+                pass(QStringLiteral(
+                         "exited=0 bytes=%1 batches=%2 心跳=%3 拍（单飞合并、循环未饿死）")
+                         .arg(m_acc.size())
+                         .arg(m_batches)
+                         .arg(ticks));
             else
                 fail(QStringLiteral("exited=%1 bytes=%2 batches=%3 ticks=%4")
-                         .arg(code).arg(m_acc.size()).arg(m_batches).arg(ticks));
+                         .arg(code)
+                         .arg(m_acc.size())
+                         .arg(m_batches)
+                         .arg(ticks));
             p->deleteLater();
         });
         p->start(QStringLiteral("/bin/sh"), QString(), m_env, 80, 24,
                  {QStringLiteral("-c"), QStringLiteral("yes | head -n 200000")});
     }
 
-    void phaseWinsize()
-    {
+    void phaseWinsize() {
         beginPhase("7. spawn 后立即可读 winsize", 8000);
         Pty *p = newPty();
-        connect(p, &Pty::readyRead, this, [this](const QByteArray &b) {
-            m_acc += b;
-        });
+        connect(p, &Pty::readyRead, this, [this](const QByteArray &b) { m_acc += b; });
         connect(p, &Pty::exited, this, [this, p](int code) {
             // stty size 输出「rows cols\r\n」（tty ONLCR）；trim 后应为
             // 「40 100」。读到「0 0」即踩中 macOS slave 首开归零——spawn
@@ -305,8 +292,7 @@ private:
     QString m_cwd;
 };
 
-int main(int argc, char *argv[])
-{
+int main(int argc, char *argv[]) {
     QCoreApplication app(argc, argv);
 
 #if !defined(Q_OS_UNIX)
@@ -318,8 +304,7 @@ int main(int argc, char *argv[])
     QVariantMap env;
     const QProcessEnvironment systemEnv = QProcessEnvironment::systemEnvironment();
     const QStringList keys = systemEnv.keys();
-    for (const QString &k : keys)
-        env.insert(k, systemEnv.value(k));
+    for (const QString &k : keys) env.insert(k, systemEnv.value(k));
 
     // cwd 用规范路径（macOS /var → /private/var 符号链接；pwd 输出的是规范路径，
     // 断言两边必须同源）

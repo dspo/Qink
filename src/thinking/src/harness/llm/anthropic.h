@@ -3,12 +3,12 @@
 // message_start → content_block_start/delta/stop → message_delta → message_stop。
 #pragma once
 
-#include "harness/llm/sse_parser.h"
-#include "harness/llm/stream_event.h"
-
 #include <map>
 #include <string>
 #include <vector>
+
+#include "harness/llm/sse_parser.h"
+#include "harness/llm/stream_event.h"
 
 namespace harness::llm {
 
@@ -18,7 +18,7 @@ public:
     explicit AnthropicAdapter(bool include_raw = true) : include_raw_(include_raw) {}
 
     // 一个 SSE 帧 → 0..n 个 StreamEvent（追加到 out）。
-    void OnFrame(const SseFrame& frame, std::vector<StreamEvent>* out);
+    void OnFrame(const SseFrame &frame, std::vector<StreamEvent> *out);
     // 是否已见到终止信号（message_stop / [DONE] / 带 stop_reason 的 message_delta）。
     [[nodiscard]] bool saw_terminal() const { return terminal_; }
 

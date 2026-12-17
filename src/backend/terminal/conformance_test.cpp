@@ -19,10 +19,6 @@
 //
 // 纯控制台 QCoreApplication，绝不打开 GUI；Unix 路径（PTY + sh），非 Unix
 // 平台打印跳过（vendored ghostty-vt 切片与 ConPTY TERM 语义都不支持 v1 口径）。
-#include "TerminalSession.h"
-
-#include "Pty.h"
-
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
@@ -35,9 +31,11 @@
 #include <QStandardPaths>
 #include <QThread>
 #include <QTimer>
-
 #include <cstdio>
 #include <optional>
+
+#include "Pty.h"
+#include "TerminalSession.h"
 
 namespace {
 
@@ -67,8 +65,7 @@ constexpr const char *kUcsDetectArgs =
     "--limit-codepoints=5000 --limit-graphemes=5000 --limit-errors=1000"
     " --stream=stderr";
 
-void out(const QString &text)
-{
+void out(const QString &text) {
     std::fprintf(stdout, "%s\n", text.toUtf8().constData());
     std::fflush(stdout);
 }
@@ -77,28 +74,24 @@ void out(const QString &text)
 
 // 尾行 `*** 411 tests passed, 42 known bugs, 114 TESTS FAILED ***`：
 // 三段计数各自带单复数（无失败时小写 failed），只认数字
-struct EsctestSummary
-{
+struct EsctestSummary {
     qint64 passed = 0;
     qint64 known = 0;
     qint64 failed = 0;
 };
 
-bool parseCount(const QString &part, qint64 &value)
-{
+bool parseCount(const QString &part, qint64 &value) {
     // 段前有空格（"…, 42 known bugs"）：先 trim 再取首词，
     // 等价 nsh-pi 的 split_whitespace().next()
     const QString token = part.trimmed().section(QLatin1Char(' '), 0, 0);
     bool ok = false;
     const qint64 parsed = token.toLongLong(&ok);
-    if (!ok)
-        return false;
+    if (!ok) return false;
     value = parsed;
     return true;
 }
 
-std::optional<EsctestSummary> parseSummary(const QString &log)
-{
+std::optional<EsctestSummary> parseSummary(const QString &log) {
     const QStringList lines = log.split(QLatin1Char('\n'));
     for (const QString &line : lines) {
         if (!line.contains(QLatin1String("***")) || !line.contains(QLatin1String("passed,")))
@@ -107,13 +100,11 @@ std::optional<EsctestSummary> parseSummary(const QString &log)
         inner.remove(QLatin1Char('*'));
         inner = inner.trimmed();
         const QStringList parts = inner.split(QLatin1Char(','));
-        if (parts.size() != 3)
-            return std::nullopt;
+        if (parts.size() != 3) return std::nullopt;
         EsctestSummary summary;
-        if (!parseCount(parts.at(0), summary.passed)
-                || !parseCount(parts.at(1), summary.known)
-                || !parseCount(parts.at(2), summary.failed))
-            continue; // 形似而非是（调试行等），继续扫下一行
+        if (!parseCount(parts.at(0), summary.passed) || !parseCount(parts.at(1), summary.known) ||
+            !parseCount(parts.at(2), summary.failed))
+            continue;  // 形似而非是（调试行等），继续扫下一行
         return summary;
     }
     return std::nullopt;
@@ -121,8 +112,7 @@ std::optional<EsctestSummary> parseSummary(const QString &log)
 
 // `Failing tests:` 之后、形如 SomeClass.test_Some_Case 的行（每项一行；
 // 该标记之后的 per-op 调试行不含 .test_，天然滤除）
-QStringList failingNames(const QString &log)
-{
+QStringList failingNames(const QString &log) {
     QStringList names;
     bool inList = false;
     for (const QString &line : log.split(QLatin1Char('\n'))) {
@@ -137,81 +127,66 @@ QStringList failingNames(const QString &log)
 }
 
 // 读文件到 QString（整读；报告文件几 MB 量级，一次性读完即走）
-QString readFileBounded(const QString &path)
-{
+QString readFileBounded(const QString &path) {
     QFile file(path);
-    if (!file.open(QIODevice::ReadOnly))
-        return {};
+    if (!file.open(QIODevice::ReadOnly)) return {};
     return QString::fromUtf8(file.readAll());
 }
 
 // 轮询结果文件直到 accept（默认每 200ms 一拍，上限 kPollLimitMs）。
 // accept 返回 true 即回调完整内容
-template<typename Accept>
-std::optional<QString> pollFile(const QString &path, Accept accept)
-{
+template <typename Accept>
+std::optional<QString> pollFile(const QString &path, Accept accept) {
     QElapsedTimer elapsed;
     elapsed.start();
     for (;;) {
         const QString content = readFileBounded(path);
-        if (accept(content))
-            return content;
-        if (elapsed.elapsed() > kPollLimitMs)
-            return std::nullopt;
+        if (accept(content)) return content;
+        if (elapsed.elapsed() > kPollLimitMs) return std::nullopt;
         QCoreApplication::processEvents(QEventLoop::AllEvents, kPollIntervalMs);
         QThread::msleep(kPollIntervalMs);
     }
 }
 
 // 路径作单个 shell 词（ucs-detect 经 sh -c 起，路径可能含空格）
-QString shellQuoted(const QString &path)
-{
+QString shellQuoted(const QString &path) {
     QString quoted = path;
     quoted.replace(QLatin1Char('\''), QLatin1String("'\\''"));
     return QLatin1Char('\'') + quoted + QLatin1Char('\'');
 }
 
-QString tempPathFor(const char *stem)
-{
-    return QDir::tempPath() + QLatin1String("/steer-") + QLatin1String(stem)
-        + QLatin1Char('-') + QString::number(QCoreApplication::applicationPid());
+QString tempPathFor(const char *stem) {
+    return QDir::tempPath() + QLatin1String("/steer-") + QLatin1String(stem) + QLatin1Char('-') +
+           QString::number(QCoreApplication::applicationPid());
 }
 
 // ucs-detect 定位（nsh-pi 同款顺序）：显式 env → PATH → 用户 pip 安装点
-QString locateUcsDetect()
-{
+QString locateUcsDetect() {
     const QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
     const QString given = env.value(QStringLiteral("STEER_UCS_DETECT"));
-    if (!given.isEmpty() && QFileInfo::exists(given))
-        return given;
+    if (!given.isEmpty() && QFileInfo::exists(given)) return given;
     const QString fromPath = QStandardPaths::findExecutable(QStringLiteral("ucs-detect"));
-    if (!fromPath.isEmpty())
-        return fromPath;
+    if (!fromPath.isEmpty()) return fromPath;
     const QString home = QDir::homePath();
     const QStringList candidates = {
         home + QLatin1String("/.local/bin/ucs-detect"),
     };
     for (const QString &candidate : candidates) {
-        if (QFileInfo::exists(candidate))
-            return candidate;
+        if (QFileInfo::exists(candidate)) return candidate;
     }
     const QDir pythonDir(home + QLatin1String("/Library/Python"));
     const QStringList versions = pythonDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
     for (const QString &version : versions) {
-        const QString candidate = pythonDir.filePath(version)
-            + QLatin1String("/bin/ucs-detect");
-        if (QFileInfo::exists(candidate))
-            return candidate;
+        const QString candidate = pythonDir.filePath(version) + QLatin1String("/bin/ucs-detect");
+        if (QFileInfo::exists(candidate)) return candidate;
     }
     return {};
 }
 
-QString findPython3()
-{
+QString findPython3() {
     const QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
     const QString override_ = env.value(QStringLiteral("STEER_CONFORMANCE_PYTHON"));
-    if (!override_.isEmpty() && QFileInfo::exists(override_))
-        return override_;
+    if (!override_.isEmpty() && QFileInfo::exists(override_)) return override_;
     // posix_spawn 不做 PATH 搜索（PtyPosix 直接 exec 绝对路径），
     // 这里必须解析出绝对路径
     return QStandardPaths::findExecutable(QStringLiteral("python3"));
@@ -222,8 +197,7 @@ QString findPython3()
 // 跑 argv 于全新 TerminalSession（与产品同一构造路径：80x25，显式 args =
 // 同步起 + 继承环境，TERM/COLORTERM 由 Pty 注入盖写）。返回 true = 程序
 // 在时限内自然退出；false = 启动失败或超时（framework failure）
-bool runInSession(const QStringList &argv, const QString &cwd, qint64 *exitCode)
-{
+bool runInSession(const QStringList &argv, const QString &cwd, qint64 *exitCode) {
     TerminalSession *session = new TerminalSession(nullptr);
     bool failedSeen = false;
     QString failureReason;
@@ -231,21 +205,19 @@ bool runInSession(const QStringList &argv, const QString &cwd, qint64 *exitCode)
     bool exitedSeen = false;
 
     QObject::connect(session, &TerminalSession::failed,
-        [&failedSeen, &failureReason](const QString &reason) {
-            failedSeen = true;
-            failureReason = reason;
-        });
-    QObject::connect(session, &TerminalSession::exited,
-        [&exitedSeen, &code](int exited) {
-            exitedSeen = true;
-            code = exited;
-        });
+                     [&failedSeen, &failureReason](const QString &reason) {
+                         failedSeen = true;
+                         failureReason = reason;
+                     });
+    QObject::connect(session, &TerminalSession::exited, [&exitedSeen, &code](int exited) {
+        exitedSeen = true;
+        code = exited;
+    });
 
     QVariantMap env;
     const QProcessEnvironment systemEnv = QProcessEnvironment::systemEnvironment();
     const QStringList keys = systemEnv.keys();
-    for (const QString &key : keys)
-        env.insert(key, systemEnv.value(key));
+    for (const QString &key : keys) env.insert(key, systemEnv.value(key));
 
     session->start(argv.first(), cwd, env, 80, 25, argv.mid(1));
 
@@ -253,8 +225,7 @@ bool runInSession(const QStringList &argv, const QString &cwd, qint64 *exitCode)
     elapsed.start();
     while (!exitedSeen && !failedSeen) {
         if (elapsed.elapsed() > kPollLimitMs) {
-            out(QStringLiteral("conformance_test: 程序 %1 分钟内未退出")
-                    .arg(kPollLimitMs / 60000));
+            out(QStringLiteral("conformance_test: 程序 %1 分钟内未退出").arg(kPollLimitMs / 60000));
             session->terminate(0);
             session->deleteLater();
             return false;
@@ -266,19 +237,18 @@ bool runInSession(const QStringList &argv, const QString &cwd, qint64 *exitCode)
         out(QStringLiteral("conformance_test: 启动失败：%1").arg(failureReason));
         return false;
     }
-    if (exitCode)
-        *exitCode = code;
+    if (exitCode) *exitCode = code;
     return true;
 }
 
 // esctest 模式：跑全套件，打 ESCTEST-SUMMARY / ESCTEST-FAILED 标记。
 // 0 = 有 summary；2 = 框架失败
-int runEsctest()
-{
+int runEsctest() {
     const QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
     const QString esctestDir = env.value(QStringLiteral("STEER_ESCTEST_DIR")).trimmed();
     if (esctestDir.isEmpty()) {
-        out(QStringLiteral("conformance_test: STEER_ESCTEST_DIR 未设——"
+        out(
+            QStringLiteral("conformance_test: STEER_ESCTEST_DIR 未设——"
                            "请经 script/conformance.mjs（make conformance）运行"));
         return 2;
     }
@@ -295,29 +265,24 @@ int runEsctest()
     }
 
     const QString logfile = tempPathFor("esctest");
-    QStringList argv { python, script };
-    for (const char *arg : kEsctestArgs)
-        argv.append(QString::fromUtf8(arg));
-    const QString timeout = env.value(QStringLiteral("STEER_ESCTEST_TIMEOUT"),
-        QStringLiteral("0.3"));
+    QStringList argv{python, script};
+    for (const char *arg : kEsctestArgs) argv.append(QString::fromUtf8(arg));
+    const QString timeout =
+        env.value(QStringLiteral("STEER_ESCTEST_TIMEOUT"), QStringLiteral("0.3"));
     argv.append(QStringLiteral("--timeout=%1").arg(timeout));
     argv.append(QStringLiteral("--logfile=%1").arg(logfile));
     // 单测 triage：STEER_ESCTEST_INCLUDE=<regex> 只跑匹配的测试
     // （例：STEER_ESCTEST_INCLUDE="DECDSRTests.test_DECDSR_DECXCPR"）
     const QString include = env.value(QStringLiteral("STEER_ESCTEST_INCLUDE"));
-    if (!include.isEmpty())
-        argv.append(QStringLiteral("--include=%1").arg(include));
+    if (!include.isEmpty()) argv.append(QStringLiteral("--include=%1").arg(include));
 
-    out(QStringLiteral("conformance_test: esctest2 开跑（python=%1 全程约 1 分钟）")
-            .arg(python));
+    out(QStringLiteral("conformance_test: esctest2 开跑（python=%1 全程约 1 分钟）").arg(python));
     qint64 exitCode = -1;
-    if (!runInSession(argv, esctestDir, &exitCode))
-        return 2;
+    if (!runInSession(argv, esctestDir, &exitCode)) return 2;
 
     // summary 落在日志文件（进程退出观测与文件 flush 之间有竞态，轮询兜底）
-    const std::optional<QString> log = pollFile(logfile, [](const QString &content) {
-        return parseSummary(content).has_value();
-    });
+    const std::optional<QString> log =
+        pollFile(logfile, [](const QString &content) { return parseSummary(content).has_value(); });
     if (!log.has_value()) {
         out(QStringLiteral("conformance_test: esctest2 日志无 summary：%1").arg(logfile));
         return 2;
@@ -330,15 +295,13 @@ int runEsctest()
             .arg(summary.known)
             .arg(summary.failed)
             .arg(summary.passed + summary.known + summary.failed));
-    for (const QString &name : names)
-        out(QStringLiteral("ESCTEST-FAILED %1").arg(name));
+    for (const QString &name : names) out(QStringLiteral("ESCTEST-FAILED %1").arg(name));
     return 0;
 }
 
 // ucs 模式：宽度测量，record-only。无 ucs-detect 时 SKIPPED（退出 0），
 // .mjs 据此在 evidence 里记 skipped
-int runUcs()
-{
+int runUcs() {
     const QString ucsDetect = locateUcsDetect();
     if (ucsDetect.isEmpty()) {
         out(QStringLiteral("UCS-DETECT-SKIPPED 本机无 ucs-detect"));
@@ -349,14 +312,13 @@ int runUcs()
     // ucs-detect 的自绘 UI 与其依赖的设备查询必须留在终端上（stderr 不重定向）；
     // 测量数据走 --save-json 侧门
     const QString results = tempPathFor("ucs");
-    const QString command = shellQuoted(ucsDetect) + QLatin1Char(' ')
-        + QString::fromUtf8(kUcsDetectArgs)
-        + QStringLiteral(" --save-json=%1").arg(shellQuoted(results));
-    const QStringList argv { QStringLiteral("/bin/sh"), QStringLiteral("-c"), command };
+    const QString command = shellQuoted(ucsDetect) + QLatin1Char(' ') +
+                            QString::fromUtf8(kUcsDetectArgs) +
+                            QStringLiteral(" --save-json=%1").arg(shellQuoted(results));
+    const QStringList argv{QStringLiteral("/bin/sh"), QStringLiteral("-c"), command};
 
     out(QStringLiteral("conformance_test: ucs-detect 开跑（%1）").arg(ucsDetect));
-    if (!runInSession(argv, QString(), nullptr))
-        return 2;
+    if (!runInSession(argv, QString(), nullptr)) return 2;
 
     const std::optional<QString> report = pollFile(results, [](const QString &content) {
         return !QJsonDocument::fromJson(content.toUtf8()).isNull();
@@ -373,9 +335,10 @@ int runUcs()
     // 版本键以 ucs-detect 2.3.13 为准（旧版落 software_version），工具版本
     // 与测量所依 Unicode 版本都进 evidence
     const QString version = !obj.value(QLatin1String("ucs_detect_version")).toString().isEmpty()
-        ? obj.value(QLatin1String("ucs_detect_version")).toString()
-        : obj.value(QLatin1String("software_version")).toString();
-    out(QStringLiteral("UCS-DETECT-SUMMARY software=%1 ucs_detect_version=%2 unicode_version=%3 ambiguous_width=%4 size=%5x%6 seconds=%7")
+                                ? obj.value(QLatin1String("ucs_detect_version")).toString()
+                                : obj.value(QLatin1String("software_version")).toString();
+    out(QStringLiteral("UCS-DETECT-SUMMARY software=%1 ucs_detect_version=%2 unicode_version=%3 "
+                       "ambiguous_width=%4 size=%5x%6 seconds=%7")
             .arg(text("software_name"), version, text("unicode_version"))
             .arg(obj.value(QLatin1String("ambiguous_width")).toInt(0))
             .arg(obj.value(QLatin1String("width")).toInt(0))
@@ -386,10 +349,9 @@ int runUcs()
     return 0;
 }
 
-} // namespace
+}  // namespace
 
-int main(int argc, char *argv[])
-{
+int main(int argc, char *argv[]) {
     QCoreApplication app(argc, argv);
 
     QTimer::singleShot(kGlobalWatchdogMs, &app, [] {
@@ -405,11 +367,10 @@ int main(int argc, char *argv[])
     out(QStringLiteral("conformance_test: 非 Unix 平台（PTY + sh 路径）跳过"));
     return 0;
 #else
-    if (mode == QLatin1String("esctest"))
-        return runEsctest();
-    if (mode == QLatin1String("ucs"))
-        return runUcs();
-    out(QStringLiteral("用法：conformance_test esctest|ucs"
+    if (mode == QLatin1String("esctest")) return runEsctest();
+    if (mode == QLatin1String("ucs")) return runUcs();
+    out(
+        QStringLiteral("用法：conformance_test esctest|ucs"
                        "（日常经 make conformance / script/conformance.mjs 运行）"));
     return 2;
 #endif

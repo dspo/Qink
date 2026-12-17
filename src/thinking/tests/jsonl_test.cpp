@@ -2,19 +2,19 @@
 // append+read 回环、writeAtomic 精确字节与整体替换、缺文件读为空、存在性。
 #include "harness/io/jsonl.h"
 
+#include <unistd.h>  // mkdtemp（macOS SDK 不经 <stdlib.h> 暴露）
+
 #include <atomic>
 #include <cstdio>
 #include <filesystem>
-#include <fstream>
 #include <format>
+#include <fstream>
 #include <iterator>
 #include <set>
 #include <string>
 #include <string_view>
 #include <thread>
 #include <vector>
-
-#include <unistd.h>  // mkdtemp（macOS SDK 不经 <stdlib.h> 暴露）
 
 namespace fs = std::filesystem;
 using harness::jsonl::Append;
@@ -23,7 +23,7 @@ using harness::jsonl::Read;
 using harness::jsonl::WriteAtomic;
 
 static int g_fail = 0;
-static void Check(bool cond, const char* name) {
+static void Check(bool cond, const char *name) {
     std::printf("%s %s\n", cond ? "PASS" : "FAIL", name);
     if (!cond) ++g_fail;
 }
@@ -33,11 +33,11 @@ static std::string MakeTempDir() {
     std::string tmpl = (fs::temp_directory_path() / "jsonl-test-XXXXXX").string();
     std::vector<char> buf(tmpl.begin(), tmpl.end());
     buf.push_back('\0');
-    const char* d = ::mkdtemp(buf.data());
+    const char *d = ::mkdtemp(buf.data());
     return d != nullptr ? std::string(d) : std::string();
 }
 
-static std::string ReadRaw(const std::string& path) {
+static std::string ReadRaw(const std::string &path) {
     std::ifstream f(path, std::ios::binary);
     return {std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>()};
 }
@@ -87,9 +87,9 @@ int main() {
     Check(WriteAtomic(wpath, std::string_view("abc\ndef\n")).has_value(), "jsonl.write.ok");
     Check(ReadRaw(wpath) == "abc\ndef\n", "jsonl.write.bytes");
     auto wlines = Read(wpath);
-    Check(wlines.has_value() && wlines->size() == 2 && (*wlines)[0] == "abc" &&
-              (*wlines)[1] == "def",
-          "jsonl.write.readback");
+    Check(
+        wlines.has_value() && wlines->size() == 2 && (*wlines)[0] == "abc" && (*wlines)[1] == "def",
+        "jsonl.write.readback");
     Check(WriteAtomic(wpath, std::string_view("z")).has_value(), "jsonl.write.replace");
     Check(ReadRaw(wpath) == "z", "jsonl.write.replace_bytes");
     wlines = Read(wpath);
@@ -119,7 +119,7 @@ int main() {
     std::set<std::string> got;
     bool all_tagged = true;
     if (clines) {
-        for (const auto& l : *clines) {
+        for (const auto &l : *clines) {
             if (!IsTagged(l)) all_tagged = false;
             got.insert(l);
         }

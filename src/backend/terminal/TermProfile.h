@@ -1,7 +1,6 @@
 #pragma once
 
 #include <QString>
-
 #include <functional>
 
 class QObject;
@@ -39,4 +38,4 @@ void ensureResolved(QObject *receiver, const std::function<void()> &onDone);
 // 应用启动预热：发起解析（结果落缓存），不等它。首个终端 start 前多半已就绪
 void warmUp();
 
-} // namespace TermProfile
+}  // namespace TermProfile

@@ -1,26 +1,23 @@
 // 自检 SHELL 组合：占位回归（PH）、持久化重启环（X/RESTORE）、
 // 鼠标/布局/外壳通道默认流（场景注入 + Z..S3 + W/V/V6 + STATUS/PJ/PJ-ROOTS）。
 // 从 selftest.cpp 纯移动；UrlHandlerProbe 的 Q_OBJECT 经文末 selftest_shell.moc。
-#include "selftest_util.h"
 #include "ShellBridge.h"
+#include "selftest_util.h"
 
 namespace SteerSelfTest {
 
 namespace {
 
 // 引擎单例取法（selftest_capabilities.cpp 同款纪律：向引擎要同一实例，不 new 第二份）
-QObject *engineSingleton(QQuickItem *anchor, const char *name)
-{
+QObject *engineSingleton(QQuickItem *anchor, const char *name) {
     QQmlEngine *engine = qmlEngine(anchor);
-    if (!engine)
-        return nullptr;
+    if (!engine) return nullptr;
     const int tid = qmlTypeId("Steer", 1, 0, name);
-    if (tid < 0)
-        return nullptr;
+    if (tid < 0) return nullptr;
     return engine->singletonInstance<QObject *>(tid);
 }
 
-} // namespace
+}  // namespace
 
 // V6 组夹具：拦截 QDesktopServices 的系统拉起（setUrlHandler 要求收 QUrl
 // 参数的槽，lambda 不可），白名单断言只看 openExternal 返回值与 handler 是否
@@ -35,8 +32,7 @@ public slots:
 
 // ---- PH. 占位回归（STEER_SELFTEST_PLACEHOLDER=1）：切容器中途的派生
 // updateCounts 不得回收「已搁置但仍挂 active 名」容器的句柄（占位回归）
-int runPlaceholder(QQuickItem *selfTest)
-{
+int runPlaceholder(QQuickItem *selfTest) {
     const QString cidA = QStringLiteral("c-ph-a");
     const QString cidB = QStringLiteral("c-ph-b");
     const QString sa = QStringLiteral("session:aaaaaaaa-0000-0000-0000-000000000001");
@@ -59,14 +55,12 @@ int runPlaceholder(QQuickItem *selfTest)
     // 首访 B：中途派生 updateCounts 发生时 A 已搁置但仍挂 active 名
     call(selfTest, "openContainerById", cidB, {}, 1);
     const bool firstVisit = waitUntil(bOk, 5000);
-    if (!firstVisit)
-        diag();
+    if (!firstVisit) diag();
     check(firstVisit, "PH：首访分屏容器会话句柄为 session（不落占位）");
     // 回场 A：A 的句柄不得在切走时被误回收
     call(selfTest, "openContainerById", cidA, {}, 1);
     const bool aKept = waitUntil([&] { return kindOf(sa) == QLatin1String("session"); }, 5000);
-    if (!aKept)
-        diag();
+    if (!aKept) diag();
     check(aKept, "PH：切走后回场，原活动容器会话句柄仍为 session");
     // A 加页签再切 B 再回 A：实例化路径的派生回调同款中间态
     call(selfTest, "instantiateSession");
@@ -74,11 +68,9 @@ int runPlaceholder(QQuickItem *selfTest)
     call(selfTest, "openContainerById", cidB, {}, 1);
     pump(200);
     call(selfTest, "openContainerById", cidA, {}, 1);
-    const bool afterInstantiate = waitUntil([&] {
-        return kindOf(sa) == QLatin1String("session") && bOk();
-    }, 5000);
-    if (!afterInstantiate)
-        diag();
+    const bool afterInstantiate =
+        waitUntil([&] { return kindOf(sa) == QLatin1String("session") && bOk(); }, 5000);
+    if (!afterInstantiate) diag();
     check(afterInstantiate, "PH：实例化 + 往返后两侧会话句柄仍为 session");
     qDebug().noquote() << (s_failures == 0 ? "SELFTEST OK" : "SELFTEST FAILED");
     return s_failures == 0 ? 0 : 1;
@@ -88,8 +80,7 @@ int runPlaceholder(QQuickItem *selfTest)
 // 隔离的状态根（seedRestoreFixture），这里断言 v1 布局按 restore 策略还原、
 // 门控解除后真 body 起航、关闭/归档立即持久化——单容器单进程覆盖完整闭环。
 // 其余自检组不适用本模式，断言完即返回
-int runRestore(QQuickWindow *window, QQuickItem *selfTest)
-{
+int runRestore(QQuickWindow *window, QQuickItem *selfTest) {
     const QString sessionId = QStringLiteral("session:01234567-89ab-cdef-0123-456789abcdef");
     const QString webId = QStringLiteral("web:c-fixture-1-1");
     const QString cid = QStringLiteral("c-fixture-1");
@@ -99,98 +90,97 @@ int runRestore(QQuickWindow *window, QQuickItem *selfTest)
 
     // 容器流入（stateReady 异步）：两个夹具容器（fixture-1 活动打开，
     // fixture-2 从不打开，留给归档用例）
-    const bool containerIn = waitUntil([&] {
-        return call(selfTest, "containerCount").toInt() == 2;
-    });
+    const bool containerIn =
+        waitUntil([&] { return call(selfTest, "containerCount").toInt() == 2; });
     check(containerIn, "RESTORE：registry 夹具容器流入侧栏");
 
     // 项目多根读侧投影（PR multi-root，与容器同批 stateReady 流入）：
     // 旧单根（只有 path 字段）投影成单根 primary；多根投影 path=主根、
     // roots 原样携带——restore 全链路（loadProjects → applyState → 行）
     const bool projectsIn = waitUntil([&] {
-        const QJsonArray rows = QJsonDocument::fromJson(
-            call(selfTest, "projectsRowsJson").toString().toUtf8()).array();
+        const QJsonArray rows =
+            QJsonDocument::fromJson(call(selfTest, "projectsRowsJson").toString().toUtf8()).array();
         return rows.size() == 2;
     });
     check(projectsIn, "RESTORE：projects 夹具项目流入侧栏");
     {
-        const QJsonArray rows = QJsonDocument::fromJson(
-            call(selfTest, "projectsRowsJson").toString().toUtf8()).array();
+        const QJsonArray rows =
+            QJsonDocument::fromJson(call(selfTest, "projectsRowsJson").toString().toUtf8()).array();
         bool legacyOk = false;
         bool rootsOk = false;
         for (const QJsonValue &rv : rows) {
             const QJsonObject r = rv.toObject();
             const QJsonArray roots = r["roots"].toArray();
             if (r["id"].toString() == QLatin1String("p-legacy-1")) {
-                legacyOk = r["path"].toString() == QStringLiteral("/tmp/steer-fixture")
-                    && roots.size() == 1
-                    && roots.at(0).toObject()["path"].toString()
-                        == QStringLiteral("/tmp/steer-fixture")
-                    && roots.at(0).toObject()["primary"].toBool();
+                legacyOk = r["path"].toString() == QStringLiteral("/tmp/steer-fixture") &&
+                           roots.size() == 1 &&
+                           roots.at(0).toObject()["path"].toString() ==
+                               QStringLiteral("/tmp/steer-fixture") &&
+                           roots.at(0).toObject()["primary"].toBool();
             }
             if (r["id"].toString() == QLatin1String("p-roots-1")) {
-                rootsOk = r["path"].toString() == QStringLiteral("/tmp/steer-fixture-2")
-                    && roots.size() == 2
-                    && !roots.at(0).toObject()["primary"].toBool()
-                    && roots.at(1).toObject()["primary"].toBool();
+                rootsOk = r["path"].toString() == QStringLiteral("/tmp/steer-fixture-2") &&
+                          roots.size() == 2 && !roots.at(0).toObject()["primary"].toBool() &&
+                          roots.at(1).toObject()["primary"].toBool();
             }
         }
-        check(legacyOk && rootsOk,
-              "RESTORE：项目多根读侧投影（旧单根兼容投影、多根主根正确）");
+        check(legacyOk && rootsOk, "RESTORE：项目多根读侧投影（旧单根兼容投影、多根主根正确）");
     }
 
     // 树还原：nid 已重铸，断言结构与页签位次，不断言具体 nid
     const bool treeOk = waitUntil([&] {
         const QJsonObject root = layout(selfTest);
         const QJsonArray kids = root["children"].toArray();
-        return root["type"].toString() == QLatin1String("split")
-            && kids.size() == 2
-            && kids.at(0).toObject()["type"].toString() == QLatin1String("tabs")
-            && kids.at(1).toObject()["type"].toString() == QLatin1String("tabs")
-            && kids.at(0).toObject()["sheets"].toArray().at(0).toString() == sessionId
-            && kids.at(1).toObject()["sheets"].toArray().at(0).toString() == webId;
+        return root["type"].toString() == QLatin1String("split") && kids.size() == 2 &&
+               kids.at(0).toObject()["type"].toString() == QLatin1String("tabs") &&
+               kids.at(1).toObject()["type"].toString() == QLatin1String("tabs") &&
+               kids.at(0).toObject()["sheets"].toArray().at(0).toString() == sessionId &&
+               kids.at(1).toObject()["sheets"].toArray().at(0).toString() == webId;
     });
     check(treeOk, "RESTORE：v1 dock 树还原（分屏两组、页签各就各位）");
 
     // 激活态还原（nid 重铸后按旧→新映射跟过来）
     bool activeOk = false;
     {
-        const QJsonObject am = QJsonDocument::fromJson(
-            call(selfTest, "activeMapJson").toString().toUtf8()).object();
+        const QJsonObject am =
+            QJsonDocument::fromJson(call(selfTest, "activeMapJson").toString().toUtf8()).object();
         const QJsonArray kids = layout(selfTest)["children"].toArray();
-        activeOk = kids.size() == 2
-            && am[kids.at(0).toObject()["nid"].toString()].toInt() == 0
-            && am[kids.at(1).toObject()["nid"].toString()].toInt() == 0;
+        activeOk = kids.size() == 2 && am[kids.at(0).toObject()["nid"].toString()].toInt() == 0 &&
+                   am[kids.at(1).toObject()["nid"].toString()].toInt() == 0;
     }
     check(activeOk, "RESTORE：激活态随树还原");
 
     // auto：会话 body 常驻、频道登记（后台真实装载——频道常驻，视图随后才加载）
-    auto *process = qobject_cast<steer::plugin::SidecarProcess *>(
-        call(selfTest, "piLink").value<QObject *>());
+    auto *process =
+        qobject_cast<steer::plugin::SidecarProcess *>(call(selfTest, "piLink").value<QObject *>());
     check(process != nullptr, "RESTORE 夹具：拿得到 Pi 的 sidecar 进程句柄");
-    const bool sessLive = process && waitUntil([&] {
-        const QJsonArray openArr = QJsonDocument::fromJson(
-            call(selfTest, "openSheetIdsJson").toString().toUtf8()).array();
-        return openArr.contains(sessionId)
-            && process->findChannel(sessionId.mid(QStringLiteral("session:").size())) != nullptr;
-    }, 10000);
+    const bool sessLive =
+        process &&
+        waitUntil(
+            [&] {
+                const QJsonArray openArr =
+                    QJsonDocument::fromJson(call(selfTest, "openSheetIdsJson").toString().toUtf8())
+                        .array();
+                return openArr.contains(sessionId) &&
+                       process->findChannel(sessionId.mid(QStringLiteral("session:").size())) !=
+                           nullptr;
+            },
+            10000);
     check(sessLive, "RESTORE：auto 策略——会话 body 常驻、频道登记（后台真实装载）");
 
     // manual：挂门、不真装载；titleCache 作为 handle 初值落到页签
     check(call(selfTest, "sheetGated", webId, {}, 1).toBool(),
           "RESTORE：manual 策略——web 挂恢复门");
-    check(!call(selfTest, "sheetGated", sessionId, {}, 1).toBool(),
-          "RESTORE：auto 策略不挂门");
+    check(!call(selfTest, "sheetGated", sessionId, {}, 1).toBool(), "RESTORE：auto 策略不挂门");
     const bool titleOk = waitUntil([&] {
-        return call(selfTest, "sheetTitle", webId, {}, 1).toString()
-            == QStringLiteral("夹具网页标题");
+        return call(selfTest, "sheetTitle", webId, {}, 1).toString() ==
+               QStringLiteral("夹具网页标题");
     });
     check(titleOk, "RESTORE：titleCache 作为 handle 初值落到页签");
 
     // 恢复占位页就位
-    const bool gateVisible = waitUntil([&] {
-        return findItem(window->contentItem(), "restoreGateSheet") != nullptr;
-    });
+    const bool gateVisible =
+        waitUntil([&] { return findItem(window->contentItem(), "restoreGateSheet") != nullptr; });
     check(gateVisible, "RESTORE：恢复占位页（RestoreGateSheet）就位");
 
     // 门解除：Loader 换真 body，描述符 url 作种子起航
@@ -204,52 +194,55 @@ int runRestore(QQuickWindow *window, QQuickItem *selfTest)
         std::function<void(QQuickItem *)> collect = [&](QQuickItem *item) {
             if (item->objectName() == QLatin1String("webSheet")) {
                 const QObject *h = item->property("handle").value<QObject *>();
-                if (h && h->property("sheetId").toString() == webId)
-                    webBody = item;
+                if (h && h->property("sheetId").toString() == webId) webBody = item;
             }
-            for (QQuickItem *child : item->childItems())
-                collect(child);
+            for (QQuickItem *child : item->childItems()) collect(child);
         };
         collect(window->contentItem());
-        return webBody != nullptr
-            && webBody->property("currentUrl").toString() == seedUrl;
+        return webBody != nullptr && webBody->property("currentUrl").toString() == seedUrl;
     });
-    check(webReady && webBody,
-          "RESTORE：门解除——body 换为 WebSheet，描述符 url 作种子起航");
-    check(!call(selfTest, "sheetGated", webId, {}, 1).toBool(),
-          "RESTORE：门解除后不再挂门");
+    check(webReady && webBody, "RESTORE：门解除——body 换为 WebSheet，描述符 url 作种子起航");
+    check(!call(selfTest, "sheetGated", webId, {}, 1).toBool(), "RESTORE：门解除后不再挂门");
 
     // 关闭持久化：恢复占位上的「关闭」走产品路径 closeTab 立即落盘——
     // v1 文件里 web 已摘除、分屏折叠为单组
     call(selfTest, "closeSheet", webId, {}, 1);
     pump(100);
-    const QJsonObject persisted = QJsonDocument::fromJson(
-        call(selfTest, "persistedLayoutJson", cid, {}, 1).toString().toUtf8()).object();
-    check(persisted["v"].toInt() == 1
-              && persisted["root"].toObject()["type"].toString() == QLatin1String("tabs")
-              && persisted["root"].toObject()["sheets"].toArray().size() == 1
-              && persisted["root"].toObject()["sheets"].toArray().at(0).toString() == sessionId
-              && !persisted["sheets"].toObject().contains(webId),
+    const QJsonObject persisted =
+        QJsonDocument::fromJson(
+            call(selfTest, "persistedLayoutJson", cid, {}, 1).toString().toUtf8())
+            .object();
+    check(persisted["v"].toInt() == 1 &&
+              persisted["root"].toObject()["type"].toString() == QLatin1String("tabs") &&
+              persisted["root"].toObject()["sheets"].toArray().size() == 1 &&
+              persisted["root"].toObject()["sheets"].toArray().at(0).toString() == sessionId &&
+              !persisted["sheets"].toObject().contains(webId),
           "RESTORE：关闭 sheet 立即持久化（web 摘除、分屏折叠为单组）");
 
     // auto 会话照常关闭（释放运行时，频道注销）
     call(selfTest, "closeSheet", sessionId, {}, 1);
-    const bool sessClosed = !process || waitUntil([&] {
-        return process->findChannel(sessionId.mid(QStringLiteral("session:").size())) == nullptr;
-    }, 5000);
+    const bool sessClosed =
+        !process || waitUntil(
+                        [&] {
+                            return process->findChannel(
+                                       sessionId.mid(QStringLiteral("session:").size())) == nullptr;
+                        },
+                        5000);
     check(sessClosed, "RESTORE：auto 会话关闭释放运行时");
 
     // 归档一个本轮从未打开的容器：persistContainer 必须拒绝投影（无内存态），
     // 磁盘布局原样保留——N1 回归（曾把真实布局抹成空画布）
     call(selfTest, "archiveContainer", cid2, {}, 1);
     pump(100);
-    const QJsonObject persisted2 = QJsonDocument::fromJson(
-        call(selfTest, "persistedLayoutJson", cid2, {}, 1).toString().toUtf8()).object();
+    const QJsonObject persisted2 =
+        QJsonDocument::fromJson(
+            call(selfTest, "persistedLayoutJson", cid2, {}, 1).toString().toUtf8())
+            .object();
     // 会话是 cid 的末页签，关闭即自动归档 cid（可逆），故此刻活动容器只剩 0 个
-    check(persisted2["v"].toInt() == 1
-              && persisted2["root"].toObject()["sheets"].toArray().size() == 1
-              && persisted2["sheets"].toObject().contains(web2Id)
-              && call(selfTest, "containerCount").toInt() == 0,
+    check(persisted2["v"].toInt() == 1 &&
+              persisted2["root"].toObject()["sheets"].toArray().size() == 1 &&
+              persisted2["sheets"].toObject().contains(web2Id) &&
+              call(selfTest, "containerCount").toInt() == 0,
           "RESTORE：归档从未打开的容器——磁盘布局原样保留（不被抹成空画布）");
 
     // 归档活动容器：registry 置 archived 位、activeContainerId 清空，侧栏清空、
@@ -263,14 +256,13 @@ int runRestore(QQuickWindow *window, QQuickItem *selfTest)
             registry = QJsonDocument::fromJson(regFile.readAll()).object();
     }
     const QJsonArray regContainers = registry["containers"].toArray();
-    check(registry["activeContainerId"].toString().isEmpty()
-              && regContainers.size() == 2
-              && regContainers.at(0).toObject()["archived"].toBool()
-              && regContainers.at(1).toObject()["archived"].toBool()
-              && call(selfTest, "containerCount").toInt() == 0,
+    check(registry["activeContainerId"].toString().isEmpty() && regContainers.size() == 2 &&
+              regContainers.at(0).toObject()["archived"].toBool() &&
+              regContainers.at(1).toObject()["archived"].toBool() &&
+              call(selfTest, "containerCount").toInt() == 0,
           "RESTORE：归档持久化（registry 置位、侧栏清空）");
-    check(QFileInfo::exists(QDir(stateRoot).filePath(QStringLiteral("layouts/") + cid
-                                                          + QStringLiteral(".json"))),
+    check(QFileInfo::exists(
+              QDir(stateRoot).filePath(QStringLiteral("layouts/") + cid + QStringLiteral(".json"))),
           "RESTORE：归档保留布局文件（归档可逆）");
 
     // 收尾：停后端、清夹具目录，不留进程不留目录
@@ -281,14 +273,12 @@ int runRestore(QQuickWindow *window, QQuickItem *selfTest)
     return s_failures == 0 ? 0 : 1;
 }
 
-void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canvas)
-{
+void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canvas) {
     // ---- 场景注入：1 组 2 页签（对标手测截图）----
     call(selfTest, "setup");
     {
         const QJsonObject root = layout(selfTest);
-        check(root["type"].toString() == "tabs"
-                  && root["sheets"].toArray().size() == 2,
+        check(root["type"].toString() == "tabs" && root["sheets"].toArray().size() == 2,
               "注入后：单组双页签");
     }
 
@@ -296,10 +286,12 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
     const qreal canvasW = canvas->property("width").toReal();
     const qreal canvasH = canvas->property("height").toReal();
     {
-        const QVariantMap specL = call(canvas, "computeDrop", canvasW * 0.2, canvasH * 0.5, 2).toMap();
-        const QVariantMap specC = call(canvas, "computeDrop", canvasW * 0.5, canvasH * 0.5, 2).toMap();
-        check(specL["mode"].toString() == "split" && specL["side"].toString() == "left"
-                  && specC["mode"].toString() == "center",
+        const QVariantMap specL =
+            call(canvas, "computeDrop", canvasW * 0.2, canvasH * 0.5, 2).toMap();
+        const QVariantMap specC =
+            call(canvas, "computeDrop", canvasW * 0.5, canvasH * 0.5, 2).toMap();
+        check(specL["mode"].toString() == "split" && specL["side"].toString() == "left" &&
+                  specC["mode"].toString() == "center",
               "热区 25%：组跨度 20% 处分屏、中央并入");
     }
 
@@ -308,8 +300,9 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
     dragTo(canvas, selfTest, 0, tabCenter(canvas, canvasW, 1, 2));
     {
         const QJsonArray sheets = layout(selfTest)["sheets"].toArray();
-        const bool reordered = sheets.size() == 2
-            && sheets.at(1).toString() == layoutBefore(before)["sheets"].toArray().at(0).toString();
+        const bool reordered =
+            sheets.size() == 2 &&
+            sheets.at(1).toString() == layoutBefore(before)["sheets"].toArray().at(0).toString();
         check(reordered, "直调组内重排：页签换位");
     }
 
@@ -321,11 +314,11 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
         const QJsonObject root = layout(selfTest);
         const QJsonArray kids = root["children"].toArray();
         const QString droppedId = layoutBefore(before)["sheets"].toArray().at(1).toString();
-        const bool split = root["type"].toString() == "split"
-            && root["axis"].toString() == "h"
-            && kids.size() == 2
-            && kids.at(0).toObject()["sheets"].toArray().at(0).toString() == droppedId
-            && kids.at(1).toObject()["sheets"].toArray().at(0).toString() != droppedId;
+        const bool split =
+            root["type"].toString() == "split" && root["axis"].toString() == "h" &&
+            kids.size() == 2 &&
+            kids.at(0).toObject()["sheets"].toArray().at(0).toString() == droppedId &&
+            kids.at(1).toObject()["sheets"].toArray().at(0).toString() != droppedId;
         check(split, "直调四向分屏：左缘 split h");
     }
 
@@ -333,8 +326,7 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
     call(selfTest, "setup");
     before = call(selfTest, "layoutJson").toString();
     dragTo(canvas, selfTest, 0, QPointF(canvasW * 0.5, canvasH * 0.5));
-    check(call(selfTest, "layoutJson").toString() == before,
-          "直调 center 落回源组：原位还原");
+    check(call(selfTest, "layoutJson").toString() == before, "直调 center 落回源组：原位还原");
 
     // ---- D0. 真实鼠标输入：点击激活（验证事件投递基线；实例化默认 active=1）----
     call(selfTest, "setup");
@@ -388,7 +380,7 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
         // 正好 2.0，浮点/几何边界敏感，issues-1209 issue_5）；+8pt 仍在该页签内
         const QPointF to = realTabCenter(window, 1) + QPointF(8, 0);
         mousePress(window, from);
-        mouseMove(window, from + QPointF(8, 0));   // 越过 6pt 阈值
+        mouseMove(window, from + QPointF(8, 0));  // 越过 6pt 阈值
         mouseMove(window, to);
         pump();
         qDebug().noquote() << "  [D] drag=" << canvas->property("drag").toMap()
@@ -396,8 +388,8 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
         mouseRelease(window, to);
         pump();
         qDebug().noquote() << "  [D] after:" << call(selfTest, "layoutJson").toString();
-        check(call(selfTest, "layoutJson").toString() != before
-                  && layout(selfTest)["sheets"].toArray().size() == 2,
+        check(call(selfTest, "layoutJson").toString() != before &&
+                  layout(selfTest)["sheets"].toArray().size() == 2,
               "鼠标端到端组内重排：页签换位");
     }
 
@@ -431,8 +423,7 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
         const QString nid1 = kids.at(1).toObject()["nid"].toString();
         const QVariantMap g0 = call(canvas, "nodeGeom", nid0, 0, 1).toMap();
         const QVariantMap g1 = call(canvas, "nodeGeom", nid1, 0, 1).toMap();
-        qDebug().noquote() << "  [F] canvasW=" << canvasW
-                           << "sizes=" << root["sizes"].toArray()
+        qDebug().noquote() << "  [F] canvasW=" << canvasW << "sizes=" << root["sizes"].toArray()
                            << "g0=" << g0["x"].toReal() << "x" << g0["w"].toReal()
                            << "g1=" << g1["x"].toReal() << "x" << g1["w"].toReal()
                            << "sum=" << g0["w"].toReal() + g1["w"].toReal() + 1;
@@ -440,10 +431,10 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
         // 相位决定——原始边界差 1 逻辑像素，不足一个单元时可能被吸附归零）
         const qreal unitF = canvas->property("snapUnit").toReal();
         const qreal gapF = g1["x"].toReal() - (g0["x"].toReal() + g0["w"].toReal());
-        check(gapF > -1e-6 && gapF < unitF + 1e-6
-                  && qAbs(g1["x"].toReal() + g1["w"].toReal()
-                          - qRound(canvasW / unitF) * unitF) < 1e-6,
-              "诊断F：分屏两组铺满画布宽");
+        check(
+            gapF > -1e-6 && gapF < unitF + 1e-6 &&
+                qAbs(g1["x"].toReal() + g1["w"].toReal() - qRound(canvasW / unitF) * unitF) < 1e-6,
+            "诊断F：分屏两组铺满画布宽");
 
         // F2: 缩放窗口 → 几何应跟随重排
         const QSize oldSize = window->size();
@@ -452,24 +443,22 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
         const qreal canvasW2 = canvas->property("width").toReal();
         const QVariantMap g0b = call(canvas, "nodeGeom", nid0, 0, 1).toMap();
         const QVariantMap g1b = call(canvas, "nodeGeom", nid1, 0, 1).toMap();
-        qDebug().noquote() << "  [F2] canvasW=" << canvasW2
-                           << "g0.w=" << g0b["w"].toReal() << "g1.w=" << g1b["w"].toReal();
+        qDebug().noquote() << "  [F2] canvasW=" << canvasW2 << "g0.w=" << g0b["w"].toReal()
+                           << "g1.w=" << g1b["w"].toReal();
         const qreal gapF2 = g1b["x"].toReal() - (g0b["x"].toReal() + g0b["w"].toReal());
-        check(gapF2 > -1e-6 && gapF2 < unitF + 1e-6
-                  && qAbs(g1b["x"].toReal() + g1b["w"].toReal()
-                          - qRound(canvasW2 / unitF) * unitF) < 1e-6,
+        check(gapF2 > -1e-6 && gapF2 < unitF + 1e-6 &&
+                  qAbs(g1b["x"].toReal() + g1b["w"].toReal() - qRound(canvasW2 / unitF) * unitF) <
+                      1e-6,
               "诊断F2：缩放后两组仍铺满画布宽");
         window->resize(oldSize);
         pump(120);
 
         // G: 把组0的页签拖到组1 body 中央 → 应并入组1 同一条 bar（根回到单组双页签）
         const QVariantMap g1c = call(canvas, "nodeGeom", nid1, 0, 1).toMap();
-        dragFromTo(canvas, selfTest, nid0, 0,
-                   g1c["x"].toReal() + g1c["w"].toReal() * 0.5,
+        dragFromTo(canvas, selfTest, nid0, 0, g1c["x"].toReal() + g1c["w"].toReal() * 0.5,
                    g1c["y"].toReal() + g1c["h"].toReal() * 0.6);
         const QJsonObject merged = layout(selfTest);
-        check(merged["type"].toString() == "tabs"
-                  && merged["sheets"].toArray().size() == 2,
+        check(merged["type"].toString() == "tabs" && merged["sheets"].toArray().size() == 2,
               "诊断G：跨组 center 拖放并入同一条 bar");
     }
 
@@ -488,8 +477,8 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
         // 1:1 采样充要条件：整数逻辑（视口 DIP == item 尺寸）且 ×dpr 整数
         //（纹理 == sourceRect）——落定吸附单元 = dpr 最简分数分母
         const auto aligned = [dpr, unit](qreal v) {
-            return qAbs(v / unit - qRound(v / unit)) < 1e-6
-                && qAbs(v * dpr - qRound(v * dpr)) < 1e-6;
+            return qAbs(v / unit - qRound(v / unit)) < 1e-6 &&
+                   qAbs(v * dpr - qRound(v * dpr)) < 1e-6;
         };
         const auto snapv = [unit](qreal v) { return qRound(v / unit) * unit; };
         const qreal cw = canvas->property("width").toReal();
@@ -506,31 +495,30 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
               "F3：权重保持小数（吸附只改输出矩形，不回写布局）");
         const QVariantMap g0 = call(canvas, "nodeGeom", nid0, 0, 1).toMap();
         const QVariantMap g1 = call(canvas, "nodeGeom", nid1, 0, 1).toMap();
-        check(aligned(g0["x"].toReal()) && aligned(g0["y"].toReal())
-                  && aligned(g0["w"].toReal()) && aligned(g0["h"].toReal())
-                  && aligned(g1["x"].toReal()) && aligned(g1["y"].toReal())
-                  && aligned(g1["w"].toReal()) && aligned(g1["h"].toReal()),
+        check(aligned(g0["x"].toReal()) && aligned(g0["y"].toReal()) && aligned(g0["w"].toReal()) &&
+                  aligned(g0["h"].toReal()) && aligned(g1["x"].toReal()) &&
+                  aligned(g1["y"].toReal()) && aligned(g1["w"].toReal()) &&
+                  aligned(g1["h"].toReal()),
               "F3h：小数权重节点矩形落在设备像素网格");
         const qreal gap = g1["x"].toReal() - (g0["x"].toReal() + g0["w"].toReal());
-        check(gap > -1e-6 && gap < unit + 1e-6
-                  && qAbs(g1["x"].toReal() + g1["w"].toReal() - snapv(cw)) < 1e-6,
+        check(gap > -1e-6 && gap < unit + 1e-6 &&
+                  qAbs(g1["x"].toReal() + g1["w"].toReal() - snapv(cw)) < 1e-6,
               "F3h：缝隙有界（0…单元），末组贴齐画布末端");
-        const QString sid0 = root["children"].toArray().at(0).toObject()["sheets"]
-                                 .toArray().at(0).toString();
+        const QString sid0 =
+            root["children"].toArray().at(0).toObject()["sheets"].toArray().at(0).toString();
         const QVariantMap p0 = call(canvas, "projectionFor", sid0, {}, 1).toMap();
-        check(aligned(p0["x"].toReal()) && aligned(p0["y"].toReal())
-                  && aligned(p0["w"].toReal()) && aligned(p0["h"].toReal())
-                  && qAbs(p0["y"].toReal() - snapv(g0["y"].toReal() + 38)) < 1e-6
-                  && qAbs(p0["y"].toReal() + p0["h"].toReal()
-                          - snapv(g0["y"].toReal() + g0["h"].toReal())) < 1e-6,
+        check(aligned(p0["x"].toReal()) && aligned(p0["y"].toReal()) && aligned(p0["w"].toReal()) &&
+                  aligned(p0["h"].toReal()) &&
+                  qAbs(p0["y"].toReal() - snapv(g0["y"].toReal() + 38)) < 1e-6 &&
+                  qAbs(p0["y"].toReal() + p0["h"].toReal() -
+                       snapv(g0["y"].toReal() + g0["h"].toReal())) < 1e-6,
               "F3h：sheet 投影（含 38pt 页签条带）设备对齐且贴齐节点底");
 
         // v 轴：右组补一页后拖到下缘 → 嵌套 split v，同法注入小数权重
         call(selfTest, "addSheetTo", nid1, QVariant(), 1);
         pump();
         const QVariantMap g1v = call(canvas, "nodeGeom", nid1, 0, 1).toMap();
-        dragFromTo(canvas, selfTest, nid1, 0,
-                   g1v["x"].toReal() + g1v["w"].toReal() * 0.5,
+        dragFromTo(canvas, selfTest, nid1, 0, g1v["x"].toReal() + g1v["w"].toReal() * 0.5,
                    g1v["y"].toReal() + g1v["h"].toReal() - 10);
         pump();
         root = layout(selfTest);
@@ -541,39 +529,40 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
         pump();
         const QVariantMap v0 = call(canvas, "nodeGeom", vn0, 0, 1).toMap();
         const QVariantMap v1 = call(canvas, "nodeGeom", vn1, 0, 1).toMap();
-        check(aligned(v0["x"].toReal()) && aligned(v0["y"].toReal())
-                  && aligned(v0["w"].toReal()) && aligned(v0["h"].toReal())
-                  && aligned(v1["x"].toReal()) && aligned(v1["y"].toReal())
-                  && aligned(v1["w"].toReal()) && aligned(v1["h"].toReal()),
+        check(aligned(v0["x"].toReal()) && aligned(v0["y"].toReal()) && aligned(v0["w"].toReal()) &&
+                  aligned(v0["h"].toReal()) && aligned(v1["x"].toReal()) &&
+                  aligned(v1["y"].toReal()) && aligned(v1["w"].toReal()) &&
+                  aligned(v1["h"].toReal()),
               "F3v：小数权重节点矩形落在设备像素网格");
         const qreal vgap = v1["y"].toReal() - (v0["y"].toReal() + v0["h"].toReal());
-        check(vgap > -1e-6 && vgap < unit + 1e-6
-                  && qAbs(v1["y"].toReal() + v1["h"].toReal()
-                          - snapv(g1v["y"].toReal() + g1v["h"].toReal())) < 1e-6,
+        check(vgap > -1e-6 && vgap < unit + 1e-6 &&
+                  qAbs(v1["y"].toReal() + v1["h"].toReal() -
+                       snapv(g1v["y"].toReal() + g1v["h"].toReal())) < 1e-6,
               "F3v：缝隙有界（0…单元），底组贴齐父级末端");
 
         // F3w：浏览器页内嵌 chrome 偏移同样过网格——webView 全局（scene）
         // 矩形 ×dpr 整数（Column 36+2 堆叠在分数 dpr 下把页面顶到半像素）
         QQuickItem *webView = nullptr;
-        waitUntil([&] {
-            webView = qobject_cast<QQuickItem *>(
-                findNamedObject(window, QStringLiteral("browserWebView")));
-            return webView != nullptr;
-        }, 5000);
+        waitUntil(
+            [&] {
+                webView = qobject_cast<QQuickItem *>(
+                    findNamedObject(window, QStringLiteral("browserWebView")));
+                return webView != nullptr;
+            },
+            5000);
         check(webView != nullptr, "F3w：浏览器视图就位");
         if (webView) {
             const QPointF tl = webView->mapToScene(QPointF(0, 0));
             const auto devAligned = [dpr](qreal v) {
                 return qAbs(v * dpr - qRound(v * dpr)) < 1e-6;
             };
-            const bool wok = devAligned(tl.x()) && devAligned(tl.y())
-                && devAligned(webView->property("width").toReal())
-                && devAligned(webView->property("height").toReal());
+            const bool wok = devAligned(tl.x()) && devAligned(tl.y()) &&
+                             devAligned(webView->property("width").toReal()) &&
+                             devAligned(webView->property("height").toReal());
             if (!wok)
-                qDebug().noquote() << "    [F3w 诊断] tl=" << tl
-                                   << "size=" << webView->property("width").toReal()
-                                   << "x" << webView->property("height").toReal()
-                                   << "dpr=" << dpr;
+                qDebug().noquote()
+                    << "    [F3w 诊断] tl=" << tl << "size=" << webView->property("width").toReal()
+                    << "x" << webView->property("height").toReal() << "dpr=" << dpr;
             check(wok, "F3w：浏览器视图全局矩形落在设备像素网格");
         }
 
@@ -581,25 +570,23 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
         // 消费端绑定吸附到单元倍数（拖拽中 pressed 才保持原始值跟手）
         call(selfTest, "setSidebarWidth", 233, {}, 1);
         pump();
-        QQuickItem *sb = qobject_cast<QQuickItem *>(
-            findNamedObject(window, QStringLiteral("sidebar")));
+        QQuickItem *sb =
+            qobject_cast<QQuickItem *>(findNamedObject(window, QStringLiteral("sidebar")));
         const qreal sbw = sb ? sb->property("width").toReal() : -1;
-        check(sb && qAbs(sbw / unit - qRound(sbw / unit)) < 1e-6,
-              "F3s：侧栏宽落点归整到吸附单元");
+        check(sb && qAbs(sbw / unit - qRound(sbw / unit)) < 1e-6, "F3s：侧栏宽落点归整到吸附单元");
         call(selfTest, "setSidebarWidth", 232, {}, 1);
         pump();
     }
 
     // ---- N1. 回归（用户报障）：多面板时唯一页签拖回自身 sheet → 无操作，其余面板不受扰 ----
     call(selfTest, "setup");
-    dragTo(canvas, selfTest, 1, QPointF(10, canvasH * 0.6));   // 先分屏成两组
+    dragTo(canvas, selfTest, 1, QPointF(10, canvasH * 0.6));  // 先分屏成两组
     {
         const QString beforeTree = call(selfTest, "layoutJson").toString();
         const QJsonObject root = layout(selfTest);
         const QString nidR = root["children"].toArray().at(1).toObject()["nid"].toString();
         const QVariantMap gR = call(canvas, "nodeGeom", nidR, 0, 1).toMap();
-        dragFromTo(canvas, selfTest, nidR, 0,
-                   gR["x"].toReal() + gR["w"].toReal() * 0.5,
+        dragFromTo(canvas, selfTest, nidR, 0, gR["x"].toReal() + gR["w"].toReal() * 0.5,
                    gR["y"].toReal() + gR["h"].toReal() * 0.6);
         check(call(selfTest, "layoutJson").toString() == beforeTree,
               "回归N1：唯一页签落回自身组无操作（不清空其余面板）");
@@ -607,79 +594,82 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
 
     // ---- N2. 回归：三层树（异轴包裹）清空内层组 → 退化 split 被替身，无残留 ----
     call(selfTest, "setup");
-    dragTo(canvas, selfTest, 1, QPointF(10, canvasH * 0.6));   // S[G_a, G_b]
+    dragTo(canvas, selfTest, 1, QPointF(10, canvasH * 0.6));  // S[G_a, G_b]
     {
-        const QString nidL = layout(selfTest)["children"].toArray().at(0).toObject()["nid"].toString();
-        call(selfTest, "addSheetTo", nidL, QVariant(), 1);     // 左组补一个页签 → 2 个
+        const QString nidL =
+            layout(selfTest)["children"].toArray().at(0).toObject()["nid"].toString();
+        call(selfTest, "addSheetTo", nidL, QVariant(), 1);  // 左组补一个页签 → 2 个
         const QVariantMap gL = call(canvas, "nodeGeom", nidL, 0, 1).toMap();
         // 垂直轴（下缘）→ 包二元 split，形成三层树
-        dragFromTo(canvas, selfTest, nidL, 0,
-                   gL["x"].toReal() + gL["w"].toReal() * 0.5,
+        dragFromTo(canvas, selfTest, nidL, 0, gL["x"].toReal() + gL["w"].toReal() * 0.5,
                    gL["y"].toReal() + gL["h"].toReal() - 10);
         const QJsonObject t3 = layout(selfTest);
         const QJsonArray k3 = t3["children"].toArray();
-        check(t3["type"].toString() == "split" && k3.size() == 2
-                  && k3.at(0).toObject()["type"].toString() == "split",
+        check(t3["type"].toString() == "split" && k3.size() == 2 &&
+                  k3.at(0).toObject()["type"].toString() == "split",
               "N2 夹具：三层树就绪");
         // 清空内层组（下缘包裹时原左组在嵌套 split 的孩子 0）→ 拖到 G_b 中央并入
-        const QString nidInner = k3.at(0).toObject()["children"].toArray().at(0).toObject()["nid"].toString();
+        const QString nidInner =
+            k3.at(0).toObject()["children"].toArray().at(0).toObject()["nid"].toString();
         const QString nidB = k3.at(1).toObject()["nid"].toString();
         const QVariantMap gB = call(canvas, "nodeGeom", nidB, 0, 1).toMap();
-        dragFromTo(canvas, selfTest, nidInner, 0,
-                   gB["x"].toReal() + gB["w"].toReal() * 0.5,
+        dragFromTo(canvas, selfTest, nidInner, 0, gB["x"].toReal() + gB["w"].toReal() * 0.5,
                    gB["y"].toReal() + gB["h"].toReal() * 0.6);
         const QJsonObject t4 = layout(selfTest);
         const QJsonArray k4 = t4["children"].toArray();
-        const bool clean = t4["type"].toString() == "split"
-            && k4.size() == 2
-            && k4.at(0).toObject()["type"].toString() == "tabs"
-            && k4.at(1).toObject()["type"].toString() == "tabs"
-            && t4["sizes"].toArray().size() == 2;
+        const bool clean = t4["type"].toString() == "split" && k4.size() == 2 &&
+                           k4.at(0).toObject()["type"].toString() == "tabs" &&
+                           k4.at(1).toObject()["type"].toString() == "tabs" &&
+                           t4["sizes"].toArray().size() == 2;
         check(clean, "回归N2：深层空组折叠后无退化 split 残留");
     }
 
     // ---- N3. 回归（对齐 Zed）：同轴停靠插兄弟均分；源组消散后剩余成员摊平空间 ----
     call(selfTest, "setup");
-    dragTo(canvas, selfTest, 1, QPointF(10, canvasH * 0.6));   // S[R1, X1]
+    dragTo(canvas, selfTest, 1, QPointF(10, canvasH * 0.6));  // S[R1, X1]
     {
-        const QString nidR = layout(selfTest)["children"].toArray().at(0).toObject()["nid"].toString();
-        call(selfTest, "addSheetTo", nidR, QVariant(), 1);     // R1 → 2 页签，拖后不消散
+        const QString nidR =
+            layout(selfTest)["children"].toArray().at(0).toObject()["nid"].toString();
+        call(selfTest, "addSheetTo", nidR, QVariant(), 1);  // R1 → 2 页签，拖后不消散
         const QVariantMap gR = call(canvas, "nodeGeom", nidR, 0, 1).toMap();
-        dragFromTo(canvas, selfTest, nidR, 1,
-                   gR["x"].toReal() + 10, gR["y"].toReal() + gR["h"].toReal() * 0.6);
+        dragFromTo(canvas, selfTest, nidR, 1, gR["x"].toReal() + 10,
+                   gR["y"].toReal() + gR["h"].toReal() * 0.6);
         const QJsonObject t3 = layout(selfTest);
         const QJsonArray k3 = t3["children"].toArray();
-        check(t3["type"].toString() == "split" && k3.size() == 3
-                  && qAbs(t3["sizes"].toArray().at(0).toDouble() - 1.0 / 3) < 0.01,
+        check(t3["type"].toString() == "split" && k3.size() == 3 &&
+                  qAbs(t3["sizes"].toArray().at(0).toDouble() - 1.0 / 3) < 0.01,
               "N3 夹具：同轴停靠插兄弟、整轴均分");
         // 用户场景：拖中间组页签到右侧组左缘 → 源组消散 → 仍三等分铺满
         const QString nidMid = k3.at(0).toObject()["nid"].toString();
-        const QVariantMap gX = call(canvas, "nodeGeom", k3.at(2).toObject()["nid"].toString(), 0, 1).toMap();
-        dragFromTo(canvas, selfTest, nidMid, 0,
-                   gX["x"].toReal() + gX["w"].toReal() * 0.12,
+        const QVariantMap gX =
+            call(canvas, "nodeGeom", k3.at(2).toObject()["nid"].toString(), 0, 1).toMap();
+        dragFromTo(canvas, selfTest, nidMid, 0, gX["x"].toReal() + gX["w"].toReal() * 0.12,
                    gX["y"].toReal() + gX["h"].toReal() * 0.5);
         const QJsonObject t4 = layout(selfTest);
         const QJsonArray k4 = t4["children"].toArray();
-        const QVariantMap g0 = call(canvas, "nodeGeom", k4.at(0).toObject()["nid"].toString(), 0, 1).toMap();
-        const QVariantMap g1 = call(canvas, "nodeGeom", k4.at(1).toObject()["nid"].toString(), 0, 1).toMap();
-        const QVariantMap g2 = call(canvas, "nodeGeom", k4.at(2).toObject()["nid"].toString(), 0, 1).toMap();
+        const QVariantMap g0 =
+            call(canvas, "nodeGeom", k4.at(0).toObject()["nid"].toString(), 0, 1).toMap();
+        const QVariantMap g1 =
+            call(canvas, "nodeGeom", k4.at(1).toObject()["nid"].toString(), 0, 1).toMap();
+        const QVariantMap g2 =
+            call(canvas, "nodeGeom", k4.at(2).toObject()["nid"].toString(), 0, 1).toMap();
         const qreal unitN = canvas->property("snapUnit").toReal();
         const qreal gapN1 = g1["x"].toReal() - (g0["x"].toReal() + g0["w"].toReal());
         const qreal gapN2 = g2["x"].toReal() - (g1["x"].toReal() + g1["w"].toReal());
-        check(t4["type"].toString() == "split" && k4.size() == 3
-                  && qAbs(g0["w"].toReal() - canvasW / 3) < 2 + unitN
-                  && gapN1 > -1e-6 && gapN1 < unitN + 1e-6
-                  && gapN2 > -1e-6 && gapN2 < unitN + 1e-6
-                  && qAbs(g2["x"].toReal() + g2["w"].toReal()
-                          - qRound(canvasW / unitN) * unitN) < 1e-6,
-              "回归N3：源组消散仍三等分铺满（Zed 同结果）");
+        check(
+            t4["type"].toString() == "split" && k4.size() == 3 &&
+                qAbs(g0["w"].toReal() - canvasW / 3) < 2 + unitN && gapN1 > -1e-6 &&
+                gapN1 < unitN + 1e-6 && gapN2 > -1e-6 && gapN2 < unitN + 1e-6 &&
+                qAbs(g2["x"].toReal() + g2["w"].toReal() - qRound(canvasW / unitN) * unitN) < 1e-6,
+            "回归N3：源组消散仍三等分铺满（Zed 同结果）");
     }
 
     // ---- S1. 回归：上下分的中缝真实鼠标拖拽（分隔柄必须压在 body 之上可按）----
     call(selfTest, "setup");
-    dragTo(canvas, selfTest, 1, QPointF(canvasW * 0.5, canvasH * 0.85));   // 下缘 → 上下分
+    dragTo(canvas, selfTest, 1, QPointF(canvasW * 0.5, canvasH * 0.85));  // 下缘 → 上下分
     {
-        const QString nidA = layout(selfTest)["children"].toArray().at(0).toObject()["nid"].toString();
+        const QString nidA =
+            layout(selfTest)["children"].toArray().at(0).toObject()["nid"].toString();
         const QVariantMap gA = call(canvas, "nodeGeom", nidA, 0, 1).toMap();
         const qreal seamY = gA["y"].toReal() + gA["h"].toReal();
         // 按柄的可见细线（8px 柄中心）而非数学边界：分数 dpr 下场景坐标
@@ -700,9 +690,10 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
 
     // ---- S2. 回归：左右分的中缝真实鼠标拖拽 ----
     call(selfTest, "setup");
-    dragTo(canvas, selfTest, 1, QPointF(10, canvasH * 0.6));   // 左缘 → 左右分
+    dragTo(canvas, selfTest, 1, QPointF(10, canvasH * 0.6));  // 左缘 → 左右分
     {
-        const QString nidA = layout(selfTest)["children"].toArray().at(0).toObject()["nid"].toString();
+        const QString nidA =
+            layout(selfTest)["children"].toArray().at(0).toObject()["nid"].toString();
         const QVariantMap gA = call(canvas, "nodeGeom", nidA, 0, 1).toMap();
         const qreal seamX = gA["x"].toReal() + gA["w"].toReal();
         // 同 S1：按柄中心（可见细线），避开分数 dpr 的浮点边界
@@ -722,26 +713,28 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
 
     // ---- S3. 回归：嵌套 split 的上下中缝真实鼠标拖拽 ----
     call(selfTest, "setup");
-    dragTo(canvas, selfTest, 1, QPointF(10, canvasH * 0.6));   // S[G_a, G_b]
+    dragTo(canvas, selfTest, 1, QPointF(10, canvasH * 0.6));  // S[G_a, G_b]
     {
-        const QString nidB = layout(selfTest)["children"].toArray().at(1).toObject()["nid"].toString();
-        call(selfTest, "addSheetTo", nidB, QVariant(), 1);     // G_b → 2 页签，拖后不消散
+        const QString nidB =
+            layout(selfTest)["children"].toArray().at(1).toObject()["nid"].toString();
+        call(selfTest, "addSheetTo", nidB, QVariant(), 1);  // G_b → 2 页签，拖后不消散
         const QVariantMap gB = call(canvas, "nodeGeom", nidB, 0, 1).toMap();
         // G_b 下缘（垂直轴）→ 包裹出嵌套 split v
-        dragFromTo(canvas, selfTest, nidB, 0,
-                   gB["x"].toReal() + gB["w"].toReal() * 0.5,
+        dragFromTo(canvas, selfTest, nidB, 0, gB["x"].toReal() + gB["w"].toReal() * 0.5,
                    gB["y"].toReal() + gB["h"].toReal() - 10);
         const QJsonObject t3 = layout(selfTest);
         const QJsonArray k3 = t3["children"].toArray();
-        check(k3.at(1).toObject()["type"].toString() == "split"
-                  && k3.at(1).toObject()["axis"].toString() == "v",
+        check(k3.at(1).toObject()["type"].toString() == "split" &&
+                  k3.at(1).toObject()["axis"].toString() == "v",
               "S3 夹具：右列嵌套 split v");
         // 拖嵌套 split 的水平中缝（右列区域内）→ 上组高度增大
         const QJsonArray inner = k3.at(1).toObject()["children"].toArray();
-        const QVariantMap gTop = call(canvas, "nodeGeom", inner.at(0).toObject()["nid"].toString(), 0, 1).toMap();
+        const QVariantMap gTop =
+            call(canvas, "nodeGeom", inner.at(0).toObject()["nid"].toString(), 0, 1).toMap();
         const qreal seamY = gTop["y"].toReal() + gTop["h"].toReal();
         // 同 S1：按柄中心（可见细线），避开分数 dpr 的浮点边界
-        const QPointF seam = canvas->mapToScene(QPointF(gTop["x"].toReal() + gTop["w"].toReal() * 0.5, seamY + 4));
+        const QPointF seam =
+            canvas->mapToScene(QPointF(gTop["x"].toReal() + gTop["w"].toReal() * 0.5, seamY + 4));
         mousePress(window, seam);
         pump();
         mouseMove(window, seam + QPointF(0, 30));
@@ -749,14 +742,19 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
         pump();
         mouseRelease(window, seam + QPointF(0, 60));
         pump();
-        const double s0 = layout(selfTest)["children"].toArray().at(1).toObject()
-                              ["sizes"].toArray().at(0).toDouble();
+        const double s0 = layout(selfTest)["children"]
+                              .toArray()
+                              .at(1)
+                              .toObject()["sizes"]
+                              .toArray()
+                              .at(0)
+                              .toDouble();
         check(s0 > 0.55, "回归S3：嵌套上下分中缝可拖拽（上组高度增大）");
     }
 
     // ---- W. web 标题上报（属性上报协议首个示范）：页面 <title> → handle → 页签 ----
     {
-        call(selfTest, "setup");   // 单组双 web 页签
+        call(selfTest, "setup");  // 单组双 web 页签
         const QJsonArray wSheets = layout(selfTest)["sheets"].toArray();
         const QString wId = wSheets.last().toString();
         // body 是 heavy 异步 Loader；常驻层还可能有前序组被搁置画布的 web body，
@@ -766,11 +764,9 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
             std::function<void(QQuickItem *)> collect = [&](QQuickItem *item) {
                 if (item->objectName() == QLatin1String("webSheet")) {
                     const QObject *h = item->property("handle").value<QObject *>();
-                    if (h && h->property("sheetId").toString() == wId)
-                        web = item;
+                    if (h && h->property("sheetId").toString() == wId) web = item;
                 }
-                for (QQuickItem *child : item->childItems())
-                    collect(child);
+                for (QQuickItem *child : item->childItems()) collect(child);
             };
             collect(window->contentItem());
             return web != nullptr;
@@ -779,40 +775,36 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
             check(false, "W 组夹具：找不到 webSheet（body 未就位）");
         } else {
             // 导航到仓库自带的 qrc 自检夹具页：<title> 与 favicon 确定且离线可达
-            call(web, "navigate", QStringLiteral("qrc:///steer/selftest-title/index.html"), QVariant(), 1);
+            call(web, "navigate", QStringLiteral("qrc:///steer/selftest-title/index.html"),
+                 QVariant(), 1);
             const QString expected = QStringLiteral("Steer · 自检标题夹具");
-            const bool reported = waitUntil([&] {
-                return call(selfTest, "sheetTitle", wId, {}, 1).toString() == expected;
-            });
-            qDebug().noquote() << "  [W] title=" << call(selfTest, "sheetTitle", wId, {}, 1).toString();
+            const bool reported = waitUntil(
+                [&] { return call(selfTest, "sheetTitle", wId, {}, 1).toString() == expected; });
+            qDebug().noquote() << "  [W] title="
+                               << call(selfTest, "sheetTitle", wId, {}, 1).toString();
             check(reported, "web 标题上报：页面 <title> 经协议写入 handle");
             // 读侧跟随：页签标签文本即上报后的标题
             bool labelFound = false;
             std::function<void(QQuickItem *)> findTabText = [&](QQuickItem *item) {
-                if (labelFound)
-                    return;
+                if (labelFound) return;
                 if (item->objectName() == QLatin1String("tab")) {
                     for (QObject *child : item->findChildren<QObject *>())
-                        if (child->property("text").toString() == expected)
-                            labelFound = true;
+                        if (child->property("text").toString() == expected) labelFound = true;
                 }
-                for (QQuickItem *child : item->childItems())
-                    findTabText(child);
+                for (QQuickItem *child : item->childItems()) findTabText(child);
             };
             findTabText(window->contentItem());
             check(labelFound, "读侧跟随：页签标签文本即上报后的标题");
 
             // 图标上报：诊断页 <head> 内联了 data: favicon，同一次导航即可断言
-            const bool iconReported = waitUntil([&] {
-                return !call(selfTest, "sheetIcon", wId, {}, 1).toString().isEmpty();
-            });
+            const bool iconReported = waitUntil(
+                [&] { return !call(selfTest, "sheetIcon", wId, {}, 1).toString().isEmpty(); });
             const QString iconUrl = call(selfTest, "sheetIcon", wId, {}, 1).toString();
             check(iconReported && !iconUrl.isEmpty(), "web 图标上报：favicon 经协议写入 handle");
             // 读侧跟随：页签图标 Image 的 source 即上报的 icon
             bool iconFound = false;
             std::function<void(QQuickItem *)> findTabImage = [&](QQuickItem *item) {
-                if (iconFound)
-                    return;
+                if (iconFound) return;
                 if (item->objectName() == QLatin1String("tab")) {
                     for (QObject *child : item->findChildren<QObject *>()) {
                         if (child->property("source").toString() == iconUrl) {
@@ -821,8 +813,7 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
                         }
                     }
                 }
-                for (QQuickItem *child : item->childItems())
-                    findTabImage(child);
+                for (QQuickItem *child : item->childItems()) findTabImage(child);
             };
             findTabImage(window->contentItem());
             check(iconFound, "读侧跟随：页签图标 Image 即上报的 icon");
@@ -841,13 +832,14 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
         const QJsonArray vSheets = vLayout["sheets"].toArray();
         bool vInTree = false;
         for (const QJsonValue &value : vSheets)
-            if (value.toString() == vSheet)
-                vInTree = true;
-        const QJsonObject vActive = QJsonDocument::fromJson(
-            call(selfTest, "activeMapJson").toString().toUtf8()).object();
+            if (value.toString() == vSheet) vInTree = true;
+        const QJsonObject vActive =
+            QJsonDocument::fromJson(call(selfTest, "activeMapJson").toString().toUtf8()).object();
         const bool vActiveOk = vActive[vRootNid].toInt() == vSheets.size() - 1;
-        const QJsonObject vPersisted = QJsonDocument::fromJson(
-            call(selfTest, "persistedLayoutJson", vCid, {}, 1).toString().toUtf8()).object();
+        const QJsonObject vPersisted =
+            QJsonDocument::fromJson(
+                call(selfTest, "persistedLayoutJson", vCid, {}, 1).toString().toUtf8())
+                .object();
         const QJsonObject vDescriptor = vPersisted["sheets"].toObject().value(vSheet).toObject();
         const QString vPersistedUrl = vDescriptor["params"].toObject().value("url").toString();
         check(!vSheet.isEmpty() && vInTree && vActiveOk,
@@ -895,15 +887,22 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
         call(selfTest, "closeSheet", v5First, {}, 1);
         pump(200);
         const bool v5Closed = !call(selfTest, "hasSheet", v5First, {}, 1).toBool();
-        const QString v5Fresh = call(selfTest, "openBrowserWithUrl",
-                                     QStringLiteral("https://example.com/fresh"), {}, 1)
-                                    .toString();
-        const QJsonObject v5Persisted = QJsonDocument::fromJson(
-            call(selfTest, "persistedLayoutJson", v5Cid, {}, 1).toString().toUtf8()).object();
-        const QString v5KeepUrlAfter = v5Persisted["sheets"].toObject().value(v5Keep)
-                                           .toObject()["params"].toObject().value("url").toString();
-        check(v5Closed && !v5Fresh.isEmpty() && v5Fresh != v5Keep && v5Fresh != v5First
-                  && v5KeepUrlAfter == v5KeepUrl,
+        const QString v5Fresh =
+            call(selfTest, "openBrowserWithUrl", QStringLiteral("https://example.com/fresh"), {}, 1)
+                .toString();
+        const QJsonObject v5Persisted =
+            QJsonDocument::fromJson(
+                call(selfTest, "persistedLayoutJson", v5Cid, {}, 1).toString().toUtf8())
+                .object();
+        const QString v5KeepUrlAfter = v5Persisted["sheets"]
+                                           .toObject()
+                                           .value(v5Keep)
+                                           .toObject()["params"]
+                                           .toObject()
+                                           .value("url")
+                                           .toString();
+        check(v5Closed && !v5Fresh.isEmpty() && v5Fresh != v5Keep && v5Fresh != v5First &&
+                  v5KeepUrlAfter == v5KeepUrl,
               "V5 外壳通道：关中间页签后铸新页签不撞现存 id，旧页签 URL 不被劫持");
     }
 
@@ -916,8 +915,8 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
         UrlHandlerProbe probe;
         const QStringList schemes = {
             QStringLiteral("http"), QStringLiteral("https"), QStringLiteral("mailto"),
-            QStringLiteral("tel"), QStringLiteral("sms"), QStringLiteral("javascript"),
-            QStringLiteral("data"), QStringLiteral("file"), QStringLiteral("steer-custom"),
+            QStringLiteral("tel"),  QStringLiteral("sms"),   QStringLiteral("javascript"),
+            QStringLiteral("data"), QStringLiteral("file"),  QStringLiteral("steer-custom"),
         };
         for (const QString &scheme : schemes)
             QDesktopServices::setUrlHandler(scheme, &probe, "handle");
@@ -929,8 +928,7 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
             QStringLiteral("sms:+1234567890"),
         };
         bool allowOk = true;
-        for (const QString &url : allowed)
-            allowOk = allowOk && bridge.openExternal(url);
+        for (const QString &url : allowed) allowOk = allowOk && bridge.openExternal(url);
         check(allowOk && probe.received == allowed,
               "V6 白名单：http/https/mailto/tel/sms 放行且交给系统处理");
 
@@ -939,19 +937,19 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
             QStringLiteral("data:text/html,x"),
             QStringLiteral("file:///etc/passwd"),
             QStringLiteral("steer-custom:payload"),
-            QStringLiteral("tel:"), QStringLiteral("sms:"), QStringLiteral("mailto:"),
+            QStringLiteral("tel:"),
+            QStringLiteral("sms:"),
+            QStringLiteral("mailto:"),
             QStringLiteral("java\tscript:alert(1)"),
             QStringLiteral("example.com/a"),
         };
         const qsizetype receivedBefore = probe.received.size();
         bool denyOk = true;
-        for (const QString &url : denied)
-            denyOk = denyOk && !bridge.openExternal(url);
+        for (const QString &url : denied) denyOk = denyOk && !bridge.openExternal(url);
         check(denyOk && probe.received.size() == receivedBefore,
               "V6 白名单：危险/自定义 scheme、空 path 与混淆引用维持拒绝");
 
-        for (const QString &scheme : schemes)
-            QDesktopServices::unsetUrlHandler(scheme);
+        for (const QString &scheme : schemes) QDesktopServices::unsetUrlHandler(scheme);
     }
 
     // ---- STATUS. 容器行活态（issue #2）：SheetHandle 状态通道 → 侧栏容器行
@@ -966,48 +964,54 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
         const QString persistedBefore =
             call(selfTest, "persistedLayoutJson", cid, {}, 1).toString();
         const qint64 stamp = QDateTime::currentMSecsSinceEpoch();
-        const QJsonObject active{{"busy", true}, {"unread", true},
-                                 {"lastActiveAt", double(stamp)}};
+        const QJsonObject active{{"busy", true}, {"unread", true}, {"lastActiveAt", double(stamp)}};
         call(selfTest, "setSheetStatus", sid,
              QString::fromUtf8(QJsonDocument(active).toJson(QJsonDocument::Compact)), 2);
         pump(50);
-        const QJsonObject counts = QJsonDocument::fromJson(
-            call(selfTest, "containerStatusJson", cid, {}, 1).toString().toUtf8()).object();
-        check(counts["runningCount"].toInt() == 1 && counts["unreadCount"].toInt() == 1
-                  && counts["errorCount"].toInt() == 0
-                  && qint64(counts["lastActiveAt"].toDouble()) == stamp,
+        const QJsonObject counts =
+            QJsonDocument::fromJson(
+                call(selfTest, "containerStatusJson", cid, {}, 1).toString().toUtf8())
+                .object();
+        check(counts["runningCount"].toInt() == 1 && counts["unreadCount"].toInt() == 1 &&
+                  counts["errorCount"].toInt() == 0 &&
+                  qint64(counts["lastActiveAt"].toDouble()) == stamp,
               "STATUS：容器行聚合 busy/unread/lastActiveAt");
-        const QString persistedAfter =
-            call(selfTest, "persistedLayoutJson", cid, {}, 1).toString();
-        check(persistedBefore == persistedAfter,
-              "STATUS：状态聚合不触发 layouts 落盘");
+        const QString persistedAfter = call(selfTest, "persistedLayoutJson", cid, {}, 1).toString();
+        check(persistedBefore == persistedAfter, "STATUS：状态聚合不触发 layouts 落盘");
 
         // 展示态优先级（issue_14）：error > waiting > running——同一 sheet 只进
         // 一个桶；unread 是独立事件沿，不参与互斥
         call(selfTest, "setSheetStatus", sid,
              QStringLiteral("{\"busy\":true,\"waiting\":true,\"unread\":true}"), 2);
         pump(20);
-        const QJsonObject waitingCounts = QJsonDocument::fromJson(
-            call(selfTest, "containerStatusJson", cid, {}, 1).toString().toUtf8()).object();
-        check(waitingCounts["waitingCount"].toInt() == 1 && waitingCounts["runningCount"].toInt() == 0
-                  && waitingCounts["unreadCount"].toInt() == 1,
+        const QJsonObject waitingCounts =
+            QJsonDocument::fromJson(
+                call(selfTest, "containerStatusJson", cid, {}, 1).toString().toUtf8())
+                .object();
+        check(waitingCounts["waitingCount"].toInt() == 1 &&
+                  waitingCounts["runningCount"].toInt() == 0 &&
+                  waitingCounts["unreadCount"].toInt() == 1,
               "STATUS：waiting 压过 running（阻塞待答不算在跑），unread 并列");
         call(selfTest, "setSheetStatus", sid,
              QStringLiteral("{\"busy\":true,\"waiting\":true,\"failed\":true}"), 2);
         pump(20);
-        const QJsonObject errorCounts = QJsonDocument::fromJson(
-            call(selfTest, "containerStatusJson", cid, {}, 1).toString().toUtf8()).object();
-        check(errorCounts["errorCount"].toInt() == 1 && errorCounts["waitingCount"].toInt() == 0
-                  && errorCounts["runningCount"].toInt() == 0,
+        const QJsonObject errorCounts =
+            QJsonDocument::fromJson(
+                call(selfTest, "containerStatusJson", cid, {}, 1).toString().toUtf8())
+                .object();
+        check(errorCounts["errorCount"].toInt() == 1 && errorCounts["waitingCount"].toInt() == 0 &&
+                  errorCounts["runningCount"].toInt() == 0,
               "STATUS：error 压过 waiting/running（红点语义不变）");
         // clearing：应答退休后回 running（busy 仍真、waiting/failed 已灭）
-        call(selfTest, "setSheetStatus", sid,
-             QStringLiteral("{\"busy\":true}"), 2);
+        call(selfTest, "setSheetStatus", sid, QStringLiteral("{\"busy\":true}"), 2);
         pump(20);
-        const QJsonObject clearedCounts = QJsonDocument::fromJson(
-            call(selfTest, "containerStatusJson", cid, {}, 1).toString().toUtf8()).object();
-        check(clearedCounts["runningCount"].toInt() == 1 && clearedCounts["waitingCount"].toInt() == 0
-                  && clearedCounts["errorCount"].toInt() == 0,
+        const QJsonObject clearedCounts =
+            QJsonDocument::fromJson(
+                call(selfTest, "containerStatusJson", cid, {}, 1).toString().toUtf8())
+                .object();
+        check(clearedCounts["runningCount"].toInt() == 1 &&
+                  clearedCounts["waitingCount"].toInt() == 0 &&
+                  clearedCounts["errorCount"].toInt() == 0,
               "STATUS：clearing 后回 running（waiting/error 同帧回落）");
 
         // 行高固定两行、状态行常显：有计数时分段点亮且行高不变，
@@ -1015,42 +1019,41 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
         call(selfTest, "setStatusProbe",
              QStringLiteral("{\"running\":1,\"waiting\":1,\"unread\":1,\"error\":1}"), {}, 1);
         pump(20);
-        const QJsonObject expanded = QJsonDocument::fromJson(
-            call(selfTest, "statusProbeJson").toString().toUtf8()).object();
-        check(expanded["height"].toInt() == 48 && expanded["runningShown"].toBool()
-                  && expanded["waitingShown"].toBool()
-                  && expanded["unreadShown"].toBool() && expanded["errorShown"].toBool()
-                  && expanded["spinnerVariant"].toString() == QLatin1String("error"),
+        const QJsonObject expanded =
+            QJsonDocument::fromJson(call(selfTest, "statusProbeJson").toString().toUtf8()).object();
+        check(expanded["height"].toInt() == 48 && expanded["runningShown"].toBool() &&
+                  expanded["waitingShown"].toBool() && expanded["unreadShown"].toBool() &&
+                  expanded["errorShown"].toBool() &&
+                  expanded["spinnerVariant"].toString() == QLatin1String("error"),
               "STATUS：行高恒两行（48 = 46 卡 + 2 间距）且计数分段点亮；spinner 变体 error 优先");
         // issue_5：数量裸数字无「+」前缀（running/waiting/unread/error 四处）
-        check(expanded["runningText"].toString() == QLatin1String("1")
-                  && expanded["waitingText"].toString() == QLatin1String("1")
-                  && expanded["unreadText"].toString() == QLatin1String("1")
-                  && expanded["errorText"].toString() == QLatin1String("1"),
+        check(expanded["runningText"].toString() == QLatin1String("1") &&
+                  expanded["waitingText"].toString() == QLatin1String("1") &&
+                  expanded["unreadText"].toString() == QLatin1String("1") &&
+                  expanded["errorText"].toString() == QLatin1String("1"),
               "STATUS：计数 label 裸数字无「+」前缀（issue_5）");
         // issue_5 不变量：未读=空心蓝圈（info 描边）/ 错误=实心红点；
         // 四格四色直角 icon 为身份色，不承担状态语义
-        check(expanded["unreadHollow"].toBool() && expanded["unreadRingInfo"].toBool()
-                  && expanded["errorSolid"].toBool(),
+        check(expanded["unreadHollow"].toBool() && expanded["unreadRingInfo"].toBool() &&
+                  expanded["errorSolid"].toBool(),
               "STATUS：未读空心蓝圈 / 错误实心红点不变量（issue_5）");
         check(expanded["iconQuadsOk"].toBool(),
               "STATUS：sheets icon 四格四色直角身份色（issue_5）");
-        call(selfTest, "setStatusProbe",
-             QStringLiteral("{\"running\":1,\"waiting\":1}"), {}, 1);
+        call(selfTest, "setStatusProbe", QStringLiteral("{\"running\":1,\"waiting\":1}"), {}, 1);
         pump(20);
-        const QJsonObject waitPriority = QJsonDocument::fromJson(
-            call(selfTest, "statusProbeJson").toString().toUtf8()).object();
+        const QJsonObject waitPriority =
+            QJsonDocument::fromJson(call(selfTest, "statusProbeJson").toString().toUtf8()).object();
         check(waitPriority["spinnerVariant"].toString() == QLatin1String("waiting"),
               "STATUS：spinner 变体 waiting 压过 working");
         call(selfTest, "setStatusProbe",
              QStringLiteral("{\"running\":0,\"waiting\":0,\"unread\":0,\"error\":0}"), {}, 1);
         pump(20);
-        const QJsonObject collapsed = QJsonDocument::fromJson(
-            call(selfTest, "statusProbeJson").toString().toUtf8()).object();
-        check(collapsed["height"].toInt() == 48 && !collapsed["runningShown"].toBool()
-                  && !collapsed["waitingShown"].toBool()
-                  && !collapsed["unreadShown"].toBool() && !collapsed["errorShown"].toBool()
-                  && collapsed["spinnerVariant"].toString() == QLatin1String("working"),
+        const QJsonObject collapsed =
+            QJsonDocument::fromJson(call(selfTest, "statusProbeJson").toString().toUtf8()).object();
+        check(collapsed["height"].toInt() == 48 && !collapsed["runningShown"].toBool() &&
+                  !collapsed["waitingShown"].toBool() && !collapsed["unreadShown"].toBool() &&
+                  !collapsed["errorShown"].toBool() &&
+                  collapsed["spinnerVariant"].toString() == QLatin1String("working"),
               "STATUS：计数清零后分段熄灭、行高不变，spinner 回 working");
 
         // 页签琥珀点（issue_14）：handle.waiting 驱动 tabWaitingDot 显形，
@@ -1058,17 +1061,16 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
         call(selfTest, "setSheetStatus", sid, QStringLiteral("{\"waiting\":true}"), 2);
         pump(50);
         QQuickItem *waitingDot = findItem(window->contentItem(), QStringLiteral("tabWaitingDot"));
-        check(waitingDot && waitingDot->isVisible(),
-              "STATUS：待答页签琥珀点显形（tabWaitingDot）");
+        check(waitingDot && waitingDot->isVisible(), "STATUS：待答页签琥珀点显形（tabWaitingDot）");
         call(selfTest, "setSheetStatus", sid, QStringLiteral("{}"), 2);
         pump(50);
         waitingDot = findItem(window->contentItem(), QStringLiteral("tabWaitingDot"));
-        check(!waitingDot || !waitingDot->isVisible(),
-              "STATUS：应答退休后琥珀点熄灭");
+        check(!waitingDot || !waitingDot->isVisible(), "STATUS：应答退休后琥珀点熄灭");
 
         // 复位 handle，避免复活后的容器带着红点/未读进入后续用例
         call(selfTest, "setSheetStatus", sid,
-             QStringLiteral("{\"busy\":false,\"waiting\":false,\"unread\":false,\"failed\":false,\"lastActiveAt\":0}"),
+             QStringLiteral("{\"busy\":false,\"waiting\":false,\"unread\":false,\"failed\":false,"
+                            "\"lastActiveAt\":0}"),
              2);
         pump(20);
     }
@@ -1081,8 +1083,8 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
         call(selfTest, "setupOneWeb");
         const QString cid = call(selfTest, "activeContainerId").toString();
         const QString sidA = call(selfTest, "firstSheetOfContainer", cid, {}, 1).toString();
-        const QString sidB = call(selfTest, "openBrowserWithUrl",
-                                  QStringLiteral("about:blank"), {}, 1).toString();
+        const QString sidB =
+            call(selfTest, "openBrowserWithUrl", QStringLiteral("about:blank"), {}, 1).toString();
         check(!cid.isEmpty() && !sidA.isEmpty() && !sidB.isEmpty() && sidA != sidB,
               "HOSTTOAST：两个 web sheet 就位（B 活跃、A 隐藏）");
         // 窗口活跃态探针：焦点页短路要在活跃态下验证（Main.qml 的 Binding 会在
@@ -1090,19 +1092,16 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
         if (!call(selfTest, "hostWindowActive").toBool())
             call(selfTest, "setHostWindowActive", true, {}, 1);
         const auto toasts = [&]() {
-            return QJsonDocument::fromJson(
-                call(selfTest, "hostToastsJson").toString().toUtf8()).array();
+            return QJsonDocument::fromJson(call(selfTest, "hostToastsJson").toString().toUtf8())
+                .array();
         };
         const auto countNamed = [](QQuickItem *root, const QString &name) {
             int n = 0;
             std::function<void(QQuickItem *)> walk = [&](QQuickItem *item) {
-                if (!item)
-                    return;
-                if (item->objectName() == name)
-                    n++;
+                if (!item) return;
+                if (item->objectName() == name) n++;
                 const auto kids = item->childItems();
-                for (QQuickItem *child : kids)
-                    walk(child);
+                for (QQuickItem *child : kids) walk(child);
             };
             walk(root);
             return n;
@@ -1110,13 +1109,10 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
         const auto collectNamed = [](QQuickItem *root, const QString &name) {
             QList<QQuickItem *> out;
             std::function<void(QQuickItem *)> walk = [&](QQuickItem *item) {
-                if (!item)
-                    return;
-                if (item->objectName() == name)
-                    out.append(item);
+                if (!item) return;
+                if (item->objectName() == name) out.append(item);
                 const auto kids = item->childItems();
-                for (QQuickItem *child : kids)
-                    walk(child);
+                for (QQuickItem *child : kids) walk(child);
             };
             walk(root);
             return out;
@@ -1131,8 +1127,7 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
         const auto publishAttention = [&](const QString &sheetId, bool on) {
             QVariantMap opts;
             opts.insert(QStringLiteral("sheetId"), sheetId);
-            QMetaObject::invokeMethod(bus, "publish",
-                                      Q_ARG(QString, QStringLiteral("selftest")),
+            QMetaObject::invokeMethod(bus, "publish", Q_ARG(QString, QStringLiteral("selftest")),
                                       Q_ARG(QString, on ? QStringLiteral("steer.attention")
                                                         : QStringLiteral("steer.attentionCleared")),
                                       Q_ARG(QVariantMap, opts));
@@ -1140,16 +1135,12 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
         };
         const auto publishEvent = [&](const QString &name, const QString &sourceSheetId) {
             QVariantMap opts;
-            if (!sourceSheetId.isEmpty())
-                opts.insert(QStringLiteral("sheetId"), sourceSheetId);
-            QMetaObject::invokeMethod(bus, "publish",
-                                      Q_ARG(QString, QStringLiteral("selftest")),
+            if (!sourceSheetId.isEmpty()) opts.insert(QStringLiteral("sheetId"), sourceSheetId);
+            QMetaObject::invokeMethod(bus, "publish", Q_ARG(QString, QStringLiteral("selftest")),
                                       Q_ARG(QString, name), Q_ARG(QVariantMap, opts));
             pump(20);
         };
-        const auto attentionCount = [&]() {
-            return call(selfTest, "attentionCount").toInt();
-        };
+        const auto attentionCount = [&]() { return call(selfTest, "attentionCount").toInt(); };
         const auto attentionHas = [&](const QString &sheetId) {
             return call(selfTest, "attentionHas", sheetId, {}, 1).toBool();
         };
@@ -1168,58 +1159,57 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
         {
             const QJsonArray items = toasts();
             const QJsonObject t = items.size() == 1 ? items.at(0).toObject() : QJsonObject{};
-            check(items.size() == 1
-                      && t["key"].toString() == "attention:" + sidA
-                      && t["severity"].toString() == QLatin1String("warn")
-                      && t["sticky"].toBool() && t["dismissible"].toBool()
-                      && t["hasAction"].toBool()
-                      && t["message"].toString().contains(QStringLiteral("待你回答"))
-                      && t["actionLabel"].toString() == QStringLiteral("去回答"),
-                  "HOSTTOAST：隐藏 sheet 的 waiting 上升沿弹宿主 toast（attention key/warn/驻留/动作）");
+            check(items.size() == 1 && t["key"].toString() == "attention:" + sidA &&
+                      t["severity"].toString() == QLatin1String("warn") && t["sticky"].toBool() &&
+                      t["dismissible"].toBool() && t["hasAction"].toBool() &&
+                      t["message"].toString().contains(QStringLiteral("待你回答")) &&
+                      t["actionLabel"].toString() == QStringLiteral("去回答"),
+                  "HOSTTOAST：隐藏 sheet 的 waiting 上升沿弹宿主 toast（attention "
+                  "key/warn/驻留/动作）");
         }
         // 视觉层在场：layer 常驻、卡片文字可见（真 QML 层，不是只改状态）
         {
             QQuickItem *layer = findItem(window->contentItem(), QStringLiteral("hostToastLayer"));
             QQuickItem *card = findItem(window->contentItem(), QStringLiteral("hostToastCard"));
             QQuickItem *msg = findItem(window->contentItem(), QStringLiteral("hostToastMessage"));
-            check(layer && layer->isVisible() && card && card->isVisible() && msg
-                      && msg->property("text").toString().contains(QStringLiteral("待你回答")),
+            check(layer && layer->isVisible() && card && card->isVisible() && msg &&
+                      msg->property("text").toString().contains(QStringLiteral("待你回答")),
                   "HOSTTOAST：宿主 toast 层渲染卡片与文案（HostToastLayer/HostToast）");
         }
 
         // 第二个隐藏会话等待 → 逐条堆叠（不聚合、不互相顶替）
-        const QString sidC = call(selfTest, "openBrowserWithUrl",
-                                  QStringLiteral("about:blank"), {}, 1).toString();
+        const QString sidC =
+            call(selfTest, "openBrowserWithUrl", QStringLiteral("about:blank"), {}, 1).toString();
         check(!sidC.isEmpty(), "HOSTTOAST：打开第三个 web sheet 使 B 隐藏");
         publishAttention(sidB, true);
         pump(10);
         {
             const QJsonArray items = toasts();
             check(items.size() == 2, "HOSTTOAST：多会话等待逐条堆叠（不聚合）");
-            const int cardCount = countNamed(window->contentItem(), QStringLiteral("hostToastCard"));
+            const int cardCount =
+                countNamed(window->contentItem(), QStringLiteral("hostToastCard"));
             check(cardCount == 2, "HOSTTOAST：视觉上逐条渲染两张卡片");
         }
         // 解除 → 对应 toast 撤下（事件驱动，不再靠电平对账同步）
         publishAttention(sidB, false);
         {
             const QJsonArray items = toasts();
-            check(items.size() == 1
-                      && items.at(0).toObject()["key"].toString() == "attention:" + sidA,
+            check(items.size() == 1 &&
+                      items.at(0).toObject()["key"].toString() == "attention:" + sidA,
                   "HOSTTOAST：waiting 回落撤下对应 toast（其余保留）");
         }
         // 点击主操作：先撤 toast，再聚焦目标 sheet 并请求 ask 跳转
         call(selfTest, "activateHostToast", "attention:" + sidA, {}, 1);
         pump(20);
-        check(toasts().isEmpty()
-                  && call(selfTest, "pendingAskJump", sidA, {}, 1).toBool(),
+        check(toasts().isEmpty() && call(selfTest, "pendingAskJump", sidA, {}, 1).toBool(),
               "HOSTTOAST：点击 toast 撤下并聚焦目标 sheet（ask 跳转入待投表）");
 
         // 同一次注意手动关闭后不重弹（重复 attention 被登记去重；其它状态变化不弹）；
         // cleared→attention 才是新的一轮
         publishAttention(sidA, false);
         clearStatus(sidA);
-        const QString sidD = call(selfTest, "openBrowserWithUrl",
-                                  QStringLiteral("about:blank"), {}, 1).toString();
+        const QString sidD =
+            call(selfTest, "openBrowserWithUrl", QStringLiteral("about:blank"), {}, 1).toString();
         check(!sidD.isEmpty(), "HOSTTOAST：打开第四个 web sheet 使 A 再次隐藏");
         publishAttention(sidA, true);
         pump(10);
@@ -1244,8 +1234,7 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
         check(toasts().isEmpty() && attentionCount() == 0,
               "HOSTTOAST：无来源 attention 不进登记、不弹 toast");
         publishAttention(sidA, true);
-        check(toasts().size() == 1 && attentionCount() == 1,
-              "HOSTTOAST：attention 登记 1 条");
+        check(toasts().size() == 1 && attentionCount() == 1, "HOSTTOAST：attention 登记 1 条");
         call(selfTest, "setSheetStatus", sidA, QStringLiteral("{\"failed\":true}"), 2);
         pump(20);
         check(toasts().isEmpty() && attentionCount() == 0,
@@ -1264,19 +1253,18 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
         {
             const QJsonArray items = toasts();
             const QJsonObject t = items.size() == 1 ? items.at(0).toObject() : QJsonObject{};
-            check(items.size() == 1 && t["key"].toString() == QLatin1String("probe:1")
-                      && t["severity"].toString() == QLatin1String("info")
-                      && t["sticky"].toBool() == false && t["hasAction"].toBool(),
+            check(items.size() == 1 && t["key"].toString() == QLatin1String("probe:1") &&
+                      t["severity"].toString() == QLatin1String("info") &&
+                      t["sticky"].toBool() == false && t["hasAction"].toBool(),
                   "HOSTTOAST：通用 showHostToast 行为参数生效（severity/duration/回调）");
         }
         call(selfTest, "activateHostToast", "probe:1", {}, 1);
         pump(10);
-        check(toasts().isEmpty()
-                  && call(selfTest, "hostToastProbeActionsCount").toInt() == 1,
+        check(toasts().isEmpty() && call(selfTest, "hostToastProbeActionsCount").toInt() == 1,
               "HOSTTOAST：点击通用 toast 先撤再执行动作回调");
         call(selfTest, "showHostToast",
-             QStringLiteral("{\"key\":\"probe:auto\",\"message\":\"短暂\",\"durationMs\":30}"),
-             {}, 1);
+             QStringLiteral("{\"key\":\"probe:auto\",\"message\":\"短暂\",\"durationMs\":30}"), {},
+             1);
         pump(10);
         check(toasts().size() == 1, "HOSTTOAST：自动消失前在场");
         pump(120);
@@ -1293,8 +1281,8 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
                   "HOSTTOAST：sticky 不自动消失、dismissible=false 透传");
         }
         call(selfTest, "showHostToast",
-             QStringLiteral("{\"key\":\"probe:keep\",\"message\":\"替换\",\"sticky\":true}"),
-             {}, 1);
+             QStringLiteral("{\"key\":\"probe:keep\",\"message\":\"替换\",\"sticky\":true}"), {},
+             1);
         pump(10);
         {
             const QJsonArray items = toasts();
@@ -1318,19 +1306,18 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
         call(selfTest, "clearHostToasts");
 
         // attention 堆叠上限 3：第 4 个等待会话到来撤最旧（仍逐条不聚合）
-        const QString sidE = call(selfTest, "openBrowserWithUrl",
-                                  QStringLiteral("about:blank"), {}, 1).toString();
+        const QString sidE =
+            call(selfTest, "openBrowserWithUrl", QStringLiteral("about:blank"), {}, 1).toString();
         check(!sidE.isEmpty(), "HOSTTOAST：打开第五个 web sheet 使 D 隐藏");
         const QStringList waitSids{sidA, sidB, sidC, sidD};
-        for (const QString &ws : waitSids)
-            publishAttention(ws, true);
+        for (const QString &ws : waitSids) publishAttention(ws, true);
         {
             const QJsonArray items = toasts();
             check(items.size() == 3, "HOSTTOAST：attention 堆叠上限 3（超出不涨）");
             if (items.size() == 3) {
-                check(items.at(0).toObject()["key"].toString() == "attention:" + sidB
-                          && items.at(1).toObject()["key"].toString() == "attention:" + sidC
-                          && items.at(2).toObject()["key"].toString() == "attention:" + sidD,
+                check(items.at(0).toObject()["key"].toString() == "attention:" + sidB &&
+                          items.at(1).toObject()["key"].toString() == "attention:" + sidC &&
+                          items.at(2).toObject()["key"].toString() == "attention:" + sidD,
                       "HOSTTOAST：超限撤最旧（A 被 B/C/D 顶替，仍逐条）");
             }
         }
@@ -1343,11 +1330,9 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
 
         // delegate 持久：撤一条其余卡片不重建（int 模型寻址，不整体 regenerate）
         call(selfTest, "showHostToast",
-             QStringLiteral("{\"key\":\"probe:p1\",\"message\":\"甲\",\"sticky\":true}"),
-             {}, 1);
+             QStringLiteral("{\"key\":\"probe:p1\",\"message\":\"甲\",\"sticky\":true}"), {}, 1);
         call(selfTest, "showHostToast",
-             QStringLiteral("{\"key\":\"probe:p2\",\"message\":\"乙\",\"sticky\":true}"),
-             {}, 1);
+             QStringLiteral("{\"key\":\"probe:p2\",\"message\":\"乙\",\"sticky\":true}"), {}, 1);
         pump(20);
         {
             const QList<QQuickItem *> toastsBefore =
@@ -1356,9 +1341,9 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
             pump(20);
             const QList<QQuickItem *> after =
                 collectNamed(window->contentItem(), QStringLiteral("hostToastCard"));
-            check(toastsBefore.size() == 2 && after.size() == 1
-                      && toastsBefore.at(0) == after.at(0),
-                  "HOSTTOAST：撤一条 toast 其余卡片 delegate 不重建（不重放入场动画）");
+            check(
+                toastsBefore.size() == 2 && after.size() == 1 && toastsBefore.at(0) == after.at(0),
+                "HOSTTOAST：撤一条 toast 其余卡片 delegate 不重建（不重放入场动画）");
         }
 
         // 收尾：清掉全部 toast 与状态，不带注意力状态进入后续用例
@@ -1383,17 +1368,18 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
 
         const auto readObj = [](const QString &path) {
             QFile file(path);
-            if (!file.open(QIODevice::ReadOnly))
-                return QJsonObject{};
+            if (!file.open(QIODevice::ReadOnly)) return QJsonObject{};
             return QJsonDocument::fromJson(file.readAll()).object();
         };
         const auto liveIds = [&](const QString &projectId) {
             QStringList ids;
-            const QJsonArray arr = QJsonDocument::fromJson(
-                call(selfTest, "projectLiveContainerIdsJson", projectId, {}, 1)
-                    .toString().toUtf8()).array();
-            for (const QJsonValue &v : arr)
-                ids << v.toString();
+            const QJsonArray arr =
+                QJsonDocument::fromJson(
+                    call(selfTest, "projectLiveContainerIdsJson", projectId, {}, 1)
+                        .toString()
+                        .toUtf8())
+                    .array();
+            for (const QJsonValue &v : arr) ids << v.toString();
             return ids;
         };
         const auto sidebarRows = [&]() {
@@ -1403,19 +1389,21 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
         const auto hasProjectRow = [&](const QString &projectId) {
             for (const QVariant &row : sidebarRows()) {
                 const QVariantMap m = row.toMap();
-                if (m.value("type").toString() == QLatin1String("project")
-                    && m.value("path").toString() == projectId)
+                if (m.value("type").toString() == QLatin1String("project") &&
+                    m.value("path").toString() == projectId)
                     return true;
             }
             return false;
         };
 
-        const QJsonObject created = QJsonDocument::fromJson(
-            call(selfTest, "createProject", QStringLiteral("PJ 夹具项目"), projDir, 2)
-                .toString().toUtf8()).object();
+        const QJsonObject created =
+            QJsonDocument::fromJson(
+                call(selfTest, "createProject", QStringLiteral("PJ 夹具项目"), projDir, 2)
+                    .toString()
+                    .toUtf8())
+                .object();
         const QString pid = created["id"].toString();
-        check(!pid.isEmpty() && created["error"].toString().isEmpty(),
-              "PJ1：创建项目");
+        check(!pid.isEmpty() && created["error"].toString().isEmpty(), "PJ1：创建项目");
 
         call(selfTest, "createContainerWithPage", pid, QStringLiteral("web"), 2);
         call(selfTest, "createContainerWithPage", pid, QStringLiteral("web"), 2);
@@ -1424,15 +1412,17 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
 
         // 先走一遍取消：确认框只是待决请求，不发起 drain、不动容器
         call(selfTest, "removeProject", pid, {}, 1);
-        const QJsonObject pending = QJsonDocument::fromJson(
-            call(selfTest, "pendingProjectRemovalJson").toString().toUtf8()).object();
-        check(pending["id"].toString() == pid
-                  && pending["containerIds"].toArray().size() == 2
-                  && pending["sheetIds"].toArray().size() == 2,
+        const QJsonObject pending =
+            QJsonDocument::fromJson(call(selfTest, "pendingProjectRemovalJson").toString().toUtf8())
+                .object();
+        check(pending["id"].toString() == pid && pending["containerIds"].toArray().size() == 2 &&
+                  pending["sheetIds"].toArray().size() == 2,
               "PJ3：移除先弹项目级确认（项目名 + 容器数 + sheet 集合）");
         call(selfTest, "cancelProjectRemoval");
-        const QJsonObject beforeRow = QJsonDocument::fromJson(
-            call(selfTest, "projectRowJson", pid, {}, 1).toString().toUtf8()).object();
+        const QJsonObject beforeRow =
+            QJsonDocument::fromJson(
+                call(selfTest, "projectRowJson", pid, {}, 1).toString().toUtf8())
+                .object();
         check(liveIds(pid).size() == 2 && !beforeRow["deleted"].toBool(),
               "PJ3b：取消确认后容器与项目原样");
 
@@ -1440,17 +1430,19 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
         call(selfTest, "confirmProjectRemoval");
         pump(100);
 
-        const QJsonObject afterRow = QJsonDocument::fromJson(
-            call(selfTest, "projectRowJson", pid, {}, 1).toString().toUtf8()).object();
-        check(liveIds(pid).isEmpty()
-                  && call(selfTest, "isArchived", cids.value(0), {}, 1).toBool()
-                  && call(selfTest, "isArchived", cids.value(1), {}, 1).toBool(),
+        const QJsonObject afterRow =
+            QJsonDocument::fromJson(
+                call(selfTest, "projectRowJson", pid, {}, 1).toString().toUtf8())
+                .object();
+        check(liveIds(pid).isEmpty() &&
+                  call(selfTest, "isArchived", cids.value(0), {}, 1).toBool() &&
+                  call(selfTest, "isArchived", cids.value(1), {}, 1).toBool(),
               "PJ4：确认后容器级联归档（活动列表摘行、归档数据补行）");
-        check(afterRow["deleted"].toBool()
-                  && afterRow["deletedAt"].toVariant().toLongLong() > 0,
+        check(afterRow["deleted"].toBool() && afterRow["deletedAt"].toVariant().toLongLong() > 0,
               "PJ5：项目行带 deleted/deletedAt 角色");
 
-        const QJsonObject registry = readObj(QDir(stateRoot).filePath(QStringLiteral("registry.json")));
+        const QJsonObject registry =
+            readObj(QDir(stateRoot).filePath(QStringLiteral("registry.json")));
         bool registryArchived = true;
         for (const QString &cid : cids) {
             bool found = false;
@@ -1465,8 +1457,8 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
         }
         check(registryArchived, "PJ6：registry 归档该项目全部容器");
 
-        const QJsonObject projectsFile = readObj(
-            QDir(stateRoot).filePath(QStringLiteral("projects.json")));
+        const QJsonObject projectsFile =
+            readObj(QDir(stateRoot).filePath(QStringLiteral("projects.json")));
         const QJsonObject membership = projectsFile["membership"].toObject();
         bool membershipKept = true;
         for (const QString &cid : cids)
@@ -1474,14 +1466,13 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
         bool projectDeleted = false;
         for (const QJsonValue &pv : projectsFile["projects"].toArray()) {
             const QJsonObject p = pv.toObject();
-            if (p["id"].toString() == pid)
-                projectDeleted = p["deleted"].toBool();
+            if (p["id"].toString() == pid) projectDeleted = p["deleted"].toBool();
         }
         bool layoutsKept = true;
         for (const QString &cid : cids) {
-            layoutsKept = layoutsKept
-                && QFileInfo::exists(QDir(stateRoot).filePath(
-                    QStringLiteral("layouts/") + cid + QStringLiteral(".json")));
+            layoutsKept =
+                layoutsKept && QFileInfo::exists(QDir(stateRoot).filePath(
+                                   QStringLiteral("layouts/") + cid + QStringLiteral(".json")));
         }
         check(projectDeleted && membershipKept && layoutsKept,
               "PJ7：projects.json 标记 deleted，membership 与布局文件保留");
@@ -1490,26 +1481,28 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
         bool archivedRowVisible = false;
         for (const QVariant &row : sidebarRows()) {
             const QVariantMap m = row.toMap();
-            if (m.value("type").toString() == QLatin1String("project")
-                && m.value("path").toString() == pid)
+            if (m.value("type").toString() == QLatin1String("project") &&
+                m.value("path").toString() == pid)
                 projectRowVisible = true;
-            if (m.value("type").toString() == QLatin1String("container")
-                && cids.contains(m.value("containerId").toString()))
+            if (m.value("type").toString() == QLatin1String("container") &&
+                cids.contains(m.value("containerId").toString()))
                 archivedRowVisible = true;
         }
         check(!projectRowVisible && !archivedRowVisible,
               "PJ8：Sidebar 不渲染已删除项目与已归档容器（issue #9）");
 
         // 同名同目录再建：id 追加、不冲突；新项目照常渲染并可挂容器
-        const QJsonObject recreated = QJsonDocument::fromJson(
-            call(selfTest, "createProject", QStringLiteral("PJ 夹具项目"), projDir, 2)
-                .toString().toUtf8()).object();
+        const QJsonObject recreated =
+            QJsonDocument::fromJson(
+                call(selfTest, "createProject", QStringLiteral("PJ 夹具项目"), projDir, 2)
+                    .toString()
+                    .toUtf8())
+                .object();
         const QString pid2 = recreated["id"].toString();
         if (!pid2.isEmpty())
             call(selfTest, "createContainerWithPage", pid2, QStringLiteral("web"), 2);
-        check(!pid2.isEmpty() && pid2 != pid && recreated["error"].toString().isEmpty()
-                  && hasProjectRow(pid2) && !hasProjectRow(pid)
-                  && liveIds(pid2).size() == 1,
+        check(!pid2.isEmpty() && pid2 != pid && recreated["error"].toString().isEmpty() &&
+                  hasProjectRow(pid2) && !hasProjectRow(pid) && liveIds(pid2).size() == 1,
               "PJ9：同名同目录可再建（新 id、侧栏渲染新项目）");
         check(call(selfTest, "isArchived", cids.value(0), {}, 1).toBool(),
               "PJ10：旧项目容器保持归档（可回溯，不因再建而复活）");
@@ -1527,51 +1520,47 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
 
         const auto readObj = [](const QString &path) {
             QFile file(path);
-            if (!file.open(QIODevice::ReadOnly))
-                return QJsonObject{};
+            if (!file.open(QIODevice::ReadOnly)) return QJsonObject{};
             return QJsonDocument::fromJson(file.readAll()).object();
         };
         // rootsDraft JSON 序列化器（与 ProjectDialog 传给 createProject 的形状一致）
         const auto rootsJson = [](std::initializer_list<QJsonObject> roots) {
             QJsonArray arr;
-            for (const QJsonObject &r : roots)
-                arr.append(r);
+            for (const QJsonObject &r : roots) arr.append(r);
             return QString::fromUtf8(QJsonDocument(arr).toJson(QJsonDocument::Compact));
         };
 
         // 1) 双根、主根在次位：落盘恰一 primary=次位；返回记录 path=主根
-        const QJsonObject created = QJsonDocument::fromJson(
-            call(selfTest, "createProjectRoots", QStringLiteral("多根夹具"),
-                  rootsJson({
-                      QJsonObject{{"path", rootA}, {"primary", false}},
-                      QJsonObject{{"path", rootB}, {"primary", true}},
-                  }),
-                  2)
-                .toString()
-                .toUtf8())
-                               .object();
+        const QJsonObject created =
+            QJsonDocument::fromJson(call(selfTest, "createProjectRoots", QStringLiteral("多根夹具"),
+                                         rootsJson({
+                                             QJsonObject{{"path", rootA}, {"primary", false}},
+                                             QJsonObject{{"path", rootB}, {"primary", true}},
+                                         }),
+                                         2)
+                                        .toString()
+                                        .toUtf8())
+                .object();
         const QString pid = created["id"].toString();
-        check(!pid.isEmpty() && created["error"].toString().isEmpty(),
-              "PJROOTS1：多根创建落盘");
+        check(!pid.isEmpty() && created["error"].toString().isEmpty(), "PJROOTS1：多根创建落盘");
         const QJsonArray recRoots = created["roots"].toArray();
-        check(created["path"].toString() == rootB && recRoots.size() == 2
-                  && recRoots.at(0).toObject()["path"].toString() == rootA
-                  && !recRoots.at(0).toObject()["primary"].toBool()
-                  && recRoots.at(1).toObject()["path"].toString() == rootB
-                  && recRoots.at(1).toObject()["primary"].toBool(),
+        check(created["path"].toString() == rootB && recRoots.size() == 2 &&
+                  recRoots.at(0).toObject()["path"].toString() == rootA &&
+                  !recRoots.at(0).toObject()["primary"].toBool() &&
+                  recRoots.at(1).toObject()["path"].toString() == rootB &&
+                  recRoots.at(1).toObject()["primary"].toBool(),
               "PJROOTS2：记录投影 path=主根（primary 是属性不是列表位置）");
 
         bool diskOk = false;
         {
-            const QJsonArray diskProjects = readObj(QDir(stateRoot).filePath(
-                                                        QStringLiteral("projects.json")))
-                                                 ["projects"].toArray();
+            const QJsonArray diskProjects =
+                readObj(QDir(stateRoot).filePath(QStringLiteral("projects.json")))["projects"]
+                    .toArray();
             int primaryCount = 0;
             QString diskPrimaryPath;
             for (const QJsonValue &pv : diskProjects) {
                 const QJsonObject p = pv.toObject();
-                if (p["id"].toString() != pid)
-                    continue;
+                if (p["id"].toString() != pid) continue;
                 const QJsonArray roots = p["roots"].toArray();
                 for (const QJsonValue &rv : roots) {
                     const QJsonObject r = rv.toObject();
@@ -1580,74 +1569,72 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
                         diskPrimaryPath = r["path"].toString();
                     }
                 }
-                diskOk = roots.size() == 2 && primaryCount == 1
-                    && diskPrimaryPath == rootB;
+                diskOk = roots.size() == 2 && primaryCount == 1 && diskPrimaryPath == rootB;
             }
         }
         check(diskOk, "PJROOTS3：projects.json roots 数组恰一 primary（次位）");
 
-        const QJsonObject row = QJsonDocument::fromJson(
-            call(selfTest, "projectRowJson", pid, {}, 1).toString().toUtf8()).object();
-        check(row["path"].toString() == rootB
-                  && row["roots"].toArray().size() == 2,
+        const QJsonObject row =
+            QJsonDocument::fromJson(
+                call(selfTest, "projectRowJson", pid, {}, 1).toString().toUtf8())
+                .object();
+        check(row["path"].toString() == rootB && row["roots"].toArray().size() == 2,
               "PJROOTS4：侧栏行携带 roots 且 path=主根（restore 链路同款投影）");
 
         // 2) 容器 cwd 快照取主根
         call(selfTest, "createContainerWithPage", pid, QStringLiteral("web"), 2);
-        const QJsonArray cidsArr = QJsonDocument::fromJson(
-            call(selfTest, "projectLiveContainerIdsJson", pid, {}, 1)
-                .toString().toUtf8()).array();
+        const QJsonArray cidsArr =
+            QJsonDocument::fromJson(
+                call(selfTest, "projectLiveContainerIdsJson", pid, {}, 1).toString().toUtf8())
+                .array();
         const QString cid = cidsArr.at(0).toString();
-        check(!cid.isEmpty()
-                  && call(selfTest, "containerCwd", cid, {}, 1).toString() == rootB,
+        check(!cid.isEmpty() && call(selfTest, "containerCwd", cid, {}, 1).toString() == rootB,
               "PJROOTS5：新容器 cwd 快照取主根");
 
         // 3) 去重 + 恰一 primary 收口：重复路径先到先得、多声明取先
-        const QJsonObject deduped = QJsonDocument::fromJson(
-            call(selfTest, "createProjectRoots", QStringLiteral("去重夹具"),
-                  rootsJson({
-                      QJsonObject{{"path", rootA}, {"primary", true}},
-                      QJsonObject{{"path", rootA}, {"primary", false}},
-                      QJsonObject{{"path", rootB}, {"primary", true}},
-                  }),
-                  2)
-                .toString()
-                .toUtf8())
-                                        .object();
+        const QJsonObject deduped =
+            QJsonDocument::fromJson(call(selfTest, "createProjectRoots", QStringLiteral("去重夹具"),
+                                         rootsJson({
+                                             QJsonObject{{"path", rootA}, {"primary", true}},
+                                             QJsonObject{{"path", rootA}, {"primary", false}},
+                                             QJsonObject{{"path", rootB}, {"primary", true}},
+                                         }),
+                                         2)
+                                        .toString()
+                                        .toUtf8())
+                .object();
         const QString pid2 = deduped["id"].toString();
         const QJsonArray dedupRoots = deduped["roots"].toArray();
-        check(!pid2.isEmpty() && deduped["error"].toString().isEmpty()
-                  && dedupRoots.size() == 2
-                  && dedupRoots.at(0).toObject()["path"].toString() == rootA
-                  && dedupRoots.at(0).toObject()["primary"].toBool()
-                  && dedupRoots.at(1).toObject()["primary"].toBool() == false
-                  && deduped["path"].toString() == rootA,
+        check(!pid2.isEmpty() && deduped["error"].toString().isEmpty() && dedupRoots.size() == 2 &&
+                  dedupRoots.at(0).toObject()["path"].toString() == rootA &&
+                  dedupRoots.at(0).toObject()["primary"].toBool() &&
+                  dedupRoots.at(1).toObject()["primary"].toBool() == false &&
+                  deduped["path"].toString() == rootA,
               "PJROOTS6：重复路径先到先得去重、primary 多声明取先");
 
         // 4) 全部零声明：首根顶上
-        const QJsonObject noFlags = QJsonDocument::fromJson(
-            call(selfTest, "createProjectRoots", QStringLiteral("零声明夹具"),
-                  rootsJson({
-                      QJsonObject{{"path", rootA}},
-                      QJsonObject{{"path", rootB}},
-                  }),
-                  2)
-                .toString()
-                .toUtf8())
+        const QJsonObject noFlags = QJsonDocument::fromJson(call(selfTest, "createProjectRoots",
+                                                                 QStringLiteral("零声明夹具"),
+                                                                 rootsJson({
+                                                                     QJsonObject{{"path", rootA}},
+                                                                     QJsonObject{{"path", rootB}},
+                                                                 }),
+                                                                 2)
+                                                                .toString()
+                                                                .toUtf8())
                                         .object();
         const QJsonArray noFlagRoots = noFlags["roots"].toArray();
-        check(noFlags["path"].toString() == rootA && noFlagRoots.size() == 2
-                  && noFlagRoots.at(0).toObject()["primary"].toBool()
-                  && !noFlagRoots.at(1).toObject()["primary"].toBool(),
+        check(noFlags["path"].toString() == rootA && noFlagRoots.size() == 2 &&
+                  noFlagRoots.at(0).toObject()["primary"].toBool() &&
+                  !noFlagRoots.at(1).toObject()["primary"].toBool(),
               "PJROOTS7：primary 零声明首根顶上");
 
         // 清夹具目录（roots-fixture-* 是空目录，直接删）
         QDir(stateRoot).rmdir(QStringLiteral("roots-fixture-a"));
         QDir(stateRoot).rmdir(QStringLiteral("roots-fixture-b"));
     }
-
 }
 
-} // namespace SteerSelfTest
+}  // namespace SteerSelfTest
 
 #include "selftest_shell.moc"

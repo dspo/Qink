@@ -2,8 +2,6 @@
 // 覆盖：① .js / .qbc 行为逐项一致（含依赖模块 + top-level await + engine:*）② .qbc 入口
 // 优先加载依赖 .qbc、缺省回退 .js ③ 版本/checksum/截断拒绝且可捕获、不崩 ④ script 字节码。
 // architecture.md §7.3 / §8.2。Debug 下 JS_FreeRuntime 的 gc_obj_list 断言是泄漏硬验收。
-#include "harness/harness.h"
-
 #include <unistd.h>
 
 #include <cstdint>
@@ -17,53 +15,53 @@
 #include <string_view>
 #include <vector>
 
+#include "harness/harness.h"
+
 namespace fs = std::filesystem;
 
 static int g_fail = 0;
-static void Check(bool cond, const char* name) {
+static void Check(bool cond, const char *name) {
     std::printf("%s %s\n", cond ? "PASS" : "FAIL", name);
     if (!cond) ++g_fail;
 }
 
-static bool HasEvent(const harness::RunResult& r, const std::string& type,
-                     const std::string& substr) {
-    for (const auto& [t, p] : r.events)
+static bool HasEvent(const harness::RunResult &r, const std::string &type,
+                     const std::string &substr) {
+    for (const auto &[t, p] : r.events)
         if (t == type && p.find(substr) != std::string::npos) return true;
     return false;
 }
 
-static bool WriteFile(const fs::path& path, std::string_view text) {
+static bool WriteFile(const fs::path &path, std::string_view text) {
     std::ofstream f(path, std::ios::binary | std::ios::trunc);
     f.write(text.data(), static_cast<std::streamsize>(text.size()));
     return static_cast<bool>(f);
 }
 
-static std::vector<std::uint8_t> ReadBytes(const fs::path& path) {
+static std::vector<std::uint8_t> ReadBytes(const fs::path &path) {
     std::ifstream f(path, std::ios::binary);
     return {std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>()};
 }
 
-static bool WriteBytes(const fs::path& path, std::span<const std::uint8_t> data) {
+static bool WriteBytes(const fs::path &path, std::span<const std::uint8_t> data) {
     std::ofstream f(path, std::ios::binary | std::ios::trunc);
-    f.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
+    f.write(reinterpret_cast<const char *>(data.data()), static_cast<std::streamsize>(data.size()));
     return static_cast<bool>(f);
 }
 
-static bool Run(const std::string& command) {
-    return std::system(command.c_str()) == 0;
-}
+static bool Run(const std::string &command) { return std::system(command.c_str()) == 0; }
 
 // 路径来自 temp_directory_path()/harness_bc_<pid>，不含空格/引号，单引号即可。
-static std::string Quote(const fs::path& p) { return "'" + p.string() + "'"; }
+static std::string Quote(const fs::path &p) { return "'" + p.string() + "'"; }
 
-static bool Compile(const std::string& qbc_tool, const fs::path& input, const fs::path& output,
-                    const std::string& extra_flags = "") {
+static bool Compile(const std::string &qbc_tool, const fs::path &input, const fs::path &output,
+                    const std::string &extra_flags = "") {
     std::string cmd =
         Quote(qbc_tool) + " -o " + Quote(output) + " " + extra_flags + " " + Quote(input);
     return Run(cmd);
 }
 
-int main(int argc, char** argv) {
+int main(int argc, char **argv) {
     using harness::Engine;
     if (argc < 2) {
         std::fprintf(stderr, "usage: bytecode_test <harness-qbc>\n");
@@ -71,8 +69,8 @@ int main(int argc, char** argv) {
     }
     const std::string qbc_tool = argv[1];
 
-    fs::path dir = fs::temp_directory_path() /
-                   ("harness_bc_" + std::to_string(static_cast<long>(::getpid())));
+    fs::path dir =
+        fs::temp_directory_path() / ("harness_bc_" + std::to_string(static_cast<long>(::getpid())));
     std::error_code ec;
     fs::remove_all(dir, ec);
     fs::create_directories(dir);
@@ -102,8 +100,9 @@ int main(int argc, char** argv) {
                     "emit(\"bc\", { answer, chained, greet: greet(\"qbc\") });\n"
                     "if (chained !== 43) throw new Error(\"bad arithmetic\");\n"),
           "fixture.entry_written");
-    Check(WriteFile(script_js, "globalThis.__bc_script_ran = 6 * 7;\n"
-                               "throw new Error(\"script-boom\");\n"),
+    Check(WriteFile(script_js,
+                    "globalThis.__bc_script_ran = 6 * 7;\n"
+                    "throw new Error(\"script-boom\");\n"),
           "fixture.script_written");
     Check(WriteFile(cycle_a_js,
                     "import { emit } from \"engine:runtime\";\n"
@@ -222,8 +221,8 @@ int main(int argc, char** argv) {
         Check(r_catch.ok, "reject.dynamic_import_catchable_ok");
         Check(HasEvent(r_catch, "caught", "ABI mismatch"), "reject.error_is_catchable");
 
-        auto r_dev = e.EvalModule(
-            "import { emit } from \"engine:runtime\"; emit(\"dev_ok\", 1);", "dev_after_reject");
+        auto r_dev = e.EvalModule("import { emit } from \"engine:runtime\"; emit(\"dev_ok\", 1);",
+                                  "dev_after_reject");
         Check(r_dev.ok && HasEvent(r_dev, "dev_ok", "1"), "reject.engine_usable_after");
     }
 

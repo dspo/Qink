@@ -4,7 +4,6 @@
 #include <QMetaType>
 #include <QSet>
 #include <QVariantMap>
-
 #include <cmath>
 
 namespace steer::plugin {
@@ -14,90 +13,67 @@ namespace {
 // 类型严格判定（JSON→QVariant 的形态：字符串 QString、布尔 bool、数字 double、
 // 数组 QVariantList）——类型错按「字段非法」跳过，不悄悄转换：configure 期
 // TypeBox 已拦过一轮，这里看到的坏值只可能来自直接注入，更不该替它圆
-bool isString(const QVariant &v)
-{
-    return v.isValid() && v.metaType().id() == QMetaType::QString;
-}
+bool isString(const QVariant &v) { return v.isValid() && v.metaType().id() == QMetaType::QString; }
 
-bool isNonEmptyString(const QVariant &v)
-{
-    return isString(v) && !v.toString().isEmpty();
-}
+bool isNonEmptyString(const QVariant &v) { return isString(v) && !v.toString().isEmpty(); }
 
-bool isBool(const QVariant &v)
-{
-    return v.isValid() && v.metaType().id() == QMetaType::Bool;
-}
+bool isBool(const QVariant &v) { return v.isValid() && v.metaType().id() == QMetaType::Bool; }
 
 // 字符串数组：QStringList（C++ 注入）或全字符串的 QVariantList（JSON 数组）
-bool isStringList(const QVariant &v)
-{
-    if (!v.isValid())
-        return false;
-    if (v.metaType().id() == QMetaType::QStringList)
-        return true;
-    if (v.metaType().id() != QMetaType::QVariantList)
-        return false;
+bool isStringList(const QVariant &v) {
+    if (!v.isValid()) return false;
+    if (v.metaType().id() == QMetaType::QStringList) return true;
+    if (v.metaType().id() != QMetaType::QVariantList) return false;
     for (const QVariant &e : v.toList()) {
-        if (!isString(e))
-            return false;
+        if (!isString(e)) return false;
     }
     return true;
 }
 
 // 整数值：JSON 数字一律 double，整数值才合法（schema 的 Type.Integer）；C++
 // 注入的整型变体照收
-bool isIntegral(const QVariant &v)
-{
+bool isIntegral(const QVariant &v) {
     switch (v.metaType().id()) {
-    case QMetaType::Int:
-    case QMetaType::UInt:
-    case QMetaType::LongLong:
-    case QMetaType::ULongLong:
-        return true;
-    case QMetaType::Double: {
-        const double d = v.toDouble();
-        return std::isfinite(d) && std::floor(d) == d;
-    }
-    default:
-        return false;
+        case QMetaType::Int:
+        case QMetaType::UInt:
+        case QMetaType::LongLong:
+        case QMetaType::ULongLong:
+            return true;
+        case QMetaType::Double: {
+            const double d = v.toDouble();
+            return std::isfinite(d) && std::floor(d) == d;
+        }
+        default:
+            return false;
     }
 }
 
 // 可选的字符串数组字段：缺席合法，在场须是字符串数组
-bool optionalStringList(const QVariant &v)
-{
-    return !v.isValid() || isStringList(v);
-}
+bool optionalStringList(const QVariant &v) { return !v.isValid() || isStringList(v); }
 
-} // namespace
+}  // namespace
 
-steer::host::SidecarFraming parseSidecarFraming(const QString &name, bool *ok)
-{
+steer::host::SidecarFraming parseSidecarFraming(const QString &name, bool *ok) {
     if (name == QLatin1String("newline")) {
-        if (ok)
-            *ok = true;
+        if (ok) *ok = true;
         return steer::host::SidecarFraming::Newline;
     }
     if (name == QLatin1String("length-prefix")) {
-        if (ok)
-            *ok = true;
+        if (ok) *ok = true;
         return steer::host::SidecarFraming::LengthPrefix;
     }
-    if (ok)
-        *ok = false;
+    if (ok) *ok = false;
     return steer::host::SidecarFraming::Newline;
 }
 
-QList<SidecarDeclaration> parseSidecarDeclarations(const QVariantList &apps)
-{
+QList<SidecarDeclaration> parseSidecarDeclarations(const QVariantList &apps) {
     QList<SidecarDeclaration> out;
     QSet<QString> seen;
     for (const QVariant &entry : apps) {
         const QVariantMap app = entry.toMap();
         const QVariantMap runtime = app.value(QStringLiteral("runtime")).toMap();
         if (runtime.value(QStringLiteral("type")).toString() != QLatin1String("sidecar"))
-            continue; // 非 sidecar 应用（native/webengine/in-process-engine/无 runtime）不归插件
+            continue;  // 非 sidecar 应用（native/webengine/in-process-engine/无 runtime）不归插件
         const QString appId = app.value(QStringLiteral("id")).toString();
         // 一处跳过：原因与应用 id 一起告警，运维侧 grep 得到
         const auto skip = [&](const QString &reason) {
@@ -181,8 +157,8 @@ QList<SidecarDeclaration> parseSidecarDeclarations(const QVariantList &apps)
             }
             decl.framing = parseSidecarFraming(framing.toString(), &framingOk);
             if (!framingOk) {
-                skip(QStringLiteral("framing 不在词汇表内（newline | length-prefix）：")
-                     + framing.toString());
+                skip(QStringLiteral("framing 不在词汇表内（newline | length-prefix）：") +
+                     framing.toString());
                 continue;
             }
         }
@@ -201,9 +177,9 @@ QList<SidecarDeclaration> parseSidecarDeclarations(const QVariantList &apps)
         const QVariant bundle = runtime.value(QStringLiteral("bundle"));
         if (bundle.isValid()) {
             const QVariantMap bundleMap = bundle.toMap();
-            if (bundle.metaType().id() != QMetaType::QVariantMap
-                || !optionalStringList(bundleMap.value(QStringLiteral("files")))
-                || !optionalStringList(bundleMap.value(QStringLiteral("dirs")))) {
+            if (bundle.metaType().id() != QMetaType::QVariantMap ||
+                !optionalStringList(bundleMap.value(QStringLiteral("files"))) ||
+                !optionalStringList(bundleMap.value(QStringLiteral("dirs")))) {
                 skip(QStringLiteral("bundle 须为对象且 files/dirs 为字符串数组"));
                 continue;
             }
@@ -217,4 +193,4 @@ QList<SidecarDeclaration> parseSidecarDeclarations(const QVariantList &apps)
     return out;
 }
 
-} // namespace steer::plugin
+}  // namespace steer::plugin

@@ -32,25 +32,35 @@ struct LinkEvent {
 inline constexpr std::size_t kEventQueueCap = 4096;
 
 // JSON 字符串字面量转义（合帧重造 payload 用）：", \ 与控制字符，\n \t \r 用短形。
-[[nodiscard]] inline std::string JsonEscape(const std::string& s) {
+[[nodiscard]] inline std::string JsonEscape(const std::string &s) {
     std::string out;
     out.reserve(s.size() + 8);
     for (const char c : s) {
         switch (c) {
-        case '"': out += "\\\""; break;
-        case '\\': out += "\\\\"; break;
-        case '\n': out += "\\n"; break;
-        case '\t': out += "\\t"; break;
-        case '\r': out += "\\r"; break;
-        default:
-            if (static_cast<unsigned char>(c) < 0x20) {
-                static constexpr char kHex[] = "0123456789abcdef";
-                out += "\\u00";
-                out += kHex[(c >> 4) & 0xF];
-                out += kHex[c & 0xF];
-            } else {
-                out += c;
-            }
+            case '"':
+                out += "\\\"";
+                break;
+            case '\\':
+                out += "\\\\";
+                break;
+            case '\n':
+                out += "\\n";
+                break;
+            case '\t':
+                out += "\\t";
+                break;
+            case '\r':
+                out += "\\r";
+                break;
+            default:
+                if (static_cast<unsigned char>(c) < 0x20) {
+                    static constexpr char kHex[] = "0123456789abcdef";
+                    out += "\\u00";
+                    out += kHex[(c >> 4) & 0xF];
+                    out += kHex[c & 0xF];
+                } else {
+                    out += c;
+                }
         }
     }
     return out;
@@ -140,7 +150,7 @@ struct SnapshotEntry {
     std::size_t row_seq = 0;  // 行序（0 起，连续）
 };
 
-[[nodiscard]] inline std::vector<SnapshotEntry> SnapshotEntriesOf(const std::string& jsonl) {
+[[nodiscard]] inline std::vector<SnapshotEntry> SnapshotEntriesOf(const std::string &jsonl) {
     std::vector<SnapshotEntry> out;
     std::size_t seq = 0;
     std::size_t begin = 0;
@@ -152,9 +162,11 @@ struct SnapshotEntry {
         // 全空白行跳过（append-only 日志的尾沿容错）
         bool blank = true;
         for (const char c : line)
-            if (c != ' ' && c != '\t') { blank = false; break; }
-        if (!blank && !line.empty())
-            out.push_back(SnapshotEntry{std::string(line), seq++});
+            if (c != ' ' && c != '\t') {
+                blank = false;
+                break;
+            }
+        if (!blank && !line.empty()) out.push_back(SnapshotEntry{std::string(line), seq++});
         if (end == jsonl.size()) break;
         begin = end + 1;
     }

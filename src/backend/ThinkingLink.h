@@ -37,22 +37,22 @@
 // 结果 queued 回主线程；取消 = 代际取代（新 query ++gen，旧结果到达即弃）——
 // 世界围栏对象按 shared_ptr 快照捕获，遍历线程安全（world 内部 mutex）。
 
-#include "ThinkingChannel.h"
+#include <QtQml/qqml.h>
+#include <QtQml/qqmlengine.h>
+#include <QtQmlIntegration/qqmlintegration.h>
 
 #include <QJsonObject>
 #include <QObject>
-#include <QTimer>
 #include <QString>
+#include <QTimer>
 #include <QVariant>
 #include <QVariantList>
-#include <QtQml/qqml.h>
-#include <QtQmlIntegration/qqmlintegration.h>
-#include <QtQml/qqmlengine.h>
-
 #include <atomic>
 #include <map>
 #include <memory>
 #include <string>
+
+#include "ThinkingChannel.h"
 
 namespace harness {
 class Engine;
@@ -89,8 +89,7 @@ public:
     // 发送三模式（sendWithMode 面，冻结契约）：{cmd:"send", text, quotes, mode} →
     // 业务 dispatch——interrupt（运行态 abort + 落定后新 turn；空闲态即新 turn）/
     // steer（运行态 steering 队列）/ queue（运行态 follow-up 队列；空闲态新 turn）。
-    Q_INVOKABLE void sendWithMode(const QString &text, const QString &mode,
-                                  const QVariant &quotes);
+    Q_INVOKABLE void sendWithMode(const QString &text, const QString &mode, const QVariant &quotes);
     // 优雅中止：RequestAbort(reason)（分类透传业务 abort 守卫，aborted 事件恰一次）。
     Q_INVOKABLE void abort(const QString &reason);
     // ---- P3-H queue 面板（契约外运维面，冻结契约不因之改动）----
@@ -165,8 +164,8 @@ public:
     // 新 open 的会话经 startSession config["approval"] 下发初值；已存活会话经
     // setApprovalMode → PostCommand{cmd:"set_approval", mode} 运行期即时生效
     //（dispatch → ApprovalGate.setMode），UI 切换到会话生效零重启。
-    Q_PROPERTY(QString approvalMode READ approvalMode WRITE setApprovalMode
-                   NOTIFY approvalModeChanged FINAL)
+    Q_PROPERTY(QString approvalMode READ approvalMode WRITE setApprovalMode NOTIFY
+                   approvalModeChanged FINAL)
     Q_INVOKABLE void setApprovalMode(const QString &mode);
     QString approvalMode() const { return m_approvalMode; }
 
@@ -180,8 +179,8 @@ public:
     // setAccessMode → PostCommand{cmd:"set_access", mode} 运行期即时生效（世界围栏
     // toggle 与业务 gate 同拍）。key/凭据面不受 accessMode 影响；Pi 配置只读根在
     // full 模式仍只读（Pi 配置永不写）。
-    Q_PROPERTY(QString accessMode READ accessMode WRITE setAccessMode
-                   NOTIFY accessModeChanged FINAL)
+    Q_PROPERTY(
+        QString accessMode READ accessMode WRITE setAccessMode NOTIFY accessModeChanged FINAL)
     Q_INVOKABLE void setAccessMode(const QString &mode);
     QString accessMode() const { return m_accessMode; }
 
@@ -259,18 +258,18 @@ private:
     // 生命周期与析构序：Engine 停机回收（join 全部 worker，sink 不再回调）必须先于
     // 槽位析构（FrameBuffer 不得在 sink 在途时销毁）——forceClose/dtor 显式先
     // m_engine.reset() 再清 m_sessions；成员声明序（sessions 先于 engine）作双保险。
-    QTimer *m_tick = nullptr;                    // 40ms 合帧 tick（有会话即跑）
-    std::atomic<bool> m_kickPending{false};      // queued 唤醒去重（sink 高频回调）
+    QTimer *m_tick = nullptr;                // 40ms 合帧 tick（有会话即跑）
+    std::atomic<bool> m_kickPending{false};  // queued 唤醒去重（sink 高频回调）
     std::map<QString, std::unique_ptr<SessionSlot>> m_sessions;
-    SessionSlot *m_active = nullptr;             // 信号外发绑定（最后 open 的会话）
+    SessionSlot *m_active = nullptr;  // 信号外发绑定（最后 open 的会话）
     std::unique_ptr<harness::Engine> m_engine;
     std::shared_ptr<SteerExecutionWorld> m_world;
     bool m_shown = true;
-    quint64 m_filesGen = 0;                      // requestFiles 取消代际（仅主线程访问）
-    quint64 m_modelsGen = 0;                     // requestModels 取消代际（仅主线程访问）
-    QString m_piAgentDir;                        // Pi 配置目录（canonical 由围栏做）
-    QVariantList m_localCommands;                // 本地五条内建（契约保留）
-    QString m_approvalMode;                      // 审批模式真源（P3 泳道 J，仅主线程访问）
-    QString m_accessMode;                        // 访问模式真源（sendWithMode 面，仅主线程访问）
-    QString m_effort;                            // 推理力度真源（fix6，仅主线程访问）
+    quint64 m_filesGen = 0;        // requestFiles 取消代际（仅主线程访问）
+    quint64 m_modelsGen = 0;       // requestModels 取消代际（仅主线程访问）
+    QString m_piAgentDir;          // Pi 配置目录（canonical 由围栏做）
+    QVariantList m_localCommands;  // 本地五条内建（契约保留）
+    QString m_approvalMode;        // 审批模式真源（P3 泳道 J，仅主线程访问）
+    QString m_accessMode;          // 访问模式真源（sendWithMode 面，仅主线程访问）
+    QString m_effort;              // 推理力度真源（fix6，仅主线程访问）
 };

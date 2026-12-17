@@ -15,8 +15,7 @@
 
 // ---- 主题色 ----
 
-struct Rgb
-{
+struct Rgb {
     uint8_t r = 0;
     uint8_t g = 0;
     uint8_t b = 0;
@@ -24,54 +23,47 @@ struct Rgb
     friend constexpr bool operator==(const Rgb &, const Rgb &) = default;
 };
 
-struct TerminalTheme
-{
+struct TerminalTheme {
     bool dark = true;
-    Rgb fg { 0xd4, 0xd4, 0xd4 };
-    Rgb bg { 0x19, 0x15, 0x15 };
-    Rgb cursor { 0xd4, 0xd4, 0xd4 };
+    Rgb fg{0xd4, 0xd4, 0xd4};
+    Rgb bg{0x19, 0x15, 0x15};
+    Rgb cursor{0xd4, 0xd4, 0xd4};
     float selectionAlpha = 0.25f;
     Rgb ansiBase[16] = {};
 
     static TerminalTheme opencodeDark();
     static TerminalTheme opencodeLight();
-    static TerminalTheme fromPal(bool dark, Rgb fg, Rgb bg, Rgb cursor,
-                                  Rgb accent, Rgb success, Rgb danger);
+    static TerminalTheme fromPal(bool dark, Rgb fg, Rgb bg, Rgb cursor, Rgb accent, Rgb success,
+                                 Rgb danger);
     // 旧 v1 Paper 主题（仅兼容测试夹具；产品路径由宿主主题生成）。
     static TerminalTheme paper();
 };
 
 // ---- 紧凑字素簇句柄（4B，等价 Rust Grapheme） ----
 
-struct Grapheme
-{
+struct Grapheme {
     uint32_t bits = 0;
 
     static constexpr Grapheme empty() { return {}; }
     static Grapheme fromRowSlice(const std::string &text, size_t start, size_t len);
     bool isEmpty() const { return bits == 0; }
     bool isSlice() const { return (bits & 0x80000000u) != 0; }
-    std::optional<uint32_t> singleChar() const
-    {
-        if (bits == 0 || isSlice())
-            return std::nullopt;
+    std::optional<uint32_t> singleChar() const {
+        if (bits == 0 || isSlice()) return std::nullopt;
         return bits;
     }
-    std::optional<std::pair<size_t, size_t>> sliceRange() const
-    {
-        if (!isSlice())
-            return std::nullopt;
+    std::optional<std::pair<size_t, size_t>> sliceRange() const {
+        if (!isSlice()) return std::nullopt;
         const size_t start = bits & 0xFFFFFu;
         const size_t len = (bits >> 20) & 0x7FFu;
-        return std::pair { start, start + len };
+        return std::pair{start, start + len};
     }
     friend constexpr bool operator==(const Grapheme &, const Grapheme &) = default;
 };
 
 // ---- 单元格 ----
 
-struct CellFlags
-{
+struct CellFlags {
     uint16_t bits = 0;
     static constexpr uint16_t Bold = 1u << 0;
     static constexpr uint16_t Italic = 1u << 1;
@@ -101,8 +93,7 @@ enum class UnderlineKind : uint8_t {
 };
 
 // 16 字节紧凑单元格（对齐 Rust `RenderedCell` 16B 契约）。
-struct RenderedCell
-{
+struct RenderedCell {
     Grapheme grapheme;
     std::optional<Rgb> underline_color;
     CellFlags flags;
@@ -115,10 +106,9 @@ struct RenderedCell
 };
 static_assert(sizeof(RenderedCell) == 16, "RenderedCell 必须保持 16 字节紧凑布局");
 
-struct BgSpan
-{
+struct BgSpan {
     uint16_t start_col = 0;
-    uint16_t end_col = 0; // exclusive
+    uint16_t end_col = 0;  // exclusive
     std::optional<Rgb> color;
     bool selected = false;
 
@@ -126,37 +116,32 @@ struct BgSpan
 };
 
 // 128 位行身份（跨平台；格稳定跨滚动）。
-struct RowId
-{
+struct RowId {
     uint64_t lo = 0;
     uint64_t hi = 0;
 
     friend constexpr bool operator==(const RowId &, const RowId &) = default;
     friend constexpr bool operator!=(const RowId &, const RowId &) = default;
-    friend constexpr bool operator<(const RowId &a, const RowId &b)
-    {
+    friend constexpr bool operator<(const RowId &a, const RowId &b) {
         return a.hi < b.hi || (a.hi == b.hi && a.lo < b.lo);
     }
 };
 
-struct RowIdHash
-{
-    size_t operator()(const RowId &id) const noexcept
-    {
+struct RowIdHash {
+    size_t operator()(const RowId &id) const noexcept {
         uint64_t h = id.lo ^ (id.hi + 0x9e3779b97f4a7c15ull + (id.lo << 6) + (id.lo >> 2));
         return size_t(h ^ (h >> 32));
     }
 };
 
-struct TerminalRow
-{
+struct TerminalRow {
     RowId id;
     uint64_t content_hash = 0;
     bool wrapped = false;
     bool ascii_1to1 = false;
     std::vector<RenderedCell> cells;
     std::vector<BgSpan> bg_spans;
-    std::string text; // 多码点字素簇的 UTF-8 切片源
+    std::string text;  // 多码点字素簇的 UTF-8 切片源
 
     // 去掉行尾空格的文本视图（不分配）。
     size_t trimmedSize() const;
@@ -171,8 +156,7 @@ struct TerminalRow
 
 enum class CursorShape : uint8_t { Bar, Block, Underline, HollowBlock };
 
-struct CursorSnapshot
-{
+struct CursorSnapshot {
     uint16_t col = 0;
     uint16_t row = 0;
     CursorShape shape = CursorShape::Bar;
@@ -183,49 +167,43 @@ struct CursorSnapshot
     bool password_input = false;
 };
 
-struct ScrollbarSnapshot
-{
+struct ScrollbarSnapshot {
     uint64_t total = 0;
     uint64_t offset = 0;
     uint64_t len = 0;
     bool at_bottom = true;
 };
 
-struct FindHit
-{
+struct FindHit {
     uint16_t row = 0;
     uint16_t start = 0;
-    uint16_t end = 0; // inclusive
+    uint16_t end = 0;  // inclusive
     bool selected = false;
 
     friend bool operator==(const FindHit &, const FindHit &) = default;
 };
 
-struct FindView
-{
+struct FindView {
     size_t total = 0;
     std::optional<size_t> selected;
     std::vector<FindHit> hits;
 };
 
-struct CommandMark
-{
+struct CommandMark {
     std::optional<int> exit;
     uint32_t ms = 0;
 
     friend bool operator==(const CommandMark &, const CommandMark &) = default;
 };
 
-struct HyperlinkRun
-{
+struct HyperlinkRun {
     uint16_t row = 0;
     uint16_t startCol = 0;
-    uint16_t endCol = 0; // exclusive
+    uint16_t endCol = 0;  // exclusive
     std::string url;
 };
 
-struct TerminalSnapshot
-{
+struct TerminalSnapshot {
     uint16_t cols = 0;
     uint16_t rows = 0;
     std::vector<std::shared_ptr<TerminalRow>> screen_rows;
@@ -246,7 +224,7 @@ struct TerminalSnapshot
     std::string pwd;
     uint64_t bell_count = 0;
     std::optional<FindView> find;
-    std::vector<HyperlinkRun> hyperlinks; // 视图层 OSC 8 超链接缓存（避免 hover 同步回查 worker）
+    std::vector<HyperlinkRun> hyperlinks;  // 视图层 OSC 8 超链接缓存（避免 hover 同步回查 worker）
     std::vector<std::pair<uint16_t, CommandMark>> marks;
     uint64_t written = 0;
 
@@ -256,33 +234,30 @@ struct TerminalSnapshot
 
 // ---- 操作类型 ----
 
-struct ScrollOp
-{
+struct ScrollOp {
     enum class Kind { Delta, Top, Bottom, Row, Prompt };
     Kind kind = Kind::Delta;
     intptr_t arg = 0;
 
-    static ScrollOp delta(intptr_t d) { return { Kind::Delta, d }; }
-    static ScrollOp top() { return { Kind::Top, 0 }; }
-    static ScrollOp bottom() { return { Kind::Bottom, 0 }; }
-    static ScrollOp row(size_t r) { return { Kind::Row, intptr_t(r) }; }
-    static ScrollOp prompt(intptr_t d) { return { Kind::Prompt, d }; }
+    static ScrollOp delta(intptr_t d) { return {Kind::Delta, d}; }
+    static ScrollOp top() { return {Kind::Top, 0}; }
+    static ScrollOp bottom() { return {Kind::Bottom, 0}; }
+    static ScrollOp row(size_t r) { return {Kind::Row, intptr_t(r)}; }
+    static ScrollOp prompt(intptr_t d) { return {Kind::Prompt, d}; }
 };
 
-struct GridPoint
-{
+struct GridPoint {
     enum class Kind { Viewport, Screen, Active };
     Kind kind = Kind::Viewport;
     uint16_t col = 0;
     uint32_t row = 0;
 
-    static GridPoint viewport(uint16_t c, uint16_t r) { return { Kind::Viewport, c, r }; }
-    static GridPoint screen(uint16_t c, uint32_t r) { return { Kind::Screen, c, r }; }
-    static GridPoint active(uint16_t c, uint16_t r) { return { Kind::Active, c, r }; }
+    static GridPoint viewport(uint16_t c, uint16_t r) { return {Kind::Viewport, c, r}; }
+    static GridPoint screen(uint16_t c, uint32_t r) { return {Kind::Screen, c, r}; }
+    static GridPoint active(uint16_t c, uint16_t r) { return {Kind::Active, c, r}; }
 };
 
-struct SelectionOp
-{
+struct SelectionOp {
     enum class Kind { Range, Word, Line, All, Clear, Extend, Nudge };
     Kind kind = Kind::Clear;
     GridPoint start;
@@ -291,8 +266,7 @@ struct SelectionOp
     int16_t dx = 0;
     int16_t dy = 0;
 
-    static SelectionOp range(GridPoint a, GridPoint b, bool rect = false)
-    {
+    static SelectionOp range(GridPoint a, GridPoint b, bool rect = false) {
         SelectionOp op;
         op.kind = Kind::Range;
         op.start = a;
@@ -300,43 +274,37 @@ struct SelectionOp
         op.rectangular = rect;
         return op;
     }
-    static SelectionOp word(GridPoint p)
-    {
+    static SelectionOp word(GridPoint p) {
         SelectionOp op;
         op.kind = Kind::Word;
         op.start = p;
         op.end = p;
         return op;
     }
-    static SelectionOp line(GridPoint p)
-    {
+    static SelectionOp line(GridPoint p) {
         SelectionOp op;
         op.kind = Kind::Line;
         op.start = p;
         op.end = p;
         return op;
     }
-    static SelectionOp all()
-    {
+    static SelectionOp all() {
         SelectionOp op;
         op.kind = Kind::All;
         return op;
     }
-    static SelectionOp clear()
-    {
+    static SelectionOp clear() {
         SelectionOp op;
         op.kind = Kind::Clear;
         return op;
     }
-    static SelectionOp extend(GridPoint p)
-    {
+    static SelectionOp extend(GridPoint p) {
         SelectionOp op;
         op.kind = Kind::Extend;
         op.end = p;
         return op;
     }
-    static SelectionOp nudge(int16_t dx, int16_t dy)
-    {
+    static SelectionOp nudge(int16_t dx, int16_t dy) {
         SelectionOp op;
         op.kind = Kind::Nudge;
         op.dx = dx;
@@ -349,8 +317,7 @@ struct SelectionOp
 
 enum class KeyAction : uint8_t { Release, Press, Repeat };
 
-struct KeyInput
-{
+struct KeyInput {
     std::optional<std::string> text;
     std::optional<uint32_t> unshifted_codepoint;
     GhosttyKey key = GHOSTTY_KEY_UNIDENTIFIED;
@@ -364,10 +331,20 @@ struct KeyInput
 };
 
 enum class MouseKind : uint8_t { Press, Release, Move };
-enum class MouseBtn : uint8_t { None, Left, Right, Middle, WheelUp, WheelDown, WheelLeft, WheelRight, Back, Forward };
+enum class MouseBtn : uint8_t {
+    None,
+    Left,
+    Right,
+    Middle,
+    WheelUp,
+    WheelDown,
+    WheelLeft,
+    WheelRight,
+    Back,
+    Forward
+};
 
-struct MouseInput
-{
+struct MouseInput {
     float x_px = 0.0f;
     float y_px = 0.0f;
     MouseKind kind = MouseKind::Move;
@@ -378,39 +355,44 @@ struct MouseInput
     bool cmd = false;
 };
 
-enum class VtEventKind : uint8_t { Bell, TitleChanged, PwdChanged, RenderHold, ClipboardWrite, ClipboardRead, DesktopNotification, ProgressReport, Reset };
+enum class VtEventKind : uint8_t {
+    Bell,
+    TitleChanged,
+    PwdChanged,
+    RenderHold,
+    ClipboardWrite,
+    ClipboardRead,
+    DesktopNotification,
+    ProgressReport,
+    Reset
+};
 
-struct VtEvent
-{
+struct VtEvent {
     VtEventKind kind = VtEventKind::Bell;
     std::string text;
     std::string aux;
     bool flag = false;
-    int value = 0; // progress state / exit code / clipboard location 等
-    int extra = 0; // progress percent 等
+    int value = 0;  // progress state / exit code / clipboard location 等
+    int extra = 0;  // progress percent 等
 
-    static VtEvent bell()
-    {
+    static VtEvent bell() {
         VtEvent e;
         e.kind = VtEventKind::Bell;
         return e;
     }
-    static VtEvent titleChanged(std::string s)
-    {
+    static VtEvent titleChanged(std::string s) {
         VtEvent e;
         e.kind = VtEventKind::TitleChanged;
         e.text = std::move(s);
         return e;
     }
-    static VtEvent pwdChanged(std::string s)
-    {
+    static VtEvent pwdChanged(std::string s) {
         VtEvent e;
         e.kind = VtEventKind::PwdChanged;
         e.text = std::move(s);
         return e;
     }
-    static VtEvent renderHold(bool held)
-    {
+    static VtEvent renderHold(bool held) {
         VtEvent e;
         e.kind = VtEventKind::RenderHold;
         e.flag = held;
@@ -420,8 +402,7 @@ struct VtEvent
 
 // ---- 会话配置 / 状态 / 视图恢复 ----
 
-struct TerminalConfig
-{
+struct TerminalConfig {
     uint16_t cols = 80;
     uint16_t rows = 24;
     uint32_t cell_w_px = 8;
@@ -431,8 +412,7 @@ struct TerminalConfig
 };
 
 // 仅用于测试夹具（spawnStream 录制字节流重放）；产品不做画面持久化（D4）。
-struct RestoreState
-{
+struct RestoreState {
     std::vector<uint8_t> buffer;
     uint16_t cols = 0;
     uint16_t rows = 0;
@@ -442,8 +422,7 @@ struct RestoreState
 
 enum class SessionStatusKind : uint8_t { Connecting, Connected, Exited, Failed };
 
-struct SessionStatus
-{
+struct SessionStatus {
     SessionStatusKind kind = SessionStatusKind::Connecting;
     std::optional<int> exitCode;
     std::string reason;
@@ -455,29 +434,26 @@ using TerminalId = uint64_t;
 
 enum class Role : uint8_t { Controller, Observer };
 
-struct ProcessSize
-{
+struct ProcessSize {
     uint16_t cols = 100;
     uint16_t rows = 30;
     friend constexpr bool operator==(const ProcessSize &, const ProcessSize &) = default;
 };
 
-struct ProcessOutputRange
-{
+struct ProcessOutputRange {
     uint64_t head = 0;
     uint64_t tail = 0;
 };
 
 enum class ProcessStatusKind : uint8_t { Running, Exited, Failed };
 
-struct ProcessInfo
-{
+struct ProcessInfo {
     TerminalId id = 0;
     int64_t pid = -1;
     std::string command;
     std::vector<std::string> args;
     std::string cwd;
-    std::string group_id; // owner (sheet id)
+    std::string group_id;  // owner (sheet id)
     std::string title;
     std::optional<std::string> user_title;
     ProcessStatusKind status = ProcessStatusKind::Running;
@@ -491,8 +467,7 @@ struct ProcessInfo
     std::optional<int64_t> exited_at_ms;
 };
 
-struct TerminalCreate
-{
+struct TerminalCreate {
     std::string owner;
     uint16_t cols = 100;
     uint16_t rows = 30;
@@ -503,11 +478,10 @@ struct TerminalCreate
     std::string title;
     uint32_t cell_w_px = 8;
     uint32_t cell_h_px = 18;
-    bool loginShell = true; // 真实终端路径：登录 shell + 登录 env 探针
+    bool loginShell = true;  // 真实终端路径：登录 shell + 登录 env 探针
 };
 
-struct TerminalSnapshotInfo
-{
+struct TerminalSnapshotInfo {
     ProcessInfo info;
     std::string text;
     std::vector<uint8_t> checkpoint;
@@ -515,8 +489,7 @@ struct TerminalSnapshotInfo
     uint32_t cursor_y = 0;
 };
 
-struct ReplayWindow
-{
+struct ReplayWindow {
     uint64_t requested_offset = 0;
     uint64_t available_offset = 0;
     uint64_t end_offset = 0;
@@ -525,8 +498,7 @@ struct ReplayWindow
 
 class AuthoritySubscription;
 
-struct AttachResult
-{
+struct AttachResult {
     ProcessInfo info;
     Role role = Role::Observer;
     uint64_t generation = 0;

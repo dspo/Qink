@@ -1,11 +1,12 @@
 #pragma once
 
+#include <QtQml/qqml.h>
+#include <QtQml/qqmlengine.h>
+
 #include <QObject>
 #include <QString>
 #include <QVariantList>
 #include <QVariantMap>
-#include <QtQml/qqml.h>
-#include <QtQml/qqmlengine.h>
 
 // 工作区数据：读取与写入 ~/.steer 的持久化业务数据（与 Zu 同源）——
 //   registry.json        容器注册表（ContainerRecord；archived 的不算 live，

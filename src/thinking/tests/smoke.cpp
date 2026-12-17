@@ -1,12 +1,12 @@
 // 工具链冒烟：验证 quickjs-ng + libuv 可链接、可运行（architecture.md §16）。
+#include <cstdio>
+
 #include "quickjs.h"
 #include "uv.h"
 
-#include <cstdio>
-
 int main() {
-    JSRuntime* rt = JS_NewRuntime();
-    JSContext* ctx = JS_NewContext(rt);
+    JSRuntime *rt = JS_NewRuntime();
+    JSContext *ctx = JS_NewContext(rt);
     JSValue v = JS_Eval(ctx, "1+2", 3, "<smoke>", JS_EVAL_TYPE_GLOBAL);
     int r = 0;
     JS_ToInt32(ctx, &r, v);

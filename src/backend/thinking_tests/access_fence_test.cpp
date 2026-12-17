@@ -8,8 +8,6 @@
 //   3. full 模式 Pi 配置只读根恒守：写族（WriteFile/CreateDir/Remove）/Exec cwd/
 //      Spawn cwd/writable_roots 落只读根仍拒绝（Pi 配置永不写）；读族照常放行。
 //   4. 档位回切：SetFenceEnabled(true) 后越界重新拒绝（toggle 双向生效）。
-#include "execworld/SteerExecutionWorld.h"
-
 #include <unistd.h>
 
 #include <cstdio>
@@ -19,24 +17,26 @@
 #include <string>
 #include <vector>
 
+#include "execworld/SteerExecutionWorld.h"
+
 namespace fs = std::filesystem;
 
 static int g_fail = 0;
-static void Check(bool cond, const char* name) {
+static void Check(bool cond, const char *name) {
     std::printf("%s %s\n", cond ? "PASS" : "FAIL", name);
     if (!cond) ++g_fail;
 }
 
 // mkdtemp 夹具（execworld_test 同款：macOS /tmp → /private/tmp 覆盖 canonicalize 边界）。
-static std::string MakeTempDir(const char* prefix) {
+static std::string MakeTempDir(const char *prefix) {
     std::string tmpl = std::string("/tmp/") + prefix + "-XXXXXX";
     std::vector<char> buf(tmpl.begin(), tmpl.end());
     buf.push_back('\0');
-    const char* dir = mkdtemp(buf.data());
+    const char *dir = mkdtemp(buf.data());
     return dir != nullptr ? std::string(dir) : std::string();
 }
 
-static bool WriteRaw(const std::string& path, const std::string& content) {
+static bool WriteRaw(const std::string &path, const std::string &content) {
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
     out << content;
     return static_cast<bool>(out);
@@ -141,8 +141,7 @@ int main() {
     Check(!world.Confine(outside + "/out.txt").has_value(), "toggle.deny_confine_outside_again");
     Check(!world.WriteFile(outside + "/breach2.txt", "x").has_value(),
           "toggle.deny_write_outside_again");
-    Check(!world.WriteFile(ro + "/auth2.json", "{}").has_value(),
-          "toggle.ro_write_denied_again");
+    Check(!world.WriteFile(ro + "/auth2.json", "{}").has_value(), "toggle.ro_write_denied_again");
     // sandbox 兄弟前缀不放行（逐分量比较与主围栏同口径，execworld_test 同语义）。
     Check(!world.Confine(ro + "-evil/x").has_value(), "toggle.ro_sibling_prefix_denied");
     // 收尾清理

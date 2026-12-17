@@ -1,10 +1,11 @@
 #include "host/EventBus.h"
-#include "boundary/qt_ownership.h"
 
 #include <QDateTime>
 #include <QDebug>
 #include <QMetaType>
 #include <QSet>
+
+#include "boundary/qt_ownership.h"
 
 namespace steer::host {
 namespace {
@@ -13,46 +14,38 @@ namespace {
 // 的 FRAMEWORK_EVENTS——此处是宿主 C++ 侧的镜像，词汇增改必须两处同步。
 // 事实分类见 events.ts 注释：attention 系列 = 可对账边沿（level-edge）；
 // work 系列 = 一次性发生事实（occurrence）。
-const QSet<QString> &frameworkEvents()
-{
+const QSet<QString> &frameworkEvents() {
     static const QSet<QString> names = {
-        QStringLiteral("steer.attention"),        // 来源现在需要用户注意
-        QStringLiteral("steer.attentionCleared"), // 注意解除
-        QStringLiteral("steer.workCompleted"),    // 一件工作正常落定
-        QStringLiteral("steer.workFailed"),       // 一件工作以失败落定
+        QStringLiteral("steer.attention"),         // 来源现在需要用户注意
+        QStringLiteral("steer.attentionCleared"),  // 注意解除
+        QStringLiteral("steer.workCompleted"),     // 一件工作正常落定
+        QStringLiteral("steer.workFailed"),        // 一件工作以失败落定
     };
     return names;
 }
 
 // 可选字符串选项：只有 QString 才算在场；空串归一缺省，非字符串按缺省忽略
 //（与 summary/data 的「非正确类型忽略该键」同口径）
-QString optionString(const QVariantMap &options, const QString &key)
-{
+QString optionString(const QVariantMap &options, const QString &key) {
     const QVariant v = options.value(key);
-    if (v.typeId() != QMetaType::QString)
-        return {};
+    if (v.typeId() != QMetaType::QString) return {};
     return v.toString();
 }
 
-} // namespace
+}  // namespace
 
 // 带默认构造的 QML_SINGLETON，引擎不经过 create() 直接实例化（与引擎自身
 // 行为一致）；C++ 侧取单例须向 QML 引擎要，不要 new 第二份（QML 单例通例）
-QObject *EventBus::create(QQmlEngine *qmlEngine, QJSEngine *jsEngine)
-{
+QObject *EventBus::create(QQmlEngine *qmlEngine, QJSEngine *jsEngine) {
     Q_UNUSED(qmlEngine)
     Q_UNUSED(jsEngine)
     return steer::boundary::qt::createQt<EventBus>();
 }
 
-EventBus::EventBus(QObject *parent)
-    : QObject(parent)
-{
-}
+EventBus::EventBus(QObject *parent) : QObject(parent) {}
 
 // 仅 GUI 线程调用：同线程同步 emit（不排队、不持久化、不重放）
-void EventBus::publish(const QString &appId, const QString &name, const QVariantMap &options)
-{
+void EventBus::publish(const QString &appId, const QString &name, const QVariantMap &options) {
     if (appId.isEmpty()) {
         qWarning().noquote() << "EventBus: 丢弃事件：appId 为空（必填）";
         return;
@@ -73,21 +66,19 @@ void EventBus::publish(const QString &appId, const QString &name, const QVariant
     const QString sheetId = optionString(options, QStringLiteral("sheetId"));
     const QString address = optionString(options, QStringLiteral("address"));
     if (!sheetId.isEmpty() && !address.isEmpty()) {
-        qWarning().noquote() << "EventBus: 丢弃事件：sheetId 与 address 同时非空（来源域互斥），name ="
-                             << name << "appId =" << appId;
+        qWarning().noquote()
+            << "EventBus: 丢弃事件：sheetId 与 address 同时非空（来源域互斥），name =" << name
+            << "appId =" << appId;
         return;
     }
 
     QVariantMap event;
     event.insert(QStringLiteral("name"), name);
     event.insert(QStringLiteral("appId"), appId);
-    if (!sheetId.isEmpty())
-        event.insert(QStringLiteral("sheetId"), sheetId);
-    if (!address.isEmpty())
-        event.insert(QStringLiteral("address"), address);
+    if (!sheetId.isEmpty()) event.insert(QStringLiteral("sheetId"), sheetId);
+    if (!address.isEmpty()) event.insert(QStringLiteral("address"), address);
     const QVariant summary = options.value(QStringLiteral("summary"));
-    if (summary.typeId() == QMetaType::QString)
-        event.insert(QStringLiteral("summary"), summary);
+    if (summary.typeId() == QMetaType::QString) event.insert(QStringLiteral("summary"), summary);
     // time 由宿主入口盖戳（epoch ms），不上线
     event.insert(QStringLiteral("time"), QDateTime::currentMSecsSinceEpoch());
     const QVariant data = options.value(QStringLiteral("data"));
@@ -96,4 +87,4 @@ void EventBus::publish(const QString &appId, const QString &name, const QVariant
     emit published(event);
 }
 
-} // namespace steer::host
+}  // namespace steer::host

@@ -23,10 +23,13 @@ extern "C" {
 #include <ghostty/vt/grid_ref.h>
 #include <ghostty/vt/grid_ref_tracked.h>
 #include <ghostty/vt/io.h>
+#include <ghostty/vt/key.h>
 #include <ghostty/vt/modes.h>
+#include <ghostty/vt/mouse.h>
 #include <ghostty/vt/osc.h>
 #include <ghostty/vt/paste.h>
 #include <ghostty/vt/point.h>
+#include <ghostty/vt/render.h>
 #include <ghostty/vt/screen.h>
 #include <ghostty/vt/search.h>
 #include <ghostty/vt/selection.h>
@@ -34,11 +37,7 @@ extern "C" {
 #include <ghostty/vt/size_report.h>
 #include <ghostty/vt/snapshot.h>
 #include <ghostty/vt/style.h>
-
 #include <ghostty/vt/terminal.h>
-#include <ghostty/vt/render.h>
-#include <ghostty/vt/key.h>
-#include <ghostty/vt/mouse.h>
-} // extern "C"
+}  // extern "C"
 #undef GhosttyTerminal
 #pragma pop_macro("emit")

@@ -16,9 +16,6 @@
 // 现有集成平滑迁移；新增 snapshot()/peek()/generation()/status() 等为
 // OpenCode 对齐后的主接口。
 
-#include "../GhosttyVt.h"
-#include "../Types.h"
-
 #include <QByteArray>
 #include <QObject>
 #include <QPointF>
@@ -26,7 +23,6 @@
 #include <QString>
 #include <QStringList>
 #include <QVariantMap>
-
 #include <atomic>
 #include <cstdint>
 #include <functional>
@@ -35,17 +31,18 @@
 #include <string>
 #include <vector>
 
+#include "../GhosttyVt.h"
+#include "../Types.h"
+
 class TerminalAuthority;
 class TerminalService;
 
-class TerminalSession : public QObject
-{
+class TerminalSession : public QObject {
     Q_OBJECT
 
 public:
     // 键盘事件的编码入参（TerminalItem::mapKeyEvent 产物；保留旧版字段）
-    struct TerminalKeyEvent
-    {
+    struct TerminalKeyEvent {
         GhosttyKeyAction action = GHOSTTY_KEY_ACTION_PRESS;
         GhosttyKey key = GHOSTTY_KEY_UNIDENTIFIED;
         GhosttyMods mods = 0;
@@ -72,9 +69,8 @@ public:
     // ---- 构造/启动入口 ----
     // 进程内权威 + 视图：ensure authority，再挂视图 worker。ownerKey 默认取
     // sheetId（TerminalItem 设置）；未设置时用本对象唯一串。
-    Q_INVOKABLE void start(const QString &shellPath, const QString &cwd,
-                           const QVariantMap &env, int cols, int rows,
-                           const QStringList &args = {});
+    Q_INVOKABLE void start(const QString &shellPath, const QString &cwd, const QVariantMap &env,
+                           int cols, int rows, const QStringList &args = {});
 
     // 测试夹具：无 PTY/authority，直接喂录制 VT 字节流（确定性渲染测试）。
     void startStream(const TerminalConfig &config = {}, const RestoreState &restore = {});
@@ -96,8 +92,8 @@ public:
     void setRawOutputTap(bool enabled);
 
     // ---- 新 API（OpenCode 语义）----
-    std::shared_ptr<const TerminalSnapshot> snapshot(); // 读走 = 允许 worker 发布下一张
-    std::shared_ptr<const TerminalSnapshot> peek() const; // 不消费
+    std::shared_ptr<const TerminalSnapshot> snapshot();    // 读走 = 允许 worker 发布下一张
+    std::shared_ptr<const TerminalSnapshot> peek() const;  // 不消费
     uint64_t generation() const;
     SessionStatus status() const;
     bool revealed() const;
@@ -124,14 +120,12 @@ public:
     Q_INVOKABLE void resize(int cols, int rows);
     void sendKey(const TerminalKeyEvent &event);
     void sendFocus(bool gained);
-    void sendMouse(GhosttyMouseAction action, GhosttyMouseButton button,
-                   GhosttyMods mods, const QPointF &surfacePos,
-                   const QSizeF &surfaceSize, const QSizeF &cellSize);
+    void sendMouse(GhosttyMouseAction action, GhosttyMouseButton button, GhosttyMods mods,
+                   const QPointF &surfacePos, const QSizeF &surfaceSize, const QSizeF &cellSize);
     bool sendMouseWheel(bool up, GhosttyMods mods, const QPointF &surfacePos,
                         const QSizeF &surfaceSize, const QSizeF &cellSize);
-    bool sendMouseWheel(MouseWheelFlow flow, GhosttyMods mods,
-                        const QPointF &surfacePos, const QSizeF &surfaceSize,
-                        const QSizeF &cellSize);
+    bool sendMouseWheel(MouseWheelFlow flow, GhosttyMods mods, const QPointF &surfacePos,
+                        const QSizeF &surfaceSize, const QSizeF &cellSize);
     Q_INVOKABLE void scrollViewport(int delta);
     Q_INVOKABLE bool hasSelection() const;
     Q_INVOKABLE QString selectionText() const;
@@ -142,8 +136,8 @@ public:
     Q_INVOKABLE void selectAll();
     static GhosttyCodepoints wordBoundaryCodepoints();
     void selectionPress(int col, int row, qint64 timeMs, const QPointF &posPx);
-    void selectionDrag(int col, int row, qint64 timeMs, const QPointF &posPx,
-                       qreal surfaceWidthPx, qreal surfaceHeightPx);
+    void selectionDrag(int col, int row, qint64 timeMs, const QPointF &posPx, qreal surfaceWidthPx,
+                       qreal surfaceHeightPx);
     void selectionRelease(int col, int row);
     bool pasteText(const QString &text);
     void setCellPixelSize(int widthPx, int heightPx);
@@ -201,6 +195,6 @@ private:
     std::function<void()> m_externalWake;
     std::optional<TerminalTheme> m_pendingTheme;
     std::unique_ptr<Worker> m_worker;
-    std::atomic<bool> m_rawOutputTap { false };
+    std::atomic<bool> m_rawOutputTap{false};
     friend class Worker;
 };

@@ -8,14 +8,14 @@
 // 导出：read_file / readBytes / write_file / file_info / list_dir / create_dir / remove /
 // absolute_path，及向后兼容别名 readdir / mkdir（session_cli.js、session.js 依赖）。
 // readBytes 返回 Uint8Array（拷贝进 JS 堆；引擎缓冲随返回值析构，无跨调用悬挂指针）。
-#include "harness/exec_world.h"
-#include "harness/harness.h"
-#include "harness/io/fs_ops.h"
-
 #include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
+
+#include "harness/exec_world.h"
+#include "harness/harness.h"
+#include "harness/io/fs_ops.h"
 
 namespace harness {
 
@@ -26,7 +26,7 @@ namespace {
 [[nodiscard]] std::shared_ptr<ExecutionWorld> ActiveWorld() { return kExecutionWorld.Resolve(); }
 
 // 元数据 → JS 对象 {size, mtimeMs, isDir, isFile}。
-JSValue MakeInfoObj(JSContext* ctx, const fs::FileInfo& info) {
+JSValue MakeInfoObj(JSContext *ctx, const fs::FileInfo &info) {
     JSValue obj = JS_NewObject(ctx);
     JS_SetPropertyStr(ctx, obj, "size", JS_NewInt64(ctx, static_cast<int64_t>(info.size)));
     JS_SetPropertyStr(ctx, obj, "mtimeMs", JS_NewInt64(ctx, info.mtime_ms));
@@ -35,9 +35,9 @@ JSValue MakeInfoObj(JSContext* ctx, const fs::FileInfo& info) {
     return obj;
 }
 
-JSValue FsReadFile(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+JSValue FsReadFile(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
     if (argc < 1) return JS_ThrowTypeError(ctx, "read_file(path, offset?, limit?) required");
-    const char* path = JS_ToCString(ctx, argv[0]);
+    const char *path = JS_ToCString(ctx, argv[0]);
     if (!path) return JS_EXCEPTION;
     int64_t offset = 0;
     int64_t limit = 0;
@@ -67,9 +67,9 @@ JSValue FsReadFile(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
 }
 
 // readBytes(path)：原始字节（整文件，缺省上限 16MiB）；返回 Uint8Array 拷贝。
-JSValue FsReadBytes(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+JSValue FsReadBytes(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
     if (argc < 1) return JS_ThrowTypeError(ctx, "readBytes(path) required");
-    const char* path = JS_ToCString(ctx, argv[0]);
+    const char *path = JS_ToCString(ctx, argv[0]);
     if (!path) return JS_EXCEPTION;
     auto world = ActiveWorld();
     if (!world) {
@@ -82,12 +82,12 @@ JSValue FsReadBytes(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) 
     return JS_NewUint8ArrayCopy(ctx, r->data(), r->size());
 }
 
-JSValue FsWriteFile(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+JSValue FsWriteFile(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
     if (argc < 2) return JS_ThrowTypeError(ctx, "write_file(path, content) required");
-    const char* path = JS_ToCString(ctx, argv[0]);
+    const char *path = JS_ToCString(ctx, argv[0]);
     if (!path) return JS_EXCEPTION;
     size_t len = 0;
-    const char* content = JS_ToCStringLen(ctx, &len, argv[1]);
+    const char *content = JS_ToCStringLen(ctx, &len, argv[1]);
     if (!content) {
         JS_FreeCString(ctx, path);
         return JS_EXCEPTION;
@@ -105,9 +105,9 @@ JSValue FsWriteFile(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) 
     return JS_UNDEFINED;
 }
 
-JSValue FsFileInfo(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+JSValue FsFileInfo(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
     if (argc < 1) return JS_ThrowTypeError(ctx, "file_info(path) required");
-    const char* path = JS_ToCString(ctx, argv[0]);
+    const char *path = JS_ToCString(ctx, argv[0]);
     if (!path) return JS_EXCEPTION;
     auto world = ActiveWorld();
     if (!world) {
@@ -120,9 +120,9 @@ JSValue FsFileInfo(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     return MakeInfoObj(ctx, *r);
 }
 
-JSValue FsListDir(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+JSValue FsListDir(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
     if (argc < 1) return JS_ThrowTypeError(ctx, "list_dir(path) required");
-    const char* path = JS_ToCString(ctx, argv[0]);
+    const char *path = JS_ToCString(ctx, argv[0]);
     if (!path) return JS_EXCEPTION;
     auto world = ActiveWorld();
     if (!world) {
@@ -134,7 +134,7 @@ JSValue FsListDir(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     if (!r) return JS_ThrowPlainError(ctx, "fs.list_dir: %s", r.error().c_str());
     JSValue arr = JS_NewArray(ctx);
     uint32_t i = 0;
-    for (const auto& e : *r) {
+    for (const auto &e : *r) {
         JSValue obj = MakeInfoObj(ctx, e.info);
         JS_SetPropertyStr(ctx, obj, "name", JS_NewStringLen(ctx, e.name.data(), e.name.size()));
         JS_SetPropertyUint32(ctx, arr, i++, obj);
@@ -143,9 +143,9 @@ JSValue FsListDir(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
 }
 
 // create_dir(path)：逐级创建；返回是否新建（已存在目录 → false = 成功）。
-JSValue FsCreateDir(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+JSValue FsCreateDir(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
     if (argc < 1) return JS_ThrowTypeError(ctx, "create_dir(path) required");
-    const char* path = JS_ToCString(ctx, argv[0]);
+    const char *path = JS_ToCString(ctx, argv[0]);
     if (!path) return JS_EXCEPTION;
     auto world = ActiveWorld();
     if (!world) {
@@ -159,9 +159,9 @@ JSValue FsCreateDir(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) 
 }
 
 // remove(path)：目录递归删除；缺路径 no-op 成功（约定，见 fs_ops.h）。
-JSValue FsRemove(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+JSValue FsRemove(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
     if (argc < 1) return JS_ThrowTypeError(ctx, "remove(path) required");
-    const char* path = JS_ToCString(ctx, argv[0]);
+    const char *path = JS_ToCString(ctx, argv[0]);
     if (!path) return JS_EXCEPTION;
     auto world = ActiveWorld();
     if (!world) {
@@ -174,9 +174,9 @@ JSValue FsRemove(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     return JS_UNDEFINED;
 }
 
-JSValue FsAbsolutePath(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+JSValue FsAbsolutePath(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
     if (argc < 1) return JS_ThrowTypeError(ctx, "absolute_path(path) required");
-    const char* path = JS_ToCString(ctx, argv[0]);
+    const char *path = JS_ToCString(ctx, argv[0]);
     if (!path) return JS_EXCEPTION;
     auto world = ActiveWorld();
     if (!world) {
@@ -191,9 +191,9 @@ JSValue FsAbsolutePath(JSContext* ctx, JSValueConst, int argc, JSValueConst* arg
 
 // ---- 向后兼容别名（readdir = names-only 枚举；mkdir = create_dir）----
 
-JSValue FsReaddir(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+JSValue FsReaddir(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
     if (argc < 1) return JS_ThrowTypeError(ctx, "readdir(path) required");
-    const char* path = JS_ToCString(ctx, argv[0]);
+    const char *path = JS_ToCString(ctx, argv[0]);
     if (!path) return JS_EXCEPTION;
     auto world = ActiveWorld();
     if (!world) {
@@ -205,16 +205,16 @@ JSValue FsReaddir(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     if (!r) return JS_ThrowPlainError(ctx, "fs.readdir: %s", r.error().c_str());
     JSValue arr = JS_NewArray(ctx);
     uint32_t i = 0;
-    for (const auto& e : *r)
+    for (const auto &e : *r)
         JS_SetPropertyUint32(ctx, arr, i++, JS_NewStringLen(ctx, e.name.data(), e.name.size()));
     return arr;
 }
 
-JSValue FsMkdir(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+JSValue FsMkdir(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
     return FsCreateDir(ctx, JS_UNDEFINED, argc, argv);
 }
 
-int FsInit(JSContext* ctx, JSModuleDef* m) {
+int FsInit(JSContext *ctx, JSModuleDef *m) {
     JS_SetModuleExport(ctx, m, "read_file", JS_NewCFunction(ctx, FsReadFile, "read_file", 1));
     JS_SetModuleExport(ctx, m, "readBytes", JS_NewCFunction(ctx, FsReadBytes, "readBytes", 1));
     JS_SetModuleExport(ctx, m, "write_file", JS_NewCFunction(ctx, FsWriteFile, "write_file", 2));
@@ -231,8 +231,8 @@ int FsInit(JSContext* ctx, JSModuleDef* m) {
 
 }  // namespace
 
-JSModuleDef* LoadFsModule(JSContext* ctx, const char* name) {
-    JSModuleDef* m = JS_NewCModule(ctx, name, FsInit);
+JSModuleDef *LoadFsModule(JSContext *ctx, const char *name) {
+    JSModuleDef *m = JS_NewCModule(ctx, name, FsInit);
     if (!m) return nullptr;
     JS_AddModuleExport(ctx, m, "read_file");
     JS_AddModuleExport(ctx, m, "readBytes");

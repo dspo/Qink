@@ -12,10 +12,11 @@
 // noexcept + Q_DECL_CONST_FUNCTION），不触发 Chromium 引导——WebEngine 懒
 // 初始化语义不变（见 WebEngineInit.h），About 对话框随手打开也不付引导成本。
 
-#include <QObject>
-#include <QString>
 #include <QtQml/qqml.h>
 #include <QtQmlIntegration/qqmlintegration.h>
+
+#include <QObject>
+#include <QString>
 
 class AboutInfo : public QObject {
     Q_OBJECT

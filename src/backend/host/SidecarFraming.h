@@ -2,7 +2,6 @@
 
 #include <QByteArray>
 #include <QList>
-
 #include <memory>
 
 namespace steer::host {
@@ -53,12 +52,9 @@ public:
     static std::unique_ptr<SidecarFramer> create(SidecarFraming framing, int maxFrameBytes);
 
 protected:
-    explicit SidecarFramer(int maxFrameBytes)
-        : m_maxFrameBytes(maxFrameBytes)
-    {
-    }
+    explicit SidecarFramer(int maxFrameBytes) : m_maxFrameBytes(maxFrameBytes) {}
 
     int m_maxFrameBytes;
 };
 
-} // namespace steer::host
+}  // namespace steer::host

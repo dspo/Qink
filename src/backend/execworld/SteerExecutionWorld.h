@@ -38,9 +38,6 @@
 //
 // 不做 seam Install（P0b-2 ThinkingLink 的事）；Provider 独立可测。
 
-#include "harness/exec_world.h"
-#include "harness/exec_world_local.h"
-
 #include <chrono>
 #include <cstdint>
 #include <expected>
@@ -52,6 +49,9 @@
 #include <string_view>
 #include <thread>
 #include <vector>
+
+#include "harness/exec_world.h"
+#include "harness/exec_world_local.h"
 
 class SteerExecutionWorld final : public harness::ExecutionWorld {
 public:
@@ -92,11 +92,11 @@ public:
     // 围栏判定：canonicalize 后落在 root 或任一白名单根内 → canonical 路径；
     // 越界 → unexpected（"access <path>: outside workspace <root>"）。
     [[nodiscard]] std::expected<std::filesystem::path, std::string> Confine(
-        const std::string& path) const;
+        const std::string &path) const;
 
     // 读族围栏判定（P3）：Confine ∪ 只读根。写族不经此（见 SetReadOnlyRoots）。
     [[nodiscard]] std::expected<std::filesystem::path, std::string> ConfineRead(
-        const std::string& path) const;
+        const std::string &path) const;
 
     // ---- Spawn 台账（P0b-2，方案 §4/§5）----
     // 每次 Spawn 成功记 weak_ptr（句柄所有权仍归调用方）；TerminateSpawns 对仍活的
@@ -108,59 +108,59 @@ public:
 
     // ---- harness::ExecutionWorld 全接口（先围栏后委派）----
 
-    [[nodiscard]] std::expected<std::string, std::string> ReadFile(
-        const std::string& path, std::int64_t offset = 0, std::int64_t limit = 0) override;
+    [[nodiscard]] std::expected<std::string, std::string> ReadFile(const std::string &path,
+                                                                   std::int64_t offset = 0,
+                                                                   std::int64_t limit = 0) override;
 
     [[nodiscard]] std::expected<std::vector<std::uint8_t>, std::string> ReadBytes(
-        const std::string& path, std::size_t max_bytes = harness::fs::kDefaultMaxReadBytes) override;
+        const std::string &path,
+        std::size_t max_bytes = harness::fs::kDefaultMaxReadBytes) override;
 
-    [[nodiscard]] std::expected<void, std::string> WriteFile(const std::string& path,
+    [[nodiscard]] std::expected<void, std::string> WriteFile(const std::string &path,
                                                              std::string_view content) override;
 
     [[nodiscard]] std::expected<harness::fs::FileInfo, std::string> FileInfoOf(
-        const std::string& path) override;
+        const std::string &path) override;
 
     [[nodiscard]] std::expected<std::vector<harness::fs::DirEntry>, std::string> ListDir(
-        const std::string& path) override;
+        const std::string &path) override;
 
-    [[nodiscard]] std::expected<bool, std::string> CreateDir(const std::string& path) override;
+    [[nodiscard]] std::expected<bool, std::string> CreateDir(const std::string &path) override;
 
-    [[nodiscard]] std::expected<void, std::string> Remove(const std::string& path) override;
+    [[nodiscard]] std::expected<void, std::string> Remove(const std::string &path) override;
 
     // 绝对路径化即围栏判定本身：canonical 后必须落围栏内，返回 canonical 路径。
     [[nodiscard]] std::expected<std::string, std::string> AbsolutePath(
-        const std::string& path) override;
+        const std::string &path) override;
 
     [[nodiscard]] std::expected<harness::process::ExecResult, std::string> Exec(
-        const std::string& command,
-        const harness::process::ExecOptions& options = {}) override;
+        const std::string &command, const harness::process::ExecOptions &options = {}) override;
 
     [[nodiscard]] std::expected<std::shared_ptr<harness::process::SpawnedProcess>, std::string>
-    Spawn(const std::string& command,
-          const harness::process::SpawnOptions& options = {}) override;
+    Spawn(const std::string &command, const harness::process::SpawnOptions &options = {}) override;
 
 private:
     // 逐分量前缀比较：canon 与 root 均为 canonical 形态；canon == root 或 root 是
     // canon 的完整前缀（按 path 分量，非字符串前缀）→ true。
-    static bool IsWithin(const std::filesystem::path& canon, const std::filesystem::path& root);
+    static bool IsWithin(const std::filesystem::path &canon, const std::filesystem::path &root);
 
     // 本调用的围栏 root（路由策略 1/3）：绑定表按调用线程命中优先，退 default root_。
     [[nodiscard]] std::filesystem::path RootForCallingThread() const;
     // Exec/Spawn 围栏 root（路由策略 2）：cwd 可锚定（落在某绑定 root 内）→ 该 root；
     // 否则退 RootForCallingThread()。
     [[nodiscard]] std::filesystem::path RootForExecCwd(
-        const std::filesystem::path& canon_cwd) const;
+        const std::filesystem::path &canon_cwd) const;
 
     mutable std::mutex mu_;
-    std::filesystem::path root_;                     // canonical（mu_ 保护）
-    std::vector<std::filesystem::path> whitelist_;   // canonical（mu_ 保护）
-    std::vector<std::filesystem::path> readonly_;    // canonical（mu_ 保护，读族放行面）
-    bool fence_enabled_ = true;                      // 访问二档（mu_ 保护；缺省 sandbox）
-    mutable std::mutex bind_mu_;                     // 绑定表（路由策略 1）
+    std::filesystem::path root_;                    // canonical（mu_ 保护）
+    std::vector<std::filesystem::path> whitelist_;  // canonical（mu_ 保护）
+    std::vector<std::filesystem::path> readonly_;   // canonical（mu_ 保护，读族放行面）
+    bool fence_enabled_ = true;                     // 访问二档（mu_ 保护；缺省 sandbox）
+    mutable std::mutex bind_mu_;                    // 绑定表（路由策略 1）
     std::map<std::thread::id, std::filesystem::path> thread_roots_;  // canonical 值
     // Spawn 台账（spawns_mu_ 保护）：weak 观察不延长句柄寿命；调用方（JS finalizer）
     // 正常收尾后条目自然过期，force 时只剩仍活的。
     mutable std::mutex spawns_mu_;
     std::vector<std::weak_ptr<harness::process::SpawnedProcess>> spawns_;
-    harness::LocalExecutionWorld local_;             // 无状态纯转发，可并发共享
+    harness::LocalExecutionWorld local_;  // 无状态纯转发，可并发共享
 };

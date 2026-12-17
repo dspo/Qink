@@ -9,8 +9,7 @@
 
 class VtCore;
 
-class Compress
-{
+class Compress {
 public:
     static constexpr uint64_t kIdleDelayMs = 3000;
     static constexpr uint64_t kStepIntervalMs = 20;
@@ -20,16 +19,14 @@ public:
     enum class Action : uint8_t { Nothing, TrimOnly, TrimAndStep, Step };
 
     enum class EventKind : uint8_t { Tick, Decompressed, Stepped };
-    struct Event
-    {
+    struct Event {
         EventKind kind = EventKind::Tick;
         uint64_t activity = 0;
         bool cacheWarm = false;
         StepOutcome outcome = StepOutcome::Pending;
         uint64_t nowMs = 0;
 
-        static Event tick(uint64_t activity, bool cacheWarm, uint64_t now)
-        {
+        static Event tick(uint64_t activity, bool cacheWarm, uint64_t now) {
             Event e;
             e.kind = EventKind::Tick;
             e.activity = activity;
@@ -37,15 +34,13 @@ public:
             e.nowMs = now;
             return e;
         }
-        static Event decompressed(uint64_t now)
-        {
+        static Event decompressed(uint64_t now) {
             Event e;
             e.kind = EventKind::Decompressed;
             e.nowMs = now;
             return e;
         }
-        static Event stepped(StepOutcome outcome, uint64_t activity, uint64_t now)
-        {
+        static Event stepped(StepOutcome outcome, uint64_t activity, uint64_t now) {
             Event e;
             e.kind = EventKind::Stepped;
             e.activity = activity;

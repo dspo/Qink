@@ -14,8 +14,7 @@ inline constexpr size_t kMaxDeferredInputBytes = 64 * 1024;
 inline constexpr size_t kMaxDeferredInputItems = 256;
 inline constexpr uint64_t kProtocolVersion = 1;
 
-struct Size
-{
+struct Size {
     uint16_t cols = 0;
     uint16_t rows = 0;
     friend constexpr bool operator==(const Size &, const Size &) = default;
@@ -24,8 +23,7 @@ struct Size
 
 enum class Failure { Disconnected, Failed, Outdated };
 
-struct Held
-{
+struct Held {
     bool wantsControl = false;
     std::vector<std::vector<uint8_t>> input;
     size_t inputBytes = 0;
@@ -33,8 +31,7 @@ struct Held
     bool addInput(std::vector<uint8_t> bytes);
 };
 
-struct Pane
-{
+struct Pane {
     bool sized = false;
     Size size;
     Held held;
@@ -42,8 +39,7 @@ struct Pane
 
 enum class ConnectionKind { Restoring, Replaying, Live, Exited, Failed };
 
-struct ConnectionEvent
-{
+struct ConnectionEvent {
     enum class Kind {
         Attached,
         Resized,
@@ -68,7 +64,8 @@ struct ConnectionEvent
 
     static ConnectionEvent attached(bool controller, std::optional<Size> size = std::nullopt,
                                     std::optional<uint64_t> protocol = kProtocolVersion);
-    static ConnectionEvent resized(Size size, std::vector<uint8_t> checkpoint = {}, bool hasCheckpoint = false);
+    static ConnectionEvent resized(Size size, std::vector<uint8_t> checkpoint = {},
+                                   bool hasCheckpoint = false);
     static ConnectionEvent replayComplete();
     static ConnectionEvent controllerChanged(bool ours);
     static ConnectionEvent exited(std::optional<int> code);
@@ -79,8 +76,7 @@ struct ConnectionEvent
     static ConnectionEvent socketErrored();
 };
 
-struct ConnectionEffect
-{
+struct ConnectionEffect {
     enum class Kind { Resize, Send, Fail };
     Kind kind = Kind::Fail;
     Size size;
@@ -90,15 +86,14 @@ struct ConnectionEffect
     Failure failure = Failure::Failed;
 };
 
-struct Connection
-{
+struct Connection {
     ConnectionKind kind = ConnectionKind::Restoring;
-    bool controller = false; // Replaying / Live
-    std::optional<Size> desired; // Restoring / Replaying
-    Held held; // Restoring / Replaying
-    Pane pane; // Live
-    std::optional<int> exitCode; // Exited
-    Failure failure = Failure::Failed; // Failed
+    bool controller = false;            // Replaying / Live
+    std::optional<Size> desired;        // Restoring / Replaying
+    Held held;                          // Restoring / Replaying
+    Pane pane;                          // Live
+    std::optional<int> exitCode;        // Exited
+    Failure failure = Failure::Failed;  // Failed
 
     static Connection initial();
     bool acceptsOutput() const { return kind != ConnectionKind::Failed; }
@@ -107,8 +102,7 @@ struct Connection
 
 enum class SizingKind { Unmeasured, Sized };
 
-struct PaneSizing
-{
+struct PaneSizing {
     SizingKind kind = SizingKind::Unmeasured;
     Size size;
     std::optional<Size> pendingSize;
@@ -119,4 +113,4 @@ struct PaneSizing
     std::optional<Size> due(int64_t nowMs);
 };
 
-} // namespace session
+}  // namespace session

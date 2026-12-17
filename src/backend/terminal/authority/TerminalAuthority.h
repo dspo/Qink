@@ -9,11 +9,7 @@
 // CSI 8t/DECCOLM）、checkpoint/text/rows、exit/title/pwd/foreground。视图层
 // 只渲染与输入（write_pty 应答丢弃；剪贴板读走显式 replyToPty）。
 
-#include "../Types.h"
-#include "ReplayBuffer.h"
-
 #include <QThread>
-
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
@@ -25,6 +21,9 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+
+#include "../Types.h"
+#include "ReplayBuffer.h"
 
 // 常量（可写进 TerminalAuthority.h 便于测试断言，值与 OpenCode 对齐）
 inline constexpr size_t kReplayCapacity = 2 * 1024 * 1024;
@@ -38,8 +37,7 @@ inline constexpr uint32_t kDefaultCellWidthPx = 8;
 inline constexpr uint32_t kDefaultCellHeightPx = 18;
 inline constexpr size_t kSubscriberQueueCap = 1024;
 
-struct AuthorityEvent
-{
+struct AuthorityEvent {
     enum class Kind : uint8_t {
         Attached,
         Output,
@@ -52,7 +50,7 @@ struct AuthorityEvent
         ForegroundProcessChanged,
         Failed,
         Closed,
-        Started, // 内部：PTY spawn 成功（view 转成 started 信号）
+        Started,  // 内部：PTY spawn 成功（view 转成 started 信号）
     };
 
     Kind kind = Kind::Closed;
@@ -76,8 +74,7 @@ struct AuthorityEvent
 };
 
 // 每个附件一个订阅队列（有界 + 阻塞等待）。
-class AuthoritySubscription
-{
+class AuthoritySubscription {
 public:
     bool wait(AuthorityEvent *out, int timeoutMs);
     bool tryPop(AuthorityEvent *out);
@@ -98,8 +95,7 @@ private:
     std::function<void()> m_wake;
 };
 
-class TerminalAuthority : public std::enable_shared_from_this<TerminalAuthority>
-{
+class TerminalAuthority : public std::enable_shared_from_this<TerminalAuthority> {
 public:
     static std::shared_ptr<TerminalAuthority> create(TerminalId id, const TerminalCreate &create);
     ~TerminalAuthority();
@@ -114,11 +110,10 @@ public:
     // 附件与角色
     // attach 只按 offset 重放（服务端夹到 [head, tail]）；checkpoint/cursor
     // 由 snapshot() / Resized 事件提供，不存在独立 cursor 参数。
-    AttachResult attach(const std::string &attachmentId, uint64_t offset, Role role,
-                        bool takeover);
+    AttachResult attach(const std::string &attachmentId, uint64_t offset, Role role, bool takeover);
     // TerminalId 参数校验等于自身（兼容 ref 命名）
-    AttachResult attach(TerminalId terminalId, uint64_t offset,
-                        const std::string &attachmentId, Role role, bool takeover);
+    AttachResult attach(TerminalId terminalId, uint64_t offset, const std::string &attachmentId,
+                        Role role, bool takeover);
     void detach(const std::string &attachmentId);
 
     // 输入 / 控制 / 显式回复通路
@@ -156,18 +151,17 @@ private:
 
     mutable std::mutex m_infoMutex;
     ProcessInfo m_infoMirror;
-    std::atomic<uint64_t> m_generation { 1 };
-    std::atomic<bool> m_exitedFlag { false };
-    std::atomic<uint64_t> m_replayHead { 0 };
-    std::atomic<uint64_t> m_replayTail { 0 };
+    std::atomic<uint64_t> m_generation{1};
+    std::atomic<bool> m_exitedFlag{false};
+    std::atomic<uint64_t> m_replayHead{0};
+    std::atomic<uint64_t> m_replayTail{0};
     mutable std::mutex m_exitMutex;
     mutable std::condition_variable m_exitCv;
 };
 
 // ---- TerminalService：sheet id ↔ terminal / 附件管理 / 应用生命周期 ----
 
-struct TerminalHandle
-{
+struct TerminalHandle {
     TerminalId id = 0;
     std::shared_ptr<TerminalAuthority> authority;
     bool reused = false;
@@ -175,8 +169,7 @@ struct TerminalHandle
 
 class TerminalSession;
 
-class TerminalService
-{
+class TerminalService {
 public:
     static TerminalService &instance();
 
@@ -189,7 +182,8 @@ public:
     std::vector<ProcessInfo> listForOwner(const std::string &owner) const;
     std::optional<ProcessInfo> getInfo(TerminalId id) const;
     std::optional<TerminalSnapshotInfo> snapshot(TerminalId id) const;
-    std::vector<std::string> readRows(TerminalId id, std::optional<uint16_t> rows = std::nullopt) const;
+    std::vector<std::string> readRows(TerminalId id,
+                                      std::optional<uint16_t> rows = std::nullopt) const;
     void rename(TerminalId id, std::optional<std::string> title);
 
     // 生命周期：remove 幂等；按 owner 或 id 移除。shutdown 全部 remove(0)。
@@ -201,13 +195,15 @@ public:
     // 视图附件：由 TerminalSession 调用（返回新 view session；ownership 归调用方）。
     // observer=true 为只读观察者（D6）。
     std::shared_ptr<TerminalSession> attachView(const std::string &owner,
-        const TerminalConfig &config = {}, bool observer = false, bool takeover = false);
+                                                const TerminalConfig &config = {},
+                                                bool observer = false, bool takeover = false);
 
     // 便捷构造（测试/未来 harness）：指定 command/args/env 创建终端。
     TerminalHandle createForOwner(const std::string &owner, const std::string &command,
-        const std::vector<std::string> &args = {},
-        const std::vector<std::pair<std::string, std::string>> &env = {},
-        const std::string &cwd = {}, uint16_t cols = kDefaultCols, uint16_t rows = kDefaultRows);
+                                  const std::vector<std::string> &args = {},
+                                  const std::vector<std::pair<std::string, std::string>> &env = {},
+                                  const std::string &cwd = {}, uint16_t cols = kDefaultCols,
+                                  uint16_t rows = kDefaultRows);
 
     size_t activeCount() const;
 

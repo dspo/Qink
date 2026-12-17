@@ -1,6 +1,9 @@
 #ifndef STEER_THINKING_MATH_MATHDOC_H
 #define STEER_THINKING_MATH_MATHDOC_H
 
+#include <QtQml/qqmlregistration.h>
+#include <QtQuick/qquicktextdocument.h>
+
 #include <QHash>
 #include <QList>
 #include <QObject>
@@ -8,8 +11,6 @@
 #include <QSet>
 #include <QString>
 #include <QTextObjectInterface>
-#include <QtQml/qqmlregistration.h>
-#include <QtQuick/qquicktextdocument.h>
 
 class QTextDocument;
 
@@ -28,8 +29,7 @@ class QTextDocument;
 //   渲染回注 registerRendered；字号量化 0.5px 档（整数档是其子集）；
 //   全不透明黑图（Quick 离屏 grab 在分式≥20px 的已知缺陷）回退为最近
 //   小档等比缩放。
-class MathObjectHandler : public QObject, public QTextObjectInterface
-{
+class MathObjectHandler : public QObject, public QTextObjectInterface {
     Q_OBJECT
     Q_INTERFACES(QTextObjectInterface)
 
@@ -51,10 +51,9 @@ public:
 
     explicit MathObjectHandler(QObject *parent = nullptr);
 
-    QSizeF intrinsicSize(QTextDocument *doc, int posInDocument,
-                         const QTextFormat &format) override;
-    void drawObject(QPainter *painter, const QRectF &rect, QTextDocument *doc,
-                    int posInDocument, const QTextFormat &format) override;
+    QSizeF intrinsicSize(QTextDocument *doc, int posInDocument, const QTextFormat &format) override;
+    void drawObject(QPainter *painter, const QRectF &rect, QTextDocument *doc, int posInDocument,
+                    const QTextFormat &format) override;
 
 private:
     QImage imageFor(const QString &path);
@@ -70,8 +69,7 @@ private:
 };
 
 // 暴露给 QML 的文档控制器单例
-class MathDoc : public QObject
-{
+class MathDoc : public QObject {
     Q_OBJECT
     QML_ELEMENT
     QML_SINGLETON
@@ -99,8 +97,7 @@ public:
     Q_INVOKABLE void attach(QQuickTextDocument *textDocument);
     // HTML 中 data-tex span → 数学对象；dark 选字形色档（false=黑字形浅色
     // 语义）；返回写入的对象数
-    Q_INVOKABLE int setHtml(QQuickTextDocument *textDocument, const QString &html,
-                            bool dark);
+    Q_INVOKABLE int setHtml(QQuickTextDocument *textDocument, const QString &html, bool dark);
     // markdown 源 + 数学段清单 → Qt 原生 setMarkdown 解析后按令牌嵌对象；
     // spans 每项 {tex, display}（QML 侧行内切分产物），返回写入的对象数。
     // md 块行内数学路径（MarkdownBlocks→MathRichText）走此入口：Qt 解析
@@ -119,8 +116,7 @@ public:
     Q_INVOKABLE int objectCount(QQuickTextDocument *textDocument);
 
     // 渲染条目（缓存登记/占位共用值对象；公开供 headless 测试与直接面引用）
-    struct Entry
-    {
+    struct Entry {
         QString tex;
         QString pngPath;
         double width = 0;
@@ -149,9 +145,9 @@ public:
     int objectCountDoc(QTextDocument *doc) const;
 
     // MathCache 回注：登记渲染产物（含黑图检测回退），并回灌占位对象
-    Q_INVOKABLE void registerRendered(const QString &tex, double fontSize, bool display,
-                                      bool dark, const QString &pngPath, double width,
-                                      double height, double baseline, double axis);
+    Q_INVOKABLE void registerRendered(const QString &tex, double fontSize, bool display, bool dark,
+                                      const QString &pngPath, double width, double height,
+                                      double baseline, double axis);
 
     // 重放当前 pending 的 renderRequested（晚接线的 MathCache 补收——
     // 页面先 setHtml、Cache 后创建时信号已错过）
@@ -167,8 +163,7 @@ public:
     Q_INVOKABLE void releaseRenderer(QObject *renderer);
     // 渲染失败回执（I-603）：清 pending 键，占位保持原样；后续 setHtml
     // 可对该键重新发起请求，避免 pending 集合永久性堵死
-    Q_INVOKABLE void rejectPending(const QString &tex, double fontSize, bool display,
-                                   bool dark);
+    Q_INVOKABLE void rejectPending(const QString &tex, double fontSize, bool display, bool dark);
     // PNG 键级文件名主干（I-605 固定文件名复用）：entryKey 的 sha256 前 16 位，
     // 同键重渲染覆写同一文件，落盘文件数有界
     Q_INVOKABLE QString cacheFileKey(const QString &tex, double fontSize, bool display,
@@ -193,8 +188,8 @@ private:
     void touchEntry(const QString &key);
     void evictEntries();
     // 渲染产物不可用（黑图重试耗尽 / 残缺 PNG 重试耗尽）降级占位入 LRU（I-2）
-    void degradeToPlaceholder(const QString &key, const QString &tex, double fontSize,
-                              bool display, bool dark);
+    void degradeToPlaceholder(const QString &key, const QString &tex, double fontSize, bool display,
+                              bool dark);
 
     QString m_cacheRoot;
     QHash<QString, Entry> m_entries;
@@ -219,4 +214,4 @@ private:
     double m_fontPixels = 16.0;
 };
 
-#endif // STEER_THINKING_MATH_MATHDOC_H
+#endif  // STEER_THINKING_MATH_MATHDOC_H

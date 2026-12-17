@@ -2,7 +2,6 @@
 
 #include <QFontDatabase>
 #include <QStringList>
-
 #include <mutex>
 
 namespace {
@@ -19,10 +18,9 @@ constexpr const char *kFontResourcePaths[] = {
 std::once_flag g_registerOnce;
 bool g_registered = false;
 
-} // namespace
+}  // namespace
 
-void TerminalFont::ensureRegistered()
-{
+void TerminalFont::ensureRegistered() {
     std::call_once(g_registerOnce, [] {
         bool allRegistered = true;
         for (const char *path : kFontResourcePaths) {
@@ -37,14 +35,12 @@ void TerminalFont::ensureRegistered()
     });
 }
 
-bool TerminalFont::bundledRegistered()
-{
+bool TerminalFont::bundledRegistered() {
     ensureRegistered();
-    return g_registered; // call_once 已建立 happens-before
+    return g_registered;  // call_once 已建立 happens-before
 }
 
-QFont TerminalFont::create(qreal logicalPixelSize)
-{
+QFont TerminalFont::create(qreal logicalPixelSize) {
     ensureRegistered();
     QFont font;
     // families 回退链按顺序匹配：内嵌字面缺失时落到 Menlo（macOS 自带）/

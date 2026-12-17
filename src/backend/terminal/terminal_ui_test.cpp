@@ -4,6 +4,21 @@
 // CursorBlink / marks 文案）、TerminalLinks（URL 括号剥离 / 文件引用 / 软换行 /
 // shellFolder / OSC8 策略与展示 / HoverSpanCache 命中失效）、TerminalRowCache
 // （Tier0..3 / 样式失效 / 尺寸失效 / 裁剪 / LRU 上限）、InputEncode / Theme。
+#include <QCoreApplication>
+#include <QDir>
+#include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QTemporaryDir>
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
 #include "InputEncode.h"
 #include "Selection.h"
 #include "ShellIntegration.h"
@@ -13,29 +28,12 @@
 #include "ui/TerminalRowCache.h"
 #include "ui/TerminalUx.h"
 
-#include <QCoreApplication>
-#include <QDir>
-#include <QFile>
-#include <QJsonArray>
-#include <QJsonDocument>
-#include <QJsonObject>
-#include <QTemporaryDir>
-
-#include <algorithm>
-#include <cstdio>
-#include <cstring>
-#include <functional>
-#include <memory>
-#include <string>
-#include <vector>
-
 namespace {
 
 int g_checks = 0;
 int g_fail = 0;
 
-void check(bool ok, const std::string &what)
-{
+void check(bool ok, const std::string &what) {
     ++g_checks;
     if (!ok) {
         ++g_fail;
@@ -48,19 +46,18 @@ void check(bool ok, const std::string &what)
 }
 
 std::shared_ptr<TerminalRow> asciiRow(uint64_t idLo, const std::string &text,
-    uint64_t hashSalt = 0)
-{
+                                      uint64_t hashSalt = 0) {
     auto r = std::make_shared<TerminalRow>();
-    r->id = RowId { idLo, 0xabc };
+    r->id = RowId{idLo, 0xabc};
     r->text = text;
     r->ascii_1to1 = true;
     uint64_t h = 0xcbf29ce484222325ull ^ hashSalt;
     for (char ch : text) {
         const auto c = static_cast<unsigned char>(ch);
         RenderedCell cell;
-        cell.grapheme = Grapheme { uint32_t(c) };
+        cell.grapheme = Grapheme{uint32_t(c)};
         cell.width = 1;
-        cell.fg = { 0xd4, 0xd4, 0xd4 };
+        cell.fg = {0xd4, 0xd4, 0xd4};
         r->cells.push_back(cell);
         h ^= c;
         h *= 1099511628211ull;
@@ -69,64 +66,60 @@ std::shared_ptr<TerminalRow> asciiRow(uint64_t idLo, const std::string &text,
     return r;
 }
 
-TerminalSnapshot makeSnap(int cols, std::vector<std::string> lines, const std::string &pwd = {})
-{
+TerminalSnapshot makeSnap(int cols, std::vector<std::string> lines, const std::string &pwd = {}) {
     TerminalSnapshot s;
     s.cols = uint16_t(cols);
     s.rows = uint16_t(lines.size());
-    s.fg = { 0xd4, 0xd4, 0xd4 };
-    s.bg = { 0x19, 0x15, 0x15 };
+    s.fg = {0xd4, 0xd4, 0xd4};
+    s.bg = {0x19, 0x15, 0x15};
     s.pwd = pwd;
-    for (size_t i = 0; i < lines.size(); ++i)
-        s.screen_rows.push_back(asciiRow(i + 1, lines[i]));
+    for (size_t i = 0; i < lines.size(); ++i) s.screen_rows.push_back(asciiRow(i + 1, lines[i]));
     return s;
 }
 
 // ---- ShellIntegration ----
 
-void testShellIntegration()
-{
+void testShellIntegration() {
     using namespace ShellIntegration;
     check(of("/bin/bash") == Shell::GitBash, "Shell::of(/bin/bash) → GitBash");
     check(of("C:\\Windows\\System32\\bash.exe") == Shell::Wsl,
-        "Shell::of(System32\\bash.exe) → Wsl");
-    check(of("/usr/bin/pwsh") == Shell::Pwsh && of("powershell.exe") == Shell::PowerShell
-            && of("cmd.exe") == Shell::Cmd && of("wsl.exe") == Shell::Wsl,
-        "Shell::of 5 壳识别");
-    check(!of("/bin/zsh") && !of("/usr/bin/fish") && !of("nu"),
-        "Shell::of 未知/Nushell 不处理");
-    check(id(Shell::Pwsh) == "pwsh" && id(Shell::GitBash) == "gitbash"
-            && id(Shell::Wsl) == "wsl" && label(Shell::Cmd) == "cmd",
-        "Shell id / label");
-    check(allShells().size() == 5 && readsFile(Shell::GitBash) && readsFile(Shell::Wsl)
-            && !readsFile(Shell::Cmd),
-        "allShells / readsFile");
+          "Shell::of(System32\\bash.exe) → Wsl");
+    check(of("/usr/bin/pwsh") == Shell::Pwsh && of("powershell.exe") == Shell::PowerShell &&
+              of("cmd.exe") == Shell::Cmd && of("wsl.exe") == Shell::Wsl,
+          "Shell::of 5 壳识别");
+    check(!of("/bin/zsh") && !of("/usr/bin/fish") && !of("nu"), "Shell::of 未知/Nushell 不处理");
+    check(id(Shell::Pwsh) == "pwsh" && id(Shell::GitBash) == "gitbash" && id(Shell::Wsl) == "wsl" &&
+              label(Shell::Cmd) == "cmd",
+          "Shell id / label");
+    check(allShells().size() == 5 && readsFile(Shell::GitBash) && readsFile(Shell::Wsl) &&
+              !readsFile(Shell::Cmd),
+          "allShells / readsFile");
 
     QTemporaryDir tmp;
     check(tmp.isValid(), "临时目录创建");
     const QString dir = tmp.path();
 
     auto cmdLaunch = launch(Shell::Cmd, "cmd.exe", dir);
-    check(cmdLaunch && cmdLaunch->command == "cmd.exe" && cmdLaunch->args.size() == 3
-            && cmdLaunch->args[0] == "/S" && cmdLaunch->args[1] == "/K"
-            && cmdLaunch->args[2].contains("133;A") && cmdLaunch->args[2].contains("PROMPT"),
-        "Cmd launch /S /K prompt marks");
+    check(cmdLaunch && cmdLaunch->command == "cmd.exe" && cmdLaunch->args.size() == 3 &&
+              cmdLaunch->args[0] == "/S" && cmdLaunch->args[1] == "/K" &&
+              cmdLaunch->args[2].contains("133;A") && cmdLaunch->args[2].contains("PROMPT"),
+          "Cmd launch /S /K prompt marks");
 
     auto pwshLaunch = launch(Shell::Pwsh, "pwsh.exe", dir);
-    check(pwshLaunch && pwshLaunch->args.size() == 3 && pwshLaunch->args[0] == "-NoExit"
-            && pwshLaunch->args[1] == "-EncodedCommand",
-        "Pwsh launch -NoExit -EncodedCommand");
+    check(pwshLaunch && pwshLaunch->args.size() == 3 && pwshLaunch->args[0] == "-NoExit" &&
+              pwshLaunch->args[1] == "-EncodedCommand",
+          "Pwsh launch -NoExit -EncodedCommand");
     if (pwshLaunch) {
         const QByteArray raw = QByteArray::fromBase64(pwshLaunch->args[2].toLatin1());
         QString decoded;
         for (int i = 0; i + 1 < raw.size(); i += 2) {
             const ushort ch = static_cast<ushort>(
-                static_cast<unsigned>(static_cast<unsigned char>(raw[i]))
-                | (static_cast<unsigned>(static_cast<unsigned char>(raw[i + 1])) << 8));
+                static_cast<unsigned>(static_cast<unsigned char>(raw[i])) |
+                (static_cast<unsigned>(static_cast<unsigned char>(raw[i + 1])) << 8));
             decoded += QChar(ch);
         }
         check(decoded.contains("133;") && decoded.contains("PSConsoleHostReadLine"),
-            "Pwsh EncodedCommand UTF-16LE 可解码回脚本");
+              "Pwsh EncodedCommand UTF-16LE 可解码回脚本");
     }
 
     // scriptFile：首次写、幂等、内容漂移重写、LF
@@ -137,9 +130,8 @@ void testShellIntegration()
         check(f.open(QIODevice::ReadOnly), "bash.sh 可读");
         const QByteArray first = f.readAll();
         f.close();
-        check(first.contains("PROMPT_COMMAND") && first.contains("133;A")
-                && !first.contains('\r'),
-            "bash.sh 含 marks 且为 LF");
+        check(first.contains("PROMPT_COMMAND") && first.contains("133;A") && !first.contains('\r'),
+              "bash.sh 含 marks 且为 LF");
     }
     if (script) {
         QFile f(*script);
@@ -162,16 +154,16 @@ void testShellIntegration()
     }
 
     auto gitBash = launch(Shell::GitBash, "/bin/bash", dir);
-    check(gitBash && gitBash->args.size() == 2 && gitBash->args[0] == "--init-file"
-            && gitBash->args[1] == dir + "/bash.sh",
-        "Git Bash --init-file 路径");
+    check(gitBash && gitBash->args.size() == 2 && gitBash->args[0] == "--init-file" &&
+              gitBash->args[1] == dir + "/bash.sh",
+          "Git Bash --init-file 路径");
 
     const QString quoteDir = dir + "/q'uote";
     auto wsl = launch(Shell::Wsl, "C:\\Windows\\System32\\bash.exe", quoteDir);
-    check(wsl && wsl->command == "wsl.exe" && wsl->args.size() == 4 && wsl->args[0] == "-e"
-            && wsl->args[1] == "sh" && wsl->args[2] == "-c"
-            && wsl->args[3].contains("wslpath -u") && wsl->args[3].contains("'\\''"),
-        "WSL launch bash.exe→wsl.exe + 单引号转义");
+    check(wsl && wsl->command == "wsl.exe" && wsl->args.size() == 4 && wsl->args[0] == "-e" &&
+              wsl->args[1] == "sh" && wsl->args[2] == "-c" && wsl->args[3].contains("wslpath -u") &&
+              wsl->args[3].contains("'\\''"),
+          "WSL launch bash.exe→wsl.exe + 单引号转义");
     auto wsl2 = launch(Shell::Wsl, "/usr/bin/wsl.exe", dir);
     check(wsl2 && wsl2->command == "/usr/bin/wsl.exe", "WSL 保留非 bash.exe 程序名");
 
@@ -187,7 +179,7 @@ void testShellIntegration()
     qputenv("STEER_STATE_ROOT", stateDir.toUtf8());
     {
         QJsonObject terminal;
-        terminal.insert("marks", QJsonArray { "pwsh", "gitbash" });
+        terminal.insert("marks", QJsonArray{"pwsh", "gitbash"});
         QJsonObject root;
         root.insert("terminal", terminal);
         QFile f(stateDir + "/settings.json");
@@ -196,20 +188,18 @@ void testShellIntegration()
         f.close();
     }
     const auto configured = configuredMarks();
-    check(configured.size() == 2 && configured[0] == Shell::Pwsh
-            && configured[1] == Shell::GitBash,
-        "configuredMarks 读 terminal.marks");
-    check(isConfigured(stateDir + "/settings.json", Shell::Pwsh)
-            && !isConfigured(stateDir + "/settings.json", Shell::Cmd),
-        "isConfigured 单壳判断");
+    check(configured.size() == 2 && configured[0] == Shell::Pwsh && configured[1] == Shell::GitBash,
+          "configuredMarks 读 terminal.marks");
+    check(isConfigured(stateDir + "/settings.json", Shell::Pwsh) &&
+              !isConfigured(stateDir + "/settings.json", Shell::Cmd),
+          "isConfigured 单壳判断");
     QString prog = "/bin/bash";
     QStringList args;
     check(applyToLaunch(&prog, &args, dir, configured), "applyToLaunch 命中标记重写 argv");
     check(args.size() == 2 && args[0] == "--init-file", "applyToLaunch 注入 --init-file");
     QString prog2 = "/bin/bash";
-    QStringList args2 { "-l" };
-    check(!applyToLaunch(&prog2, &args2, dir, configured),
-        "applyToLaunch 已有 args 不重写");
+    QStringList args2{"-l"};
+    check(!applyToLaunch(&prog2, &args2, dir, configured), "applyToLaunch 已有 args 不重写");
     QString prog3 = "/bin/zsh";
     QStringList args3;
     check(!applyToLaunch(&prog3, &args3, dir, configured), "applyToLaunch 未配置 shell 不改写");
@@ -221,17 +211,16 @@ void testShellIntegration()
 
 // ---- TerminalUx ----
 
-void testUx()
-{
+void testUx() {
     using namespace TerminalUx;
     using D = PasteJudge::Decision;
     auto judged = [](const std::string &t, bool b) { return PasteGuard::judge(t, b); };
 
-    check(PasteGuard::withoutLastBreak("a\n") == "a"
-            && PasteGuard::withoutLastBreak("a\r\n") == "a"
-            && PasteGuard::withoutLastBreak("a\n\n") == "a\n"
-            && PasteGuard::withoutLastBreak("abc") == "abc",
-        "withoutLastBreak 剥一个尾换行");
+    check(PasteGuard::withoutLastBreak("a\n") == "a" &&
+              PasteGuard::withoutLastBreak("a\r\n") == "a" &&
+              PasteGuard::withoutLastBreak("a\n\n") == "a\n" &&
+              PasteGuard::withoutLastBreak("abc") == "abc",
+          "withoutLastBreak 剥一个尾换行");
     {
         auto j = judged("hello", false);
         check(j.decision == D::Send && j.text == "hello", "粘贴判定：单行直接发");
@@ -240,7 +229,8 @@ void testUx()
         j = judged("cmd\n", true);
         check(j.decision == D::Send && j.text == "cmd\n", "粘贴判定：bracketed 单行尾换行原样发");
         j = judged("a\nb\n", false);
-        check(j.decision == D::Ask && j.text == "a\nb", "粘贴判定：多行未 bracketed 询问并去尾换行");
+        check(j.decision == D::Ask && j.text == "a\nb",
+              "粘贴判定：多行未 bracketed 询问并去尾换行");
         j = judged("a\nb\n", true);
         check(j.decision == D::Send && j.text == "a\nb\n", "粘贴判定：bracketed 多行直接发");
         j = judged("a\x01b", false);
@@ -254,30 +244,31 @@ void testUx()
     }
     {
         std::string text;
-        for (int i = 0; i < 10; ++i)
-            text += "line" + std::to_string(i) + "\n";
+        for (int i = 0; i < 10; ++i) text += "line" + std::to_string(i) + "\n";
         auto p = PasteGuard::preview(text);
         check(p.lines.size() == 8 && p.totalLines == 10 && p.moreLines && !p.truncatedLine,
-            "粘贴预览：8 行截断 + moreLines");
+              "粘贴预览：8 行截断 + moreLines");
         std::string longLine(130, 'a');
         longLine += "\n";
         auto lp = PasteGuard::preview(longLine);
-        check(lp.lines.size() == 1 && lp.truncatedLine && lp.lines[0].find("\xE2\x80\xA6") != std::string::npos,
-            "粘贴预览：超 120 字符截断加省略号");
+        check(lp.lines.size() == 1 && lp.truncatedLine &&
+                  lp.lines[0].find("\xE2\x80\xA6") != std::string::npos,
+              "粘贴预览：超 120 字符截断加省略号");
         auto cp = PasteGuard::preview(std::string("a\t\x01\n"));
-        check(cp.lines.size() == 1 && cp.lines[0].find("a ") == 0
-                && cp.lines[0].find("\xE2\x90\x81") != std::string::npos,
-            "粘贴预览：tab 展空格、控制符可视化");
+        check(cp.lines.size() == 1 && cp.lines[0].find("a ") == 0 &&
+                  cp.lines[0].find("\xE2\x90\x81") != std::string::npos,
+              "粘贴预览：tab 展空格、控制符可视化");
     }
 
-    check(!FindBar::prefillQuery(std::nullopt).has_value()
-            && !FindBar::prefillQuery(std::optional<std::string>("")).has_value(),
-        "FindBar prefill：空不预填");
-    check(FindBar::prefillQuery(std::optional<std::string>("hello")) == std::optional<std::string>("hello"),
-        "FindBar prefill：单行短选区预填");
-    check(!FindBar::prefillQuery(std::optional<std::string>("a\nb")).has_value()
-            && !FindBar::prefillQuery(std::optional<std::string>(std::string(201, 'x'))).has_value(),
-        "FindBar prefill：多行/超 200 不预填");
+    check(!FindBar::prefillQuery(std::nullopt).has_value() &&
+              !FindBar::prefillQuery(std::optional<std::string>("")).has_value(),
+          "FindBar prefill：空不预填");
+    check(FindBar::prefillQuery(std::optional<std::string>("hello")) ==
+              std::optional<std::string>("hello"),
+          "FindBar prefill：单行短选区预填");
+    check(!FindBar::prefillQuery(std::optional<std::string>("a\nb")).has_value() &&
+              !FindBar::prefillQuery(std::optional<std::string>(std::string(201, 'x'))).has_value(),
+          "FindBar prefill：多行/超 200 不预填");
     {
         FindView f;
         f.total = 5;
@@ -286,22 +277,22 @@ void testUx()
         check(FindBar::countText(&f) == "3/5", "FindBar count selected+1/total");
         check(FindBar::countText(nullptr).empty(), "FindBar count 空");
     }
-    check(FindBar::openAllowed(false, false, true) && FindBar::openAllowed(true, true, true)
-            && !FindBar::openAllowed(true, false, true) && !FindBar::openAllowed(false, true, false),
-        "FindBar openAllowed：alt-screen 需 Shift，无 primary 禁");
+    check(FindBar::openAllowed(false, false, true) && FindBar::openAllowed(true, true, true) &&
+              !FindBar::openAllowed(true, false, true) && !FindBar::openAllowed(false, true, false),
+          "FindBar openAllowed：alt-screen 需 Shift，无 primary 禁");
 
     const auto menu = buildContextMenu(false);
-    check(menu.size() == 5 && menu[0].id == "copy" && menu[1].id == "paste"
-            && menu[2].id == "select-all" && menu[3].id == "find" && menu[4].id == "clear",
-        "右键菜单 5 项顺序");
-    check(!menu[0].enabled && menu[1].enabled && menu[2].enabled && menu[3].enabled
-            && menu[4].enabled && menu[3].separatorBefore && menu[4].separatorBefore,
-        "右键菜单 enabled/separator 语义");
+    check(menu.size() == 5 && menu[0].id == "copy" && menu[1].id == "paste" &&
+              menu[2].id == "select-all" && menu[3].id == "find" && menu[4].id == "clear",
+          "右键菜单 5 项顺序");
+    check(!menu[0].enabled && menu[1].enabled && menu[2].enabled && menu[3].enabled &&
+              menu[4].enabled && menu[3].separatorBefore && menu[4].separatorBefore,
+          "右键菜单 enabled/separator 语义");
     const auto menuSel = buildContextMenu(true);
     check(menuSel[0].enabled, "右键菜单有选区 Copy enabled");
-    check(shouldShowContextMenu(false, false) && shouldShowContextMenu(true, true)
-            && !shouldShowContextMenu(true, false),
-        "右键菜单触发：非 tracking 或 Shift tracking");
+    check(shouldShowContextMenu(false, false) && shouldShowContextMenu(true, true) &&
+              !shouldShowContextMenu(true, false),
+          "右键菜单触发：非 tracking 或 Shift tracking");
 
     {
         ScrollbarSnapshot sb;
@@ -309,12 +300,11 @@ void testUx()
         sb.len = 20;
         sb.offset = 40;
         const auto g = scrollbarGeometry(sb, 10, 20, 8, 200);
-        check(g.visible && g.thumbHeight == 40.0 && g.thumbY == 80.0 && g.maxRow == 80.0
-                && g.thumbWidth == 4.0 && g.thumbX == 12.0,
-            "滚动条几何：thumb 高/位置/轨道");
-        check(scrollRowForPointer(g, 20.0) == 0.0
-                && scrollRowForPointer(g, 200.0 - 20.0) == 80.0,
-            "滚动条：指针映射到行");
+        check(g.visible && g.thumbHeight == 40.0 && g.thumbY == 80.0 && g.maxRow == 80.0 &&
+                  g.thumbWidth == 4.0 && g.thumbX == 12.0,
+              "滚动条几何：thumb 高/位置/轨道");
+        check(scrollRowForPointer(g, 20.0) == 0.0 && scrollRowForPointer(g, 200.0 - 20.0) == 80.0,
+              "滚动条：指针映射到行");
         sb.total = 20;
         sb.len = 20;
         check(!scrollbarGeometry(sb, 0, 0, 8, 200).visible, "滚动条：total==len 隐藏");
@@ -323,16 +313,15 @@ void testUx()
         CursorBlink b;
         b.restart(1000);
         check(b.isLit(1000) && b.isLit(1499) && !b.isLit(1500) && b.isLit(2000),
-            "CursorBlink：半周期 500ms 相位");
-        check(b.nextEdgeMs(1200) == std::optional<uint64_t>(1500)
-                && b.nextEdgeMs(1600) == std::optional<uint64_t>(2000),
-            "CursorBlink nextEdge");
-        check(!b.resting(60999) && b.resting(61000) && b.isLit(70000),
-            "CursorBlink：60s 闲置常亮");
+              "CursorBlink：半周期 500ms 相位");
+        check(b.nextEdgeMs(1200) == std::optional<uint64_t>(1500) &&
+                  b.nextEdgeMs(1600) == std::optional<uint64_t>(2000),
+              "CursorBlink nextEdge");
+        check(!b.resting(60999) && b.resting(61000) && b.isLit(70000), "CursorBlink：60s 闲置常亮");
         check(!b.nextEdgeMs(61000).has_value(), "CursorBlink：resting 无下一跳");
     }
     check(took(340) == "340 ms" && took(2400) == "2.4 s" && took(185000) == "3 min 5 s",
-        "took 文案格式化");
+          "took 文案格式化");
     {
         CommandMark m;
         m.exit = 0;
@@ -350,17 +339,15 @@ void testUx()
 
 // ---- TerminalLinks ----
 
-void testLinks()
-{
+void testLinks() {
     using namespace TerminalLinks;
-    check(isTokenStop(' ') && isTokenStop('\t') && isTokenStop('"') && isTokenStop('|')
-            && !isTokenStop('a') && !isTokenStop('/') && !isTokenStop(':')
-            && isTokenStop(0x3000),
-        "isTokenStop");
-    check(looksLikePath("src/a.rs") && looksLikePath("a.rs") && looksLikePath("dir\\file")
-            && !looksLikePath("https://example.com") && !looksLikePath("plainword")
-            && !looksLikePath("1.2"),
-        "looksLikePath");
+    check(isTokenStop(' ') && isTokenStop('\t') && isTokenStop('"') && isTokenStop('|') &&
+              !isTokenStop('a') && !isTokenStop('/') && !isTokenStop(':') && isTokenStop(0x3000),
+          "isTokenStop");
+    check(looksLikePath("src/a.rs") && looksLikePath("a.rs") && looksLikePath("dir\\file") &&
+              !looksLikePath("https://example.com") && !looksLikePath("plainword") &&
+              !looksLikePath("1.2"),
+          "looksLikePath");
 
     auto u = urlSlice("https://example.com/foo).");
     check(u && u->second == "https://example.com/foo", "urlSlice 剥尾 ) 与 .");
@@ -369,7 +356,7 @@ void testLinks()
     u = urlSlice("http://localhost:8080/x?a=1&b=2");
     check(u && u->second == "http://localhost:8080/x?a=1&b=2", "urlSlice 保留 query");
     check(!urlSlice("ftp://example.com/x").has_value() && !urlSlice("plain").has_value(),
-        "urlSlice 仅 http/https/file");
+          "urlSlice 仅 http/https/file");
 
     auto f = parseFile("src/a.rs:12:5", "");
     check(f && f->path == "src/a.rs" && f->line == 12, "parseFile path:line:col");
@@ -385,24 +372,23 @@ void testLinks()
     check(f && f->path == "./README.md", "parseFile 裸路径剥尾标点");
     check(!parseFile("word", "").has_value(), "parseFile 普通词不误判");
 
-    check(percentDecode("/tmp/a%20b") == "/tmp/a b"
-            && percentDecode("bad%ZZ") == "bad%ZZ",
-        "percentDecode");
-    check(isLocalOsc7Host("localhost") && isLocalOsc7Host("127.0.0.1")
-            && isLocalOsc7Host("::1") && isLocalOsc7Host("myhost.local", "MYHOST")
-            && !isLocalOsc7Host("remote.example", "myhost"),
-        "isLocalOsc7Host");
+    check(percentDecode("/tmp/a%20b") == "/tmp/a b" && percentDecode("bad%ZZ") == "bad%ZZ",
+          "percentDecode");
+    check(isLocalOsc7Host("localhost") && isLocalOsc7Host("127.0.0.1") && isLocalOsc7Host("::1") &&
+              isLocalOsc7Host("myhost.local", "MYHOST") &&
+              !isLocalOsc7Host("remote.example", "myhost"),
+          "isLocalOsc7Host");
     {
-        TerminalSnapshot s = makeSnap(20, { "x" }, "file://myhost/tmp/a%20b");
+        TerminalSnapshot s = makeSnap(20, {"x"}, "file://myhost/tmp/a%20b");
         check(shellFolder(s, "/start", true, "myhost") == "/tmp/a b",
-            "shellFolder 本机 OSC7 % 解码");
+              "shellFolder 本机 OSC7 % 解码");
         check(shellFolder(s, "/start", true, "otherhost") == "/start",
-            "shellFolder 非本机 host 回退 startedIn");
-        TerminalSnapshot s2 = makeSnap(20, { "x" }, "file://localhost/tmp");
+              "shellFolder 非本机 host 回退 startedIn");
+        TerminalSnapshot s2 = makeSnap(20, {"x"}, "file://localhost/tmp");
         check(shellFolder(s2, "/start", true) == "/tmp", "shellFolder localhost");
-        TerminalSnapshot s3 = makeSnap(20, { "x" }, "~relative");
+        TerminalSnapshot s3 = makeSnap(20, {"x"}, "~relative");
         check(shellFolder(s3, "/start", true) == "~relative", "shellFolder 非 file:// 原样");
-        TerminalSnapshot s4 = makeSnap(20, { "x" }, "");
+        TerminalSnapshot s4 = makeSnap(20, {"x"}, "");
         check(shellFolder(s4, "/start", true) == "/start", "shellFolder 空回退 startedIn");
     }
     {
@@ -411,7 +397,7 @@ void testLinks()
         t.path = "./src/a.rs";
         t.line = 12;
         check(resolveFilePath(t, "/repo/") == "/repo/src/a.rs:12",
-            "resolveFilePath 相对拼接 + line");
+              "resolveFilePath 相对拼接 + line");
         LinkTarget abs;
         abs.kind = LinkTarget::Kind::File;
         abs.path = "/abs/b.rs";
@@ -421,81 +407,83 @@ void testLinks()
         win.path = "src\\c.rs";
         check(resolveFilePath(win, "C:/proj") == "C:/proj/src/c.rs", "resolveFilePath 反斜杠归一");
     }
-    check(isHttpWithCredentials("https://user:pass@example.com/x")
-            && isHttpWithCredentials("http://user@host")
-            && !isHttpWithCredentials("https://example.com/x")
-            && !isHttpWithCredentials("https://example.com/@me")
-            && !isHttpWithCredentials("file:///a"),
-        "isHttpWithCredentials");
-    check(isRawUncHref("//server/share") && isRawUncHref("\\\\server\\share")
-            && isRawUncHref("file://server/share") && !isRawUncHref("file:///tmp/a")
-            && !isRawUncHref("https://example.com/x"),
-        "isRawUncHref");
+    check(isHttpWithCredentials("https://user:pass@example.com/x") &&
+              isHttpWithCredentials("http://user@host") &&
+              !isHttpWithCredentials("https://example.com/x") &&
+              !isHttpWithCredentials("https://example.com/@me") &&
+              !isHttpWithCredentials("file:///a"),
+          "isHttpWithCredentials");
+    check(isRawUncHref("//server/share") && isRawUncHref("\\\\server\\share") &&
+              isRawUncHref("file://server/share") && !isRawUncHref("file:///tmp/a") &&
+              !isRawUncHref("https://example.com/x"),
+          "isRawUncHref");
     {
         auto d = formatOsc8Target("https://user:pass@sub.example.co.uk:8443/path?q");
-        check(d.hasUserinfo && d.hostPrefix == "sub.example." && d.host == "co.uk"
-                && d.hostSuffix == ":8443",
-            "formatOsc8Target 注册域名拆分/用户信息");
-        auto idn = formatOsc8Target("https://b\xC3\xBC" "cher.example/x");
+        check(d.hasUserinfo && d.hostPrefix == "sub.example." && d.host == "co.uk" &&
+                  d.hostSuffix == ":8443",
+              "formatOsc8Target 注册域名拆分/用户信息");
+        auto idn = formatOsc8Target(
+            "https://b\xC3\xBC"
+            "cher.example/x");
         check(idn.hasIdn, "formatOsc8Target IDN 标记");
-        auto ctrl = formatOsc8Target("https://example.com/a\x01" "b");
+        auto ctrl = formatOsc8Target(
+            "https://example.com/a\x01"
+            "b");
         check(ctrl.hadUnsafeChars, "formatOsc8Target 控制符标记");
         check(osc8NeedsConfirm("https://example.com/x", "https://example.com/x") == false,
-            "osc8NeedsConfirm：可见文本==URL 不确认");
+              "osc8NeedsConfirm：可见文本==URL 不确认");
         check(osc8NeedsConfirm("click", "https://example.com/x") == true,
-            "osc8NeedsConfirm：文本与目标不一致需确认");
+              "osc8NeedsConfirm：文本与目标不一致需确认");
         check(osc8NeedsConfirm("file:///etc/passwd", "file:///etc/passwd") == true,
-            "osc8NeedsConfirm：非 http(s) 需确认");
+              "osc8NeedsConfirm：非 http(s) 需确认");
         check(osc8NeedsConfirm("https://bücher.example/x", "https://bücher.example/x") == true,
-            "osc8NeedsConfirm：IDN 需确认");
+              "osc8NeedsConfirm：IDN 需确认");
         check(osc8NeedsConfirm("https://example.com/x", "https://u:p@example.com/x") == true,
-            "osc8NeedsConfirm：凭据 URL 需确认");
+              "osc8NeedsConfirm：凭据 URL 需确认");
     }
     {
         TerminalSnapshot s = makeSnap(48, {
-            "go https://example.com/a). next README.md:12 end",
-            "plain word only",
-        });
+                                              "go https://example.com/a). next README.md:12 end",
+                                              "plain word only",
+                                          });
         auto t = at(s, 5, 0);
         check(t && t->kind == LinkTarget::Kind::Url && t->url == "https://example.com/a",
-            "links at：URL 括号/尾标点剥离");
+              "links at：URL 括号/尾标点剥离");
         auto fileAt = at(s, 33, 0);
-        check(fileAt && fileAt->kind == LinkTarget::Kind::File && fileAt->path == "README.md"
-                && fileAt->line == 12,
-            "links at：文件引用 path:line");
+        check(fileAt && fileAt->kind == LinkTarget::Kind::File && fileAt->path == "README.md" &&
+                  fileAt->line == 12,
+              "links at：文件引用 path:line");
         check(!at(s, 2, 1).has_value(), "links at：普通词无链接");
         check(cellIsPlainStop(s, 5, 1) && !cellIsPlainStop(s, 0, 0), "cellIsPlainStop");
         const auto runs = span(s, 5, 0);
-        check(!runs.empty() && runs[0].row == 0 && runs[0].startCol == 3
-                && runs[0].endCol == 3 + 21,
+        check(
+            !runs.empty() && runs[0].row == 0 && runs[0].startCol == 3 && runs[0].endCol == 3 + 21,
             "links span：URL run 范围");
         check(isUrlAt(s, 5, 0) && !isUrlAt(s, 33, 0), "links isUrlAt URL true / 文件 false");
     }
     {
         TerminalSnapshot s;
         s.cols = 10;
-        s.fg = { 0xd4, 0xd4, 0xd4 };
-        s.bg = { 0x19, 0x15, 0x15 };
+        s.fg = {0xd4, 0xd4, 0xd4};
+        s.bg = {0x19, 0x15, 0x15};
         s.screen_rows.push_back(asciiRow(1, "see https:", 1));
         s.screen_rows[0]->wrapped = true;
         s.screen_rows.push_back(asciiRow(2, "//a.co/x", 2));
         s.rows = 2;
         auto t = at(s, 5, 0);
         check(t && t->kind == LinkTarget::Kind::Url && t->url == "https://a.co/x",
-            "links at：跨软换行 URL 拼接");
+              "links at：跨软换行 URL 拼接");
         auto runs = span(s, 5, 0);
         check(runs.size() >= 2 && runs[0].row == 0 && runs.back().row == 1,
-            "links span：跨软换行分段");
+              "links span：跨软换行分段");
     }
     {
-        TerminalSnapshot s = makeSnap(30, { "see https://a.co/x now" });
+        TerminalSnapshot s = makeSnap(30, {"see https://a.co/x now"});
         HoverSpanCache cache;
         auto r1 = cache.spans(s, 8, 0);
-        check(!r1.empty() && cache.misses() == 1 && cache.hits() == 0,
-            "HoverSpanCache：首查 miss");
+        check(!r1.empty() && cache.misses() == 1 && cache.hits() == 0, "HoverSpanCache：首查 miss");
         auto r2 = cache.spans(s, 8, 0);
-        check(r2 == r1 && cache.misses() == 1 && cache.hits() == 1,
-            "HoverSpanCache：同 key hit");
+        check(r2 == r1 && cache.misses() == 1 && cache.hits() == 1, "HoverSpanCache：同 key hit");
         check(cache.isUrlAt(s, 8, 0) && cache.isUrlAt(s, 8, 0), "HoverSpanCache isUrlAt");
         // 行内容变（hash 变）→ key 失效
         auto s2 = s;
@@ -510,24 +498,24 @@ void testLinks()
 
 // ---- TerminalRowCache ----
 
-void testRowCache()
-{
+void testRowCache() {
     TerminalSnapshot snap;
     snap.cols = 20;
     snap.rows = 4;
-    snap.screen_rows = { asciiRow(1, "row0"), asciiRow(2, "row1"), asciiRow(3, "row2"),
-        asciiRow(4, "row3") };
+    snap.screen_rows = {asciiRow(1, "row0"), asciiRow(2, "row1"), asciiRow(3, "row2"),
+                        asciiRow(4, "row3")};
     RowStyleSig sig;
     sig.styleKey = 7;
     sig.fontEpoch = 1;
     TerminalRowCache cache;
 
-    std::vector<TerminalCellInstance> tiny { TerminalCellInstance {} };
+    std::vector<TerminalCellInstance> tiny{TerminalCellInstance{}};
     cache.beginFrame(snap, 10, sig);
     for (size_t i = 0; i < 4; ++i) {
         auto lk = cache.lookup(i, *snap.screen_rows[i]);
         if (lk.tier == TerminalRowCache::Tier::Miss)
-            cache.store(i, *snap.screen_rows[i], QVector<TerminalCellInstance>(tiny.begin(), tiny.end()));
+            cache.store(i, *snap.screen_rows[i],
+                        QVector<TerminalCellInstance>(tiny.begin(), tiny.end()));
     }
     cache.endFrame();
     auto st = cache.stats();
@@ -537,8 +525,8 @@ void testRowCache()
     cache.beginFrame(snap, 10, sig);
     bool tier0All = true;
     for (size_t i = 0; i < 4; ++i)
-        tier0All = tier0All && cache.lookup(i, *snap.screen_rows[i]).tier
-            == TerminalRowCache::Tier::Tier0;
+        tier0All =
+            tier0All && cache.lookup(i, *snap.screen_rows[i]).tier == TerminalRowCache::Tier::Tier0;
     cache.endFrame();
     check(tier0All && cache.stats().rebuilds == 4, "RowCache Tier0 同帧零重建");
 
@@ -546,8 +534,8 @@ void testRowCache()
     cache.beginFrame(snap, 11, sig);
     bool tier1All = true;
     for (size_t i = 0; i < 4; ++i)
-        tier1All = tier1All && cache.lookup(i, *snap.screen_rows[i]).tier
-            == TerminalRowCache::Tier::Tier1;
+        tier1All =
+            tier1All && cache.lookup(i, *snap.screen_rows[i]).tier == TerminalRowCache::Tier::Tier1;
     cache.endFrame();
     check(tier1All, "RowCache Tier1 同 gen 变槽位命中");
 
@@ -562,37 +550,38 @@ void testRowCache()
         if (i == 2) {
             row2Miss = lk.tier == TerminalRowCache::Tier::Miss;
             if (lk.tier == TerminalRowCache::Tier::Miss)
-                cache.store(i, *changed.screen_rows[i], QVector<TerminalCellInstance> { TerminalCellInstance {} });
+                cache.store(i, *changed.screen_rows[i],
+                            QVector<TerminalCellInstance>{TerminalCellInstance{}});
         } else if (lk.tier == TerminalRowCache::Tier::Tier1) {
             ++tier1Hits;
         }
     }
     cache.endFrame();
-    check(row2Miss && tier1Hits == 3 && cache.stats().rebuilds == 5,
-        "RowCache hash 变只重建该行");
+    check(row2Miss && tier1Hits == 3 && cache.stats().rebuilds == 5, "RowCache hash 变只重建该行");
 
     // Tier2：滚动位移
     {
         TerminalRowCache scrollCache;
         scrollCache.beginFrame(snap, 1, sig);
         for (size_t i = 0; i < 4; ++i)
-            scrollCache.store(i, *snap.screen_rows[i], QVector<TerminalCellInstance> { TerminalCellInstance {} });
+            scrollCache.store(i, *snap.screen_rows[i],
+                              QVector<TerminalCellInstance>{TerminalCellInstance{}});
         scrollCache.endFrame();
         TerminalSnapshot scrolled;
         scrolled.cols = 20;
         scrolled.rows = 4;
-        scrolled.screen_rows = { snap.screen_rows[1], snap.screen_rows[2], snap.screen_rows[3],
-            asciiRow(5, "new4") };
+        scrolled.screen_rows = {snap.screen_rows[1], snap.screen_rows[2], snap.screen_rows[3],
+                                asciiRow(5, "new4")};
         scrollCache.beginFrame(scrolled, 2, sig);
         auto h0 = scrollCache.lookup(0, *scrolled.screen_rows[0]);
         auto h1 = scrollCache.lookup(1, *scrolled.screen_rows[1]);
-        check(h0.tier == TerminalRowCache::Tier::Tier2
-                && h1.tier == TerminalRowCache::Tier::Tier2,
-            "RowCache Tier2 滚动位移命中");
+        check(h0.tier == TerminalRowCache::Tier::Tier2 && h1.tier == TerminalRowCache::Tier::Tier2,
+              "RowCache Tier2 滚动位移命中");
         // 新行 miss 后 store
         auto h3 = scrollCache.lookup(3, *scrolled.screen_rows[3]);
         check(h3.tier == TerminalRowCache::Tier::Miss, "RowCache 新行 miss");
-        scrollCache.store(3, *scrolled.screen_rows[3], QVector<TerminalCellInstance> { TerminalCellInstance {} });
+        scrollCache.store(3, *scrolled.screen_rows[3],
+                          QVector<TerminalCellInstance>{TerminalCellInstance{}});
         scrollCache.endFrame();
     }
 
@@ -601,14 +590,15 @@ void testRowCache()
         TerminalRowCache styleCache;
         styleCache.beginFrame(snap, 1, sig);
         for (size_t i = 0; i < 4; ++i)
-            styleCache.store(i, *snap.screen_rows[i], QVector<TerminalCellInstance> { TerminalCellInstance {} });
+            styleCache.store(i, *snap.screen_rows[i],
+                             QVector<TerminalCellInstance>{TerminalCellInstance{}});
         styleCache.endFrame();
         RowStyleSig sig2 = sig;
         sig2.fontEpoch = 2;
         styleCache.beginFrame(snap, 1, sig2);
         auto lk = styleCache.lookup(0, *snap.screen_rows[0]);
         check(lk.tier == TerminalRowCache::Tier::Miss && styleCache.stats().entries == 0,
-            "RowCache 样式变全清");
+              "RowCache 样式变全清");
         styleCache.endFrame();
     }
 
@@ -617,7 +607,8 @@ void testRowCache()
         TerminalRowCache dimCache;
         dimCache.beginFrame(snap, 1, sig);
         for (size_t i = 0; i < 4; ++i)
-            dimCache.store(i, *snap.screen_rows[i], QVector<TerminalCellInstance> { TerminalCellInstance {} });
+            dimCache.store(i, *snap.screen_rows[i],
+                           QVector<TerminalCellInstance>{TerminalCellInstance{}});
         dimCache.endFrame();
         TerminalSnapshot resized = snap;
         resized.cols = 30;
@@ -633,11 +624,12 @@ void testRowCache()
         TerminalRowCache trimCache;
         trimCache.beginFrame(snap, 1, sig);
         for (size_t i = 0; i < 4; ++i)
-            trimCache.store(i, *snap.screen_rows[i], QVector<TerminalCellInstance> { TerminalCellInstance {} });
+            trimCache.store(i, *snap.screen_rows[i],
+                            QVector<TerminalCellInstance>{TerminalCellInstance{}});
         trimCache.endFrame();
         TerminalSnapshot small = snap;
         small.rows = 2;
-        small.screen_rows = { snap.screen_rows[0], snap.screen_rows[1] };
+        small.screen_rows = {snap.screen_rows[0], snap.screen_rows[1]};
         trimCache.beginFrame(small, 2, sig);
         trimCache.lookup(0, *small.screen_rows[0]);
         trimCache.lookup(1, *small.screen_rows[1]);
@@ -655,67 +647,63 @@ void testRowCache()
         capCache.beginFrame(big, 1, sig);
         for (int i = 0; i < 1100; ++i) {
             auto r = asciiRow(uint64_t(1000 + i), "x" + std::to_string(i));
-            capCache.store(0, *r, QVector<TerminalCellInstance> { TerminalCellInstance {} });
+            capCache.store(0, *r, QVector<TerminalCellInstance>{TerminalCellInstance{}});
         }
         capCache.endFrame();
         check(capCache.stats().entries <= TerminalRowCache::kMaxEntries,
-            "RowCache 上限淘汰（<=1024）");
+              "RowCache 上限淘汰（<=1024）");
         capCache.clearIdleRows();
         check(capCache.stats().entries == 0 && capCache.estimatedBytes() > 0,
-            "RowCache clearIdleRows 释放");
+              "RowCache clearIdleRows 释放");
     }
 }
 
 // ---- InputEncode / Theme / Selection ----
 
-void testCoreAux()
-{
+void testCoreAux() {
     const std::string plain = InputEncode::encodePaste(false, "hello\nworld");
     check(!plain.empty() && plain.find("world") != std::string::npos,
-        "InputEncode 非 bracketed 编码");
+          "InputEncode 非 bracketed 编码");
     const std::string br = InputEncode::encodePaste(true, "hello");
     check(br == "\x1b[200~hello\x1b[201~", "InputEncode bracketed 包裹");
-    check(InputEncode::isPasteSafe("hello") && !InputEncode::isPasteSafe("a\nb")
-            && InputEncode::isPasteSafe("a\x1b[201~b") == false,
-        "InputEncode isPasteSafe 严格检查");
+    check(InputEncode::isPasteSafe("hello") && !InputEncode::isPasteSafe("a\nb") &&
+              InputEncode::isPasteSafe("a\x1b[201~b") == false,
+          "InputEncode isPasteSafe 严格检查");
 
-    const Rgb fg { 0x12, 0x34, 0x56 };
-    const Rgb bg { 0xab, 0xcd, 0xef };
-    const Rgb danger { 0xfe, 0x10, 0x20 };
-    const TerminalTheme light = TerminalTheme::fromPal(false, fg, bg, fg,
-        Rgb { 1, 2, 3 }, Rgb { 4, 5, 6 }, danger);
-    check(!light.dark && light.fg == fg && light.bg == bg && light.selectionAlpha < 0.21f
-            && light.ansiBase[1] == danger && light.ansiBase[9] == danger,
-        "Theme fromPal 亮色 + 危险色映射");
-    const TerminalTheme dark = TerminalTheme::fromPal(true, fg, bg, fg,
-        Rgb { 1, 2, 3 }, Rgb { 4, 5, 6 }, danger);
+    const Rgb fg{0x12, 0x34, 0x56};
+    const Rgb bg{0xab, 0xcd, 0xef};
+    const Rgb danger{0xfe, 0x10, 0x20};
+    const TerminalTheme light =
+        TerminalTheme::fromPal(false, fg, bg, fg, Rgb{1, 2, 3}, Rgb{4, 5, 6}, danger);
+    check(!light.dark && light.fg == fg && light.bg == bg && light.selectionAlpha < 0.21f &&
+              light.ansiBase[1] == danger && light.ansiBase[9] == danger,
+          "Theme fromPal 亮色 + 危险色映射");
+    const TerminalTheme dark =
+        TerminalTheme::fromPal(true, fg, bg, fg, Rgb{1, 2, 3}, Rgb{4, 5, 6}, danger);
     check(dark.dark && dark.selectionAlpha > 0.24f && dark.ansiBase[1] == danger,
-        "Theme fromPal 暗色 alpha 0.25");
+          "Theme fromPal 暗色 alpha 0.25");
     const auto full = terminalFullPalette(dark);
     const auto baseFull = terminalFullPalette(TerminalTheme::opencodeDark());
     bool highSame = true;
-    for (size_t i = 16; i < 256; ++i)
-        highSame = highSame && full[i] == baseFull[i];
+    for (size_t i = 16; i < 256; ++i) highSame = highSame && full[i] == baseFull[i];
     check(full[1] == danger && full[15] == dark.ansiBase[15] && highSame,
-        "terminalFullPalette 前 16 主题色 + 高位内建默认");
+          "terminalFullPalette 前 16 主题色 + 高位内建默认");
 
     const auto &bounds = Selection::wordBoundaryCodepoints();
     bool sorted = !bounds.empty();
-    for (size_t i = 1; i < bounds.size(); ++i)
-        sorted = sorted && bounds[i] > bounds[i - 1];
-    check(sorted && bounds.size() >= 70
-            && std::find(bounds.begin(), bounds.end(), 0x3002u) != bounds.end()
-            && std::find(bounds.begin(), bounds.end(), 0x3001u) != bounds.end()
-            && std::find(bounds.begin(), bounds.end(), 0x41u) == bounds.end(),
-        "Selection 词边界表严格递增且含 CJK 标点");
+    for (size_t i = 1; i < bounds.size(); ++i) sorted = sorted && bounds[i] > bounds[i - 1];
+    check(sorted && bounds.size() >= 70 &&
+              std::find(bounds.begin(), bounds.end(), 0x3002u) != bounds.end() &&
+              std::find(bounds.begin(), bounds.end(), 0x3001u) != bounds.end() &&
+              std::find(bounds.begin(), bounds.end(), 0x41u) == bounds.end(),
+          "Selection 词边界表严格递增且含 CJK 标点");
     check(Selection::escapeHtml("a<b>&\"'") == "a&lt;b&gt;&amp;&quot;&#39;",
-        "Selection escapeHtml");
+          "Selection escapeHtml");
 }
 
-} // namespace
+}  // namespace
 
-int main(int argc, char **argv)
-{
+int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     testShellIntegration();
     testUx();

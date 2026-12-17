@@ -9,7 +9,7 @@ namespace {
 // 入口 canonicalize（weakly_canonical：已存在前缀解析符号链接 + 后缀词法归一，
 // 不存在的路径也合法）。失败（如 '~' 展开 HOME 缺失）→ unexpected 原样上抛。
 [[nodiscard]] std::expected<std::filesystem::path, std::string> Canonical(
-    const std::filesystem::path& path) {
+    const std::filesystem::path &path) {
     std::expected<std::string, std::string> canon = harness::fs::AbsolutePath(path.string());
     if (!canon) return std::unexpected(canon.error());
     return std::filesystem::path(*canon);
@@ -34,7 +34,7 @@ void SteerExecutionWorld::SetWorkspaceRoot(std::filesystem::path root) {
 void SteerExecutionWorld::SetWhitelist(std::vector<std::filesystem::path> roots) {
     std::vector<std::filesystem::path> canon;
     canon.reserve(roots.size());
-    for (const std::filesystem::path& root : roots) {
+    for (const std::filesystem::path &root : roots) {
         if (auto c = Canonical(root)) canon.push_back(std::move(*c));
         // 单个白名单项 canonicalize 失败 → 丢弃该项（少放行，不多放行，fail-closed）。
     }
@@ -45,7 +45,7 @@ void SteerExecutionWorld::SetWhitelist(std::vector<std::filesystem::path> roots)
 void SteerExecutionWorld::SetReadOnlyRoots(std::vector<std::filesystem::path> roots) {
     std::vector<std::filesystem::path> canon;
     canon.reserve(roots.size());
-    for (const std::filesystem::path& root : roots) {
+    for (const std::filesystem::path &root : roots) {
         if (auto c = Canonical(root)) canon.push_back(std::move(*c));
         // 单项 canonicalize 失败 → 丢弃（少放行；与 SetWhitelist 同 fail-closed 口径）。
     }
@@ -96,19 +96,19 @@ std::filesystem::path SteerExecutionWorld::RootForCallingThread() const {
 }
 
 std::filesystem::path SteerExecutionWorld::RootForExecCwd(
-    const std::filesystem::path& canon_cwd) const {
+    const std::filesystem::path &canon_cwd) const {
     // exec 临时线程无绑定；cwd 锚定（路由策略 2）：canonical cwd 落在哪个绑定 root
     // 内即用该 root。绑定遍历在 bind_mu_ 内做纯内存前缀比较，不触 fs。
     {
         const std::scoped_lock lock(bind_mu_);
-        for (const auto& [tid, root] : thread_roots_)
+        for (const auto &[tid, root] : thread_roots_)
             if (!root.empty() && IsWithin(canon_cwd, root)) return root;
     }
     return RootForCallingThread();
 }
 
-bool SteerExecutionWorld::IsWithin(const std::filesystem::path& canon,
-                                   const std::filesystem::path& root) {
+bool SteerExecutionWorld::IsWithin(const std::filesystem::path &canon,
+                                   const std::filesystem::path &root) {
     auto c = canon.begin();
     for (auto r = root.begin(); r != root.end(); ++r, ++c) {
         if (c == canon.end() || *c != *r) return false;
@@ -117,7 +117,7 @@ bool SteerExecutionWorld::IsWithin(const std::filesystem::path& canon,
 }
 
 std::expected<std::filesystem::path, std::string> SteerExecutionWorld::Confine(
-    const std::string& path) const {
+    const std::string &path) const {
     // canonicalization 在锁外（fs I/O 不持锁）；配置面取快照后判定。围栏 root 按调用
     // 线程路由（P0c 多会话策略：worker loop 线程绑定表优先，退 default root_）。
     std::expected<std::filesystem::path, std::string> canon = Canonical(path);
@@ -134,20 +134,19 @@ std::expected<std::filesystem::path, std::string> SteerExecutionWorld::Confine(
     if (!fence_enabled) {
         // 访问模式 full：workspace 围栏关（读/写不再 confinement——OS 权限仍为界）。
         // 唯一例外：只读根（Pi 配置目录）对写族/Spawn cwd 恒拒（Pi 配置永不写）。
-        for (const std::filesystem::path& ro : readonly_roots) {
+        for (const std::filesystem::path &ro : readonly_roots) {
             if (IsWithin(*canon, ro))
-                return std::unexpected(std::format(
-                    "access {}: read-only root stays read-only in full access ({})", path,
-                    ro.string()));
+                return std::unexpected(
+                    std::format("access {}: read-only root stays read-only in full access ({})",
+                                path, ro.string()));
         }
         return canon;
     }
     const std::filesystem::path root = RootForCallingThread();
-    const bool within = IsWithin(*canon, root) ||
-                        std::any_of(whitelist.begin(), whitelist.end(),
-                                    [&canon](const std::filesystem::path& w) {
-                                        return IsWithin(*canon, w);
-                                    });
+    const bool within =
+        IsWithin(*canon, root) ||
+        std::any_of(whitelist.begin(), whitelist.end(),
+                    [&canon](const std::filesystem::path &w) { return IsWithin(*canon, w); });
     if (root.empty() || !within) {
         return std::unexpected(std::format("access {}: outside workspace {}", path,
                                            root.empty() ? std::string("(unset)") : root.string()));
@@ -156,7 +155,7 @@ std::expected<std::filesystem::path, std::string> SteerExecutionWorld::Confine(
 }
 
 std::expected<std::filesystem::path, std::string> SteerExecutionWorld::ConfineRead(
-    const std::string& path) const {
+    const std::string &path) const {
     // 读族围栏（P3 泳道 K）：Confine 的放行面 ∪ 只读根。只读根永不成为写族/Exec
     // cwd/Spawn cwd 的放行依据（写族仍走 Confine）——Pi 配置目录 read-only。
     std::expected<std::filesystem::path, std::string> canon = Canonical(path);
@@ -173,24 +172,20 @@ std::expected<std::filesystem::path, std::string> SteerExecutionWorld::ConfineRe
         readonly_roots = readonly_;
     }
     const std::filesystem::path root = RootForCallingThread();
-    const bool within = IsWithin(*canon, root) ||
-                        std::any_of(whitelist.begin(), whitelist.end(),
-                                    [&canon](const std::filesystem::path& w) {
-                                        return IsWithin(*canon, w);
-                                    }) ||
-                        std::any_of(readonly_roots.begin(), readonly_roots.end(),
-                                    [&canon](const std::filesystem::path& w) {
-                                        return IsWithin(*canon, w);
-                                    });
+    const bool within =
+        IsWithin(*canon, root) ||
+        std::any_of(whitelist.begin(), whitelist.end(),
+                    [&canon](const std::filesystem::path &w) { return IsWithin(*canon, w); }) ||
+        std::any_of(readonly_roots.begin(), readonly_roots.end(),
+                    [&canon](const std::filesystem::path &w) { return IsWithin(*canon, w); });
     if (!within) {
-        return std::unexpected(std::format("access {}: outside workspace {}",
-                                           path,
+        return std::unexpected(std::format("access {}: outside workspace {}", path,
                                            root.empty() ? std::string("(unset)") : root.string()));
     }
     return canon;
 }
 
-std::expected<std::string, std::string> SteerExecutionWorld::ReadFile(const std::string& path,
+std::expected<std::string, std::string> SteerExecutionWorld::ReadFile(const std::string &path,
                                                                       std::int64_t offset,
                                                                       std::int64_t limit) {
     std::expected<std::filesystem::path, std::string> fenced = ConfineRead(path);
@@ -199,13 +194,13 @@ std::expected<std::string, std::string> SteerExecutionWorld::ReadFile(const std:
 }
 
 std::expected<std::vector<std::uint8_t>, std::string> SteerExecutionWorld::ReadBytes(
-    const std::string& path, std::size_t max_bytes) {
+    const std::string &path, std::size_t max_bytes) {
     std::expected<std::filesystem::path, std::string> fenced = ConfineRead(path);
     if (!fenced) return std::unexpected(fenced.error());
     return local_.ReadBytes(fenced->string(), max_bytes);
 }
 
-std::expected<void, std::string> SteerExecutionWorld::WriteFile(const std::string& path,
+std::expected<void, std::string> SteerExecutionWorld::WriteFile(const std::string &path,
                                                                 std::string_view content) {
     std::expected<std::filesystem::path, std::string> fenced = Confine(path);
     if (!fenced) return std::unexpected(fenced.error());
@@ -213,33 +208,32 @@ std::expected<void, std::string> SteerExecutionWorld::WriteFile(const std::strin
 }
 
 std::expected<harness::fs::FileInfo, std::string> SteerExecutionWorld::FileInfoOf(
-    const std::string& path) {
+    const std::string &path) {
     std::expected<std::filesystem::path, std::string> fenced = ConfineRead(path);
     if (!fenced) return std::unexpected(fenced.error());
     return local_.FileInfoOf(fenced->string());
 }
 
 std::expected<std::vector<harness::fs::DirEntry>, std::string> SteerExecutionWorld::ListDir(
-    const std::string& path) {
+    const std::string &path) {
     std::expected<std::filesystem::path, std::string> fenced = ConfineRead(path);
     if (!fenced) return std::unexpected(fenced.error());
     return local_.ListDir(fenced->string());
 }
 
-std::expected<bool, std::string> SteerExecutionWorld::CreateDir(const std::string& path) {
+std::expected<bool, std::string> SteerExecutionWorld::CreateDir(const std::string &path) {
     std::expected<std::filesystem::path, std::string> fenced = Confine(path);
     if (!fenced) return std::unexpected(fenced.error());
     return local_.CreateDir(fenced->string());
 }
 
-std::expected<void, std::string> SteerExecutionWorld::Remove(const std::string& path) {
+std::expected<void, std::string> SteerExecutionWorld::Remove(const std::string &path) {
     std::expected<std::filesystem::path, std::string> fenced = Confine(path);
     if (!fenced) return std::unexpected(fenced.error());
     return local_.Remove(fenced->string());
 }
 
-std::expected<std::string, std::string> SteerExecutionWorld::AbsolutePath(
-    const std::string& path) {
+std::expected<std::string, std::string> SteerExecutionWorld::AbsolutePath(const std::string &path) {
     // 绝对路径化即围栏判定（读族口径：P3 只读根亦放行——业务拿 canonical 路径只读）。
     std::expected<std::filesystem::path, std::string> fenced = ConfineRead(path);
     if (!fenced) return std::unexpected(fenced.error());
@@ -247,7 +241,7 @@ std::expected<std::string, std::string> SteerExecutionWorld::AbsolutePath(
 }
 
 std::expected<harness::process::ExecResult, std::string> SteerExecutionWorld::Exec(
-    const std::string& command, const harness::process::ExecOptions& options) {
+    const std::string &command, const harness::process::ExecOptions &options) {
     // 本方法跑在 process 模块的临时 exec 线程（无线程身份，P0c 路由策略 2）：cwd 可
     // 锚定会话 root（业务 cwd 恒为 workspaceRoot）；cwd 在全部绑定 root 之外 → 拒绝
     //（fail-closed，绝不静默串 root）。cwd 缺省退 RootForCallingThread（default）。
@@ -269,11 +263,10 @@ std::expected<harness::process::ExecResult, std::string> SteerExecutionWorld::Ex
         readonly_roots = readonly_;
         fence_enabled = fence_enabled_;
     }
-    const auto hitsReadonly = [&readonly_roots](const std::filesystem::path& canon) {
-        return std::any_of(readonly_roots.begin(), readonly_roots.end(),
-                           [&canon](const std::filesystem::path& ro) {
-                               return IsWithin(canon, ro);
-                           });
+    const auto hitsReadonly = [&readonly_roots](const std::filesystem::path &canon) {
+        return std::any_of(
+            readonly_roots.begin(), readonly_roots.end(),
+            [&canon](const std::filesystem::path &ro) { return IsWithin(canon, ro); });
     };
     if (!options.cwd.empty()) {
         std::expected<std::filesystem::path, std::string> canon = Canonical(options.cwd);
@@ -287,15 +280,15 @@ std::expected<harness::process::ExecResult, std::string> SteerExecutionWorld::Ex
         } else {
             anchor = RootForExecCwd(*canon);
             if (anchor.empty() || !IsWithin(*canon, anchor))
-                return std::unexpected(std::format("exec {}: outside workspace (no session root anchor)",
-                                                   options.cwd));
+                return std::unexpected(std::format(
+                    "exec {}: outside workspace (no session root anchor)", options.cwd));
             confined.cwd = canon->string();
         }
     }
     if (options.writable_roots.has_value()) {
         std::vector<std::string> roots;
         roots.reserve(options.writable_roots->size());
-        for (const std::string& root : *options.writable_roots) {
+        for (const std::string &root : *options.writable_roots) {
             std::expected<std::filesystem::path, std::string> canon = Canonical(root);
             if (!canon) return std::unexpected(canon.error());
             if (!fence_enabled) {
@@ -307,15 +300,16 @@ std::expected<harness::process::ExecResult, std::string> SteerExecutionWorld::Ex
             } else {
                 // writable root 必须落在 cwd 锚定的会话围栏内（cwd 缺省时退调用线程路由）；
                 // 显式白名单（如临时目录）照旧放行——与 Confine 同一放行面。
-                const std::filesystem::path fence = anchor.empty() ? RootForCallingThread() : anchor;
+                const std::filesystem::path fence =
+                    anchor.empty() ? RootForCallingThread() : anchor;
                 const bool within = IsWithin(*canon, fence) ||
                                     std::any_of(whitelist.begin(), whitelist.end(),
-                                                [&canon](const std::filesystem::path& w) {
+                                                [&canon](const std::filesystem::path &w) {
                                                     return IsWithin(*canon, w);
                                                 });
                 if (!within)
-                    return std::unexpected(std::format("exec writable root {}: outside workspace",
-                                                       root));
+                    return std::unexpected(
+                        std::format("exec writable root {}: outside workspace", root));
             }
             roots.push_back(canon->string());
         }
@@ -325,8 +319,8 @@ std::expected<harness::process::ExecResult, std::string> SteerExecutionWorld::Ex
 }
 
 std::expected<std::shared_ptr<harness::process::SpawnedProcess>, std::string>
-SteerExecutionWorld::Spawn(const std::string& command,
-                           const harness::process::SpawnOptions& options) {
+SteerExecutionWorld::Spawn(const std::string &command,
+                           const harness::process::SpawnOptions &options) {
     harness::process::SpawnOptions confined;
     if (!options.cwd.empty()) {
         std::expected<std::filesystem::path, std::string> fenced = Confine(options.cwd);
@@ -347,21 +341,21 @@ std::size_t SteerExecutionWorld::TerminateSpawns() {
     {
         const std::scoped_lock lock(spawns_mu_);
         live.reserve(spawns_.size());
-        for (auto& weak : spawns_) {
+        for (auto &weak : spawns_) {
             if (auto shared = weak.lock()) live.push_back(std::move(shared));
             // 过期条目（调用方 finalizer 已正常收尾）顺带剪除
         }
         spawns_.clear();  // 被杀条目不再记账；此后到达的 kill/收尾与台账无涉
     }
     // Kill 在锁外（进程组 SIGKILL 有系统调用开销；句柄自身线程安全）
-    for (auto& proc : live) proc->Kill();
+    for (auto &proc : live) proc->Kill();
     return live.size();
 }
 
 std::size_t SteerExecutionWorld::LiveSpawns() const {
     const std::scoped_lock lock(spawns_mu_);
     std::size_t n = 0;
-    for (const auto& weak : spawns_)
+    for (const auto &weak : spawns_)
         if (!weak.expired()) ++n;
     return n;
 }

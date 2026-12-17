@@ -21,8 +21,7 @@ inline constexpr uint64_t kMinCoalesceWindowUs = 16'000;
 inline constexpr uint64_t kMaxCoalesceWindowUs = 33'000;
 
 // 快照槽位三态：READ / UNREAD / WANTED。
-class Handoff
-{
+class Handoff {
 public:
     enum class Claim { Publish, Wait };
 
@@ -56,10 +55,10 @@ private:
     static constexpr uint8_t UNREAD = 1;
     static constexpr uint8_t WANTED = 2;
 
-    std::atomic<uint8_t> m_state { READ };
-    std::atomic<uint64_t> m_publishedNs { 0 };
-    std::atomic<uint64_t> m_readNs { 0 };
-    std::atomic<uint32_t> m_lagEmaUs { 0 };
+    std::atomic<uint8_t> m_state{READ};
+    std::atomic<uint64_t> m_publishedNs{0};
+    std::atomic<uint64_t> m_readNs{0};
+    std::atomic<uint32_t> m_lagEmaUs{0};
 };
 
 enum class PressureMode { Normal, Pressured };
@@ -69,9 +68,9 @@ PressureMode updatePressureMode(PressureMode mode, uint32_t lagEmaUs);
 uint64_t paceWindowUs(PressureMode mode, uint32_t lagEmaUs);
 
 enum class Urgency { Immediate, Replaceable };
-constexpr Urgency mergeUrgency(Urgency a, Urgency b)
-{
-    return (a == Urgency::Immediate || b == Urgency::Immediate) ? Urgency::Immediate : Urgency::Replaceable;
+constexpr Urgency mergeUrgency(Urgency a, Urgency b) {
+    return (a == Urgency::Immediate || b == Urgency::Immediate) ? Urgency::Immediate
+                                                                : Urgency::Replaceable;
 }
 
-} // namespace session
+}  // namespace session

@@ -8,8 +8,7 @@
 #include <QTimer>
 #include <cstdio>
 
-int main(int argc, char **argv)
-{
+int main(int argc, char **argv) {
     qputenv("QT_QUICK_CONTROLS_STYLE", "Basic");
     QGuiApplication app(argc, argv);
 
@@ -23,8 +22,7 @@ int main(int argc, char **argv)
         },
         Qt::QueuedConnection);
     engine.load(QUrl(QStringLiteral("qrc:/qt/qml/Steer/render2/Render2Shots.qml")));
-    if (engine.rootObjects().isEmpty())
-        return 2;
+    if (engine.rootObjects().isEmpty()) return 2;
 
     // 产物台架：90s 兜底退出（渲染挂死不卡 CI）
     QTimer::singleShot(90000, &app, [] {

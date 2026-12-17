@@ -31,10 +31,10 @@ namespace harness::seam {
 // 进程级 seam 注册表：按 Service（接口）类型保存 active provider，名字仅用于诊断。
 class CapabilitySeamRegistry {
 public:
-    static CapabilitySeamRegistry& Instance();
+    static CapabilitySeamRegistry &Instance();
 
-    CapabilitySeamRegistry(const CapabilitySeamRegistry&) = delete;
-    CapabilitySeamRegistry& operator=(const CapabilitySeamRegistry&) = delete;
+    CapabilitySeamRegistry(const CapabilitySeamRegistry &) = delete;
+    CapabilitySeamRegistry &operator=(const CapabilitySeamRegistry &) = delete;
 
     // 安装 / 替换 active provider，返回被替换的旧 provider（首次安装返回空）。
     // provider 为空是宿主编程错误：按无操作处理（保留现有 provider）并返回其快照，
@@ -50,7 +50,7 @@ public:
     // 仅当该 seam 尚无 active provider 时安装（默认 provider 的 boot 安装点：
     // 不覆盖宿主已装配的 provider）。返回是否由本次调用安装。
     template <class Service>
-    bool InstallIfAbsent(std::string_view name, const std::shared_ptr<Service>& provider) {
+    bool InstallIfAbsent(std::string_view name, const std::shared_ptr<Service> &provider) {
         if (!provider) return false;
         return InstallIfAbsentErased(std::type_index(typeid(Service)), name, provider);
     }
@@ -76,7 +76,7 @@ private:
     CapabilitySeamRegistry() = default;
 
     struct Slot {
-        std::string name;            // seam 诊断名（首次安装时记录）
+        std::string name;                // seam 诊断名（首次安装时记录）
         std::shared_ptr<void> provider;  // 类型擦除的 active provider
     };
 
@@ -85,7 +85,7 @@ private:
     [[nodiscard]] std::shared_ptr<void> InstallErased(std::type_index key, std::string_view name,
                                                       std::shared_ptr<void> provider);
     bool InstallIfAbsentErased(std::type_index key, std::string_view name,
-                               const std::shared_ptr<void>& provider);
+                               const std::shared_ptr<void> &provider);
     [[nodiscard]] bool HasProviderErased(std::type_index key) const;
     [[nodiscard]] std::string NameOfErased(std::type_index key) const;
 
@@ -117,7 +117,7 @@ public:
         return CapabilitySeamRegistry::Instance().Install<Service>(name_, std::move(provider));
     }
 
-    bool InstallIfAbsent(const std::shared_ptr<Service>& provider) const {
+    bool InstallIfAbsent(const std::shared_ptr<Service> &provider) const {
         return CapabilitySeamRegistry::Instance().InstallIfAbsent<Service>(name_, provider);
     }
 

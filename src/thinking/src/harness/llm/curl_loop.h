@@ -4,13 +4,13 @@
 
 #include <curl/curl.h>
 
+#include <atomic>
 #include <cstdint>
 #include <deque>
 #include <memory>
 #include <mutex>
 #include <stop_token>
 #include <thread>
-#include <atomic>
 #include <unordered_map>
 
 namespace harness::llm {
@@ -31,7 +31,7 @@ class CurlLoop {
 public:
     struct Transfer {
         virtual ~Transfer() = default;
-        [[nodiscard]] virtual CURL* Setup() = 0;
+        [[nodiscard]] virtual CURL *Setup() = 0;
         // code 为 easy 结果码（Abort 命令完成时 CURLE_ABORTED_BY_CALLBACK）；http_code 为
         // 响应码（0 = 尚无响应）。
         virtual void OnDone(CURLcode code, long http_code) = 0;
@@ -41,15 +41,18 @@ public:
     // 不用 CURL* 做 key：easy cleanup 后地址可被新 handle 复用，迟到的 Abort 会误杀新传输）。
     // 首次调用懒构造单例；单例已析构（进程退出阶段）则丢弃传输并返回 0。
     [[nodiscard]] static std::uint64_t Submit(std::shared_ptr<Transfer> t);
-    static void Abort(std::uint64_t id);   // 任意线程；在飞则毫秒级完成（OnDone(ABORTED_BY_CALLBACK)）；已完成/已析构忽略
-    static void Resume(std::uint64_t id);  // 任意线程；在飞则 curl_easy_pause(CONT)；已完成/已析构忽略
+    static void Abort(
+        std::uint64_t
+            id);  // 任意线程；在飞则毫秒级完成（OnDone(ABORTED_BY_CALLBACK)）；已完成/已析构忽略
+    static void Resume(
+        std::uint64_t id);  // 任意线程；在飞则 curl_easy_pause(CONT)；已完成/已析构忽略
 
 private:
     CurlLoop();
     ~CurlLoop();
-    CurlLoop(const CurlLoop&) = delete;
-    CurlLoop& operator=(const CurlLoop&) = delete;
-    [[nodiscard]] static CurlLoop* Alive();  // 存活实例指针；未构造则构造；已析构返回 nullptr
+    CurlLoop(const CurlLoop &) = delete;
+    CurlLoop &operator=(const CurlLoop &) = delete;
+    [[nodiscard]] static CurlLoop *Alive();  // 存活实例指针；未构造则构造；已析构返回 nullptr
 
     struct Command {
         enum class Kind { kAdd, kAbort, kResume } kind;
@@ -57,7 +60,7 @@ private:
         std::uint64_t id = 0;           // kAbort / kResume
     };
     struct Entry {
-        CURL* easy = nullptr;  // 本线程拥有；Complete 时 remove + cleanup
+        CURL *easy = nullptr;  // 本线程拥有；Complete 时 remove + cleanup
         std::shared_ptr<Transfer> transfer;
     };
 
@@ -66,17 +69,18 @@ private:
     void ResumeImpl(std::uint64_t id);
     void Run(std::stop_token stop);
     void DrainCommands();  // curl 线程
-    void Complete(std::unordered_map<std::uint64_t, Entry>::iterator it, CURLcode code);  // curl 线程
-    void Enqueue(Command cmd);  // 任意线程：入队 + curl_multi_wakeup
+    void Complete(std::unordered_map<std::uint64_t, Entry>::iterator it,
+                  CURLcode code);  // curl 线程
+    void Enqueue(Command cmd);     // 任意线程：入队 + curl_multi_wakeup
 
-    std::mutex mu_;               // 保护 commands_ / next_id_
+    std::mutex mu_;  // 保护 commands_ / next_id_
     std::deque<Command> commands_;
     std::uint64_t next_id_ = 1;
 
-    CURLM* multi_ = nullptr;  // 仅 curl 线程
+    CURLM *multi_ = nullptr;  // 仅 curl 线程
     std::jthread thread_;
-    std::unordered_map<std::uint64_t, Entry> transfers_;      // 仅 curl 线程：在飞传输
-    std::unordered_map<CURL*, std::uint64_t> by_easy_;        // 仅 curl 线程：DONE 消息反查 id
+    std::unordered_map<std::uint64_t, Entry> transfers_;  // 仅 curl 线程：在飞传输
+    std::unordered_map<CURL *, std::uint64_t> by_easy_;   // 仅 curl 线程：DONE 消息反查 id
 };
 
 }  // namespace harness::llm

@@ -1,11 +1,12 @@
 #pragma once
 
+#include <QtQml/qqml.h>
+
 #include <QObject>
-#include <memory>
 #include <QString>
 #include <QVariantList>
 #include <QVariantMap>
-#include <QtQml/qqml.h>
+#include <memory>
 
 class QQmlEngine;
 class QJSEngine;
@@ -47,8 +48,8 @@ public:
     // 条目——唯一性由策略层保证）；withReply=true 挂「回复」文本输入动作（内联
     // 回复）。授权懒请求（首次 notify）；未授权/被拒 → 丢弃（告警一次）。
     // 仅 GUI 线程。
-    Q_INVOKABLE void notify(const QString &identifier, const QString &title,
-                            const QString &body, bool withReply = false);
+    Q_INVOKABLE void notify(const QString &identifier, const QString &title, const QString &body,
+                            bool withReply = false);
     // 撤下同 id 的已投递 / 待投递通知（注意解除、来源关闭）
     Q_INVOKABLE void cancel(const QString &identifier);
 
@@ -78,4 +79,4 @@ private:
     bool m_probe = false;
 };
 
-} // namespace steer::host
+}  // namespace steer::host

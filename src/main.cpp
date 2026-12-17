@@ -1,18 +1,19 @@
+#include <QtQml/qqml.h>
+
 #include <QApplication>
 #include <QDir>
 #include <QIcon>
 #include <QLockFile>
 #include <QQmlApplicationEngine>
 #include <QQuickStyle>
-#include <QtQml/qqml.h>
 #include <memory>
+
 #include "LoginShellEnv.h"
 #include "selftest.h"
 #include "terminal/TermProfile.h"
 #include "terminal/authority/TerminalAuthority.h"
 
-int main(int argc, char *argv[])
-{
+int main(int argc, char *argv[]) {
     // vendor 压缩 bundle（KaTeX 包装）走运行时 V4 编译（不进 qmlcachegen），
     // 压缩器变量提升模式触发 usedbeforedeclared 静态告警——语义合法、纯噪声。
     // 类别级过滤；自有 QML/JS 仍有 qmllint MaxWarnings=0 门槛兜底。用户已设
@@ -20,8 +21,7 @@ int main(int argc, char *argv[])
     {
         const QByteArray rules = qgetenv("QT_LOGGING_RULES");
         const QByteArray filter = "qt.qml.usedbeforedeclared=false";
-        qputenv("QT_LOGGING_RULES",
-                rules.isEmpty() ? filter : rules + ";" + filter);
+        qputenv("QT_LOGGING_RULES", rules.isEmpty() ? filter : rules + ";" + filter);
     }
 
     // QtWebEngine 懒初始化（P3 泳道 J，首帧尾刺杠杆）：eager 的
@@ -67,25 +67,22 @@ int main(int argc, char *argv[])
 
     QQmlApplicationEngine engine;
     QObject::connect(
-        &engine,
-        &QQmlApplicationEngine::objectCreationFailed,
-        &app,
-        []() { QCoreApplication::exit(-1); },
-        Qt::QueuedConnection);
+        &engine, &QQmlApplicationEngine::objectCreationFailed, &app,
+        []() { QCoreApplication::exit(-1); }, Qt::QueuedConnection);
 
     if (qEnvironmentVariableIsSet("STEER_SELFTEST")) {
         // 用户隔离的锁文件名：按家目录的 base64url 取 key（不依赖可能缺省的
         // USER/USERNAME 环境变量，同一用户的不同 shell/实例必落到同一锁）
-        const QByteArray key = QDir::homePath().toUtf8().toBase64(
-            QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals);
-        selftestLock = std::make_unique<QLockFile>(
-            QDir::tempPath() + QStringLiteral("/steer-selftest-") + QString::fromLatin1(key)
-            + QStringLiteral(".lock"));
-        selftestLock->setStaleLockTime(0);   // 只按 PID 判死锁，长跑不因超时被抢
+        const QByteArray key = QDir::homePath().toUtf8().toBase64(QByteArray::Base64UrlEncoding |
+                                                                  QByteArray::OmitTrailingEquals);
+        selftestLock =
+            std::make_unique<QLockFile>(QDir::tempPath() + QStringLiteral("/steer-selftest-") +
+                                        QString::fromLatin1(key) + QStringLiteral(".lock"));
+        selftestLock->setStaleLockTime(0);  // 只按 PID 判死锁，长跑不因超时被抢
         if (!selftestLock->tryLock(0)) {
             if (selftestLock->error() == QLockFile::LockFailedError) {
-                qWarning().noquote()
-                    << "selftest: 另一个 selftest 正在运行——同机 selftest 各组合一律串行，等它结束…";
+                qWarning().noquote() << "selftest: 另一个 selftest 正在运行——同机 selftest "
+                                        "各组合一律串行，等它结束…";
                 if (!selftestLock->tryLock(15 * 60 * 1000)) {
                     qWarning() << "selftest: 等待串行锁超时（15 分钟），退出";
                     return 2;
@@ -104,13 +101,13 @@ int main(int argc, char *argv[])
         // sidecar 在后端启动时另行读环境（P 组会在拉起后端前 unset 回
         // 默认路径），与这里的隔离互不干扰。桩后端路径也在装载前定好，
         // 恢复夹具的会话一创建就能按需拉起
-        const QString root = QDir::tempPath()
-            + QStringLiteral("/steer-selftest-state-%1")
-                  .arg(QCoreApplication::applicationPid());
+        const QString root =
+            QDir::tempPath() +
+            QStringLiteral("/steer-selftest-state-%1").arg(QCoreApplication::applicationPid());
         QDir().mkpath(root + QStringLiteral("/layouts"));
         qputenv("STEER_STATE_ROOT", root.toUtf8());
-        qputenv("STEER_PI_HARNESS",
-                QByteArrayLiteral(STEER_SOURCE_DIR) + QByteArrayLiteral("/script/stub-pi-harness.mjs"));
+        qputenv("STEER_PI_HARNESS", QByteArrayLiteral(STEER_SOURCE_DIR) +
+                                        QByteArrayLiteral("/script/stub-pi-harness.mjs"));
         // 持久化重启环（STEER_SELFTEST_RESTORE=1）：在引擎装载前把 v1 布局
         // 夹具播进状态根，Workspaces 随启动读入，断言按 restore 策略还原
         if (qEnvironmentVariableIsSet("STEER_SELFTEST_RESTORE"))
@@ -120,8 +117,7 @@ int main(int argc, char *argv[])
     }
 
     engine.loadFromModule("Steer", "Main");
-    if (engine.rootObjects().isEmpty())
-        return -1;
+    if (engine.rootObjects().isEmpty()) return -1;
 
     // 退出前把活动容器布局同步落盘（关窗走 Main.qml onClosing；Cmd+Q 与程序性
     // 退出不经 closing，这里经 qmlTypeId 取回 ShellStore 单例直调兜底。连接放在
@@ -131,18 +127,15 @@ int main(int argc, char *argv[])
         // 的异常退出/未来 harness 终端同样清场；静态单例析构晚于事件循环）。
         TerminalService::instance().shutdown();
         const int tid = qmlTypeId("Steer", 1, 0, "ShellStore");
-        if (tid < 0)
-            return;
+        if (tid < 0) return;
         QObject *store = engine.singletonInstance<QObject *>(tid);
-        if (store)
-            QMetaObject::invokeMethod(store, "flushPersist");
+        if (store) QMetaObject::invokeMethod(store, "flushPersist");
     });
 
     if (qEnvironmentVariableIsSet("STEER_SELFTEST")) {
         // 自检：真实 UI + 注入场景，合成鼠标跑拖拽管线（src/selftest.cpp）
         engine.loadFromModule("Steer", "SelfTest");
-        if (engine.rootObjects().size() < 2)
-            return -1;
+        if (engine.rootObjects().size() < 2) return -1;
         return SteerSelfTest::run(&engine);
     }
 

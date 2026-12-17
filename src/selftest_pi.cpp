@@ -66,17 +66,16 @@ window.__steerVal = (el) => {
 // ---- TERMINATE. 终止契约（STEER_SELFTEST_TERMINATE=1）：drain 两相、询问继续/
 // 取消、failure-safe、强制拆除、自动归档与 unarchive。桩探针由 sheet id 前缀驱动
 // （busy- 在跑 / crash- 报在跑后崩溃 / neverclose- close 不应答）
-int runTerminate(QQuickItem *selfTest)
-{
-    steer::plugin::SidecarProcess *process = qobject_cast<steer::plugin::SidecarProcess *>(
-        call(selfTest, "piLink").value<QObject *>());
+int runTerminate(QQuickItem *selfTest) {
+    steer::plugin::SidecarProcess *process =
+        qobject_cast<steer::plugin::SidecarProcess *>(call(selfTest, "piLink").value<QObject *>());
     const QString stateRoot = qEnvironmentVariable("STEER_STATE_ROOT");
     // 等会话 body 就绪（频道登记）：lifecycle 的终止 Connections 随 body 实例化
     // 才接上，早于此时 archive 会让 requested 无人应答、被声明窗口强释
     auto waitSession = [&](const QString &id) {
-        return process && waitUntil([&] {
-            return process->findChannel(id) != nullptr && process->running();
-        }, 10000);
+        return process &&
+               waitUntil([&] { return process->findChannel(id) != nullptr && process->running(); },
+                         10000);
     };
     auto phase = [&] { return call(selfTest, "drainPhase").toString(); };
     auto archived = [&](const QString &cid) {
@@ -88,9 +87,12 @@ int runTerminate(QQuickItem *selfTest)
     waitSession(QStringLiteral("idle-1"));
     const QString t1cid = call(selfTest, "activeContainerId").toString();
     call(selfTest, "archiveContainer", t1cid, {}, 1);
-    const bool t1done = waitUntil([&] { return phase() == QLatin1String("idle") && archived(t1cid); }, 8000);
+    const bool t1done =
+        waitUntil([&] { return phase() == QLatin1String("idle") && archived(t1cid); }, 8000);
     check(t1done, "TERMINATE：空闲会话归档——无询问、drain 完成、registry 置位");
-    check(!process || waitUntil([&] { return process->findChannel(QStringLiteral("idle-1")) == nullptr; }, 5000),
+    check(!process ||
+              waitUntil([&] { return process->findChannel(QStringLiteral("idle-1")) == nullptr; },
+                        5000),
           "TERMINATE：空闲会话归档释放运行时（频道注销）");
 
     // T2. 在跑会话归档：进入询问相，继续后优雅关闭并归档
@@ -98,19 +100,25 @@ int runTerminate(QQuickItem *selfTest)
     waitSession(QStringLiteral("busy-1"));
     // activity 端到端（协议 §4.2）：桩对 busy- 前缀发 running=true，
     // 频道状态 → WebAppSheet 写 handle.busy（容器行 spinner 的数据源）
-    const bool t2busy = waitUntil([&] {
-        const QJsonObject st = QJsonDocument::fromJson(
-            call(selfTest, "sheetStatusJson", QStringLiteral("session:busy-1"), {}, 1)
-                .toString().toUtf8()).object();
-        return st["busy"].toBool() && st["failed"].toBool() == false;
-    }, 5000);
+    const bool t2busy = waitUntil(
+        [&] {
+            const QJsonObject st =
+                QJsonDocument::fromJson(
+                    call(selfTest, "sheetStatusJson", QStringLiteral("session:busy-1"), {}, 1)
+                        .toString()
+                        .toUtf8())
+                    .object();
+            return st["busy"].toBool() && st["failed"].toBool() == false;
+        },
+        5000);
     check(t2busy, "TERMINATE/activity：后端 running=true 经频道状态写到 handle.busy");
     const QString t2cid = call(selfTest, "activeContainerId").toString();
     call(selfTest, "archiveContainer", t2cid, {}, 1);
     const bool t2ask = waitUntil([&] { return phase() == QLatin1String("adjudicate"); }, 8000);
     check(t2ask, "TERMINATE：在跑会话归档——进入询问相（adjudicate）");
     call(selfTest, "drainContinue");
-    const bool t2done = waitUntil([&] { return phase() == QLatin1String("idle") && archived(t2cid); }, 8000);
+    const bool t2done =
+        waitUntil([&] { return phase() == QLatin1String("idle") && archived(t2cid); }, 8000);
     check(t2done, "TERMINATE：询问继续——优雅关闭后归档");
 
     // T3. 在跑会话归档取消：容器原样（不归档、仍是活动容器）
@@ -121,8 +129,8 @@ int runTerminate(QQuickItem *selfTest)
     waitUntil([&] { return phase() == QLatin1String("adjudicate"); }, 8000);
     call(selfTest, "drainCancel");
     pump(200);
-    check(phase() == QLatin1String("idle") && !archived(t3cid)
-              && call(selfTest, "activeContainerId").toString() == t3cid,
+    check(phase() == QLatin1String("idle") && !archived(t3cid) &&
+              call(selfTest, "activeContainerId").toString() == t3cid,
           "TERMINATE：询问取消——容器原样不归档");
 
     // T4. unarchive：恢复 T1 容器，重新成为活动容器、摘已归档行
@@ -141,13 +149,13 @@ int runTerminate(QQuickItem *selfTest)
     // 要等 node 起来（几十毫秒），频道登记到 open 应答之间有确定的窗口
     stopBackendAndWait(process, "TERMINATE T5 夹具：后端已退出（crash- 要冷启才录得到）");
     call(selfTest, "setupSessionId", QStringLiteral("session:crash-1"), {}, 1);
-    const QPointer<steer::plugin::SidecarChannel> crashChannel = waitChannel(process, QStringLiteral("crash-1"));
+    const QPointer<steer::plugin::SidecarChannel> crashChannel =
+        waitChannel(process, QStringLiteral("crash-1"));
     ChannelRecorder crashRec(crashChannel, selfTest);
     // 在跑是录制器钉的事实（exited 会把 handle.busy 收口，轮询 handle 必错过那一瞬）
     const auto sawRunning = [&] {
         for (const QJsonObject &st : crashRec.states())
-            if (st.value("state").toString() == QLatin1String("running"))
-                return true;
+            if (st.value("state").toString() == QLatin1String("running")) return true;
         return false;
     };
     const bool t5ran = !crashChannel.isNull() && waitUntil(sawRunning, 10000);
@@ -160,8 +168,11 @@ int runTerminate(QQuickItem *selfTest)
     const auto settle = [&](int quietMs, int timeoutMs) {
         const auto fingerprint = [&] {
             return QStringLiteral("%1:%2:%3:%4:%5")
-                .arg(crashRec.states().size()).arg(crashRec.opened()).arg(crashRec.exitedCount())
-                .arg(crashRec.papers().size()).arg(process->pid());
+                .arg(crashRec.states().size())
+                .arg(crashRec.opened())
+                .arg(crashRec.exitedCount())
+                .arg(crashRec.papers().size())
+                .arg(process->pid());
         };
         QString last = fingerprint();
         for (int waited = 0, quiet = 0; waited < timeoutMs; waited += 20) {
@@ -173,26 +184,30 @@ int runTerminate(QQuickItem *selfTest)
             } else {
                 quiet += 20;
             }
-            if (quiet >= quietMs)
-                return true;
+            if (quiet >= quietMs) return true;
         }
         return false;
     };
     const bool t5settled = settle(800, 10000);
-    const QJsonObject t5status = QJsonDocument::fromJson(
-        call(selfTest, "sheetStatusJson", QStringLiteral("session:crash-1"), {}, 1)
-            .toString().toUtf8()).object();
-    const bool t5facts = crashRec.exitCode() == 3 && t5status.value("failed").toBool()
-        && !t5status.value("busy").toBool() && crashChannel
-        && crashChannel->state() == QLatin1String("running") && !crashChannel->established();
+    const QJsonObject t5status =
+        QJsonDocument::fromJson(
+            call(selfTest, "sheetStatusJson", QStringLiteral("session:crash-1"), {}, 1)
+                .toString()
+                .toUtf8())
+            .object();
+    const bool t5facts = crashRec.exitCode() == 3 && t5status.value("failed").toBool() &&
+                         !t5status.value("busy").toBool() && crashChannel &&
+                         crashChannel->state() == QLatin1String("running") &&
+                         !crashChannel->established();
     if (!(t5ran && t5crashed && t5settled && t5facts)) {
         qDebug().noquote() << "    [T5 诊断] ran=" << t5ran << "crashed=" << t5crashed
                            << "settled=" << t5settled << "exitCode=" << crashRec.exitCode()
-                           << "exitedCount=" << crashRec.exitedCount() << "opened=" << crashRec.opened()
-                           << "states=" << crashRec.states().size() << "status="
-                           << QJsonDocument(t5status).toJson(QJsonDocument::Compact)
-                           << "channel=" << (crashChannel != nullptr)
-                           << "state=" << (crashChannel ? crashChannel->state() : QStringLiteral("<null>"))
+                           << "exitedCount=" << crashRec.exitedCount()
+                           << "opened=" << crashRec.opened()
+                           << "states=" << crashRec.states().size()
+                           << "status=" << QJsonDocument(t5status).toJson(QJsonDocument::Compact)
+                           << "channel=" << (crashChannel != nullptr) << "state="
+                           << (crashChannel ? crashChannel->state() : QStringLiteral("<null>"))
                            << "established=" << (crashChannel && crashChannel->established());
     }
     check(t5ran && t5crashed && t5settled && t5facts,
@@ -209,7 +224,8 @@ int runTerminate(QQuickItem *selfTest)
     waitSession(QStringLiteral("neverclose-1"));
     const QString t6cid = call(selfTest, "activeContainerId").toString();
     call(selfTest, "archiveContainer", t6cid, {}, 1);
-    const bool t6done = waitUntil([&] { return phase() == QLatin1String("idle") && archived(t6cid); }, 15000);
+    const bool t6done =
+        waitUntil([&] { return phase() == QLatin1String("idle") && archived(t6cid); }, 15000);
     check(t6done, "TERMINATE：close 无应答——宽限到点强制拆除后归档");
 
     // T7. 二次确认归档（confirmed=true，容器行原地「确认」按钮的产品路径）：
@@ -219,11 +235,12 @@ int runTerminate(QQuickItem *selfTest)
     const QString t7cid = call(selfTest, "activeContainerId").toString();
     call(selfTest, "archiveContainerConfirmed", t7cid, {}, 1);
     bool t7sawAsk = false;
-    const bool t7done = waitUntil([&] {
-        if (phase() == QLatin1String("adjudicate"))
-            t7sawAsk = true;
-        return phase() == QLatin1String("idle") && archived(t7cid);
-    }, 8000);
+    const bool t7done = waitUntil(
+        [&] {
+            if (phase() == QLatin1String("adjudicate")) t7sawAsk = true;
+            return phase() == QLatin1String("idle") && archived(t7cid);
+        },
+        8000);
     check(t7done && !t7sawAsk,
           "TERMINATE：confirmed 归档——在跑会话跳过询问相直接归档（无双重确认）");
 
@@ -258,19 +275,18 @@ int runTerminate(QQuickItem *selfTest)
 // 逐字对齐。探针面：镜像页的频道按地址 <captainId>/<runId> 登记（sheet id 去
 // kind 前缀），活态来自频道收到的 channel.state（data.live），名册剧本经 captain
 // 频道 send()。Makefile 恒以 offscreen 跑本组（不弹用户窗口：断言全在模型/频道层）
-int runSubsession(QQuickWindow *window, QQuickItem *selfTest)
-{
+int runSubsession(QQuickWindow *window, QQuickItem *selfTest) {
     using steer::plugin::SidecarChannel;
     using steer::plugin::SidecarProcess;
 
     // 后端换成脚本化假后端（subagents: / subagent-fail: 剧本 + 最小镜像面）；进程
     // 尚未拉起，路径在首次冷启前定下即可
-    qputenv("STEER_PI_HARNESS",
-            QByteArrayLiteral(STEER_SOURCE_DIR) + QByteArrayLiteral("/script/scripted-pi-harness.mjs"));
+    qputenv("STEER_PI_HARNESS", QByteArrayLiteral(STEER_SOURCE_DIR) +
+                                    QByteArrayLiteral("/script/scripted-pi-harness.mjs"));
     qputenv("STEER_SCRIPT_DELAY_MS", QByteArrayLiteral("10"));
 
-    SidecarProcess *process = qobject_cast<SidecarProcess *>(
-        call(selfTest, "piLink").value<QObject *>());
+    SidecarProcess *process =
+        qobject_cast<SidecarProcess *>(call(selfTest, "piLink").value<QObject *>());
     const QString stateRoot = qEnvironmentVariable("STEER_STATE_ROOT");
     const QString captainId = QStringLiteral("cap-sub");
     const QString captainSheet = QStringLiteral("session:cap-sub");
@@ -287,8 +303,7 @@ int runSubsession(QQuickWindow *window, QQuickItem *selfTest)
     auto groupOf = [&](const QString &sid) {
         QJsonObject found;
         std::function<void(const QJsonObject &)> walk = [&](const QJsonObject &node) {
-            if (!found.isEmpty())
-                return;
+            if (!found.isEmpty()) return;
             if (node.value(QLatin1String("type")).toString() == QLatin1String("tabs")) {
                 const QJsonArray sheets = node.value(QLatin1String("sheets")).toArray();
                 for (const QJsonValue &v : sheets)
@@ -305,15 +320,20 @@ int runSubsession(QQuickWindow *window, QQuickItem *selfTest)
     };
     auto activeIndexIn = [&](const QString &nid) {
         return QJsonDocument::fromJson(call(selfTest, "activeMapJson").toString().toUtf8())
-            .object().value(nid).toInt(-1);
+            .object()
+            .value(nid)
+            .toInt(-1);
     };
     auto openSheetCount = [&]() -> int {
-        return static_cast<int>(QJsonDocument::fromJson(
-                   call(selfTest, "openSheetIdsJson").toString().toUtf8()).array().size());
+        return static_cast<int>(
+            QJsonDocument::fromJson(call(selfTest, "openSheetIdsJson").toString().toUtf8())
+                .array()
+                .size());
     };
     auto statusOf = [&](const QString &sid) {
         return QJsonDocument::fromJson(
-                   call(selfTest, "sheetStatusJson", sid, {}, 1).toString().toUtf8()).object();
+                   call(selfTest, "sheetStatusJson", sid, {}, 1).toString().toUtf8())
+            .object();
     };
     auto isReadOnly = [&](const QString &sid) {
         return call(selfTest, "sheetReadOnly", sid, {}, 1).toBool();
@@ -326,21 +346,23 @@ int runSubsession(QQuickWindow *window, QQuickItem *selfTest)
     // SUB0. 夹具：captain 会话页（id 写实，镜像地址据此拼）
     call(selfTest, "setupSessionId", captainSheet, {}, 1);
     const QPointer<SidecarChannel> captainChannel = waitChannel(process, captainId, 25000);
-    const bool captainReady = captainChannel && waitChannelEstablished(captainChannel, 25000)
-        && process->running();
+    const bool captainReady =
+        captainChannel && waitChannelEstablished(captainChannel, 25000) && process->running();
     check(captainReady, "SUBSESSION 夹具：captain 会话页就位（频道登记、后端在跑）");
     const QString cid = call(selfTest, "activeContainerId").toString();
     check(!cid.isEmpty() && captainChannel && !isReadOnly(captainSheet),
           "SUBSESSION 夹具：容器已开；回归——session kind 的 surface readOnly=false");
 
     // SUB1. kind 注册逐字段
-    const QJsonObject spec = QJsonDocument::fromJson(
-        call(selfTest, "sheetSpecJson", QStringLiteral("subsession"), {}, 1)
-            .toString().toUtf8()).object();
-    check(spec.value(QLatin1String("hosting")).toString() == QLatin1String("web-app")
-              && spec.value(QLatin1String("restore")).toString() == QLatin1String("never")
-              && spec.value(QLatin1String("termination")).toString() == QLatin1String("graceful")
-              && spec.value(QLatin1String("graceMs")).toInt() == 2000,
+    const QJsonObject spec =
+        QJsonDocument::fromJson(call(selfTest, "sheetSpecJson", QStringLiteral("subsession"), {}, 1)
+                                    .toString()
+                                    .toUtf8())
+            .object();
+    check(spec.value(QLatin1String("hosting")).toString() == QLatin1String("web-app") &&
+              spec.value(QLatin1String("restore")).toString() == QLatin1String("never") &&
+              spec.value(QLatin1String("termination")).toString() == QLatin1String("graceful") &&
+              spec.value(QLatin1String("graceMs")).toInt() == 2000,
           "注册：web-app 承载 / restore never / graceful(2000)");
     // 只读旗标只有一个来源：manifest 的 surface readOnly（SheetRegistry.spec 就是
     // AppRegistry.surfaceSpec 的转发）——通用 sheet 的三条只读规则全由它派生
@@ -349,21 +371,21 @@ int runSubsession(QQuickWindow *window, QQuickItem *selfTest)
 
     // SUB1b. kindSpecs 裸直取守卫：web/subsession 恒有 base/glyph（评审 th_PVERGC——
     // manifest 驱动后声明可缺项，ShellStore.qml 直取点不得裸奔）
-    const QJsonObject ks = QJsonDocument::fromJson(
-        call(selfTest, "kindSpecsGuardJson").toString().toUtf8()).object();
+    const QJsonObject ks =
+        QJsonDocument::fromJson(call(selfTest, "kindSpecsGuardJson").toString().toUtf8()).object();
     const QJsonObject ksWeb = ks.value(QLatin1String("web")).toObject();
     const QJsonObject ksSub = ks.value(QLatin1String("subsession")).toObject();
-    check(!ksWeb.value(QLatin1String("base")).toString().isEmpty()
-              && !ksWeb.value(QLatin1String("glyph")).toString().isEmpty()
-              && !ksSub.value(QLatin1String("base")).toString().isEmpty()
-              && !ksSub.value(QLatin1String("glyph")).toString().isEmpty(),
+    check(!ksWeb.value(QLatin1String("base")).toString().isEmpty() &&
+              !ksWeb.value(QLatin1String("glyph")).toString().isEmpty() &&
+              !ksSub.value(QLatin1String("base")).toString().isEmpty() &&
+              !ksSub.value(QLatin1String("glyph")).toString().isEmpty(),
           "kindSpecs 守卫：web/subsession 恒有 base/glyph（裸直取不裸奔）");
 
     // SUB2. 开页签：id 即镜像地址、kind、落点容器、频道按地址登记
     const QString openedId = call3(selfTest, "openSubsessionSheet", captainId,
-                                   QStringLiteral("run-x"), QStringLiteral("探勘")).toString();
-    check(openedId == subId,
-          "开页签：sheetId 就是镜像地址 subsession:<captainId>/<runId>");
+                                   QStringLiteral("run-x"), QStringLiteral("探勘"))
+                                 .toString();
+    check(openedId == subId, "开页签：sheetId 就是镜像地址 subsession:<captainId>/<runId>");
     check(call(selfTest, "sheetKind", subId, {}, 1).toString() == QLatin1String("subsession"),
           "开页签：kind subsession 登记（handle）");
     check(call(selfTest, "sheetContainerId", subId, {}, 1).toString() == cid,
@@ -376,17 +398,17 @@ int runSubsession(QQuickWindow *window, QQuickItem *selfTest)
     check(!subChannel.isNull(),
           "开页签：频道按镜像地址 <captainId>/<runId> 登记（地址 = sheet id 去 kind 前缀）");
     check(isReadOnly(subId),
-          "只读面：sheet 的 readOnly 旗标读的是 manifest 的 surface readOnly（页面从自己的后端读同一事实）");
+          "只读面：sheet 的 readOnly 旗标读的是 manifest 的 surface "
+          "readOnly（页面从自己的后端读同一事实）");
     // 落点：captain 那个 tabs 组的尾位并被激活
     const QJsonObject captainGroup = groupOf(captainSheet);
     const QJsonArray groupSheets = captainGroup.value(QLatin1String("sheets")).toArray();
     const QString groupNid = captainGroup.value(QLatin1String("nid")).toString();
     int subIdx = -1;
     for (int i = 0; i < groupSheets.size(); i++)
-        if (groupSheets.at(i).toString() == subId)
-            subIdx = i;
-    check(subIdx == groupSheets.size() - 1 && subIdx >= 1 && !groupNid.isEmpty()
-              && activeIndexIn(groupNid) == subIdx,
+        if (groupSheets.at(i).toString() == subId) subIdx = i;
+    check(subIdx == groupSheets.size() - 1 && subIdx >= 1 && !groupNid.isEmpty() &&
+              activeIndexIn(groupNid) == subIdx,
           "开页签：追加在 captain 那一组并激活它");
     check(call(selfTest, "hasOpenSheet", subId, {}, 1).toBool(),
           "开页签：常驻 body 层登记（openSheetsModel）");
@@ -395,10 +417,11 @@ int runSubsession(QQuickWindow *window, QQuickItem *selfTest)
     const int countBefore = openSheetCount();
     // 先切回 captain 页签，再请同一条 run：应聚焦回已有页签而不新建
     call(selfTest, "activateTab", groupNid, 0, 2);
-    const QString again = call3(selfTest, "openSubsessionSheet", captainId,
-                                QStringLiteral("run-x"), QStringLiteral("改名")).toString();
-    const bool refocused = again == subId && openSheetCount() == countBefore
-        && activeIndexIn(groupNid) == subIdx;
+    const QString again = call3(selfTest, "openSubsessionSheet", captainId, QStringLiteral("run-x"),
+                                QStringLiteral("改名"))
+                              .toString();
+    const bool refocused =
+        again == subId && openSheetCount() == countBefore && activeIndexIn(groupNid) == subIdx;
     check(refocused, "幂等：重复开同一条 run 不新建页签，激活回它");
     check(call(selfTest, "sheetTitle", subId, {}, 1).toString() == QStringLiteral("改名"),
           "幂等：最新非空 title 覆盖（写侧语义）");
@@ -410,77 +433,80 @@ int runSubsession(QQuickWindow *window, QQuickItem *selfTest)
 
     // SUB4. 非法入参：零登记、不切容器
     const int countBeforeBad = openSheetCount();
-    struct BadCase { const char *captain; const char *run; };
+    struct BadCase {
+        const char *captain;
+        const char *run;
+    };
     const QList<BadCase> badCases{
-        {"", "run-bad"},
-        {"cap-sub", ""},
-        {"cap:sub", "run-bad"},
-        {"cap-sub", "run/bad"},
-        {"cap sub", "run-bad"},
-        {".", "run-bad"},
+        {"", "run-bad"},        {"cap-sub", ""},        {"cap:sub", "run-bad"},
+        {"cap-sub", "run/bad"}, {"cap sub", "run-bad"}, {".", "run-bad"},
     };
     bool allRejected = true;
     for (const BadCase &badCase : badCases) {
-        const QString got = call3(selfTest, "openSubsessionSheet",
-                                  QString::fromUtf8(badCase.captain),
-                                  QString::fromUtf8(badCase.run),
-                                  QStringLiteral("非法")).toString();
+        const QString got =
+            call3(selfTest, "openSubsessionSheet", QString::fromUtf8(badCase.captain),
+                  QString::fromUtf8(badCase.run), QStringLiteral("非法"))
+                .toString();
         if (!got.isEmpty()) {
             allRejected = false;
-            qDebug().noquote() << "    [SUB4 诊断] 未拒的入参对：" << badCase.captain
-                               << badCase.run << "→" << got;
+            qDebug().noquote() << "    [SUB4 诊断] 未拒的入参对：" << badCase.captain << badCase.run
+                               << "→" << got;
         }
     }
     // 段合法但查不到 captain 归属容器：同样拒（不回退活动容器、不新建）
     const QString orphan = call3(selfTest, "openSubsessionSheet", QStringLiteral("ghost-captain"),
-                                 QStringLiteral("run-y"), QStringLiteral("无主")).toString();
+                                 QStringLiteral("run-y"), QStringLiteral("无主"))
+                               .toString();
     pump(60);
-    check(allRejected && orphan.isEmpty()
-              && openSheetCount() == countBeforeBad
-              && call(selfTest, "activeContainerId").toString() == cid
-              && process->findChannel(QStringLiteral("cap:sub/run-bad")) == nullptr,
+    check(allRejected && orphan.isEmpty() && openSheetCount() == countBeforeBad &&
+              call(selfTest, "activeContainerId").toString() == cid &&
+              process->findChannel(QStringLiteral("cap:sub/run-bad")) == nullptr,
           "非法入参（空 / 含 : / 含 / / 含空白 / . 段 / 无主 captain）：返回 \"\" 且零登记");
 
     // SUB5. body 就位与只读面：WebChannel 登记形状（channel / sheet / shell——pi 声明
     // 了 shell.* 能力，与 session 页同形）、视图地址（manifest 的 webApp.entry，不带
     // hash：页面从频道的 address 知道自己是谁，桥才是地址）
     QPointer<QQuickItem> subBody;
-    const bool subBodyReady = waitUntil([&] {
-        subBody = findSheetBody(window, QStringLiteral("webAppSheet"), subId);
-        return subBody != nullptr;
-    }, 10000);
+    const bool subBodyReady = waitUntil(
+        [&] {
+            subBody = findSheetBody(window, QStringLiteral("webAppSheet"), subId);
+            return subBody != nullptr;
+        },
+        10000);
     QStringList subChannels;
     if (subBodyReady) {
-        const QJsonArray ids = QJsonDocument::fromJson(
-            call(subBody, "registeredChannelIds").toString().toUtf8()).array();
-        for (const QJsonValue &v : ids)
-            subChannels << v.toString();
+        const QJsonArray ids =
+            QJsonDocument::fromJson(call(subBody, "registeredChannelIds").toString().toUtf8())
+                .array();
+        for (const QJsonValue &v : ids) subChannels << v.toString();
     }
     QQuickItem *subWebView = subBody ? findItem(subBody, QStringLiteral("webAppWebView")) : nullptr;
     const QString entry = subBody ? subBody->property("entry").toString() : QString();
     const QUrl wantUrl(entry);
-    const bool urlOk = subWebView && !entry.isEmpty()
-        && waitUntil([&] { return subWebView->property("url").toUrl() == wantUrl; });
+    const bool urlOk = subWebView && !entry.isEmpty() &&
+                       waitUntil([&] { return subWebView->property("url").toUrl() == wantUrl; });
     if (!urlOk)
         qDebug().noquote() << "    [SUB5 诊断] 实际地址："
                            << (subWebView ? subWebView->property("url").toUrl().toString()
                                           : QStringLiteral("<无视图>"))
                            << "期望：" << wantUrl.toString();
-    check(subBodyReady && subChannels == QStringList{QLatin1String("channel"), QLatin1String("sheet"),
-                                                     QLatin1String("shell")},
-          "只读面：subsession 页的 WebChannel 登记 channel、sheet 与 shell（pi 声明了 shell.* 能力）");
+    check(
+        subBodyReady && subChannels == QStringList{QLatin1String("channel"), QLatin1String("sheet"),
+                                                   QLatin1String("shell")},
+        "只读面：subsession 页的 WebChannel 登记 channel、sheet 与 shell（pi 声明了 shell.* "
+        "能力）");
     check(urlOk && !wantUrl.hasFragment(),
           "只读面：视图地址是 manifest 的 webApp.entry，不带 hash（桥才是地址）");
 
     // SUB6. restore never 的落盘滤除（照 TS4：读磁盘文件，不信内存布局）
-    pump(150);   // 开页签已 flushPersist，让写盘事件落定
+    pump(150);  // 开页签已 flushPersist，让写盘事件落定
     const QByteArray persistedRaw =
         call(selfTest, "persistedLayoutJson", cid, {}, 1).toString().toUtf8();
     const QJsonObject persisted = QJsonDocument::fromJson(persistedRaw).object();
-    check(persisted.value(QLatin1String("v")).toInt() == 1
-              && !persisted.value(QLatin1String("sheets")).toObject().contains(subId)
-              && persisted.value(QLatin1String("sheets")).toObject().contains(captainSheet)
-              && !persistedRaw.contains(subId.toUtf8()),
+    check(persisted.value(QLatin1String("v")).toInt() == 1 &&
+              !persisted.value(QLatin1String("sheets")).toObject().contains(subId) &&
+              persisted.value(QLatin1String("sheets")).toObject().contains(captainSheet) &&
+              !persistedRaw.contains(subId.toUtf8()),
           "restore never：落盘投影不含 subsession 描述符（captain 描述符照在）");
 
     // SUB7. 名册事实与只读活态：经 captain 频道跑 subagents: 剧本（captain 自己的
@@ -492,32 +518,38 @@ int runSubsession(QQuickWindow *window, QQuickItem *selfTest)
     const QString busyId = QStringLiteral("subsession:cap-sub/%1").arg(runningRun);
     if (captainChannel)
         captainChannel->send(paper(QStringLiteral("7001"), QStringLiteral("prompt"),
-                                    QStringLiteral(",\"message\":\"subagents:派个活\"")));
-    const bool rosterSeeded = captainRec.waitPaper([](const QJsonObject &o) {
-        return o.value(QLatin1String("type")).toString() == QLatin1String("agent_settled");
-    }, 0, 15000);
-    const QString busyOpened = call3(selfTest, "openSubsessionSheet", captainId, runningRun,
-                                     QStringLiteral("在飞")).toString();
+                                   QStringLiteral(",\"message\":\"subagents:派个活\"")));
+    const bool rosterSeeded = captainRec.waitPaper(
+        [](const QJsonObject &o) {
+            return o.value(QLatin1String("type")).toString() == QLatin1String("agent_settled");
+        },
+        0, 15000);
+    const QString busyOpened =
+        call3(selfTest, "openSubsessionSheet", captainId, runningRun, QStringLiteral("在飞"))
+            .toString();
     const QPointer<SidecarChannel> busyChannel = waitChannel(process, busyAddr);
     ChannelRecorder busyRec(busyChannel, selfTest);
-    const bool busyAttached = rosterSeeded && busyOpened == busyId
-        && waitChannelEstablished(busyChannel, 10000);
+    const bool busyAttached =
+        rosterSeeded && busyOpened == busyId && waitChannelEstablished(busyChannel, 10000);
     // 镜像 open 不带 loading、不发 Pi 事件行：活态只来自 channel.state（data.live）
-    const bool runningSeen = busyAttached && waitUntil([&] {
-        const QVariantMap live = liveOf(busyChannel);
-        return busyChannel->state() == QLatin1String("running")
-            && live.value(QLatin1String("running")).toBool()
-            && live.value(QLatin1String("turnRunning")).toBool();
-    }, 10000);
+    const bool runningSeen =
+        busyAttached && waitUntil(
+                            [&] {
+                                const QVariantMap live = liveOf(busyChannel);
+                                return busyChannel->state() == QLatin1String("running") &&
+                                       live.value(QLatin1String("running")).toBool() &&
+                                       live.value(QLatin1String("turnRunning")).toBool();
+                            },
+                            10000);
     const QJsonObject busyStatus = statusOf(busyId);
-    check(busyAttached && runningSeen && busyStatus.value(QLatin1String("busy")).toBool()
-              && !busyStatus.value(QLatin1String("unread")).toBool()
-              && !busyStatus.value(QLatin1String("failed")).toBool(),
+    check(busyAttached && runningSeen && busyStatus.value(QLatin1String("busy")).toBool() &&
+              !busyStatus.value(QLatin1String("unread")).toBool() &&
+              !busyStatus.value(QLatin1String("failed")).toBool(),
           "活态只读：镜像 running=true 亮 busy，未读与红点都不亮");
     const QVariantMap busyLive = liveOf(busyChannel);
-    check(runningSeen && busyLive.value(QLatin1String("pendingAskCount")).toInt() == 0
-              && busyLive.value(QLatin1String("subagentRunning")).toBool() == false
-              && busyChannel && !busyChannel->stateData().contains(QLatin1String("boot")),
+    check(runningSeen && busyLive.value(QLatin1String("pendingAskCount")).toInt() == 0 &&
+              busyLive.value(QLatin1String("subagentRunning")).toBool() == false && busyChannel &&
+              !busyChannel->stateData().contains(QLatin1String("boot")),
           "活态只读：pendingAskCount 恒 0、subagentRunning 恒 false、不发 progress");
 
     // 镜像面只读：get_entries 回原样 Pi 条目，get_state 回 readOnly: true（页面据此
@@ -525,9 +557,9 @@ int runSubsession(QQuickWindow *window, QQuickItem *selfTest)
     if (busyChannel)
         busyChannel->send(paper(QStringLiteral("7002"), QStringLiteral("get_entries")));
     const bool entriesOk = busyRec.waitPaper([](const QJsonObject &o) {
-        return o.value(QLatin1String("id")).toString() == QLatin1String("selftest-7002")
-            && o.value(QLatin1String("command")).toString() == QLatin1String("get_entries")
-            && o.value(QLatin1String("success")).toBool();
+        return o.value(QLatin1String("id")).toString() == QLatin1String("selftest-7002") &&
+               o.value(QLatin1String("command")).toString() == QLatin1String("get_entries") &&
+               o.value(QLatin1String("success")).toBool();
     });
     QJsonObject entriesData;
     for (const QJsonObject &o : busyRec.papers())
@@ -536,21 +568,25 @@ int runSubsession(QQuickWindow *window, QQuickItem *selfTest)
     const QJsonArray entryRows = entriesData.value(QLatin1String("entries")).toArray();
     check(entriesOk && !entryRows.isEmpty() && entriesData.contains(QLatin1String("leafId")),
           "只读桥面：镜像的 get_entries 回原样 Pi 会话条目（转录可读）");
-    if (busyChannel)
-        busyChannel->send(paper(QStringLiteral("7009"), QStringLiteral("get_state")));
+    if (busyChannel) busyChannel->send(paper(QStringLiteral("7009"), QStringLiteral("get_state")));
     const bool readOnlyStamped = busyRec.waitPaper([](const QJsonObject &o) {
-        return o.value(QLatin1String("id")).toString() == QLatin1String("selftest-7009")
-            && o.value(QLatin1String("command")).toString() == QLatin1String("get_state")
-            && o.value(QLatin1String("success")).toBool()
-            && o.value(QLatin1String("data")).toObject().value(QLatin1String("readOnly")).toBool() == true;
+        return o.value(QLatin1String("id")).toString() == QLatin1String("selftest-7009") &&
+               o.value(QLatin1String("command")).toString() == QLatin1String("get_state") &&
+               o.value(QLatin1String("success")).toBool() &&
+               o.value(QLatin1String("data"))
+                       .toObject()
+                       .value(QLatin1String("readOnly"))
+                       .toBool() == true;
     });
-    check(readOnlyStamped, "只读面：镜像的 get_state 回 readOnly: true（页面据此走只读形态，与 sheet 旗标同源事实）");
+    check(
+        readOnlyStamped,
+        "只读面：镜像的 get_state 回 readOnly: true（页面据此走只读形态，与 sheet 旗标同源事实）");
     if (busyChannel)
         busyChannel->send(paper(QStringLiteral("7003"), QStringLiteral("prompt"),
-                                    QStringLiteral(",\"message\":\"改一下\"")));
+                                QStringLiteral(",\"message\":\"改一下\"")));
     const bool writeRejected = busyRec.waitPaper([](const QJsonObject &o) {
-        return o.value(QLatin1String("id")).toString() == QLatin1String("selftest-7003")
-            && o.value(QLatin1String("success")).toBool() == false;
+        return o.value(QLatin1String("id")).toString() == QLatin1String("selftest-7003") &&
+               o.value(QLatin1String("success")).toBool() == false;
     });
     QString writeError;
     for (const QJsonObject &o : busyRec.papers())
@@ -562,14 +598,16 @@ int runSubsession(QQuickWindow *window, QQuickItem *selfTest)
     // 只读页的 turn 沿：把镜像页签藏起来（切回 captain 页签）再让那条 run 落定。
     // 普通会话页在这一步会留下未读；只读页不置 unread（User 定案「纯只读」的连带面）
     QPointer<QQuickItem> busyBody;
-    const bool busyBodyReady = waitUntil([&] {
-        busyBody = findSheetBody(window, QStringLiteral("webAppSheet"), busyId);
-        return busyBody != nullptr;
-    }, 10000);
+    const bool busyBodyReady = waitUntil(
+        [&] {
+            busyBody = findSheetBody(window, QStringLiteral("webAppSheet"), busyId);
+            return busyBody != nullptr;
+        },
+        10000);
     call(selfTest, "activateTab", groupNid, 0, 2);
-    const bool hidden = busyBodyReady && waitUntil([&] {
-        return busyBody && !busyBody->property("visibleActive").toBool();
-    }, 5000);
+    const bool hidden =
+        busyBodyReady &&
+        waitUntil([&] { return busyBody && !busyBody->property("visibleActive").toBool(); }, 5000);
     if (captainChannel) {
         captainChannel->send(paper(QStringLiteral("7004"), QStringLiteral("_zu/subagents/abort"),
                                    QStringLiteral(",\"runId\":\"%1\"").arg(runningRun)));
@@ -577,16 +615,18 @@ int runSubsession(QQuickWindow *window, QQuickItem *selfTest)
         // runner 返回时 settle），镜像心跳随之转到空闲——这就是 turn 收尾沿
         captainChannel->send(paper(QStringLiteral("7005"), QStringLiteral("_zu/subagents/list")));
     }
-    const bool settledSeen = waitUntil([&] {
-        const QVariantMap live = liveOf(busyChannel);
-        return busyChannel && busyChannel->state() != QLatin1String("running")
-            && live.value(QLatin1String("running")).toBool() == false
-            && live.value(QLatin1String("turnRunning")).toBool() == false;
-    }, 10000);
+    const bool settledSeen = waitUntil(
+        [&] {
+            const QVariantMap live = liveOf(busyChannel);
+            return busyChannel && busyChannel->state() != QLatin1String("running") &&
+                   live.value(QLatin1String("running")).toBool() == false &&
+                   live.value(QLatin1String("turnRunning")).toBool() == false;
+        },
+        10000);
     const QJsonObject settledStatus = statusOf(busyId);
-    check(hidden && settledSeen && !settledStatus.value(QLatin1String("busy")).toBool()
-              && !settledStatus.value(QLatin1String("unread")).toBool()
-              && !settledStatus.value(QLatin1String("failed")).toBool(),
+    check(hidden && settledSeen && !settledStatus.value(QLatin1String("busy")).toBool() &&
+              !settledStatus.value(QLatin1String("unread")).toBool() &&
+              !settledStatus.value(QLatin1String("failed")).toBool(),
           "活态只读：隐藏态的 turn 收尾沿不置未读（普通会话页在此会留 unread）");
 
     // SUB7+. 失败行的红点（补 B2 §4 的断言缺口）：subagent-fail: 剧本往同一份名册
@@ -600,37 +640,43 @@ int runSubsession(QQuickWindow *window, QQuickItem *selfTest)
     auto countSettled = [&] {
         int n = 0;
         for (const QJsonObject &o : captainRec.papers())
-            if (o.value(QLatin1String("type")).toString() == QLatin1String("agent_settled"))
-                n++;
+            if (o.value(QLatin1String("type")).toString() == QLatin1String("agent_settled")) n++;
         return n;
     };
     const int settledBeforeFail = countSettled();
     if (captainChannel)
         captainChannel->send(paper(QStringLiteral("7006"), QStringLiteral("prompt"),
-                                    QStringLiteral(",\"message\":\"subagent-fail:看看失败行\"")));
+                                   QStringLiteral(",\"message\":\"subagent-fail:看看失败行\"")));
     const bool failSeeded = waitUntil([&] { return countSettled() > settledBeforeFail; }, 15000);
-    const QString failOpened = call3(selfTest, "openSubsessionSheet", captainId, failedRun,
-                                     QStringLiteral("失败")).toString();
+    const QString failOpened =
+        call3(selfTest, "openSubsessionSheet", captainId, failedRun, QStringLiteral("失败"))
+            .toString();
     const QPointer<SidecarChannel> failChannel = waitChannel(process, failedAddr);
-    const bool failAttached = failSeeded && failOpened == failedId
-        && waitChannelEstablished(failChannel, 10000);
-    const bool failSeen = failAttached && waitUntil([&] {
-        const QVariantMap live = liveOf(failChannel);
-        return failChannel && failChannel->state() == QLatin1String("error")
-            && live.value(QLatin1String("lastTurnFailed")).toBool()
-            && live.value(QLatin1String("running")).toBool() == false;
-    }, 10000);
+    const bool failAttached =
+        failSeeded && failOpened == failedId && waitChannelEstablished(failChannel, 10000);
+    const bool failSeen =
+        failAttached && waitUntil(
+                            [&] {
+                                const QVariantMap live = liveOf(failChannel);
+                                return failChannel &&
+                                       failChannel->state() == QLatin1String("error") &&
+                                       live.value(QLatin1String("lastTurnFailed")).toBool() &&
+                                       live.value(QLatin1String("running")).toBool() == false;
+                            },
+                            10000);
     const QJsonObject failStatus = statusOf(failedId);
-    check(failSeen && failStatus.value(QLatin1String("failed")).toBool()
-              && !failStatus.value(QLatin1String("busy")).toBool()
-              && !failStatus.value(QLatin1String("unread")).toBool(),
+    check(failSeen && failStatus.value(QLatin1String("failed")).toBool() &&
+              !failStatus.value(QLatin1String("busy")).toBool() &&
+              !failStatus.value(QLatin1String("unread")).toBool(),
           "活态只读：失败行的页签亮红点（lastTurnFailed），busy 与未读都不亮");
     // 收掉这条页签：SUB8 的断言只该看着 subId 那一条的终止链
     call(selfTest, "closeSheet", failedId, {}, 1);
-    const bool failClosed = waitUntil([&] {
-        return !call(selfTest, "hasOpenSheet", failedId, {}, 1).toBool()
-            && process->findChannel(failedAddr) == nullptr;
-    }, 12000);
+    const bool failClosed = waitUntil(
+        [&] {
+            return !call(selfTest, "hasOpenSheet", failedId, {}, 1).toBool() &&
+                   process->findChannel(failedAddr) == nullptr;
+        },
+        12000);
     pump(200);
     check(failClosed, "关闭失败行页签：终态行不在飞，同样只释镜像表项（不打扰用户）");
 
@@ -642,23 +688,26 @@ int runSubsession(QQuickWindow *window, QQuickItem *selfTest)
     ChannelRecorder subRec(subChannel, selfTest);
     bool askedUser = false;
     call(selfTest, "closeSheet", subId, {}, 1);
-    const bool subClosed = waitUntil([&] {
-        if (call(selfTest, "drainPhase").toString() == QLatin1String("adjudicate"))
-            askedUser = true;
-        return !call(selfTest, "hasOpenSheet", subId, {}, 1).toBool();
-    }, 12000);
+    const bool subClosed = waitUntil(
+        [&] {
+            if (call(selfTest, "drainPhase").toString() == QLatin1String("adjudicate"))
+                askedUser = true;
+            return !call(selfTest, "hasOpenSheet", subId, {}, 1).toBool();
+        },
+        12000);
     const bool closedBeforeRemove = subRec.closed();
-    pump(300);   // 收口后续应答落定，缺席断言才有意义
+    pump(300);  // 收口后续应答落定，缺席断言才有意义
     const QString harnessLog = process->stderrTail();
     const bool closeReplyOk = harnessLog.contains(QStringLiteral("[mux] close cap-sub/run-x"));
     const bool captainClosed = harnessLog.contains(QStringLiteral("[mux] close cap-sub，"));
     check(subClosed && closedBeforeRemove && closeReplyOk && !askedUser,
           "终止：只读页签 needsTime→proceed→close 应答→closed→done（不问用户、不读状态）");
-    check(!captainClosed && captainChannel && process->findChannel(captainId) == captainChannel.data()
-              && captainChannel->established() && !isReadOnly(captainSheet),
+    check(!captainClosed && captainChannel &&
+              process->findChannel(captainId) == captainChannel.data() &&
+              captainChannel->established() && !isReadOnly(captainSheet),
           "终止：只释放镜像表项——后端从未收到 captain 的 close，captain 的频道仍在");
-    check(waitUntil([&] { return process->findChannel(subAddr) == nullptr; }, 5000)
-              && !call(selfTest, "hasOpenSheet", subId, {}, 1).toBool(),
+    check(waitUntil([&] { return process->findChannel(subAddr) == nullptr; }, 5000) &&
+              !call(selfTest, "hasOpenSheet", subId, {}, 1).toBool(),
           "终止：页签摘除、镜像频道从进程句柄注销（订阅不挂到进程退出）");
 
     // SUB8b. 「不读状态」的钉子（sheet-termination-protocol.md §5.2）：在跑的只读
@@ -668,41 +717,59 @@ int runSubsession(QQuickWindow *window, QQuickItem *selfTest)
     // 若读了状态就会进询问相
     const int dispatchMark = static_cast<int>(captainRec.papers().size());
     if (captainChannel) {
-        captainChannel->send(paper(QStringLiteral("7010"), QStringLiteral("_zu/subagents/dispatch"),
-                                   QStringLiteral(",\"agent\":\"scout\",\"task\":\"在飞的 queued 行\"")));
+        captainChannel->send(
+            paper(QStringLiteral("7010"), QStringLiteral("_zu/subagents/dispatch"),
+                  QStringLiteral(",\"agent\":\"scout\",\"task\":\"在飞的 queued 行\"")));
     }
-    const bool dispatched = captainRec.waitPaper([&](const QJsonObject &o) {
-        return o.value(QLatin1String("id")).toString() == QLatin1String("selftest-7010")
-            && o.value(QLatin1String("success")).toBool()
-            && o.value(QLatin1String("data")).toObject().value(QLatin1String("run")).toObject()
-                   .value(QLatin1String("runId")).toString().startsWith(QLatin1String("run-selftest-"));
-    }, dispatchMark);
+    const bool dispatched = captainRec.waitPaper(
+        [&](const QJsonObject &o) {
+            return o.value(QLatin1String("id")).toString() == QLatin1String("selftest-7010") &&
+                   o.value(QLatin1String("success")).toBool() &&
+                   o.value(QLatin1String("data"))
+                       .toObject()
+                       .value(QLatin1String("run"))
+                       .toObject()
+                       .value(QLatin1String("runId"))
+                       .toString()
+                       .startsWith(QLatin1String("run-selftest-"));
+        },
+        dispatchMark);
     QString queuedRun;
     for (int i = dispatchMark; i < captainRec.papers().size(); i++) {
         const QJsonObject o = captainRec.papers().at(i);
         if (o.value(QLatin1String("id")).toString() == QLatin1String("selftest-7010"))
-            queuedRun = o.value(QLatin1String("data")).toObject().value(QLatin1String("run"))
-                            .toObject().value(QLatin1String("runId")).toString();
+            queuedRun = o.value(QLatin1String("data"))
+                            .toObject()
+                            .value(QLatin1String("run"))
+                            .toObject()
+                            .value(QLatin1String("runId"))
+                            .toString();
     }
     const QString queuedAddr = QStringLiteral("cap-sub/%1").arg(queuedRun);
     const QString queuedId = QStringLiteral("subsession:%1").arg(queuedAddr);
-    const QString queuedOpened = dispatched
-        ? call3(selfTest, "openSubsessionSheet", captainId, queuedRun, QStringLiteral("在飞")).toString()
-        : QString();
+    const QString queuedOpened = dispatched ? call3(selfTest, "openSubsessionSheet", captainId,
+                                                    queuedRun, QStringLiteral("在飞"))
+                                                  .toString()
+                                            : QString();
     const QPointer<SidecarChannel> queuedChannel = waitChannel(process, queuedAddr);
     ChannelRecorder queuedRec(queuedChannel, selfTest);
-    const bool queuedBusy = queuedOpened == queuedId && waitChannelEstablished(queuedChannel, 10000)
-        && waitUntil([&] {
-              return queuedChannel && queuedChannel->state() == QLatin1String("running")
-                  && statusOf(queuedId).value(QLatin1String("busy")).toBool();
-          }, 10000);
+    const bool queuedBusy =
+        queuedOpened == queuedId && waitChannelEstablished(queuedChannel, 10000) &&
+        waitUntil(
+            [&] {
+                return queuedChannel && queuedChannel->state() == QLatin1String("running") &&
+                       statusOf(queuedId).value(QLatin1String("busy")).toBool();
+            },
+            10000);
     bool queuedAsked = false;
     call(selfTest, "closeSheet", queuedId, {}, 1);
-    const bool queuedClosed = waitUntil([&] {
-        if (call(selfTest, "drainPhase").toString() == QLatin1String("adjudicate"))
-            queuedAsked = true;
-        return !call(selfTest, "hasOpenSheet", queuedId, {}, 1).toBool();
-    }, 12000);
+    const bool queuedClosed = waitUntil(
+        [&] {
+            if (call(selfTest, "drainPhase").toString() == QLatin1String("adjudicate"))
+                queuedAsked = true;
+            return !call(selfTest, "hasOpenSheet", queuedId, {}, 1).toBool();
+        },
+        12000);
     check(queuedBusy && queuedClosed && !queuedAsked && queuedRec.closed(),
           "终止：在跑的只读页签关闭同样不问用户——裁决不读状态（needsTime 直达）");
 
@@ -716,8 +783,7 @@ int runSubsession(QQuickWindow *window, QQuickItem *selfTest)
 // 桩探针仍由频道地址前缀驱动（boot- 在跑 / busy- 在跑 / fail- open 失败 /
 // neverclose- close 不应答）。T 组（STEER_SELFTEST_QUIT_OPEN=1）在最后一组末尾不关
 // 会话页，带着它走正常退出（quitWithSheetOpen）
-int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
-{
+int runPiGroups(QQuickWindow *window, QQuickItem *selfTest) {
     using steer::plugin::SidecarChannel;
     using steer::plugin::SidecarProcess;
 
@@ -726,8 +792,8 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
 
     // 进程句柄以 QML 引擎创建的那份插件单例为准（SidecarPlugin 的 QML_SINGLETON
     // 纪律），经 SelfTest 的 piLink() 探针取
-    SidecarProcess *process = qobject_cast<SidecarProcess *>(
-        call(selfTest, "piLink").value<QObject *>());
+    SidecarProcess *process =
+        qobject_cast<SidecarProcess *>(call(selfTest, "piLink").value<QObject *>());
     if (!process) {
         check(false, "P 组夹具：拿不到 Pi 的进程句柄（SidecarPlugin::instance）");
         return 1;
@@ -747,8 +813,8 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
 
     {
         // 桩进程懒启动，此刻指定未晚；路径用 CMake 注入的源码树路径拼出
-        const QByteArray stubPath = QByteArrayLiteral(STEER_SOURCE_DIR)
-            + QByteArrayLiteral("/script/stub-pi-harness.mjs");
+        const QByteArray stubPath =
+            QByteArrayLiteral(STEER_SOURCE_DIR) + QByteArrayLiteral("/script/stub-pi-harness.mjs");
         qputenv("STEER_PI_HARNESS", stubPath);
 
         // B1 夹具。登录 shell 固定用 zsh，ZDOTDIR 指向临时目录：登录 shell（-l）
@@ -759,15 +825,16 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
         qunsetenv("STEER_STATE_ROOT");
         qunsetenv("STEER_PI_AGENT_DIR");
         qputenv("SHELL", QByteArrayLiteral("/bin/zsh"));
-        const QString zdir = QDir::tempPath()
-            + QStringLiteral("/steer-selftest-zdotdir-%1").arg(QCoreApplication::applicationPid());
+        const QString zdir =
+            QDir::tempPath() +
+            QStringLiteral("/steer-selftest-zdotdir-%1").arg(QCoreApplication::applicationPid());
         QDir().mkpath(zdir);
         QDir().mkpath(zdir + QStringLiteral("/fixture-bin"));
         {
             QFile zprofile(zdir + QStringLiteral("/.zprofile"));
             if (zprofile.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-                zprofile.write(QStringLiteral(
-                                   "export PATH=\"%1:$PATH\"\n"
+                zprofile.write(
+                    QStringLiteral("export PATH=\"%1:$PATH\"\n"
                                    "export http_proxy=\"http://fixture-proxy:3128\"\n"
                                    "export ALL_PROXY=\"socks5://fixture-all-proxy:1080\"\n"
                                    // 代理名单之外的变量也要带过去：凭据就是这一类
@@ -781,73 +848,75 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
                                    // 这两个不该被登录环境改写（宿主自定键 / 不采信）
                                    "export STEER_STATE_DIR=\"/fixture/state-must-not-apply\"\n"
                                    "export XDG_RUNTIME_DIR=\"/fixture/xdg-must-not-apply\"\n")
-                                   .arg(zdir + QStringLiteral("/fixture-bin"))
-                                   .toUtf8());
+                        .arg(zdir + QStringLiteral("/fixture-bin"))
+                        .toUtf8());
             }
         }
         qputenv("ZDOTDIR", zdir.toUtf8());
         // 应用环境里的预置值：登录 shell 没有另外设置的变量保持应用的值
         //（https_proxy），两边都有的以登录 shell 为准（STEER_FIXTURE_BOTH）。
         // 代理名先清空，免得启动自检的终端里带着真代理混进来
-        for (const char *name : {"http_proxy", "https_proxy", "all_proxy", "no_proxy",
-                                 "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"})
+        for (const char *name : {"http_proxy", "https_proxy", "all_proxy", "no_proxy", "HTTP_PROXY",
+                                 "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"})
             qputenv(name, "");
         qputenv("https_proxy", "http://app-preset:8888");
         qputenv("STEER_FIXTURE_BOTH", "from-app");
 
-    // ---- Y. 不驱逐 × 快照回场：容器切换永不终止工作、永不卸载 body——
-    // 7 个容器（1 auto 会话 + 6 web）全部常驻；往返回场 web 页签 kind 不落
-    // 占位、会话频道持续登记（body 从未销毁，无需重新 open），未挂门的页签
-    // 不因回场误挂门
-    {
-        QString sessCid, sessSheet, webCid, webSheet;
-        for (int i = 0; i < 7; i++) {
-            if (i == 0)
-                call(selfTest, "setupSession");   // 容器 1：auto 会话
-            else
-                call(selfTest, "setupOneWeb");    // 容器 2~7：web
-            if (i == 0) {
-                sessCid = call(selfTest, "activeContainerId").toString();
-                sessSheet = layout(selfTest)["sheets"].toArray().at(0).toString();
-            } else if (i == 1) {
-                webCid = call(selfTest, "activeContainerId").toString();
-                webSheet = layout(selfTest)["sheets"].toArray().at(0).toString();
+        // ---- Y. 不驱逐 × 快照回场：容器切换永不终止工作、永不卸载 body——
+        // 7 个容器（1 auto 会话 + 6 web）全部常驻；往返回场 web 页签 kind 不落
+        // 占位、会话频道持续登记（body 从未销毁，无需重新 open），未挂门的页签
+        // 不因回场误挂门
+        {
+            QString sessCid, sessSheet, webCid, webSheet;
+            for (int i = 0; i < 7; i++) {
+                if (i == 0)
+                    call(selfTest, "setupSession");  // 容器 1：auto 会话
+                else
+                    call(selfTest, "setupOneWeb");  // 容器 2~7：web
+                if (i == 0) {
+                    sessCid = call(selfTest, "activeContainerId").toString();
+                    sessSheet = layout(selfTest)["sheets"].toArray().at(0).toString();
+                } else if (i == 1) {
+                    webCid = call(selfTest, "activeContainerId").toString();
+                    webSheet = layout(selfTest)["sheets"].toArray().at(0).toString();
+                }
             }
+            // 第 7 个容器入列后，前两个容器的 body 仍常驻（无逐出）
+            const bool kept = waitUntil([&] {
+                const QJsonArray openArr =
+                    QJsonDocument::fromJson(call(selfTest, "openSheetIdsJson").toString().toUtf8())
+                        .array();
+                return openArr.contains(sessSheet) && openArr.contains(webSheet);
+            });
+            check(kept, "Y 组夹具：7 容器，前两个容器 body 仍常驻（不驱逐）");
+            // 会话频道基线：记下实例指针，回场后断言同一实例（body 从未销毁的强证据）
+            const QString sessSid = sessSheet.mid(QStringLiteral("session:").size());
+            const QPointer<SidecarChannel> channelBefore = waitChannel(process, sessSid);
+            check(!channelBefore.isNull(), "Y 组夹具：会话频道已登记");
+            // 回场 1：web 页签句柄持续登记——kind 不落兜底占位、未挂门的不误挂
+            call(selfTest, "openContainerById", webCid, {}, 1);
+            const bool webBack = waitUntil([&] {
+                return call(selfTest, "sheetKind", webSheet, {}, 1).toString() ==
+                       QLatin1String("web");
+            });
+            check(webBack && call(selfTest, "sheetGated", webSheet, {}, 1) == QVariant(false),
+                  "不驱逐回场：web 句柄持续登记（kind 不落占位），未挂门的页签不误挂门");
+            // 回场 2：会话频道同一实例持续登记——body 从未销毁，频道无需重新登记
+            call(selfTest, "openContainerById", sessCid, {}, 1);
+            const bool sessKept =
+                !channelBefore.isNull() && process->findChannel(sessSid) == channelBefore.data();
+            check(sessKept, "不驱逐回场：会话频道同一实例持续登记（body 从未销毁）");
+            // 再往返一次：body 仍全部常驻
+            call(selfTest, "openContainerById", webCid, {}, 1);
+            call(selfTest, "openContainerById", sessCid, {}, 1);
+            const bool stillKept = waitUntil([&] {
+                const QJsonArray openArr =
+                    QJsonDocument::fromJson(call(selfTest, "openSheetIdsJson").toString().toUtf8())
+                        .array();
+                return openArr.contains(sessSheet) && openArr.contains(webSheet);
+            });
+            check(stillKept, "不驱逐：往返切换，body 仍全部常驻");
         }
-        // 第 7 个容器入列后，前两个容器的 body 仍常驻（无逐出）
-        const bool kept = waitUntil([&] {
-            const QJsonArray openArr = QJsonDocument::fromJson(
-                call(selfTest, "openSheetIdsJson").toString().toUtf8()).array();
-            return openArr.contains(sessSheet) && openArr.contains(webSheet);
-        });
-        check(kept, "Y 组夹具：7 容器，前两个容器 body 仍常驻（不驱逐）");
-        // 会话频道基线：记下实例指针，回场后断言同一实例（body 从未销毁的强证据）
-        const QString sessSid = sessSheet.mid(QStringLiteral("session:").size());
-        const QPointer<SidecarChannel> channelBefore = waitChannel(process, sessSid);
-        check(!channelBefore.isNull(), "Y 组夹具：会话频道已登记");
-        // 回场 1：web 页签句柄持续登记——kind 不落兜底占位、未挂门的不误挂
-        call(selfTest, "openContainerById", webCid, {}, 1);
-        const bool webBack = waitUntil([&] {
-            return call(selfTest, "sheetKind", webSheet, {}, 1).toString()
-                == QLatin1String("web");
-        });
-        check(webBack && call(selfTest, "sheetGated", webSheet, {}, 1) == QVariant(false),
-              "不驱逐回场：web 句柄持续登记（kind 不落占位），未挂门的页签不误挂门");
-        // 回场 2：会话频道同一实例持续登记——body 从未销毁，频道无需重新登记
-        call(selfTest, "openContainerById", sessCid, {}, 1);
-        const bool sessKept = !channelBefore.isNull()
-            && process->findChannel(sessSid) == channelBefore.data();
-        check(sessKept, "不驱逐回场：会话频道同一实例持续登记（body 从未销毁）");
-        // 再往返一次：body 仍全部常驻
-        call(selfTest, "openContainerById", webCid, {}, 1);
-        call(selfTest, "openContainerById", sessCid, {}, 1);
-        const bool stillKept = waitUntil([&] {
-            const QJsonArray openArr = QJsonDocument::fromJson(
-                call(selfTest, "openSheetIdsJson").toString().toUtf8()).array();
-            return openArr.contains(sessSheet) && openArr.contains(webSheet);
-        });
-        check(stillKept, "不驱逐：往返切换，body 仍全部常驻");
-    }
 
         // P0. auto 装载即建立会话：WebAppSheet 在 body 创建时直调 establish（幂等），
         // 不等视图加载。同组补一个 web 页签——新实例化页签自动激活，会话页随即
@@ -857,7 +926,8 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
         call(selfTest, "setupSession");
         const QString sid0 = layout(selfTest)["sheets"].toArray().at(0).toString();
         const QString piSid0 = sid0.startsWith(QLatin1String("session:"))
-                                   ? sid0.mid(QStringLiteral("session:").size()) : QString();
+                                   ? sid0.mid(QStringLiteral("session:").size())
+                                   : QString();
         const QPointer<SidecarChannel> channel0 = waitChannel(process, piSid0);
         call(selfTest, "addSheetTo", call(selfTest, "activeNid").toString(), QVariant(), 1);
         const bool bgEstablished = channel0 && waitChannelEstablished(channel0);
@@ -871,10 +941,12 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
         const QJsonObject sessRoot = layout(selfTest);
         const QString sheetId = sessRoot["sheets"].toArray().at(0).toString();
         const QString piSid = sheetId.startsWith(QLatin1String("session:"))
-                                  ? sheetId.mid(QStringLiteral("session:").size()) : QString();
-        check(sheetId.startsWith(QLatin1String("session:")) && piSid.size() == 36
-                  && call(selfTest, "sheetKind", sheetId, {}, 1).toString() == QLatin1String("session"),
-              "实例化 session：id 形如 session:<uuid> 且 kind 为 session");
+                                  ? sheetId.mid(QStringLiteral("session:").size())
+                                  : QString();
+        check(
+            sheetId.startsWith(QLatin1String("session:")) && piSid.size() == 36 &&
+                call(selfTest, "sheetKind", sheetId, {}, 1).toString() == QLatin1String("session"),
+            "实例化 session：id 形如 session:<uuid> 且 kind 为 session");
         QQuickItem *sheetBody = nullptr;
         waitUntil([&] {
             sheetBody = findSheetBody(window, "webAppSheet", sheetId);
@@ -888,10 +960,9 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
         // body 是异步创建的，等频道登记完
         const QPointer<SidecarChannel> channel = waitChannel(process, piSid);
         QStringList openIds;
-        const QJsonArray openArr = QJsonDocument::fromJson(
-            call(selfTest, "openSheetIdsJson").toString().toUtf8()).array();
-        for (const QJsonValue &v : openArr)
-            openIds << v.toString();
+        const QJsonArray openArr =
+            QJsonDocument::fromJson(call(selfTest, "openSheetIdsJson").toString().toUtf8()).array();
+        for (const QJsonValue &v : openArr) openIds << v.toString();
         check(!channel.isNull() && openIds.contains(sheetId),
               "SheetHost 常驻层出现会话 sheet，频道已登记进程句柄的路由表");
 
@@ -900,16 +971,16 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
         // QML 侧合法）
         QStringList channelIds;
         if (sheetBody) {
-            const QJsonArray ids = QJsonDocument::fromJson(
-                call(sheetBody, "registeredChannelIds").toString().toUtf8()).array();
-            for (const QJsonValue &id : ids)
-                channelIds << id.toString();
+            const QJsonArray ids =
+                QJsonDocument::fromJson(call(sheetBody, "registeredChannelIds").toString().toUtf8())
+                    .array();
+            for (const QJsonValue &id : ids) channelIds << id.toString();
         }
         qDebug().noquote() << "  [V] channelReady=" << (sheetBody != nullptr)
                            << "ids=" << channelIds;
-        check(sheetBody && channelIds.contains(QLatin1String("channel"))
-                  && channelIds.contains(QLatin1String("sheet"))
-                  && channelIds.contains(QLatin1String("shell")),
+        check(sheetBody && channelIds.contains(QLatin1String("channel")) &&
+                  channelIds.contains(QLatin1String("sheet")) &&
+                  channelIds.contains(QLatin1String("shell")),
               "外壳通道：WebChannel 同时登记 channel、sheet 与 shell（WebChannel.id 探针）");
 
         // 入口：能新建页面的地方共三处——侧栏项目行的「+」、页签条的「+」、空容器页
@@ -930,24 +1001,22 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
                     if (object->objectName().startsWith(QLatin1String("newSheetMenu.")))
                         menus.insert(object);
                 }
-                for (QQuickItem *child : item->childItems())
-                    walkVisualTree(child);
+                for (QQuickItem *child : item->childItems()) walkVisualTree(child);
             };
             walkVisualTree(window->contentItem());
 
             auto menusNamed = [&](const QString &suffix) {
                 QList<QObject *> out;
                 for (QObject *menu : std::as_const(menus)) {
-                    if (menu->objectName().endsWith(suffix))
-                        out.append(menu);
+                    if (menu->objectName().endsWith(suffix)) out.append(menu);
                 }
                 return out;
             };
             // 菜单里能按 label 找到一项（text 是 MenuItem、label 是 ActionButton）
             auto offersLabel = [&](QObject *menu, const QString &label) {
                 for (QObject *item : menu->children()) {
-                    if (item->property("text").toString() == label
-                            || item->property("label").toString() == label)
+                    if (item->property("text").toString() == label ||
+                        item->property("label").toString() == label)
                         return true;
                 }
                 return false;
@@ -963,25 +1032,24 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
                         qDebug().noquote() << "    [入口诊断] 界面上没有 newSheetMenu" << suffix;
                     }
                     for (QObject *menu : found) {
-                        if (offersLabel(menu, label))
-                            continue;
+                        if (offersLabel(menu, label)) continue;
                         missing = true;
-                        qDebug().noquote() << "    [入口诊断]" << menu->objectName()
-                                           << "里没有「" << label << "」";
+                        qDebug().noquote() << "    [入口诊断]" << menu->objectName() << "里没有「"
+                                           << label << "」";
                     }
                 }
             }
             const QList<QObject *> emptyState =
                 window->findChildren<QObject *>(QLatin1String("newSheetMenu.emptyState.chat"));
             const bool emptyStateHasDialog =
-                emptyState.size() == 1
-                && emptyState.first()->property("label").toString() == QStringLiteral("新建 Pi harness");
+                emptyState.size() == 1 && emptyState.first()->property("label").toString() ==
+                                              QStringLiteral("新建 Pi harness");
             const QList<QObject *> emptyStateThinking =
                 window->findChildren<QObject *>(QLatin1String("newSheetMenu.emptyState.thinking"));
             const bool emptyStateHasThinking =
-                emptyStateThinking.size() == 1
-                && emptyStateThinking.first()->property("label").toString()
-                    == QStringLiteral("新建 Thinking");
+                emptyStateThinking.size() == 1 &&
+                emptyStateThinking.first()->property("label").toString() ==
+                    QStringLiteral("新建 Thinking");
             check(!missing && emptyStateHasDialog,
                   "入口：侧栏「+」、页签条「+」、空容器页都能新建「Pi harness」");
             check(!missing && emptyStateHasThinking,
@@ -995,8 +1063,8 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
         // 的 helloReply；插件不暴露重发 hello
         const bool helloOk = waitUntil([&] { return !process->helloReply().isEmpty(); }, 15000);
         const QVariantMap hello = process->helloReply();
-        check(helloOk && hello.value("piVersion").toString() == QLatin1String("stub-0.0.1")
-                  && hello.value("protocolVersion").toInt() == 3,
+        check(helloOk && hello.value("piVersion").toString() == QLatin1String("stub-0.0.1") &&
+                  hello.value("protocolVersion").toInt() == 3,
               "握手应答由进程句柄处理：hello ok 且 piVersion 已暴露（protocolVersion 3）");
 
         // B1. 登录 shell 的环境整份盖到后端的环境上（对标 VS Code）。桩把它看到
@@ -1010,20 +1078,19 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
             [&stubEnvLines, &zdir] {
                 const QString prefix = QStringLiteral("[stub-env] PATH=%1/fixture-bin:").arg(zdir);
                 for (const QString &line : stubEnvLines)
-                    if (line.startsWith(prefix))
-                        return true;
+                    if (line.startsWith(prefix)) return true;
                 return false;
-            }()
-            && envLine(QStringLiteral("http_proxy=http://fixture-proxy:3128"))
-            && envLine(QStringLiteral("ALL_PROXY=socks5://fixture-all-proxy:1080"))
-            && envLine(QStringLiteral("https_proxy=http://app-preset:8888"))
-            && envLine(QStringLiteral("STEER_FIXTURE_TOKEN=fixture-token-7f3a"))
-            && envLine(QStringLiteral("STEER_FIXTURE_EQ=left=right"))
-            && envLine(QStringLiteral("STEER_FIXTURE_SPACE=a b c"))
-            && process->stderrTail().contains(
-                QStringLiteral("[stub-env] STEER_FIXTURE_LINES=line1\nline2\n"))
-            && envLine(QStringLiteral("STEER_FIXTURE_BOTH=from-login-shell"))
-            && !envLine(QStringLiteral("STEER_FIXTURE_BOTH=from-app"));
+            }() &&
+            envLine(QStringLiteral("http_proxy=http://fixture-proxy:3128")) &&
+            envLine(QStringLiteral("ALL_PROXY=socks5://fixture-all-proxy:1080")) &&
+            envLine(QStringLiteral("https_proxy=http://app-preset:8888")) &&
+            envLine(QStringLiteral("STEER_FIXTURE_TOKEN=fixture-token-7f3a")) &&
+            envLine(QStringLiteral("STEER_FIXTURE_EQ=left=right")) &&
+            envLine(QStringLiteral("STEER_FIXTURE_SPACE=a b c")) &&
+            process->stderrTail().contains(
+                QStringLiteral("[stub-env] STEER_FIXTURE_LINES=line1\nline2\n")) &&
+            envLine(QStringLiteral("STEER_FIXTURE_BOTH=from-login-shell")) &&
+            !envLine(QStringLiteral("STEER_FIXTURE_BOTH=from-app"));
         check(loginEnvApplied,
               "登录 shell 环境整份盖到后端：PATH、代理、名单外的变量都到达桩，"
               "值里的等号与换行不错位；两边都有的以登录 shell 为准，登录 shell 没有的保持应用的值");
@@ -1031,11 +1098,12 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
         // 宿主自定键只剩 STEER_STATE_DIR（PI_CODING_AGENT_DIR 改由 harness 自配：
         // SDK 自己的变量，登录 shell 里显式设了就认，宿主不再替它定）
         const bool hostKeysWin =
-            envLine(QStringLiteral("STEER_STATE_DIR=%1/.steer").arg(home))
-            && !process->stderrTail().contains(QLatin1String("state-must-not-apply"))
-            && !process->stderrTail().contains(QLatin1String("xdg-must-not-apply"));
+            envLine(QStringLiteral("STEER_STATE_DIR=%1/.steer").arg(home)) &&
+            !process->stderrTail().contains(QLatin1String("state-must-not-apply")) &&
+            !process->stderrTail().contains(QLatin1String("xdg-must-not-apply"));
         check(hostKeysWin,
-              "宿主自定的目录键 STEER_STATE_DIR 不被登录环境改写；XDG_RUNTIME_DIR 不从登录 shell 采信");
+              "宿主自定的目录键 STEER_STATE_DIR 不被登录环境改写；XDG_RUNTIME_DIR 不从登录 shell "
+              "采信");
 
         if (channel) {
             // 桩经真实管道回信：频道发出的行到达桩，回程按地址投回同一频道（纯 Pi JSON）
@@ -1048,8 +1116,8 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
                     const QJsonObject o = QJsonDocument::fromJson(line.toUtf8()).object();
                     if (o.value("id").toString() == QLatin1String("selftest-7")) {
                         noPrefix = !line.contains("/sessions/");
-                        return o.value("type").toString() == QLatin1String("response")
-                            && o.value("success").toBool();
+                        return o.value("type").toString() == QLatin1String("response") &&
+                               o.value("success").toBool();
                     }
                 }
                 return false;
@@ -1069,32 +1137,39 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
                 const auto bootPhase = [bootChannel] {
                     return bootChannel->stateData().value("boot").toMap().value("phase").toString();
                 };
-                const bool bootOk = waitUntil([&] {
-                    return bootRec.bootPhases().contains(QStringLiteral("models"))
-                        && bootRec.bootPhases().contains(QStringLiteral("resources"))
-                        && bootPhase() == QStringLiteral("resources");
-                }, 8000);
+                const bool bootOk = waitUntil(
+                    [&] {
+                        return bootRec.bootPhases().contains(QStringLiteral("models")) &&
+                               bootRec.bootPhases().contains(QStringLiteral("resources")) &&
+                               bootPhase() == QStringLiteral("resources");
+                    },
+                    8000);
                 if (!bootOk) {
-                    qDebug().noquote() << "    [附着进度诊断] established =" << bootChannel->established()
-                                       << "state =" << bootChannel->state() << "phases =" << bootRec.bootPhases()
-                                       << "states =" << bootRec.states().size() << "stderrTail:"
-                                       << process->stderrTail().section(u'\n', -6);
+                    qDebug().noquote()
+                        << "    [附着进度诊断] established =" << bootChannel->established()
+                        << "state =" << bootChannel->state() << "phases =" << bootRec.bootPhases()
+                        << "states =" << bootRec.states().size()
+                        << "stderrTail:" << process->stderrTail().section(u'\n', -6);
                 }
                 check(bootOk,
-                      "附着进度经频道转发：models 与 resources 依次到达 stateData.boot，open ok 后保留现值");
+                      "附着进度经频道转发：models 与 resources 依次到达 stateData.boot，open ok "
+                      "后保留现值");
 
                 // 容器行活态经频道转发（协议 §4.2）：state / stateData / lastActiveAt
                 // 是属性，只留现值。桩对 boot- 前缀回 running=true，判据取字段齐全
-                const bool activityOk = waitUntil([&] {
-                    const QVariantMap live = bootChannel->stateData().value("live").toMap();
-                    return bootChannel->state() == QLatin1String("running")
-                        && live.value("running").toBool()
-                        && live.value("turnRunning").toBool()
-                        && live.value("pendingAskCount").toInt() == 0
-                        && bootChannel->lastActiveAt() > 0;
-                }, 3000);
+                const bool activityOk = waitUntil(
+                    [&] {
+                        const QVariantMap live = bootChannel->stateData().value("live").toMap();
+                        return bootChannel->state() == QLatin1String("running") &&
+                               live.value("running").toBool() &&
+                               live.value("turnRunning").toBool() &&
+                               live.value("pendingAskCount").toInt() == 0 &&
+                               bootChannel->lastActiveAt() > 0;
+                    },
+                    3000);
                 check(activityOk,
-                      "容器行活态经频道转发：channel.state 到达 state / stateData / lastActiveAt（running/turnRunning）");
+                      "容器行活态经频道转发：channel.state 到达 state / stateData / "
+                      "lastActiveAt（running/turnRunning）");
             }
 
             // 桩发来未知 id 的行（地址 nope）：不崩溃、被丢弃、管道不失步
@@ -1103,14 +1178,14 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
             pump(500);
             bool leaked = false;
             for (int i = leakedBefore; i < rec.lines().size(); i++)
-                if (rec.lines().at(i).contains("_stub_probe"))
-                    leaked = true;
+                if (rec.lines().at(i).contains("_stub_probe")) leaked = true;
             channel->send(probe("11", "get_state"));
             const bool stillAlive = rec.waitPaper(
                 [](const QJsonObject &o) {
-                    return o.value("id").toString() == QLatin1String("selftest-11")
-                        && o.value("type").toString() == QLatin1String("response");
-                }, leakedBefore);
+                    return o.value("id").toString() == QLatin1String("selftest-11") &&
+                           o.value("type").toString() == QLatin1String("response");
+                },
+                leakedBefore);
             check(!leaked && stillAlive, "未知 id 的行：不投给频道、管道不失步");
 
             // B1. 超长完整行：上限临时调小（512B——须大于「地址 + 正常小行」，
@@ -1118,35 +1193,34 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
             process->setMaxLineBytes(512);
             const int beforeHuge = static_cast<int>(rec.lines().size());
             channel->send(probe("31", "_stub_huge_line"));
-            const bool hugeOk = waitUntil([&] {
-                for (int i = beforeHuge; i < rec.lines().size(); i++) {
-                    const QString line = rec.lines().at(i);
-                    if (line.contains("_stub_huge_payload"))
-                        return false; // 超长行漏进了频道
-                    if (line.contains("_stub_after_huge"))
-                        return true;
-                }
-                return false;
-            }, 5000);
+            const bool hugeOk = waitUntil(
+                [&] {
+                    for (int i = beforeHuge; i < rec.lines().size(); i++) {
+                        const QString line = rec.lines().at(i);
+                        if (line.contains("_stub_huge_payload")) return false;  // 超长行漏进了频道
+                        if (line.contains("_stub_after_huge")) return true;
+                    }
+                    return false;
+                },
+                5000);
             if (!hugeOk) {
                 for (int i = beforeHuge; i < rec.lines().size(); i++)
                     qDebug().noquote() << "    [B1 诊断]" << rec.lines().at(i).left(120);
-                qDebug().noquote() << "    [B1 诊断] stubTail:"
-                                   << process->stderrTail().section(u'\n', -4);
+                qDebug().noquote()
+                    << "    [B1 诊断] stubTail:" << process->stderrTail().section(u'\n', -4);
             }
             check(hugeOk, "超长完整行被丢弃，紧随的正常行照常到达频道");
             process->setMaxLineBytes(32 * 1024 * 1024);
 
             // B8. open 失败经频道通知页面：桩对地址以 fail- 开头的 open 故意回 ok:false
             //（failBridge 探针频道定义在 SelfTest.qml 里，比这个块活得久）
-            auto *failChannel = qobject_cast<SidecarChannel *>(
-                    call(selfTest, "failBridge").value<QObject *>());
+            auto *failChannel =
+                qobject_cast<SidecarChannel *>(call(selfTest, "failBridge").value<QObject *>());
             ChannelRecorder failRec(failChannel, selfTest);
-            if (failChannel)
-                failChannel->establish({{"cwd", "/tmp"}});
+            if (failChannel) failChannel->establish({{"cwd", "/tmp"}});
             const bool failNotified = waitUntil([&] { return failRec.openFailed() > 0; });
-            check(failNotified && failRec.openFailReason().contains("stub")
-                      && failChannel && !failChannel->established(),
+            check(failNotified && failRec.openFailReason().contains("stub") && failChannel &&
+                      !failChannel->established(),
                   "open 失败（ok:false）经频道的 openFailed 通知页面");
 
             // 重试路径：open 失败后页面重新 establish（SDK 页面每次加载后 establish
@@ -1154,11 +1228,11 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
             // establish 应再换来一次 openFailed，established 保持 false——不重新 open
             // 的话命令会直接落到未打开的会话上
             const int failsBefore = failRec.openFailed();
-            if (failChannel)
-                failChannel->establish();
+            if (failChannel) failChannel->establish();
             const bool reopened = waitUntil([&] { return failRec.openFailed() > failsBefore; });
             check(reopened && failChannel && !failChannel->established(),
-                  "open 失败后重新 establish：频道重新 open（再换一次 openFailed），而不是落到未打开的会话");
+                  "open 失败后重新 establish：频道重新 open（再换一次 "
+                  "openFailed），而不是落到未打开的会话");
         } else {
             check(false, "P 组夹具：频道未登记，后续用例跳过");
         }
@@ -1166,18 +1240,20 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
         // 页面上线后自己会发 get_state 与 get_entries（bindBridge 的快照两连发，命令
         // 全走频道，桩的 stderr 尾部可见），应答回到同一频道的 messageReceived——
         // 覆盖「页面 → 频道 → 桩 → 频道」的入口
-        const bool pageConnected = waitUntil([&] {
-            return process->stderrTail().contains(QLatin1String("get_entries"))
-                && rec.hasPaper([&](const QJsonObject &o) {
-                       return o.value("type").toString() == QLatin1String("response")
-                           && o.value("command").toString() == QLatin1String("get_state")
-                           && o.value("success").toBool()
-                           && o.value("data").toObject().value("sessionId").toString()
-                               == piSid;
-                   });
-        }, 10000);
+        const bool pageConnected = waitUntil(
+            [&] {
+                return process->stderrTail().contains(QLatin1String("get_entries")) &&
+                       rec.hasPaper([&](const QJsonObject &o) {
+                           return o.value("type").toString() == QLatin1String("response") &&
+                                  o.value("command").toString() == QLatin1String("get_state") &&
+                                  o.value("success").toBool() &&
+                                  o.value("data").toObject().value("sessionId").toString() == piSid;
+                       });
+            },
+            10000);
         check(pageConnected,
-              "页面经 @steer/plugin-shell 连上频道，快照两连发经频道到达桩（应答回到 messageReceived）");
+              "页面经 @steer/plugin-shell 连上频道，快照两连发经频道到达桩（应答回到 "
+              "messageReceived）");
 
         // ---- 页面冒烟：真实前端产物（pi-app/dist）装载。界面任务未完成，
         // 只断言稳定的东西——data-testid 之类的界面钩子由界面任务就位后再加
@@ -1186,42 +1262,47 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
             // hash 路由——页面从频道的 address 知道自己是谁（桥才是地址）
             const QString entry = sheetBody ? sheetBody->property("entry").toString() : QString();
             const QUrl wantUrl(entry);
-            const bool urlOk = !entry.isEmpty()
-                && waitUntil([&] { return webView->property("url").toUrl() == wantUrl; });
+            const bool urlOk = !entry.isEmpty() && waitUntil([&] {
+                return webView->property("url").toUrl() == wantUrl;
+            });
             if (!urlOk)
                 qDebug().noquote() << "    [页面冒烟诊断] 实际地址："
-                                   << webView->property("url").toUrl().toString()
-                                   << "期望：" << wantUrl.toString();
+                                   << webView->property("url").toUrl().toString() << "期望："
+                                   << wantUrl.toString();
             check(urlOk && !wantUrl.hasFragment(),
                   "页面冒烟：视图地址是 manifest 的 webApp.entry，不带 hash（桥才是地址）");
 
             // (a) 页面根节点挂载：#root 有子元素（React 挂载完成后才成立）
-            call(selfTest, "runJs", QVariant::fromValue<QObject *>(webView),
-                 QVariant(QStringLiteral(
-                     "document.getElementById('root') !== null"
-                     " && document.getElementById('root').children.length > 0")), 2);
-            const bool rootMounted = waitUntil([&] {
-                return selfTest->property("jsDone").toBool()
-                    && selfTest->property("jsResult").toString() == QLatin1String("true");
-            }, 10000);
+            call(
+                selfTest, "runJs", QVariant::fromValue<QObject *>(webView),
+                QVariant(QStringLiteral("document.getElementById('root') !== null"
+                                        " && document.getElementById('root').children.length > 0")),
+                2);
+            const bool rootMounted = waitUntil(
+                [&] {
+                    return selfTest->property("jsDone").toBool() &&
+                           selfTest->property("jsResult").toString() == QLatin1String("true");
+                },
+                10000);
             if (!rootMounted)
-                qDebug().noquote() << "    [页面冒烟诊断] jsDone ="
-                                   << selfTest->property("jsDone").toBool()
-                                   << "jsResult =" << selfTest->property("jsResult").toString();
+                qDebug().noquote()
+                    << "    [页面冒烟诊断] jsDone =" << selfTest->property("jsDone").toBool()
+                    << "jsResult =" << selfTest->property("jsResult").toString();
             check(rootMounted, "页面冒烟：#root 已挂载（有子元素）");
 
             // (b) JS 控制台无错误（探针从视图创建起收集，装载期的错误不漏）
             const int jsErrors = selfTest->property("jsErrorCount").toInt();
             if (jsErrors > 0)
-                qDebug().noquote() << "    [页面冒烟诊断] 控制台错误" << jsErrors
-                                   << "条，最近一条：" << selfTest->property("jsLastError").toString();
+                qDebug().noquote()
+                    << "    [页面冒烟诊断] 控制台错误" << jsErrors << "条，最近一条："
+                    << selfTest->property("jsLastError").toString();
             check(jsErrors == 0, "页面冒烟：JS 控制台无错误");
 
             // 会话名上报链：页面 store → sheet 桥 title → WebAppSheet 转写 handle
             //（桩的 get_state 带 sessionName「桩会话名称」）
             const bool titleReported = waitUntil([&] {
-                return call(selfTest, "sheetTitle", sheetId, {}, 1).toString()
-                    == QStringLiteral("桩会话名称");
+                return call(selfTest, "sheetTitle", sheetId, {}, 1).toString() ==
+                       QStringLiteral("桩会话名称");
             });
             if (!titleReported)
                 qDebug().noquote() << "    [标题上报诊断] handle.title ="
@@ -1239,9 +1320,8 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
             // 频道 closed（ack 的回执）并从进程句柄注销
             const QString sidBeforeClose = piSid;
             call(selfTest, "closeOnlySheet");
-            const bool closedOk = waitUntil([&] {
-                return rec.closed() && process->findChannel(sidBeforeClose) == nullptr;
-            });
+            const bool closedOk = waitUntil(
+                [&] { return rec.closed() && process->findChannel(sidBeforeClose) == nullptr; });
             check(closedOk, "关闭 sheet：桩收到 close 并应答 ok，频道已注销");
 
             // 桩不会自己退：主动停掉，给真实后端的 R 组让出「进程未运行」的起点
@@ -1250,13 +1330,12 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
             // B3. 握手版本校验：STUB_PROTOCOL_VERSION 改写应答版本 → 不匹配时
             // 告警、关停、exited(-1) 通知频道，且本次运行不再自动重启
             qputenv("STUB_PROTOCOL_VERSION", QByteArrayLiteral("2"));
-            auto *failChannel3 = qobject_cast<SidecarChannel *>(
-                    call(selfTest, "failBridge").value<QObject *>());
+            auto *failChannel3 =
+                qobject_cast<SidecarChannel *>(call(selfTest, "failBridge").value<QObject *>());
             ChannelRecorder hs(failChannel3, selfTest);
-            if (failChannel3)
-                failChannel3->establish();   // 触发冷启 + 自动 hello
-            const bool mismatch = waitUntil(
-                [&] { return hs.exitCode() == -1 && !process->running(); }, 8000);
+            if (failChannel3) failChannel3->establish();  // 触发冷启 + 自动 hello
+            const bool mismatch =
+                waitUntil([&] { return hs.exitCode() == -1 && !process->running(); }, 8000);
             check(mismatch, "握手协议版本不匹配：exited(-1) 通知频道，进程被关停");
             // 再发两条（channel.open + 数据帧）：拉黑路径逐条作废并经 startFailed
             // 通知频道，不拉起
@@ -1265,23 +1344,24 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
                 failChannel3->send(probe("61", "get_state"));
             }
             pump(600);
-            check(!process->running() && hs.exitCode() == -1
-                      && hs.startFailedReason().contains(QLatin1String("blacklisted"))
-                      && hs.pendingDropped(),
+            check(!process->running() && hs.exitCode() == -1 &&
+                      hs.startFailedReason().contains(QLatin1String("blacklisted")) &&
+                      hs.pendingDropped(),
                   "握手失败后不再自动重启（再发两条命令仍不拉起，经 startFailed 作废）");
             qunsetenv("STUB_PROTOCOL_VERSION");
 
             // B5. 找不到后端程序：排队的命令作废（pendingDropped 逐频道通知）
             // + exited(-1)。覆盖键的路径原样用、不做存在性检查——起不来走
             // FailedToStart 的统一收尾
-            qputenv("STEER_PI_HARNESS", QByteArrayLiteral("/nonexistent/steer-selftest/pi-harness"));
+            qputenv("STEER_PI_HARNESS",
+                    QByteArrayLiteral("/nonexistent/steer-selftest/pi-harness"));
             ChannelRecorder nf(failChannel3, selfTest);
             if (failChannel3) {
                 failChannel3->send(probe("62", "get_state"));
                 failChannel3->establish();
             }
-            const bool startupFail = waitUntil(
-                [&] { return nf.pendingDropped() && !process->running(); });
+            const bool startupFail =
+                waitUntil([&] { return nf.pendingDropped() && !process->running(); });
             check(startupFail && nf.exitCode() == -1,
                   "找不到后端程序：排队命令作废（pendingDropped）且 exited(-1)");
             // 复原桩路径（R 组会另行覆盖；无 R 组时保持一致起点）
@@ -1321,22 +1401,27 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
         // 自然发生，不伪造状态。SheetHost 的 body Loader 是异步的，频道要轮询取
         const QPointer<SidecarChannel> bChannel = waitChannel(process, QStringLiteral("focus-b"));
         ChannelRecorder bRec(bChannel, selfTest);
-        const bool bLoaded = bChannel && waitUntil([&] {
-            return pageAttached(QStringLiteral("session:focus-b"))
-                && bRec.hasPaper([](const QJsonObject &o) {
-                       return o.value("type").toString() == QLatin1String("response")
-                           && o.value("command").toString() == QLatin1String("get_state")
-                           && o.value("success").toBool();
-                   });
-        }, 15000);
+        const bool bLoaded =
+            bChannel &&
+            waitUntil(
+                [&] {
+                    return pageAttached(QStringLiteral("session:focus-b")) &&
+                           bRec.hasPaper([](const QJsonObject &o) {
+                               return o.value("type").toString() == QLatin1String("response") &&
+                                      o.value("command").toString() == QLatin1String("get_state") &&
+                                      o.value("success").toBool();
+                           });
+                },
+                15000);
         check(bLoaded,
               "WAITFOCUS：活动页签的页面接上频道后发出首条命令（曾加载夹具，pageAttached 置位）");
-        const QString focused = call(selfTest, "focusSessionSheet", QStringLiteral("focus-a"), {}, 1).toString();
+        const QString focused =
+            call(selfTest, "focusSessionSheet", QStringLiteral("focus-a"), {}, 1).toString();
         // 聚焦同步落定：A 的页面正在重载、尚未附着，跳转标记此刻就入表
         const bool aPending = askJumpPending(QStringLiteral("session:focus-a"));
         pump(100);
-        check(focused == QLatin1String("session:focus-a")
-                  && call(selfTest, "activeContainerId").toString() == faCid,
+        check(focused == QLatin1String("session:focus-a") &&
+                  call(selfTest, "activeContainerId").toString() == faCid,
               "WAITFOCUS：聚焦待答会话——开其所属容器并活页签");
         // review F1：曾加载页签隐藏后视图卸载，pageAttached 必须随视图复位（stale
         // true 会让 flushNotices 把通知投给空桥、补投标记被当场清掉）
@@ -1345,26 +1430,33 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
         check(aPending, "WAITFOCUS：聚焦后留下 ask 跳转待投递标记");
         // 一次性消费：A 的页面重载附着 → WebAppSheet 调 flushNotices 投出并清表；
         // 之后再 flush 无可重投
-        const bool aDelivered = waitUntil([&] {
-            return pageAttached(QStringLiteral("session:focus-a"))
-                && !askJumpPending(QStringLiteral("session:focus-a"));
-        }, 15000);
+        const bool aDelivered = waitUntil(
+            [&] {
+                return pageAttached(QStringLiteral("session:focus-a")) &&
+                       !askJumpPending(QStringLiteral("session:focus-a"));
+            },
+            15000);
         call(selfTest, "flushNotices", QStringLiteral("session:focus-a"), {}, 1);
         check(aDelivered && !askJumpPending(QStringLiteral("session:focus-a")),
               "WAITFOCUS：跳转标记一次性消费（页面附着补投即清表，再 flush 无可重投）");
-        check(call(selfTest, "focusSessionSheet", QStringLiteral("no-such"), {}, 1).toString().isEmpty(),
+        check(call(selfTest, "focusSessionSheet", QStringLiteral("no-such"), {}, 1)
+                  .toString()
+                  .isEmpty(),
               "WAITFOCUS：未知会话不猜不新建（返回空）");
         // review F1 回归：聚焦回曾加载、现隐藏的 B——focusSessionSheet 同步入表时
         // 页面正在重载（pageAttached false），标记必须存活（走补投路）而非被
         // 即时路当场消费；随后页面重载接上通道，附着时补投消费标记
-        const QString refocused = call(selfTest, "focusSessionSheet", QStringLiteral("focus-b"), {}, 1).toString();
+        const QString refocused =
+            call(selfTest, "focusSessionSheet", QStringLiteral("focus-b"), {}, 1).toString();
         const bool bPending = askJumpPending(QStringLiteral("session:focus-b"));
         check(refocused == QLatin1String("session:focus-b") && bPending,
               "WAITFOCUS：重载窗口聚焦——跳转标记存活（即时路不吞补投）");
-        const bool bDelivered = waitUntil([&] {
-            return pageAttached(QStringLiteral("session:focus-b"))
-                && !askJumpPending(QStringLiteral("session:focus-b"));
-        }, 15000);
+        const bool bDelivered = waitUntil(
+            [&] {
+                return pageAttached(QStringLiteral("session:focus-b")) &&
+                       !askJumpPending(QStringLiteral("session:focus-b"));
+            },
+            15000);
         check(bDelivered, "WAITFOCUS：页面附着后补投送达（标记消费）");
         pump(100);
         // 收尾：逐个归档夹具容器（drain 一次只跑一个），不带状态进入后续用例
@@ -1412,8 +1504,7 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
         // 第一个会命中谁取决于谁可见。隐藏即卸载：视图随时可能不在，空守卫
         QPointer<QQuickItem> sBody;
         auto sViewOf = [&]() -> QQuickItem * {
-            if (sBody.isNull())
-                sBody = findSheetBody(window, QStringLiteral("webAppSheet"), sId);
+            if (sBody.isNull()) sBody = findSheetBody(window, QStringLiteral("webAppSheet"), sId);
             return sBody ? findItem(sBody, QStringLiteral("webAppWebView")) : nullptr;
         };
         // 频道按地址登记（body 创建即写地址；restore auto 的 establish 随后发出），
@@ -1428,9 +1519,9 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
         QQuickItem *sView = nullptr;
         const bool sReady = !sChannel.isNull();
         const bool sViewReady = sReady && waitUntil([&] {
-            sView = sViewOf();
-            return sView != nullptr;
-        });
+                                    sView = sViewOf();
+                                    return sView != nullptr;
+                                });
         if (!sReady || !sViewReady) {
             check(false, "SC 组夹具：会话 sheet / 视图未就位");
         } else {
@@ -1439,8 +1530,7 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
             auto pageEval = [&](const QString &js) -> QString {
                 // 视图可能已卸载（隐藏即卸载）：空守卫，不让轮询空转
                 sView = sViewOf();
-                if (!sView)
-                    return QString();
+                if (!sView) return QString();
                 // 清陈旧结果 + 超时返回空串：offscreen 负载下 runJavaScript 回调
                 // 偶发超默认宽限，旧写法会把上一次求值结果当本次返回（假阳/假阴）
                 selfTest->setProperty("jsResult", QVariant(QString()));
@@ -1451,8 +1541,7 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
             };
             // 直发探针：页面的命令 id 是递增整数串，自检的信纸 id 用 s 前缀不撞
             auto sSend = [&](const QString &json) {
-                if (sChannel)
-                    sChannel->send(json);
+                if (sChannel) sChannel->send(json);
             };
             // 元素中心 → 窗口坐标 → 真实鼠标点击（诊断用：最近的 rect 与命中结果）
             QString lastRect;
@@ -1465,43 +1554,46 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
             // 的一半：频道确实依次收到两阶段（录制器从频道登记起就挂着——冷启要等
             // node 起来，登记到装载通知之间有确定的窗口）、终态停在 resources
             auto clickTestID = [&](const QString &testID) -> bool {
-                QString rect = pageEval(QStringLiteral(
-                    "(() => { const el = document.querySelector('[data-testid=%1]');"
-                    " if (!el) return ''; const r = el.getBoundingClientRect();"
-                    " return JSON.stringify({ x: r.x + r.width / 2, y: r.y + r.height / 2 }); })()")
-                    .arg(testID));
+                QString rect = pageEval(
+                    QStringLiteral("(() => { const el = document.querySelector('[data-testid=%1]');"
+                                   " if (!el) return ''; const r = el.getBoundingClientRect();"
+                                   " return JSON.stringify({ x: r.x + r.width / 2, y: r.y + "
+                                   "r.height / 2 }); })()")
+                        .arg(testID));
                 lastRect = rect;
-                if (rect.isEmpty())
-                    return false;
+                if (rect.isEmpty()) return false;
                 // 虚拟化列表的行高测量会沉降、行位置漂移：等两次查询一致再点
                 for (int attempt = 0; attempt < 4; attempt++) {
                     pump(80);
-                    const QString again = pageEval(QStringLiteral(
-                        "(() => { const el = document.querySelector('[data-testid=%1]');"
-                        " if (!el) return ''; const r = el.getBoundingClientRect();"
-                        " return JSON.stringify({ x: r.x + r.width / 2, y: r.y + r.height / 2 }); })()")
-                        .arg(testID));
-                    if (again == rect)
-                        break;
+                    const QString again = pageEval(
+                        QStringLiteral(
+                            "(() => { const el = document.querySelector('[data-testid=%1]');"
+                            " if (!el) return ''; const r = el.getBoundingClientRect();"
+                            " return JSON.stringify({ x: r.x + r.width / 2, y: r.y + r.height / 2 "
+                            "}); })()")
+                            .arg(testID));
+                    if (again == rect) break;
                     lastRect = rect = again;
-                    if (rect.isEmpty())
-                        return false;
+                    if (rect.isEmpty()) return false;
                 }
                 // 命中校验：坐标处的元素必须在目标内（行漂移/遮罩会落空）
                 for (int attempt = 0; attempt < 5; attempt++) {
-                    const QString hit = pageEval(QStringLiteral(
-                        "(() => { const el = document.querySelector('[data-testid=%1]');"
-                        " if (!el) return 'no-el'; const r = el.getBoundingClientRect();"
-                        " const h = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);"
-                        " return h && (el === h || el.contains(h)) ? 'hit' : 'miss:' + (h ? (h.getAttribute('data-testid') || h.tagName) : 'null'); })()")
-                        .arg(testID));
-                    if (hit == QLatin1String("hit"))
-                        break;
+                    const QString hit = pageEval(
+                        QStringLiteral(
+                            "(() => { const el = document.querySelector('[data-testid=%1]');"
+                            " if (!el) return 'no-el'; const r = el.getBoundingClientRect();"
+                            " const h = document.elementFromPoint(r.x + r.width / 2, r.y + "
+                            "r.height / 2);"
+                            " return h && (el === h || el.contains(h)) ? 'hit' : 'miss:' + (h ? "
+                            "(h.getAttribute('data-testid') || h.tagName) : 'null'); })()")
+                            .arg(testID));
+                    if (hit == QLatin1String("hit")) break;
                     lastHit = hit;
                     pump(100);
                 }
                 const QJsonObject r = QJsonDocument::fromJson(rect.toUtf8()).object();
-                const QPointF scene = sView->mapToScene(QPointF(r.value("x").toDouble(), r.value("y").toDouble()));
+                const QPointF scene =
+                    sView->mapToScene(QPointF(r.value("x").toDouble(), r.value("y").toDouble()));
                 mousePress(window, scene);
                 mouseRelease(window, scene);
                 return true;
@@ -1510,19 +1602,22 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
             // 页脚的装载钮已退役（回看装载状态是低频操作），自检自己滚回去
             auto revealAndClickTestID = [&](const QString &testID) -> bool {
                 pageEval(QStringLiteral(
-                    "(() => { const el = document.querySelector('[data-testid=%1]');"
-                    " if (el) el.scrollIntoView({ block: 'start' }); return 'ok'; })()").arg(testID));
+                             "(() => { const el = document.querySelector('[data-testid=%1]');"
+                             " if (el) el.scrollIntoView({ block: 'start' }); return 'ok'; })()")
+                             .arg(testID));
                 pump(150);
                 return clickTestID(testID);
             };
 
             // SC1. 页面走到对话态（快照落地，加载面撤下）
-            const bool sConversation = waitUntil([&] {
-                return pageEval(QStringLiteral(
-                    "(!!document.querySelector('[data-testid=transcript]')"
-                    " && !document.querySelector('[data-testid=session-loading]')) ? 'true' : 'false'"))
-                    == QLatin1String("true");
-            }, 10000);
+            const bool sConversation = waitUntil(
+                [&] {
+                    return pageEval(QStringLiteral(
+                               "(!!document.querySelector('[data-testid=transcript]')"
+                               " && !document.querySelector('[data-testid=session-loading]')) ? "
+                               "'true' : 'false'")) == QLatin1String("true");
+                },
+                10000);
             check(sConversation, "SCRIPTED：页面经频道与脚本化后端走到对话态");
             // 运行环境探针（两种平台都打）：真窗下窗口是否上屏（exposed）决定这组
             // 是否成立——没 expose 的窗口 Qt WebEngine 既不给页面视口尺寸也不出
@@ -1531,19 +1626,24 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
             // （【实测】2026-12-11：exposed=false 时页脚元素的 rect.y = −458434）。
             // `exposed = true` 才算有效的真窗跑法，否则按 CI 同款加 offscreen
             {
-                const QString pageEnv = pageEval(QStringLiteral(
-                    "JSON.stringify({ focus: document.hasFocus(), visibility: document.visibilityState,"
-                    " inner: [innerWidth, innerHeight], dpr: devicePixelRatio })"));
+                const QString pageEnv = pageEval(
+                    QStringLiteral("JSON.stringify({ focus: document.hasFocus(), visibility: "
+                                   "document.visibilityState,"
+                                   " inner: [innerWidth, innerHeight], dpr: devicePixelRatio })"));
                 const QWindow *focusWindow = QGuiApplication::focusWindow();
-                qDebug().noquote() << "    [SC 环境] page =" << pageEnv << "windowActive =" << window->isActive()
-                                   << "exposed =" << window->isExposed() << "dpr =" << window->devicePixelRatio()
-                                   << "size =" << window->width() << "x" << window->height()
-                                   << "appFocusWindow =" << (focusWindow == window ? "self" : focusWindow ? "other" : "none");
+                qDebug().noquote()
+                    << "    [SC 环境] page =" << pageEnv << "windowActive =" << window->isActive()
+                    << "exposed =" << window->isExposed() << "dpr =" << window->devicePixelRatio()
+                    << "size =" << window->width() << "x" << window->height() << "appFocusWindow ="
+                    << (focusWindow == window ? "self"
+                        : focusWindow         ? "other"
+                                              : "none");
             }
-            check(rec.bootPhases().contains(QStringLiteral("models"))
-                      && rec.bootPhases().contains(QStringLiteral("resources"))
-                      && bootPhase() == QLatin1String("resources"),
-                  "SCRIPTED：附着进度经频道转发（models 与 resources 依次到达，会话就绪后保留现值）");
+            check(
+                rec.bootPhases().contains(QStringLiteral("models")) &&
+                    rec.bootPhases().contains(QStringLiteral("resources")) &&
+                    bootPhase() == QLatin1String("resources"),
+                "SCRIPTED：附着进度经频道转发（models 与 resources 依次到达，会话就绪后保留现值）");
             // SC5b 的参照：此后每次热重开（幂等 open）都不得让 loading 阶段再涨
             const int bootPhasesAfterOpen = static_cast<int>(rec.bootPhases().size());
 
@@ -1556,8 +1656,7 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
             QList<QJsonObject> run;
             for (int i = beforeText; i < rec.papers().size(); i++) {
                 const QJsonObject o = rec.papers().at(i);
-                if (!o.isEmpty())
-                    run.append(o);
+                if (!o.isEmpty()) run.append(o);
             }
             QStringList types;
             QString deltas;
@@ -1566,11 +1665,9 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
             bool noEntryAppended = true;
             for (int i = 0; i < run.size(); i++) {
                 const QString t = run.at(i).value("type").toString();
-                if (t == QLatin1String("response"))
-                    continue;
+                if (t == QLatin1String("response")) continue;
                 types.append(t);
-                if (t == QLatin1String("entry_appended"))
-                    noEntryAppended = false;
+                if (t == QLatin1String("entry_appended")) noEntryAppended = false;
                 if (t == QLatin1String("message_update")) {
                     const QJsonObject ev = run.at(i).value("assistantMessageEvent").toObject();
                     if (ev.value("type").toString() == QLatin1String("text_delta"))
@@ -1579,28 +1676,33 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
             }
             // 常规消息没有 entry_appended（Pi 1.5.0）：序列里只有 agent 事件
             const QStringList wantTypes = {
-                QStringLiteral("agent_start"), QStringLiteral("turn_start"),
+                QStringLiteral("agent_start"),   QStringLiteral("turn_start"),
                 QStringLiteral("message_start"), QStringLiteral("message_end"),
                 QStringLiteral("message_start"), QStringLiteral("message_end"),
-                QStringLiteral("turn_end"), QStringLiteral("agent_end"), QStringLiteral("agent_settled"),
+                QStringLiteral("turn_end"),      QStringLiteral("agent_end"),
+                QStringLiteral("agent_settled"),
             };
             // message_update 若干夹在助手 message_start/end 之间：滤掉再比骨架
             QStringList skeleton;
             for (const QString &t : std::as_const(types))
-                if (t != QLatin1String("message_update"))
-                    skeleton.append(t);
+                if (t != QLatin1String("message_update")) skeleton.append(t);
             if (!textSettled || skeleton != wantTypes || !noEntryAppended)
-                qDebug().noquote() << "    [SC2 诊断] settled =" << textSettled << "noEntry =" << noEntryAppended
-                                   << "types =" << skeleton.join(",");
+                qDebug().noquote()
+                    << "    [SC2 诊断] settled =" << textSettled << "noEntry =" << noEntryAppended
+                    << "types =" << skeleton.join(",");
             check(textSettled && skeleton == wantTypes && noEntryAppended,
                   "SCRIPTED：一轮的事件序列照真实时序（常规消息没有 entry_appended）");
-            check(deltas.contains(QStringLiteral("# 脚本化回复")) && deltas.contains(QStringLiteral("完毕。")),
+            check(deltas.contains(QStringLiteral("# 脚本化回复")) &&
+                      deltas.contains(QStringLiteral("完毕。")),
                   "SCRIPTED：text_delta 拼出脚本化全文");
             const bool textDom = waitUntil([&] {
                 return pageEval(QStringLiteral(
-                    "(document.querySelector('[data-testid=assistant-markdown]') || {}).textContent"
-                    " ? (document.querySelector('[data-testid=assistant-markdown]').textContent.includes('脚本化回复') ? 'true' : 'false') : 'false'"))
-                    == QLatin1String("true");
+                           "(document.querySelector('[data-testid=assistant-markdown]') || "
+                           "{}).textContent"
+                           " ? "
+                           "(document.querySelector('[data-testid=assistant-markdown]')."
+                           "textContent.includes('脚本化回复') ? 'true' : 'false') : 'false'")) ==
+                       QLatin1String("true");
             });
             check(textDom, "SCRIPTED：回复落进转录的 Markdown 行");
 
@@ -1610,22 +1712,25 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
                 "(() => { const u = document.querySelector('[data-testid=user-message]');"
                 " const a = document.querySelector('[data-testid=assistant-markdown]');"
                 " if (!u || !a) return 'missing';"
-                " return (u.compareDocumentPosition(a) & Node.DOCUMENT_POSITION_FOLLOWING) ? 'user-first' : 'assistant-first'; })()");
+                " return (u.compareDocumentPosition(a) & Node.DOCUMENT_POSITION_FOLLOWING) ? "
+                "'user-first' : 'assistant-first'; })()");
             const QString order = pageEval(orderJs);
             if (order != QLatin1String("user-first"))
                 qDebug().noquote() << "    [SC2b 诊断] order =" << order;
-            check(order == QLatin1String("user-first"), "SCRIPTED：用户消息排在助手回复之前（转录顺序）");
+            check(order == QLatin1String("user-first"),
+                  "SCRIPTED：用户消息排在助手回复之前（转录顺序）");
 
             // SC3. 中止：long 剧本流式中发 abort，aborted 收场
             sSend(QStringLiteral("{\"id\":\"s2\",\"type\":\"prompt\",\"message\":\"long:停\"}"));
             const bool longStarted = rec.waitPaper([](const QJsonObject &o) {
-                return o.value("type").toString() == QLatin1String("message_update")
-                    && o.value("assistantMessageEvent").toObject().value("type").toString() == QLatin1String("text_delta");
+                return o.value("type").toString() == QLatin1String("message_update") &&
+                       o.value("assistantMessageEvent").toObject().value("type").toString() ==
+                           QLatin1String("text_delta");
             });
             sSend(QStringLiteral("{\"id\":\"s3\",\"type\":\"abort\"}"));
             const bool aborted = rec.waitPaper([](const QJsonObject &o) {
-                return o.value("type").toString() == QLatin1String("agent_settled")
-                    && o.value("aborted").toBool();
+                return o.value("type").toString() == QLatin1String("agent_settled") &&
+                       o.value("aborted").toBool();
             });
             check(longStarted && aborted, "SCRIPTED：流式中 abort 以 aborted 收场");
 
@@ -1641,8 +1746,8 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
             // close 的缺席看两处：频道没发过 closed()（close ack 的回执），夹具的
             // stderr 没有「[mux] close <地址>」（与 SUB8 同款判据）
             auto busyCloses = [&] {
-                return rec.closed()
-                    || process->stderrTail().contains(QStringLiteral("[mux] close %1，").arg(sSid));
+                return rec.closed() ||
+                       process->stderrTail().contains(QStringLiteral("[mux] close %1，").arg(sSid));
             };
             // busyBefore 起的新信纸：录制器的 hasPaper(match, from) 就是这个语义
             const int busyBefore = static_cast<int>(rec.papers().size());
@@ -1653,9 +1758,9 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
                 int n = 0;
                 for (int i = busyBefore; i < rec.papers().size(); i++) {
                     const QJsonObject o = rec.papers().at(i);
-                    if (o.value("type").toString() == QLatin1String("message_update")
-                        && o.value("assistantMessageEvent").toObject().value("type").toString()
-                            == QLatin1String("text_delta"))
+                    if (o.value("type").toString() == QLatin1String("message_update") &&
+                        o.value("assistantMessageEvent").toObject().value("type").toString() ==
+                            QLatin1String("text_delta"))
                         n++;
                 }
                 return n;
@@ -1677,12 +1782,14 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
                   "SCRIPTED：容器切换不发 close 控制帧（视图管理永不终止工作）");
             // 用户 abort 仍干净收场（停止路径不被切换破坏），也收掉长轮负载
             sSend(QStringLiteral("{\"id\":\"s3c\",\"type\":\"abort\"}"));
-            const bool busyAborted = waitUntil([&] {
-                return busyPaper([](const QJsonObject &o) {
-                    return o.value("type").toString() == QLatin1String("agent_settled")
-                        && o.value("aborted").toBool();
-                });
-            }, 10000);
+            const bool busyAborted = waitUntil(
+                [&] {
+                    return busyPaper([](const QJsonObject &o) {
+                        return o.value("type").toString() == QLatin1String("agent_settled") &&
+                               o.value("aborted").toBool();
+                    });
+                },
+                10000);
             check(busyAborted, "SCRIPTED：忙时存活后用户 abort 仍以 aborted 干净收场");
 
             // SC4（审批卡）已随审批门整体移除：脚本化后端不再有 tools 的 select 门，
@@ -1693,35 +1800,33 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
             const bool toolsSettled = waitUntil([&] {
                 for (int i = beforeTools; i < rec.papers().size(); i++) {
                     const QJsonObject o = rec.papers().at(i);
-                    if (o.value("type").toString() == QLatin1String("agent_settled") && !o.value("aborted").toBool())
+                    if (o.value("type").toString() == QLatin1String("agent_settled") &&
+                        !o.value("aborted").toBool())
                         return true;
                 }
                 return false;
             });
             // 工具卡真的进转录（SC7a 的 tool-toggle 点击依赖它，这里把依赖变显式）
             const bool toolCardInTranscript = waitUntil([&] {
-                return pageEval(QStringLiteral(
-                    "!!document.querySelector('[data-testid=tool-toggle]') ? 'true' : 'false'"))
-                    == QLatin1String("true");
+                return pageEval(QStringLiteral("!!document.querySelector('[data-testid=tool-toggle]"
+                                               "') ? 'true' : 'false'")) == QLatin1String("true");
             });
-            check(toolsSettled && toolCardInTranscript, "SCRIPTED：tools 剧本一轮收场，工具卡进转录");
+            check(toolsSettled && toolCardInTranscript,
+                  "SCRIPTED：tools 剧本一轮收场，工具卡进转录");
 
             // SC5. 隐藏再切回：流式中切走（视图卸载）再切回，open 重放在途一轮
             const QString sNid = call(selfTest, "activeNid").toString();
             call(selfTest, "addSheetTo", sNid, QVariant(), 1);
             sSend(QStringLiteral("{\"id\":\"s5\",\"type\":\"prompt\",\"message\":\"long:重放\"}"));
             const bool replayStream = rec.waitPaper([](const QJsonObject &o) {
-                return o.value("type").toString() == QLatin1String("message_update")
-                    && o.value("assistantMessageEvent").toObject().value("type").toString() == QLatin1String("text_delta");
+                return o.value("type").toString() == QLatin1String("message_update") &&
+                       o.value("assistantMessageEvent").toObject().value("type").toString() ==
+                           QLatin1String("text_delta");
             });
             call(selfTest, "activateTab", sNid, 1, 2);
-            const bool unloaded = waitUntil([&] {
-                return sViewOf() == nullptr;
-            });
+            const bool unloaded = waitUntil([&] { return sViewOf() == nullptr; });
             call(selfTest, "activateTab", sNid, 0, 2);
-            const bool reloaded = waitUntil([&] {
-                return sViewOf() != nullptr;
-            });
+            const bool reloaded = waitUntil([&] { return sViewOf() != nullptr; });
             // 重放从重载后算：隐藏期间频道仍收直播行（body 常驻、频道是路由的
             // 落点），那些不算重放。切回后页面 attach() → establish()：频道再收一条
             // channel.open 的应答（opened 再发），夹具按地址计的 open 次数跟着加一
@@ -1744,22 +1849,23 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
             // 加载屏窗口，则窗口里不得有清单）
             bool sLoadingSeen = false;
             bool sChecklistSeen = false;
-            const bool sConversationBack = waitUntil([&] {
-                const bool loading = pageEval(QStringLiteral(
-                    "(!!document.querySelector('[data-testid=session-loading]')) ? 'true' : 'false'"))
-                    == QLatin1String("true");
-                if (loading)
-                    sLoadingSeen = true;
-                if (loading
-                    && pageEval(QStringLiteral(
-                           "(!!document.querySelector('[data-testid=boot-checklist]')) ? 'true' : 'false'"))
-                        == QLatin1String("true"))
-                    sChecklistSeen = true;
-                return pageEval(QStringLiteral(
-                    "(!!document.querySelector('[data-testid=transcript]')"
-                    " && !document.querySelector('[data-testid=session-loading]')) ? 'true' : 'false'"))
-                    == QLatin1String("true");
-            }, 20000);
+            const bool sConversationBack = waitUntil(
+                [&] {
+                    const bool loading =
+                        pageEval(QStringLiteral("(!!document.querySelector('[data-testid=session-"
+                                                "loading]')) ? 'true' : 'false'")) ==
+                        QLatin1String("true");
+                    if (loading) sLoadingSeen = true;
+                    if (loading && pageEval(QStringLiteral(
+                                       "(!!document.querySelector('[data-testid=boot-checklist]')) "
+                                       "? 'true' : 'false'")) == QLatin1String("true"))
+                        sChecklistSeen = true;
+                    return pageEval(QStringLiteral(
+                               "(!!document.querySelector('[data-testid=transcript]')"
+                               " && !document.querySelector('[data-testid=session-loading]')) ? "
+                               "'true' : 'false'")) == QLatin1String("true");
+                },
+                20000);
             // 装载块回放事实：往返后转录停在底部，先滚回转录开头再真实点装载块
             // 的摘要行展开；块在视口里、摘要带技能面、警告合计来自 boot
             // facts 的保留现值（脚本后端 resources 带一条技能警告 → 1）。技能面
@@ -1770,150 +1876,202 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
             pageEval(QStringLiteral(
                 "(() => { window.__scEvents = [];"
                 " for (const type of ['pointerdown', 'mousedown', 'mouseup', 'click'])"
-                "  document.addEventListener(type, (e) => { const el = e.target instanceof Element ? e.target.closest('[data-testid]') : null;"
-                "   window.__scEvents.push(type + ':' + (el ? el.getAttribute('data-testid') : (e.target instanceof Element ? e.target.tagName : '?'))); }, true);"
+                "  document.addEventListener(type, (e) => { const el = e.target instanceof Element "
+                "? e.target.closest('[data-testid]') : null;"
+                "   window.__scEvents.push(type + ':' + (el ? el.getAttribute('data-testid') : "
+                "(e.target instanceof Element ? e.target.tagName : '?'))); }, true);"
                 " return 'ok'; })()"));
             const bool sBlockToggled = revealAndClickTestID(QStringLiteral("loadout-block-toggle"));
-            const bool sBlockOpen = waitUntil([&] {
-                return pageEval(QStringLiteral(
-                    "(() => { const el = document.querySelector('[data-testid=loadout-block]');"
-                    " const toggle = document.querySelector('[data-testid=loadout-block-toggle]');"
-                    " if (!el || !toggle || toggle.getAttribute('aria-expanded') !== 'true') return 'false:closed';"
-                    " const r = el.getBoundingClientRect();"
-                    " return r.top >= 0 && r.top <= 120 ? 'true' : 'false:' + Math.round(r.top); })()"))
-                    == QLatin1String("true");
-            }, 10000);
-            const bool sBlockFacts = waitUntil([&] {
-                return pageEval(QStringLiteral(
-                    "(() => { const summary = document.querySelector('[data-testid=loadout-block-summary]');"
-                    " const trouble = document.querySelector('[data-testid=loadout-block-trouble]');"
-                    " return summary && summary.textContent.includes('技能') && trouble && trouble.textContent.trim() === '1'"
-                    " ? 'true' : 'false'; })()"))
-                    == QLatin1String("true");
-            }, 10000);
+            const bool sBlockOpen = waitUntil(
+                [&] {
+                    return pageEval(QStringLiteral(
+                               "(() => { const el = "
+                               "document.querySelector('[data-testid=loadout-block]');"
+                               " const toggle = "
+                               "document.querySelector('[data-testid=loadout-block-toggle]');"
+                               " if (!el || !toggle || toggle.getAttribute('aria-expanded') !== "
+                               "'true') return 'false:closed';"
+                               " const r = el.getBoundingClientRect();"
+                               " return r.top >= 0 && r.top <= 120 ? 'true' : 'false:' + "
+                               "Math.round(r.top); })()")) == QLatin1String("true");
+                },
+                10000);
+            const bool sBlockFacts = waitUntil(
+                [&] {
+                    return pageEval(QStringLiteral(
+                               "(() => { const summary = "
+                               "document.querySelector('[data-testid=loadout-block-summary]');"
+                               " const trouble = "
+                               "document.querySelector('[data-testid=loadout-block-trouble]');"
+                               " return summary && summary.textContent.includes('技能') && trouble "
+                               "&& trouble.textContent.trim() === '1'"
+                               " ? 'true' : 'false'; })()")) == QLatin1String("true");
+                },
+                10000);
             const bool sFaceClicked = clickTestID(QStringLiteral("init-loadout-face-head-skills"));
             // 长清单缺省收起（后代叶子超过 12 条的分组行）：用户作用域那一组先收着，
             // 面里看得到作用域行、看不到它的条目；点行展开后条目才在
-            const bool sLongGroupFolded = waitUntil([&] {
-                return pageEval(QStringLiteral(
-                    "(() => { const tree = document.querySelector('[data-testid=init-loadout-tree-skills]');"
-                    " if (!tree || !tree.querySelector('[data-testid=\"init-loadout-row-skills-scope:user\"]')) return 'no-group';"
-                    " return tree.textContent.includes('alpha') ? 'unfolded' : 'folded'; })()"))
-                    == QLatin1String("folded");
-            }, 5000);
+            const bool sLongGroupFolded = waitUntil(
+                [&] {
+                    return pageEval(QStringLiteral(
+                               "(() => { const tree = "
+                               "document.querySelector('[data-testid=init-loadout-tree-skills]');"
+                               " if (!tree || "
+                               "!tree.querySelector('[data-testid=\"init-loadout-row-skills-scope:"
+                               "user\"]')) return 'no-group';"
+                               " return tree.textContent.includes('alpha') ? 'unfolded' : "
+                               "'folded'; })()")) == QLatin1String("folded");
+                },
+                5000);
             // 长清单的缺省收起是逐层的：作用域行下面可能还有收着的长提供方行——
             // 把途中最上面一个收着的分组行逐个点开，直到名单里的条目出现
             // 行 id 带冒号（scope:user）：选择器要加引号，clickTestID 那套不加引号的
             // 属性选择器在这里不合法
-            const bool sGroupOpened = pageEval(QStringLiteral(
-                "(() => { const c = document.querySelector('[data-testid=\"init-loadout-caret-skills-scope:user\"]');"
-                " if (!c) return 'missing'; c.scrollIntoView({ block: 'center' }); c.click(); return 'ok'; })()"))
-                == QLatin1String("ok");
+            const bool sGroupOpened =
+                pageEval(QStringLiteral("(() => { const c = "
+                                        "document.querySelector('[data-testid=\"init-loadout-caret-"
+                                        "skills-scope:user\"]');"
+                                        " if (!c) return 'missing'; c.scrollIntoView({ block: "
+                                        "'center' }); c.click(); return 'ok'; })()")) ==
+                QLatin1String("ok");
             bool sAlphaShown = false;
             for (int guard = 0; guard < 6 && !sAlphaShown; ++guard) {
-                sAlphaShown = waitUntil([&] {
-                    return pageEval(QStringLiteral(
-                        "(() => { const tree = document.querySelector('[data-testid=init-loadout-tree-skills]');"
-                        " return tree && tree.textContent.includes('alpha') ? 'true' : 'false'; })()"))
-                        == QLatin1String("true");
-                }, 1500);
+                sAlphaShown = waitUntil(
+                    [&] {
+                        return pageEval(QStringLiteral(
+                                   "(() => { const tree = "
+                                   "document.querySelector('[data-testid=init-loadout-tree-skills]'"
+                                   ");"
+                                   " return tree && tree.textContent.includes('alpha') ? 'true' : "
+                                   "'false'; })()")) == QLatin1String("true");
+                    },
+                    1500);
                 if (!sAlphaShown) {
                     pageEval(QStringLiteral(
-                        "(() => { const c = Array.from(document.querySelectorAll('[data-testid^=init-loadout-caret-skills-]'))"
+                        "(() => { const c = "
+                        "Array.from(document.querySelectorAll('[data-testid^=init-loadout-caret-"
+                        "skills-]'))"
                         ".find((el) => el.getAttribute('aria-expanded') === 'false');"
                         " if (c) c.click(); return !!c; })()"));
                 }
             }
             const bool sBlockToggleClicked = clickTestID(QStringLiteral("loadout-block-toggle"));
-            const bool sBlockClosed = waitUntil([&] {
-                return pageEval(QStringLiteral(
-                    "(() => { const t = document.querySelector('[data-testid=loadout-block-toggle]');"
-                    " return t && t.getAttribute('aria-expanded') === 'false' ? 'true' : 'false'; })()"))
-                    == QLatin1String("true");
-            }, 5000);
+            const bool sBlockClosed = waitUntil(
+                [&] {
+                    return pageEval(QStringLiteral(
+                               "(() => { const t = "
+                               "document.querySelector('[data-testid=loadout-block-toggle]');"
+                               " return t && t.getAttribute('aria-expanded') === 'false' ? 'true' "
+                               ": 'false'; })()")) == QLatin1String("true");
+                },
+                5000);
             // 不回放装载：录制器记下的 loading 阶段与 SC0 之后一样多（幂等 open 不发）
-            const bool sBootKept = sChannel && !sChannel->stateData().value("boot").toMap().isEmpty();
+            const bool sBootKept =
+                sChannel && !sChannel->stateData().value("boot").toMap().isEmpty();
             const bool sNoBootReplay = rec.bootPhases().size() == bootPhasesAfterOpen;
-            if (!(sConversationBack && !(sLoadingSeen && sChecklistSeen) && sBlockFacts && sBootKept && sNoBootReplay
-                  && sBlockToggled && sBlockOpen && sFaceClicked && sLongGroupFolded && sGroupOpened
-                  && sAlphaShown && sBlockToggleClicked && sBlockClosed)) {
-                qDebug().noquote() << "    [SC5b 诊断] back =" << sConversationBack
-                                   << "loadingSeen =" << sLoadingSeen
-                                   << "checklistSeen =" << sChecklistSeen
-                                   << "blockFacts =" << sBlockFacts
-                                   << "toggled =" << sBlockToggled << "open =" << sBlockOpen
-                                   << "face =" << sFaceClicked << "alpha =" << sAlphaShown
-                                   << "closed =" << sBlockToggleClicked << sBlockClosed
-                                   << "bootPhase =" << bootPhase() << "bootPhases =" << rec.bootPhases();
+            if (!(sConversationBack && !(sLoadingSeen && sChecklistSeen) && sBlockFacts &&
+                  sBootKept && sNoBootReplay && sBlockToggled && sBlockOpen && sFaceClicked &&
+                  sLongGroupFolded && sGroupOpened && sAlphaShown && sBlockToggleClicked &&
+                  sBlockClosed)) {
+                qDebug().noquote()
+                    << "    [SC5b 诊断] back =" << sConversationBack
+                    << "loadingSeen =" << sLoadingSeen << "checklistSeen =" << sChecklistSeen
+                    << "blockFacts =" << sBlockFacts << "toggled =" << sBlockToggled
+                    << "open =" << sBlockOpen << "face =" << sFaceClicked
+                    << "alpha =" << sAlphaShown << "closed =" << sBlockToggleClicked << sBlockClosed
+                    << "bootPhase =" << bootPhase() << "bootPhases =" << rec.bootPhases();
                 // 点落空时再看页面侧：块的开合、转录的滚动位与落点
-                qDebug().noquote() << "    [SC5b 页面]" << pageEval(QStringLiteral(
-                    "(() => { const t = document.querySelector('[data-testid=loadout-block-toggle]');"
-                    " const el = document.querySelector('[data-testid=session-transcript]');"
-                    " const a = document.activeElement;"
-                    " return JSON.stringify({ expanded: t ? t.getAttribute('aria-expanded') : null,"
-                    " scrollTop: el ? Math.round(el.scrollTop) : null, scrollHeight: el ? el.scrollHeight : null,"
-                    " blockTop: el ? Math.round(el.getBoundingClientRect().top) : null,"
-                    " active: a ? (a.getAttribute('data-testid') || a.tagName) : null }); })()"))
-                                   << "events =" << pageEval(QStringLiteral("JSON.stringify(window.__scEvents || null)"))
-                                   << "lastRect =" << lastRect << "lastHit =" << lastHit;
+                qDebug().noquote()
+                    << "    [SC5b 页面]"
+                    << pageEval(QStringLiteral(
+                           "(() => { const t = "
+                           "document.querySelector('[data-testid=loadout-block-toggle]');"
+                           " const el = document.querySelector('[data-testid=session-transcript]');"
+                           " const a = document.activeElement;"
+                           " return JSON.stringify({ expanded: t ? t.getAttribute('aria-expanded') "
+                           ": null,"
+                           " scrollTop: el ? Math.round(el.scrollTop) : null, scrollHeight: el ? "
+                           "el.scrollHeight : null,"
+                           " blockTop: el ? Math.round(el.getBoundingClientRect().top) : null,"
+                           " active: a ? (a.getAttribute('data-testid') || a.tagName) : null }); "
+                           "})()"))
+                    << "events ="
+                    << pageEval(QStringLiteral("JSON.stringify(window.__scEvents || null)"))
+                    << "lastRect =" << lastRect << "lastHit =" << lastHit;
             }
-            check(sConversationBack && !(sLoadingSeen && sChecklistSeen) && sBlockFacts && sBootKept && sNoBootReplay,
-                  "SCRIPTED：热重开（切回重载）转录取代加载屏、频道保留现值在且不回放装载、装载块回放装载事实");
-            check(sBlockToggled && sBlockOpen && sFaceClicked && sAlphaShown && sBlockToggleClicked
-                      && sBlockClosed,
-                  "SCRIPTED：滚回转录开头点摘要行展开装载块；定稿态点面头展开技能面，读得到装载名单");
+            check(sConversationBack && !(sLoadingSeen && sChecklistSeen) && sBlockFacts &&
+                      sBootKept && sNoBootReplay,
+                  "SCRIPTED：热重开（切回重载）转录取代加载屏、频道保留现值在且不回放装载、装载块回"
+                  "放装载事实");
+            check(
+                sBlockToggled && sBlockOpen && sFaceClicked && sAlphaShown && sBlockToggleClicked &&
+                    sBlockClosed,
+                "SCRIPTED：滚回转录开头点摘要行展开装载块；定稿态点面头展开技能面，读得到装载名单");
             // 重放：重载后出现 agent_start（在途一轮从头重放；直播的中途行
             // 不会发 agent_start，通道就绪与首命令之间的缝隙可能先漏几条直播行）
-            const bool replayed = waitUntil([&] {
-                for (int i = beforeReplay; i < rec.papers().size(); i++) {
-                    const QJsonObject o = rec.papers().at(i);
-                    if (o.value("type").toString() == QLatin1String("agent_start"))
-                        return true;
-                }
-                return false;
-            }, 10000);
-            const bool replaySettled = waitUntil([&] {
-                for (int i = beforeReplay; i < rec.papers().size(); i++) {
-                    const QJsonObject o = rec.papers().at(i);
-                    if (o.value("type").toString() == QLatin1String("agent_settled"))
-                        return true;
-                }
-                return false;
-            }, 30000);
+            const bool replayed = waitUntil(
+                [&] {
+                    for (int i = beforeReplay; i < rec.papers().size(); i++) {
+                        const QJsonObject o = rec.papers().at(i);
+                        if (o.value("type").toString() == QLatin1String("agent_start")) return true;
+                    }
+                    return false;
+                },
+                10000);
+            const bool replaySettled = waitUntil(
+                [&] {
+                    for (int i = beforeReplay; i < rec.papers().size(); i++) {
+                        const QJsonObject o = rec.papers().at(i);
+                        if (o.value("type").toString() == QLatin1String("agent_settled"))
+                            return true;
+                    }
+                    return false;
+                },
+                30000);
             // 切回重载的 open 事实：opened 再发（频道面）+ 夹具的 open 计数加一（后端面）
-            const bool reopenedOnBack = waitUntil([&] { return rec.opened() > openedBeforeReplay; }, 10000);
+            const bool reopenedOnBack =
+                waitUntil([&] { return rec.opened() > openedBeforeReplay; }, 10000);
             const bool reopenLogged = process->stderrTail().contains(
                 QStringLiteral("[mux] open %1 #%2").arg(sSid).arg(openedBeforeReplay + 1));
             if (!replayed)
-                qDebug().noquote() << "    [SC5 诊断] 重载后行数 =" << (rec.papers().size() - beforeReplay);
-            if (!(replayStream && unloaded && reloaded && reopenedOnBack && reopenLogged && replayed && replaySettled))
-                qDebug().noquote() << "    [SC5 诊断] stream =" << replayStream << "unloaded =" << unloaded
-                                   << "reloaded =" << reloaded << "reopened =" << reopenedOnBack
-                                   << "reopenLogged =" << reopenLogged << "opened =" << rec.opened()
-                                   << "replayed =" << replayed << "settled =" << replaySettled
-                                   << "stderrTail:" << process->stderrTail().section(u'\n', -6);
-            check(replayStream && unloaded && reloaded && reopenedOnBack && reopenLogged && replayed && replaySettled,
+                qDebug().noquote()
+                    << "    [SC5 诊断] 重载后行数 =" << (rec.papers().size() - beforeReplay);
+            if (!(replayStream && unloaded && reloaded && reopenedOnBack && reopenLogged &&
+                  replayed && replaySettled))
+                qDebug().noquote()
+                    << "    [SC5 诊断] stream =" << replayStream << "unloaded =" << unloaded
+                    << "reloaded =" << reloaded << "reopened =" << reopenedOnBack
+                    << "reopenLogged =" << reopenLogged << "opened =" << rec.opened()
+                    << "replayed =" << replayed << "settled =" << replaySettled
+                    << "stderrTail:" << process->stderrTail().section(u'\n', -6);
+            check(replayStream && unloaded && reloaded && reopenedOnBack && reopenLogged &&
+                      replayed && replaySettled,
                   "SCRIPTED：隐藏卸载视图，切回重载（频道再收一次 open 应答）并重放在途一轮到收场");
 
             // SC6. DOM 打字 + 真实鼠标点发送：prompt 经频道发出，用户行落转录
             // 长轮还在跑时发送位是停止：等它收场（页面态回空闲）再测发送
-            const bool idleAgain = waitUntil([&] {
-                return pageEval(QStringLiteral(
-                    "!!document.querySelector('[data-testid=session-send]') ? 'true' : 'false'"))
-                    == QLatin1String("true");
-            }, 30000);
+            const bool idleAgain = waitUntil(
+                [&] {
+                    return pageEval(QStringLiteral("!!document.querySelector('[data-testid=session-"
+                                                   "send]') ? 'true' : 'false'")) ==
+                           QLatin1String("true");
+                },
+                30000);
             // 重载后的页面要等 composer 挂载（频道的收场不等页面装载）
-            const bool composerBack = waitUntil([&] {
-                return pageEval(QStringLiteral(
-                    "!!document.querySelector('[data-testid=session-input]') ? 'true' : 'false'"))
-                    == QLatin1String("true");
-            }, 10000);
+            const bool composerBack = waitUntil(
+                [&] {
+                    return pageEval(QStringLiteral("!!document.querySelector('[data-testid=session-"
+                                                   "input]') ? 'true' : 'false'")) ==
+                           QLatin1String("true");
+                },
+                10000);
             // 视图先拿焦点（offscreen 下剪贴板与点击都要求文档聚焦）
-            if (sView)
-                sView->forceActiveFocus();
-            const QString typedResult = pageEval(QLatin1String(kComposerHelpersJs) + QStringLiteral(
-                "(() => { const el = document.querySelector('[data-testid=session-input]');"
-                " return window.__steerType(el, 'text:打字', false); })()"));
+            if (sView) sView->forceActiveFocus();
+            const QString typedResult = pageEval(
+                QLatin1String(kComposerHelpersJs) +
+                QStringLiteral(
+                    "(() => { const el = document.querySelector('[data-testid=session-input]');"
+                    " return window.__steerType(el, 'text:打字', false); })()"));
             const bool typed = typedResult == QLatin1String("ok");
             const int beforeTyped = static_cast<int>(rec.papers().size());
             const bool clickedSend = clickTestID(QStringLiteral("session-send"));
@@ -1921,27 +2079,40 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
             const bool typedPrompt = waitUntil([&] {
                 for (int i = beforeTyped; i < rec.papers().size(); i++) {
                     const QJsonObject o = rec.papers().at(i);
-                    if (o.value("type").toString() == QLatin1String("response")
-                        && o.value("command").toString() == QLatin1String("prompt")
-                        && o.value("success").toBool())
+                    if (o.value("type").toString() == QLatin1String("response") &&
+                        o.value("command").toString() == QLatin1String("prompt") &&
+                        o.value("success").toBool())
                         return true;
                 }
                 return false;
             });
             const bool userRow = waitUntil([&] {
                 return pageEval(QStringLiteral(
-                    "(() => { const els = document.querySelectorAll('[data-testid=user-message]');"
-                    " for (const el of els) if (el.textContent.includes('打字')) return 'true'; return 'false'; })()"))
-                    == QLatin1String("true");
+                           "(() => { const els = "
+                           "document.querySelectorAll('[data-testid=user-message]');"
+                           " for (const el of els) if (el.textContent.includes('打字')) return "
+                           "'true'; return 'false'; })()")) == QLatin1String("true");
             });
             if (!(typed && clickedSend && typedPrompt && userRow))
-                qDebug().noquote() << "    [SC6 诊断] idle =" << idleAgain << "composerBack =" << composerBack << "typedResult =" << typedResult
-                                   << "rect =" << lastRect << "clicked =" << clickedSend
-                                   << "inputValue =" << pageEval(QLatin1String(kComposerHelpersJs) + QStringLiteral("window.__steerVal(document.querySelector('[data-testid=session-input]'))"))
-                                   << "sendExists =" << pageEval(QStringLiteral("!!document.querySelector('[data-testid=session-send]') ? 'true' : 'false'"))
-                                   << "stopExists =" << pageEval(QStringLiteral("!!document.querySelector('[data-testid=session-stop]') ? 'true' : 'false'"))
-                                   << "footerHtml =" << pageEval(QStringLiteral("(() => { const c = document.querySelector('[data-testid=session-composer]'); return c ? c.innerHTML.slice(-400) : 'none'; })()"))
-                                   << "prompt =" << typedPrompt << "userRow =" << userRow;
+                qDebug().noquote()
+                    << "    [SC6 诊断] idle =" << idleAgain << "composerBack =" << composerBack
+                    << "typedResult =" << typedResult << "rect =" << lastRect
+                    << "clicked =" << clickedSend << "inputValue ="
+                    << pageEval(QLatin1String(kComposerHelpersJs) +
+                                QStringLiteral("window.__steerVal(document.querySelector('[data-"
+                                               "testid=session-input]'))"))
+                    << "sendExists ="
+                    << pageEval(QStringLiteral("!!document.querySelector('[data-testid=session-"
+                                               "send]') ? 'true' : 'false'"))
+                    << "stopExists ="
+                    << pageEval(QStringLiteral("!!document.querySelector('[data-testid=session-"
+                                               "stop]') ? 'true' : 'false'"))
+                    << "footerHtml ="
+                    << pageEval(
+                           QStringLiteral("(() => { const c = "
+                                          "document.querySelector('[data-testid=session-composer]')"
+                                          "; return c ? c.innerHTML.slice(-400) : 'none'; })()"))
+                    << "prompt =" << typedPrompt << "userRow =" << userRow;
             check(typed && clickedSend && typedPrompt && userRow,
                   "SCRIPTED：composer 打字 + 真实点击发送，用户行落转录");
 
@@ -1952,15 +2123,20 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
             auto scrollToCenter = [&](const QString &testID) {
                 // 窗口外的行不挂载：找不到就逐屏向上找，找到再迭代收敛到中央
                 for (int pass = 0; pass < 16; pass++) {
-                    const QString state = pageEval(QStringLiteral(
-                        "(() => { const sc = document.querySelector('[data-testid=session-transcript]');"
-                        " if (!sc) return 'missing';"
-                        " const el = document.querySelector('[data-testid=%1]');"
-                        " if (!el) { sc.scrollTop = Math.max(0, sc.scrollTop - sc.clientHeight); return 'search'; }"
-                        " const r = el.getBoundingClientRect();"
-                        " const want = sc.clientHeight / 2;"
-                        " if (Math.abs(r.y + r.height / 2 - want) < sc.clientHeight / 4) return 'centered';"
-                        " sc.scrollTop += r.y + r.height / 2 - want; return 'moved'; })()").arg(testID));
+                    const QString state = pageEval(
+                        QStringLiteral(
+                            "(() => { const sc = "
+                            "document.querySelector('[data-testid=session-transcript]');"
+                            " if (!sc) return 'missing';"
+                            " const el = document.querySelector('[data-testid=%1]');"
+                            " if (!el) { sc.scrollTop = Math.max(0, sc.scrollTop - "
+                            "sc.clientHeight); return 'search'; }"
+                            " const r = el.getBoundingClientRect();"
+                            " const want = sc.clientHeight / 2;"
+                            " if (Math.abs(r.y + r.height / 2 - want) < sc.clientHeight / 4) "
+                            "return 'centered';"
+                            " sc.scrollTop += r.y + r.height / 2 - want; return 'moved'; })()")
+                            .arg(testID));
                     if (state == QLatin1String("centered") || state == QLatin1String("missing"))
                         break;
                     pump(100);
@@ -1970,64 +2146,82 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
             // 真实点击能命中虚拟化列表里的控件（工具卡折叠柄）
             scrollToCenter(QStringLiteral("tool-toggle"));
             const bool clickedToggle = clickTestID(QStringLiteral("tool-toggle"));
-            const bool toggleWorked = waitUntil([&] {
-                return pageEval(QStringLiteral(
-                    "!!document.querySelector('[data-testid=tool-body]') ? 'true' : 'false'"))
-                    == QLatin1String("true");
-            }, 1500);
+            const bool toggleWorked = waitUntil(
+                [&] {
+                    return pageEval(QStringLiteral("!!document.querySelector('[data-testid=tool-"
+                                                   "body]') ? 'true' : 'false'")) ==
+                           QLatin1String("true");
+                },
+                1500);
             if (!(clickedToggle && toggleWorked))
-                qDebug().noquote() << "    [SC7a 诊断] " << pageEval(QStringLiteral(
-                    "(() => { const sc = document.querySelector('[data-testid=session-transcript]');"
-                    " const el = document.querySelector('[data-testid=tool-toggle]');"
-                    " if (!sc || !el) return 'missing el'; const r = el.getBoundingClientRect();"
-                    " const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);"
-                    " return JSON.stringify({ st: sc.scrollTop, ry: Math.round(r.y), rh: Math.round(r.height),"
-                    " hit: hit ? (hit.getAttribute('data-testid') || hit.tagName) : 'null',"
-                    " bodies: document.querySelectorAll('[data-testid=tool-body]').length }); })()"));
+                qDebug().noquote()
+                    << "    [SC7a 诊断] "
+                    << pageEval(QStringLiteral(
+                           "(() => { const sc = "
+                           "document.querySelector('[data-testid=session-transcript]');"
+                           " const el = document.querySelector('[data-testid=tool-toggle]');"
+                           " if (!sc || !el) return 'missing el'; const r = "
+                           "el.getBoundingClientRect();"
+                           " const hit = document.elementFromPoint(r.x + r.width / 2, r.y + "
+                           "r.height / 2);"
+                           " return JSON.stringify({ st: sc.scrollTop, ry: Math.round(r.y), rh: "
+                           "Math.round(r.height),"
+                           " hit: hit ? (hit.getAttribute('data-testid') || hit.tagName) : 'null',"
+                           " bodies: document.querySelectorAll('[data-testid=tool-body]').length "
+                           "}); })()"));
             check(clickedToggle && toggleWorked, "SCRIPTED：真实点击能展开 List 内的工具卡");
-            if (sView)
-                sView->forceActiveFocus();
+            if (sView) sView->forceActiveFocus();
             scrollToCenter(QStringLiteral("user-copy"));
             // 复制按钮用 DOM click 触发：虚拟化行高沉降期的瞬态重叠会让真实鼠标
             // 落到邻行文本上（List 命中已由上面的工具卡折叠柄真实点击断言）。
             // 权限放行 + writeText 落地仍是真实路径：granted 权限下无需用户激活
-            const bool clickedCopy = pageEval(QStringLiteral(
-                "(() => { const el = document.querySelector('[data-testid=user-copy]');"
-                " if (!el) return 'missing'; el.click(); return 'ok'; })()"))
-                == QLatin1String("ok");
+            const bool clickedCopy =
+                pageEval(QStringLiteral(
+                    "(() => { const el = document.querySelector('[data-testid=user-copy]');"
+                    " if (!el) return 'missing'; el.click(); return 'ok'; })()")) ==
+                QLatin1String("ok");
             // 闪反馈（900ms 窗口）证明点击真的落在按钮上
-            const bool flashed = waitUntil([&] {
-                return pageEval(QStringLiteral(
-                    "(document.querySelector('[data-testid=user-copy]') || {}).title || ''"))
-                    != QStringLiteral("复制");
-            }, 900);
-            const bool clipOk = waitUntil([&] {
-                return QGuiApplication::clipboard()->text() == QStringLiteral("text:你好");
-            }, 5000);
+            const bool flashed = waitUntil(
+                [&] {
+                    return pageEval(QStringLiteral("(document.querySelector('[data-testid=user-"
+                                                   "copy]') || {}).title || ''")) !=
+                           QStringLiteral("复制");
+                },
+                900);
+            const bool clipOk = waitUntil(
+                [&] { return QGuiApplication::clipboard()->text() == QStringLiteral("text:你好"); },
+                5000);
             if (!clipOk)
-                qDebug().noquote() << "    [SC7 诊断] flashed =" << flashed << "clicked =" << clickedCopy
-                                   << "hit =" << lastHit << "rect =" << lastRect
-                                   << "clip =" << QGuiApplication::clipboard()->text();
-            check(clickedCopy && flashed && clipOk, "SCRIPTED：真实点击复制经放行的剪贴板权限写进系统剪贴板");
+                qDebug().noquote()
+                    << "    [SC7 诊断] flashed =" << flashed << "clicked =" << clickedCopy
+                    << "hit =" << lastHit << "rect =" << lastRect
+                    << "clip =" << QGuiApplication::clipboard()->text();
+            check(clickedCopy && flashed && clipOk,
+                  "SCRIPTED：真实点击复制经放行的剪贴板权限写进系统剪贴板");
 
             // SC8. fail 剧本：错误落转录行的 error 泳道
             sSend(QStringLiteral("{\"id\":\"s8\",\"type\":\"prompt\",\"message\":\"fail:错\"}"));
             // 频道层先断言错误收场；DOM 行可能落在虚拟化窗口外（SC7 关掉了贴底跟随），
             // 滚到底再查
             const bool errSettled = rec.waitPaper([](const QJsonObject &o) {
-                return o.value("type").toString() == QLatin1String("message_end")
-                    && o.value("message").toObject().value("stopReason").toString() == QLatin1String("error");
+                return o.value("type").toString() == QLatin1String("message_end") &&
+                       o.value("message").toObject().value("stopReason").toString() ==
+                           QLatin1String("error");
             });
             pageEval(QStringLiteral(
                 "(() => { const sc = document.querySelector('[data-testid=session-transcript]');"
                 " if (sc) sc.scrollTop = sc.scrollHeight; return 'ok'; })()"));
-            const bool errRow = waitUntil([&] {
-                return pageEval(QStringLiteral(
-                    "!!document.querySelector('[data-testid=entry-error]') ? 'true' : 'false'"))
-                    == QLatin1String("true");
-            }, 8000);
+            const bool errRow = waitUntil(
+                [&] {
+                    return pageEval(QStringLiteral("!!document.querySelector('[data-testid=entry-"
+                                                   "error]') ? 'true' : 'false'")) ==
+                           QLatin1String("true");
+                },
+                8000);
             if (!errRow)
-                qDebug().noquote() << "    [SC8 诊断] body =" << pageEval(QStringLiteral("document.body.innerText.slice(0, 200)"));
+                qDebug().noquote()
+                    << "    [SC8 诊断] body ="
+                    << pageEval(QStringLiteral("document.body.innerText.slice(0, 200)"));
             check(errSettled && errRow, "SCRIPTED：失败一轮的错误进转录行");
 
             // SC9. 弹出层不越界、文档不被撑出滚动条：模型菜单在页脚（贴底），
@@ -2036,78 +2230,103 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
             // 两行——第一行显示名、第二行 id（等宽淡墨），显示名来自
             // _zu/providers/list，不在 Pi 原生的模型目录里。走真实鼠标
             const bool clickedPicker = clickTestID(QStringLiteral("model-picker"));
-            const bool menuOpen = waitUntil([&] {
-                return pageEval(QStringLiteral(
-                    "!!document.querySelector('[data-testid=model-menu]') ? 'true' : 'false'"))
-                    == QLatin1String("true");
-            }, 5000);
+            const bool menuOpen = waitUntil(
+                [&] {
+                    return pageEval(QStringLiteral("!!document.querySelector('[data-testid=model-"
+                                                   "menu]') ? 'true' : 'false'")) ==
+                           QLatin1String("true");
+                },
+                5000);
             const QString menuMetrics = pageEval(QStringLiteral(
                 "(() => { const el = document.querySelector('[data-testid=model-menu]');"
                 " if (!el) return 'missing'; const r = el.getBoundingClientRect();"
                 " const d = document.documentElement;"
                 " return JSON.stringify({ t: r.top, b: r.bottom, l: r.left, r: r.right,"
                 " vw: innerWidth, vh: innerHeight,"
-                " sw: d.scrollWidth, sh: d.scrollHeight, cw: d.clientWidth, ch: d.clientHeight }); })()"));
+                " sw: d.scrollWidth, sh: d.scrollHeight, cw: d.clientWidth, ch: d.clientHeight }); "
+                "})()"));
             const QJsonObject mm = QJsonDocument::fromJson(menuMetrics.toUtf8()).object();
-            const bool menuInside = clickedPicker && menuOpen
-                && mm.value("t").toDouble() >= 0 && mm.value("b").toDouble() <= mm.value("vh").toDouble()
-                && mm.value("l").toDouble() >= 0 && mm.value("r").toDouble() <= mm.value("vw").toDouble();
-            const bool noDocScroll = mm.value("sw").toDouble() == mm.value("cw").toDouble()
-                && mm.value("sh").toDouble() == mm.value("ch").toDouble();
+            const bool menuInside = clickedPicker && menuOpen && mm.value("t").toDouble() >= 0 &&
+                                    mm.value("b").toDouble() <= mm.value("vh").toDouble() &&
+                                    mm.value("l").toDouble() >= 0 &&
+                                    mm.value("r").toDouble() <= mm.value("vw").toDouble();
+            const bool noDocScroll = mm.value("sw").toDouble() == mm.value("cw").toDouble() &&
+                                     mm.value("sh").toDouble() == mm.value("ch").toDouble();
             if (!(menuInside && noDocScroll))
                 qDebug().noquote() << "    [SC9 诊断] menu =" << menuMetrics;
-            check(menuInside && noDocScroll, "SCRIPTED：菜单视口内避让，文档无滚动条（页面恒等于 sheet 尺寸）");
-            const bool searchFocused = waitUntil([&] {
-                return pageEval(QStringLiteral(
-                    "(document.activeElement === document.querySelector('[data-testid=model-search]')) ? 'true' : 'false'"))
-                    == QLatin1String("true");
-            }, 3000);
-            const QString headingLines = pageEval(QStringLiteral(
-                "(() => { const el = document.querySelector('[data-testid=model-provider-scripted]');"
-                " return el ? JSON.stringify(Array.from(el.children).map((n) => n.textContent)) : 'missing'; })()"));
+            check(menuInside && noDocScroll,
+                  "SCRIPTED：菜单视口内避让，文档无滚动条（页面恒等于 sheet 尺寸）");
+            const bool searchFocused = waitUntil(
+                [&] {
+                    return pageEval(QStringLiteral("(document.activeElement === "
+                                                   "document.querySelector('[data-testid=model-"
+                                                   "search]')) ? 'true' : 'false'")) ==
+                           QLatin1String("true");
+                },
+                3000);
+            const QString headingLines = pageEval(
+                QStringLiteral("(() => { const el = "
+                               "document.querySelector('[data-testid=model-provider-scripted]');"
+                               " return el ? JSON.stringify(Array.from(el.children).map((n) => "
+                               "n.textContent)) : 'missing'; })()"));
             const QJsonArray lines = QJsonDocument::fromJson(headingLines.toUtf8()).array();
-            const bool headingOk = lines.size() == 2
-                && lines.at(1).toString() == QLatin1String("scripted")
-                && lines.at(0).toString() != lines.at(1).toString();
+            const bool headingOk = lines.size() == 2 &&
+                                   lines.at(1).toString() == QLatin1String("scripted") &&
+                                   lines.at(0).toString() != lines.at(1).toString();
             if (!(searchFocused && headingOk))
-                qDebug().noquote() << "    [SC9b 诊断] focused =" << searchFocused << "heading =" << headingLines;
+                qDebug().noquote()
+                    << "    [SC9b 诊断] focused =" << searchFocused << "heading =" << headingLines;
             check(searchFocused && headingOk,
                   "SCRIPTED：点开模型菜单光标直接落在搜索框；provider 分组头两行（显示名 + id）");
-            pageEval(QStringLiteral(
-                "document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); 'ok'"));
+            pageEval(
+                QStringLiteral("document.dispatchEvent(new KeyboardEvent('keydown', { key: "
+                               "'Escape', bubbles: true })); 'ok'"));
 
             // SC11. 长转录滚动回归：bulk 剧本一轮落 45 对消息，窗口外的行被
             // 虚拟化卸载；滚到底再滚回顶，端点行仍可达（首条用户行是 SC2 的
             // 「text:你好」——转录跨用例累积）。回归：卸载行的 0 高度
             // 回调污染偏移表会让 totalHeight 塌陷、scrollTop 被夹紧，往上翻
             // 历史翻不动（评审①）
-            sSend(QStringLiteral("{\"id\":\"s11\",\"type\":\"prompt\",\"message\":\"bulk:填充转录\"}"));
-            const bool bulkSettled = rec.waitPaper([](const QJsonObject &o) {
-                return o.value("type").toString() == QLatin1String("agent_settled");
-            }, 0, 15000);
-            const int transcriptTall = pageEval(QStringLiteral(
-                "(document.querySelector('[data-testid=session-transcript]') || {}).scrollHeight || 0")).toInt();
+            sSend(QStringLiteral(
+                "{\"id\":\"s11\",\"type\":\"prompt\",\"message\":\"bulk:填充转录\"}"));
+            const bool bulkSettled = rec.waitPaper(
+                [](const QJsonObject &o) {
+                    return o.value("type").toString() == QLatin1String("agent_settled");
+                },
+                0, 15000);
+            const int transcriptTall =
+                pageEval(QStringLiteral("(document.querySelector('[data-testid=session-transcript]'"
+                                        ") || {}).scrollHeight || 0"))
+                    .toInt();
             auto scrollTo = [&](const QString &expr) {
-                pageEval(QStringLiteral(
-                    "(() => { const el = document.querySelector('[data-testid=session-transcript]');"
-                    " if (el) el.scrollTop = %1; return 'ok'; })()").arg(expr));
+                pageEval(
+                    QStringLiteral("(() => { const el = "
+                                   "document.querySelector('[data-testid=session-transcript]');"
+                                   " if (el) el.scrollTop = %1; return 'ok'; })()")
+                        .arg(expr));
             };
             auto firstVisible = [&] {
-                return waitUntil([&] {
-                    return pageEval(QStringLiteral(
-                        "(() => { const u = document.querySelector('[data-testid=user-message]');"
-                        " return u && u.textContent.includes('text:你好') ? 'true' : 'false'; })()"))
-                        == QLatin1String("true");
-                }, 5000);
+                return waitUntil(
+                    [&] {
+                        return pageEval(QStringLiteral(
+                                   "(() => { const u = "
+                                   "document.querySelector('[data-testid=user-message]');"
+                                   " return u && u.textContent.includes('text:你好') ? 'true' : "
+                                   "'false'; })()")) == QLatin1String("true");
+                    },
+                    5000);
             };
             auto lastVisible = [&] {
-                return waitUntil([&] {
-                    return pageEval(QStringLiteral(
-                        "(() => { const us = document.querySelectorAll('[data-testid=user-message]');"
-                        " const u = us[us.length - 1];"
-                        " return u && u.textContent.includes('bulk 用户消息 45') ? 'true' : 'false'; })()"))
-                        == QLatin1String("true");
-                }, 5000);
+                return waitUntil(
+                    [&] {
+                        return pageEval(QStringLiteral(
+                                   "(() => { const us = "
+                                   "document.querySelectorAll('[data-testid=user-message]');"
+                                   " const u = us[us.length - 1];"
+                                   " return u && u.textContent.includes('bulk 用户消息 45') ? "
+                                   "'true' : 'false'; })()")) == QLatin1String("true");
+                    },
+                    5000);
             };
             scrollTo(QStringLiteral("el.scrollHeight"));
             const bool bottom1 = lastVisible();
@@ -2118,31 +2337,41 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
             scrollTo(QStringLiteral("0"));
             const bool top2 = firstVisible();
             if (!(bulkSettled && transcriptTall > 2000 && bottom1 && top1 && bottom2 && top2))
-                qDebug().noquote() << "    [SC11 诊断] settled =" << bulkSettled << "tall =" << transcriptTall
-                                   << "bottom1 =" << bottom1 << "top1 =" << top1 << "bottom2 =" << bottom2 << "top2 =" << top2;
+                qDebug().noquote()
+                    << "    [SC11 诊断] settled =" << bulkSettled << "tall =" << transcriptTall
+                    << "bottom1 =" << bottom1 << "top1 =" << top1 << "bottom2 =" << bottom2
+                    << "top2 =" << top2;
             check(bulkSettled && transcriptTall > 2000 && bottom1 && top1 && bottom2 && top2,
                   "SCRIPTED：长转录滚到底再滚回顶，端点行可达（卸载行不污染偏移表）");
 
             // SC12. mermaid 图真的画出来（节点标签在）。图源夹带的 themeCSS
             // 信标指令的出网风险是已披露的残余风险（坑清单 §1.11，CSP 待决策），
             // 这里钉的是渲染正确性；「不出网」的断言要等 CSP 落地才成立
-            sSend(QStringLiteral("{\"id\":\"s12\",\"type\":\"prompt\",\"message\":\"mermaid:图\"}"));
-            const bool mermaidSettled = rec.waitPaper([](const QJsonObject &o) {
-                return o.value("type").toString() == QLatin1String("agent_settled");
-            }, 0, 8000);
+            sSend(
+                QStringLiteral("{\"id\":\"s12\",\"type\":\"prompt\",\"message\":\"mermaid:图\"}"));
+            const bool mermaidSettled = rec.waitPaper(
+                [](const QJsonObject &o) {
+                    return o.value("type").toString() == QLatin1String("agent_settled");
+                },
+                0, 8000);
             pageEval(QStringLiteral(
                 "(() => { const el = document.querySelector('[data-testid=session-transcript]');"
                 " if (el) el.scrollTop = el.scrollHeight; return 'ok'; })()"));
-            const bool mermaidRendered = waitUntil([&] {
-                return pageEval(QStringLiteral(
-                    "(() => { const s = document.querySelector('.md-fence-mermaid');"
-                    " if (!s || s.dataset.rendered !== '1' || !s.querySelector('svg')) return 'false';"
-                    " const labels = Array.from(s.querySelectorAll('svg text, svg .nodeLabel')).map((n) => n.textContent).join(' ');"
-                    " return labels.includes('开始') && labels.includes('判断') ? 'true' : 'false'; })()"))
-                    == QLatin1String("true");
-            }, 20000);
+            const bool mermaidRendered = waitUntil(
+                [&] {
+                    return pageEval(QStringLiteral(
+                               "(() => { const s = document.querySelector('.md-fence-mermaid');"
+                               " if (!s || s.dataset.rendered !== '1' || !s.querySelector('svg')) "
+                               "return 'false';"
+                               " const labels = Array.from(s.querySelectorAll('svg text, svg "
+                               ".nodeLabel')).map((n) => n.textContent).join(' ');"
+                               " return labels.includes('开始') && labels.includes('判断') ? "
+                               "'true' : 'false'; })()")) == QLatin1String("true");
+                },
+                20000);
             if (!(mermaidSettled && mermaidRendered))
-                qDebug().noquote() << "    [SC12 诊断] settled =" << mermaidSettled << "rendered =" << mermaidRendered;
+                qDebug().noquote() << "    [SC12 诊断] settled =" << mermaidSettled
+                                   << "rendered =" << mermaidRendered;
             check(mermaidSettled && mermaidRendered, "SCRIPTED：mermaid 图渲染出来且节点标签可见");
 
             // SC13. 图片粘贴（Q40）：真引擎里合成 ClipboardEvent（DataTransfer +
@@ -2152,8 +2381,7 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
             // 这条同时是 Q28 的真引擎验证：canvas/createImageBitmap/ClipboardEvent
             // 全在 Qt WebEngine 里跑一遍，而不是只在单测的 happy-dom 里。
             scrollTo(QStringLiteral("el.scrollHeight"));
-            if (sView)
-                sView->forceActiveFocus();
+            if (sView) sView->forceActiveFocus();
             const QString imagePasteStart = pageEval(QStringLiteral(
                 "(() => {"
                 " const canvas = document.createElement('canvas');"
@@ -2169,131 +2397,153 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
                 "   const input = document.querySelector('[data-testid=session-input]');"
                 "   if (!input) return; input.focus();"
                 "   let ev;"
-                "   try { ev = new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt }); }"
+                "   try { ev = new ClipboardEvent('paste', { bubbles: true, cancelable: true, "
+                "clipboardData: dt }); }"
                 "   catch (e) { ev = new Event('paste', { bubbles: true, cancelable: true }); }"
                 "   if (!ev.clipboardData)"
                 "     Object.defineProperty(ev, 'clipboardData', { value: dt });"
                 "   input.dispatchEvent(ev);"
                 " }, 'image/png');"
                 " return 'ok'; })()"));
-            const bool imageChips = waitUntil([&] {
-                return pageEval(QStringLiteral(
-                    "(() => { const strip = document.querySelector('[data-testid=session-attachments]');"
-                    " return strip && strip.querySelectorAll('img').length === 1 ? 'true' : 'false'; })()"))
-                    == QLatin1String("true");
-            }, 20000);
+            const bool imageChips = waitUntil(
+                [&] {
+                    return pageEval(QStringLiteral(
+                               "(() => { const strip = "
+                               "document.querySelector('[data-testid=session-attachments]');"
+                               " return strip && strip.querySelectorAll('img').length === 1 ? "
+                               "'true' : 'false'; })()")) == QLatin1String("true");
+                },
+                20000);
             // 原始是 PNG；缩略图必须是降采样后的 WebP/JPEG（还是 PNG 说明管线没走）
-            const QString imageChipSrc = pageEval(QStringLiteral(
-                "(() => { const img = document.querySelector('[data-testid=session-attachments] img');"
-                " return img ? img.src.slice(0, 24) : 'none'; })()"));
+            const QString imageChipSrc = pageEval(
+                QStringLiteral("(() => { const img = "
+                               "document.querySelector('[data-testid=session-attachments] img');"
+                               " return img ? img.src.slice(0, 24) : 'none'; })()"));
             // 解码缩略图量尺寸：3000×1500 等比缩到长边 2048 → 2048×1024
             pageEval(QStringLiteral(
                 "window.__steerImageDims = 'pending'; (() => {"
                 " const img = document.querySelector('[data-testid=session-attachments] img');"
                 " if (!img) { window.__steerImageDims = 'missing'; return 'missing'; }"
                 " const probe = new Image();"
-                " probe.onload = () => { window.__steerImageDims = probe.naturalWidth + 'x' + probe.naturalHeight; };"
+                " probe.onload = () => { window.__steerImageDims = probe.naturalWidth + 'x' + "
+                "probe.naturalHeight; };"
                 " probe.onerror = () => { window.__steerImageDims = 'error'; };"
                 " probe.src = img.src; return 'ok'; })()"));
-            waitUntil([&] {
-                return pageEval(QStringLiteral("window.__steerImageDims || ''")).contains(QLatin1Char('x'));
-            }, 5000);
+            waitUntil(
+                [&] {
+                    return pageEval(QStringLiteral("window.__steerImageDims || ''"))
+                        .contains(QLatin1Char('x'));
+                },
+                5000);
             const QString imageDims = pageEval(QStringLiteral("window.__steerImageDims || ''"));
-            const bool imageReencoded = imageChipSrc.startsWith(QStringLiteral("data:image/webp"))
-                || imageChipSrc.startsWith(QStringLiteral("data:image/jpeg"));
-            const QString typedImageResult = pageEval(QLatin1String(kComposerHelpersJs) + QStringLiteral(
-                "(() => { const el = document.querySelector('[data-testid=session-input]');"
-                " return window.__steerType(el, 'text:图片粘贴', false); })()"));
+            const bool imageReencoded =
+                imageChipSrc.startsWith(QStringLiteral("data:image/webp")) ||
+                imageChipSrc.startsWith(QStringLiteral("data:image/jpeg"));
+            const QString typedImageResult = pageEval(
+                QLatin1String(kComposerHelpersJs) +
+                QStringLiteral(
+                    "(() => { const el = document.querySelector('[data-testid=session-input]');"
+                    " return window.__steerType(el, 'text:图片粘贴', false); })()"));
             const int beforeImagePrompt = static_cast<int>(rec.papers().size());
             const bool clickedImageSend = clickTestID(QStringLiteral("session-send"));
-            const bool imagePromptAnswered = waitUntil([&] {
-                for (int i = beforeImagePrompt; i < rec.papers().size(); i++) {
-                    const QJsonObject o = rec.papers().at(i);
-                    if (o.value("type").toString() == QLatin1String("response")
-                        && o.value("command").toString() == QLatin1String("prompt")
-                        && o.value("success").toBool())
-                        return true;
-                }
-                return false;
-            }, 10000);
+            const bool imagePromptAnswered = waitUntil(
+                [&] {
+                    for (int i = beforeImagePrompt; i < rec.papers().size(); i++) {
+                        const QJsonObject o = rec.papers().at(i);
+                        if (o.value("type").toString() == QLatin1String("response") &&
+                            o.value("command").toString() == QLatin1String("prompt") &&
+                            o.value("success").toBool())
+                            return true;
+                    }
+                    return false;
+                },
+                10000);
             // 脚本后端收到的图片数（用户消息 message_end 的 content 里回显的 image 块）
             int echoedImages = 0;
             QString echoedMime;
-            const bool imageEchoed = waitUntil([&] {
-                echoedImages = 0;
-                echoedMime.clear();
-                for (int i = beforeImagePrompt; i < rec.papers().size(); i++) {
-                    const QJsonObject o = rec.papers().at(i);
-                    if (o.value("type").toString() != QLatin1String("message_end"))
-                        continue;
-                    const QJsonObject message = o.value("message").toObject();
-                    if (message.value("role").toString() != QLatin1String("user"))
-                        continue;
-                    const QJsonArray blocks = message.value("content").toArray();
-                    for (const QJsonValue &block : blocks) {
-                        const QJsonObject b = block.toObject();
-                        if (b.value("type").toString() != QLatin1String("image"))
-                            continue;
-                        echoedImages += 1;
-                        echoedMime = b.value("mimeType").toString();
+            const bool imageEchoed = waitUntil(
+                [&] {
+                    echoedImages = 0;
+                    echoedMime.clear();
+                    for (int i = beforeImagePrompt; i < rec.papers().size(); i++) {
+                        const QJsonObject o = rec.papers().at(i);
+                        if (o.value("type").toString() != QLatin1String("message_end")) continue;
+                        const QJsonObject message = o.value("message").toObject();
+                        if (message.value("role").toString() != QLatin1String("user")) continue;
+                        const QJsonArray blocks = message.value("content").toArray();
+                        for (const QJsonValue &block : blocks) {
+                            const QJsonObject b = block.toObject();
+                            if (b.value("type").toString() != QLatin1String("image")) continue;
+                            echoedImages += 1;
+                            echoedMime = b.value("mimeType").toString();
+                        }
                     }
-                }
-                return echoedImages == 1;
-            }, 10000);
+                    return echoedImages == 1;
+                },
+                10000);
             // 一轮收场（发送位回到空闲）再把转录滚到底看用户横幅
-            const bool imageSettled = waitUntil([&] {
-                return pageEval(QStringLiteral(
-                    "!!document.querySelector('[data-testid=session-send]') ? 'true' : 'false'"))
-                    == QLatin1String("true");
-            }, 15000);
+            const bool imageSettled = waitUntil(
+                [&] {
+                    return pageEval(QStringLiteral("!!document.querySelector('[data-testid=session-"
+                                                   "send]') ? 'true' : 'false'")) ==
+                           QLatin1String("true");
+                },
+                15000);
             scrollTo(QStringLiteral("el.scrollHeight"));
-            const bool imageBanner = waitUntil([&] {
-                scrollTo(QStringLiteral("el.scrollHeight"));
-                return pageEval(QStringLiteral(
-                    "(() => { const img = document.querySelector('[data-testid=user-images] img');"
-                    " return img && img.src.indexOf('data:image/') === 0 ? 'true' : 'false'; })()"))
-                    == QLatin1String("true");
-            }, 15000);
-            const bool attachmentsCleared = pageEval(QStringLiteral(
-                "!document.querySelector('[data-testid=session-attachments]') ? 'true' : 'false'"))
-                == QLatin1String("true");
+            const bool imageBanner = waitUntil(
+                [&] {
+                    scrollTo(QStringLiteral("el.scrollHeight"));
+                    return pageEval(QStringLiteral(
+                               "(() => { const img = "
+                               "document.querySelector('[data-testid=user-images] img');"
+                               " return img && img.src.indexOf('data:image/') === 0 ? 'true' : "
+                               "'false'; })()")) == QLatin1String("true");
+                },
+                15000);
+            const bool attachmentsCleared =
+                pageEval(QStringLiteral("!document.querySelector('[data-testid=session-attachments]"
+                                        "') ? 'true' : 'false'")) == QLatin1String("true");
             // 快照路径：切走（视图卸载）再切回（重建），get_entries 里仍有图片
             const QString imageNid = call(selfTest, "activeNid").toString();
             call(selfTest, "addSheetTo", imageNid, QVariant(), 1);
             call(selfTest, "activateTab", imageNid, 1, 2);
-            const bool imageUnloaded = waitUntil([&] {
-                return sViewOf() == nullptr;
-            });
+            const bool imageUnloaded = waitUntil([&] { return sViewOf() == nullptr; });
             call(selfTest, "activateTab", imageNid, 0, 2);
-            const bool imageReloaded = waitUntil([&] {
-                return sViewOf() != nullptr;
-            });
+            const bool imageReloaded = waitUntil([&] { return sViewOf() != nullptr; });
             sView = sViewOf();
             if (sView)
                 call(selfTest, "attachJsProbe", QVariant::fromValue<QObject *>(sView), {}, 1);
-            const bool snapshotImage = waitUntil([&] {
-                scrollTo(QStringLiteral("el.scrollHeight"));
-                return pageEval(QStringLiteral(
-                    "(() => { const img = document.querySelector('[data-testid=user-images] img');"
-                    " return img && img.src.indexOf('data:image/') === 0 ? 'true' : 'false'; })()"))
-                    == QLatin1String("true");
-            }, 15000);
-            const bool imageOk = imagePasteStart == QLatin1String("ok") && imageChips && imageReencoded
-                && imageDims == QLatin1String("2048x1024") && typedImageResult == QLatin1String("ok")
-                && clickedImageSend && imagePromptAnswered && imageEchoed && echoedImages == 1
-                && echoedMime.startsWith(QStringLiteral("image/")) && echoedMime != QLatin1String("image/png")
-                && imageSettled && imageBanner && attachmentsCleared && imageUnloaded && imageReloaded
-                && snapshotImage;
+            const bool snapshotImage = waitUntil(
+                [&] {
+                    scrollTo(QStringLiteral("el.scrollHeight"));
+                    return pageEval(QStringLiteral(
+                               "(() => { const img = "
+                               "document.querySelector('[data-testid=user-images] img');"
+                               " return img && img.src.indexOf('data:image/') === 0 ? 'true' : "
+                               "'false'; })()")) == QLatin1String("true");
+                },
+                15000);
+            const bool imageOk = imagePasteStart == QLatin1String("ok") && imageChips &&
+                                 imageReencoded && imageDims == QLatin1String("2048x1024") &&
+                                 typedImageResult == QLatin1String("ok") && clickedImageSend &&
+                                 imagePromptAnswered && imageEchoed && echoedImages == 1 &&
+                                 echoedMime.startsWith(QStringLiteral("image/")) &&
+                                 echoedMime != QLatin1String("image/png") && imageSettled &&
+                                 imageBanner && attachmentsCleared && imageUnloaded &&
+                                 imageReloaded && snapshotImage;
             if (!imageOk)
-                qDebug().noquote() << "    [SC13 诊断] start =" << imagePasteStart << "chips =" << imageChips
-                                   << "src =" << imageChipSrc << "dims =" << imageDims
-                                   << "typed =" << typedImageResult << "clicked =" << clickedImageSend
-                                   << "answered =" << imagePromptAnswered << "echoed =" << imageEchoed
-                                   << "count =" << echoedImages << "mime =" << echoedMime
-                                   << "settled =" << imageSettled << "banner =" << imageBanner
-                                   << "cleared =" << attachmentsCleared << "unloaded =" << imageUnloaded
-                                   << "reloaded =" << imageReloaded << "snapshot =" << snapshotImage;
-            check(imageOk, "SCRIPTED：真引擎粘贴图片 → 降采样附件 → 发送带 images → 后端回显 → 横幅与快照都渲染");
+                qDebug().noquote()
+                    << "    [SC13 诊断] start =" << imagePasteStart << "chips =" << imageChips
+                    << "src =" << imageChipSrc << "dims =" << imageDims
+                    << "typed =" << typedImageResult << "clicked =" << clickedImageSend
+                    << "answered =" << imagePromptAnswered << "echoed =" << imageEchoed
+                    << "count =" << echoedImages << "mime =" << echoedMime
+                    << "settled =" << imageSettled << "banner =" << imageBanner
+                    << "cleared =" << attachmentsCleared << "unloaded =" << imageUnloaded
+                    << "reloaded =" << imageReloaded << "snapshot =" << snapshotImage;
+            check(imageOk,
+                  "SCRIPTED：真引擎粘贴图片 → 降采样附件 → 发送带 images → 后端回显 → "
+                  "横幅与快照都渲染");
 
             // SC14. 图片交互打磨（Q40 后续）：
             // (a) 剪贴板多表示仲裁——Excel/Numbers 复制单元格时同时有制表符文本、
@@ -2308,51 +2558,63 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
             // (c) 看图面——真鼠标点缩略图就地展开（查看器开在那条消息里、页面
             //     没有对话框）、合成滚轮缩放改变 transform、点 ✕ 收起、焦点回到
             //     缩略图。
-            if (sView)
-                sView->forceActiveFocus();
-            pageEval(QLatin1String(kComposerHelpersJs) + QStringLiteral(
-                "window.__steerTable = 'pending'; (() => {"
-                " const canvas = document.createElement('canvas');"
-                " canvas.width = 40; canvas.height = 40;"
-                " canvas.getContext('2d').fillRect(0, 0, 40, 40);"
-                " canvas.toBlob((blob) => {"
-                "   if (!blob) { window.__steerTable = 'no-blob'; return; }"
-                "   const file = new File([blob], 'table.png', { type: 'image/png' });"
-                "   const dt = new DataTransfer(); dt.items.add(file);"
-                "   dt.setData('text/plain', '姓名\\t年龄\\n张三\\t30');"
-                "   dt.setData('text/html', '<table><tr><td>姓名</td><td>年龄</td></tr></table>');"
-                "   const input = document.querySelector('[data-testid=session-input]');"
-                "   if (!input) { window.__steerTable = 'no-input'; return; }"
-                "   input.focus();"
-                "   let ev;"
-                "   try { ev = new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt }); }"
-                "   catch (e) { ev = new Event('paste', { bubbles: true, cancelable: true }); }"
-                "   if (!ev.clipboardData) Object.defineProperty(ev, 'clipboardData', { value: dt });"
-                "   input.dispatchEvent(ev);"
-                "   const prevented = ev.defaultPrevented;"
-                "   if (!prevented) document.execCommand('insertText', false, '姓名\\t年龄');"
-                "   setTimeout(() => {"
-                "     const chips = document.querySelectorAll("
-                "       '[data-testid=session-attachments] > [data-testid^=session-attachment-]').length;"
-                "     window.__steerTable = JSON.stringify({ prevented: prevented, chips: chips, value: window.__steerVal(input) });"
-                "   }, 400);"
-                " }, 'image/png');"
-                " return 'ok'; })()"));
-            waitUntil([&] {
-                const QString state = pageEval(QStringLiteral("window.__steerTable || ''"));
-                return !state.isEmpty() && state != QLatin1String("pending");
-            }, 5000);
+            if (sView) sView->forceActiveFocus();
+            pageEval(
+                QLatin1String(kComposerHelpersJs) +
+                QStringLiteral(
+                    "window.__steerTable = 'pending'; (() => {"
+                    " const canvas = document.createElement('canvas');"
+                    " canvas.width = 40; canvas.height = 40;"
+                    " canvas.getContext('2d').fillRect(0, 0, 40, 40);"
+                    " canvas.toBlob((blob) => {"
+                    "   if (!blob) { window.__steerTable = 'no-blob'; return; }"
+                    "   const file = new File([blob], 'table.png', { type: 'image/png' });"
+                    "   const dt = new DataTransfer(); dt.items.add(file);"
+                    "   dt.setData('text/plain', '姓名\\t年龄\\n张三\\t30');"
+                    "   dt.setData('text/html', "
+                    "'<table><tr><td>姓名</td><td>年龄</td></tr></table>');"
+                    "   const input = document.querySelector('[data-testid=session-input]');"
+                    "   if (!input) { window.__steerTable = 'no-input'; return; }"
+                    "   input.focus();"
+                    "   let ev;"
+                    "   try { ev = new ClipboardEvent('paste', { bubbles: true, cancelable: true, "
+                    "clipboardData: dt }); }"
+                    "   catch (e) { ev = new Event('paste', { bubbles: true, cancelable: true }); }"
+                    "   if (!ev.clipboardData) Object.defineProperty(ev, 'clipboardData', { value: "
+                    "dt });"
+                    "   input.dispatchEvent(ev);"
+                    "   const prevented = ev.defaultPrevented;"
+                    "   if (!prevented) document.execCommand('insertText', false, '姓名\\t年龄');"
+                    "   setTimeout(() => {"
+                    "     const chips = document.querySelectorAll("
+                    "       '[data-testid=session-attachments] > "
+                    "[data-testid^=session-attachment-]').length;"
+                    "     window.__steerTable = JSON.stringify({ prevented: prevented, chips: "
+                    "chips, value: window.__steerVal(input) });"
+                    "   }, 400);"
+                    " }, 'image/png');"
+                    " return 'ok'; })()"));
+            waitUntil(
+                [&] {
+                    const QString state = pageEval(QStringLiteral("window.__steerTable || ''"));
+                    return !state.isEmpty() && state != QLatin1String("pending");
+                },
+                5000);
             const QJsonObject tableResult =
-                QJsonDocument::fromJson(pageEval(QStringLiteral("window.__steerTable || ''")).toUtf8()).object();
+                QJsonDocument::fromJson(
+                    pageEval(QStringLiteral("window.__steerTable || ''")).toUtf8())
+                    .object();
             // 「不拦成图片」的语义判据 = 无附件 chip 且表格文本落草稿。CM6 的
             // 内建粘贴道插入文本时自己 preventDefault，prevented 不再等于
             // 「被仲裁拦下」（textarea 时代无人 preventDefault 的旧判据退役）
-            const bool tableOk = tableResult.value("chips").toInt() == 0
-                && tableResult.value("value").toString().contains(QLatin1Char('\t'));
+            const bool tableOk = tableResult.value("chips").toInt() == 0 &&
+                                 tableResult.value("value").toString().contains(QLatin1Char('\t'));
             // 清掉模拟落字的草稿，别把表格文字带进后面的 drop 场景
-            pageEval(QLatin1String(kComposerHelpersJs) + QStringLiteral(
-                "(() => { const el = document.querySelector('[data-testid=session-input]');"
-                " return window.__steerType(el, '', false); })()"));
+            pageEval(
+                QLatin1String(kComposerHelpersJs) +
+                QStringLiteral(
+                    "(() => { const el = document.querySelector('[data-testid=session-input]');"
+                    " return window.__steerType(el, '', false); })()"));
 
             pageEval(QStringLiteral(
                 "window.__steerDrop = 'pending'; (() => {"
@@ -2375,43 +2637,55 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
                 "   target.dispatchEvent(drop);"
                 "   setTimeout(() => {"
                 "     const chips = document.querySelectorAll("
-                "       '[data-testid=session-attachments] > [data-testid^=session-attachment-]').length;"
+                "       '[data-testid=session-attachments] > "
+                "[data-testid^=session-attachment-]').length;"
                 "     const hint = !!document.querySelector('[data-testid=session-image-drop]');"
                 "     window.__steerDrop = JSON.stringify({ chips: chips, effect: dt.dropEffect,"
                 "       prevented: drop.defaultPrevented, hint: hint });"
                 "   }, 800);"
                 " }, 'image/png');"
                 " return 'ok'; })()"));
-            waitUntil([&] {
-                const QString state = pageEval(QStringLiteral("window.__steerDrop || ''"));
-                return !state.isEmpty() && state != QLatin1String("pending");
-            }, 5000);
+            waitUntil(
+                [&] {
+                    const QString state = pageEval(QStringLiteral("window.__steerDrop || ''"));
+                    return !state.isEmpty() && state != QLatin1String("pending");
+                },
+                5000);
             const QJsonObject dropResult =
-                QJsonDocument::fromJson(pageEval(QStringLiteral("window.__steerDrop || ''")).toUtf8()).object();
-            const bool dropOk = dropResult.value("chips").toInt() == 1
-                && dropResult.value("effect").toString() == QLatin1String("copy")
-                && dropResult.value("prevented").toBool()
-                && !dropResult.value("hint").toBool();
+                QJsonDocument::fromJson(
+                    pageEval(QStringLiteral("window.__steerDrop || ''")).toUtf8())
+                    .object();
+            const bool dropOk = dropResult.value("chips").toInt() == 1 &&
+                                dropResult.value("effect").toString() == QLatin1String("copy") &&
+                                dropResult.value("prevented").toBool() &&
+                                !dropResult.value("hint").toBool();
             // 收起拖进来的那张，看图场景从干净状态开始
             pageEval(QStringLiteral(
-                "(() => { const chip = document.querySelector('[data-testid^=session-attachment-remove-]');"
+                "(() => { const chip = "
+                "document.querySelector('[data-testid^=session-attachment-remove-]');"
                 " if (chip) chip.click(); return 'ok'; })()"));
-            waitUntil([&] {
-                return pageEval(QStringLiteral(
-                    "!document.querySelector('[data-testid=session-attachments]') ? 'true' : 'false'"))
-                    == QLatin1String("true");
-            }, 3000);
+            waitUntil(
+                [&] {
+                    return pageEval(QStringLiteral("!document.querySelector('[data-testid=session-"
+                                                   "attachments]') ? 'true' : 'false'")) ==
+                           QLatin1String("true");
+                },
+                3000);
 
             scrollToCenter(QStringLiteral("user-image-0"));
             const bool clickedThumb = clickTestID(QStringLiteral("user-image-0"));
-            const bool viewerOpen = waitUntil([&] {
-                return pageEval(QStringLiteral(
-                    "(() => { const v = document.querySelector('[data-testid=image-viewer]');"
-                    " if (!v) return 'missing';"
-                    " return (v.closest('[data-testid=user-message]') ? 'inline' : 'outside')"
-                    " + (document.querySelector('[role=dialog]') ? '+dialog' : '+no-dialog'); })()"))
-                    == QLatin1String("inline+no-dialog");
-            }, 5000);
+            const bool viewerOpen = waitUntil(
+                [&] {
+                    return pageEval(QStringLiteral(
+                               "(() => { const v = "
+                               "document.querySelector('[data-testid=image-viewer]');"
+                               " if (!v) return 'missing';"
+                               " return (v.closest('[data-testid=user-message]') ? 'inline' : "
+                               "'outside')"
+                               " + (document.querySelector('[role=dialog]') ? '+dialog' : "
+                               "'+no-dialog'); })()")) == QLatin1String("inline+no-dialog");
+                },
+                5000);
             const QString wheelStart = pageEval(QStringLiteral(
                 "(() => { const stage = document.querySelector('[data-testid=image-viewer]');"
                 " const img = document.querySelector('[data-testid=image-viewer-image]');"
@@ -2420,116 +2694,141 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
                 " stage.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true,"
                 "   deltaY: -240, clientX: r.x + r.width * 0.7, clientY: r.y + r.height * 0.4 }));"
                 " return img.getAttribute('data-zoom') || ''; })()"));
-            const bool zoomed = waitUntil([&] {
-                return pageEval(QStringLiteral(
-                    "(() => { const img = document.querySelector('[data-testid=image-viewer-image]');"
-                    " return img && img.getAttribute('data-zoom') !== '1' ? 'true' : 'false'; })()"))
-                    == QLatin1String("true");
-            }, 3000);
+            const bool zoomed = waitUntil(
+                [&] {
+                    return pageEval(QStringLiteral(
+                               "(() => { const img = "
+                               "document.querySelector('[data-testid=image-viewer-image]');"
+                               " return img && img.getAttribute('data-zoom') !== '1' ? 'true' : "
+                               "'false'; })()")) == QLatin1String("true");
+                },
+                3000);
             const QString zoomTransform = pageEval(QStringLiteral(
                 "(() => { const img = document.querySelector('[data-testid=image-viewer-image]');"
                 " return img ? img.style.transform : 'missing'; })()"));
             // 真实点击 ✕ 收起（查看器里被滚轮缩放后，钮仍在原位）
             scrollToCenter(QStringLiteral("image-viewer-close"));
             const bool clickedClose = clickTestID(QStringLiteral("image-viewer-close"));
-            const bool viewerClosed = waitUntil([&] {
-                return pageEval(QStringLiteral(
-                    "!document.querySelector('[data-testid=image-viewer]') ? 'true' : 'false'"))
-                    == QLatin1String("true");
-            }, 3000);
-            const bool focusReturned = pageEval(QStringLiteral(
-                "(() => { const thumb = document.querySelector('[data-testid=user-image-0]');"
-                " return thumb && document.activeElement === thumb ? 'true' : 'false'; })()"))
-                == QLatin1String("true");
-            const bool imageUxOk = tableOk && dropOk && clickedThumb && viewerOpen
-                && wheelStart != QLatin1String("missing") && zoomed
-                && zoomTransform.contains(QLatin1String("scale(")) && clickedClose
-                && viewerClosed && focusReturned;
+            const bool viewerClosed = waitUntil(
+                [&] {
+                    return pageEval(QStringLiteral("!document.querySelector('[data-testid=image-"
+                                                   "viewer]') ? 'true' : 'false'")) ==
+                           QLatin1String("true");
+                },
+                3000);
+            const bool focusReturned =
+                pageEval(QStringLiteral(
+                    "(() => { const thumb = document.querySelector('[data-testid=user-image-0]');"
+                    " return thumb && document.activeElement === thumb ? 'true' : 'false'; "
+                    "})()")) == QLatin1String("true");
+            const bool imageUxOk = tableOk && dropOk && clickedThumb && viewerOpen &&
+                                   wheelStart != QLatin1String("missing") && zoomed &&
+                                   zoomTransform.contains(QLatin1String("scale(")) &&
+                                   clickedClose && viewerClosed && focusReturned;
             if (!imageUxOk)
-                qDebug().noquote() << "    [SC14 诊断] table =" << tableResult << "drop =" << dropResult
-                                   << "clicked =" << clickedThumb << "open =" << viewerOpen
-                                   << "wheel =" << wheelStart << "zoomed =" << zoomed
-                                   << "transform =" << zoomTransform << "closeClick =" << clickedClose
-                                   << "closed =" << viewerClosed << "focus =" << focusReturned;
-            check(imageUxOk, "SCRIPTED：表格多表示不拦成图片；转录区 drop 进附件条；看图面就地展开（页面没有对话框）、滚轮缩放、✕ 收起、焦点归还");
+                qDebug().noquote()
+                    << "    [SC14 诊断] table =" << tableResult << "drop =" << dropResult
+                    << "clicked =" << clickedThumb << "open =" << viewerOpen
+                    << "wheel =" << wheelStart << "zoomed =" << zoomed
+                    << "transform =" << zoomTransform << "closeClick =" << clickedClose
+                    << "closed =" << viewerClosed << "focus =" << focusReturned;
+            check(imageUxOk,
+                  "SCRIPTED：表格多表示不拦成图片；转录区 drop "
+                  "进附件条；看图面就地展开（页面没有对话框）、滚轮缩放、✕ 收起、焦点归还");
 
             // SC15. 结构化提问（ask_user_question）：脚本后端发 zu.ask 公告
             // 条目（entry_appended）→ 页面挂卡 → 真实点击选项、翻页、Submit →
             // 脚本后端收到 accept 与逐题答案并写收据 → 收据条目退休卡片。
             const int beforeAsk = static_cast<int>(rec.papers().size());
             sSend(QStringLiteral("{\"id\":\"s15\",\"type\":\"prompt\",\"message\":\"ask:提问\"}"));
-            const bool askCardShown = waitUntil([&] {
-                return pageEval(QStringLiteral(
-                    "!!document.querySelector('[data-testid=ask-card]') ? 'true' : 'false'"))
-                    == QLatin1String("true");
-            }, 15000);
+            const bool askCardShown = waitUntil(
+                [&] {
+                    return pageEval(QStringLiteral("!!document.querySelector('[data-testid=ask-"
+                                                   "card]') ? 'true' : 'false'")) ==
+                           QLatin1String("true");
+                },
+                15000);
             const QString askProgress = pageEval(QStringLiteral(
                 "(() => { const el = document.querySelector('[data-testid=ask-progress]');"
                 " return el ? el.textContent : 'missing'; })()"));
-            const bool askProgressOk = askProgress.contains(QLatin1Char('1')) && askProgress.contains(QLatin1Char('2'));
+            const bool askProgressOk =
+                askProgress.contains(QLatin1Char('1')) && askProgress.contains(QLatin1Char('2'));
             const bool clickedAskDb = clickTestID(QStringLiteral("ask-option-0"));
             const bool clickedAskNext = clickTestID(QStringLiteral("ask-next"));
             const bool clickedAskCache = clickTestID(QStringLiteral("ask-option-1"));
             const bool clickedAskSubmit = clickTestID(QStringLiteral("ask-submit"));
             // 脚本后端对 _zu/ask/answer 的应答：delivered "live" 证明命令真的到了
-            const bool askAnswered = rec.waitPaper([](const QJsonObject &o) {
-                return o.value("type").toString() == QLatin1String("response")
-                    && o.value("command").toString() == QLatin1String("_zu/ask/answer")
-                    && o.value("success").toBool()
-                    && o.value("data").toObject().value("delivered").toString() == QLatin1String("live");
-            }, 0, 10000);
+            const bool askAnswered = rec.waitPaper(
+                [](const QJsonObject &o) {
+                    return o.value("type").toString() == QLatin1String("response") &&
+                           o.value("command").toString() == QLatin1String("_zu/ask/answer") &&
+                           o.value("success").toBool() &&
+                           o.value("data").toObject().value("delivered").toString() ==
+                               QLatin1String("live");
+                },
+                0, 10000);
             // 收据条目里保留着 accept 与逐题答案（后端收到的就是这些）
             QString askReceiptDiag;
-            const bool askReceiptOk = rec.waitPaper([&](const QJsonObject &o) {
-                if (o.value("type").toString() != QLatin1String("entry_appended"))
+            const bool askReceiptOk = rec.waitPaper(
+                [&](const QJsonObject &o) {
+                    if (o.value("type").toString() != QLatin1String("entry_appended")) return false;
+                    const QJsonObject entry = o.value("entry").toObject();
+                    if (entry.value("customType").toString() != QLatin1String("zu.ask.answer"))
+                        return false;
+                    const QJsonObject data = entry.value("data").toObject();
+                    askReceiptDiag =
+                        QString::fromUtf8(QJsonDocument(data).toJson(QJsonDocument::Compact));
+                    if (data.value("toolCallId").toString() !=
+                        QLatin1String("toolcall-scripted-ask-1"))
+                        return false;
+                    const QJsonObject response = data.value("response").toObject();
+                    if (response.value("action").toString() != QLatin1String("accept"))
+                        return false;
+                    const QJsonArray answers = response.value("answers").toArray();
+                    if (answers.size() != 2) return false;
+                    const QJsonArray first = answers.at(0).toObject().value("labels").toArray();
+                    const QJsonArray second = answers.at(1).toObject().value("labels").toArray();
+                    askReceiptDiag += QStringLiteral(" [n=%1 f=%2/%3 s=%4/%5]")
+                                          .arg(answers.size())
+                                          .arg(first.size())
+                                          .arg(first.at(0).toString())
+                                          .arg(second.size())
+                                          .arg(second.at(0).toString());
+                    return first.size() == 1 && first.at(0).toString() == QLatin1String("SQLite") &&
+                           second.size() == 1 &&
+                           second.at(0).toString() == QString::fromUtf8("不加");
+                },
+                0, 10000);
+            const bool askRetired = waitUntil(
+                [&] {
+                    return pageEval(QStringLiteral("!document.querySelector('[data-testid=ask-card]"
+                                                   "') ? 'true' : 'false'")) ==
+                           QLatin1String("true");
+                },
+                8000);
+            const bool askSettled = waitUntil(
+                [&] {
+                    for (int i = beforeAsk; i < rec.papers().size(); i++) {
+                        const QJsonObject o = rec.papers().at(i);
+                        if (o.value("type").toString() == QLatin1String("agent_settled"))
+                            return true;
+                    }
                     return false;
-                const QJsonObject entry = o.value("entry").toObject();
-                if (entry.value("customType").toString() != QLatin1String("zu.ask.answer"))
-                    return false;
-                const QJsonObject data = entry.value("data").toObject();
-                askReceiptDiag = QString::fromUtf8(QJsonDocument(data).toJson(QJsonDocument::Compact));
-                if (data.value("toolCallId").toString() != QLatin1String("toolcall-scripted-ask-1"))
-                    return false;
-                const QJsonObject response = data.value("response").toObject();
-                if (response.value("action").toString() != QLatin1String("accept"))
-                    return false;
-                const QJsonArray answers = response.value("answers").toArray();
-                if (answers.size() != 2)
-                    return false;
-                const QJsonArray first = answers.at(0).toObject().value("labels").toArray();
-                const QJsonArray second = answers.at(1).toObject().value("labels").toArray();
-                askReceiptDiag += QStringLiteral(" [n=%1 f=%2/%3 s=%4/%5]")
-                                      .arg(answers.size())
-                                      .arg(first.size())
-                                      .arg(first.at(0).toString())
-                                      .arg(second.size())
-                                      .arg(second.at(0).toString());
-                return first.size() == 1 && first.at(0).toString() == QLatin1String("SQLite")
-                    && second.size() == 1 && second.at(0).toString() == QString::fromUtf8("不加");
-            }, 0, 10000);
-            const bool askRetired = waitUntil([&] {
-                return pageEval(QStringLiteral(
-                    "!document.querySelector('[data-testid=ask-card]') ? 'true' : 'false'"))
-                    == QLatin1String("true");
-            }, 8000);
-            const bool askSettled = waitUntil([&] {
-                for (int i = beforeAsk; i < rec.papers().size(); i++) {
-                    const QJsonObject o = rec.papers().at(i);
-                    if (o.value("type").toString() == QLatin1String("agent_settled"))
-                        return true;
-                }
-                return false;
-            }, 15000);
-            const bool askOk = askCardShown && askProgressOk && clickedAskDb && clickedAskNext
-                && clickedAskCache && clickedAskSubmit && askAnswered && askReceiptOk && askRetired && askSettled;
+                },
+                15000);
+            const bool askOk = askCardShown && askProgressOk && clickedAskDb && clickedAskNext &&
+                               clickedAskCache && clickedAskSubmit && askAnswered && askReceiptOk &&
+                               askRetired && askSettled;
             if (!askOk)
-                qDebug().noquote() << "    [SC15 诊断] card =" << askCardShown << "progress =" << askProgress
-                                   << "clicks =" << clickedAskDb << clickedAskNext << clickedAskCache << clickedAskSubmit
-                                   << "answered =" << askAnswered << "receipt =" << askReceiptOk
-                                   << "receiptData =" << askReceiptDiag
-                                   << "retired =" << askRetired << "settled =" << askSettled
-                                   << "body =" << pageEval(QStringLiteral("document.body.innerText.slice(0, 300)"));
-            check(askOk, "SCRIPTED：ask 卡片出现、真实选题并提交，后端收到 accept 与答案，收据退休卡片");
+                qDebug().noquote()
+                    << "    [SC15 诊断] card =" << askCardShown << "progress =" << askProgress
+                    << "clicks =" << clickedAskDb << clickedAskNext << clickedAskCache
+                    << clickedAskSubmit << "answered =" << askAnswered
+                    << "receipt =" << askReceiptOk << "receiptData =" << askReceiptDiag
+                    << "retired =" << askRetired << "settled =" << askSettled << "body ="
+                    << pageEval(QStringLiteral("document.body.innerText.slice(0, 300)"));
+            check(askOk,
+                  "SCRIPTED：ask 卡片出现、真实选题并提交，后端收到 accept 与答案，收据退休卡片");
 
             // SC16. 计划面板：todos 剧本经 todo_* 工具回 details.plan → 计划
             // 横幅显示当前项 → 真实点击开面板 → 非模态（无遮罩、composer 可
@@ -2546,48 +2845,65 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
             // file/line/stack），失败诊断时随 [SC16 诊断] 打印
             pageEval(QStringLiteral(
                 "(() => { window.__sc16errs = [];"
-                " window.addEventListener('error', (e) => window.__sc16errs.push({ msg: e.message, file: e.filename, line: e.lineno, col: e.colno, stack: e.error && e.error.stack }));"
-                " window.addEventListener('unhandledrejection', (e) => window.__sc16errs.push({ msg: 'rejection: ' + String(e.reason), stack: e.reason && e.reason.stack }));"
+                " window.addEventListener('error', (e) => window.__sc16errs.push({ msg: e.message, "
+                "file: e.filename, line: e.lineno, col: e.colno, stack: e.error && e.error.stack "
+                "}));"
+                " window.addEventListener('unhandledrejection', (e) => window.__sc16errs.push({ "
+                "msg: 'rejection: ' + String(e.reason), stack: e.reason && e.reason.stack }));"
                 " return 'ok'; })()"));
-            sSend(QStringLiteral("{\"id\":\"s16\",\"type\":\"prompt\",\"message\":\"todos:做计划\"}"));
-            const bool todosSettled = waitUntil([&] {
-                for (int i = beforeTodos; i < rec.papers().size(); i++) {
-                    const QJsonObject o = rec.papers().at(i);
-                    if (o.value("type").toString() == QLatin1String("agent_settled"))
-                        return true;
-                }
-                return false;
-            }, 20000);
+            sSend(QStringLiteral(
+                "{\"id\":\"s16\",\"type\":\"prompt\",\"message\":\"todos:做计划\"}"));
+            const bool todosSettled = waitUntil(
+                [&] {
+                    for (int i = beforeTodos; i < rec.papers().size(); i++) {
+                        const QJsonObject o = rec.papers().at(i);
+                        if (o.value("type").toString() == QLatin1String("agent_settled"))
+                            return true;
+                    }
+                    return false;
+                },
+                20000);
             // 横幅：todo_update 把 t-1 置为进行中，当前项标题进横幅
-            const bool bannerShown = waitUntil([&] {
-                return pageEval(QStringLiteral(
-                    "(() => { const el = document.querySelector('[data-testid=agent-plan-banner]');"
-                    " return el && el.textContent.includes('写计划面板') ? 'true' : 'false'; })()"))
-                    == QLatin1String("true");
-            }, 10000);
+            const bool bannerShown = waitUntil(
+                [&] {
+                    return pageEval(QStringLiteral(
+                               "(() => { const el = "
+                               "document.querySelector('[data-testid=agent-plan-banner]');"
+                               " return el && el.textContent.includes('写计划面板') ? 'true' : "
+                               "'false'; })()")) == QLatin1String("true");
+                },
+                10000);
             const bool clickedBanner = clickTestID(QStringLiteral("agent-plan-banner"));
-            const bool panelOpen = waitUntil([&] {
-                return pageEval(QStringLiteral(
-                    "(() => { const b = document.querySelector('[data-testid=agent-plan-banner]');"
-                    " return b && b.getAttribute('aria-expanded') === 'true' ? 'true' : 'false'; })()"))
-                    == QLatin1String("true");
-            }, 5000);
-            const bool panelHasItem = waitUntil([&] {
-                return pageEval(QStringLiteral(
-                    "(() => { const el = document.querySelector('[data-testid=plan-item-t-1]');"
-                    " return el && el.textContent.includes('写计划面板') ? 'true' : 'false'; })()"))
-                    == QLatin1String("true");
-            }, 5000);
+            const bool panelOpen = waitUntil(
+                [&] {
+                    return pageEval(QStringLiteral(
+                               "(() => { const b = "
+                               "document.querySelector('[data-testid=agent-plan-banner]');"
+                               " return b && b.getAttribute('aria-expanded') === 'true' ? 'true' : "
+                               "'false'; })()")) == QLatin1String("true");
+                },
+                5000);
+            const bool panelHasItem = waitUntil(
+                [&] {
+                    return pageEval(QStringLiteral(
+                               "(() => { const el = "
+                               "document.querySelector('[data-testid=plan-item-t-1]');"
+                               " return el && el.textContent.includes('写计划面板') ? 'true' : "
+                               "'false'; })()")) == QLatin1String("true");
+                },
+                5000);
             // 非模态：没有遮罩/背板元素；composer 输入框仍可聚焦（真实点击）——
             // 面板开着不影响对话的任何交互
-            const bool noScrim = pageEval(QStringLiteral(
-                "!document.querySelector('[data-testid=plan-backdrop]') ? 'true' : 'false'"))
-                == QLatin1String("true");
+            const bool noScrim =
+                pageEval(QStringLiteral(
+                    "!document.querySelector('[data-testid=plan-backdrop]') ? 'true' : 'false'")) ==
+                QLatin1String("true");
             const bool clickedComposerInput = clickTestID(QStringLiteral("session-input"));
-            const bool composerFocusable = pageEval(QStringLiteral(
-                "(() => { const el = document.querySelector('[data-testid=session-input]');"
-                " return el && document.activeElement === el ? 'true' : 'false'; })()"))
-                == QLatin1String("true");
+            const bool composerFocusable =
+                pageEval(QStringLiteral(
+                    "(() => { const el = document.querySelector('[data-testid=session-input]');"
+                    " return el && document.activeElement === el ? 'true' : 'false'; })()")) ==
+                QLatin1String("true");
             // 几何约束（composer dock 架构）：计划节是停靠栈内的折叠节，摘要行
             // 在 composer dock 内、输入道上方（bar 堆在发丝线上方，docs/composer-dock.md §2）
             const QString panelGeometry = pageEval(QStringLiteral(
@@ -2597,22 +2913,29 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
                 " if (!p || !c || !i) return 'missing';"
                 " if (!c.contains(p)) return 'false:not-in-dock';"
                 " const pr = p.getBoundingClientRect(); const ir = i.getBoundingClientRect();"
-                " return pr.bottom <= ir.top + 0.5 && pr.top >= 0 ? 'true' : 'false:' + JSON.stringify({ pb: pr.bottom, it: ir.top, pt: pr.top }); })()"));
+                " return pr.bottom <= ir.top + 0.5 && pr.top >= 0 ? 'true' : 'false:' + "
+                "JSON.stringify({ pb: pr.bottom, it: ir.top, pt: pr.top }); })()"));
             const bool geometryOk = panelGeometry == QLatin1String("true");
             // 添加：常驻表单已退役——节头的「+」展开内联编辑器（多行文本，每行一条）
-            const bool addToggleShown = waitUntil([&] {
-                return pageEval(QStringLiteral(
-                    "(() => { const el = document.querySelector('[data-testid=plan-add-toggle]');"
-                    " return el && el.getAttribute('aria-expanded') === 'false' ? 'true' : 'false'; })()"))
-                    == QLatin1String("true");
-            }, 5000);
+            const bool addToggleShown = waitUntil(
+                [&] {
+                    return pageEval(QStringLiteral(
+                               "(() => { const el = "
+                               "document.querySelector('[data-testid=plan-add-toggle]');"
+                               " return el && el.getAttribute('aria-expanded') === 'false' ? "
+                               "'true' : 'false'; })()")) == QLatin1String("true");
+                },
+                5000);
             const bool clickedAddToggle = clickTestID(QStringLiteral("plan-add-toggle"));
-            const bool addEditorShown = waitUntil([&] {
-                return pageEval(QStringLiteral(
-                    "(() => { const el = document.querySelector('[data-testid=plan-add-input]');"
-                    " return el && el.tagName === 'TEXTAREA' ? 'true' : 'false'; })()"))
-                    == QLatin1String("true");
-            }, 5000);
+            const bool addEditorShown = waitUntil(
+                [&] {
+                    return pageEval(QStringLiteral(
+                               "(() => { const el = "
+                               "document.querySelector('[data-testid=plan-add-input]');"
+                               " return el && el.tagName === 'TEXTAREA' ? 'true' : 'false'; "
+                               "})()")) == QLatin1String("true");
+                },
+                5000);
             // React 受控输入走原生 setter + input 事件（照 SC6 的手法；输入框是
             // textarea），再真实点击添加钮。分步 try/catch：抛错时带回栈，诊断不再猜
             const QString typedAddJson = pageEval(QStringLiteral(
@@ -2620,7 +2943,8 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
                 " if (!el) return JSON.stringify({ step: 'missing' });"
                 " const out = { step: 'start', tag: el.tagName };"
                 " try {"
-                "  const d = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value');"
+                "  const d = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "
+                "'value');"
                 "  out.desc = d ? (d.get ? 'accessor' : 'data') : 'null';"
                 "  if (!d || !d.set) { out.step = 'no-setter'; return JSON.stringify(out); }"
                 "  d.set.call(el, '面板加的一步');"
@@ -2629,76 +2953,107 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
                 "  out.step = 'dispatch-ok';"
                 "  out.value = el.value;"
                 "  return JSON.stringify(out);"
-                " } catch (e) { out.err = e.message; out.stack = e.stack; return JSON.stringify(out); } })()"));
+                " } catch (e) { out.err = e.message; out.stack = e.stack; return "
+                "JSON.stringify(out); } })()"));
             const bool typedAdd = typedAddJson.contains(QLatin1String("dispatch-ok"));
             const bool clickedAdd = clickTestID(QStringLiteral("plan-add"));
             // 后端收到 add op（origin user）且回显的计划里有它
-            const bool addApplied = rec.waitPaper([](const QJsonObject &o) {
-                if (o.value("type").toString() != QLatin1String("response")
-                    || o.value("command").toString() != QLatin1String("_zu/todos/write")
-                    || !o.value("success").toBool())
+            const bool addApplied = rec.waitPaper(
+                [](const QJsonObject &o) {
+                    if (o.value("type").toString() != QLatin1String("response") ||
+                        o.value("command").toString() != QLatin1String("_zu/todos/write") ||
+                        !o.value("success").toBool())
+                        return false;
+                    const QJsonArray todos = o.value("data")
+                                                 .toObject()
+                                                 .value("plan")
+                                                 .toObject()
+                                                 .value("todos")
+                                                 .toArray();
+                    for (const QJsonValue &item : todos) {
+                        if (item.toObject().value("title").toString() ==
+                                QString::fromUtf8("面板加的一步") &&
+                            item.toObject().value("origin").toString() == QLatin1String("user"))
+                            return true;
+                    }
                     return false;
-                const QJsonArray todos = o.value("data").toObject().value("plan").toObject().value("todos").toArray();
-                for (const QJsonValue &item : todos) {
-                    if (item.toObject().value("title").toString() == QString::fromUtf8("面板加的一步")
-                        && item.toObject().value("origin").toString() == QLatin1String("user"))
-                        return true;
-                }
-                return false;
-            }, 0, 10000);
-            const bool addItemShown = waitUntil([&] {
-                return pageEval(QStringLiteral(
-                    "(() => { const el = document.querySelector('[data-testid=plan-item-t-2]');"
-                    " return el && el.textContent.includes('面板加的一步') ? 'true' : 'false'; })()"))
-                    == QLatin1String("true");
-            }, 5000);
+                },
+                0, 10000);
+            const bool addItemShown = waitUntil(
+                [&] {
+                    return pageEval(QStringLiteral(
+                               "(() => { const el = "
+                               "document.querySelector('[data-testid=plan-item-t-2]');"
+                               " return el && el.textContent.includes('面板加的一步') ? 'true' : "
+                               "'false'; })()")) == QLatin1String("true");
+                },
+                5000);
             // 全部落盘后编辑器自己收起（草稿清空）
-            const bool addEditorClosed = waitUntil([&] {
-                return pageEval(QStringLiteral(
-                    "!document.querySelector('[data-testid=plan-add-input]') ? 'true' : 'false'"))
-                    == QLatin1String("true");
-            }, 5000);
+            const bool addEditorClosed = waitUntil(
+                [&] {
+                    return pageEval(QStringLiteral("!document.querySelector('[data-testid=plan-add-"
+                                                   "input]') ? 'true' : 'false'")) ==
+                           QLatin1String("true");
+                },
+                5000);
             // 勾选：真实点击 t-2 的勾选圆 → update op → 回显 done → 勾选态回画
             const bool clickedPlanToggle = clickTestID(QStringLiteral("plan-toggle-t-2"));
-            const bool updateApplied = rec.waitPaper([](const QJsonObject &o) {
-                if (o.value("type").toString() != QLatin1String("response")
-                    || o.value("command").toString() != QLatin1String("_zu/todos/write")
-                    || !o.value("success").toBool())
+            const bool updateApplied = rec.waitPaper(
+                [](const QJsonObject &o) {
+                    if (o.value("type").toString() != QLatin1String("response") ||
+                        o.value("command").toString() != QLatin1String("_zu/todos/write") ||
+                        !o.value("success").toBool())
+                        return false;
+                    const QJsonArray todos = o.value("data")
+                                                 .toObject()
+                                                 .value("plan")
+                                                 .toObject()
+                                                 .value("todos")
+                                                 .toArray();
+                    for (const QJsonValue &item : todos) {
+                        if (item.toObject().value("id").toString() == QLatin1String("t-2") &&
+                            item.toObject().value("status").toString() == QLatin1String("done"))
+                            return true;
+                    }
                     return false;
-                const QJsonArray todos = o.value("data").toObject().value("plan").toObject().value("todos").toArray();
-                for (const QJsonValue &item : todos) {
-                    if (item.toObject().value("id").toString() == QLatin1String("t-2")
-                        && item.toObject().value("status").toString() == QLatin1String("done"))
-                        return true;
-                }
-                return false;
-            }, 0, 10000);
-            const bool toggleRepainted = waitUntil([&] {
-                return pageEval(QStringLiteral(
-                    "(() => { const el = document.querySelector('[data-testid=plan-toggle-t-2]');"
-                    " return el && el.getAttribute('aria-checked') === 'true' ? 'true' : 'false'; })()"))
-                    == QLatin1String("true");
-            }, 5000);
-            const bool todosOk = todosSettled && bannerShown && clickedBanner && panelOpen && panelHasItem
-                && noScrim && clickedComposerInput && composerFocusable && geometryOk
-                && addToggleShown && clickedAddToggle && addEditorShown
-                && typedAdd && clickedAdd && addApplied && addItemShown && addEditorClosed
-                && clickedPlanToggle && updateApplied && toggleRepainted;
+                },
+                0, 10000);
+            const bool toggleRepainted = waitUntil(
+                [&] {
+                    return pageEval(QStringLiteral(
+                               "(() => { const el = "
+                               "document.querySelector('[data-testid=plan-toggle-t-2]');"
+                               " return el && el.getAttribute('aria-checked') === 'true' ? 'true' "
+                               ": 'false'; })()")) == QLatin1String("true");
+                },
+                5000);
+            const bool todosOk = todosSettled && bannerShown && clickedBanner && panelOpen &&
+                                 panelHasItem && noScrim && clickedComposerInput &&
+                                 composerFocusable && geometryOk && addToggleShown &&
+                                 clickedAddToggle && addEditorShown && typedAdd && clickedAdd &&
+                                 addApplied && addItemShown && addEditorClosed &&
+                                 clickedPlanToggle && updateApplied && toggleRepainted;
             if (!todosOk)
-                qDebug().noquote() << "    [SC16 诊断] settled =" << todosSettled << "banner =" << bannerShown
-                                   << "openClick =" << clickedBanner << "panel =" << panelOpen << "item =" << panelHasItem
-                                   << "noScrim =" << noScrim << "composerClick =" << clickedComposerInput
-                                   << "composerFocus =" << composerFocusable << "geometry =" << panelGeometry
-                                   << "addToggle =" << addToggleShown << "addToggleClick =" << clickedAddToggle
-                                   << "addEditor =" << addEditorShown
-                                   << "typed =" << typedAdd << "addClick =" << clickedAdd << "addApplied =" << addApplied
-                                   << "addShown =" << addItemShown << "addEditorClosed =" << addEditorClosed
-                                   << "toggleClick =" << clickedPlanToggle
-                                   << "updateApplied =" << updateApplied << "repaint =" << toggleRepainted
-                                   << "errs =" << pageEval(QStringLiteral("JSON.stringify(window.__sc16errs || [])"))
-                                   << "typed =" << typedAdd << "typedJson =" << typedAddJson
-                                   << "body =" << pageEval(QStringLiteral("document.body.innerText.slice(0, 400)"));
-            check(todosOk, "SCRIPTED：计划横幅显示当前项，真实点击开合折叠节（无遮罩、composer 可聚焦、节在停靠栈内输入上方），节头「+」展开内联编辑器（textarea），添加与勾选经 _zu/todos/write 落到脚本后端并按应答回画，落盘后编辑器收起");
+                qDebug().noquote()
+                    << "    [SC16 诊断] settled =" << todosSettled << "banner =" << bannerShown
+                    << "openClick =" << clickedBanner << "panel =" << panelOpen
+                    << "item =" << panelHasItem << "noScrim =" << noScrim
+                    << "composerClick =" << clickedComposerInput
+                    << "composerFocus =" << composerFocusable << "geometry =" << panelGeometry
+                    << "addToggle =" << addToggleShown << "addToggleClick =" << clickedAddToggle
+                    << "addEditor =" << addEditorShown << "typed =" << typedAdd
+                    << "addClick =" << clickedAdd << "addApplied =" << addApplied
+                    << "addShown =" << addItemShown << "addEditorClosed =" << addEditorClosed
+                    << "toggleClick =" << clickedPlanToggle << "updateApplied =" << updateApplied
+                    << "repaint =" << toggleRepainted << "errs ="
+                    << pageEval(QStringLiteral("JSON.stringify(window.__sc16errs || [])"))
+                    << "typed =" << typedAdd << "typedJson =" << typedAddJson << "body ="
+                    << pageEval(QStringLiteral("document.body.innerText.slice(0, 400)"));
+            check(
+                todosOk,
+                "SCRIPTED：计划横幅显示当前项，真实点击开合折叠节（无遮罩、composer "
+                "可聚焦、节在停靠栈内输入上方），节头「+」展开内联编辑器（textarea），添加与勾选经 "
+                "_zu/todos/write 落到脚本后端并按应答回画，落盘后编辑器收起");
 
             // SC16b. 会话标题（权威状态条目 + 派生投影）：title 剧本的
             // first_input 截断立即上屏 → generated sidecar 桩异步收敛 →
@@ -2708,131 +3063,171 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
             // SC-W 的 web 标题上报同缝。编号照 SC2b 先例：须在 SC17（/quit
             // 退休本 sheet）之前跑。
             const int beforeTitle = static_cast<int>(rec.papers().size());
-            sSend(QStringLiteral("{\"id\":\"s18\",\"type\":\"prompt\",\"message\":\"title:会话标题自检\"}"));
+            sSend(QStringLiteral(
+                "{\"id\":\"s18\",\"type\":\"prompt\",\"message\":\"title:会话标题自检\"}"));
             auto titleEntry = [](const QJsonObject &o, const QString &source) {
-                if (o.value("type").toString() != QLatin1String("entry_appended"))
-                    return false;
+                if (o.value("type").toString() != QLatin1String("entry_appended")) return false;
                 const QJsonObject entry = o.value("entry").toObject();
-                return entry.value("customType").toString() == QLatin1String("zu.session_title")
-                    && entry.value("data").toObject().value("source").toString() == source;
+                return entry.value("customType").toString() == QLatin1String("zu.session_title") &&
+                       entry.value("data").toObject().value("source").toString() == source;
             };
-            const bool firstInputEntry = rec.waitPaper([&](const QJsonObject &o) { return titleEntry(o, QLatin1String("first_input")); });
-            const bool firstInputTab = waitUntil([&] {
-                return call(selfTest, "sheetTitle", sId, {}, 1).toString() == QString::fromUtf8("title:会话标题自检");
-            }, 10000);
-            const bool generatedEntry = rec.waitPaper([&](const QJsonObject &o) { return titleEntry(o, QLatin1String("generated")); }, 0, 10000);
-            const bool generatedTab = waitUntil([&] {
-                return call(selfTest, "sheetTitle", sId, {}, 1).toString() == QString::fromUtf8("会话速写：title:会话标题自检");
-            }, 10000);
+            const bool firstInputEntry = rec.waitPaper(
+                [&](const QJsonObject &o) { return titleEntry(o, QLatin1String("first_input")); });
+            const bool firstInputTab = waitUntil(
+                [&] {
+                    return call(selfTest, "sheetTitle", sId, {}, 1).toString() ==
+                           QString::fromUtf8("title:会话标题自检");
+                },
+                10000);
+            const bool generatedEntry = rec.waitPaper(
+                [&](const QJsonObject &o) { return titleEntry(o, QLatin1String("generated")); }, 0,
+                10000);
+            const bool generatedTab = waitUntil(
+                [&] {
+                    return call(selfTest, "sheetTitle", sId, {}, 1).toString() ==
+                           QString::fromUtf8("会话速写：title:会话标题自检");
+                },
+                10000);
             // 本轮收场再打字（发送位回 send）
-            const bool titleSettled = waitUntil([&] {
-                for (int i = beforeTitle; i < rec.papers().size(); i++) {
-                    const QJsonObject o = rec.papers().at(i);
-                    if (o.value("type").toString() == QLatin1String("agent_settled"))
-                        return true;
-                }
-                return false;
-            }, 20000);
-            if (sView)
-                sView->forceActiveFocus();
-            const QString typedRename = pageEval(QLatin1String(kComposerHelpersJs) + QStringLiteral(
-                "(() => { const el = document.querySelector('[data-testid=session-input]');"
-                " return window.__steerType(el, '/rename 自检改名', false); })()"));
+            const bool titleSettled = waitUntil(
+                [&] {
+                    for (int i = beforeTitle; i < rec.papers().size(); i++) {
+                        const QJsonObject o = rec.papers().at(i);
+                        if (o.value("type").toString() == QLatin1String("agent_settled"))
+                            return true;
+                    }
+                    return false;
+                },
+                20000);
+            if (sView) sView->forceActiveFocus();
+            const QString typedRename = pageEval(
+                QLatin1String(kComposerHelpersJs) +
+                QStringLiteral(
+                    "(() => { const el = document.querySelector('[data-testid=session-input]');"
+                    " return window.__steerType(el, '/rename 自检改名', false); })()"));
             const bool clickedRenameSend = clickTestID(QStringLiteral("session-send"));
-            const bool renameApplied = rec.waitPaper([](const QJsonObject &o) {
-                return o.value("type").toString() == QLatin1String("response")
-                    && o.value("command").toString() == QLatin1String("set_session_name")
-                    && o.value("success").toBool();
-            }, 0, 10000);
-            const bool customEntry = rec.waitPaper([&](const QJsonObject &o) { return titleEntry(o, QLatin1String("custom")); });
-            const bool customTab = waitUntil([&] {
-                return call(selfTest, "sheetTitle", sId, {}, 1).toString() == QString::fromUtf8("自检改名");
-            }, 10000);
+            const bool renameApplied = rec.waitPaper(
+                [](const QJsonObject &o) {
+                    return o.value("type").toString() == QLatin1String("response") &&
+                           o.value("command").toString() == QLatin1String("set_session_name") &&
+                           o.value("success").toBool();
+                },
+                0, 10000);
+            const bool customEntry = rec.waitPaper(
+                [&](const QJsonObject &o) { return titleEntry(o, QLatin1String("custom")); });
+            const bool customTab = waitUntil(
+                [&] {
+                    return call(selfTest, "sheetTitle", sId, {}, 1).toString() ==
+                           QString::fromUtf8("自检改名");
+                },
+                10000);
             // 隐藏卸载再切回：标题从快照的权威条目恢复（页面重投影再上报）
             const QString tNid = call(selfTest, "activeNid").toString();
             call(selfTest, "addSheetTo", tNid, QVariant(), 1);
             call(selfTest, "activateTab", tNid, 1, 2);
-            const bool titleUnloaded = waitUntil([&] {
-                return sViewOf() == nullptr;
-            });
+            const bool titleUnloaded = waitUntil([&] { return sViewOf() == nullptr; });
             call(selfTest, "activateTab", tNid, 0, 2);
-            const bool titleReloaded = waitUntil([&] {
-                return sViewOf() != nullptr;
-            });
+            const bool titleReloaded = waitUntil([&] { return sViewOf() != nullptr; });
             sView = sViewOf();
             if (sView)
                 call(selfTest, "attachJsProbe", QVariant::fromValue<QObject *>(sView), {}, 1);
-            const bool snapshotRestored = rec.waitPaper([](const QJsonObject &o) {
-                if (o.value("type").toString() != QLatin1String("response")
-                    || o.value("command").toString() != QLatin1String("get_entries")
-                    || !o.value("success").toBool())
+            const bool snapshotRestored = rec.waitPaper(
+                [](const QJsonObject &o) {
+                    if (o.value("type").toString() != QLatin1String("response") ||
+                        o.value("command").toString() != QLatin1String("get_entries") ||
+                        !o.value("success").toBool())
+                        return false;
+                    const QJsonArray entries =
+                        o.value("data").toObject().value("entries").toArray();
+                    for (const QJsonValue &v : entries) {
+                        const QJsonObject e = v.toObject();
+                        if (e.value("customType").toString() == QLatin1String("zu.session_title") &&
+                            e.value("data").toObject().value("source").toString() ==
+                                QLatin1String("custom"))
+                            return true;
+                    }
                     return false;
-                const QJsonArray entries = o.value("data").toObject().value("entries").toArray();
-                for (const QJsonValue &v : entries) {
-                    const QJsonObject e = v.toObject();
-                    if (e.value("customType").toString() == QLatin1String("zu.session_title")
-                        && e.value("data").toObject().value("source").toString() == QLatin1String("custom"))
-                        return true;
-                }
-                return false;
-            }, 0, 15000);
-            const bool titleSurvived = waitUntil([&] {
-                return call(selfTest, "sheetTitle", sId, {}, 1).toString() == QString::fromUtf8("自检改名");
-            }, 10000);
-            const bool titleOk = firstInputEntry && firstInputTab && generatedEntry && generatedTab
-                && titleSettled && typedRename == QLatin1String("ok") && clickedRenameSend
-                && renameApplied && customEntry && customTab
-                && titleUnloaded && titleReloaded && snapshotRestored && titleSurvived;
+                },
+                0, 15000);
+            const bool titleSurvived = waitUntil(
+                [&] {
+                    return call(selfTest, "sheetTitle", sId, {}, 1).toString() ==
+                           QString::fromUtf8("自检改名");
+                },
+                10000);
+            const bool titleOk = firstInputEntry && firstInputTab && generatedEntry &&
+                                 generatedTab && titleSettled &&
+                                 typedRename == QLatin1String("ok") && clickedRenameSend &&
+                                 renameApplied && customEntry && customTab && titleUnloaded &&
+                                 titleReloaded && snapshotRestored && titleSurvived;
             if (!titleOk)
-                qDebug().noquote() << "    [SC16b 诊断] firstEntry =" << firstInputEntry << "firstTab =" << firstInputTab
-                                   << "genEntry =" << generatedEntry << "genTab =" << generatedTab
-                                   << "settled =" << titleSettled << "typed =" << typedRename
-                                   << "sendClick =" << clickedRenameSend << "renameApplied =" << renameApplied
-                                   << "customEntry =" << customEntry << "customTab =" << customTab
-                                   << "unloaded =" << titleUnloaded << "reloaded =" << titleReloaded
-                                   << "snapshot =" << snapshotRestored << "survived =" << titleSurvived
-                                   << "handleTitle =" << call(selfTest, "sheetTitle", sId, {}, 1).toString();
-            check(titleOk, "SCRIPTED：会话标题 first_input/generated 依次收敛上页签，/rename 的 custom 永远赢，隐藏切回快照恢复标题");
+                qDebug().noquote()
+                    << "    [SC16b 诊断] firstEntry =" << firstInputEntry
+                    << "firstTab =" << firstInputTab << "genEntry =" << generatedEntry
+                    << "genTab =" << generatedTab << "settled =" << titleSettled
+                    << "typed =" << typedRename << "sendClick =" << clickedRenameSend
+                    << "renameApplied =" << renameApplied << "customEntry =" << customEntry
+                    << "customTab =" << customTab << "unloaded =" << titleUnloaded
+                    << "reloaded =" << titleReloaded << "snapshot =" << snapshotRestored
+                    << "survived =" << titleSurvived
+                    << "handleTitle =" << call(selfTest, "sheetTitle", sId, {}, 1).toString();
+            check(titleOk,
+                  "SCRIPTED：会话标题 first_input/generated 依次收敛上页签，/rename 的 custom "
+                  "永远赢，隐藏切回快照恢复标题");
 
             // SC16f. skill 调用只显示命令与参数（v2 的修复项）：Pi SDK 把
             // /skill:<name> <args> 在 prompt() 里原地展开成 <skill> 全文落盘，频道上
             // 回来的用户消息是展开形——页面归约时还原成「技能标签 + 参数」，气泡
             // 里不铺全文（旧会话重载同样生效）；点标签才展开正文
             const int beforeSkill = static_cast<int>(rec.papers().size());
-            sSend(QStringLiteral(
-                "{\"id\":\"s16f\",\"type\":\"prompt\",\"message\":\"/skill:scripted-skill 列出风险点\"}"));
-            const bool skillSettled = waitUntil([&] {
-                for (int i = beforeSkill; i < rec.papers().size(); i++) {
-                    const QJsonObject o = rec.papers().at(i);
-                    if (o.value("type").toString() == QLatin1String("agent_settled"))
-                        return true;
-                }
-                return false;
-            }, 20000);
+            sSend(
+                QStringLiteral("{\"id\":\"s16f\",\"type\":\"prompt\",\"message\":\"/"
+                               "skill:scripted-skill 列出风险点\"}"));
+            const bool skillSettled = waitUntil(
+                [&] {
+                    for (int i = beforeSkill; i < rec.papers().size(); i++) {
+                        const QJsonObject o = rec.papers().at(i);
+                        if (o.value("type").toString() == QLatin1String("agent_settled"))
+                            return true;
+                    }
+                    return false;
+                },
+                20000);
             // 收起态：技能标签在场，气泡里有命令与参数、没有 skill 正文
-            const bool skillCollapsed = waitUntil([&] {
-                return pageEval(QStringLiteral(
-                    "(() => { const tag = document.querySelector('[data-testid=user-skill-tag]');"
-                    " if (!tag || !tag.textContent.includes('/skill:scripted-skill')) return 'false:tag';"
-                    " const bubble = tag.closest('[data-testid=user-message]');"
-                    " if (!bubble || !bubble.textContent.includes('列出风险点')) return 'false:args';"
-                    " if (bubble.textContent.includes('读 git diff')) return 'false:body-leaked';"
-                    " if (document.querySelector('[data-testid=user-skill-body]')) return 'false:body-open';"
-                    " return 'true'; })()"))
-                    == QLatin1String("true");
-            }, 10000);
+            const bool skillCollapsed = waitUntil(
+                [&] {
+                    return pageEval(QStringLiteral(
+                               "(() => { const tag = "
+                               "document.querySelector('[data-testid=user-skill-tag]');"
+                               " if (!tag || !tag.textContent.includes('/skill:scripted-skill')) "
+                               "return 'false:tag';"
+                               " const bubble = tag.closest('[data-testid=user-message]');"
+                               " if (!bubble || !bubble.textContent.includes('列出风险点')) return "
+                               "'false:args';"
+                               " if (bubble.textContent.includes('读 git diff')) return "
+                               "'false:body-leaked';"
+                               " if (document.querySelector('[data-testid=user-skill-body]')) "
+                               "return 'false:body-open';"
+                               " return 'true'; })()")) == QLatin1String("true");
+                },
+                10000);
             scrollToCenter(QStringLiteral("user-skill-toggle"));
             const bool clickedSkillToggle = clickTestID(QStringLiteral("user-skill-toggle"));
-            const bool skillExpanded = waitUntil([&] {
-                return pageEval(QStringLiteral(
-                    "(() => { const body = document.querySelector('[data-testid=user-skill-body]');"
-                    " return body && body.textContent.includes('读 git diff') ? 'true' : 'false'; })()"))
-                    == QLatin1String("true");
-            }, 5000);
+            const bool skillExpanded = waitUntil(
+                [&] {
+                    return pageEval(QStringLiteral(
+                               "(() => { const body = "
+                               "document.querySelector('[data-testid=user-skill-body]');"
+                               " return body && body.textContent.includes('读 git diff') ? 'true' "
+                               ": 'false'; })()")) == QLatin1String("true");
+                },
+                5000);
             if (!(skillSettled && skillCollapsed && clickedSkillToggle && skillExpanded))
-                qDebug().noquote() << "    [SC16f 诊断] settled =" << skillSettled << "collapsed =" << skillCollapsed
-                                   << "click =" << clickedSkillToggle << "expanded =" << skillExpanded
-                                   << "body =" << pageEval(QStringLiteral("document.body.innerText.slice(0, 300)"));
+                qDebug().noquote()
+                    << "    [SC16f 诊断] settled =" << skillSettled
+                    << "collapsed =" << skillCollapsed << "click =" << clickedSkillToggle
+                    << "expanded =" << skillExpanded << "body ="
+                    << pageEval(QStringLiteral("document.body.innerText.slice(0, 300)"));
             check(skillSettled && skillCollapsed && clickedSkillToggle && skillExpanded,
                   "SCRIPTED：skill 调用只显示命令与参数，气泡不铺全文；点标签才展开正文");
 
@@ -2845,54 +3240,66 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
             // 得知，那不是产品里存在的路径
             const int beforeModel = static_cast<int>(rec.papers().size());
             const bool menuClickedForModel = clickTestID(QStringLiteral("model-picker"));
-            const bool menuItemShown = waitUntil([&] {
-                return pageEval(QStringLiteral(
-                    "!!document.querySelector('[data-testid=model-scripted-scripted-max]') ? 'true' : 'false'"))
-                    == QLatin1String("true");
-            }, 5000);
+            const bool menuItemShown = waitUntil(
+                [&] {
+                    return pageEval(QStringLiteral(
+                               "!!document.querySelector('[data-testid=model-scripted-scripted-max]"
+                               "') ? 'true' : 'false'")) == QLatin1String("true");
+                },
+                5000);
             const bool clickedModel = clickTestID(QStringLiteral("model-scripted-scripted-max"));
-            const bool modelSet = waitUntil([&] {
-                for (int i = beforeModel; i < rec.papers().size(); i++) {
-                    const QJsonObject o = rec.papers().at(i);
-                    if (o.value("type").toString() == QLatin1String("response")
-                        && o.value("command").toString() == QLatin1String("set_model")
-                        && o.value("success").toBool())
-                        return true;
-                }
-                return false;
-            }, 8000);
+            const bool modelSet = waitUntil(
+                [&] {
+                    for (int i = beforeModel; i < rec.papers().size(); i++) {
+                        const QJsonObject o = rec.papers().at(i);
+                        if (o.value("type").toString() == QLatin1String("response") &&
+                            o.value("command").toString() == QLatin1String("set_model") &&
+                            o.value("success").toBool())
+                            return true;
+                    }
+                    return false;
+                },
+                8000);
             const int beforeModelReply = static_cast<int>(rec.papers().size());
             sSend(QStringLiteral(
                 "{\"id\":\"s16g2\",\"type\":\"prompt\",\"message\":\"text:换个模型再说一句\"}"));
-            const bool modelReplySettled = waitUntil([&] {
-                for (int i = beforeModelReply; i < rec.papers().size(); i++) {
-                    const QJsonObject o = rec.papers().at(i);
-                    if (o.value("type").toString() == QLatin1String("agent_settled"))
-                        return true;
-                }
-                return false;
-            }, 20000);
+            const bool modelReplySettled = waitUntil(
+                [&] {
+                    for (int i = beforeModelReply; i < rec.papers().size(); i++) {
+                        const QJsonObject o = rec.papers().at(i);
+                        if (o.value("type").toString() == QLatin1String("agent_settled"))
+                            return true;
+                    }
+                    return false;
+                },
+                20000);
             // 分隔线写新选择，且紧贴新模型首条回复的上方（文档序：下一行就是助手回复）
-            const bool separatorShown = waitUntil([&] {
-                return pageEval(QStringLiteral(
-                    "(() => { const seps = document.querySelectorAll('[data-testid=model-separator]');"
-                    " const sep = seps[seps.length - 1];"
-                    " if (!sep || sep.getAttribute('aria-label') !== '→ scripted/scripted-max') return 'false:sep';"
-                    " const row = sep.closest('[data-list-key]');"
-                    " const next = row && row.nextElementSibling;"
-                    " return next && next.querySelector('[data-testid=assistant-markdown]') ? 'true' : 'false:next'; })()"))
-                    == QLatin1String("true");
-            }, 10000);
-            if (!(menuClickedForModel && menuItemShown && clickedModel && modelSet && modelReplySettled
-                  && separatorShown))
-                qDebug().noquote() << "    [SC16g 诊断] menu =" << menuClickedForModel << menuItemShown
-                                   << "click =" << clickedModel << "set =" << modelSet
-                                   << "settled =" << modelReplySettled
-                                   << "separator =" << separatorShown
-                                   << "seps =" << pageEval(QStringLiteral(
-                                          "document.querySelectorAll('[data-testid=model-separator]').length"));
-            check(menuClickedForModel && menuItemShown && clickedModel && modelSet && modelReplySettled
-                      && separatorShown,
+            const bool separatorShown = waitUntil(
+                [&] {
+                    return pageEval(QStringLiteral(
+                               "(() => { const seps = "
+                               "document.querySelectorAll('[data-testid=model-separator]');"
+                               " const sep = seps[seps.length - 1];"
+                               " if (!sep || sep.getAttribute('aria-label') !== '→ "
+                               "scripted/scripted-max') return 'false:sep';"
+                               " const row = sep.closest('[data-list-key]');"
+                               " const next = row && row.nextElementSibling;"
+                               " return next && "
+                               "next.querySelector('[data-testid=assistant-markdown]') ? 'true' : "
+                               "'false:next'; })()")) == QLatin1String("true");
+                },
+                10000);
+            if (!(menuClickedForModel && menuItemShown && clickedModel && modelSet &&
+                  modelReplySettled && separatorShown))
+                qDebug().noquote()
+                    << "    [SC16g 诊断] menu =" << menuClickedForModel << menuItemShown
+                    << "click =" << clickedModel << "set =" << modelSet
+                    << "settled =" << modelReplySettled << "separator =" << separatorShown
+                    << "seps ="
+                    << pageEval(QStringLiteral(
+                           "document.querySelectorAll('[data-testid=model-separator]').length"));
+            check(menuClickedForModel && menuItemShown && clickedModel && modelSet &&
+                      modelReplySettled && separatorShown,
                   "SCRIPTED：菜单里换模型，新模型首条回复上方落一行模型分隔线（→ provider/model）");
 
             // SC18. 用户消息导航 rail：bulk 长转录一条提问一个刻度（左缘
@@ -2904,121 +3311,154 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
             const QSize railOldSize = window->size();
             window->resize(1400, 900);
             pump(120);
-            const bool railShown = waitUntil([&] {
-                return pageEval(QStringLiteral(
-                    "(() => { const el = document.querySelector('[data-testid=message-rail]');"
-                    " return el && getComputedStyle(el).visibility === 'visible' ? 'true' : 'false'; })()"))
-                    == QLatin1String("true");
-            }, 5000);
+            const bool railShown = waitUntil(
+                [&] {
+                    return pageEval(QStringLiteral(
+                               "(() => { const el = "
+                               "document.querySelector('[data-testid=message-rail]');"
+                               " return el && getComputedStyle(el).visibility === 'visible' ? "
+                               "'true' : 'false'; })()")) == QLatin1String("true");
+                },
+                5000);
             const QString railMetrics = pageEval(QStringLiteral(
                 "(() => { const el = document.querySelector('[data-testid=message-rail]');"
                 " const host = el && el.parentElement;"
                 " if (!el || !host) return 'missing';"
                 " const r = el.getBoundingClientRect(); const h = host.getBoundingClientRect();"
-                " return JSON.stringify({ left: r.left - h.left, width: r.width, setsize: Number(el.getAttribute('data-setsize')) }); })()"));
+                " return JSON.stringify({ left: r.left - h.left, width: r.width, setsize: "
+                "Number(el.getAttribute('data-setsize')) }); })()"));
             const QJsonObject railM = QJsonDocument::fromJson(railMetrics.toUtf8()).object();
             // 刻度总数与剧本解耦：比对线上真实收到的 user message_end（到此刻
             // 各 SC 发过的全部 prompt），不写死场景常量。按 timestamp 去重——
             // 隐藏再切回会重放在途一轮的事件，同一条 message_end 会到两次
             QSet<double> userTs;
             for (const QJsonObject &o : rec.papers())
-                if (o.value("type").toString() == QLatin1String("message_end")
-                    && o.value("message").toObject().value("role").toString() == QLatin1String("user"))
+                if (o.value("type").toString() == QLatin1String("message_end") &&
+                    o.value("message").toObject().value("role").toString() == QLatin1String("user"))
                     userTs.insert(o.value("message").toObject().value("timestamp").toDouble());
             const int userEnds = static_cast<int>(userTs.size());
-            const bool railGeometry = railM.value("left").toDouble() >= 11.5 && railM.value("left").toDouble() <= 12.5
-                && railM.value("width").toDouble() == 24 && userEnds >= 2 && railM.value("setsize").toInt() == userEnds;
+            const bool railGeometry = railM.value("left").toDouble() >= 11.5 &&
+                                      railM.value("left").toDouble() <= 12.5 &&
+                                      railM.value("width").toDouble() == 24 && userEnds >= 2 &&
+                                      railM.value("setsize").toInt() == userEnds;
             // 滚回顶：active 落第一刻度，rail 自滚到顶保证 tick-0 挂载
             pageEval(QStringLiteral(
                 "(() => { const el = document.querySelector('[data-testid=session-transcript]');"
                 " if (el) el.scrollTop = 0; return 'ok'; })()"));
-            const bool activeFirst = waitUntil([&] {
-                return pageEval(QStringLiteral(
-                    "(() => { const t = document.querySelector('[data-testid=message-rail-tick-0]');"
-                    " return t && t.getAttribute('data-active') === 'true' ? 'true' : 'false'; })()"))
-                    == QLatin1String("true");
-            }, 5000);
+            const bool activeFirst = waitUntil(
+                [&] {
+                    return pageEval(QStringLiteral(
+                               "(() => { const t = "
+                               "document.querySelector('[data-testid=message-rail-tick-0]');"
+                               " return t && t.getAttribute('data-active') === 'true' ? 'true' : "
+                               "'false'; })()")) == QLatin1String("true");
+                },
+                5000);
             // 真实 hover：移到 tick-0 中心，120ms 后气泡带首问预览
             auto hoverTestID = [&](const QString &testID) {
-                const QString rect = pageEval(QStringLiteral(
-                    "(() => { const el = document.querySelector('[data-testid=%1]');"
-                    " if (!el) return ''; const r = el.getBoundingClientRect();"
-                    " return JSON.stringify({ x: r.x + r.width / 2, y: r.y + r.height / 2 }); })()")
-                    .arg(testID));
-                if (rect.isEmpty() || !sView)
-                    return;
+                const QString rect = pageEval(
+                    QStringLiteral("(() => { const el = document.querySelector('[data-testid=%1]');"
+                                   " if (!el) return ''; const r = el.getBoundingClientRect();"
+                                   " return JSON.stringify({ x: r.x + r.width / 2, y: r.y + "
+                                   "r.height / 2 }); })()")
+                        .arg(testID));
+                if (rect.isEmpty() || !sView) return;
                 const QJsonObject r = QJsonDocument::fromJson(rect.toUtf8()).object();
-                mouseMove(window, sView->mapToScene(QPointF(r.value("x").toDouble(), r.value("y").toDouble())));
+                mouseMove(window, sView->mapToScene(
+                                      QPointF(r.value("x").toDouble(), r.value("y").toDouble())));
             };
             hoverTestID(QStringLiteral("message-rail-tick-0"));
-            const bool hoverPopover = waitUntil([&] {
-                return pageEval(QStringLiteral(
-                    "(() => { const p = document.querySelector('[data-testid=message-rail-popover]');"
-                    " return p && p.textContent.includes('text:你好') ? 'true' : 'false'; })()"))
-                    == QLatin1String("true");
-            }, 3000);
+            const bool hoverPopover = waitUntil(
+                [&] {
+                    return pageEval(QStringLiteral(
+                               "(() => { const p = "
+                               "document.querySelector('[data-testid=message-rail-popover]');"
+                               " return p && p.textContent.includes('text:你好') ? 'true' : "
+                               "'false'; })()")) == QLatin1String("true");
+                },
+                3000);
             // 移开收起气泡，再真实点击 tick-2：align-start 落顶 + spy 加深。落点
             // 对齐的是行的起点；一轮的首行自带一段上内边距（轮间留白），气泡顶
             // 距视口顶正好是这段内边距——按行上实测的内边距核对
             mouseMove(window, sView ? sView->mapToScene(QPointF(700, 450)) : QPointF(700, 450));
             pump(150);
             const bool clickedTick = clickTestID(QStringLiteral("message-rail-tick-2"));
-            const bool jumpAligned = waitUntil([&] {
-                return pageEval(QStringLiteral(
-                    "(() => { const sc = document.querySelector('[data-testid=session-transcript]');"
-                    " if (!sc) return 'false'; const sr = sc.getBoundingClientRect();"
-                    " const us = Array.from(sc.querySelectorAll('[data-testid=user-message]'));"
-                    " return us.some((u) => { const turn = u.closest('[data-testid=entry-turn-start]');"
-                    "   if (!turn) return false;"
-                    "   const pad = parseFloat(getComputedStyle(turn).paddingTop);"
-                    "   return Math.abs(u.getBoundingClientRect().top - sr.top - pad) <= 2; }) ? 'true' : 'false'; })()"))
-                    == QLatin1String("true");
-            }, 5000);
-            const bool activeFollows = waitUntil([&] {
-                return pageEval(QStringLiteral(
-                    "(() => { const t = document.querySelector('[data-testid=message-rail-tick-2]');"
-                    " return t && t.getAttribute('data-active') === 'true' ? 'true' : 'false'; })()"))
-                    == QLatin1String("true");
-            }, 5000);
+            const bool jumpAligned = waitUntil(
+                [&] {
+                    return pageEval(QStringLiteral(
+                               "(() => { const sc = "
+                               "document.querySelector('[data-testid=session-transcript]');"
+                               " if (!sc) return 'false'; const sr = sc.getBoundingClientRect();"
+                               " const us = "
+                               "Array.from(sc.querySelectorAll('[data-testid=user-message]'));"
+                               " return us.some((u) => { const turn = "
+                               "u.closest('[data-testid=entry-turn-start]');"
+                               "   if (!turn) return false;"
+                               "   const pad = parseFloat(getComputedStyle(turn).paddingTop);"
+                               "   return Math.abs(u.getBoundingClientRect().top - sr.top - pad) "
+                               "<= 2; }) ? 'true' : 'false'; })()")) == QLatin1String("true");
+                },
+                5000);
+            const bool activeFollows = waitUntil(
+                [&] {
+                    return pageEval(QStringLiteral(
+                               "(() => { const t = "
+                               "document.querySelector('[data-testid=message-rail-tick-2]');"
+                               " return t && t.getAttribute('data-active') === 'true' ? 'true' : "
+                               "'false'; })()")) == QLatin1String("true");
+                },
+                5000);
             // 键盘可达：focus 当前 active 刻度也开气泡。真实点击已把焦点落在
             // 它上面，再 focus 是 no-op 不发事件——先 blur 再 focus 走完整路径
             pageEval(QStringLiteral(
                 "(() => { const t = document.querySelector('[data-testid=message-rail-tick-2]');"
                 " if (t) { t.blur(); t.focus(); } return 'ok'; })()"));
-            const bool focusPopover = waitUntil([&] {
-                return pageEval(QStringLiteral(
-                    "!!document.querySelector('[data-testid=message-rail-popover]') ? 'true' : 'false'"))
-                    == QLatin1String("true");
-            }, 5000);
+            const bool focusPopover = waitUntil(
+                [&] {
+                    return pageEval(QStringLiteral("!!document.querySelector('[data-testid=message-"
+                                                   "rail-popover]') ? 'true' : 'false'")) ==
+                           QLatin1String("true");
+                },
+                5000);
             // 恒显示（User 定案，宽度门退役）：窄容器（760 窗宽，transcript
             // <640）rail 照常常驻可见，不再有隐藏/伸出语义；恢复窗宽不变
             window->resize(760, 800);
             pump(120);
-            const bool narrowResident = waitUntil([&] {
-                return pageEval(QStringLiteral(
-                    "(() => { const el = document.querySelector('[data-testid=message-rail]');"
-                    " return el && getComputedStyle(el).visibility === 'visible' ? 'true' : 'false'; })()"))
-                    == QLatin1String("true");
-            }, 3000);
+            const bool narrowResident = waitUntil(
+                [&] {
+                    return pageEval(QStringLiteral(
+                               "(() => { const el = "
+                               "document.querySelector('[data-testid=message-rail]');"
+                               " return el && getComputedStyle(el).visibility === 'visible' ? "
+                               "'true' : 'false'; })()")) == QLatin1String("true");
+                },
+                3000);
             window->resize(1400, 900);
             pump(120);
-            const bool wideBack = waitUntil([&] {
-                return pageEval(QStringLiteral(
-                    "(() => { const el = document.querySelector('[data-testid=message-rail]');"
-                    " return el && getComputedStyle(el).visibility === 'visible' ? 'true' : 'false'; })()"))
-                    == QLatin1String("true");
-            }, 3000);
+            const bool wideBack = waitUntil(
+                [&] {
+                    return pageEval(QStringLiteral(
+                               "(() => { const el = "
+                               "document.querySelector('[data-testid=message-rail]');"
+                               " return el && getComputedStyle(el).visibility === 'visible' ? "
+                               "'true' : 'false'; })()")) == QLatin1String("true");
+                },
+                3000);
             window->resize(railOldSize);
-            const bool railOk = railShown && railGeometry && activeFirst && hoverPopover
-                && clickedTick && jumpAligned && activeFollows && focusPopover && narrowResident && wideBack;
+            const bool railOk = railShown && railGeometry && activeFirst && hoverPopover &&
+                                clickedTick && jumpAligned && activeFollows && focusPopover &&
+                                narrowResident && wideBack;
             if (!railOk)
-                qDebug().noquote() << "    [SC18 诊断] shown =" << railShown << "geometry =" << railMetrics << "userEnds =" << userEnds
-                                   << "activeFirst =" << activeFirst << "hover =" << hoverPopover
-                                   << "tickClick =" << clickedTick << "aligned =" << jumpAligned
-                                   << "activeFollows =" << activeFollows << "focus =" << focusPopover
-                                   << "narrowResident =" << narrowResident << "wideBack =" << wideBack
-                                   << "rect =" << lastRect << "hit =" << lastHit;
-            check(railOk, "SCRIPTED：导航 rail 一条提问一个刻度（左 12/宽 24），hover/focus 出预览气泡，点击 align-start 跳转且 spy 加深，窄容器照常常驻（恒显示）");
+                qDebug().noquote()
+                    << "    [SC18 诊断] shown =" << railShown << "geometry =" << railMetrics
+                    << "userEnds =" << userEnds << "activeFirst =" << activeFirst
+                    << "hover =" << hoverPopover << "tickClick =" << clickedTick
+                    << "aligned =" << jumpAligned << "activeFollows =" << activeFollows
+                    << "focus =" << focusPopover << "narrowResident =" << narrowResident
+                    << "wideBack =" << wideBack << "rect =" << lastRect << "hit =" << lastHit;
+            check(railOk,
+                  "SCRIPTED：导航 rail 一条提问一个刻度（左 12/宽 24），hover/focus "
+                  "出预览气泡，点击 align-start 跳转且 spy 加深，窄容器照常常驻（恒显示）");
 
             // SC19. 高装载块死带回归（List reflow 扣 inset）：转录开头装载块的
             // 技能面展开后把 header 撑到数百 px，raw scrollTop 对行区偏移表会高估
@@ -3036,24 +3476,32 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
             double probeInset = 0;
             double blockH = 0;
             QString probePick;
-            const bool sc19BlockOpened = revealAndClickTestID(QStringLiteral("loadout-block-toggle"))
-                && waitUntil([&] {
-                    return pageEval(QStringLiteral(
-                        "(() => { const t = document.querySelector('[data-testid=loadout-block-toggle]');"
-                        " return t && t.getAttribute('aria-expanded') === 'true' ? 'true' : 'false'; })()"))
-                        == QLatin1String("true");
-                }, 5000);
-            const bool sc19SkillsOpened = clickTestID(QStringLiteral("init-loadout-face-head-skills"));
+            const bool sc19BlockOpened =
+                revealAndClickTestID(QStringLiteral("loadout-block-toggle")) &&
+                waitUntil(
+                    [&] {
+                        return pageEval(QStringLiteral(
+                                   "(() => { const t = "
+                                   "document.querySelector('[data-testid=loadout-block-toggle]');"
+                                   " return t && t.getAttribute('aria-expanded') === 'true' ? "
+                                   "'true' : 'false'; })()")) == QLatin1String("true");
+                    },
+                    5000);
+            const bool sc19SkillsOpened =
+                clickTestID(QStringLiteral("init-loadout-face-head-skills"));
             pump(250);
-            const double fractions[] = { 0.5, 0.4, 0.6, 0.3, 0.7, 0.2, 0.8 };
+            const double fractions[] = {0.5, 0.4, 0.6, 0.3, 0.7, 0.2, 0.8};
             for (const double fraction : fractions) {
-                pageEval(QStringLiteral(
-                    "(() => { const sc = document.querySelector('[data-testid=session-transcript]');"
-                    " if (!sc) return 'missing'; sc.scrollTop = sc.scrollHeight * %1; return 'ok'; })()")
-                    .arg(QString::number(fraction, 'f', 2)));
+                pageEval(
+                    QStringLiteral("(() => { const sc = "
+                                   "document.querySelector('[data-testid=session-transcript]');"
+                                   " if (!sc) return 'missing'; sc.scrollTop = sc.scrollHeight * "
+                                   "%1; return 'ok'; })()")
+                        .arg(QString::number(fraction, 'f', 2)));
                 pump(150);
                 probePick = pageEval(QStringLiteral(
-                    "(() => { const sc = document.querySelector('[data-testid=session-transcript]');"
+                    "(() => { const sc = "
+                    "document.querySelector('[data-testid=session-transcript]');"
                     " if (!sc) return JSON.stringify({ error: 'missing' });"
                     " const block = document.querySelector('[data-testid=loadout-block]');"
                     " const bulk = Array.from(sc.querySelectorAll('[data-testid=user-message]'))"
@@ -3063,8 +3511,10 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
                     " probe.dataset.scProbe = '1';"
                     " const wrapper = probe.parentElement;"
                     " const layer = wrapper.parentElement;"
-                    " const inset = layer.getBoundingClientRect().top - sc.getBoundingClientRect().top + sc.scrollTop;"
-                    " return JSON.stringify({ top: parseFloat(wrapper.style.top), inset, blockH: block.getBoundingClientRect().height }); })()"));
+                    " const inset = layer.getBoundingClientRect().top - "
+                    "sc.getBoundingClientRect().top + sc.scrollTop;"
+                    " return JSON.stringify({ top: parseFloat(wrapper.style.top), inset, blockH: "
+                    "block.getBoundingClientRect().height }); })()"));
                 const QJsonObject attempt = QJsonDocument::fromJson(probePick.toUtf8()).object();
                 if (!attempt.contains("error")) {
                     probePicked = true;
@@ -3076,147 +3526,193 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
             }
             if (probePicked) {
                 // 把该行滚到视口顶下 4px：scroll 事件驱动 reflow，真实窗口重挂
-                pageEval(QStringLiteral(
-                    "(() => { const sc = document.querySelector('[data-testid=session-transcript]');"
-                    " sc.scrollTop = %1; return 'ok'; })()").arg(QString::number(probeInset + probeTop - 4.0, 'f', 1)));
-                probeVisible = waitUntil([&] {
-                    return pageEval(QStringLiteral(
-                        "(() => { const sc = document.querySelector('[data-testid=session-transcript]');"
-                        " if (!sc) return 'missing'; const sr = sc.getBoundingClientRect();"
-                        " const found = sc.querySelector('[data-sc-probe=\"1\"]');"
-                        " if (!found) return 'culled';"
-                        " const r = found.getBoundingClientRect();"
-                        " return (r.top >= sr.top - 2 && r.top <= sr.top + 60) ? 'visible' : 'moved'; })()"))
-                        == QLatin1String("visible");
-                }, 5000);
+                pageEval(
+                    QStringLiteral("(() => { const sc = "
+                                   "document.querySelector('[data-testid=session-transcript]');"
+                                   " sc.scrollTop = %1; return 'ok'; })()")
+                        .arg(QString::number(probeInset + probeTop - 4.0, 'f', 1)));
+                probeVisible = waitUntil(
+                    [&] {
+                        return pageEval(QStringLiteral(
+                                   "(() => { const sc = "
+                                   "document.querySelector('[data-testid=session-transcript]');"
+                                   " if (!sc) return 'missing'; const sr = "
+                                   "sc.getBoundingClientRect();"
+                                   " const found = sc.querySelector('[data-sc-probe=\"1\"]');"
+                                   " if (!found) return 'culled';"
+                                   " const r = found.getBoundingClientRect();"
+                                   " return (r.top >= sr.top - 2 && r.top <= sr.top + 60) ? "
+                                   "'visible' : 'moved'; })()")) == QLatin1String("visible");
+                    },
+                    5000);
             }
             // 前提门：装载块必须真的高过 overscan 覆盖（填充技能在撑），否则探针空转
             const bool blockTall = sc19BlockOpened && sc19SkillsOpened && blockH >= 380.0;
             const bool sc19Ok = blockTall && probeVisible;
             if (!sc19Ok)
-                qDebug().noquote() << "    [SC19 诊断] pick =" << probePick << "visible =" << probeVisible
-                                   << "blockH =" << blockH;
-            check(sc19Ok, "SCRIPTED：高装载块（inset ≫ overscan）下滚到视口顶的行仍挂载可见（reflow 扣 inset，死带回归）");
+                qDebug().noquote() << "    [SC19 诊断] pick =" << probePick
+                                   << "visible =" << probeVisible << "blockH =" << blockH;
+            check(sc19Ok,
+                  "SCRIPTED：高装载块（inset ≫ overscan）下滚到视口顶的行仍挂载可见（reflow 扣 "
+                  "inset，死带回归）");
             // 收回：装载块在转录开头、此刻不在视口里——header 不被窗口化，DOM 点击
             // 即可（面头再点收起技能面，摘要行再点收起整块）
             pageEval(QStringLiteral(
-                "(() => { const face = document.querySelector('[data-testid=init-loadout-face-head-skills]');"
-                " if (face) face.click(); const toggle = document.querySelector('[data-testid=loadout-block-toggle]');"
+                "(() => { const face = "
+                "document.querySelector('[data-testid=init-loadout-face-head-skills]');"
+                " if (face) face.click(); const toggle = "
+                "document.querySelector('[data-testid=loadout-block-toggle]');"
                 " if (toggle) toggle.click(); return 'ok'; })()"));
 
             // SC16c. 运行中发送三态（打断/引导/排队）：长剧本在跑时，真实键入
             // 草稿并按 Enter（排队，纯客户端暂存）/ ⌘Enter（引导，steer RPC）/
             // ⇧⌘Enter（打断，_zu/interrupt）；停靠区出现、空草稿主位变停止且
             // 停止后队列暂停。须在 SC17（/quit 退休本 sheet）之前跑。
-            sSend(QStringLiteral("{\"id\":\"s16c\",\"type\":\"prompt\",\"message\":\"long:发送三态\"}"));
-            const bool lanesRunning = rec.waitPaper([](const QJsonObject &o) {
-                return o.value("type").toString() == QLatin1String("agent_start");
-            }, 0, 10000);
+            sSend(QStringLiteral(
+                "{\"id\":\"s16c\",\"type\":\"prompt\",\"message\":\"long:发送三态\"}"));
+            const bool lanesRunning = rec.waitPaper(
+                [](const QJsonObject &o) {
+                    return o.value("type").toString() == QLatin1String("agent_start");
+                },
+                0, 10000);
             // 键入草稿并按回车（原生 setter + input 事件让受控 textarea 认领，
             // 再发 keydown；meta+ctrl 同置使 mod 在任一平台判定下成立）
             auto typeEnter = [&](const QString &text, bool mod, bool shift) {
                 // 先原生 setter + input 事件让受控 textarea 认领草稿（同 SC6），
                 // 泵一下让 React 落定，再单独发 keydown——同一同步块里 input 与
                 // keydown 连发时草稿还没认领，回车会按空草稿处理。
-                const QString setJs = QLatin1String(kComposerHelpersJs) + QStringLiteral(
-                    "(() => { const el = document.querySelector('[data-testid=session-input]');"
-                    " return window.__steerType(el, %1, false); })()")
-                    .arg(QLatin1String("\"%1\"").arg(text));
-                if (pageEval(setJs) != QLatin1String("ok"))
-                    return false;
+                const QString setJs =
+                    QLatin1String(kComposerHelpersJs) +
+                    QStringLiteral(
+                        "(() => { const el = document.querySelector('[data-testid=session-input]');"
+                        " return window.__steerType(el, %1, false); })()")
+                        .arg(QLatin1String("\"%1\"").arg(text));
+                if (pageEval(setJs) != QLatin1String("ok")) return false;
                 pump(60);
                 // CM6 keymap 按精确修饰键组合匹配（Mod 在 mac 展开 Meta、其余
                 // Ctrl）：meta+ctrl 同置会拼出 Ctrl-Meta-Enter 落空——按页面
                 // 平台只置其一（旧 Input 是平台 OR 判定，才允许同置）
-                const QString keyJs = QStringLiteral(
-                    "(() => { const el = document.querySelector('[data-testid=session-input]');"
-                    " if (!el) return 'no-input';"
-                    " const mac = /Mac/.test(navigator.platform);"
-                    " el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true,"
-                    " metaKey: mac ? %1 : false, ctrlKey: mac ? false : %1, shiftKey: %2 })); return 'ok'; })()")
-                    .arg(mod ? QLatin1String("true") : QLatin1String("false"))
-                    .arg(shift ? QLatin1String("true") : QLatin1String("false"));
+                const QString keyJs =
+                    QStringLiteral(
+                        "(() => { const el = document.querySelector('[data-testid=session-input]');"
+                        " if (!el) return 'no-input';"
+                        " const mac = /Mac/.test(navigator.platform);"
+                        " el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: "
+                        "true, cancelable: true,"
+                        " metaKey: mac ? %1 : false, ctrlKey: mac ? false : %1, shiftKey: %2 })); "
+                        "return 'ok'; })()")
+                        .arg(mod ? QLatin1String("true") : QLatin1String("false"))
+                        .arg(shift ? QLatin1String("true") : QLatin1String("false"));
                 return pageEval(keyJs) == QLatin1String("ok");
             };
             auto hasTestID = [&](const QString &testID) {
-                return pageEval(QStringLiteral(
-                    "!!document.querySelector('[data-testid=%1]') ? 'true' : 'false'").arg(testID))
-                    == QLatin1String("true");
+                return pageEval(
+                           QStringLiteral(
+                               "!!document.querySelector('[data-testid=%1]') ? 'true' : 'false'")
+                               .arg(testID)) == QLatin1String("true");
             };
             // 排队：Enter → 客户端暂存（停靠区出现），不立即发 prompt
             const bool typedQueue = typeEnter(QStringLiteral("排队一句"), false, false);
-            const QString queueInputVal = pageEval(QLatin1String(kComposerHelpersJs) + QStringLiteral(
-                "(() => { const el = document.querySelector('[data-testid=session-input]'); return el ? window.__steerVal(el) : 'no-el'; })()"));
-            const bool dockShown = waitUntil([&] { return hasTestID(QStringLiteral("session-staging")); }, 8000);
-            const bool queueEntryShown = waitUntil([&] {
-                return pageEval(QStringLiteral(
-                    "(() => { const el = document.querySelector('[data-testid^=session-staging-entry-]');"
-                    " return el && el.textContent.includes('排队一句') ? 'true' : 'false'; })()"))
-                    == QLatin1String("true");
-            }, 8000);
+            const QString queueInputVal = pageEval(
+                QLatin1String(kComposerHelpersJs) +
+                QStringLiteral(
+                    "(() => { const el = document.querySelector('[data-testid=session-input]'); "
+                    "return el ? window.__steerVal(el) : 'no-el'; })()"));
+            const bool dockShown =
+                waitUntil([&] { return hasTestID(QStringLiteral("session-staging")); }, 8000);
+            const bool queueEntryShown = waitUntil(
+                [&] {
+                    return pageEval(QStringLiteral(
+                               "(() => { const el = "
+                               "document.querySelector('[data-testid^=session-staging-entry-]');"
+                               " return el && el.textContent.includes('排队一句') ? 'true' : "
+                               "'false'; })()")) == QLatin1String("true");
+                },
+                8000);
             // 引导：⌘Enter → steer RPC（后端收到）
             const bool typedSteer = typeEnter(QStringLiteral("引导一句"), true, false);
-            const bool steerSent = rec.waitPaper([](const QJsonObject &o) {
-                return o.value("type").toString() == QLatin1String("response")
-                    && o.value("command").toString() == QLatin1String("steer")
-                    && o.value("success").toBool();
-            }, 0, 8000);
+            const bool steerSent = rec.waitPaper(
+                [](const QJsonObject &o) {
+                    return o.value("type").toString() == QLatin1String("response") &&
+                           o.value("command").toString() == QLatin1String("steer") &&
+                           o.value("success").toBool();
+                },
+                0, 8000);
             // 打断：⇧⌘Enter → _zu/interrupt（后端收到），队列保留
             const bool typedInterrupt = typeEnter(QStringLiteral("打断一句"), true, true);
-            const bool interruptSent = rec.waitPaper([](const QJsonObject &o) {
-                return o.value("type").toString() == QLatin1String("response")
-                    && o.value("command").toString() == QLatin1String("_zu/interrupt")
-                    && o.value("success").toBool();
-            }, 0, 10000);
+            const bool interruptSent = rec.waitPaper(
+                [](const QJsonObject &o) {
+                    return o.value("type").toString() == QLatin1String("response") &&
+                           o.value("command").toString() == QLatin1String("_zu/interrupt") &&
+                           o.value("success").toBool();
+                },
+                0, 10000);
             // 打断后队列里仍有「排队一句」（保留），清空草稿后主位变停止
-            const bool queueSurvives = waitUntil([&] {
-                return pageEval(QStringLiteral(
-                    "(() => { const el = document.querySelector('[data-testid^=session-staging-entry-]');"
-                    " return el && el.textContent.includes('排队一句') ? 'true' : 'false'; })()"))
-                    == QLatin1String("true");
-            }, 8000);
-            const bool stopShown = waitUntil([&] { return hasTestID(QStringLiteral("session-stop")); }, 8000);
+            const bool queueSurvives = waitUntil(
+                [&] {
+                    return pageEval(QStringLiteral(
+                               "(() => { const el = "
+                               "document.querySelector('[data-testid^=session-staging-entry-]');"
+                               " return el && el.textContent.includes('排队一句') ? 'true' : "
+                               "'false'; })()")) == QLatin1String("true");
+                },
+                8000);
+            const bool stopShown =
+                waitUntil([&] { return hasTestID(QStringLiteral("session-stop")); }, 8000);
             const bool clickedStop = clickTestID(QStringLiteral("session-stop"));
-            const bool pausedShown = waitUntil([&] { return hasTestID(QStringLiteral("session-staging-paused")); }, 8000);
-            const bool lanesOk = lanesRunning && typedQueue && dockShown && queueEntryShown && typedSteer
-                && steerSent && typedInterrupt && interruptSent && queueSurvives && stopShown && clickedStop && pausedShown;
+            const bool pausedShown = waitUntil(
+                [&] { return hasTestID(QStringLiteral("session-staging-paused")); }, 8000);
+            const bool lanesOk = lanesRunning && typedQueue && dockShown && queueEntryShown &&
+                                 typedSteer && steerSent && typedInterrupt && interruptSent &&
+                                 queueSurvives && stopShown && clickedStop && pausedShown;
             if (!lanesOk)
-                qDebug().noquote() << "    [SC16c 诊断] running =" << lanesRunning << "typedQueue =" << typedQueue
-                                   << "inputVal =" << queueInputVal
-                                   << "dock =" << dockShown << "queueEntry =" << queueEntryShown << "typedSteer =" << typedSteer
-                                   << "steer =" << steerSent << "typedInterrupt =" << typedInterrupt << "interrupt =" << interruptSent
-                                   << "survives =" << queueSurvives << "stop =" << stopShown << clickedStop << "paused =" << pausedShown
-                                   << "body =" << pageEval(QStringLiteral("document.body.innerText.slice(0, 300)"));
-            check(lanesOk, "SCRIPTED：运行中三态发送（排队暂存/引导 steer/打断 interrupt），停靠区与暂停徽标就位");
+                qDebug().noquote()
+                    << "    [SC16c 诊断] running =" << lanesRunning << "typedQueue =" << typedQueue
+                    << "inputVal =" << queueInputVal << "dock =" << dockShown
+                    << "queueEntry =" << queueEntryShown << "typedSteer =" << typedSteer
+                    << "steer =" << steerSent << "typedInterrupt =" << typedInterrupt
+                    << "interrupt =" << interruptSent << "survives =" << queueSurvives
+                    << "stop =" << stopShown << clickedStop << "paused =" << pausedShown << "body ="
+                    << pageEval(QStringLiteral("document.body.innerText.slice(0, 300)"));
+            check(lanesOk,
+                  "SCRIPTED：运行中三态发送（排队暂存/引导 steer/打断 "
+                  "interrupt），停靠区与暂停徽标就位");
             // SC16c2. 暂存区不收纳（User 定案：对暂存消息的操作是高频的，一行行
             // 堆放，不藏在第二次点击后面）：头行写条数，清空钮一键清
             // 头行条数 = 堆放的行数（此刻两条：排队的那句，和引导后没被认领、留在
             // 队里的那句），一行一行都摊开、不收纳
             const QString stagingHead = pageEval(QStringLiteral(
-                "(() => { const head = document.querySelector('[data-testid=session-staging-head]');"
-                " const rows = document.querySelectorAll('[data-testid^=session-staging-entry-]').length;"
+                "(() => { const head = "
+                "document.querySelector('[data-testid=session-staging-head]');"
+                " const rows = "
+                "document.querySelectorAll('[data-testid^=session-staging-entry-]').length;"
                 " const shown = head ? head.textContent : '';"
                 " const counted = Number((shown.match(/(\\d+)/) || [])[1]);"
-                " return JSON.stringify({ shown, rows, counted, stacked: shown.includes(String(rows)) && rows >= 2 }); })()"));
+                " return JSON.stringify({ shown, rows, counted, stacked: "
+                "shown.includes(String(rows)) && rows >= 2 }); })()"));
             const QJsonObject stageHead = QJsonDocument::fromJson(stagingHead.toUtf8()).object();
             const bool stageHeadOk = stageHead.value("stacked").toBool();
             const bool clickedStageClear = clickTestID(QStringLiteral("session-staging-clear"));
-            const bool stagingCleared = waitUntil([&] {
-                return pageEval(QStringLiteral(
-                    "(!document.querySelector('[data-testid=session-staging]')) ? 'true' : 'false'"))
-                    == QLatin1String("true");
-            }, 5000);
+            const bool stagingCleared = waitUntil(
+                [&] {
+                    return pageEval(QStringLiteral("(!document.querySelector('[data-testid=session-"
+                                                   "staging]')) ? 'true' : 'false'")) ==
+                           QLatin1String("true");
+                },
+                5000);
             if (!(stageHeadOk && clickedStageClear && stagingCleared))
-                qDebug().noquote() << "    [SC16c2 诊断] head =" << stagingHead << "click =" << clickedStageClear
-                                   << "cleared =" << stagingCleared;
+                qDebug().noquote()
+                    << "    [SC16c2 诊断] head =" << stagingHead << "click =" << clickedStageClear
+                    << "cleared =" << stagingCleared;
             check(stageHeadOk && clickedStageClear && stagingCleared,
                   "SCRIPTED：暂存区一行行堆放，头行计条数，清空一键清");
 
             // visualize 点「打开」会切到浏览器页签、卸载会话视图；先记下会话
             // 页签的节点与下标，visualize 之后恢复，/quit（SC17）需要会话视图活着
             const QString vizNid = call(selfTest, "activeNid").toString();
-            const QJsonObject vizActiveMap = QJsonDocument::fromJson(
-                call(selfTest, "activeMapJson").toString().toUtf8()).object();
+            const QJsonObject vizActiveMap =
+                QJsonDocument::fromJson(call(selfTest, "activeMapJson").toString().toUtf8())
+                    .object();
             const int vizSessionIdx = vizActiveMap.value(vizNid).toInt();
             // SC16d. visualize 卡（工具卡注册表的第一个消费者）：visualize 剧本回
             // details 引用 → 页面渲染注册卡（tool-card 包裹只在注册表命中时渲染，
@@ -3229,13 +3725,13 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
             // 会话 cwd = 容器 cwd（WebAppSheet 的 sessionCwd 经 open 的 params.cwd
             // 交给夹具；镜像页与频道都不带 cwd 属性），与 Workspaces.expandPath 同款展开 ~
             QString vizCwd = call(selfTest, "containerCwd",
-                                  call(selfTest, "sheetContainerId", sId, {}, 1), {}, 1).toString();
-            if (vizCwd.startsWith(QLatin1String("~/")))
-                vizCwd = QDir::homePath() + vizCwd.mid(1);
+                                  call(selfTest, "sheetContainerId", sId, {}, 1), {}, 1)
+                                 .toString();
+            if (vizCwd.startsWith(QLatin1String("~/"))) vizCwd = QDir::homePath() + vizCwd.mid(1);
             const QString vizDir = vizCwd + QStringLiteral("/.pi/artifacts");
             QDir().mkpath(vizDir);
-            const QString vizFiles[2] = { vizDir + QStringLiteral("/preview.html"),
-                                          vizDir + QStringLiteral("/preview.before.html") };
+            const QString vizFiles[2] = {vizDir + QStringLiteral("/preview.html"),
+                                         vizDir + QStringLiteral("/preview.before.html")};
             const QByteArray vizBody = QByteArrayLiteral(
                 "<!doctype html><html><body><h1>steer selftest preview</h1></body></html>\n");
             for (const QString &name : vizFiles) {
@@ -3243,42 +3739,54 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
                 if (fixture.open(QIODevice::WriteOnly | QIODevice::Truncate))
                     fixture.write(vizBody);
             }
-            sSend(QStringLiteral("{\"id\":\"s19\",\"type\":\"prompt\",\"message\":\"visualize:看交付物\"}"));
-            const bool vizSettled = waitUntil([&] {
-                for (int i = beforeViz; i < rec.papers().size(); i++) {
-                    const QJsonObject o = rec.papers().at(i);
-                    if (o.value("type").toString() == QLatin1String("agent_settled"))
-                        return true;
-                }
-                return false;
-            }, 20000);
+            sSend(QStringLiteral(
+                "{\"id\":\"s19\",\"type\":\"prompt\",\"message\":\"visualize:看交付物\"}"));
+            const bool vizSettled = waitUntil(
+                [&] {
+                    for (int i = beforeViz; i < rec.papers().size(); i++) {
+                        const QJsonObject o = rec.papers().at(i);
+                        if (o.value("type").toString() == QLatin1String("agent_settled"))
+                            return true;
+                    }
+                    return false;
+                },
+                20000);
             // SC11 把列表留在了转录中部；visualize 卡是最后一行，虚拟化窗口外
             // 不挂载——先滚到底再等卡挂载（照 SC11 的滚底手法）
             pageEval(QStringLiteral(
                 "(() => { const el = document.querySelector('[data-testid=session-transcript]');"
                 " if (el) el.scrollTop = el.scrollHeight; return 'ok'; })()"));
-            const bool cardShown = waitUntil([&] {
-                pageEval(QStringLiteral(
-                    "(() => { const el = document.querySelector('[data-testid=session-transcript]');"
-                    " if (el) el.scrollTop = el.scrollHeight; return 'ok'; })()"));
-                return pageEval(QStringLiteral(
-                    "!!document.querySelector('[data-testid=tool-card] [data-testid=visualize-card]') ? 'true' : 'false'"))
-                    == QLatin1String("true");
-            }, 10000);
+            const bool cardShown = waitUntil(
+                [&] {
+                    pageEval(QStringLiteral(
+                        "(() => { const el = "
+                        "document.querySelector('[data-testid=session-transcript]');"
+                        " if (el) el.scrollTop = el.scrollHeight; return 'ok'; })()"));
+                    return pageEval(QStringLiteral(
+                               "!!document.querySelector('[data-testid=tool-card] "
+                               "[data-testid=visualize-card]') ? 'true' : 'false'")) ==
+                           QLatin1String("true");
+                },
+                10000);
             auto vizText = [&](const QString &testID) {
-                return pageEval(QStringLiteral(
-                    "(() => { const el = document.querySelector('[data-testid=%1]');"
-                    " return el ? el.textContent : ''; })()").arg(testID));
+                return pageEval(
+                    QStringLiteral("(() => { const el = document.querySelector('[data-testid=%1]');"
+                                   " return el ? el.textContent : ''; })()")
+                        .arg(testID));
             };
             const bool captionOk = vizText(QStringLiteral("visualize-filename"))
                                        .contains(QString::fromUtf8("自检交付物"));
-            const bool pathOk = vizText(QStringLiteral("visualize-path")) == QLatin1String(".pi/artifacts/preview.html");
-            const bool diffOk = vizText(QStringLiteral("visualize-diff-note")).contains(QString::fromUtf8(
-                "Diff: .pi/artifacts/preview.before.html → .pi/artifacts/preview.html"));
-            const bool buttonsOk = pageEval(QStringLiteral(
-                "!!document.querySelector('[data-testid=visualize-open]')"
-                " && !!document.querySelector('[data-testid=visualize-open-before]') ? 'true' : 'false'"))
-                == QLatin1String("true");
+            const bool pathOk = vizText(QStringLiteral("visualize-path")) ==
+                                QLatin1String(".pi/artifacts/preview.html");
+            const bool diffOk =
+                vizText(QStringLiteral("visualize-diff-note"))
+                    .contains(QString::fromUtf8(
+                        "Diff: .pi/artifacts/preview.before.html → .pi/artifacts/preview.html"));
+            const bool buttonsOk =
+                pageEval(QStringLiteral(
+                    "!!document.querySelector('[data-testid=visualize-open]')"
+                    " && !!document.querySelector('[data-testid=visualize-open-before]') ? 'true' "
+                    ": 'false'")) == QLatin1String("true");
             const bool hintOk = vizText(QStringLiteral("visualize-scripts-note"))
                                     .contains(QString::fromUtf8("本地文件；脚本会运行"));
             // 真实点击「打开」：web 可渲染类型走应用内浏览器 sheet（宿主按 cwd
@@ -3287,23 +3795,29 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
             scrollToCenter(QStringLiteral("visualize-open"));
             const bool clickedOpen = clickTestID(QStringLiteral("visualize-open"));
             pump(400);
-            for (const QString &name : vizFiles)
-                QFile::remove(name);
-            const bool vizOk = vizSettled && cardShown && captionOk && pathOk && diffOk && buttonsOk && hintOk
-                && clickedOpen;
+            for (const QString &name : vizFiles) QFile::remove(name);
+            const bool vizOk = vizSettled && cardShown && captionOk && pathOk && diffOk &&
+                               buttonsOk && hintOk && clickedOpen;
             if (!vizOk)
-                qDebug().noquote() << "    [SC16d 诊断] settled =" << vizSettled << "card =" << cardShown
-                                   << "caption =" << captionOk << "path =" << pathOk << "diff =" << diffOk
-                                   << "buttons =" << buttonsOk << "hint =" << hintOk << "click =" << clickedOpen
-                                   << "lastRect =" << lastRect << "lastHit =" << lastHit
-                                   << "list =" << pageEval(QStringLiteral(
-                                       "(() => { const sc = document.querySelector('[data-testid=session-transcript]');"
-                                       " return JSON.stringify({ cards: document.querySelectorAll('[data-testid=tool-card]').length,"
-                                       " compacts: document.querySelectorAll('[data-testid=tool-call]').length,"
-                                       " viz: document.querySelectorAll('[data-testid=visualize-card]').length,"
-                                       " st: sc ? Math.round(sc.scrollTop) : -1, sh: sc ? sc.scrollHeight : -1 }); })()"))
-                                   << "body =" << pageEval(QStringLiteral("document.body.innerText.slice(0, 400)"));
-            check(vizOk, "SCRIPTED：visualize 卡渲染注册卡（caption/路径/Diff 行/双打开动作/HTML 提示），真实点击「打开」不崩");
+                qDebug().noquote()
+                    << "    [SC16d 诊断] settled =" << vizSettled << "card =" << cardShown
+                    << "caption =" << captionOk << "path =" << pathOk << "diff =" << diffOk
+                    << "buttons =" << buttonsOk << "hint =" << hintOk << "click =" << clickedOpen
+                    << "lastRect =" << lastRect << "lastHit =" << lastHit << "list ="
+                    << pageEval(QStringLiteral(
+                           "(() => { const sc = "
+                           "document.querySelector('[data-testid=session-transcript]');"
+                           " return JSON.stringify({ cards: "
+                           "document.querySelectorAll('[data-testid=tool-card]').length,"
+                           " compacts: document.querySelectorAll('[data-testid=tool-call]').length,"
+                           " viz: document.querySelectorAll('[data-testid=visualize-card]').length,"
+                           " st: sc ? Math.round(sc.scrollTop) : -1, sh: sc ? sc.scrollHeight : -1 "
+                           "}); })()"))
+                    << "body ="
+                    << pageEval(QStringLiteral("document.body.innerText.slice(0, 400)"));
+            check(vizOk,
+                  "SCRIPTED：visualize 卡渲染注册卡（caption/路径/Diff 行/双打开动作/HTML "
+                  "提示），真实点击「打开」不崩");
             // 恢复会话页签（visualize 的浏览器页签接管后），供 /quit 使用
             call(selfTest, "activateTab", vizNid, vizSessionIdx, 2);
             pump(300);
@@ -3330,75 +3844,103 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
             // 到子页签再切回（故 captain 页的断言分两段），提示 id 取 s20（main
             // 已用 s16/s16c/s18/s19）。
             const int beforeSubagents = static_cast<int>(rec.papers().size());
-            sSend(QStringLiteral("{\"id\":\"s20\",\"type\":\"prompt\",\"message\":\"subagents:派个活\"}"));
-            const bool subagentsSettled = waitUntil([&] {
-                for (int i = beforeSubagents; i < rec.papers().size(); i++) {
-                    const QJsonObject o = rec.papers().at(i);
-                    if (o.value("type").toString() == QLatin1String("agent_settled"))
-                        return true;
-                }
-                return false;
-            }, 20000);
+            sSend(QStringLiteral(
+                "{\"id\":\"s20\",\"type\":\"prompt\",\"message\":\"subagents:派个活\"}"));
+            const bool subagentsSettled = waitUntil(
+                [&] {
+                    for (int i = beforeSubagents; i < rec.papers().size(); i++) {
+                        const QJsonObject o = rec.papers().at(i);
+                        if (o.value("type").toString() == QLatin1String("agent_settled"))
+                            return true;
+                    }
+                    return false;
+                },
+                20000);
             // 名册刷新（zu.dispatch/delivery 条目到达）→ 多 Agent 态标题 run-chip
             // 在场且 total=3（两 run + 主）；running 计数含主 Agent 瞬态不锁死。
             // 旧聚合 agent-plan-agg 仅单 Agent 态渲染，多 Agent 态以 run-chip/
             // main-chip 取代（f6c819b）——探针随产品迁移；旧「横幅计数 2」随独立
             // roster banner 退役（867c2a0）
-            const bool rosterBannerShown = waitUntil([&] {
-                return pageEval(QStringLiteral(
-                    "(() => { const el = document.querySelector('[data-testid=agent-plan-banner]');"
-                    " const chip = document.querySelector('[data-testid=agent-plan-run-chip]');"
-                    " return el && chip && chip.textContent.includes('运行')"
-                    "  && chip.textContent.includes('/3') ? 'true' : 'false'; })()"))
-                    == QLatin1String("true");
-            }, 10000);
+            const bool rosterBannerShown = waitUntil(
+                [&] {
+                    return pageEval(QStringLiteral(
+                               "(() => { const el = "
+                               "document.querySelector('[data-testid=agent-plan-banner]');"
+                               " const chip = "
+                               "document.querySelector('[data-testid=agent-plan-run-chip]');"
+                               " return el && chip && chip.textContent.includes('运行')"
+                               "  && chip.textContent.includes('/3') ? 'true' : 'false'; })()")) ==
+                           QLatin1String("true");
+                },
+                10000);
             const bool rosterClickedBanner = clickTestID(QStringLiteral("agent-plan-banner"));
             // 开合 = section 单一开合面（aria-expanded）＋名册组行在场：running
             // 组默认展开；已完成的 settled 被收纳在「查看更多」开关后（未展开时
             // 组行不在 DOM，开关 aria-expanded=false）
-            const bool rosterPanelOpen = waitUntil([&] {
-                return pageEval(QStringLiteral(
-                    "(() => { const b = document.querySelector('[data-testid=agent-plan-banner]');"
-                    " const f = document.querySelector('[data-testid=agent-finished-toggle]');"
-                    " return b && b.getAttribute('aria-expanded') === 'true'"
-                    "  && !!document.querySelector('[data-testid=agent-group-run-selftest-running]')"
-                    "  && f && f.getAttribute('aria-expanded') === 'false'"
-                    "  && !document.querySelector('[data-testid=agent-group-run-selftest-settled]') ? 'true' : 'false'; })()"))
-                    == QLatin1String("true");
-            }, 5000);
-            const bool rosterFinishedClicked = revealAndClickTestID(QStringLiteral("agent-finished-toggle"));
-            const bool finishedRevealed = waitUntil([&] {
-                return pageEval(QStringLiteral(
-                    "(() => { const f = document.querySelector('[data-testid=agent-finished-toggle]');"
-                    " return f && f.getAttribute('aria-expanded') === 'true'"
-                    "  && !!document.querySelector('[data-testid=agent-group-run-selftest-settled]') ? 'true' : 'false'; })()"))
-                    == QLatin1String("true");
-            }, 5000);
+            const bool rosterPanelOpen = waitUntil(
+                [&] {
+                    return pageEval(QStringLiteral(
+                               "(() => { const b = "
+                               "document.querySelector('[data-testid=agent-plan-banner]');"
+                               " const f = "
+                               "document.querySelector('[data-testid=agent-finished-toggle]');"
+                               " return b && b.getAttribute('aria-expanded') === 'true'"
+                               "  && "
+                               "!!document.querySelector('[data-testid=agent-group-run-selftest-"
+                               "running]')"
+                               "  && f && f.getAttribute('aria-expanded') === 'false'"
+                               "  && "
+                               "!document.querySelector('[data-testid=agent-group-run-selftest-"
+                               "settled]') ? 'true' : 'false'; })()")) == QLatin1String("true");
+                },
+                5000);
+            const bool rosterFinishedClicked =
+                revealAndClickTestID(QStringLiteral("agent-finished-toggle"));
+            const bool finishedRevealed = waitUntil(
+                [&] {
+                    return pageEval(QStringLiteral(
+                               "(() => { const f = "
+                               "document.querySelector('[data-testid=agent-finished-toggle]');"
+                               " return f && f.getAttribute('aria-expanded') === 'true'"
+                               "  && "
+                               "!!document.querySelector('[data-testid=agent-group-run-selftest-"
+                               "settled]') ? 'true' : 'false'; })()")) == QLatin1String("true");
+                },
+                5000);
             // 完成消息进转录的子代理横幅泳道（zu.subagent.completion 的 message_end，
             // issue_7 起走 subagent-message 行而非 session-note——判据随产品泳道迁移）
-            const bool completionShown = waitUntil([&] {
-                return pageEval(QStringLiteral(
-                    "(() => { const rows = document.querySelectorAll('[data-testid=subagent-message]');"
-                    " for (const row of rows) if (row.textContent.includes('Subagent results')) return 'true';"
-                    " return 'false'; })()"))
-                    == QLatin1String("true");
-            }, 8000);
+            const bool completionShown = waitUntil(
+                [&] {
+                    return pageEval(QStringLiteral(
+                               "(() => { const rows = "
+                               "document.querySelectorAll('[data-testid=subagent-message]');"
+                               " for (const row of rows) if (row.textContent.includes('Subagent "
+                               "results')) return 'true';"
+                               " return 'false'; })()")) == QLatin1String("true");
+                },
+                8000);
             // run 行的状态文字：可见（不靠颜色/状态图标）——判据锁 aria-label 非空、
             // 与本体文字同文（running 的本体 = 状态词 + 活时长，故用前缀判）、
             // data-status 标状态、不挂原生 title；两行状态不同
             const QString chipRunningLabel = pageEval(QStringLiteral(
-                "(() => { const el = document.querySelector('[data-testid=subagent-chip-run-selftest-running]');"
-                " if (!el) return 'no-el'; const label = el.getAttribute('aria-label') || ''; const text = el.textContent || '';"
+                "(() => { const el = "
+                "document.querySelector('[data-testid=subagent-chip-run-selftest-running]');"
+                " if (!el) return 'no-el'; const label = el.getAttribute('aria-label') || ''; "
+                "const text = el.textContent || '';"
                 " return JSON.stringify({ label, matches: label !== '' && text.startsWith(label)"
-                "  && el.getAttribute('data-status') === 'running' && !el.hasAttribute('title') }); })()"));
+                "  && el.getAttribute('data-status') === 'running' && !el.hasAttribute('title') "
+                "}); })()"));
             const QString chipSettledLabel = pageEval(QStringLiteral(
-                "(() => { const el = document.querySelector('[data-testid=subagent-chip-run-selftest-settled]');"
-                " if (!el) return 'no-el'; const label = el.getAttribute('aria-label') || ''; const text = el.textContent || '';"
+                "(() => { const el = "
+                "document.querySelector('[data-testid=subagent-chip-run-selftest-settled]');"
+                " if (!el) return 'no-el'; const label = el.getAttribute('aria-label') || ''; "
+                "const text = el.textContent || '';"
                 " return JSON.stringify({ label, matches: label !== '' && text === label"
-                "  && el.getAttribute('data-status') === 'settled' && !el.hasAttribute('title') }); })()"));
-            const bool chipsOk = chipRunningLabel.contains(QLatin1String("\"matches\":true"))
-                && chipSettledLabel.contains(QLatin1String("\"matches\":true"))
-                && chipRunningLabel != chipSettledLabel;
+                "  && el.getAttribute('data-status') === 'settled' && !el.hasAttribute('title') "
+                "}); })()"));
+            const bool chipsOk = chipRunningLabel.contains(QLatin1String("\"matches\":true")) &&
+                                 chipSettledLabel.contains(QLatin1String("\"matches\":true")) &&
+                                 chipRunningLabel != chipSettledLabel;
             // 归属的画法：组分隔线只由容器的 divide-y 画（非末尾的组各一条底边线、
             // 都没有顶边线——线只在组与组之间，不夹在 agent 与它自己的 todos 之间），
             // 头行自身没有原生 title
@@ -3408,14 +3950,17 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
                 " for (const head of wrap.querySelectorAll('[data-testid^=\"agent-head-\"]')) {"
                 "  if (head.hasAttribute('title')) return 'false:title';"
                 "  for (const el of head.querySelectorAll('[title]')) {"
-                "   if (!/^(subagent-(mirror|abort)|agent-add)-/.test(el.getAttribute('data-testid') || '')) return 'false:title'; } }"
+                "   if "
+                "(!/^(subagent-(mirror|abort)|agent-add)-/.test(el.getAttribute('data-testid') || "
+                "'')) return 'false:title'; } }"
                 // divide-y 的实现 = 非末尾子元素各带 1px 底边线：线只在组与组之间，
                 // 末尾的组后面没有线（线不夹在 agent 与它自己的 todos 之间）
                 " const groups = Array.from(wrap.children);"
                 " for (let i = 0; i < groups.length; i++) {"
                 "  const s = getComputedStyle(groups[i]);"
                 "  if (s.borderTopWidth !== '0px') return 'false:border-top:' + i;"
-                "  if (s.borderBottomWidth !== (i === groups.length - 1 ? '0px' : '1px')) return 'false:border-bottom:' + i; }"
+                "  if (s.borderBottomWidth !== (i === groups.length - 1 ? '0px' : '1px')) return "
+                "'false:border-bottom:' + i; }"
                 " return 'true'; })()"));
             const bool groupSeparatorsOk = groupSeparators == QLatin1String("true");
             const QString runningStatusLabel = QJsonDocument::fromJson(chipRunningLabel.toUtf8())
@@ -3423,14 +3968,15 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
                                                    .value("label")
                                                    .toString();
             // 非模态：没有遮罩/背板元素；composer 输入框仍可聚焦（真实点击）
-            const bool rosterNoScrim = pageEval(QStringLiteral(
-                "!document.querySelector('[data-testid=subagent-backdrop]') ? 'true' : 'false'"))
-                == QLatin1String("true");
+            const bool rosterNoScrim =
+                pageEval(QStringLiteral("!document.querySelector('[data-testid=subagent-backdrop]')"
+                                        " ? 'true' : 'false'")) == QLatin1String("true");
             const bool rosterClickedComposer = clickTestID(QStringLiteral("session-input"));
-            const bool rosterComposerFocusable = pageEval(QStringLiteral(
-                "(() => { const el = document.querySelector('[data-testid=session-input]');"
-                " return el && document.activeElement === el ? 'true' : 'false'; })()"))
-                == QLatin1String("true");
+            const bool rosterComposerFocusable =
+                pageEval(QStringLiteral(
+                    "(() => { const el = document.querySelector('[data-testid=session-input]');"
+                    " return el && document.activeElement === el ? 'true' : 'false'; })()")) ==
+                QLatin1String("true");
             // 几何约束（composer dock 架构）：合并节是停靠栈内的折叠节，摘要行
             // 在 composer dock 内、输入道上方（docs/composer-dock.md §2）
             const QString rosterGeometry = pageEval(QStringLiteral(
@@ -3440,7 +3986,8 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
                 " if (!p || !c || !i) return 'missing';"
                 " if (!c.contains(p)) return 'false:not-in-dock';"
                 " const pr = p.getBoundingClientRect(); const ir = i.getBoundingClientRect();"
-                " return pr.bottom <= ir.top + 0.5 && pr.top >= 0 ? 'true' : 'false:' + JSON.stringify({ pb: pr.bottom, it: ir.top, pt: pr.top }); })()"));
+                " return pr.bottom <= ir.top + 0.5 && pr.top >= 0 ? 'true' : 'false:' + "
+                "JSON.stringify({ pb: pr.bottom, it: ir.top, pt: pr.top }); })()"));
             const bool rosterGeometryOk = rosterGeometry == QLatin1String("true");
             // 直达流：↗ 镜像钮是「开只读页签」的动作入口（867c2a0 §7 交互三分：
             // 组头主体/caret=组开合，行头整行直达退役；压扁转录通道更早退役，
@@ -3454,27 +4001,30 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
             // 浏览器页也在），spliceTab 只把活动下标夹到末位——那未必是 captain。
             // 先记下 captain 此刻的组与下标（子页签追加在末位，不影响它）。
             const QString scNid = call(selfTest, "activeNid").toString();
-            const int scCaptainIdx = QJsonDocument::fromJson(
-                                         call(selfTest, "activeMapJson").toString().toUtf8())
-                                         .object().value(scNid).toInt(-1);
-            const bool scRowClicked = clickTestID(QStringLiteral("subagent-mirror-run-selftest-running"));
+            const int scCaptainIdx =
+                QJsonDocument::fromJson(call(selfTest, "activeMapJson").toString().toUtf8())
+                    .object()
+                    .value(scNid)
+                    .toInt(-1);
+            const bool scRowClicked =
+                clickTestID(QStringLiteral("subagent-mirror-run-selftest-running"));
             // 开页签生效：id 即镜像地址、kind subsession、落 captain 容器、频道按整串
             // 登记且只读（路由表 1:1，故同一条 run 只能 focus-or-create）
             const QString scSubAddr = QStringLiteral("%1/run-selftest-running").arg(sSid);
             const QPointer<SidecarChannel> scSubChannel = waitChannel(process, scSubAddr, 12000);
-            const bool scSubOpened = scRowClicked && scSubChannel
-                && call(selfTest, "hasOpenSheet", scSubId, {}, 1).toBool();
+            const bool scSubOpened = scRowClicked && scSubChannel &&
+                                     call(selfTest, "hasOpenSheet", scSubId, {}, 1).toBool();
             // 只读旗标只有一个来源：manifest 的 surface readOnly（sheet 的 readOnly
             // 探针读它；镜像频道的 get_state 回 readOnly: true 由 SUBSESSION 组钉住）
-            const bool scSubPlacement = scSubOpened
-                && scSubChannel->address() == scSubAddr
-                && call(selfTest, "sheetKind", scSubId, {}, 1).toString() == QLatin1String("subsession")
-                && call(selfTest, "sheetContainerId", scSubId, {}, 1).toString() == scCid
-                && call(selfTest, "sheetReadOnly", scSubId, {}, 1).toBool();
+            const bool scSubPlacement =
+                scSubOpened && scSubChannel->address() == scSubAddr &&
+                call(selfTest, "sheetKind", scSubId, {}, 1).toString() ==
+                    QLatin1String("subsession") &&
+                call(selfTest, "sheetContainerId", scSubId, {}, 1).toString() == scCid &&
+                call(selfTest, "sheetReadOnly", scSubId, {}, 1).toBool();
             // 在指定视图上跑 JS（pageEval 绑的是全局首个 webview，子页签面不能用它）
             auto scEvalOn = [&](QQuickItem *view, const QString &js) -> QString {
-                if (!view)
-                    return QString();
+                if (!view) return QString();
                 call(selfTest, "runJs", QVariant::fromValue<QObject *>(view), QVariant(js), 2);
                 waitUntil([&] { return selfTest->property("jsDone").toBool(); });
                 return selfTest->property("jsResult").toString();
@@ -3483,54 +4033,73 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
             // 含镜像 get_entries 给的运行任务文本（假后端 mirrorEntries 的 user 消息
             // 就是 run.task）。页面装载 + 快照是异步的，等到事实出现为止。
             QPointer<QQuickItem> scSubBody;
-            const bool scSubBodyReady = waitUntil([&] {
-                scSubBody = findSheetBody(window, QStringLiteral("webAppSheet"), scSubId);
-                return scSubBody != nullptr && findItem(scSubBody, "webAppWebView") != nullptr;
-            }, 10000);
+            const bool scSubBodyReady = waitUntil(
+                [&] {
+                    scSubBody = findSheetBody(window, QStringLiteral("webAppSheet"), scSubId);
+                    return scSubBody != nullptr && findItem(scSubBody, "webAppWebView") != nullptr;
+                },
+                10000);
             QString scSubDom = QStringLiteral("no-body");
-            const bool scSubDomOk = scSubBodyReady && waitUntil([&] {
-                scSubDom = scEvalOn(findItem(scSubBody, "webAppWebView"), QStringLiteral(
-                    "(() => { const t = document.querySelector('[data-testid=transcript]');"
-                    " return JSON.stringify({ composer: !!document.querySelector('[data-testid=composer]'),"
-                    " transcript: !!t, task: !!(t && t.textContent.includes('找一下名册的入口')) }); })()"));
-                const QJsonObject o = QJsonDocument::fromJson(scSubDom.toUtf8()).object();
-                return !o.value(QLatin1String("composer")).toBool()
-                    && o.value(QLatin1String("transcript")).toBool()
-                    && o.value(QLatin1String("task")).toBool();
-            }, 15000);
+            const bool scSubDomOk =
+                scSubBodyReady &&
+                waitUntil(
+                    [&] {
+                        scSubDom = scEvalOn(
+                            findItem(scSubBody, "webAppWebView"),
+                            QStringLiteral("(() => { const t = "
+                                           "document.querySelector('[data-testid=transcript]');"
+                                           " return JSON.stringify({ composer: "
+                                           "!!document.querySelector('[data-testid=composer]'),"
+                                           " transcript: !!t, task: !!(t && "
+                                           "t.textContent.includes('找一下名册的入口')) }); })()"));
+                        const QJsonObject o = QJsonDocument::fromJson(scSubDom.toUtf8()).object();
+                        return !o.value(QLatin1String("composer")).toBool() &&
+                               o.value(QLatin1String("transcript")).toBool() &&
+                               o.value(QLatin1String("task")).toBool();
+                    },
+                    15000);
             // 关子页签走产品路径（closeSheetById → closeTab → 终止 drain）：captain
             // 必须无恙——频道仍在、页签仍在、后端从未收到 captain 的 close。
             // close 的缺席照 SUB8 看夹具 stderr：镜像地址都以 <sSid>/ 开头，按
             // 「[mux] close <sSid>，」全串比对才分得开 captain 与镜像
             call(selfTest, "closeSheet", scSubId, {}, 1);
-            const bool scSubClosed = waitUntil([&] {
-                return !call(selfTest, "hasOpenSheet", scSubId, {}, 1).toBool();
-            }, 12000);
-            pump(300);   // 收口 activity 与后续应答落定，缺席断言才有意义
-            const bool scCaptainClosed = rec.closed()
-                || process->stderrTail().contains(QStringLiteral("[mux] close %1，").arg(sSid));
-            const bool scCaptainIntact = scSubClosed && !scCaptainClosed
-                && call(selfTest, "hasOpenSheet", sId, {}, 1).toBool()
-                && sChannel && process->findChannel(sSid) == sChannel.data()
-                && sChannel->established();
+            const bool scSubClosed = waitUntil(
+                [&] { return !call(selfTest, "hasOpenSheet", scSubId, {}, 1).toBool(); }, 12000);
+            pump(300);  // 收口 activity 与后续应答落定，缺席断言才有意义
+            const bool scCaptainClosed =
+                rec.closed() ||
+                process->stderrTail().contains(QStringLiteral("[mux] close %1，").arg(sSid));
+            const bool scCaptainIntact =
+                scSubClosed && !scCaptainClosed &&
+                call(selfTest, "hasOpenSheet", sId, {}, 1).toBool() && sChannel &&
+                process->findChannel(sSid) == sChannel.data() && sChannel->established();
             // captain 视图重载过（隐藏即卸载 → 回来重建），节开合是页面 store、
             // 随页面重载归零：先切回 captain 页签（见上），再重开节才能继续中止链。
             call(selfTest, "activateTab", scNid, scCaptainIdx, 2);
             pump(300);
-            const bool scCaptainBack = scCaptainIntact && waitUntil([&] {
-                return pageEval(QStringLiteral(
-                    "!!document.querySelector('[data-testid=agent-plan-banner]') ? 'true' : 'false'"))
-                    == QLatin1String("true");
-            }, 15000);
-            const bool scReopenedPanel = scCaptainBack
-                && clickTestID(QStringLiteral("agent-plan-banner"))
-                && waitUntil([&] {
-                       return pageEval(QStringLiteral(
-                           "(() => { const b = document.querySelector('[data-testid=agent-plan-banner]');"
-                           " return b && b.getAttribute('aria-expanded') === 'true'"
-                           "  && !!document.querySelector('[data-testid=agent-group-run-selftest-running]') ? 'true' : 'false'; })()"))
-                           == QLatin1String("true");
-                   }, 5000);
+            const bool scCaptainBack =
+                scCaptainIntact &&
+                waitUntil(
+                    [&] {
+                        return pageEval(QStringLiteral(
+                                   "!!document.querySelector('[data-testid=agent-plan-banner]') ? "
+                                   "'true' : 'false'")) == QLatin1String("true");
+                    },
+                    15000);
+            const bool scReopenedPanel =
+                scCaptainBack && clickTestID(QStringLiteral("agent-plan-banner")) &&
+                waitUntil(
+                    [&] {
+                        return pageEval(QStringLiteral(
+                                   "(() => { const b = "
+                                   "document.querySelector('[data-testid=agent-plan-banner]');"
+                                   " return b && b.getAttribute('aria-expanded') === 'true'"
+                                   "  && "
+                                   "!!document.querySelector('[data-testid=agent-group-run-"
+                                   "selftest-running]') ? 'true' : 'false'; })()")) ==
+                               QLatin1String("true");
+                    },
+                    5000);
             // 按 Agent 追加（常驻表单退役后的交互）：头行「+」只在主组与在飞 sub 上
             //（落定的 run 没有 future），节头有纸飞机。点在飞 sub 的「+」→ 该组自己
             // 的内联编辑器（textarea，多行）→ 两行文本 = 两条待办，_zu/todos/write
@@ -3541,41 +4110,59 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
             // plan 投影落地才画，瞬时断言会抢在它前面
             // 逐项取证（头行有哪些一并记下），失败诊断时不必再猜是哪一项没到位
             QString scAddButtonsJson;
-            const bool scAddButtonsOk = waitUntil([&] {
-                scAddButtonsJson = pageEval(QStringLiteral(
-                    "(() => JSON.stringify({"
-                    " main: !!document.querySelector('[data-testid=agent-add-main]'),"
-                    " running: !!document.querySelector('[data-testid=agent-add-run-selftest-running]'),"
-                    " settled: !!document.querySelector('[data-testid=agent-add-run-selftest-settled]'),"
-                    " dispatch: !!document.querySelector('[data-testid=agent-dispatch-toggle]'),"
-                    " heads: Array.from(document.querySelectorAll('[data-testid^=agent-head-]')).map((el) => el.getAttribute('data-testid')),"
-                    " empty: !!document.querySelector('[data-testid=agent-plan-empty]'),"
-                    " groups: !!document.querySelector('[data-testid=agent-groups]'),"
-                    " treeMain: !!document.querySelector('[data-testid=agent-tree-main]') }))()"));
-                const QJsonObject o = QJsonDocument::fromJson(scAddButtonsJson.toUtf8()).object();
-                return o.value(QLatin1String("main")).toBool() && o.value(QLatin1String("running")).toBool()
-                    && !o.value(QLatin1String("settled")).toBool() && o.value(QLatin1String("dispatch")).toBool();
-            }, 5000);
+            const bool scAddButtonsOk = waitUntil(
+                [&] {
+                    scAddButtonsJson = pageEval(QStringLiteral(
+                        "(() => JSON.stringify({"
+                        " main: !!document.querySelector('[data-testid=agent-add-main]'),"
+                        " running: "
+                        "!!document.querySelector('[data-testid=agent-add-run-selftest-running]'),"
+                        " settled: "
+                        "!!document.querySelector('[data-testid=agent-add-run-selftest-settled]'),"
+                        " dispatch: "
+                        "!!document.querySelector('[data-testid=agent-dispatch-toggle]'),"
+                        " heads: "
+                        "Array.from(document.querySelectorAll('[data-testid^=agent-head-]')).map(("
+                        "el) => el.getAttribute('data-testid')),"
+                        " empty: !!document.querySelector('[data-testid=agent-plan-empty]'),"
+                        " groups: !!document.querySelector('[data-testid=agent-groups]'),"
+                        " treeMain: !!document.querySelector('[data-testid=agent-tree-main]') "
+                        "}))()"));
+                    const QJsonObject o =
+                        QJsonDocument::fromJson(scAddButtonsJson.toUtf8()).object();
+                    return o.value(QLatin1String("main")).toBool() &&
+                           o.value(QLatin1String("running")).toBool() &&
+                           !o.value(QLatin1String("settled")).toBool() &&
+                           o.value(QLatin1String("dispatch")).toBool();
+                },
+                5000);
             // 体帽内滚：点之前先把目标滚进可视区（体帽随视口预算变，自检不依赖窗口高）
             auto revealAndClick = [&](const QString &testID) -> bool {
                 pageEval(QStringLiteral(
-                    "(() => { const el = document.querySelector('[data-testid=%1]');"
-                    " if (el) el.scrollIntoView({ block: 'nearest' }); return 'ok'; })()").arg(testID));
+                             "(() => { const el = document.querySelector('[data-testid=%1]');"
+                             " if (el) el.scrollIntoView({ block: 'nearest' }); return 'ok'; })()")
+                             .arg(testID));
                 pump(120);
                 return clickTestID(testID);
             };
-            const bool scDispatchOpened = scAddButtonsOk && clickTestID(QStringLiteral("agent-dispatch-toggle"))
-                && waitUntil([&] {
-                       return pageEval(QStringLiteral(
-                           "!!document.querySelector('[data-testid=subagent-dispatch]') ? 'true' : 'false'"))
-                           == QLatin1String("true");
-                   }, 5000);
-            const bool scDispatchCancelled = scDispatchOpened && revealAndClick(QStringLiteral("subagent-dispatch-cancel"))
-                && waitUntil([&] {
-                       return pageEval(QStringLiteral(
-                           "!document.querySelector('[data-testid=subagent-dispatch]') ? 'true' : 'false'"))
-                           == QLatin1String("true");
-                   }, 5000);
+            const bool scDispatchOpened =
+                scAddButtonsOk && clickTestID(QStringLiteral("agent-dispatch-toggle")) &&
+                waitUntil(
+                    [&] {
+                        return pageEval(QStringLiteral(
+                                   "!!document.querySelector('[data-testid=subagent-dispatch]') ? "
+                                   "'true' : 'false'")) == QLatin1String("true");
+                    },
+                    5000);
+            const bool scDispatchCancelled =
+                scDispatchOpened && revealAndClick(QStringLiteral("subagent-dispatch-cancel")) &&
+                waitUntil(
+                    [&] {
+                        return pageEval(QStringLiteral(
+                                   "!document.querySelector('[data-testid=subagent-dispatch]') ? "
+                                   "'true' : 'false'")) == QLatin1String("true");
+                    },
+                    5000);
             // React 受控 textarea 走原生 setter + input 事件（SC16 同款手法）。多行文本
             // 要按 JS 字面量转义（换行 → \n）才能进同一条求值串——真换行落在双引号里
             // 就是语法错
@@ -3586,8 +4173,7 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
                         out += QLatin1String("\\n");
                         continue;
                     }
-                    if (c == QLatin1Char('\\') || c == QLatin1Char('"'))
-                        out += QLatin1Char('\\');
+                    if (c == QLatin1Char('\\') || c == QLatin1Char('"')) out += QLatin1Char('\\');
                     out += c;
                 }
                 out += QLatin1Char('"');
@@ -3595,131 +4181,188 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
             };
             auto typeTextArea = [&](const QString &testID, const QString &text) -> bool {
                 const QString literal = jsStringLiteral(text);
-                return pageEval(QStringLiteral(
-                            "(() => { const el = document.querySelector('[data-testid=%1]');"
-                            " if (!el) return 'missing';"
-                            " const d = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value');"
-                            " if (!d || !d.set) return 'no-setter';"
-                            " d.set.call(el, %2);"
-                            " el.dispatchEvent(new Event('input', { bubbles: true }));"
-                            " return el.value === %2 ? 'ok' : 'mismatch:' + el.value; })()")
-                            .arg(testID, literal))
-                    == QLatin1String("ok");
+                return pageEval(
+                           QStringLiteral(
+                               "(() => { const el = document.querySelector('[data-testid=%1]');"
+                               " if (!el) return 'missing';"
+                               " const d = "
+                               "Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement."
+                               "prototype, 'value');"
+                               " if (!d || !d.set) return 'no-setter';"
+                               " d.set.call(el, %2);"
+                               " el.dispatchEvent(new Event('input', { bubbles: true }));"
+                               " return el.value === %2 ? 'ok' : 'mismatch:' + el.value; })()")
+                               .arg(testID, literal)) == QLatin1String("ok");
             };
             const QString scRunAddInput = QStringLiteral("subplan-add-input-run-selftest-running");
-            const bool scRunAddClicked = scDispatchCancelled && revealAndClick(QStringLiteral("agent-add-run-selftest-running"));
-            const bool scRunEditorShown = scRunAddClicked && waitUntil([&] {
-                return pageEval(QStringLiteral(
-                    "(() => { const el = document.querySelector('[data-testid=%1]');"
-                    " return el && el.tagName === 'TEXTAREA' ? 'true' : 'false'; })()").arg(scRunAddInput))
-                    == QLatin1String("true");
-            }, 5000);
-            const bool scRunTyped = scRunEditorShown
-                && typeTextArea(scRunAddInput, QString::fromUtf8("面板给子代理加的一步\n第二条"));
+            const bool scRunAddClicked =
+                scDispatchCancelled &&
+                revealAndClick(QStringLiteral("agent-add-run-selftest-running"));
+            const bool scRunEditorShown =
+                scRunAddClicked &&
+                waitUntil(
+                    [&] {
+                        return pageEval(QStringLiteral("(() => { const el = "
+                                                       "document.querySelector('[data-testid=%1]');"
+                                                       " return el && el.tagName === 'TEXTAREA' ? "
+                                                       "'true' : 'false'; })()")
+                                            .arg(scRunAddInput)) == QLatin1String("true");
+                    },
+                    5000);
+            const bool scRunTyped =
+                scRunEditorShown &&
+                typeTextArea(scRunAddInput, QString::fromUtf8("面板给子代理加的一步\n第二条"));
             const int beforeRunAdd = static_cast<int>(rec.papers().size());
-            const bool scRunSubmitted = scRunTyped && revealAndClick(QStringLiteral("subplan-add-run-selftest-running"));
+            const bool scRunSubmitted =
+                scRunTyped && revealAndClick(QStringLiteral("subplan-add-run-selftest-running"));
             // 两行 = 两次 _zu/todos/write，都成功，末次回显的计划里两条都在
-            const bool scRunAddsApplied = scRunSubmitted && waitUntil([&] {
-                int okCount = 0;
-                bool hasFirst = false;
-                bool hasSecond = false;
-                for (int i = beforeRunAdd; i < rec.papers().size(); i++) {
-                    const QJsonObject o = rec.papers().at(i);
-                    if (o.value("type").toString() != QLatin1String("response")
-                        || o.value("command").toString() != QLatin1String("_zu/todos/write")
-                        || !o.value("success").toBool())
-                        continue;
-                    okCount++;
-                    const QJsonArray todos = o.value("data").toObject().value("plan").toObject().value("todos").toArray();
-                    for (const QJsonValue &item : todos) {
-                        const QString title = item.toObject().value("title").toString();
-                        if (title == QString::fromUtf8("面板给子代理加的一步"))
-                            hasFirst = true;
-                        if (title == QString::fromUtf8("第二条"))
-                            hasSecond = true;
-                    }
-                }
-                return okCount >= 2 && hasFirst && hasSecond;
-            }, 10000);
+            const bool scRunAddsApplied =
+                scRunSubmitted &&
+                waitUntil(
+                    [&] {
+                        int okCount = 0;
+                        bool hasFirst = false;
+                        bool hasSecond = false;
+                        for (int i = beforeRunAdd; i < rec.papers().size(); i++) {
+                            const QJsonObject o = rec.papers().at(i);
+                            if (o.value("type").toString() != QLatin1String("response") ||
+                                o.value("command").toString() != QLatin1String("_zu/todos/write") ||
+                                !o.value("success").toBool())
+                                continue;
+                            okCount++;
+                            const QJsonArray todos = o.value("data")
+                                                         .toObject()
+                                                         .value("plan")
+                                                         .toObject()
+                                                         .value("todos")
+                                                         .toArray();
+                            for (const QJsonValue &item : todos) {
+                                const QString title = item.toObject().value("title").toString();
+                                if (title == QString::fromUtf8("面板给子代理加的一步"))
+                                    hasFirst = true;
+                                if (title == QString::fromUtf8("第二条")) hasSecond = true;
+                            }
+                        }
+                        return okCount >= 2 && hasFirst && hasSecond;
+                    },
+                    10000);
             // 回画：新条目在该 sub 的树里、不在主计划里；编辑器已收起
-            const bool scRunAddShown = scRunAddsApplied && waitUntil([&] {
-                return pageEval(QStringLiteral(
-                    "(() => { const sub = document.querySelector('[data-testid=subplan-tree-run-selftest-running]');"
-                    " const main = document.querySelector('[data-testid=agent-tree-main]');"
-                    " const needle = '面板给子代理加的一步';"
-                    " return sub && sub.textContent.includes(needle) && !(main && main.textContent.includes(needle))"
-                    "  && !document.querySelector('[data-testid=%1]') ? 'true' : 'false'; })()").arg(scRunAddInput))
-                    == QLatin1String("true");
-            }, 5000);
-            const bool clickedAbort = scRunAddShown
-                && clickTestID(QStringLiteral("subagent-abort-run-selftest-running"));
-            const bool abortReceived = rec.waitPaper([](const QJsonObject &o) {
-                return o.value("type").toString() == QLatin1String("response")
-                    && o.value("command").toString() == QLatin1String("_zu/subagents/abort")
-                    && o.value("success").toBool();
-            }, 0, 8000);
+            const bool scRunAddShown =
+                scRunAddsApplied &&
+                waitUntil(
+                    [&] {
+                        return pageEval(
+                                   QStringLiteral(
+                                       "(() => { const sub = "
+                                       "document.querySelector('[data-testid=subplan-tree-run-"
+                                       "selftest-running]');"
+                                       " const main = "
+                                       "document.querySelector('[data-testid=agent-tree-main]');"
+                                       " const needle = '面板给子代理加的一步';"
+                                       " return sub && sub.textContent.includes(needle) && !(main "
+                                       "&& main.textContent.includes(needle))"
+                                       "  && !document.querySelector('[data-testid=%1]') ? 'true' "
+                                       ": 'false'; })()")
+                                       .arg(scRunAddInput)) == QLatin1String("true");
+                    },
+                    5000);
+            const bool clickedAbort =
+                scRunAddShown && clickTestID(QStringLiteral("subagent-abort-run-selftest-running"));
+            const bool abortReceived = rec.waitPaper(
+                [](const QJsonObject &o) {
+                    return o.value("type").toString() == QLatin1String("response") &&
+                           o.value("command").toString() == QLatin1String("_zu/subagents/abort") &&
+                           o.value("success").toBool();
+                },
+                0, 8000);
             // 名册按交付条目回画：aborted 的运行从在飞区收进已完成收纳（计数
             // 1→2，在飞 chip 退场），再展开「查看更多」验它的状态文字已变
-            const bool abortTucked = waitUntil([&] {
-                return pageEval(QStringLiteral(
-                    "(() => { const el = document.querySelector('[data-testid=subagent-chip-run-selftest-running]');"
-                    " const count = document.querySelector('[data-testid=agent-finished-count]');"
-                    " return !el && count && count.textContent.trim() === '2' ? 'true' : 'false'; })()"))
-                    == QLatin1String("true");
-            }, 8000);
-            const bool abortFinishedRevealed = abortTucked
-                && revealAndClick(QStringLiteral("agent-finished-toggle"));
-            const bool abortRepainted = abortFinishedRevealed && waitUntil([&] {
-                return pageEval(QStringLiteral(
-                    "(() => { const el = document.querySelector('[data-testid=subagent-chip-run-selftest-running]');"
-                    " if (!el) return 'false';"
-                    " return el.getAttribute('aria-label') !== '%1' ? 'true' : 'false'; })()")
-                    .arg(runningStatusLabel))
-                    == QLatin1String("true");
-            }, 8000);
+            const bool abortTucked = waitUntil(
+                [&] {
+                    return pageEval(QStringLiteral(
+                               "(() => { const el = "
+                               "document.querySelector('[data-testid=subagent-chip-run-selftest-"
+                               "running]');"
+                               " const count = "
+                               "document.querySelector('[data-testid=agent-finished-count]');"
+                               " return !el && count && count.textContent.trim() === '2' ? 'true' "
+                               ": 'false'; })()")) == QLatin1String("true");
+                },
+                8000);
+            const bool abortFinishedRevealed =
+                abortTucked && revealAndClick(QStringLiteral("agent-finished-toggle"));
+            const bool abortRepainted =
+                abortFinishedRevealed &&
+                waitUntil(
+                    [&] {
+                        return pageEval(QStringLiteral("(() => { const el = "
+                                                       "document.querySelector('[data-testid="
+                                                       "subagent-chip-run-selftest-running]');"
+                                                       " if (!el) return 'false';"
+                                                       " return el.getAttribute('aria-label') !== "
+                                                       "'%1' ? 'true' : 'false'; })()")
+                                            .arg(runningStatusLabel)) == QLatin1String("true");
+                    },
+                    8000);
             // 收起：再点摘要行开合（折叠节无独立关闭钮，docs/composer-dock.md §4）；
             // 体随开合卸载 → 组行缺席＋aria-expanded 归 false
             const bool clickedRosterClose = clickTestID(QStringLiteral("agent-plan-banner"));
-            const bool rosterClosed = waitUntil([&] {
-                return pageEval(QStringLiteral(
-                    "(() => { const b = document.querySelector('[data-testid=agent-plan-banner]');"
-                    " return b && b.getAttribute('aria-expanded') === 'false'"
-                    "  && !document.querySelector('[data-testid=agent-group-run-selftest-running]') ? 'true' : 'false'; })()"))
-                    == QLatin1String("true");
-            }, 5000);
-            const bool subagentsOk = subagentsSettled && rosterBannerShown && rosterClickedBanner && rosterPanelOpen && completionShown
-                && rosterFinishedClicked && finishedRevealed
-                && chipsOk && groupSeparatorsOk && rosterNoScrim && rosterClickedComposer && rosterComposerFocusable && rosterGeometryOk
-                && scSubPlacement && scSubDomOk && scCaptainIntact
-                && scAddButtonsOk && scDispatchOpened && scDispatchCancelled && scRunAddClicked && scRunEditorShown
-                && scRunTyped && scRunSubmitted && scRunAddsApplied && scRunAddShown
-                && clickedAbort && abortReceived && abortTucked && abortRepainted
-                && clickedRosterClose && rosterClosed;
+            const bool rosterClosed = waitUntil(
+                [&] {
+                    return pageEval(QStringLiteral(
+                               "(() => { const b = "
+                               "document.querySelector('[data-testid=agent-plan-banner]');"
+                               " return b && b.getAttribute('aria-expanded') === 'false'"
+                               "  && "
+                               "!document.querySelector('[data-testid=agent-group-run-selftest-"
+                               "running]') ? 'true' : 'false'; })()")) == QLatin1String("true");
+                },
+                5000);
+            const bool subagentsOk =
+                subagentsSettled && rosterBannerShown && rosterClickedBanner && rosterPanelOpen &&
+                completionShown && rosterFinishedClicked && finishedRevealed && chipsOk &&
+                groupSeparatorsOk && rosterNoScrim && rosterClickedComposer &&
+                rosterComposerFocusable && rosterGeometryOk && scSubPlacement && scSubDomOk &&
+                scCaptainIntact && scAddButtonsOk && scDispatchOpened && scDispatchCancelled &&
+                scRunAddClicked && scRunEditorShown && scRunTyped && scRunSubmitted &&
+                scRunAddsApplied && scRunAddShown && clickedAbort && abortReceived && abortTucked &&
+                abortRepainted && clickedRosterClose && rosterClosed;
             if (!subagentsOk)
-                qDebug().noquote() << "    [SC16e 诊断] settled =" << subagentsSettled << "banner =" << rosterBannerShown
-                                   << "openClick =" << rosterClickedBanner << "panel =" << rosterPanelOpen
-                                   << "finishedClick =" << rosterFinishedClicked << "finishedRevealed =" << finishedRevealed
-                                   << "completion =" << completionShown << "chips =" << chipsOk
-                                   << chipRunningLabel << chipSettledLabel
-                                   << "separators =" << groupSeparators
-                                   << "noScrim =" << rosterNoScrim << "composerClick =" << rosterClickedComposer
-                                   << "composerFocus =" << rosterComposerFocusable << "geometry =" << rosterGeometry
-                                   << "rowClick =" << scRowClicked << "subOpened =" << scSubOpened
-                                   << "placement =" << scSubPlacement << "subDom =" << scSubDom
-                                   << "subClosed =" << scSubClosed << "captainIntact =" << scCaptainIntact
-                                   << "captainBack =" << scCaptainBack << "panelReopened =" << scReopenedPanel
-                                   << "addButtons =" << scAddButtonsOk << scAddButtonsJson
-                                   << "dispatchOpen =" << scDispatchOpened
-                                   << "dispatchCancel =" << scDispatchCancelled << "runAddClick =" << scRunAddClicked
-                                   << "runEditor =" << scRunEditorShown << "runTyped =" << scRunTyped
-                                   << "runSubmitted =" << scRunSubmitted << "runAddsApplied =" << scRunAddsApplied
-                                   << "runAddShown =" << scRunAddShown
-                                   << "abortClick =" << clickedAbort << "abortRcvd =" << abortReceived
-                                   << "abortTucked =" << abortTucked
-                                   << "repaint =" << abortRepainted << "closeClick =" << clickedRosterClose
-                                   << "closed =" << rosterClosed
-                                   << "body =" << pageEval(QStringLiteral("document.body.innerText.slice(0, 400)"));
-            check(subagentsOk, "SCRIPTED：子代理名册入合并节（867c2a0），摘要行开合折叠节（无遮罩/composer 可聚焦/节在停靠栈内输入上方），已完成 sub 收纳在「查看更多」后（二次展开才见组行），chip aria-label 与 tooltip 一致，完成消息进子代理横幅泳道（issue_7）；↗ 镜像钮直达只读页签（id 即镜像地址/kind/落 captain 容器/频道按镜像地址登记且 sheet 只读，子页签无 composer 且转录含运行任务），关子页签不 drain captain（频道与页签仍在、后端未收 captain 的 close），重载后重开节：头行「+」只在该追加的 agent 上、纸飞机开合委派面板，在飞 sub 的「+」展开内联编辑器、多行文本每行一条经 _zu/todos/write(runId) 落进该运行的计划，再真实点击中止→后端收到 abort 且名册回画（aborted 收进已完成收纳，展开后状态文字变）");
+                qDebug().noquote()
+                    << "    [SC16e 诊断] settled =" << subagentsSettled
+                    << "banner =" << rosterBannerShown << "openClick =" << rosterClickedBanner
+                    << "panel =" << rosterPanelOpen << "finishedClick =" << rosterFinishedClicked
+                    << "finishedRevealed =" << finishedRevealed << "completion =" << completionShown
+                    << "chips =" << chipsOk << chipRunningLabel << chipSettledLabel
+                    << "separators =" << groupSeparators << "noScrim =" << rosterNoScrim
+                    << "composerClick =" << rosterClickedComposer
+                    << "composerFocus =" << rosterComposerFocusable
+                    << "geometry =" << rosterGeometry << "rowClick =" << scRowClicked
+                    << "subOpened =" << scSubOpened << "placement =" << scSubPlacement
+                    << "subDom =" << scSubDom << "subClosed =" << scSubClosed
+                    << "captainIntact =" << scCaptainIntact << "captainBack =" << scCaptainBack
+                    << "panelReopened =" << scReopenedPanel << "addButtons =" << scAddButtonsOk
+                    << scAddButtonsJson << "dispatchOpen =" << scDispatchOpened
+                    << "dispatchCancel =" << scDispatchCancelled
+                    << "runAddClick =" << scRunAddClicked << "runEditor =" << scRunEditorShown
+                    << "runTyped =" << scRunTyped << "runSubmitted =" << scRunSubmitted
+                    << "runAddsApplied =" << scRunAddsApplied << "runAddShown =" << scRunAddShown
+                    << "abortClick =" << clickedAbort << "abortRcvd =" << abortReceived
+                    << "abortTucked =" << abortTucked << "repaint =" << abortRepainted
+                    << "closeClick =" << clickedRosterClose << "closed =" << rosterClosed
+                    << "body ="
+                    << pageEval(QStringLiteral("document.body.innerText.slice(0, 400)"));
+            check(subagentsOk,
+                  "SCRIPTED：子代理名册入合并节（867c2a0），摘要行开合折叠节（无遮罩/composer "
+                  "可聚焦/节在停靠栈内输入上方），已完成 sub "
+                  "收纳在「查看更多」后（二次展开才见组行），chip aria-label 与 tooltip "
+                  "一致，完成消息进子代理横幅泳道（issue_7）；↗ 镜像钮直达只读页签（id "
+                  "即镜像地址/kind/落 captain 容器/频道按镜像地址登记且 sheet 只读，子页签无 "
+                  "composer 且转录含运行任务），关子页签不 drain captain（频道与页签仍在、后端未收 "
+                  "captain 的 close），重载后重开节：头行「+」只在该追加的 agent "
+                  "上、纸飞机开合委派面板，在飞 sub 的「+」展开内联编辑器、多行文本每行一条经 "
+                  "_zu/todos/write(runId) 落进该运行的计划，再真实点击中止→后端收到 abort "
+                  "且名册回画（aborted 收进已完成收纳，展开后状态文字变）");
             // SC20. 待答的卡、后台命令行与派发卡（v2：pi-app 不设对话框）。
             // confirm 剧本的界面请求画在转录末尾——session-elicitation 落在
             // session-transcript 里、页面上没有 role=dialog——真实点「确认」→ 后端
@@ -3730,72 +4373,103 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
             auto settledCount = [&] {
                 int n = 0;
                 for (const QJsonObject &o : rec.papers())
-                    if (o.value("type").toString() == QLatin1String("agent_settled"))
-                        n += 1;
+                    if (o.value("type").toString() == QLatin1String("agent_settled")) n += 1;
                 return n;
             };
-            sSend(QStringLiteral("{\"id\":\"s20a\",\"type\":\"prompt\",\"message\":\"confirm:要继续吗\"}"));
-            const bool elicitInTranscript = waitUntil([&] {
-                return pageEval(QStringLiteral(
-                    "(() => { const el = document.querySelector('[data-testid=session-transcript] [data-testid=session-elicitation]');"
-                    " if (!el) return 'missing';"
-                    " return (document.querySelector('[role=dialog]') ? 'dialog:' : 'card:') + el.getAttribute('data-method'); })()"))
-                    == QLatin1String("card:confirm");
-            }, 15000);
+            sSend(QStringLiteral(
+                "{\"id\":\"s20a\",\"type\":\"prompt\",\"message\":\"confirm:要继续吗\"}"));
+            const bool elicitInTranscript = waitUntil(
+                [&] {
+                    return pageEval(QStringLiteral(
+                               "(() => { const el = "
+                               "document.querySelector('[data-testid=session-transcript] "
+                               "[data-testid=session-elicitation]');"
+                               " if (!el) return 'missing';"
+                               " return (document.querySelector('[role=dialog]') ? 'dialog:' : "
+                               "'card:') + el.getAttribute('data-method'); })()")) ==
+                           QLatin1String("card:confirm");
+                },
+                15000);
             const bool clickedConfirm = revealAndClickTestID(QStringLiteral("elicit-yes"));
             // 页面的应答经频道发出、不进这边的录制；能看到的是后果：卡撤下、
             // 脚本后端按「已确认」把这一轮走完
             const int settledAfterConfirmAsk = settledCount();
-            const bool confirmAnswered = waitUntil([&] {
-                return pageEval(QStringLiteral(
-                         "!document.querySelector('[data-testid=session-elicitation]') ? 'gone' : 'shown'"))
-                         == QLatin1String("gone")
-                    && settledCount() > settledAfterConfirmAsk;
-            }, 15000);
-            sSend(QStringLiteral("{\"id\":\"s20b\",\"type\":\"prompt\",\"message\":\"bg:起个开发服务器\"}"));
-            const bool bgCardShown = waitUntil([&] {
-                return pageEval(QStringLiteral(
-                    "!!document.querySelector('[data-testid=session-transcript] [data-testid=bg-card]') ? 'true' : 'false'"))
-                    == QLatin1String("true");
-            }, 15000);
+            const bool confirmAnswered = waitUntil(
+                [&] {
+                    return pageEval(QStringLiteral("!document.querySelector('[data-testid=session-"
+                                                   "elicitation]') ? 'gone' : 'shown'")) ==
+                               QLatin1String("gone") &&
+                           settledCount() > settledAfterConfirmAsk;
+                },
+                15000);
+            sSend(QStringLiteral(
+                "{\"id\":\"s20b\",\"type\":\"prompt\",\"message\":\"bg:起个开发服务器\"}"));
+            const bool bgCardShown = waitUntil(
+                [&] {
+                    return pageEval(QStringLiteral(
+                               "!!document.querySelector('[data-testid=session-transcript] "
+                               "[data-testid=bg-card]') ? 'true' : 'false'")) ==
+                           QLatin1String("true");
+                },
+                15000);
             const bool clickedBgStop = revealAndClickTestID(QStringLiteral("bg-stop"));
-            const bool bgStopSent = rec.waitPaper([](const QJsonObject &o) {
-                return o.value("type").toString() == QLatin1String("response")
-                    && o.value("command").toString() == QLatin1String("_zu/tasks/stop")
-                    && o.value("success").toBool()
-                    && o.value("data").toObject().value("task").toObject().value("status").toString()
-                        == QLatin1String("killed");
-            }, 0, 8000);
+            const bool bgStopSent = rec.waitPaper(
+                [](const QJsonObject &o) {
+                    return o.value("type").toString() == QLatin1String("response") &&
+                           o.value("command").toString() == QLatin1String("_zu/tasks/stop") &&
+                           o.value("success").toBool() &&
+                           o.value("data")
+                                   .toObject()
+                                   .value("task")
+                                   .toObject()
+                                   .value("status")
+                                   .toString() == QLatin1String("killed");
+                },
+                0, 8000);
             const bool clickedBgToggle = revealAndClickTestID(QStringLiteral("bg-toggle"));
-            const bool bgTerminalShown = waitUntil([&] {
-                return pageEval(QStringLiteral(
-                    "(() => { const t = document.querySelector('[data-testid=bg-terminal]');"
-                    " return !!(t && t.querySelector('.xterm')); })()"))
-                    == QLatin1String("true");
-            }, 15000);
-            const bool bgTurnSettled = waitUntil([&] { return settledCount() > settledAfterConfirmAsk + 1; }, 30000);
+            const bool bgTerminalShown = waitUntil(
+                [&] {
+                    return pageEval(QStringLiteral(
+                               "(() => { const t = "
+                               "document.querySelector('[data-testid=bg-terminal]');"
+                               " return !!(t && t.querySelector('.xterm')); })()")) ==
+                           QLatin1String("true");
+                },
+                15000);
+            const bool bgTurnSettled =
+                waitUntil([&] { return settledCount() > settledAfterConfirmAsk + 1; }, 30000);
             const int settledBeforeDispatch = settledCount();
-            sSend(QStringLiteral("{\"id\":\"s20c\",\"type\":\"prompt\",\"message\":\"dispatch:派发子代理\"}"));
-            const bool dispatchVerbDone = waitUntil([&] {
-                const QString verb = pageEval(QStringLiteral(
-                    "(() => { const v = document.querySelector('[data-testid=dispatch-verb]'); return v ? v.textContent : ''; })()"));
-                return verb.contains(QStringLiteral("已派发"));
-            }, 20000);
-            const bool dispatchSettled = waitUntil([&] { return settledCount() > settledBeforeDispatch; }, 30000);
-            const bool promptCardsOk = elicitInTranscript && clickedConfirm && confirmAnswered
-                && bgCardShown && clickedBgStop && bgStopSent && clickedBgToggle && bgTerminalShown
-                && bgTurnSettled && dispatchVerbDone && dispatchSettled;
+            sSend(QStringLiteral(
+                "{\"id\":\"s20c\",\"type\":\"prompt\",\"message\":\"dispatch:派发子代理\"}"));
+            const bool dispatchVerbDone = waitUntil(
+                [&] {
+                    const QString verb = pageEval(QStringLiteral(
+                        "(() => { const v = document.querySelector('[data-testid=dispatch-verb]'); "
+                        "return v ? v.textContent : ''; })()"));
+                    return verb.contains(QStringLiteral("已派发"));
+                },
+                20000);
+            const bool dispatchSettled =
+                waitUntil([&] { return settledCount() > settledBeforeDispatch; }, 30000);
+            const bool promptCardsOk = elicitInTranscript && clickedConfirm && confirmAnswered &&
+                                       bgCardShown && clickedBgStop && bgStopSent &&
+                                       clickedBgToggle && bgTerminalShown && bgTurnSettled &&
+                                       dispatchVerbDone && dispatchSettled;
             if (!promptCardsOk)
-                qDebug().noquote() << "    [SC20 诊断] elicitInTranscript =" << elicitInTranscript
-                                   << "clickedConfirm =" << clickedConfirm << "confirmAnswered =" << confirmAnswered
-                                   << "bgCard =" << bgCardShown << "clickedStop =" << clickedBgStop
-                                   << "stopSent =" << bgStopSent << "clickedToggle =" << clickedBgToggle
-                                   << "terminal =" << bgTerminalShown << "bgSettled =" << bgTurnSettled
-                                   << "dispatchVerb =" << dispatchVerbDone << "dispatchSettled =" << dispatchSettled
-                                   << "body =" << pageEval(QStringLiteral("document.body.innerText.slice(0, 300)"));
-            check(promptCardsOk, "SCRIPTED：扩展的确认请求画在转录末尾（页面没有对话框），点确认后端收到 confirmed；"
-                                 "后台命令行可停（页面发 _zu/tasks/stop）、展开出预览终端（xterm 按需加载）；"
-                                 "派发卡的动词走到「已派发」");
+                qDebug().noquote()
+                    << "    [SC20 诊断] elicitInTranscript =" << elicitInTranscript
+                    << "clickedConfirm =" << clickedConfirm
+                    << "confirmAnswered =" << confirmAnswered << "bgCard =" << bgCardShown
+                    << "clickedStop =" << clickedBgStop << "stopSent =" << bgStopSent
+                    << "clickedToggle =" << clickedBgToggle << "terminal =" << bgTerminalShown
+                    << "bgSettled =" << bgTurnSettled << "dispatchVerb =" << dispatchVerbDone
+                    << "dispatchSettled =" << dispatchSettled << "body ="
+                    << pageEval(QStringLiteral("document.body.innerText.slice(0, 300)"));
+            check(
+                promptCardsOk,
+                "SCRIPTED：扩展的确认请求画在转录末尾（页面没有对话框），点确认后端收到 confirmed；"
+                "后台命令行可停（页面发 _zu/tasks/stop）、展开出预览终端（xterm 按需加载）；"
+                "派发卡的动词走到「已派发」");
 
             // SC17. /quit 斜杠命令（与 Pi TUI 同款精确匹配）：composer 打字
             // /quit + 真实点击发送 → 页面经外壳通道（ShellBridge 信号，不带 id）
@@ -3803,49 +4477,55 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
             // → 优雅 close 释放 runtime（会话文件保留）。sheet 从常驻 body 层
             // 退休。放在 SC10 之前：
             // 此后视图卸载，pageEval 有空守卫，SC10 只读累计计数不受影响
-            const bool quitComposerReady = waitUntil([&] {
-                return pageEval(QStringLiteral(
-                    "!!document.querySelector('[data-testid=session-input]') ? 'true' : 'false'"))
-                    == QLatin1String("true");
-            }, 10000);
+            const bool quitComposerReady = waitUntil(
+                [&] {
+                    return pageEval(QStringLiteral("!!document.querySelector('[data-testid=session-"
+                                                   "input]') ? 'true' : 'false'")) ==
+                           QLatin1String("true");
+                },
+                10000);
             if (sView)
-                if (sView)
-                    sView->forceActiveFocus();
-            const QString quitTyped = pageEval(QLatin1String(kComposerHelpersJs) + QStringLiteral(
-                "(() => { const el = document.querySelector('[data-testid=session-input]');"
-                " return window.__steerType(el, '/quit', false); })()"));
+                if (sView) sView->forceActiveFocus();
+            const QString quitTyped = pageEval(
+                QLatin1String(kComposerHelpersJs) +
+                QStringLiteral(
+                    "(() => { const el = document.querySelector('[data-testid=session-input]');"
+                    " return window.__steerType(el, '/quit', false); })()"));
             const bool quitClickedSend = clickTestID(QStringLiteral("session-send"));
-            const bool quitSheetGone = waitUntil([&] {
-                return !call(selfTest, "openSheetIdsJson").toString().contains(sId);
-            }, 10000);
+            const bool quitSheetGone = waitUntil(
+                [&] { return !call(selfTest, "openSheetIdsJson").toString().contains(sId); },
+                10000);
             // sheet 已关，视图随之销毁：sView 置空，不让悬垂指针留到 SC17 之后
             //（pageEval 会自己重找且有空守卫；将来谁直接用 sView 会明白地失败）
             sView = nullptr;
             // close 应答 ok 的两处凭据：频道发 closed()（ack 的回执）并从进程句柄
             // 注销；夹具 stderr 记了「[mux] close <地址>」
-            const bool quitClosedOk = waitUntil([&] { return rec.closed(); }, 10000)
-                && process->findChannel(sSid) == nullptr
-                && process->stderrTail().contains(QStringLiteral("[mux] close %1，").arg(sSid));
-            const bool quitOk = quitComposerReady && quitTyped == QLatin1String("ok")
-                && quitClickedSend && quitSheetGone && quitClosedOk;
+            const bool quitClosedOk =
+                waitUntil([&] { return rec.closed(); }, 10000) &&
+                process->findChannel(sSid) == nullptr &&
+                process->stderrTail().contains(QStringLiteral("[mux] close %1，").arg(sSid));
+            const bool quitOk = quitComposerReady && quitTyped == QLatin1String("ok") &&
+                                quitClickedSend && quitSheetGone && quitClosedOk;
             if (!quitOk)
-                qDebug().noquote() << "    [SC17 诊断] composer =" << quitComposerReady << "typed =" << quitTyped
-                                   << "clicked =" << quitClickedSend << "rect =" << lastRect
-                                   << "sheetGone =" << quitSheetGone << "closedOk =" << quitClosedOk
-                                   << "openSheets =" << call(selfTest, "openSheetIdsJson").toString();
+                qDebug().noquote()
+                    << "    [SC17 诊断] composer =" << quitComposerReady << "typed =" << quitTyped
+                    << "clicked =" << quitClickedSend << "rect =" << lastRect
+                    << "sheetGone =" << quitSheetGone << "closedOk =" << quitClosedOk
+                    << "openSheets =" << call(selfTest, "openSheetIdsJson").toString();
             check(quitOk, "SCRIPTED：/quit 经外壳通道关本 sheet，后端收到 close 应答 ok");
 
             // SC10. 全程页面 JS 控制台无错误：计数跨 attach 累计（P 组的实例、
             // SC5 切回重建的实例都在内），断言的是累计量
             const int sJsErrors = selfTest->property("jsErrorCount").toInt();
             if (sJsErrors > 0)
-                qDebug().noquote() << "    [SC10 诊断] 控制台错误（累计）" << sJsErrors
-                                   << "条，最近一条：" << selfTest->property("jsLastError").toString();
+                qDebug().noquote()
+                    << "    [SC10 诊断] 控制台错误（累计）" << sJsErrors << "条，最近一条："
+                    << selfTest->property("jsLastError").toString();
             check(sJsErrors == 0, "SCRIPTED：全程页面 JS 控制台无错误（跨 attach 累计）");
         }
         // 复原桩路径（R 组会另行覆盖；无 R 组时保持一致起点）
-        qputenv("STEER_PI_HARNESS",
-                QByteArrayLiteral(STEER_SOURCE_DIR) + QByteArrayLiteral("/script/stub-pi-harness.mjs"));
+        qputenv("STEER_PI_HARNESS", QByteArrayLiteral(STEER_SOURCE_DIR) +
+                                        QByteArrayLiteral("/script/stub-pi-harness.mjs"));
         qunsetenv("STEER_SCRIPT_DELAY_MS");
     } else {
         qDebug().noquote() << "SKIP  SC 组（脚本化后端端到端）："
@@ -3864,8 +4544,9 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
             // 同 SC 的冷启前置：前序组留活进程时 R 会静默跑在 stub 上
             // （真实后端断言整片失败）。先停再设环境
             stopBackendAndWait(process, "REAL 冷启：旧后端已退出");
-            const QString tmpRoot = QDir::tempPath()
-                + QStringLiteral("/steer-selftest-real-%1").arg(QCoreApplication::applicationPid());
+            const QString tmpRoot =
+                QDir::tempPath() +
+                QStringLiteral("/steer-selftest-real-%1").arg(QCoreApplication::applicationPid());
             QDir().mkpath(tmpRoot);
             // 真实后端不叠登录 shell 环境：用户的 shell 配置里有真凭据，隔离的
             // agent 目录下不该出现它们，被测进程也不能拿着真凭据去调模型。
@@ -3887,11 +4568,11 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
             // 自检不调真实模型：把各家模型的凭据从应用环境里摘掉。后端继承应用
             // 环境，启动自检的终端里要是导出过这些，R3 的 prompt 就会真的打出去。
             // 名单难免有漏，下面还有「没有可用模型」的断言兜底
-            for (const char *name : {"ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY",
-                                     "GOOGLE_API_KEY", "GROQ_API_KEY", "OPENROUTER_API_KEY",
-                                     "XAI_API_KEY", "ZAI_API_KEY", "MISTRAL_API_KEY",
-                                     "DEEPSEEK_API_KEY", "CEREBRAS_API_KEY", "DASHSCOPE_API_KEY",
-                                     "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"})
+            for (const char *name :
+                 {"ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY",
+                  "GROQ_API_KEY", "OPENROUTER_API_KEY", "XAI_API_KEY", "ZAI_API_KEY",
+                  "MISTRAL_API_KEY", "DEEPSEEK_API_KEY", "CEREBRAS_API_KEY", "DASHSCOPE_API_KEY",
+                  "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"})
                 qunsetenv(name);
             qputenv("STEER_PI_HARNESS", realPath.toUtf8());
             qputenv("STEER_STATE_ROOT", tmpRoot.toUtf8());
@@ -3902,7 +4583,8 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
             call(selfTest, "setupSession");
             const QString sidR = layout(selfTest)["sheets"].toArray().at(0).toString();
             const QString piSidR = sidR.startsWith(QLatin1String("session:"))
-                                       ? sidR.mid(QStringLiteral("session:").size()) : QString();
+                                       ? sidR.mid(QStringLiteral("session:").size())
+                                       : QString();
             const QPointer<SidecarChannel> channelR = waitChannel(process, piSidR);
             // 录制器先于等 opened 挂上：页面加载期间就会发出快照请求（get_state /
             // get_entries…），晚挂会漏录先到家的一批应答（竞态，曾偶发红）
@@ -3912,9 +4594,9 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
             // 页面自己发的 get_state 的成功应答（data 是会话快照；没有为空对象）
             auto stateReply = [&] {
                 for (const QJsonObject &o : rRec.papers()) {
-                    if (o.value("type").toString() == QLatin1String("response")
-                        && o.value("command").toString() == QLatin1String("get_state")
-                        && o.value("success").toBool())
+                    if (o.value("type").toString() == QLatin1String("response") &&
+                        o.value("command").toString() == QLatin1String("get_state") &&
+                        o.value("success").toBool())
                         return o.value("data").toObject();
                 }
                 return QJsonObject();
@@ -3922,44 +4604,56 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
 
             // R1. 页面自己发的 get_state：应答到达频道，data.sessionId 与频道地址
             // 一致（地址即会话 id），data.cwd 非空（harness 自配 run 的工作目录）
-            const bool r1 = waitUntil([&] { return !stateReply().isEmpty(); }, 20000)
-                && stateReply().value("sessionId").toString() == piSidR;
+            const bool r1 = waitUntil([&] { return !stateReply().isEmpty(); }, 20000) &&
+                            stateReply().value("sessionId").toString() == piSidR;
             const QString realCwd = stateReply().value("cwd").toString();
             if (!r1) {
                 for (const QJsonObject &o : rRec.papers())
                     qDebug().noquote() << "    [R1 诊断]"
                                        << QJsonDocument(o).toJson(QJsonDocument::Compact).left(160);
             }
-            check(r1 && !realCwd.isEmpty(),
-                  "REAL：页面 get_state 应答到达频道，data.sessionId 与频道地址一致、data.cwd 非空");
+            check(
+                r1 && !realCwd.isEmpty(),
+                "REAL：页面 get_state 应答到达频道，data.sessionId 与频道地址一致、data.cwd 非空");
 
             // 没有凭据时 Pi 选不出模型，get_state 里 model.id 是 unknown（实测）。
             // 它不是 unknown，就说明有凭据漏进了隔离环境——R3 的 prompt 不能发
-            const QString realModelId = stateReply().value("model").toObject().value("id").toString();
+            const QString realModelId =
+                stateReply().value("model").toObject().value("id").toString();
             const bool noModel = r1 && realModelId == QLatin1String("unknown");
-            check(noModel, QStringLiteral("REAL：隔离环境里没有可用模型，自检不会调到真实模型（model.id = %1）")
-                               .arg(realModelId));
+            check(noModel,
+                  QStringLiteral(
+                      "REAL：隔离环境里没有可用模型，自检不会调到真实模型（model.id = %1）")
+                      .arg(realModelId));
 
             // R2. 后端空闲退出（exited(0)、running 变 false）后，经频道重新 establish
             // 并发 get_state：进程重新拉起、会话重新 open（opened 再发），仍拿到成功应答
-            const bool exited = waitUntil([&] { return rRec.exitCode() == 0 && !process->running(); }, 15000);
+            const bool exited =
+                waitUntil([&] { return rRec.exitCode() == 0 && !process->running(); }, 15000);
             const int markerR2 = static_cast<int>(rRec.papers().size());
             const int openedBefore = rRec.opened();
             if (channelR) {
                 channelR->establish();
                 channelR->send(probe("51", "get_state"));
             }
-            const bool r2 = waitUntil([&] {
-                return process->running() && rRec.opened() > openedBefore
-                    && rRec.hasPaper([&](const QJsonObject &o) {
-                           return o.value("id").toString() == QLatin1String("selftest-51")
-                               && o.value("type").toString() == QLatin1String("response")
-                               && o.value("command").toString() == QLatin1String("get_state")
-                               && o.value("success").toBool();
-                       }, markerR2);
-            }, 20000);
+            const bool r2 = waitUntil(
+                [&] {
+                    return process->running() && rRec.opened() > openedBefore &&
+                           rRec.hasPaper(
+                               [&](const QJsonObject &o) {
+                                   return o.value("id").toString() ==
+                                              QLatin1String("selftest-51") &&
+                                          o.value("type").toString() == QLatin1String("response") &&
+                                          o.value("command").toString() ==
+                                              QLatin1String("get_state") &&
+                                          o.value("success").toBool();
+                               },
+                               markerR2);
+                },
+                20000);
             check(exited && r2,
-                  "REAL：后端空闲退出后经频道重新 establish 并发 get_state，进程重拉、会话重 open（opened 再发）、应答成功");
+                  "REAL：后端空闲退出后经频道重新 establish 并发 get_state，进程重拉、会话重 "
+                  "open（opened 再发）、应答成功");
 
             // R3. 发 prompt：没有可用模型，后端回一条失败应答，页面一侧不会一直
             // 挂着。只有确认过「没有可用模型」才发——有模型的话这一条就真的打到
@@ -3969,13 +4663,16 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
                 channelR->send(QStringLiteral(
                     "{\"id\":\"selftest-52\",\"type\":\"prompt\",\"message\":\"hi\"}"));
             }
-            const bool r3 = noModel && rRec.waitPaper(
-                [](const QJsonObject &o) {
-                    return o.value("id").toString() == QLatin1String("selftest-52")
-                        && o.value("type").toString() == QLatin1String("response")
-                        && o.value("command").toString() == QLatin1String("prompt")
-                        && !o.value("success").toBool();
-                }, markerR3, 20000);
+            const bool r3 =
+                noModel &&
+                rRec.waitPaper(
+                    [](const QJsonObject &o) {
+                        return o.value("id").toString() == QLatin1String("selftest-52") &&
+                               o.value("type").toString() == QLatin1String("response") &&
+                               o.value("command").toString() == QLatin1String("prompt") &&
+                               !o.value("success").toBool();
+                    },
+                    markerR3, 20000);
             check(r3, "REAL：prompt 拿到失败应答（没有可用模型），页面不挂起");
 
             if (quitOpen) {
@@ -3998,4 +4695,4 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
     return s_failures == 0 ? 0 : 1;
 }
 
-} // namespace SteerSelfTest
+}  // namespace SteerSelfTest

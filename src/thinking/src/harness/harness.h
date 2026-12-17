@@ -10,13 +10,6 @@
 // 回收（drain 在途会话 → 超时强制取消 → 释放并重建 runtime/loop，清空只增不减的模块缓存）。
 #pragma once
 
-#include "harness/abort.h"
-#include "harness/obs/obs.h"
-#include "harness/boundary/ffi.h"
-
-#include "quickjs.h"
-#include "uv.h"
-
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -33,6 +26,12 @@
 #include <thread>
 #include <utility>
 #include <vector>
+
+#include "harness/abort.h"
+#include "harness/boundary/ffi.h"
+#include "harness/obs/obs.h"
+#include "quickjs.h"
+#include "uv.h"
 
 namespace harness {
 
@@ -52,15 +51,15 @@ class PluginManager;
 class JsValue {
 public:
     JsValue() : ctx_(nullptr), v_(JS_UNDEFINED) {}
-    JsValue(JSContext* ctx, JSValue v) : ctx_(ctx), v_(v) {}
+    JsValue(JSContext *ctx, JSValue v) : ctx_(ctx), v_(v) {}
     ~JsValue() { reset(); }
-    JsValue(const JsValue&) = delete;
-    JsValue& operator=(const JsValue&) = delete;
-    JsValue(JsValue&& o) noexcept : ctx_(o.ctx_), v_(o.v_) {
+    JsValue(const JsValue &) = delete;
+    JsValue &operator=(const JsValue &) = delete;
+    JsValue(JsValue &&o) noexcept : ctx_(o.ctx_), v_(o.v_) {
         o.ctx_ = nullptr;
         o.v_ = JS_UNDEFINED;
     }
-    JsValue& operator=(JsValue&& o) noexcept {
+    JsValue &operator=(JsValue &&o) noexcept {
         if (this != &o) {
             reset();
             ctx_ = o.ctx_;
@@ -71,7 +70,7 @@ public:
         return *this;
     }
     JSValue get() const { return v_; }
-    JSContext* ctx() const { return ctx_; }
+    JSContext *ctx() const { return ctx_; }
     JSValue release() {
         JSValue v = v_;
         ctx_ = nullptr;
@@ -85,7 +84,7 @@ public:
     }
 
 private:
-    JSContext* ctx_;
+    JSContext *ctx_;
     JSValue v_;
 };
 
@@ -108,7 +107,7 @@ struct SessionOptions {
 
 // 统一 emit 通道（RtEmit 与引擎内部事件共用）：追加 events 缓冲 + 有 sink 时同步回调。
 // 须在会话所属 worker 线程调用（sink 回调线程即 worker 线程，契约见 EventSink）。
-void SessionEmit(Session* s, const std::string& type, const std::string& payload);
+void SessionEmit(Session *s, const std::string &type, const std::string &payload);
 
 // ---- 会话：一等公民，绑定独占 JSContext（architecture.md §7）----
 struct Session {
@@ -116,8 +115,8 @@ struct Session {
     std::string trace_id;
     // 会话级 trace：span 树随会话创建/销毁；仅会话所属 loop 线程访问（无锁）。
     obs::Tracer tracer;
-    JSContext* ctx = nullptr;
-    Worker* worker = nullptr;
+    JSContext *ctx = nullptr;
+    Worker *worker = nullptr;
     std::atomic<int> pending{0};
     std::atomic<SessionState> state{SessionState::ACTIVE};
     bool done = false;
@@ -138,7 +137,7 @@ struct Session {
     // 事件 sink（P0a）：仅 Engine::StartSession 路径设置；emit 时同步回调（worker 线程），
     // 同时保留 events 批式缓冲（CLI/测试兼容，SessionEmit 统一实现）。
     EventSink sink;
-    std::vector<Timer*> timers;                               // 在途定时器（teardown 取消）
+    std::vector<Timer *> timers;  // 在途定时器（teardown 取消）
     // engine:host 命令处理器（P0a）：业务经 host.onCommand(fn) 注册；仅所属 loop 线程
     // 访问（SessionHandle::PostCommand 投递的任务内调用），teardown 时随 ctx 显式释放。
     JSValue host_on_command = JS_UNDEFINED;
@@ -164,21 +163,21 @@ struct Session {
 
 // ---- 在途 Promise（architecture.md §3.1）----
 struct PendingPromise {
-    JSContext* ctx = nullptr;
+    JSContext *ctx = nullptr;
     JSValue resolve = JS_UNDEFINED;
     JSValue reject = JS_UNDEFINED;
     std::atomic<bool> cancelled{false};
-    Session* session = nullptr;
+    Session *session = nullptr;
 };
 
 // ---- 定时器请求（sleep / setTimeout 共用）----
 struct Timer {
     uv_timer_t handle{};
-    PendingPromise* pp = nullptr;  // sleep：完成时 resolve
+    PendingPromise *pp = nullptr;  // sleep：完成时 resolve
     JSValue fn = JS_UNDEFINED;     // setTimeout：完成时调用
-    JSContext* ctx = nullptr;
-    Session* session = nullptr;
-    Worker* worker = nullptr;
+    JSContext *ctx = nullptr;
+    Session *session = nullptr;
+    Worker *worker = nullptr;
     bool is_sleep = false;
     bool fired = false;
     // 计划触发时刻（steady clock）：fire 时计算 event loop lag（worker.event_loop_lag_ms）。
@@ -201,11 +200,11 @@ class Worker {
 public:
     Worker();
     ~Worker();
-    Worker(const Worker&) = delete;
-    Worker& operator=(const Worker&) = delete;
+    Worker(const Worker &) = delete;
+    Worker &operator=(const Worker &) = delete;
 
-    uv_loop_t* loop() { return &loop_; }
-    JSRuntime* runtime() { return rt_; }
+    uv_loop_t *loop() { return &loop_; }
+    JSRuntime *runtime() { return rt_; }
 
     // 线程安全 MPSC 投递 + uv_async 唤醒（跨线程可用）。停机门禁（architecture.md §15.7 ADR I4）：
     // ShutdownLoop / StopInline 置位 stopping 后一律丢弃（不 push、不 uv_async_send），停机前已入队
@@ -221,18 +220,18 @@ public:
     struct PostGate {
         std::mutex mu;
         std::deque<std::function<void()>> queue;  // 待执行任务（loop 线程消费）
-        uv_async_t* wake = nullptr;               // 停机时置空：非空才 uv_async_send
+        uv_async_t *wake = nullptr;               // 停机时置空：非空才 uv_async_send
         bool stopping = false;                    // 停机门禁：置位后 post 丢弃
     };
     // 任意线程；gate 所属 Worker 可能已析构（停机后丢弃，安全）。
-    static void PostTo(const std::shared_ptr<PostGate>& gate, std::function<void()> fn);
+    static void PostTo(const std::shared_ptr<PostGate> &gate, std::function<void()> fn);
     [[nodiscard]] std::shared_ptr<PostGate> post_gate() const;  // loop 线程调用
 
-    void run();                           // 内联：uv_run（wake 已 unref，无活动句柄即返回）
-    bool Start();                         // 独占线程模式：loop 在专属线程常驻（idle 阻塞 poll）
-    void Stop();                          // 停止：线程模式投递关闭→join→释放；内联模式冲刷关闭
-    bool threaded() const;                // 当前是否处于常驻线程模式
-    std::thread::id thread_id() const;    // 常驻线程 id（未启动/已停止为默认值）
+    void run();                         // 内联：uv_run（wake 已 unref，无活动句柄即返回）
+    bool Start();                       // 独占线程模式：loop 在专属线程常驻（idle 阻塞 poll）
+    void Stop();                        // 停止：线程模式投递关闭→join→释放；内联模式冲刷关闭
+    bool threaded() const;              // 当前是否处于常驻线程模式
+    std::thread::id thread_id() const;  // 常驻线程 id（未启动/已停止为默认值）
 
     void enter_js();
     void leave_js();
@@ -261,17 +260,17 @@ public:
     bool RecycleUntil(std::chrono::steady_clock::time_point deadline,
                       std::uint64_t next_generation);
 
-    void request_session_destroy(Session* s);  // 标记 DRAINING（延迟到 drain 点）
-    void maybe_destroy(Session* s);            // depth==0 && pending==0 && DRAINING → 销毁
-    void destroy_session_now(Session* s);      // 取消在途 + 释放 ctx（须 depth==0）
+    void request_session_destroy(Session *s);  // 标记 DRAINING（延迟到 drain 点）
+    void maybe_destroy(Session *s);            // depth==0 && pending==0 && DRAINING → 销毁
+    void destroy_session_now(Session *s);      // 取消在途 + 释放 ctx（须 depth==0）
     void drain_teardown();                     // 排空延迟销毁队列（depth==0）
     void finish_idle_sessions();               // 池模式：idle 且登记了 on_complete 的会话 → 完成
 
-    JSContext* create_context(Session* s);  // raw context + 白名单 intrinsic + 能力
+    JSContext *create_context(Session *s);  // raw context + 白名单 intrinsic + 能力
 
     // engine:plugin（M7-c）：每 Worker（= 每 runtime）一个第三方插件管理器，懒创建。
     // 仅 loop 线程调用；宿主路径见 plugin_module.cpp（HARNESS_PLUGIN_HOST / exe 同目录）。
-    plugin::PluginManager* plugin_manager();
+    plugin::PluginManager *plugin_manager();
 
     // 沙箱配置
     size_t memory_limit = 256 * 1024 * 1024;
@@ -287,11 +286,11 @@ public:
     std::atomic<bool> interrupt_flagged_{false};
 
 private:
-    static void OnWake(uv_async_t* h);
-    static void ThreadMain(void* arg);  // 常驻线程入口（uv_thread_create_ex）
-    static int OnInterrupt(JSContext* ctx, void* opaque);
-    static void OnRejection(JSContext* ctx, JSValueConst promise, JSValueConst reason,
-                            bool is_handled, void* opaque);
+    static void OnWake(uv_async_t *h);
+    static void ThreadMain(void *arg);  // 常驻线程入口（uv_thread_create_ex）
+    static int OnInterrupt(JSContext *ctx, void *opaque);
+    static void OnRejection(JSContext *ctx, JSValueConst promise, JSValueConst reason,
+                            bool is_handled, void *opaque);
     void ProcessQueue();
     void ShutdownLoop();  // loop 线程：销毁遗留会话 + 关闭全部句柄，使 uv_run 返回
     void StopInline();    // 内联模式收尾（原 stop() 语义）
@@ -303,7 +302,7 @@ private:
     void ForceCancelNow();       // 投递到 loop 线程执行并等待
 
     uv_loop_t loop_{};
-    JSRuntime* rt_ = nullptr;
+    JSRuntime *rt_ = nullptr;
     uv_async_t wake_{};
     uv_async_t llm_keepalive_{};
     int active_streams_ = 0;
@@ -313,7 +312,7 @@ private:
     [[nodiscard]] bool IsStopping() const;  // gate_->stopping（thread_mu_ 内读：Start 准入）
     // 本 worker 注册的会话（仅在 loop 线程访问：create_context/destroy/finish）。
     // 替代 MVP 的单会话 draining_ 指针；支持同一 worker 上并发多会话。
-    std::vector<Session*> sessions_;
+    std::vector<Session *> sessions_;
 
     // 第三方插件管理器（完整类型在 worker.cpp / plugin_module.cpp）。runtime 回收时
     // FreeRuntime 先 StopAll，保证插件子进程不随旧 runtime 泄漏（无僵尸/无残留）。
@@ -338,30 +337,30 @@ private:
 };
 
 // ---- Promise 桥接（architecture.md §3.2）----
-JSValue BridgeAsync(JSContext* ctx, std::function<void(PendingPromise*)> submit);
-void ResolveOnWorker(PendingPromise* pp, JSValue result);
-void RejectOnWorker(PendingPromise* pp, JSValue error);
-void DrainMicrotasks(JSRuntime* rt);
+JSValue BridgeAsync(JSContext *ctx, std::function<void(PendingPromise *)> submit);
+void ResolveOnWorker(PendingPromise *pp, JSValue result);
+void RejectOnWorker(PendingPromise *pp, JSValue error);
+void DrainMicrotasks(JSRuntime *rt);
 
 // ---- 工具----
-std::string Stringify(JSContext* ctx, JSValueConst v);
-std::string JsonStringify(JSContext* ctx, JSValueConst v);
-std::string ReadFile(const std::string& path, bool* ok);
+std::string Stringify(JSContext *ctx, JSValueConst v);
+std::string JsonStringify(JSContext *ctx, JSValueConst v);
+std::string ReadFile(const std::string &path, bool *ok);
 
 // ---- 能力模块（engine:*）----
-JSModuleDef* LoadRuntimeModule(JSContext* ctx, const char* name);
-JSModuleDef* LoadStateModule(JSContext* ctx, const char* name);
-JSModuleDef* LoadLlmModule(JSContext* ctx, const char* name);
-JSModuleDef* LoadJsonlModule(JSContext* ctx, const char* name);
-JSModuleDef* LoadFsModule(JSContext* ctx, const char* name);
-JSModuleDef* LoadEditModule(JSContext* ctx, const char* name);
-JSModuleDef* LoadProcessModule(JSContext* ctx, const char* name);
-JSModuleDef* LoadCodemodeModule(JSContext* ctx, const char* name);
-JSModuleDef* LoadNetModule(JSContext* ctx, const char* name);      // M5-a：fetch + sse
-JSModuleDef* LoadCryptoModule(JSContext* ctx, const char* name);   // M5-a：随机/hash/hmac
-JSModuleDef* LoadJsonModule(JSContext* ctx, const char* name);     // M5-a：simdjson 抽取
-JSModuleDef* LoadPluginModule(JSContext* ctx, const char* name);   // M7-c：第三方插件
-JSModuleDef* LoadObsModule(JSContext* ctx, const char* name);      // M8-a：trace/metrics/OTLP
+JSModuleDef *LoadRuntimeModule(JSContext *ctx, const char *name);
+JSModuleDef *LoadStateModule(JSContext *ctx, const char *name);
+JSModuleDef *LoadLlmModule(JSContext *ctx, const char *name);
+JSModuleDef *LoadJsonlModule(JSContext *ctx, const char *name);
+JSModuleDef *LoadFsModule(JSContext *ctx, const char *name);
+JSModuleDef *LoadEditModule(JSContext *ctx, const char *name);
+JSModuleDef *LoadProcessModule(JSContext *ctx, const char *name);
+JSModuleDef *LoadCodemodeModule(JSContext *ctx, const char *name);
+JSModuleDef *LoadNetModule(JSContext *ctx, const char *name);     // M5-a：fetch + sse
+JSModuleDef *LoadCryptoModule(JSContext *ctx, const char *name);  // M5-a：随机/hash/hmac
+JSModuleDef *LoadJsonModule(JSContext *ctx, const char *name);    // M5-a：simdjson 抽取
+JSModuleDef *LoadPluginModule(JSContext *ctx, const char *name);  // M7-c：第三方插件
+JSModuleDef *LoadObsModule(JSContext *ctx, const char *name);     // M8-a：trace/metrics/OTLP
 
 // ---- 每 runtime 用户类 id 表（QuickJS class id 是 per-runtime 分配的索引）----
 // 不是进程全局常量：每个 JSRuntime 的 class_array 独立，JS_NewClassID 从该 runtime 的
@@ -384,26 +383,26 @@ struct RuntimeClassIds {
 
 // 在当前 runtime 分配一个 per-runtime class id 并注册 class_def；返回该 runtime 的
 // class id（0 = runtime 未绑定 class 表 / 分配或注册失败）。
-JSClassID RegisterRuntimeClass(JSRuntime* rt, HarnessClassSlot slot, const JSClassDef* def);
+JSClassID RegisterRuntimeClass(JSRuntime *rt, HarnessClassSlot slot, const JSClassDef *def);
 // 取当前 runtime 已注册的 class id（未绑定/未注册 → 0）。
-[[nodiscard]] JSClassID RuntimeClassId(JSRuntime* rt, HarnessClassSlot slot);
+[[nodiscard]] JSClassID RuntimeClassId(JSRuntime *rt, HarnessClassSlot slot);
 
-void RegisterLlmClass(JSRuntime* rt);
-void RegisterCodemodeClass(JSRuntime* rt);  // codemode 工具桥接 sink 类（M4-b）
-void RegisterNetClass(JSRuntime* rt);       // net.sse 迭代器类 + curl 全局初始化（M5-a）
-void RegisterJsonClass(JSRuntime* rt);      // json 文档句柄类（finalizer 释放 parser）（M5-a）
-void RegisterAbortClass(JSRuntime* rt);     // AbortSignal 句柄类（M13-a）
-void RegisterSpawnClass(JSRuntime* rt);     // 长活子进程句柄类（finalizer kill+join）（M15-a）
+void RegisterLlmClass(JSRuntime *rt);
+void RegisterCodemodeClass(JSRuntime *rt);  // codemode 工具桥接 sink 类（M4-b）
+void RegisterNetClass(JSRuntime *rt);       // net.sse 迭代器类 + curl 全局初始化（M5-a）
+void RegisterJsonClass(JSRuntime *rt);      // json 文档句柄类（finalizer 释放 parser）（M5-a）
+void RegisterAbortClass(JSRuntime *rt);     // AbortSignal 句柄类（M13-a）
+void RegisterSpawnClass(JSRuntime *rt);     // 长活子进程句柄类（finalizer kill+join）（M15-a）
 
 // ---- 取消原语（M13-a，abort.h）----
 // AbortSignal 对象 → 共享 AbortState（非信号对象/跨 runtime 返回 nullptr）；engine:process/net
 // 用其从 options.signal 提取跨线程取消标志（需要 ctx 定位当前 runtime 的 class id）。
-[[nodiscard]] AbortStatePtr AbortStateOf(JSContext* ctx, JSValueConst value);
+[[nodiscard]] AbortStatePtr AbortStateOf(JSContext *ctx, JSValueConst value);
 // 可捕获的 AbortError（普通 Error，name="AbortError"，message="aborted"）。
-JSValue NewAbortError(JSContext* ctx);
+JSValue NewAbortError(JSContext *ctx);
 
 // engine:host（P0a）：宿主命令注入的 JS 注册面（onCommand(handler)）。
-JSModuleDef* LoadHostModule(JSContext* ctx, const char* name);
+JSModuleDef *LoadHostModule(JSContext *ctx, const char *name);
 
 // ---- 交互式会话句柄（P0a，方案 §3.2）----
 // 由 Engine::StartSession 创建；**Engine 持有所有权**（内部 unique_ptr），返回给宿主的是
@@ -422,11 +421,11 @@ public:
     // Engine 通过 std::make_unique 创建（默认构造仅内部使用）。
     SessionHandle() = default;
     ~SessionHandle();
-    SessionHandle(const SessionHandle&) = delete;
-    SessionHandle& operator=(const SessionHandle&) = delete;
+    SessionHandle(const SessionHandle &) = delete;
+    SessionHandle &operator=(const SessionHandle &) = delete;
 
     // 会话 id（StartSession 生成，返回后只读）。
-    [[nodiscard]] const std::string& id() const { return session_.id; }
+    [[nodiscard]] const std::string &id() const { return session_.id; }
     // 会话状态（原子读）：ACTIVE（运行中）→ DRAINING/DESTROYED（teardown 排定/完成）。
     [[nodiscard]] SessionState state() const {
         return session_.state.load(std::memory_order_acquire);
@@ -477,16 +476,17 @@ public:
     Engine();
     explicit Engine(EngineOptions options);
     ~Engine();
-    Engine(const Engine&) = delete;
-    Engine& operator=(const Engine&) = delete;
+    Engine(const Engine &) = delete;
+    Engine &operator=(const Engine &) = delete;
 
     // session_id 用于池模式亲和路由；空串时自动生成（inline 默认路径行为不变）。
     // options.sink 缺省为空 → 仅批式缓冲（行为与既有调用逐位一致）。
-    RunResult RunFile(const std::string& path, const std::map<std::string, std::string>& config = {},
-                      const std::string& session_id = {}, SessionOptions options = {});
-    RunResult EvalModule(const std::string& src, const std::string& name,
-                         const std::map<std::string, std::string>& config = {},
-                         const std::string& session_id = {}, SessionOptions options = {});
+    RunResult RunFile(const std::string &path,
+                      const std::map<std::string, std::string> &config = {},
+                      const std::string &session_id = {}, SessionOptions options = {});
+    RunResult EvalModule(const std::string &src, const std::string &name,
+                         const std::map<std::string, std::string> &config = {},
+                         const std::string &session_id = {}, SessionOptions options = {});
 
     // ---- 业务入口 + 热更新（M6-c，architecture.md §7.2 / §7.4）----
     // RunEntry 运行业务入口；HotReload 原子切换入口到新版本，然后回收 Worker 使新会话
@@ -494,8 +494,8 @@ public:
     void SetEntryPath(std::string path);
     [[nodiscard]] std::string entry_path() const;
     [[nodiscard]] std::uint64_t code_generation() const;
-    RunResult RunEntry(const std::map<std::string, std::string>& config = {},
-                       const std::string& session_id = {}, SessionOptions options = {});
+    RunResult RunEntry(const std::map<std::string, std::string> &config = {},
+                       const std::string &session_id = {}, SessionOptions options = {});
     // ---- 交互式长活会话（P0a，方案 §3.2）----
     // 与 Run* 的「跑入口到结束」语义不同：入口在专属 Worker 常驻线程上求值并保持存活，
     // 宿主经返回的句柄注入命令（PostCommand）/请求中止（RequestAbort），事件经
@@ -503,32 +503,32 @@ public:
     // 后返回（业务侧 engine:host.onCommand 注册已完成，宿主随即即可投递命令）；入口
     // promise 落定即会话结束（Wait 返回）。线程启动失败返回 nullptr（不产生句柄）。
     // 句柄由 Engine 持有并随 Engine 析构统一回收（见 SessionHandle 所有权契约）。
-    SessionHandle* StartSession(const std::string& src, const std::string& name,
-                                const std::map<std::string, std::string>& config = {},
+    SessionHandle *StartSession(const std::string &src, const std::string &name,
+                                const std::map<std::string, std::string> &config = {},
                                 SessionOptions options = {});
     // 便利重载：按当前 entry_path（RunEntry 同源）启动交互式会话；未配置入口返回 nullptr。
-    SessionHandle* StartEntry(const std::map<std::string, std::string>& config = {},
+    SessionHandle *StartEntry(const std::map<std::string, std::string> &config = {},
                               SessionOptions options = {});
     // drain_timeout 缺省用 EngineOptions::drain_timeout。返回 false：新入口不可读（不改写
     // 当前版本），或 Worker 回收/重建失败（池随即不可用）。
-    bool HotReload(const std::string& new_entry_path,
+    bool HotReload(const std::string &new_entry_path,
                    std::optional<std::chrono::milliseconds> drain_timeout = std::nullopt);
 
-    Worker* worker() { return worker_.get(); }  // 池模式下为 nullptr
-    WorkerPool* pool() { return pool_.get(); }  // 内联模式下为 nullptr
+    Worker *worker() { return worker_.get(); }  // 池模式下为 nullptr
+    WorkerPool *pool() { return pool_.get(); }  // 内联模式下为 nullptr
 
 private:
-    RunResult RunSession(const std::string& src, const std::string& name,
-                         const std::map<std::string, std::string>& config,
-                         const std::string& session_id, std::uint64_t generation,
-                         const SessionOptions& options);
-    RunResult RunSessionInline(const std::string& src, const std::string& name,
-                               const std::map<std::string, std::string>& config,
-                               const std::string& session_id, const SessionOptions& options);
-    RunResult RunSessionPooled(const std::string& src, const std::string& name,
-                               const std::map<std::string, std::string>& config,
-                               const std::string& session_id, std::uint64_t generation,
-                               const SessionOptions& options);
+    RunResult RunSession(const std::string &src, const std::string &name,
+                         const std::map<std::string, std::string> &config,
+                         const std::string &session_id, std::uint64_t generation,
+                         const SessionOptions &options);
+    RunResult RunSessionInline(const std::string &src, const std::string &name,
+                               const std::map<std::string, std::string> &config,
+                               const std::string &session_id, const SessionOptions &options);
+    RunResult RunSessionPooled(const std::string &src, const std::string &name,
+                               const std::map<std::string, std::string> &config,
+                               const std::string &session_id, std::uint64_t generation,
+                               const SessionOptions &options);
     std::string NextSessionId();
 
     EngineOptions options_;

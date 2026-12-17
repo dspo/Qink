@@ -4,19 +4,18 @@
 // OpenCode `crates/terminal/src/render_extract.rs`）。本类由 VtCore 独占，
 // GUI/worker 单线程访问。
 
-#include "GhosttyVt.h"
-#include "Types.h"
-
 #include <deque>
 #include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
+#include "GhosttyVt.h"
+#include "Types.h"
+
 class VtCore;
 
-class RenderExtract
-{
+class RenderExtract {
 public:
     static constexpr size_t kRowCacheCap = 256;
     static constexpr size_t kActiveRowCacheCap = 64;
@@ -43,9 +42,10 @@ public:
 
 private:
     void clean();
-    std::shared_ptr<TerminalRow> extractRow(GhosttyRenderStateRowIterator iter,
-        uint16_t cols, const GhosttyRenderStateColors &colors, Rgb defaultFg,
-        bool rowSelected, uint16_t selStart, uint16_t selEnd, bool *ascii1to1);
+    std::shared_ptr<TerminalRow> extractRow(GhosttyRenderStateRowIterator iter, uint16_t cols,
+                                            const GhosttyRenderStateColors &colors, Rgb defaultFg,
+                                            bool rowSelected, uint16_t selStart, uint16_t selEnd,
+                                            bool *ascii1to1);
     void cacheRow(RowId id, std::shared_ptr<TerminalRow> row, size_t cap);
     bool evictRowCache(size_t cap);
 

@@ -10,19 +10,18 @@
 //   3. resize 抽查：起手 130x100 后 Pty::resize(101, 31)，子进程 stty
 //      size 读回「31 101」（resize 平台分册 ioctl 真正落地的最小证据；
 //      pty_test 相位 3 只验 resize 不崩，不重号）
-#include "Pty.h"
-
 #include <QCoreApplication>
-#include <QProcess>
 #include <QDir>
 #include <QFile>
 #include <QPointer>
+#include <QProcess>
 #include <QProcessEnvironment>
 #include <QTimer>
-
 #include <cstdio>
 #include <functional>
 #include <vector>
+
+#include "Pty.h"
 
 namespace {
 
@@ -32,15 +31,13 @@ constexpr int kSpawnCols = 130;
 constexpr int kSpawnRows = 100;
 constexpr int kIterations = 20;
 
-} // namespace
+}  // namespace
 
 // 裸 QObject（无 Q_OBJECT：只用 lambda connect，不声明信号槽）。
 // 20 次迭代串行推进：每次结束 →（0ms 定时器）→ 下一次，事件循环全程运转。
 class Runner : public QObject {
 public:
-    explicit Runner(const QVariantMap &env)
-        : m_env(env)
-    {
+    explicit Runner(const QVariantMap &env) : m_env(env) {
         std::fprintf(stdout,
                      "ptysize_test: spawn 后子进程立即可读 winsize 回归开始"
                      "（Unix 路径，QCoreApplication 无 GUI）\n");
@@ -52,17 +49,14 @@ public:
 
 private:
     // ---- 脚手架：一条检查一行 PASS/FAIL，推进由调用方排程 ----
-    void report(bool ok, const QString &name, const QString &detail)
-    {
-        std::fprintf(stdout, "[%s] %s — %s\n", ok ? "PASS" : "FAIL",
-                     name.toUtf8().constData(), detail.toUtf8().constData());
+    void report(bool ok, const QString &name, const QString &detail) {
+        std::fprintf(stdout, "[%s] %s — %s\n", ok ? "PASS" : "FAIL", name.toUtf8().constData(),
+                     detail.toUtf8().constData());
         std::fflush(stdout);
-        if (!ok)
-            ++failures;
+        if (!ok) ++failures;
     }
 
-    void nextStep()
-    {
+    void nextStep() {
         QTimer::singleShot(0, this, [this] {
             if (m_index < kIterations)
                 runNextIteration();
@@ -78,8 +72,7 @@ private:
     }
 
     // ---- 矩阵 1：20 次全新 Pty，子进程首指令 stty size ----
-    void runNextIteration()
-    {
+    void runNextIteration() {
         const int n = m_index + 1;
         ++m_index;
         m_iterDone = false;
@@ -97,37 +90,31 @@ private:
             // 「100 130」。0 0 即踩中首开归零，顺带把原始字节带出来便于定位
             const QString out = QString::fromUtf8(m_acc.trimmed());
             const bool ok = code == 0 && out == QStringLiteral("100 130");
-            finishIteration(
-                ok,
-                ok ? QStringLiteral("exited=0 stty→「100 130」")
-                   : QStringLiteral("exited=%1 stty→「%2」（bytes=%3）")
-                         .arg(code)
-                         .arg(out.isEmpty() ? QStringLiteral("<空>") : out)
-                         .arg(m_acc.size()),
-                QStringLiteral("%1/%2 首指令 stty size").arg(n).arg(kIterations));
+            finishIteration(ok,
+                            ok ? QStringLiteral("exited=0 stty→「100 130」")
+                               : QStringLiteral("exited=%1 stty→「%2」（bytes=%3）")
+                                     .arg(code)
+                                     .arg(out.isEmpty() ? QStringLiteral("<空>") : out)
+                                     .arg(m_acc.size()),
+                            QStringLiteral("%1/%2 首指令 stty size").arg(n).arg(kIterations));
         });
         // 看门狗：子进程卡死也算失败，绝不挂事件循环。迭代序号对账：早先
         // 迭代的看门狗若在本迭代进行中才到点（前面的迭代拖过 8s 才会这样），
         // 不能把账算到本迭代头上
         QTimer::singleShot(kIterationWatchdogMs, this, [this, n] {
-            if (m_index != n)
-                return;
+            if (m_index != n) return;
             finishIteration(false, QStringLiteral("超时（单次迭代看门狗）"),
                             QStringLiteral("%1/%2 首指令 stty size").arg(n).arg(kIterations));
         });
 
-        p->start(QStringLiteral("/bin/sh"), QString(), m_env, kSpawnCols,
-                 kSpawnRows,
+        p->start(QStringLiteral("/bin/sh"), QString(), m_env, kSpawnCols, kSpawnRows,
                  {QStringLiteral("-c"), QStringLiteral("stty size")});
     }
 
-    void finishIteration(bool ok, const QString &detail, const QString &name)
-    {
-        if (m_iterDone)
-            return;
+    void finishIteration(bool ok, const QString &detail, const QString &name) {
+        if (m_iterDone) return;
         m_iterDone = true;
-        if (!ok)
-            ++m_iterationFails;
+        if (!ok) ++m_iterationFails;
         report(ok, name, detail);
         if (m_cur) {
             m_cur->deleteLater();
@@ -137,15 +124,16 @@ private:
     }
 
     // ---- 矩阵 2：汇总 ----
-    void phaseSummary()
-    {
+    void phaseSummary() {
         m_summaryDone = true;
         const bool ok = m_iterationFails == 0;
-        report(ok, QStringLiteral("汇总"),
-               ok ? QStringLiteral("%1/%1 次子进程首指令即读到 %2x%3")
-                        .arg(kIterations).arg(kSpawnCols).arg(kSpawnRows)
-                  : QStringLiteral("%1/%2 次失败（明细见上）")
-                        .arg(m_iterationFails).arg(kIterations));
+        report(
+            ok, QStringLiteral("汇总"),
+            ok ? QStringLiteral("%1/%1 次子进程首指令即读到 %2x%3")
+                     .arg(kIterations)
+                     .arg(kSpawnCols)
+                     .arg(kSpawnRows)
+               : QStringLiteral("%1/%2 次失败（明细见上）").arg(m_iterationFails).arg(kIterations));
         nextStep();
     }
 
@@ -156,20 +144,18 @@ private:
     // SIGWINCH 无处可落，全屏 TUI（claude/pi）永不按新尺寸重绘 =「屏随边缘
     // 平移 / 右缘擦除 / 重开才好」根因。PtyPosix macOS 走 fork：setsid 后子进程
     // 自己 open slave 补获 ctty（对照实验实证）。锚：ps tty 不得为 ??
-    void phaseCtty()
-    {
+    void phaseCtty() {
         m_cttyDone = true;
         QPointer<Pty> p = new Pty(this);
         connect(p, &Pty::failed, this, [this, p](const QString &reason) {
             report(false, QStringLiteral("ctty：子进程持有控制终端"),
                    QStringLiteral("启动失败：%1").arg(reason));
-            if (p)
-                p->deleteLater();
+            if (p) p->deleteLater();
             nextStep();
         });
         p->start(QStringLiteral("/bin/zsh"), QString(), m_env, 80, 24,
                  {QStringLiteral("-l"), QStringLiteral("-c"), QStringLiteral("sleep 2")});
-        if (!p) // failed 同步发射并已 deleteLater：不再建定时器（防 UAF/双计数）
+        if (!p)  // failed 同步发射并已 deleteLater：不再建定时器（防 UAF/双计数）
             return;
         const qint64 pid = p->pid();
         auto *poll = new QTimer(this);
@@ -190,11 +176,9 @@ private:
         };
         connect(poll, &QTimer::timeout, this, [pid, finishCtty] {
             QProcess ps;
-            ps.start(QStringLiteral("ps"),
-                     {QStringLiteral("-o"), QStringLiteral("tty="),
-                      QStringLiteral("-p"), QString::number(pid)});
-            if (!ps.waitForFinished(500))
-                return;
+            ps.start(QStringLiteral("ps"), {QStringLiteral("-o"), QStringLiteral("tty="),
+                                            QStringLiteral("-p"), QString::number(pid)});
+            if (!ps.waitForFinished(500)) return;
             const QString tty = QString::fromUtf8(ps.readAllStandardOutput()).trimmed();
             if (!tty.isEmpty() && tty != QLatin1String("??"))
                 finishCtty(true, QStringLiteral("ps tty=%1").arg(tty));
@@ -207,8 +191,7 @@ private:
     }
 
     // ---- 矩阵 3：resize 后 stty size 跟上 ----
-    void phaseResize()
-    {
+    void phaseResize() {
         m_resizeDone = false;
         m_acc.clear();
         auto *p = new Pty(this);
@@ -239,15 +222,12 @@ private:
 
         // `read` 顶住首指令：stty size 只能在 resize 之后跑到，抽的是
         // resize 分册 ioctl 的真实落地
-        p->start(QStringLiteral("/bin/sh"), QString(), m_env, kSpawnCols,
-                 kSpawnRows,
+        p->start(QStringLiteral("/bin/sh"), QString(), m_env, kSpawnCols, kSpawnRows,
                  {QStringLiteral("-c"), QStringLiteral("read x; stty size")});
     }
 
-    void finishResize(bool ok, const QString &detail)
-    {
-        if (m_resizeDone)
-            return;
+    void finishResize(bool ok, const QString &detail) {
+        if (m_resizeDone) return;
         m_resizeDone = true;
         report(ok, QStringLiteral("resize 后 stty size"), detail);
         if (m_cur) {
@@ -257,9 +237,8 @@ private:
         nextStep();
     }
 
-    void finish()
-    {
-        const int total = kIterations + 3; // 20 迭代 + 汇总 + ctty + resize
+    void finish() {
+        const int total = kIterations + 3;  // 20 迭代 + 汇总 + ctty + resize
         std::fprintf(stdout, "RESULT: %d/%d PASS\n", total - failures, total);
         std::fflush(stdout);
         QCoreApplication::exit(failures == 0 ? 0 : 1);
@@ -277,8 +256,7 @@ private:
     bool m_resizeDone = false;
 };
 
-int main(int argc, char *argv[])
-{
+int main(int argc, char *argv[]) {
     QCoreApplication app(argc, argv);
 
 #if !defined(Q_OS_UNIX)
@@ -290,15 +268,13 @@ int main(int argc, char *argv[])
     QVariantMap env;
     const QProcessEnvironment systemEnv = QProcessEnvironment::systemEnvironment();
     const QStringList keys = systemEnv.keys();
-    for (const QString &k : keys)
-        env.insert(k, systemEnv.value(k));
+    for (const QString &k : keys) env.insert(k, systemEnv.value(k));
 
     Runner runner(env);
 
     // 全局看门狗：任何相位卡死都判失败并退出非 0
     QTimer::singleShot(kGlobalWatchdogMs, &app, [] {
-        std::fprintf(stdout, "[FAIL] 全局看门狗超时（%d ms），有相位卡死\n",
-                     kGlobalWatchdogMs);
+        std::fprintf(stdout, "[FAIL] 全局看门狗超时（%d ms），有相位卡死\n", kGlobalWatchdogMs);
         std::fflush(stdout);
         QCoreApplication::exit(1);
     });

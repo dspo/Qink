@@ -14,8 +14,7 @@
 #include <QTimer>
 #include <cstdio>
 
-int main(int argc, char **argv)
-{
+int main(int argc, char **argv) {
     qputenv("QT_QUICK_CONTROLS_STYLE", "Basic");
     QGuiApplication app(argc, argv);
 
@@ -23,10 +22,8 @@ int main(int argc, char **argv)
     // worktree 根跑）
     const QByteArray page = argc > 1 ? QByteArray(argv[1]) : QByteArray();
     QDir().mkpath(QStringLiteral("build/shots/mathvisual"));
-    if (page == "mermaid")
-        QDir().mkpath(QStringLiteral("build/shots/mathmermaid"));
-    if (page == "fixb")
-        QDir().mkpath(QStringLiteral("build/shots/fixb"));
+    if (page == "mermaid") QDir().mkpath(QStringLiteral("build/shots/mathmermaid"));
+    if (page == "fixb") QDir().mkpath(QStringLiteral("build/shots/fixb"));
 
     QQmlApplicationEngine engine;
     engine.addImportPath(QStringLiteral("qrc:///qt/qml"));
@@ -43,8 +40,7 @@ int main(int argc, char **argv)
     else if (page == "fixb")
         pageUrl = QUrl(QStringLiteral("qrc:/qt/qml/Steer/fixb/FixBShots.qml"));
     engine.load(pageUrl);
-    if (engine.rootObjects().isEmpty())
-        return 2;
+    if (engine.rootObjects().isEmpty()) return 2;
 
     // 产物台架：90s 兜底退出（渲染挂死不卡 CI）
     QTimer::singleShot(90000, &app, [] {

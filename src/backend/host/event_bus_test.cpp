@@ -14,7 +14,7 @@
 //   8. QML 单例纪律：create() 经引擎注册后 singletonInstance 同一实例（自行 new
 //      是新实例，故 C++ 侧须向引擎要）；QMetaObject::invokeMethod 调 publish 发事件
 // 验证：ctest -R event_bus 或 ./build/event_bus_test
-#include "host/EventBus.h"
+#include <QtQml/qqml.h>
 
 #include <QCoreApplication>
 #include <QDateTime>
@@ -22,10 +22,10 @@
 #include <QJSEngine>
 #include <QMetaObject>
 #include <QQmlEngine>
-#include <QtQml/qqml.h>
-
 #include <cstdio>
 #include <functional>
+
+#include "host/EventBus.h"
 
 using steer::host::EventBus;
 
@@ -34,8 +34,7 @@ namespace {
 int s_failures = 0;
 QStringList s_warnings;
 
-void check(bool ok, const QString &what)
-{
+void check(bool ok, const QString &what) {
     if (ok) {
         qDebug().noquote() << "PASS" << what;
     } else {
@@ -45,17 +44,14 @@ void check(bool ok, const QString &what)
 }
 
 // 收集 qWarning（校验丢弃必须告警）；其余级别原样转 stderr
-void messageHandler(QtMsgType type, const QMessageLogContext &, const QString &msg)
-{
-    if (type == QtWarningMsg)
-        s_warnings << msg;
+void messageHandler(QtMsgType type, const QMessageLogContext &, const QString &msg) {
+    if (type == QtWarningMsg) s_warnings << msg;
     fprintf(stderr, "%s\n", msg.toUtf8().constData());
 }
 
 // 期待一次发布被丢弃：不发信号 + 至少一条 qWarning（不清空调用方此前的事件）
 void expectDropped(EventBus &bus, int &eventCount, const QString &what,
-                   const std::function<void(EventBus &)> &publish)
-{
+                   const std::function<void(EventBus &)> &publish) {
     const int before = eventCount;
     s_warnings.clear();
     publish(bus);
@@ -63,10 +59,9 @@ void expectDropped(EventBus &bus, int &eventCount, const QString &what,
           what + QStringLiteral("：丢弃且 qWarning"));
 }
 
-} // namespace
+}  // namespace
 
-int main(int argc, char *argv[])
-{
+int main(int argc, char *argv[]) {
     QCoreApplication app(argc, argv);
     qInstallMessageHandler(messageHandler);
 
@@ -97,16 +92,16 @@ int main(int argc, char *argv[])
         const qint64 after = QDateTime::currentMSecsSinceEpoch();
         const QVariantMap ev = events.value(0);
         const qint64 time = ev.value(QStringLiteral("time")).toLongLong();
-        check(events.size() == 1
-                  && ev.value(QStringLiteral("name")).toString() == name
-                  && ev.value(QStringLiteral("appId")).toString() == QStringLiteral("pi")
-                  && ev.value(QStringLiteral("sheetId")).toString() == QStringLiteral("sheet-1")
-                  && ev.value(QStringLiteral("summary")).toString() == QStringLiteral("waiting for you")
-                  && ev.value(QStringLiteral("data")).toMap() == QVariantMap{{QStringLiteral("k"), 1}}
-                  && ev.size() == 6 // name/appId/sheetId/summary/time/data
-                  && !ev.contains(QStringLiteral("address"))
-                  && time >= before && time <= after,
-              QStringLiteral("框架事件 %1：信封字段齐备、time 落窗、无多余键").arg(name));
+        check(
+            events.size() == 1 && ev.value(QStringLiteral("name")).toString() == name &&
+                ev.value(QStringLiteral("appId")).toString() == QStringLiteral("pi") &&
+                ev.value(QStringLiteral("sheetId")).toString() == QStringLiteral("sheet-1") &&
+                ev.value(QStringLiteral("summary")).toString() ==
+                    QStringLiteral("waiting for you") &&
+                ev.value(QStringLiteral("data")).toMap() == QVariantMap{{QStringLiteral("k"), 1}} &&
+                ev.size() == 6  // name/appId/sheetId/summary/time/data
+                && !ev.contains(QStringLiteral("address")) && time >= before && time <= after,
+            QStringLiteral("框架事件 %1：信封字段齐备、time 落窗、无多余键").arg(name));
     }
 
     // 可选键缺省：只带必填 + time（3 键，无 sheetId/address/summary/data）
@@ -114,14 +109,14 @@ int main(int argc, char *argv[])
     bus.publish(QStringLiteral("terminal"), QStringLiteral("steer.workCompleted"), QVariantMap{});
     {
         const QVariantMap ev = events.value(0);
-        check(events.size() == 1 && ev.size() == 3
-                  && ev.value(QStringLiteral("name")).toString() == QStringLiteral("steer.workCompleted")
-                  && ev.value(QStringLiteral("appId")).toString() == QStringLiteral("terminal")
-                  && ev.value(QStringLiteral("time")).toLongLong() > 0
-                  && !ev.contains(QStringLiteral("sheetId"))
-                  && !ev.contains(QStringLiteral("address"))
-                  && !ev.contains(QStringLiteral("summary"))
-                  && !ev.contains(QStringLiteral("data")),
+        check(events.size() == 1 && ev.size() == 3 &&
+                  ev.value(QStringLiteral("name")).toString() ==
+                      QStringLiteral("steer.workCompleted") &&
+                  ev.value(QStringLiteral("appId")).toString() == QStringLiteral("terminal") &&
+                  ev.value(QStringLiteral("time")).toLongLong() > 0 &&
+                  !ev.contains(QStringLiteral("sheetId")) &&
+                  !ev.contains(QStringLiteral("address")) &&
+                  !ev.contains(QStringLiteral("summary")) && !ev.contains(QStringLiteral("data")),
               QStringLiteral("可选键缺省即省略（只带 name/appId/time）"));
     }
 
@@ -134,10 +129,10 @@ int main(int argc, char *argv[])
                 });
     {
         const QVariantMap ev = events.value(0);
-        check(events.size() == 1 && ev.value(QStringLiteral("address")).toString() == QStringLiteral("chan-1")
-                  && ev.value(QStringLiteral("summary")).toString() == QStringLiteral("boom")
-                  && !ev.contains(QStringLiteral("sheetId"))
-                  && !ev.contains(QStringLiteral("data")),
+        check(events.size() == 1 &&
+                  ev.value(QStringLiteral("address")).toString() == QStringLiteral("chan-1") &&
+                  ev.value(QStringLiteral("summary")).toString() == QStringLiteral("boom") &&
+                  !ev.contains(QStringLiteral("sheetId")) && !ev.contains(QStringLiteral("data")),
               QStringLiteral("address 域：address/summary 在场、sheetId/data 缺省"));
     }
 
@@ -147,8 +142,9 @@ int main(int argc, char *argv[])
                 QVariantMap{{QStringLiteral("summary"), QStringLiteral("half")}});
     {
         const QVariantMap ev = events.value(0);
-        check(events.size() == 1 && ev.value(QStringLiteral("name")).toString() == QStringLiteral("myapp.progress")
-                  && ev.value(QStringLiteral("appId")).toString() == QStringLiteral("myapp"),
+        check(events.size() == 1 &&
+                  ev.value(QStringLiteral("name")).toString() == QStringLiteral("myapp.progress") &&
+                  ev.value(QStringLiteral("appId")).toString() == QStringLiteral("myapp"),
               QStringLiteral("非 steer. 自定义名原样透传"));
     }
 
@@ -166,27 +162,29 @@ int main(int argc, char *argv[])
         const qint64 after = QDateTime::currentMSecsSinceEpoch();
         const QVariantMap ev = events.value(0);
         const qint64 time = ev.value(QStringLiteral("time")).toLongLong();
-        check(events.size() == 1
-                  && ev.value(QStringLiteral("appId")).toString() == QStringLiteral("real-app")
-                  && ev.value(QStringLiteral("name")).toString() == QStringLiteral("steer.attention")
-                  && time >= before && time <= after && time != 123
-                  && ev.size() == 3 && !ev.contains(QStringLiteral("unknownKey")),
-              QStringLiteral("options 覆写 appId/name/time 无效、未知键忽略（信封仍 3 键）"));
+        check(
+            events.size() == 1 &&
+                ev.value(QStringLiteral("appId")).toString() == QStringLiteral("real-app") &&
+                ev.value(QStringLiteral("name")).toString() == QStringLiteral("steer.attention") &&
+                time >= before && time <= after && time != 123 && ev.size() == 3 &&
+                !ev.contains(QStringLiteral("unknownKey")),
+            QStringLiteral("options 覆写 appId/name/time 无效、未知键忽略（信封仍 3 键）"));
     }
 
     // ---- 4. 校验丢弃 + qWarning ----
     expectDropped(bus, eventCount, QStringLiteral("空 appId"), [](EventBus &b) {
         b.publish(QString(), QStringLiteral("steer.attention"), QVariantMap{});
     });
-    expectDropped(bus, eventCount, QStringLiteral("空 name"), [](EventBus &b) {
-        b.publish(QStringLiteral("pi"), QString(), QVariantMap{});
-    });
-    expectDropped(bus, eventCount, QStringLiteral("未登记 steer.*（steer.bogus）"), [](EventBus &b) {
-        b.publish(QStringLiteral("pi"), QStringLiteral("steer.bogus"), QVariantMap{});
-    });
-    expectDropped(bus, eventCount, QStringLiteral("未登记 steer.*（steer.attention2）"), [](EventBus &b) {
-        b.publish(QStringLiteral("pi"), QStringLiteral("steer.attention2"), QVariantMap{});
-    });
+    expectDropped(bus, eventCount, QStringLiteral("空 name"),
+                  [](EventBus &b) { b.publish(QStringLiteral("pi"), QString(), QVariantMap{}); });
+    expectDropped(bus, eventCount, QStringLiteral("未登记 steer.*（steer.bogus）"),
+                  [](EventBus &b) {
+                      b.publish(QStringLiteral("pi"), QStringLiteral("steer.bogus"), QVariantMap{});
+                  });
+    expectDropped(
+        bus, eventCount, QStringLiteral("未登记 steer.*（steer.attention2）"), [](EventBus &b) {
+            b.publish(QStringLiteral("pi"), QStringLiteral("steer.attention2"), QVariantMap{});
+        });
     expectDropped(bus, eventCount, QStringLiteral("sheetId 与 address 同时非空"), [](EventBus &b) {
         b.publish(QStringLiteral("pi"), QStringLiteral("steer.attention"),
                   QVariantMap{
@@ -205,10 +203,8 @@ int main(int argc, char *argv[])
                 });
     {
         const QVariantMap ev = events.value(0);
-        check(events.size() == 1 && ev.size() == 3
-                  && !ev.contains(QStringLiteral("sheetId"))
-                  && !ev.contains(QStringLiteral("address"))
-                  && !ev.contains(QStringLiteral("data")),
+        check(events.size() == 1 && ev.size() == 3 && !ev.contains(QStringLiteral("sheetId")) &&
+                  !ev.contains(QStringLiteral("address")) && !ev.contains(QStringLiteral("data")),
               QStringLiteral("空串 sheetId/address 归一缺省、空 data map 视同不在场"));
     }
     // 空串 sheetId 不与 address 冲突：地址域照常生效
@@ -220,8 +216,9 @@ int main(int argc, char *argv[])
                 });
     {
         const QVariantMap ev = events.value(0);
-        check(events.size() == 1 && ev.value(QStringLiteral("address")).toString() == QStringLiteral("chan-2")
-                  && !ev.contains(QStringLiteral("sheetId")),
+        check(events.size() == 1 &&
+                  ev.value(QStringLiteral("address")).toString() == QStringLiteral("chan-2") &&
+                  !ev.contains(QStringLiteral("sheetId")),
               QStringLiteral("空串 sheetId 归一缺省（不与 address 冲突），address 照常在场"));
     }
 
@@ -234,9 +231,8 @@ int main(int argc, char *argv[])
                 });
     {
         const QVariantMap ev = events.value(0);
-        check(events.size() == 1 && ev.size() == 3
-                  && !ev.contains(QStringLiteral("summary"))
-                  && !ev.contains(QStringLiteral("data")),
+        check(events.size() == 1 && ev.size() == 3 && !ev.contains(QStringLiteral("summary")) &&
+                  !ev.contains(QStringLiteral("data")),
               QStringLiteral("非字符串 summary / 非 map data 忽略该键（事件照发）"));
     }
     // data 为数组同样非 map → 忽略
@@ -269,11 +265,13 @@ int main(int argc, char *argv[])
     // new，须向引擎要同一份。
     QQmlEngine engine;
     qmlRegisterSingletonType<EventBus>("Steer", 1, 0, "EventBus",
-        [](QQmlEngine *qmlEngine, QJSEngine *jsEngine) -> QObject * {
-            return EventBus::create(qmlEngine, jsEngine);
-        });
-    auto *first = engine.singletonInstance<EventBus *>(QStringLiteral("Steer"), QStringLiteral("EventBus"));
-    auto *secondInstance = engine.singletonInstance<EventBus *>(QStringLiteral("Steer"), QStringLiteral("EventBus"));
+                                       [](QQmlEngine *qmlEngine, QJSEngine *jsEngine) -> QObject * {
+                                           return EventBus::create(qmlEngine, jsEngine);
+                                       });
+    auto *first =
+        engine.singletonInstance<EventBus *>(QStringLiteral("Steer"), QStringLiteral("EventBus"));
+    auto *secondInstance =
+        engine.singletonInstance<EventBus *>(QStringLiteral("Steer"), QStringLiteral("EventBus"));
     check(first && first == secondInstance,
           QStringLiteral("引擎单例缓存：singletonInstance 两次取同一实例"));
     auto *manual = EventBus::create(&engine, nullptr);
@@ -283,19 +281,21 @@ int main(int argc, char *argv[])
 
     // QML 可达性：QMetaObject::invokeMethod 调 Q_INVOKABLE publish（三参形态）
     QList<QVariantMap> singletonEvents;
-    QObject::connect(first, &EventBus::published, first,
-                     [&singletonEvents](const QVariantMap &event) { singletonEvents.append(event); });
+    QObject::connect(
+        first, &EventBus::published, first,
+        [&singletonEvents](const QVariantMap &event) { singletonEvents.append(event); });
     const QVariantMap qmlOptions{{QStringLiteral("sheetId"), QStringLiteral("s-qml")}};
     const bool invoked = QMetaObject::invokeMethod(
-        first, "publish",
-        Q_ARG(QString, QStringLiteral("pi")),
-        Q_ARG(QString, QStringLiteral("steer.attention")),
-        Q_ARG(QVariantMap, qmlOptions));
-    check(invoked && singletonEvents.size() == 1
-              && singletonEvents.value(0).value(QStringLiteral("name")).toString() == QStringLiteral("steer.attention")
-              && singletonEvents.value(0).value(QStringLiteral("appId")).toString() == QStringLiteral("pi")
-              && singletonEvents.value(0).value(QStringLiteral("sheetId")).toString() == QStringLiteral("s-qml")
-              && singletonEvents.value(0).value(QStringLiteral("time")).toLongLong() > 0,
+        first, "publish", Q_ARG(QString, QStringLiteral("pi")),
+        Q_ARG(QString, QStringLiteral("steer.attention")), Q_ARG(QVariantMap, qmlOptions));
+    check(invoked && singletonEvents.size() == 1 &&
+              singletonEvents.value(0).value(QStringLiteral("name")).toString() ==
+                  QStringLiteral("steer.attention") &&
+              singletonEvents.value(0).value(QStringLiteral("appId")).toString() ==
+                  QStringLiteral("pi") &&
+              singletonEvents.value(0).value(QStringLiteral("sheetId")).toString() ==
+                  QStringLiteral("s-qml") &&
+              singletonEvents.value(0).value(QStringLiteral("time")).toLongLong() > 0,
           QStringLiteral("QMetaObject::invokeMethod 调 publish → 信封发出"));
 
     qDebug().noquote() << (s_failures == 0 ? QStringLiteral("ALL PASS")

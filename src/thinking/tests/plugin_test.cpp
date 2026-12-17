@@ -1,7 +1,7 @@
 // M7-a 验收：第三方插件隔离（子进程 + 能力 RPC + manifest 权限 + 崩溃遏制）。
 // M7-b 验收：宿主自缚 rlimits + 平台沙箱（自报 + Linux /proc 地面真相）+ 内存背压。
 // argv: <harness-plugin-host> <harness-qbc-compile> <tests/plugins 源目录>
-#include "harness/plugin/plugin_manager.h"
+#include <unistd.h>
 
 #include <algorithm>
 #include <chrono>
@@ -12,34 +12,35 @@
 #include <iterator>
 #include <string>
 #include <thread>
-#include <unistd.h>
+
+#include "harness/plugin/plugin_manager.h"
 
 namespace fs = std::filesystem;
 using namespace harness::plugin;
 using namespace std::chrono_literals;
 
 static int g_fail = 0;
-static void Check(bool cond, const char* name) {
+static void Check(bool cond, const char *name) {
     std::printf("%s %s\n", cond ? "PASS" : "FAIL", name);
     if (!cond) ++g_fail;
 }
 
-static void WriteFile(const fs::path& p, const std::string& content) {
+static void WriteFile(const fs::path &p, const std::string &content) {
     fs::create_directories(p.parent_path());
     std::ofstream f(p, std::ios::binary | std::ios::trunc);
     f << content;
 }
 
 // 在 base 下创建一个插件目录（manifest + index.js），返回 manifest 路径。
-static std::string MakePlugin(const fs::path& base, const std::string& id,
-                              const std::string& manifestJson, const std::string& indexJs) {
+static std::string MakePlugin(const fs::path &base, const std::string &id,
+                              const std::string &manifestJson, const std::string &indexJs) {
     fs::path dir = base / id;
     WriteFile(dir / "plugin.json", manifestJson);
     WriteFile(dir / "index.js", indexJs);
     return (dir / "plugin.json").string();
 }
 
-int main(int argc, char** argv) {
+int main(int argc, char **argv) {
     if (argc < 3) {
         std::fprintf(stderr, "usage: plugin_test <host> <qbc_compile> [plugins_dir]\n");
         return 2;
@@ -68,7 +69,8 @@ int main(int argc, char** argv) {
         }
         auto bad = ParseManifest(R"({"version":"1"})", "/tmp/base");
         Check(!bad.has_value(), "manifest.missing_id_rejected");
-        auto badcap = ParseManifest(R"({"id":"x","permissions":{"capabilities":["fs.read"]}})", "/tmp/base");
+        auto badcap =
+            ParseManifest(R"({"id":"x","permissions":{"capabilities":["fs.read"]}})", "/tmp/base");
         Check(!badcap.has_value(), "manifest.bad_capability_rejected");
     }
 
@@ -83,13 +85,15 @@ int main(int argc, char** argv) {
 
     // echo 插件：纯计算 + emit 事件
     {
-        std::string mp = MakePlugin(tmp, "echo",
-            R"({"id":"echo","permissions":{"capabilities":["engine:runtime.*"]}})",
+        std::string mp = MakePlugin(
+            tmp, "echo", R"({"id":"echo","permissions":{"capabilities":["engine:runtime.*"]}})",
             "export function add(a,b){return a+b;}\n"
             "import { emit } from 'engine:runtime';\n"
             "export function ping(){ emit('pong',{x:1}); return 'ok'; }\n");
         auto id = mgr.LoadPlugin(mp);
-        if (!id) std::fprintf(stderr, "echo load err: [%s] %s\n", id.error().code.c_str(), id.error().message.c_str());
+        if (!id)
+            std::fprintf(stderr, "echo load err: [%s] %s\n", id.error().code.c_str(),
+                         id.error().message.c_str());
         Check(id.has_value(), "plugin.echo_load");
         if (id) {
             auto r = mgr.CallPlugin(*id, "add", "[2,3]");
@@ -97,7 +101,7 @@ int main(int argc, char** argv) {
             auto p = mgr.CallPlugin(*id, "ping", "[]");
             Check(p.has_value() && *p == "\"ok\"", "plugin.echo_call_ping");
             bool pong = false;
-            for (const auto& e : mgr.Events(*id))
+            for (const auto &e : mgr.Events(*id))
                 if (e.type == "pong") pong = true;
             Check(pong, "plugin.echo_emit_event");
             Check(mgr.Alive(*id), "plugin.echo_alive");
@@ -114,7 +118,8 @@ int main(int argc, char** argv) {
 
     // ---- M7-b：宿主启动时对自身施加 rlimits + 平台沙箱（自报）----
     {
-        std::string mp = MakePlugin(tmp, "sandboxed",
+        std::string mp = MakePlugin(
+            tmp, "sandboxed",
             R"({"id":"sandboxed","permissions":{"capabilities":[]},"quotas":{"memoryMB":32,"wallMs":4000}})",
             "export function one(){ return 1; }\n");
         auto id = mgr.LoadPlugin(mp);
@@ -123,8 +128,7 @@ int main(int argc, char** argv) {
             auto report = mgr.SandboxReport(*id);
             Check(report.has_value(), "sandbox.report_present");
             if (report) {
-                Check(report->memory_mb == 32 && report->wall_ms == 4000,
-                      "sandbox.report_quotas");
+                Check(report->memory_mb == 32 && report->wall_ms == 4000, "sandbox.report_quotas");
                 Check(report->nofile.applied && report->nofile.target <= 64 &&
                           report->nofile.target >= 16,
                       "sandbox.rlimit_nofile");
@@ -156,8 +160,7 @@ int main(int argc, char** argv) {
                 Check(report->platform_applied || !report->platform_error.empty(),
                       "sandbox.platform_best_effort");
                 // 地面真相（宿主自报之外）：核心直接读容器的 /proc/<pid>/limits。
-                std::ifstream limits(
-                    "/proc/" + std::to_string(mgr.ProcessId(*id)) + "/limits");
+                std::ifstream limits("/proc/" + std::to_string(mgr.ProcessId(*id)) + "/limits");
                 const std::string text((std::istreambuf_iterator<char>(limits)),
                                        std::istreambuf_iterator<char>());
                 Check(text.find("Max address space") != std::string::npos &&
@@ -166,8 +169,7 @@ int main(int argc, char** argv) {
 #elif defined(__APPLE__)
                 // Darwin 不支持 finite RLIMIT_AS/DATA/RSS（setrlimit → EINVAL）：
                 // 必须如实报告未生效；内存第一道止损是 JS_SetMemoryLimit（下测）。
-                Check(!report->address_space.applied &&
-                          !report->address_space.error.empty(),
+                Check(!report->address_space.applied && !report->address_space.error.empty(),
                       "sandbox.rlimit_as_unsupported_documented");
                 Check(report->platform == "macos-seatbelt", "sandbox.platform_name");
                 Check(report->platform_applied || !report->platform_error.empty(),
@@ -180,7 +182,8 @@ int main(int argc, char** argv) {
     // ---- M7-b：内存背压（manifest 最小 8MB，插件无限分配）----
     // 期望：该调用被拒绝（JS 内存上限）或宿主被 OS 兜底杀死；核心必须存活。
     {
-        std::string mp = MakePlugin(tmp, "balloon",
+        std::string mp = MakePlugin(
+            tmp, "balloon",
             R"({"id":"balloon","permissions":{"capabilities":[]},"quotas":{"memoryMB":8,"wallMs":1000}})",
             "export function balloon(){\n"
             "  const a = [];\n"
@@ -198,9 +201,9 @@ int main(int argc, char** argv) {
             std::printf("plugin.mem outcome: alive=%d exit=%d\n", mgr.Alive(*id) ? 1 : 0,
                         mgr.ExitCode(*id));
             // 核心存活证据：新插件仍能正常加载与调用。
-            std::string mp2 = MakePlugin(tmp, "postmem",
-                R"({"id":"postmem","permissions":{"capabilities":[]}})",
-                "export function four(){ return 4; }\n");
+            std::string mp2 =
+                MakePlugin(tmp, "postmem", R"({"id":"postmem","permissions":{"capabilities":[]}})",
+                           "export function four(){ return 4; }\n");
             auto id2 = mgr.LoadPlugin(mp2);
             Check(id2.has_value(), "plugin.mem_core_survives");
             if (id2) {
@@ -214,22 +217,26 @@ int main(int argc, char** argv) {
     {
         fs::path data = tmp / "fsdata";
         WriteFile(data / "allowed.txt", "secret-content-42");
-        std::string manifest = std::string(R"({"id":"fsplug","permissions":{"capabilities":["engine:fs.*"],"fs":[")") +
-                               data.string() + R"("]}})";
-        std::string mp = MakePlugin(tmp, "fsplug", manifest,
-            "import { read_file } from 'engine:fs';\n"
-            "export function readOk(p){ return read_file(p); }\n"
-            "export function readDenied(){ return read_file('/etc/passwd'); }\n");
+        std::string manifest =
+            std::string(R"({"id":"fsplug","permissions":{"capabilities":["engine:fs.*"],"fs":[")") +
+            data.string() + R"("]}})";
+        std::string mp =
+            MakePlugin(tmp, "fsplug", manifest,
+                       "import { read_file } from 'engine:fs';\n"
+                       "export function readOk(p){ return read_file(p); }\n"
+                       "export function readDenied(){ return read_file('/etc/passwd'); }\n");
         auto id = mgr.LoadPlugin(mp);
         Check(id.has_value(), "plugin.fs_load");
         if (id) {
-            auto ok = mgr.CallPlugin(*id, "readOk", "[\"" + (data / "allowed.txt").string() + "\"]");
+            auto ok =
+                mgr.CallPlugin(*id, "readOk", "[\"" + (data / "allowed.txt").string() + "\"]");
             Check(ok.has_value() && ok->find("secret-content-42") != std::string::npos,
                   "plugin.fs_allowed_read");
             auto denied = mgr.CallPlugin(*id, "readDenied", "[]");
             Check(!denied.has_value(), "plugin.fs_denied_rejected");
             if (!denied)
-                Check(denied.error().code == "EPERM" || denied.error().message.find("allow") != std::string::npos ||
+                Check(denied.error().code == "EPERM" ||
+                          denied.error().message.find("allow") != std::string::npos ||
                           denied.error().message.find("permission") != std::string::npos,
                       "plugin.fs_denied_eperm");
         }
@@ -237,7 +244,8 @@ int main(int argc, char** argv) {
 
     // wall 超时：死循环调用被中断拒绝（宿主进程仍存活，仅该调用失败）
     {
-        std::string mp = MakePlugin(tmp, "hangplug",
+        std::string mp = MakePlugin(
+            tmp, "hangplug",
             R"({"id":"hangplug","permissions":{"capabilities":["engine:runtime.*"]},"quotas":{"wallMs":200}})",
             "export function hang(){ while(true){} }\n");
         auto id = mgr.LoadPlugin(mp);
@@ -250,8 +258,8 @@ int main(int argc, char** argv) {
 
     // 崩溃遏制：外部 SIGKILL 宿主进程 → 核心检测 EOF、reject 在途、回收子进程、自身存活
     {
-        std::string mp = MakePlugin(tmp, "victim",
-            R"({"id":"victim","permissions":{"capabilities":["engine:runtime.*"]}})",
+        std::string mp = MakePlugin(
+            tmp, "victim", R"({"id":"victim","permissions":{"capabilities":["engine:runtime.*"]}})",
             "export function idle(){ return 1; }\n");
         auto id = mgr.LoadPlugin(mp);
         Check(id.has_value(), "plugin.crash_load");
@@ -265,8 +273,8 @@ int main(int argc, char** argv) {
             Check(::kill(pid, 0) != 0, "plugin.crash_child_reaped");
         }
         // 核心存活：仍可加载新插件
-        std::string mp2 = MakePlugin(tmp, "echo2",
-            R"({"id":"echo2","permissions":{"capabilities":["engine:runtime.*"]}})",
+        std::string mp2 = MakePlugin(
+            tmp, "echo2", R"({"id":"echo2","permissions":{"capabilities":["engine:runtime.*"]}})",
             "export function seven(){ return 7; }\n");
         auto id2 = mgr.LoadPlugin(mp2);
         Check(id2.has_value(), "plugin.core_survives_crash");
@@ -282,10 +290,13 @@ int main(int argc, char** argv) {
         fs::create_directories(bcdir);
         WriteFile(bcdir / "src.js", "export function f(){ return 1; }\n");
         std::string qbc = (bcdir / "index.qbc").string();
-        std::string cmd = qbc_compile + " -o " + qbc + " -n index.js -m " + (bcdir / "src.js").string();
+        std::string cmd =
+            qbc_compile + " -o " + qbc + " -n index.js -m " + (bcdir / "src.js").string();
         int rc = std::system(cmd.c_str());
         (void)rc;
-        WriteFile(bcdir / "plugin.json", R"({"id":"bcplug","entry":"index.qbc","permissions":{"capabilities":["engine:runtime.*"]}})");
+        WriteFile(
+            bcdir / "plugin.json",
+            R"({"id":"bcplug","entry":"index.qbc","permissions":{"capabilities":["engine:runtime.*"]}})");
         auto id = mgr.LoadPlugin((bcdir / "plugin.json").string());
         Check(!id.has_value(), "plugin.bytecode_rejected");
     }

@@ -27,13 +27,27 @@ std::string JsonQuote(std::string_view s) {
     for (const char ch : s) {
         const unsigned char c = static_cast<unsigned char>(ch);
         switch (c) {
-            case '"': out += "\\\""; break;
-            case '\\': out += "\\\\"; break;
-            case '\b': out += "\\b"; break;
-            case '\f': out += "\\f"; break;
-            case '\n': out += "\\n"; break;
-            case '\r': out += "\\r"; break;
-            case '\t': out += "\\t"; break;
+            case '"':
+                out += "\\\"";
+                break;
+            case '\\':
+                out += "\\\\";
+                break;
+            case '\b':
+                out += "\\b";
+                break;
+            case '\f':
+                out += "\\f";
+                break;
+            case '\n':
+                out += "\\n";
+                break;
+            case '\r':
+                out += "\\r";
+                break;
+            case '\t':
+                out += "\\t";
+                break;
             default:
                 if (c < 0x20)
                     out += std::format("\\u{:04x}", static_cast<unsigned>(c));
@@ -54,8 +68,8 @@ std::string JsonNumber(double v) {
 }
 
 // OTLP 标量 dataPoint 值：整数 → asInt 字符串，小数 → asDouble 数字。
-void AppendOtlpNumber(std::string* outPtr, double v) {
-    auto& out = *outPtr;
+void AppendOtlpNumber(std::string *outPtr, double v) {
+    auto &out = *outPtr;
     if (std::isfinite(v) && v == std::trunc(v) && std::abs(v) < 9e15) {
         out += std::format("\"asInt\":\"{}\"", static_cast<long long>(v));
     } else {
@@ -63,11 +77,11 @@ void AppendOtlpNumber(std::string* outPtr, double v) {
     }
 }
 
-void AppendAttributes(std::string* outPtr, const Attributes& attrs) {
-    auto& out = *outPtr;
+void AppendAttributes(std::string *outPtr, const Attributes &attrs) {
+    auto &out = *outPtr;
     out += '[';
     bool first = true;
-    for (const auto& [key, value] : attrs) {
+    for (const auto &[key, value] : attrs) {
         if (!first) out += ',';
         first = false;
         out += std::format("{{\"key\":{},\"value\":{{\"stringValue\":{}}}}}", JsonQuote(key),
@@ -76,8 +90,8 @@ void AppendAttributes(std::string* outPtr, const Attributes& attrs) {
     out += ']';
 }
 
-void AppendResourceAttributes(std::string* outPtr, std::string_view session_id) {
-    auto& out = *outPtr;
+void AppendResourceAttributes(std::string *outPtr, std::string_view session_id) {
+    auto &out = *outPtr;
     out += '[';
     bool first = true;
     const auto put = [&out, &first](std::string_view key, std::string value) {
@@ -113,9 +127,7 @@ uint64_t NextRandom() {
 
 }  // namespace
 
-std::string NewTraceId() {
-    return std::format("{:016x}{:016x}", NextRandom(), NextRandom());
-}
+std::string NewTraceId() { return std::format("{:016x}{:016x}", NextRandom(), NextRandom()); }
 
 std::string NewSpanId() { return std::format("{:016x}", NextRandom()); }
 
@@ -144,8 +156,8 @@ void Tracer::begin(std::string trace_id) {
     stack_.clear();
 }
 
-Span* Tracer::find(std::string_view span_id) {
-    for (auto& s : spans_)
+Span *Tracer::find(std::string_view span_id) {
+    for (auto &s : spans_)
         if (s.span_id == span_id) return &s;
     return nullptr;
 }
@@ -155,8 +167,7 @@ std::string Tracer::start_span(std::string name, Attributes attributes,
     // 长会话 span 保留上限（见头文件）：先淘汰最早完成的 span，未结束 span 保留。
     if (spans_.size() >= kMaxRetainedSpans) {
         const auto oldest_ended =
-            std::find_if(spans_.begin(), spans_.end(),
-                         [](const Span& span) { return span.ended; });
+            std::find_if(spans_.begin(), spans_.end(), [](const Span &span) { return span.ended; });
         if (oldest_ended != spans_.end()) spans_.erase(oldest_ended);
     }
     Span s;
@@ -172,11 +183,11 @@ std::string Tracer::start_span(std::string name, Attributes attributes,
 }
 
 bool Tracer::end_span(std::string_view span_id, Attributes attributes, std::string status) {
-    Span* s = find(span_id);
+    Span *s = find(span_id);
     if (s == nullptr || s->ended) return false;
     s->ended = true;
     s->end_ms = std::max(UnixMillis(), s->start_ms);
-    for (auto& [k, v] : attributes) s->attributes.insert_or_assign(k, std::move(v));
+    for (auto &[k, v] : attributes) s->attributes.insert_or_assign(k, std::move(v));
     s->status = status.empty() ? "unset" : std::move(status);
     std::erase(stack_, std::string(span_id));
     return true;
@@ -203,7 +214,7 @@ std::string Tracer::root_span_id() const {
 
 // ---- Metrics ----
 
-Metrics& Metrics::Instance() {
+Metrics &Metrics::Instance() {
     static Metrics instance;
     return instance;
 }
@@ -220,8 +231,8 @@ void Metrics::gauge(std::string_view name, double value) {
     gauges_[std::string(name)] = value;
 }
 
-void Metrics::ObserveLocked(Histogram* hPtr, double value) {
-    auto& h = *hPtr;
+void Metrics::ObserveLocked(Histogram *hPtr, double value) {
+    auto &h = *hPtr;
     if (h.buckets.size() != kHistogramBounds.size() + 1)
         h.buckets.assign(kHistogramBounds.size() + 1, 0);
     if (!h.has_value) {
@@ -270,27 +281,26 @@ std::string Metrics::snapshot_json() const {
     std::string out;
     out += "{\"counters\":{";
     bool first = true;
-    for (const auto& [name, value] : counters_) {
+    for (const auto &[name, value] : counters_) {
         if (!first) out += ',';
         first = false;
         out += std::format("{}:{}", JsonQuote(name), JsonNumber(value));
     }
     out += "},\"gauges\":{";
     first = true;
-    for (const auto& [name, value] : gauges_) {
+    for (const auto &[name, value] : gauges_) {
         if (!first) out += ',';
         first = false;
         out += std::format("{}:{}", JsonQuote(name), JsonNumber(value));
     }
     out += "},\"histograms\":{";
     first = true;
-    for (const auto& [name, h] : histograms_) {
+    for (const auto &[name, h] : histograms_) {
         if (!first) out += ',';
         first = false;
-        out += std::format(
-            "{}:{{\"count\":{},\"sum\":{},\"min\":{},\"max\":{}}}", JsonQuote(name), h.count,
-            JsonNumber(h.sum), JsonNumber(h.has_value ? h.min : 0.0),
-            JsonNumber(h.has_value ? h.max : 0.0));
+        out += std::format("{}:{{\"count\":{},\"sum\":{},\"min\":{},\"max\":{}}}", JsonQuote(name),
+                           h.count, JsonNumber(h.sum), JsonNumber(h.has_value ? h.min : 0.0),
+                           JsonNumber(h.has_value ? h.max : 0.0));
     }
     out += "}}";
     return out;
@@ -307,21 +317,22 @@ std::string Metrics::otlp_metrics_json(int64_t start_ns, int64_t now_ns) const {
         out += std::format("{{\"name\":{},\"unit\":\"1\",", JsonQuote(name));
     };
 
-    for (const auto& [name, value] : counters_) {
+    for (const auto &[name, value] : counters_) {
         metric_prefix(name);
         out += "\"sum\":{\"aggregationTemporality\":2,\"isMonotonic\":true,\"dataPoints\":[{";
         AppendOtlpNumber(&out, value);
-        out += std::format(",\"startTimeUnixNano\":\"{}\",\"timeUnixNano\":\"{}\","
-                           "\"attributes\":[]}}]}}}}",
-                           start_ns, now_ns);
+        out += std::format(
+            ",\"startTimeUnixNano\":\"{}\",\"timeUnixNano\":\"{}\","
+            "\"attributes\":[]}}]}}}}",
+            start_ns, now_ns);
     }
-    for (const auto& [name, value] : gauges_) {
+    for (const auto &[name, value] : gauges_) {
         metric_prefix(name);
         out += "\"gauge\":{\"dataPoints\":[{";
         AppendOtlpNumber(&out, value);
         out += std::format(",\"timeUnixNano\":\"{}\",\"attributes\":[]}}]}}}}", now_ns);
     }
-    for (const auto& [name, h] : histograms_) {
+    for (const auto &[name, h] : histograms_) {
         metric_prefix(name);
         out += "\"histogram\":{\"aggregationTemporality\":2,\"dataPoints\":[{";
         out += std::format("\"count\":\"{}\",\"sum\":{},", h.count, JsonNumber(h.sum));
@@ -334,8 +345,8 @@ std::string Metrics::otlp_metrics_json(int64_t start_ns, int64_t now_ns) const {
         for (size_t i = 0; i < kHistogramBounds.size(); ++i)
             out += std::format("{}{}", i == 0 ? "" : ",", JsonNumber(kHistogramBounds[i]));
         out += std::format(
-            "],\"startTimeUnixNano\":\"{}\",\"timeUnixNano\":\"{}\",\"attributes\":[]}}]}}}}", start_ns,
-            now_ns);
+            "],\"startTimeUnixNano\":\"{}\",\"timeUnixNano\":\"{}\",\"attributes\":[]}}]}}}}",
+            start_ns, now_ns);
     }
     out += ']';
     return out;
@@ -343,7 +354,7 @@ std::string Metrics::otlp_metrics_json(int64_t start_ns, int64_t now_ns) const {
 
 // ---- OTLP 导出 ----
 
-std::string BuildOtlpJson(const Tracer& tracer, std::string_view session_id) {
+std::string BuildOtlpJson(const Tracer &tracer, std::string_view session_id) {
     const int64_t now_ms = UnixMillis();
     const int64_t now_ns = now_ms * 1'000'000;
     const int64_t start_ns = std::min(ProcessStartNanos(), now_ns);
@@ -355,7 +366,7 @@ std::string BuildOtlpJson(const Tracer& tracer, std::string_view session_id) {
     out += std::format("{{\"name\":{},\"version\":{}}},\"spans\":[", JsonQuote(kScopeName),
                        JsonQuote(kScopeVersion));
     bool first_span = true;
-    for (const auto& s : tracer.spans()) {
+    for (const auto &s : tracer.spans()) {
         if (!first_span) out += ',';
         first_span = false;
         const int64_t end_ms = s.ended ? s.end_ms : now_ms;
@@ -380,7 +391,7 @@ std::string BuildOtlpJson(const Tracer& tracer, std::string_view session_id) {
 }
 
 std::string OtelFilePathFromEnv() {
-    const char* path = std::getenv(std::string(kOtelFileEnv).c_str());
+    const char *path = std::getenv(std::string(kOtelFileEnv).c_str());
     return path == nullptr ? std::string{} : std::string(path);
 }
 
@@ -408,7 +419,7 @@ bool AppendTelemetryFile(std::string_view path, std::string_view document) {
     return ok;
 }
 
-bool ExportTelemetryToConfiguredFile(const Tracer& tracer, std::string_view session_id) {
+bool ExportTelemetryToConfiguredFile(const Tracer &tracer, std::string_view session_id) {
     const std::string path = OtelFilePathFromEnv();
     if (path.empty()) return false;
     return AppendTelemetryFile(path, BuildOtlpJson(tracer, session_id));

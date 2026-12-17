@@ -4,7 +4,6 @@
 #include <QPainter>
 #include <QTextLayout>
 #include <QTextOption>
-
 #include <algorithm>
 #include <limits>
 
@@ -17,17 +16,15 @@ constexpr int kInitialAtlasSide = 512;
 constexpr int kBlankSize = 2;
 // takeDirtyRegions 的脏区数量上限：超过即合并成整图，避免上传列表膨胀
 constexpr int kMaxDirtyRegions = 32;
-} // namespace
+}  // namespace
 
 GlyphAtlas::GlyphAtlas() = default;
 
-QFont GlyphAtlas::variantFont(bool bold, bool italic) const
-{
+QFont GlyphAtlas::variantFont(bool bold, bool italic) const {
     return m_variants[bold ? 1 : 0][italic ? 1 : 0];
 }
 
-void GlyphAtlas::configure(const QFont &baseFont, qreal devicePixelRatio)
-{
+void GlyphAtlas::configure(const QFont &baseFont, qreal devicePixelRatio) {
     ++m_epoch;
     m_baseFont = baseFont;
     m_dpr = devicePixelRatio > 0 ? devicePixelRatio : 1.0;
@@ -38,8 +35,7 @@ void GlyphAtlas::configure(const QFont &baseFont, qreal devicePixelRatio)
     // 优先；否则 pointSizeF 按 96dpi 折算（兼容 systemFont(FixedFont) 等旧
     // 调用点）
     const int pixelSize = [&] {
-        if (baseFont.pixelSize() > 0)
-            return qMax(1, qRound(baseFont.pixelSize() * m_dpr));
+        if (baseFont.pixelSize() > 0) return qMax(1, qRound(baseFont.pixelSize() * m_dpr));
         const qreal pointSize = baseFont.pointSizeF() > 0 ? baseFont.pointSizeF() : 12.0;
         return qMax(1, qRound(pointSize * m_dpr * 96.0 / 72.0));
     }();
@@ -70,29 +66,21 @@ void GlyphAtlas::configure(const QFont &baseFont, qreal devicePixelRatio)
     allocateAtlas(QSize(kInitialAtlasSide, kInitialAtlasSide));
 }
 
-bool GlyphAtlas::ensureConfigured() const
-{
+bool GlyphAtlas::ensureConfigured() const {
     return m_configured && m_cellWidth > 0 && m_cellHeight > 0;
 }
 
-void GlyphAtlas::allocateAtlas(QSize size)
-{
+void GlyphAtlas::allocateAtlas(QSize size) {
     m_image = QImage(size, QImage::Format_RGBA8888);
     m_image.fill(0);
     markDirty(QRect(QPoint(0, 0), size));
 }
 
-GlyphAtlas::Rect GlyphAtlas::blankRect() const
-{
-    return {0, 0, kBlankSize, kBlankSize};
-}
+GlyphAtlas::Rect GlyphAtlas::blankRect() const { return {0, 0, kBlankSize, kBlankSize}; }
 
-void GlyphAtlas::markDirty(const QRect &rect)
-{
-    if (!rect.isValid() || rect.isEmpty())
-        return;
-    if (!m_image.isNull())
-        m_dirty.append(rect.intersected(m_image.rect()));
+void GlyphAtlas::markDirty(const QRect &rect) {
+    if (!rect.isValid() || rect.isEmpty()) return;
+    if (!m_image.isNull()) m_dirty.append(rect.intersected(m_image.rect()));
     if (m_dirty.size() > kMaxDirtyRegions) {
         m_dirty.clear();
         m_dirty.append(QRect(QPoint(0, 0), m_image.size()));
@@ -100,13 +88,11 @@ void GlyphAtlas::markDirty(const QRect &rect)
     ++m_version;
 }
 
-bool GlyphAtlas::growToFit(int neededHeight)
-{
+bool GlyphAtlas::growToFit(int neededHeight) {
     QSize size = m_image.size();
     while (size.height() < neededHeight) {
         const int next = size.height() * 2;
-        if (next > kMaxAtlasSide)
-            return false; // 已到上限
+        if (next > kMaxAtlasSide) return false;  // 已到上限
         size.setHeight(next);
     }
     QImage grown(size, QImage::Format_RGBA8888);
@@ -119,15 +105,12 @@ bool GlyphAtlas::growToFit(int neededHeight)
     return true;
 }
 
-GlyphAtlas::Rect GlyphAtlas::glyph(const QString &text, bool bold, bool italic, bool wide)
-{
-    if (!ensureConfigured())
-        return blankRect();
+GlyphAtlas::Rect GlyphAtlas::glyph(const QString &text, bool bold, bool italic, bool wide) {
+    if (!ensureConfigured()) return blankRect();
 
     // 空白/空簇不占槽位：实例指向保留透明区即可
     const QString trimmed = text.trimmed();
-    if (trimmed.isEmpty())
-        return blankRect();
+    if (trimmed.isEmpty()) return blankRect();
 
     const GlyphKey key{trimmed, bold, italic, wide};
     if (auto it = m_entries.constFind(key); it != m_entries.constEnd()) {
@@ -138,8 +121,7 @@ GlyphAtlas::Rect GlyphAtlas::glyph(const QString &text, bool bold, bool italic, 
     return rasterize(key);
 }
 
-GlyphAtlas::Rect GlyphAtlas::rasterize(const GlyphKey &key)
-{
+GlyphAtlas::Rect GlyphAtlas::rasterize(const GlyphKey &key) {
     const int slotW = (key.wide ? 2 : 1) * m_cellWidth;
     const int slotH = m_cellHeight;
     const int usableWidth = m_image.width() - kBlankSize;
@@ -167,26 +149,23 @@ GlyphAtlas::Rect GlyphAtlas::rasterize(const GlyphKey &key)
             quint64 oldest = (std::numeric_limits<quint64>::max)();
             int fallback = -1;
             for (int i = 0; i < m_slots.size(); ++i) {
-                if (m_slots[i].key.text.isEmpty())
-                    continue;
+                if (m_slots[i].key.text.isEmpty()) continue;
                 if (m_slots[i].lastUse < oldest) {
                     oldest = m_slots[i].lastUse;
                     fallback = i;
                     if (m_slots[i].rect.w == slotW) {
-                        index = i; // 宽度匹配的槽直接用
+                        index = i;  // 宽度匹配的槽直接用
                         break;
                     }
                 }
             }
-            if (index < 0)
-                index = fallback;
-            if (index < 0)
-                return blankRect(); // 空表 + 扩不动：防御（理论不可达）
+            if (index < 0) index = fallback;
+            if (index < 0) return blankRect();  // 空表 + 扩不动：防御（理论不可达）
             m_entries.remove(m_slots[index].key);
             ++m_evictions;
             rect = Rect{m_slots[index].rect.x, m_slots[index].rect.y, slotW, slotH};
             if (rect.x + rect.w > m_image.width())
-                return blankRect(); // 宽度放不下（防御），放弃本字形
+                return blankRect();  // 宽度放不下（防御），放弃本字形
         } else {
             rect = Rect{kBlankSize + m_nextCol, m_nextRow * slotH, slotW, slotH};
             index = static_cast<int>(m_slots.size());
@@ -196,7 +175,7 @@ GlyphAtlas::Rect GlyphAtlas::rasterize(const GlyphKey &key)
     }
 
     if (rect.x + rect.w > m_image.width() || rect.y + rect.h > m_image.height()) {
-        m_slots[index].key = GlyphKey{}; // 越界防御：放弃本字形，槽位留空
+        m_slots[index].key = GlyphKey{};  // 越界防御：放弃本字形，槽位留空
         if (index == m_slots.size() - 1)
             m_slots.removeLast();
         else
@@ -229,7 +208,7 @@ GlyphAtlas::Rect GlyphAtlas::rasterize(const GlyphKey &key)
         p.end();
     }
     QPainter p(&m_image);
-    p.setCompositionMode(QPainter::CompositionMode_Source); // 槽位复用要整块覆盖
+    p.setCompositionMode(QPainter::CompositionMode_Source);  // 槽位复用要整块覆盖
     p.drawImage(rect.x, rect.y, slotImage);
     p.end();
 
@@ -238,12 +217,10 @@ GlyphAtlas::Rect GlyphAtlas::rasterize(const GlyphKey &key)
     return rect;
 }
 
-QList<GlyphAtlas::Region> GlyphAtlas::takeDirtyRegions()
-{
+QList<GlyphAtlas::Region> GlyphAtlas::takeDirtyRegions() {
     QList<Region> regions;
     regions.reserve(m_dirty.size());
-    for (const QRect &r : std::as_const(m_dirty))
-        regions.append(Region{r, m_image.copy(r)});
+    for (const QRect &r : std::as_const(m_dirty)) regions.append(Region{r, m_image.copy(r)});
     m_dirty.clear();
     return regions;
 }

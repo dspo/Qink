@@ -23,8 +23,8 @@ public:
     ~FdGuard() {
         if (fd_ >= 0) ::close(fd_);
     }
-    FdGuard(const FdGuard&) = delete;
-    FdGuard& operator=(const FdGuard&) = delete;
+    FdGuard(const FdGuard &) = delete;
+    FdGuard &operator=(const FdGuard &) = delete;
     int get() const { return fd_; }
 
 private:
@@ -47,7 +47,7 @@ private:
 
 }  // namespace
 
-std::expected<void, std::string> Append(const std::string& path, std::string_view line) {
+std::expected<void, std::string> Append(const std::string &path, std::string_view line) {
     const int fd = ::open(path.c_str(), O_CREAT | O_WRONLY | O_APPEND, 0644);
     if (fd < 0) {
         const int e = errno;
@@ -70,7 +70,7 @@ std::expected<void, std::string> Append(const std::string& path, std::string_vie
     return {};  // close 释放 flock
 }
 
-std::expected<std::vector<std::string>, std::string> Read(const std::string& path) {
+std::expected<std::vector<std::string>, std::string> Read(const std::string &path) {
     std::ifstream f(path, std::ios::binary);
     if (!f) {
         std::error_code ec;
@@ -85,7 +85,8 @@ std::expected<std::vector<std::string>, std::string> Read(const std::string& pat
     return lines;
 }
 
-std::expected<void, std::string> WriteAtomic(const std::string& path, std::span<const char> content) {
+std::expected<void, std::string> WriteAtomic(const std::string &path,
+                                             std::span<const char> content) {
     namespace fs = std::filesystem;
     const fs::path target{path};
     const std::string dir =
@@ -113,7 +114,7 @@ std::expected<void, std::string> WriteAtomic(const std::string& path, std::span<
     return {};
 }
 
-bool Exists(const std::string& path) {
+bool Exists(const std::string &path) {
     std::error_code ec;
     return std::filesystem::exists(path, ec);
 }

@@ -4,53 +4,42 @@
 
 namespace session {
 
-Handoff::Claim Handoff::claim()
-{
+Handoff::Claim Handoff::claim() {
     for (;;) {
         uint8_t expected = READ;
         if (m_state.compare_exchange_strong(expected, UNREAD, std::memory_order_acq_rel,
-                std::memory_order_acquire))
+                                            std::memory_order_acquire))
             return Claim::Publish;
-        if (expected == WANTED)
-            return Claim::Wait;
+        if (expected == WANTED) return Claim::Wait;
         if (expected == UNREAD) {
             uint8_t exp2 = UNREAD;
             if (m_state.compare_exchange_strong(exp2, WANTED, std::memory_order_acq_rel,
-                    std::memory_order_acquire))
+                                                std::memory_order_acquire))
                 return Claim::Wait;
-            if (exp2 == WANTED)
-                return Claim::Wait;
+            if (exp2 == WANTED) return Claim::Wait;
             // UI 并发读走（UNREAD→READ）：回到循环重试 READ→UNREAD
         }
     }
 }
 
-bool Handoff::markWantedIfUnread()
-{
+bool Handoff::markWantedIfUnread() {
     uint8_t state = m_state.load(std::memory_order_acquire);
     while (true) {
-        if (state == READ)
-            return false;
-        if (state == WANTED)
-            return true;
+        if (state == READ) return false;
+        if (state == WANTED) return true;
         if (m_state.compare_exchange_weak(state, WANTED, std::memory_order_acq_rel,
-                std::memory_order_acquire))
+                                          std::memory_order_acquire))
             return true;
     }
 }
 
-void Handoff::published()
-{
-    m_state.store(UNREAD, std::memory_order_release);
-}
+void Handoff::published() { m_state.store(UNREAD, std::memory_order_release); }
 
-void Handoff::notePublished(uint64_t nowNs)
-{
+void Handoff::notePublished(uint64_t nowNs) {
     m_publishedNs.store(nowNs, std::memory_order_release);
 }
 
-bool Handoff::read(uint64_t nowNs)
-{
+bool Handoff::read(uint64_t nowNs) {
     const uint8_t prev = m_state.exchange(READ, std::memory_order_acq_rel);
     m_readNs.store(nowNs, std::memory_order_release);
     if (prev != READ) {
@@ -74,29 +63,25 @@ bool Handoff::read(uint64_t nowNs)
     return prev == WANTED;
 }
 
-bool Handoff::consumeShown(uint64_t nowNs)
-{
+bool Handoff::consumeShown(uint64_t nowNs) {
     m_readNs.store(nowNs, std::memory_order_release);
     return m_state.exchange(READ, std::memory_order_acq_rel) == WANTED;
 }
 
-PressureMode updatePressureMode(PressureMode mode, uint32_t lagEmaUs)
-{
+PressureMode updatePressureMode(PressureMode mode, uint32_t lagEmaUs) {
     switch (mode) {
-    case PressureMode::Normal:
-        return lagEmaUs >= kPressureEnterUs ? PressureMode::Pressured : PressureMode::Normal;
-    case PressureMode::Pressured:
-        return lagEmaUs < kPressureExitUs ? PressureMode::Normal : PressureMode::Pressured;
+        case PressureMode::Normal:
+            return lagEmaUs >= kPressureEnterUs ? PressureMode::Pressured : PressureMode::Normal;
+        case PressureMode::Pressured:
+            return lagEmaUs < kPressureExitUs ? PressureMode::Normal : PressureMode::Pressured;
     }
     return PressureMode::Normal;
 }
 
-uint64_t paceWindowUs(PressureMode mode, uint32_t lagEmaUs)
-{
-    if (mode == PressureMode::Normal)
-        return 0;
+uint64_t paceWindowUs(PressureMode mode, uint32_t lagEmaUs) {
+    if (mode == PressureMode::Normal) return 0;
     const uint64_t target = (uint64_t(lagEmaUs) * 3) / 4;
     return std::clamp(target, kMinCoalesceWindowUs, kMaxCoalesceWindowUs);
 }
 
-} // namespace session
+}  // namespace session

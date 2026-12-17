@@ -4,22 +4,20 @@
 // 视图侧流式扫描 `ESC ] 133 ; <body> (BEL | ESC \)`，按 RowId 记录
 // `CommandMark{exit, ms}`；不是权威层职责。
 
-#include "Types.h"
-
 #include <deque>
 #include <optional>
 #include <string>
 #include <unordered_map>
 
-class Marks
-{
+#include "Types.h"
+
+class Marks {
 public:
     static constexpr size_t kKept = 2000;
     static constexpr size_t kBodyMax = 64;
 
-    struct ScanHit
-    {
-        size_t end = 0; // 从本次传入指针起越过终止符的字节数
+    struct ScanHit {
+        size_t end = 0;  // 从本次传入指针起越过终止符的字节数
         std::string body;
     };
 
@@ -41,8 +39,7 @@ private:
     enum class ScanState : uint8_t { Idle, Prefix, Body };
 
     // 记录 prompt 起点：A 事件到来时 cursor 所在行的 RowId。
-    struct ActivePrompt
-    {
+    struct ActivePrompt {
         RowId row;
         bool hasStarted = false;
         uint64_t startedMs = 0;
@@ -54,8 +51,7 @@ private:
     bool m_bodyEsc = false;
 
     std::optional<ActivePrompt> m_prompt;
-    struct Entry
-    {
+    struct Entry {
         CommandMark mark;
         std::optional<uint64_t> seenHash;
     };

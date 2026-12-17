@@ -17,21 +17,19 @@
 //      locale 全缺 → 精确断言兜底 LANG=en_US.UTF-8
 // 假设：登录 shell 是 POSIX 系（zsh/bash/dash），与 SidecarRuntime 探针的
 // 既有约束一致
-#include "LoginShellEnv.h"
-#include "TerminalSession.h"
-#include "TermProfile.h"
-
-#include "Pty.h"
-
 #include <QCoreApplication>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QTimer>
-
 #include <cstdio>
 #include <functional>
+
+#include "LoginShellEnv.h"
+#include "Pty.h"
+#include "TermProfile.h"
+#include "TerminalSession.h"
 
 namespace {
 
@@ -49,35 +47,29 @@ constexpr const char *kSentinel = "STEER_ENVTEST_DONE";
 
 // 行文本里某键的最后一次 printenv 取值（回显的命令行不含「KEY=」形态，
 // 「最后一次」天然取到输出行）
-QString lastValueOf(const QString &text, const QString &key)
-{
+QString lastValueOf(const QString &text, const QString &key) {
     const QString prefix = key + QLatin1Char('=');
     QString value;
     const QStringList lines = text.split(QLatin1Char('\n'));
     for (const QString &line : lines) {
-        if (line.startsWith(prefix))
-            value = line.mid(prefix.size());
+        if (line.startsWith(prefix)) value = line.mid(prefix.size());
     }
     return value;
 }
 
-bool writeFile(const QString &path, const QByteArray &content)
-{
+bool writeFile(const QString &path, const QByteArray &content) {
     QFile f(path);
-    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate))
-        return false;
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) return false;
     return f.write(content) == content.size();
 }
 
-} // namespace
+}  // namespace
 
 // 裸 QObject（无 Q_OBJECT：只用 lambda connect，不声明信号槽），相位串行推进：
 // finish →（0ms 定时器）→ runNext，事件循环全程保持运转
 class Runner : public QObject {
 public:
-    explicit Runner(const QString &cwd)
-        : m_cwd(cwd)
-    {
+    explicit Runner(const QString &cwd) : m_cwd(cwd) {
         m_phases = {
             std::function<void()>([this] { phaseParse(); }),
             [this] { phaseRealTerminal(); },
@@ -85,7 +77,9 @@ public:
             [this] { phaseNoLoginEnv(); },
         };
 
-        std::fprintf(stdout, "env_test: 登录 shell 环境 headless 回归开始（Unix 路径，QCoreApplication 无 GUI）\n");
+        std::fprintf(
+            stdout,
+            "env_test: 登录 shell 环境 headless 回归开始（Unix 路径，QCoreApplication 无 GUI）\n");
         std::fflush(stdout);
         QTimer::singleShot(0, this, [this] { runNext(); });
     }
@@ -94,8 +88,7 @@ public:
 
 private:
     // ---- 相位脚手架 ----
-    void beginPhase(const char *name, int timeoutMs)
-    {
+    void beginPhase(const char *name, int timeoutMs) {
         m_name = name;
         m_phaseDone = false;
         m_acc.clear();
@@ -110,25 +103,24 @@ private:
                                          .replace(QLatin1Char('\r'), QStringLiteral("^r"))
                                          .replace(QLatin1Char('\n'), QStringLiteral("^n"));
                 fail(QStringLiteral("超时（单相位看门狗）bytes=%1 started=%2 exit=%3 尾部=%4")
-                         .arg(m_acc.size()).arg(m_startedSeen).arg(m_lastExit).arg(tail));
+                         .arg(m_acc.size())
+                         .arg(m_startedSeen)
+                         .arg(m_lastExit)
+                         .arg(tail));
             }
         });
     }
 
-    void pass(const QString &detail)
-    {
-        if (m_phaseDone)
-            return;
+    void pass(const QString &detail) {
+        if (m_phaseDone) return;
         m_phaseDone = true;
         std::fprintf(stdout, "[PASS] %s — %s\n", m_name, detail.toUtf8().constData());
         std::fflush(stdout);
         QTimer::singleShot(0, this, [this] { runNext(); });
     }
 
-    void fail(const QString &detail)
-    {
-        if (m_phaseDone)
-            return;
+    void fail(const QString &detail) {
+        if (m_phaseDone) return;
         m_phaseDone = true;
         ++failures;
         std::fprintf(stdout, "[FAIL] %s — %s\n", m_name, detail.toUtf8().constData());
@@ -136,11 +128,10 @@ private:
         QTimer::singleShot(0, this, [this] { runNext(); });
     }
 
-    void runNext()
-    {
+    void runNext() {
         if (m_index >= m_phases.size()) {
-            std::fprintf(stdout, "RESULT: %d/%d PASS\n",
-                         int(m_phases.size()) - failures, int(m_phases.size()));
+            std::fprintf(stdout, "RESULT: %d/%d PASS\n", int(m_phases.size()) - failures,
+                         int(m_phases.size()));
             std::fflush(stdout);
             QCoreApplication::exit(failures == 0 ? 0 : 1);
             return;
@@ -148,8 +139,7 @@ private:
         m_phases.at(m_index++)();
     }
 
-    TerminalSession *newSession()
-    {
+    TerminalSession *newSession() {
         auto *s = new TerminalSession(this);
         connect(s, &TerminalSession::started, this, [this] { m_startedSeen = true; });
         connect(s, &TerminalSession::failed, this, [this, s](const QString &reason) {
@@ -167,22 +157,16 @@ private:
     // 解析。onReady 收到规范化（\r\n→\n）的全部输出文本。原始输入经 Pty 旁路
     // 写入（TerminalSession 不转发原始字节，同 session_test 的观测约定）
     void driveQuery(TerminalSession *s, int settleMs,
-                    const std::function<void(const QString &)> &onReady)
-    {
-        connect(s, &TerminalSession::started, this, [s] {
-            QTimer::singleShot(200, s, [s] {
-                s->write(QByteArray(kEnvQuery));
-            });
-        });
+                    const std::function<void(const QString &)> &onReady) {
+        connect(s, &TerminalSession::started, this,
+                [s] { QTimer::singleShot(200, s, [s] { s->write(QByteArray(kEnvQuery)); }); });
         auto *poll = new QTimer(s);
         connect(poll, &QTimer::timeout, this, [this, s, poll, settleMs, onReady] {
-            if (m_phaseDone)
-                return;
+            if (m_phaseDone) return;
             QString text;
             if (const auto snap = s->snapshot()) {
                 for (const auto &row : snap->screen_rows) {
-                    if (!row)
-                        continue;
+                    if (!row) continue;
                     text += QString::fromStdString(row->trimmedText()) + QLatin1Char('\n');
                 }
             }
@@ -193,8 +177,7 @@ private:
                 // 一拍落定后解析
                 QTimer::singleShot(settleMs, s, [this, poll, text, onReady] {
                     poll->stop();
-                    if (!m_phaseDone)
-                        onReady(text);
+                    if (!m_phaseDone) onReady(text);
                 });
             }
         });
@@ -205,32 +188,32 @@ private:
 
     // 1. parseProbedEnv 单元（合成字节，不依赖真实 shell）。NUL 用显式拼接
     //    构造——字符串字面量直接喂 QByteArray 会在首个 \0 处截断
-    void phaseParse()
-    {
+    void phaseParse() {
         beginPhase("1. parseProbedEnv 解析", 5000);
         const QByteArray mark("STEER_ENV_TEST_MARK");
         const QByteArray noise("zsh: some startup noise\ncompinit done\n");
-        const QByteArray body = QByteArray("PATH=/usr/bin:/bin") + '\0'
-            + QByteArray("HOME=/Users/t") + '\0'
-            + QByteArray("MULTI=line1\nline2") + '\0'
-            + QByteArray("EQ=a=b=c") + '\0'
-            + QByteArray("XDG_RUNTIME_DIR=/run/user/1000") + '\0';
-        const QByteArray out = noise + mark + '\0' + body + mark + '\0'
-            + QByteArray("trailing junk");
+        const QByteArray body = QByteArray("PATH=/usr/bin:/bin") + '\0' +
+                                QByteArray("HOME=/Users/t") + '\0' +
+                                QByteArray("MULTI=line1\nline2") + '\0' + QByteArray("EQ=a=b=c") +
+                                '\0' + QByteArray("XDG_RUNTIME_DIR=/run/user/1000") + '\0';
+        const QByteArray out =
+            noise + mark + '\0' + body + mark + '\0' + QByteArray("trailing junk");
         const QMap<QString, QString> env = LoginShellEnv::parseProbedEnv(out, mark);
-        const bool ok = env.size() == 4
-            && env.value(QLatin1String("PATH")) == QLatin1String("/usr/bin:/bin")
-            && env.value(QLatin1String("HOME")) == QLatin1String("/Users/t")
-            && env.value(QLatin1String("MULTI")) == QLatin1String("line1\nline2")
-            && env.value(QLatin1String("EQ")) == QLatin1String("a=b=c")
-            && !env.contains(QLatin1String("XDG_RUNTIME_DIR"));
+        const bool ok = env.size() == 4 &&
+                        env.value(QLatin1String("PATH")) == QLatin1String("/usr/bin:/bin") &&
+                        env.value(QLatin1String("HOME")) == QLatin1String("/Users/t") &&
+                        env.value(QLatin1String("MULTI")) == QLatin1String("line1\nline2") &&
+                        env.value(QLatin1String("EQ")) == QLatin1String("a=b=c") &&
+                        !env.contains(QLatin1String("XDG_RUNTIME_DIR"));
         const QMap<QString, QString> missing =
             LoginShellEnv::parseProbedEnv("no marker here", mark);
         if (ok && missing.isEmpty())
             pass(QStringLiteral("标记夹取噪声、NUL 分隔、换行/等号不错位、剔 "
-                               "XDG_RUNTIME_DIR、缺标记空表（%1 个变量）").arg(env.size()));
+                                "XDG_RUNTIME_DIR、缺标记空表（%1 个变量）")
+                     .arg(env.size()));
         else
-            fail(QStringLiteral("解析不符：size=%1 missing=%2").arg(env.size())
+            fail(QStringLiteral("解析不符：size=%1 missing=%2")
+                     .arg(env.size())
                      .arg(missing.isEmpty() ? 0 : missing.size()));
     }
 
@@ -238,17 +221,15 @@ private:
     //    shell——回调环境金丝雀仍在 = 只可能来自进程内缓存（真探针必败）；
     //    HOME 同为夹具值也是缓存特征（当前进程 HOME 已复原为真值，真探针
     //    不会报出假 HOME）
-    void phaseCachedReuse()
-    {
+    void phaseCachedReuse() {
         beginPhase("3. requestEnvironment 缓存复用（夹具已删金丝雀仍在）", 30000);
         QFile::remove(m_fakeHome + QStringLiteral("/.zprofile"));
         QFile::remove(m_fakeHome + QStringLiteral("/.profile"));
         LoginShellEnv::requestEnvironment(this, [this](const QMap<QString, QString> &env) {
-            const bool ok = !env.isEmpty()
-                && !env.value(QLatin1String("PATH")).isEmpty()
-                && env.value(QLatin1String("HOME")) == m_fakeHome
-                && env.value(QLatin1String("STEER_ENV_TEST_CANARY"))
-                    == QLatin1String("from-probe");
+            const bool ok =
+                !env.isEmpty() && !env.value(QLatin1String("PATH")).isEmpty() &&
+                env.value(QLatin1String("HOME")) == m_fakeHome &&
+                env.value(QLatin1String("STEER_ENV_TEST_CANARY")) == QLatin1String("from-probe");
             if (ok)
                 pass(QStringLiteral("夹具已删仍回调 %1 个变量且金丝雀/HOME 俱在 = 命中进程内缓存")
                          .arg(env.size()));
@@ -256,29 +237,28 @@ private:
                 fail(QStringLiteral("未命中缓存（size=%1 HOME=%2 金丝雀=%3）")
                          .arg(env.size())
                          .arg(env.value(QLatin1String("HOME")),
-                             env.value(QLatin1String("STEER_ENV_TEST_CANARY"))));
+                              env.value(QLatin1String("STEER_ENV_TEST_CANARY"))));
         });
     }
 
     // 3. 真实终端路径（TerminalItem 场景）：env={} args={} → 异步探针 →
     //    登录 shell。假 HOME 夹具把「探针注入」与「登录态」分别锁死
-    void phaseRealTerminal()
-    {
+    void phaseRealTerminal() {
         beginPhase("2. 真实终端路径（异步探针+登录态+locale）", 60000);
-        m_fakeHome = QDir::tempPath()
-            + QStringLiteral("/steer-envtest-home-%1").arg(QCoreApplication::applicationPid());
+        m_fakeHome =
+            QDir::tempPath() +
+            QStringLiteral("/steer-envtest-home-%1").arg(QCoreApplication::applicationPid());
         QDir().mkpath(m_fakeHome);
         if (!writeFile(m_fakeHome + QStringLiteral("/.zprofile"),
-                       QByteArrayLiteral("export STEER_ENV_TEST_CANARY=from-probe\n"))
-            || !writeFile(m_fakeHome + QStringLiteral("/.profile"),
-                          QByteArrayLiteral("echo LOGIN_OK\n"))) {
+                       QByteArrayLiteral("export STEER_ENV_TEST_CANARY=from-probe\n")) ||
+            !writeFile(m_fakeHome + QStringLiteral("/.profile"),
+                       QByteArrayLiteral("echo LOGIN_OK\n"))) {
             fail(QStringLiteral("假 HOME 夹具写不了：%1").arg(m_fakeHome));
             return;
         }
         // LANG/LC_* 全清：locale 兜底（en_US.UTF-8）才有确定性可断言；
         // HOME 换假目录：探针 shell 与子登录 shell 都读夹具配置
-        for (const char *k : {"LANG", "LC_ALL", "LC_CTYPE"})
-            qunsetenv(k);
+        for (const char *k : {"LANG", "LC_ALL", "LC_CTYPE"}) qunsetenv(k);
         m_homeBefore = qEnvironmentVariable("HOME");
         qputenv("HOME", m_fakeHome.toUtf8());
 
@@ -289,20 +269,22 @@ private:
             const QString term = lastValueOf(text, QStringLiteral("TERM"));
             const QString lang = lastValueOf(text, QStringLiteral("LANG"));
             const QString canary = lastValueOf(text, QStringLiteral("CANARY"));
-            const bool ok = m_asyncStart && text.contains(QLatin1String("LOGIN_OK"))
-                && !path.isEmpty() && home == m_fakeHome
-                && term == TermProfile::term()
-                && !lang.isEmpty() && lang.contains(QStringLiteral("UTF-8"),
-                                                    Qt::CaseInsensitive)
-                && canary == QLatin1String("from-probe");
+            const bool ok = m_asyncStart && text.contains(QLatin1String("LOGIN_OK")) &&
+                            !path.isEmpty() && home == m_fakeHome && term == TermProfile::term() &&
+                            !lang.isEmpty() &&
+                            lang.contains(QStringLiteral("UTF-8"), Qt::CaseInsensitive) &&
+                            canary == QLatin1String("from-probe");
             if (ok)
                 pass(QStringLiteral("started 异步、登录态（LOGIN_OK）、探针注入（金丝雀）、"
-                                   "PATH/HOME 非空、TERM 注入（%1）、locale 在位（%2）全数就位")
+                                    "PATH/HOME 非空、TERM 注入（%1）、locale 在位（%2）全数就位")
                          .arg(term, lang));
             else
-                fail(QStringLiteral("async=%1 LOGIN_OK=%2 PATH空=%3 HOME=%4 TERM=%5 LANG=%6 金丝雀=%7 exit=%8")
-                         .arg(m_asyncStart).arg(text.contains(QLatin1String("LOGIN_OK")))
-                         .arg(path.isEmpty()).arg(home, term, lang, canary)
+                fail(QStringLiteral(
+                         "async=%1 LOGIN_OK=%2 PATH空=%3 HOME=%4 TERM=%5 LANG=%6 金丝雀=%7 exit=%8")
+                         .arg(m_asyncStart)
+                         .arg(text.contains(QLatin1String("LOGIN_OK")))
+                         .arg(path.isEmpty())
+                         .arg(home, term, lang, canary)
                          .arg(m_lastExit));
             s->terminate(500);
         });
@@ -317,8 +299,7 @@ private:
 
     // 4. STEER_PI_NO_LOGIN_ENV=1：不探针（金丝雀不出现），继承环境兜底齐全，
     //    locale 兜底照常（phase 3 起 LANG 仍被清着 → 必落 en_US.UTF-8）
-    void phaseNoLoginEnv()
-    {
+    void phaseNoLoginEnv() {
         beginPhase("4. STEER_PI_NO_LOGIN_ENV=1 兜底", 30000);
         qputenv("STEER_PI_NO_LOGIN_ENV", QByteArrayLiteral("1"));
         auto *s = newSession();
@@ -328,15 +309,17 @@ private:
             const QString term = lastValueOf(text, QStringLiteral("TERM"));
             const QString lang = lastValueOf(text, QStringLiteral("LANG"));
             const QString canary = lastValueOf(text, QStringLiteral("CANARY"));
-            const bool ok = !path.isEmpty() && !home.isEmpty()
-                && term == TermProfile::term()
-                && lang == QLatin1String("en_US.UTF-8") && canary.isEmpty();
+            const bool ok = !path.isEmpty() && !home.isEmpty() && term == TermProfile::term() &&
+                            lang == QLatin1String("en_US.UTF-8") && canary.isEmpty();
             if (ok)
                 pass(QStringLiteral("未探针（金丝雀缺席）、继承环境 PATH/HOME 齐全、"
-                                   "TERM 注入（%1）、locale 兜底 en_US.UTF-8").arg(term));
+                                    "TERM 注入（%1）、locale 兜底 en_US.UTF-8")
+                         .arg(term));
             else
                 fail(QStringLiteral("PATH空=%1 HOME空=%2 TERM=%3 LANG=%4 金丝雀=%5 exit=%6")
-                         .arg(path.isEmpty()).arg(home.isEmpty()).arg(term, lang, canary)
+                         .arg(path.isEmpty())
+                         .arg(home.isEmpty())
+                         .arg(term, lang, canary)
                          .arg(m_lastExit));
             s->terminate(500);
         });
@@ -355,7 +338,7 @@ private:
     QByteArray m_acc;
     bool m_startedSeen = false;
     bool m_asyncStart = false;
-    int m_step = 0; // 查询轮询步进（0=等哨兵两次，1=落定中）
+    int m_step = 0;  // 查询轮询步进（0=等哨兵两次，1=落定中）
     int m_lastExit = -999;
     QString m_cwd;
     QString m_fakeHome;
@@ -363,8 +346,7 @@ private:
     QElapsedTimer m_elapsed;
 };
 
-int main(int argc, char *argv[])
-{
+int main(int argc, char *argv[]) {
     QCoreApplication app(argc, argv);
 
 #if !defined(Q_OS_UNIX)

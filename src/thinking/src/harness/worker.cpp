@@ -1,13 +1,4 @@
 // Worker / 沙箱 / 模块加载 / Promise 桥接实现。architecture.md §2 §3 §5。
-#include "harness/harness.h"
-#include "harness/boundary/ffi.h"
-
-#include "harness/boundary/qjs.h"
-#include "harness/boundary/uv.h"
-#include "harness/bytecode.h"
-#include "harness/module_path.h"
-#include "harness/plugin/plugin_manager.h"
-
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -16,6 +7,14 @@
 #include <sstream>
 #include <string_view>
 #include <system_error>
+
+#include "harness/boundary/ffi.h"
+#include "harness/boundary/qjs.h"
+#include "harness/boundary/uv.h"
+#include "harness/bytecode.h"
+#include "harness/harness.h"
+#include "harness/module_path.h"
+#include "harness/plugin/plugin_manager.h"
 
 namespace harness {
 
@@ -28,12 +27,12 @@ static constexpr std::chrono::milliseconds kForceCancelGrace{2000};
 static std::atomic<std::uint64_t> g_runtime_creations{0};
 
 // ---- 白名单 intrinsic 基线（architecture.md §5.3，固定 profile 防漏装）----
-static void InstallAgentIntrinsics(JSContext* ctx) {
+static void InstallAgentIntrinsics(JSContext *ctx) {
     JS_AddIntrinsicBaseObjects(ctx);  // 必须最先（会安装全局 eval，稍后中和）
     JS_AddIntrinsicDate(ctx);
-    JS_AddIntrinsicRegExp(ctx);   // 正则字面量
+    JS_AddIntrinsicRegExp(ctx);  // 正则字面量
     JS_AddIntrinsicJSON(ctx);
-    JS_AddIntrinsicMapSet(ctx);   // Map/Set + for..of
+    JS_AddIntrinsicMapSet(ctx);  // Map/Set + for..of
     JS_AddIntrinsicTypedArrays(ctx);
     JS_AddIntrinsicPromise(ctx);  // async/await + AsyncIterator
     JS_AddIntrinsicBigInt(ctx);
@@ -43,7 +42,7 @@ static void InstallAgentIntrinsics(JSContext* ctx) {
 }
 
 // ---- 模块加载（engine:* 原生模块 + 文件模块；开发态 .js / 交付态 .qbc）----
-static char* Normalize(JSContext* ctx, const char* base, const char* name, void*) {
+static char *Normalize(JSContext *ctx, const char *base, const char *name, void *) {
     if (std::strncmp(name, "engine:", 7) == 0) return js_strdup(ctx, name);
     // 词法归一（collapse .. / .）：同一模块不论以何种相对拼接名加载都归一为同一实例，
     // 否则模块级状态（如工具注册表）会裂成多份。与构建期 .qbc 编译共用同一实现。
@@ -53,7 +52,7 @@ static char* Normalize(JSContext* ctx, const char* base, const char* name, void*
 // 交付态约定（§8.2）：入口为 .qbc 时，相对导入 `./x.js` 读取同目录 `x.qbc`；缺省回退
 // `.js` 源码（允许混合包）。**归一后的模块名保持 .js 不变**——字节码内嵌的 module_name
 // 也是 .js，QuickJS 模块缓存按 module_name 去重，改写扩展名会导致同一模块被重复实例化。
-static std::string DeliveryPathFor(const std::string& name) {
+static std::string DeliveryPathFor(const std::string &name) {
     if (!qbc::IsSourcePath(name)) return name;
     std::string candidate = qbc::BytecodePathFor(name);
     std::error_code ec;
@@ -63,10 +62,9 @@ static std::string DeliveryPathFor(const std::string& name) {
 
 // 仅可信第一方交付物：JS_ReadObject 不校验恶意字节码（quickjs.h 警告），
 // 加载不可信 .qbc 等同执行任意代码；第三方插件必须源码加载并走沙箱（§15）。
-static JSModuleDef* LoadBytecodeModule(JSContext* ctx, const char* name,
-                                       std::string_view bytes) {
-    auto payload = qbc::Unwrap(std::span<const std::uint8_t>(
-        boundary::ffi::bytesOf(bytes.data()), bytes.size()));
+static JSModuleDef *LoadBytecodeModule(JSContext *ctx, const char *name, std::string_view bytes) {
+    auto payload = qbc::Unwrap(
+        std::span<const std::uint8_t>(boundary::ffi::bytesOf(bytes.data()), bytes.size()));
     if (!payload) {  // 版本/格式/checksum 不符：可捕获 SyntaxError，不崩进程
         JS_ThrowSyntaxError(ctx, "%s", payload.error().c_str());
         return nullptr;
@@ -81,12 +79,12 @@ static JSModuleDef* LoadBytecodeModule(JSContext* ctx, const char* name,
     // 不在 loader 里再调 JS_ResolveModule：JS_ReadObject 反序列化时已按 module_name
     // 逐个解析依赖（循环导入命中 ctx->loaded_modules 里“读取中”的模块）。此时再 resolve
     // 会提前把读取中的模块标记 resolved 并按未填充的 req 表递归 → 失败路径 double free。
-    JSModuleDef* m = static_cast<JSModuleDef*>(JS_VALUE_GET_PTR(func));
+    JSModuleDef *m = static_cast<JSModuleDef *>(JS_VALUE_GET_PTR(func));
     JS_FreeValue(ctx, func);
     return m;
 }
 
-static JSModuleDef* Loader(JSContext* ctx, const char* name, void*) {
+static JSModuleDef *Loader(JSContext *ctx, const char *name, void *) {
     if (std::strcmp(name, "engine:runtime") == 0) return LoadRuntimeModule(ctx, name);
     if (std::strcmp(name, "engine:state") == 0) return LoadStateModule(ctx, name);
     if (std::strcmp(name, "engine:llm") == 0) return LoadLlmModule(ctx, name);
@@ -101,19 +99,20 @@ static JSModuleDef* Loader(JSContext* ctx, const char* name, void*) {
     if (std::strcmp(name, "engine:plugin") == 0) return LoadPluginModule(ctx, name);
     if (std::strcmp(name, "engine:obs") == 0) return LoadObsModule(ctx, name);
     if (std::strcmp(name, "engine:host") == 0) return LoadHostModule(ctx, name);
-    Session* s = boundary::quickjs::contextOpaque<Session>(ctx);
+    Session *s = boundary::quickjs::contextOpaque<Session>(ctx);
     const bool delivery = s && s->delivery;
     const std::string path = delivery ? DeliveryPathFor(name) : std::string(name);
     bool ok = false;
     std::string data = ReadFile(path, &ok);
     if (!ok) {
-        JS_ThrowReferenceError(ctx, "module not found: %s", name);  // 可捕获（InternalError 在 v0.18 uncatchable）
+        JS_ThrowReferenceError(ctx, "module not found: %s",
+                               name);  // 可捕获（InternalError 在 v0.18 uncatchable）
         return nullptr;
     }
     if (qbc::IsBytecodePath(path)) {
         // 交付态加载耗时（bytecode.load_duration_ms，architecture.md §9.2）。
         const auto started = std::chrono::steady_clock::now();
-        JSModuleDef* m = LoadBytecodeModule(ctx, name, data);
+        JSModuleDef *m = LoadBytecodeModule(ctx, name, data);
         obs::Metrics::Instance().observe(
             "bytecode.load_duration_ms",
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started)
@@ -124,7 +123,7 @@ static JSModuleDef* Loader(JSContext* ctx, const char* name, void*) {
     JSValue func = JS_Eval(ctx, data.c_str(), data.size(), name,
                            JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
     if (JS_IsException(func)) return nullptr;
-    JSModuleDef* m = static_cast<JSModuleDef*>(JS_VALUE_GET_PTR(func));
+    JSModuleDef *m = static_cast<JSModuleDef *>(JS_VALUE_GET_PTR(func));
     JS_FreeValue(ctx, func);
     return m;
 }
@@ -174,22 +173,22 @@ bool Worker::Init() {
         std::scoped_lock lk(gate_->mu);
         gate_->wake = &wake_;  // 门禁块就位：此后 post 可唤醒
     }
-    uv_async_init(&loop_, &llm_keepalive_, [](uv_async_t*) {});
+    uv_async_init(&loop_, &llm_keepalive_, [](uv_async_t *) {});
     uv_unref(boundary::uv::asHandle(&llm_keepalive_));  // 有活跃流时再 ref
     return true;
 }
 
 // ---- 每 runtime 用户类 id 表（见 harness.h）----
-RuntimeClassIds* RuntimeClassesOf(JSRuntime* rt) {
+RuntimeClassIds *RuntimeClassesOf(JSRuntime *rt) {
     return rt ? boundary::quickjs::borrowRuntimeOpaque<RuntimeClassIds>(rt) : nullptr;
 }
 
-JSClassID RegisterRuntimeClass(JSRuntime* rt, HarnessClassSlot slot, const JSClassDef* def) {
-    RuntimeClassIds* classes = RuntimeClassesOf(rt);
+JSClassID RegisterRuntimeClass(JSRuntime *rt, HarnessClassSlot slot, const JSClassDef *def) {
+    RuntimeClassIds *classes = RuntimeClassesOf(rt);
     if (classes == nullptr || def == nullptr) return 0;
     const std::size_t index = static_cast<std::size_t>(slot);
     if (index >= static_cast<std::size_t>(HarnessClassSlot::Count)) return 0;
-    JSClassID& id = classes->ids[index];
+    JSClassID &id = classes->ids[index];
     if (id == 0) {
         JSClassID fresh = 0;
         JS_NewClassID(rt, &fresh);
@@ -200,8 +199,8 @@ JSClassID RegisterRuntimeClass(JSRuntime* rt, HarnessClassSlot slot, const JSCla
     return id;
 }
 
-JSClassID RuntimeClassId(JSRuntime* rt, HarnessClassSlot slot) {
-    RuntimeClassIds* classes = RuntimeClassesOf(rt);
+JSClassID RuntimeClassId(JSRuntime *rt, HarnessClassSlot slot) {
+    RuntimeClassIds *classes = RuntimeClassesOf(rt);
     if (classes == nullptr) return 0;
     const std::size_t index = static_cast<std::size_t>(slot);
     if (index >= static_cast<std::size_t>(HarnessClassSlot::Count)) return 0;
@@ -224,8 +223,8 @@ Worker::~Worker() { Stop(); }
 // （与 codemode VM 线程同一结论，见 codemode_module.cpp）。8MiB 对齐主线程默认栈。
 static constexpr std::size_t kWorkerThreadStackBytes = 8 * 1024 * 1024;
 
-void Worker::ThreadMain(void* arg) {
-    Worker* w = static_cast<Worker*>(arg);
+void Worker::ThreadMain(void *arg) {
+    Worker *w = static_cast<Worker *>(arg);
     {
         std::scoped_lock lk(w->thread_mu_);
         w->thread_id_ = std::this_thread::get_id();
@@ -325,13 +324,9 @@ int Worker::inflight_sessions() const {
     return inflight_sessions_;
 }
 
-std::uint64_t Worker::generation() const {
-    return generation_.load(std::memory_order_relaxed);
-}
+std::uint64_t Worker::generation() const { return generation_.load(std::memory_order_relaxed); }
 
-int Worker::forced_cancels() const {
-    return forced_cancels_.load(std::memory_order_relaxed);
-}
+int Worker::forced_cancels() const { return forced_cancels_.load(std::memory_order_relaxed); }
 
 std::uint64_t Worker::runtime_creation_count() {
     return g_runtime_creations.load(std::memory_order_relaxed);
@@ -399,9 +394,9 @@ void Worker::ForceCancelNow() {
 // cancel()/finalizer 投 Abort 命令、不 join），本里程碑不引入跨模块取消协议；带此类作业的会话应先在 JS 侧
 // cancel 再进入回收，否则超时回收只能按既有 Stop 兜底语义释放 runtime。
 void Worker::ForceCancelSessions() {
-    std::vector<Session*> pending_sessions = std::move(sessions_);
+    std::vector<Session *> pending_sessions = std::move(sessions_);
     sessions_.clear();
-    for (Session* s : pending_sessions) {
+    for (Session *s : pending_sessions) {
         if (s->destroyed) continue;
         // 已排入 teardown 的会话会在本批次末尾销毁（pending 已归零），不重复触碰。
         if (s->destroy_scheduled) {
@@ -429,15 +424,15 @@ void Worker::ShutdownLoop() {
     }
     // loop 线程：先强制回收未完成会话（正常契约下为空；Engine 析构前所有 RunSession 已返回）。
     // 会话销毁可能触发 on_complete → 唤醒等待 future 的调用方，之后不得再碰该 Session。
-    std::vector<Session*> leftovers = std::move(sessions_);
+    std::vector<Session *> leftovers = std::move(sessions_);
     sessions_.clear();
-    for (Session* s : leftovers) {
+    for (Session *s : leftovers) {
         if (!s->destroyed) destroy_session_now(s);
     }
     // 关闭全部句柄（含 wake_ 自身）：uv_run 在无活动/无 closing 句柄时返回。
     uv_walk(
         &loop_,
-        [](uv_handle_t* h, void*) {
+        [](uv_handle_t *h, void *) {
             if (!uv_is_closing(h)) uv_close(h, nullptr);
         },
         nullptr);
@@ -451,9 +446,9 @@ void Worker::StopInline() {
         gate_->wake = nullptr;
     }
     // 兜底：正常路径会话均已销毁，此处只处理异常残留，避免 runtime 泄漏。
-    std::vector<Session*> leftovers = std::move(sessions_);
+    std::vector<Session *> leftovers = std::move(sessions_);
     sessions_.clear();
-    for (Session* s : leftovers) {
+    for (Session *s : leftovers) {
         if (!s->destroyed) destroy_session_now(s);
     }
     uv_close(boundary::uv::asHandle(&wake_), nullptr);
@@ -482,13 +477,12 @@ void Worker::FreeRuntime() {
     rt_ = nullptr;
 }
 
-JSContext* Worker::create_context(Session* s) {
+JSContext *Worker::create_context(Session *s) {
     // trace 贯穿入口（architecture.md §9.1）：会话 trace_id 在 Engine 生成；这里开启
     // session.create 瞬时 span 与会话根 span（覆盖整个会话，destroy 时收尾）。
     s->tracer.begin(s->trace_id);
-    const std::string create_span =
-        s->tracer.start_span("session.create", {{"session.id", s->id}});
-    JSContext* ctx = JS_NewContextRaw(rt_);
+    const std::string create_span = s->tracer.start_span("session.create", {{"session.id", s->id}});
+    JSContext *ctx = JS_NewContextRaw(rt_);
     InstallAgentIntrinsics(ctx);
     // 中和全局 eval：保留引擎内部 eval_internal，阻断业务直接 eval（§5.3）。
     // Function 构造器仍可动态编译——不可信代码须进程隔离兜底（§15）。
@@ -514,7 +508,7 @@ void Worker::post(std::function<void()> fn) {
     PostTo(gate, std::move(fn));
 }
 
-void Worker::PostTo(const std::shared_ptr<PostGate>& gate, std::function<void()> fn) {
+void Worker::PostTo(const std::shared_ptr<PostGate> &gate, std::function<void()> fn) {
     if (!gate) return;
     std::scoped_lock lk(gate->mu);
     // 停机门禁：丢弃（不 push、不 uv_async_send）。持门禁块的后台线程在 Worker 停机、甚至
@@ -534,9 +528,7 @@ bool Worker::IsStopping() const {
     return gate_->stopping;
 }
 
-void Worker::OnWake(uv_async_t* h) {
-    static_cast<Worker*>(h->data)->ProcessQueue();
-}
+void Worker::OnWake(uv_async_t *h) { static_cast<Worker *>(h->data)->ProcessQueue(); }
 
 void Worker::ProcessQueue() {
     for (;;) {
@@ -545,7 +537,7 @@ void Worker::ProcessQueue() {
             std::scoped_lock lk(gate_->mu);
             local.swap(gate_->queue);
         }
-        for (auto& fn : local) fn();
+        for (auto &fn : local) fn();
         if (depth_ == 0) {
             finish_idle_sessions();  // 池模式：入队批次结束后判定会话完成（先标记再销毁）
             drain_teardown();
@@ -578,7 +570,7 @@ void Worker::leave_js() {
     if (depth_ == 0) {
         // 只标记/排队销毁，绝不在 JS 调用栈未完全退出时释放 ctx
         //（SettlePromise 在 leave_js 之后仍会释放 resolve/reject 句柄）。
-        for (Session* s : sessions_) {
+        for (Session *s : sessions_) {
             if (s->state.load() != SessionState::DESTROYED) maybe_destroy(s);
         }
         finish_idle_sessions();
@@ -592,7 +584,7 @@ void Worker::leave_js() {
 // 由 destroy_session_now 在释放 ctx 后回调 on_complete。
 void Worker::finish_idle_sessions() {
     if (depth_ != 0) return;
-    for (Session* s : sessions_) {
+    for (Session *s : sessions_) {
         if (!s->on_complete || s->destroyed || s->destroy_scheduled) continue;
         if (s->state.load() == SessionState::DESTROYED) continue;
         if (s->pending.load(std::memory_order_relaxed) != 0 || !s->timers.empty()) continue;
@@ -600,12 +592,12 @@ void Worker::finish_idle_sessions() {
     }
 }
 
-void Worker::request_session_destroy(Session* s) {
+void Worker::request_session_destroy(Session *s) {
     s->state.store(SessionState::DRAINING);
     maybe_destroy(s);
 }
 
-void Worker::maybe_destroy(Session* s) {
+void Worker::maybe_destroy(Session *s) {
     if (!s || s->destroyed || s->destroy_scheduled) return;
     if (s->state.load() != SessionState::DRAINING) return;
     if (depth_ != 0 || s->pending.load() != 0) return;  // drain 点：栈空且在途归零
@@ -614,12 +606,12 @@ void Worker::maybe_destroy(Session* s) {
     uv_async_send(&wake_);
 }
 
-void Worker::destroy_session_now(Session* cs) {
+void Worker::destroy_session_now(Session *cs) {
     if (cs->destroyed) return;
     const std::string destroy_span = cs->tracer.start_span(
         "session.destroy", {{"session.id", cs->id}}, cs->tracer.root_span_id());
     // 取消在途定时器（cancel 路径，architecture.md §3.2 修正③）
-    for (Timer* t : cs->timers) {
+    for (Timer *t : cs->timers) {
         uv_timer_stop(&t->handle);
         if (t->is_sleep && t->pp) {
             t->pp->cancelled.store(true);
@@ -669,11 +661,11 @@ void Worker::drain_teardown() {
     if (depth_ != 0) return;
     std::deque<std::function<void()>> local;
     local.swap(teardown_);  // 仅 loop 线程访问
-    for (auto& fn : local) fn();
+    for (auto &fn : local) fn();
 }
 
-int Worker::OnInterrupt(JSContext*, void* opaque) {
-    Worker* w = static_cast<Worker*>(opaque);
+int Worker::OnInterrupt(JSContext *, void *opaque) {
+    Worker *w = static_cast<Worker *>(opaque);
     if (w->depth_ <= 0) return 0;
     auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
                        std::chrono::steady_clock::now() - w->exec_start)
@@ -685,8 +677,8 @@ int Worker::OnInterrupt(JSContext*, void* opaque) {
     return 1;
 }
 
-void Worker::OnRejection(JSContext*, JSValueConst, JSValueConst, bool is_handled, void* opaque) {
-    Worker* w = static_cast<Worker*>(opaque);
+void Worker::OnRejection(JSContext *, JSValueConst, JSValueConst, bool is_handled, void *opaque) {
+    Worker *w = static_cast<Worker *>(opaque);
     if (!is_handled) {
         w->unhandled_rejections.fetch_add(1);
         obs::Metrics::Instance().inc("unhandled_rejections");
@@ -694,12 +686,12 @@ void Worker::OnRejection(JSContext*, JSValueConst, JSValueConst, bool is_handled
 }
 
 // ---- Promise 桥接 ----
-JSValue BridgeAsync(JSContext* ctx, std::function<void(PendingPromise*)> submit) {
+JSValue BridgeAsync(JSContext *ctx, std::function<void(PendingPromise *)> submit) {
     JSValue funcs[2];
     JSValue promise = JS_NewPromiseCapability(ctx, funcs);
     if (JS_IsException(promise)) return promise;
-    Session* s = boundary::quickjs::contextOpaque<Session>(ctx);
-    auto* pp = boundary::ffi::createCallbackState<PendingPromise>();
+    Session *s = boundary::quickjs::contextOpaque<Session>(ctx);
+    auto *pp = boundary::ffi::createCallbackState<PendingPromise>();
     pp->ctx = ctx;
     // JS_NewPromiseCapability 返回的是 owned 引用，直接接管（勿 Dup，否则原引用泄漏）
     pp->resolve = funcs[0];
@@ -710,8 +702,8 @@ JSValue BridgeAsync(JSContext* ctx, std::function<void(PendingPromise*)> submit)
     return promise;
 }
 
-static void SettlePromise(PendingPromise* pp, JSValue value, bool is_resolve) {
-    Worker* w = pp->session->worker;
+static void SettlePromise(PendingPromise *pp, JSValue value, bool is_resolve) {
+    Worker *w = pp->session->worker;
     if (pp->cancelled.load()) {
         JS_FreeValue(pp->ctx, value);
         JS_FreeValue(pp->ctx, pp->resolve);
@@ -720,7 +712,7 @@ static void SettlePromise(PendingPromise* pp, JSValue value, bool is_resolve) {
         boundary::ffi::destroyCallbackState(pp);
         return;
     }
-    JSContext* ctx = pp->ctx;
+    JSContext *ctx = pp->ctx;
     JSValue fn = is_resolve ? pp->resolve : pp->reject;
     w->enter_js();
     JSValue ret = JS_Call(ctx, fn, JS_UNDEFINED, 1, &value);
@@ -739,11 +731,11 @@ static void SettlePromise(PendingPromise* pp, JSValue value, bool is_resolve) {
     boundary::ffi::destroyCallbackState(pp);
 }
 
-void ResolveOnWorker(PendingPromise* pp, JSValue result) { SettlePromise(pp, result, true); }
-void RejectOnWorker(PendingPromise* pp, JSValue error) { SettlePromise(pp, error, false); }
+void ResolveOnWorker(PendingPromise *pp, JSValue result) { SettlePromise(pp, result, true); }
+void RejectOnWorker(PendingPromise *pp, JSValue error) { SettlePromise(pp, error, false); }
 
-void DrainMicrotasks(JSRuntime* rt) {
-    JSContext* c = nullptr;
+void DrainMicrotasks(JSRuntime *rt) {
+    JSContext *c = nullptr;
     int n = 0;
     while (JS_ExecutePendingJob(rt, &c) > 0) {
         if (++n > 100000) break;  // 微任务饥饿上限（§3.3）
@@ -751,14 +743,14 @@ void DrainMicrotasks(JSRuntime* rt) {
 }
 
 // ---- 工具 ----
-std::string JsonStringify(JSContext* ctx, JSValueConst v) {
+std::string JsonStringify(JSContext *ctx, JSValueConst v) {
     JSValue global = JS_GetGlobalObject(ctx);
     JSValue json = JS_GetPropertyStr(ctx, global, "JSON");
     JSValue stringify = JS_GetPropertyStr(ctx, json, "stringify");
     JSValue res = JS_Call(ctx, stringify, json, 1, &v);
     std::string r = "null";
     if (!JS_IsException(res) && !JS_IsUndefined(res)) {
-        const char* s = JS_ToCString(ctx, res);
+        const char *s = JS_ToCString(ctx, res);
         r = s ? s : "null";
         JS_FreeCString(ctx, s);
     }
@@ -769,9 +761,9 @@ std::string JsonStringify(JSContext* ctx, JSValueConst v) {
     return r;
 }
 
-std::string Stringify(JSContext* ctx, JSValueConst v) {
+std::string Stringify(JSContext *ctx, JSValueConst v) {
     if (JS_IsString(v)) {
-        const char* s = JS_ToCString(ctx, v);
+        const char *s = JS_ToCString(ctx, v);
         std::string r = s ? s : "";
         JS_FreeCString(ctx, s);
         return r;
@@ -779,7 +771,7 @@ std::string Stringify(JSContext* ctx, JSValueConst v) {
     return JsonStringify(ctx, v);
 }
 
-std::string ReadFile(const std::string& path, bool* ok) {
+std::string ReadFile(const std::string &path, bool *ok) {
     std::ifstream f(path, std::ios::binary);
     if (!f) {
         *ok = false;

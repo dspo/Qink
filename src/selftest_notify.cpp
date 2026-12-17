@@ -8,32 +8,29 @@
 // 发（含前台）+ 1s 限流 + 点击聚焦、来源 sheet 关闭撤下 attention/work/terminal
 // 全部通知、回前台补弹 toast 一次且手动关闭后窗口切换不重弹。offscreen 跑
 //（macOS only；其它平台 SKIP）。
-#include "selftest_util.h"
 #include "host/SystemNotifier.h"
+#include "selftest_util.h"
 
 namespace SteerSelfTest {
 
 namespace {
 
 // 引擎单例取法（selftest_capabilities.cpp 同款纪律：向引擎要同一实例，不 new 第二份）
-QObject *engineSingleton(QQuickItem *anchor, const char *name)
-{
+QObject *engineSingleton(QQuickItem *anchor, const char *name) {
     QQmlEngine *engine = qmlEngine(anchor);
-    if (!engine)
-        return nullptr;
+    if (!engine) return nullptr;
     const int tid = qmlTypeId("Steer", 1, 0, name);
-    if (tid < 0)
-        return nullptr;
+    if (tid < 0) return nullptr;
     return engine->singletonInstance<QObject *>(tid);
 }
 
-} // namespace
+}  // namespace
 
-int runNotify(QQuickWindow *window, QQuickItem *selfTest)
-{
+int runNotify(QQuickWindow *window, QQuickItem *selfTest) {
     Q_UNUSED(window)
 
-    auto *sys = qobject_cast<steer::host::SystemNotifier *>(engineSingleton(selfTest, "SystemNotifier"));
+    auto *sys =
+        qobject_cast<steer::host::SystemNotifier *>(engineSingleton(selfTest, "SystemNotifier"));
     check(sys != nullptr, "NOTIFY：SystemNotifier 单例就位");
     if (!sys) {
         qDebug().noquote() << "SELFTEST FAILED";
@@ -56,7 +53,8 @@ int runNotify(QQuickWindow *window, QQuickItem *selfTest)
         pump(20);
     };
     const auto records = [&]() {
-        return QJsonDocument::fromJson(call(selfTest, "notifyRecordsJson").toString().toUtf8()).array();
+        return QJsonDocument::fromJson(call(selfTest, "notifyRecordsJson").toString().toUtf8())
+            .array();
     };
     // 同 identifier 可能有多条记录（同 id 替换投递）：取最近一条
     const auto lastRecord = [&](const QJsonArray &arr, const QString &action,
@@ -64,8 +62,8 @@ int runNotify(QQuickWindow *window, QQuickItem *selfTest)
         QJsonObject hit;
         for (const auto &v : arr) {
             const QJsonObject o = v.toObject();
-            if (o.value(QStringLiteral("action")).toString() == action
-                    && o.value(QStringLiteral("identifier")).toString() == identifier)
+            if (o.value(QStringLiteral("action")).toString() == action &&
+                o.value(QStringLiteral("identifier")).toString() == identifier)
                 hit = o;
         }
         return hit;
@@ -75,27 +73,29 @@ int runNotify(QQuickWindow *window, QQuickItem *selfTest)
         int n = 0;
         for (const auto &v : arr) {
             const QJsonObject o = v.toObject();
-            if (o.value(QStringLiteral("action")).toString() != action)
-                continue;
-            if (!identifier.isEmpty() && o.value(QStringLiteral("identifier")).toString() != identifier)
+            if (o.value(QStringLiteral("action")).toString() != action) continue;
+            if (!identifier.isEmpty() &&
+                o.value(QStringLiteral("identifier")).toString() != identifier)
                 continue;
             ++n;
         }
         return n;
     };
     const auto toasts = [&]() {
-        return QJsonDocument::fromJson(call(selfTest, "hostToastsJson").toString().toUtf8()).array();
+        return QJsonDocument::fromJson(call(selfTest, "hostToastsJson").toString().toUtf8())
+            .array();
     };
     const auto activeIds = [&]() {
-        return QJsonDocument::fromJson(call(selfTest, "hostNotifierActiveJson").toString().toUtf8()).object();
+        return QJsonDocument::fromJson(call(selfTest, "hostNotifierActiveJson").toString().toUtf8())
+            .object();
     };
 
     // 夹具：两个 web sheet（B 活跃页签，A 隐藏）
     call(selfTest, "setupOneWeb");
     const QString cid = call(selfTest, "activeContainerId").toString();
     const QString sidA = call(selfTest, "firstSheetOfContainer", cid, {}, 1).toString();
-    const QString sidB = call(selfTest, "openBrowserWithUrl",
-                              QStringLiteral("about:blank"), {}, 1).toString();
+    const QString sidB =
+        call(selfTest, "openBrowserWithUrl", QStringLiteral("about:blank"), {}, 1).toString();
     check(!sidA.isEmpty() && !sidB.isEmpty() && sidA != sidB,
           "NOTIFY：两个 web sheet 就位（B 活跃、A 隐藏）");
     call(selfTest, "clearHostToasts");
@@ -117,18 +117,17 @@ int runNotify(QQuickWindow *window, QQuickItem *selfTest)
     call(selfTest, "clearNotifyRecords");
     publish(QStringLiteral("steer.attention"), aOpts);
     {
-        const QJsonObject r = lastRecord(records(), QStringLiteral("notify"),
-                                         QStringLiteral("attention:") + sidA);
-        check(!r.isEmpty() && r.value(QStringLiteral("withReply")).toBool()
-                  && !r.value(QStringLiteral("title")).toString().isEmpty()
-                  && !r.value(QStringLiteral("body")).toString().isEmpty()
-                  && toasts().isEmpty(),
+        const QJsonObject r =
+            lastRecord(records(), QStringLiteral("notify"), QStringLiteral("attention:") + sidA);
+        check(!r.isEmpty() && r.value(QStringLiteral("withReply")).toBool() &&
+                  !r.value(QStringLiteral("title")).toString().isEmpty() &&
+                  !r.value(QStringLiteral("body")).toString().isEmpty() && toasts().isEmpty(),
               "NOTIFY：后台 attention 发系统通知（带回复动作）、不弹 toast");
     }
     publish(QStringLiteral("steer.attentionCleared"), aOpts);
-    check(countAction(records(), QStringLiteral("cancel"),
-                      QStringLiteral("attention:") + sidA) >= 1,
-          "NOTIFY：后台 attentionCleared 撤下对应通知");
+    check(
+        countAction(records(), QStringLiteral("cancel"), QStringLiteral("attention:") + sidA) >= 1,
+        "NOTIFY：后台 attentionCleared 撤下对应通知");
 
     // 3) 前台发起注意（带 summary）、随后切后台 → 转后台时补发系统通知（沿用 summary）
     call(selfTest, "setHostWindowActive", true, {}, 1);
@@ -140,10 +139,10 @@ int runNotify(QQuickWindow *window, QQuickItem *selfTest)
     call(selfTest, "setHostWindowActive", false, {}, 1);
     pump(30);
     {
-        const QJsonObject r = lastRecord(records(), QStringLiteral("notify"),
-                                         QStringLiteral("attention:") + sidA);
-        check(!r.isEmpty()
-                  && r.value(QStringLiteral("body")).toString() == QStringLiteral("1 个待答提问"),
+        const QJsonObject r =
+            lastRecord(records(), QStringLiteral("notify"), QStringLiteral("attention:") + sidA);
+        check(!r.isEmpty() &&
+                  r.value(QStringLiteral("body")).toString() == QStringLiteral("1 个待答提问"),
               "NOTIFY：前台注意随后切后台 → 补发系统通知（沿用事件 summary）");
     }
     publish(QStringLiteral("steer.attentionCleared"), aOpts);
@@ -152,10 +151,10 @@ int runNotify(QQuickWindow *window, QQuickItem *selfTest)
     call(selfTest, "clearNotifyRecords");
     publish(QStringLiteral("steer.workCompleted"), aOpts);
     {
-        const QJsonObject r = lastRecord(records(), QStringLiteral("notify"),
-                                         QStringLiteral("work:") + sidA);
-        check(!r.isEmpty() && r.value(QStringLiteral("withReply")).toBool()
-                  && !r.value(QStringLiteral("body")).toString().isEmpty(),
+        const QJsonObject r =
+            lastRecord(records(), QStringLiteral("notify"), QStringLiteral("work:") + sidA);
+        check(!r.isEmpty() && r.value(QStringLiteral("withReply")).toBool() &&
+                  !r.value(QStringLiteral("body")).toString().isEmpty(),
               "NOTIFY：后台 workCompleted 发系统通知（带回复动作）");
     }
     QVariantMap fOpts;
@@ -163,30 +162,29 @@ int runNotify(QQuickWindow *window, QQuickItem *selfTest)
     fOpts.insert(QStringLiteral("summary"), QStringLiteral("boom"));
     publish(QStringLiteral("steer.workFailed"), fOpts);
     {
-        const QJsonObject r = lastRecord(records(), QStringLiteral("notify"),
-                                         QStringLiteral("work:") + sidA);
+        const QJsonObject r =
+            lastRecord(records(), QStringLiteral("notify"), QStringLiteral("work:") + sidA);
         check(r.value(QStringLiteral("body")).toString() == QStringLiteral("boom"),
               "NOTIFY：workFailed 文案取事件 summary");
     }
     call(selfTest, "setHostWindowActive", true, {}, 1);
     call(selfTest, "clearNotifyRecords");
     publish(QStringLiteral("steer.workCompleted"), aOpts);
-    check(countAction(records(), QStringLiteral("notify")) == 0,
-          "NOTIFY：前台 work* 不发系统通知");
+    check(countAction(records(), QStringLiteral("notify")) == 0, "NOTIFY：前台 work* 不发系统通知");
 
     // 5) 点击通知：聚焦来源 sheet；attention 类并请求跳 ask 卡
     call(selfTest, "focusSheetProbe", sidB, {}, 1);
-    check(!call(selfTest, "sheetShownInCanvas", sidA, {}, 1).toBool()
-              && call(selfTest, "sheetShownInCanvas", sidB, {}, 1).toBool(),
+    check(!call(selfTest, "sheetShownInCanvas", sidA, {}, 1).toBool() &&
+              call(selfTest, "sheetShownInCanvas", sidB, {}, 1).toBool(),
           "NOTIFY：切到 sidB 后 sidA 隐藏");
     call(selfTest, "setHostWindowActive", false, {}, 1);
     call(selfTest, "clearNotifyRecords");
     publish(QStringLiteral("steer.attention"), aOpts);
     call(selfTest, "simulateNotificationActivate", QStringLiteral("attention:") + sidA, {}, 1);
     pump(20);
-    check(call(selfTest, "sheetShownInCanvas", sidA, {}, 1).toBool()
-              && call(selfTest, "pendingAskJump", sidA, {}, 1).toBool()
-              && !activeIds().contains(QStringLiteral("attention:") + sidA),
+    check(call(selfTest, "sheetShownInCanvas", sidA, {}, 1).toBool() &&
+              call(selfTest, "pendingAskJump", sidA, {}, 1).toBool() &&
+              !activeIds().contains(QStringLiteral("attention:") + sidA),
           "NOTIFY：点击 attention 通知 → 聚焦来源 sheet + 请求跳 ask 卡（active 移除）");
     publish(QStringLiteral("steer.attentionCleared"), aOpts);
 
@@ -199,18 +197,23 @@ int runNotify(QQuickWindow *window, QQuickItem *selfTest)
          QStringLiteral("继续"), 2);
     pump(20);
     {
-        const QJsonArray notes = QJsonDocument::fromJson(
-            call(selfTest, "pendingNoticesJson", sidA, {}, 1).toString().toUtf8()).array();
+        const QJsonArray notes =
+            QJsonDocument::fromJson(
+                call(selfTest, "pendingNoticesJson", sidA, {}, 1).toString().toUtf8())
+                .array();
         bool found = false;
         for (const auto &v : notes) {
             const QJsonObject o = v.toObject();
-            if (o.value(QStringLiteral("name")).toString() == QLatin1String("steer.notificationReply")
-                    && o.value(QStringLiteral("data")).toObject()
-                           .value(QStringLiteral("text")).toString() == QStringLiteral("继续"))
+            if (o.value(QStringLiteral("name")).toString() ==
+                    QLatin1String("steer.notificationReply") &&
+                o.value(QStringLiteral("data"))
+                        .toObject()
+                        .value(QStringLiteral("text"))
+                        .toString() == QStringLiteral("继续"))
                 found = true;
         }
-        check(found && call(selfTest, "sheetShownInCanvas", sidA, {}, 1).toBool()
-                  && !activeIds().contains(QStringLiteral("attention:") + sidA),
+        check(found && call(selfTest, "sheetShownInCanvas", sidA, {}, 1).toBool() &&
+                  !activeIds().contains(QStringLiteral("attention:") + sidA),
               "NOTIFY：内联回复 → 聚焦 + steer.notificationReply{text} 递回来源；active 移除");
     }
     publish(QStringLiteral("steer.attentionCleared"), aOpts);
@@ -222,17 +225,17 @@ int runNotify(QQuickWindow *window, QQuickItem *selfTest)
     call3(selfTest, "notifyTerminal", sidA, QStringLiteral("构建"), QStringLiteral("完成"));
     pump(20);
     {
-        const QJsonObject r = lastRecord(records(), QStringLiteral("notify"),
-                                         QStringLiteral("terminal:") + sidA);
-        check(!r.isEmpty() && r.value(QStringLiteral("title")).toString() == QStringLiteral("构建")
-                  && r.value(QStringLiteral("body")).toString() == QStringLiteral("完成")
-                  && !r.value(QStringLiteral("withReply")).toBool(),
+        const QJsonObject r =
+            lastRecord(records(), QStringLiteral("notify"), QStringLiteral("terminal:") + sidA);
+        check(!r.isEmpty() &&
+                  r.value(QStringLiteral("title")).toString() == QStringLiteral("构建") &&
+                  r.value(QStringLiteral("body")).toString() == QStringLiteral("完成") &&
+                  !r.value(QStringLiteral("withReply")).toBool(),
               "NOTIFY：终端通知总是发系统通知（前台也发、无回复动作）");
     }
     call3(selfTest, "notifyTerminal", sidA, QStringLiteral("构建2"), QStringLiteral("完成2"));
     pump(10);
-    check(countAction(records(), QStringLiteral("notify"),
-                      QStringLiteral("terminal:") + sidA) == 1,
+    check(countAction(records(), QStringLiteral("notify"), QStringLiteral("terminal:") + sidA) == 1,
           "NOTIFY：同 sheet 终端通知 1s 限流");
     call(selfTest, "simulateNotificationActivate", QStringLiteral("terminal:") + sidA, {}, 1);
     pump(20);
@@ -241,8 +244,8 @@ int runNotify(QQuickWindow *window, QQuickItem *selfTest)
 
     // 8) 来源 sheet 真关闭 → 撤下该 sheet 的 attention / work / terminal 全部通知
     {
-        const QString sidC = call(selfTest, "openBrowserWithUrl",
-                                  QStringLiteral("about:blank"), {}, 1).toString();
+        const QString sidC =
+            call(selfTest, "openBrowserWithUrl", QStringLiteral("about:blank"), {}, 1).toString();
         check(!sidC.isEmpty(), "NOTIFY：新建 sidC 用于关闭撤通知探针");
         QVariantMap cOpts;
         cOpts.insert(QStringLiteral("sheetId"), sidC);
@@ -253,20 +256,20 @@ int runNotify(QQuickWindow *window, QQuickItem *selfTest)
         call3(selfTest, "notifyTerminal", sidC, QStringLiteral("终端"), QStringLiteral("完成"));
         pump(20);
         check(countAction(records(), QStringLiteral("notify"),
-                          QStringLiteral("attention:") + sidC) >= 1
-                  && countAction(records(), QStringLiteral("notify"),
-                                 QStringLiteral("work:") + sidC) >= 1
-                  && countAction(records(), QStringLiteral("notify"),
-                                 QStringLiteral("terminal:") + sidC) >= 1,
+                          QStringLiteral("attention:") + sidC) >= 1 &&
+                  countAction(records(), QStringLiteral("notify"),
+                              QStringLiteral("work:") + sidC) >= 1 &&
+                  countAction(records(), QStringLiteral("notify"),
+                              QStringLiteral("terminal:") + sidC) >= 1,
               "NOTIFY：关闭前 attention/work/terminal 三通知就位");
         call(selfTest, "closeSheet", sidC, {}, 1);
         pump(30);
         check(countAction(records(), QStringLiteral("cancel"),
-                          QStringLiteral("attention:") + sidC) >= 1
-                  && countAction(records(), QStringLiteral("cancel"),
-                                 QStringLiteral("work:") + sidC) >= 1
-                  && countAction(records(), QStringLiteral("cancel"),
-                                 QStringLiteral("terminal:") + sidC) >= 1,
+                          QStringLiteral("attention:") + sidC) >= 1 &&
+                  countAction(records(), QStringLiteral("cancel"),
+                              QStringLiteral("work:") + sidC) >= 1 &&
+                  countAction(records(), QStringLiteral("cancel"),
+                              QStringLiteral("terminal:") + sidC) >= 1,
               "NOTIFY：来源 sheet 关闭 → 撤下 attention/work/terminal 全部通知");
     }
 
@@ -301,8 +304,7 @@ int runNotify(QQuickWindow *window, QQuickItem *selfTest)
         pump(10);
         call(selfTest, "setHostWindowActive", true, {}, 1);
         pump(20);
-        check(toasts().isEmpty(),
-              "NOTIFY：前台注意手动关闭 toast 后，切后台再回前台不重弹");
+        check(toasts().isEmpty(), "NOTIFY：前台注意手动关闭 toast 后，切后台再回前台不重弹");
         publish(QStringLiteral("steer.attentionCleared"), aOpts);
     }
 
@@ -315,4 +317,4 @@ int runNotify(QQuickWindow *window, QQuickItem *selfTest)
     return s_failures == 0 ? 0 : 1;
 }
 
-} // namespace SteerSelfTest
+}  // namespace SteerSelfTest

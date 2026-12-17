@@ -22,7 +22,7 @@ WorkerPool::~WorkerPool() { Stop(); }
 bool WorkerPool::Start() {
     bool expected = false;
     if (!started_.compare_exchange_strong(expected, true)) return true;  // 幂等
-    for (auto& w : workers_) {
+    for (auto &w : workers_) {
         if (!w->Start()) {
             started_.store(false);
             Stop();  // 回滚已启动的线程/运行时；池不再可用
@@ -38,11 +38,11 @@ void WorkerPool::Stop() {
         // 先关闭准入并唤醒可能在等待可用 Worker 的会话提交方（AcquireForSession）。
         std::scoped_lock lk(route_mu_);
         started_.store(false);
-        for (auto& w : workers_) w->SetAccepting(false);
+        for (auto &w : workers_) w->SetAccepting(false);
     }
     route_cv_.notify_all();
     // Worker::Stop 自带已停止守卫；即使从未 Start 也需释放 runtime/loop。
-    for (auto& w : workers_) w->Stop();
+    for (auto &w : workers_) w->Stop();
 }
 
 std::size_t WorkerPool::IndexFor(std::string_view session_id) const {
@@ -55,24 +55,23 @@ std::size_t WorkerPool::IndexFor(std::string_view session_id) const {
     return static_cast<std::size_t>(h % workers_.size());
 }
 
-Worker& WorkerPool::Route(std::string_view session_id) {
+Worker &WorkerPool::Route(std::string_view session_id) {
     std::scoped_lock lk(route_mu_);
     const std::size_t count = workers_.size();
     const std::size_t base = IndexFor(session_id);
     // drain/回收期间顺延到下一个可接受会话的 Worker（§7.4：回收期间新会话路由到其他 Worker）。
     for (std::size_t k = 0; k < count; ++k) {
-        Worker& w = *workers_[(base + k) % count];
+        Worker &w = *workers_[(base + k) % count];
         if (w.accepting_sessions()) return w;
     }
     return *workers_[base];  // 全部 drain（或内联诊断）：保持亲和返回基准
 }
 
-Worker& WorkerPool::At(std::size_t index) { return *workers_.at(index); }
+Worker &WorkerPool::At(std::size_t index) { return *workers_.at(index); }
 
-const Worker& WorkerPool::At(std::size_t index) const { return *workers_.at(index); }
+const Worker &WorkerPool::At(std::size_t index) const { return *workers_.at(index); }
 
-Worker* WorkerPool::AcquireForSession(std::string_view session_id,
-                                      std::uint64_t min_generation) {
+Worker *WorkerPool::AcquireForSession(std::string_view session_id, std::uint64_t min_generation) {
     std::unique_lock lk(route_mu_);
     const std::size_t count = workers_.size();
     const std::size_t base = IndexFor(session_id);
@@ -81,7 +80,7 @@ Worker* WorkerPool::AcquireForSession(std::string_view session_id,
         // 从亲和位置开始探测：可用 = accepting && generation >= min_generation。
         // 探测保证 drain/回收期间不把新会话送到旧 runtime，且不破坏未 drain 时的亲和性。
         for (std::size_t k = 0; k < count; ++k) {
-            Worker* w = workers_[(base + k) % count].get();
+            Worker *w = workers_[(base + k) % count].get();
             if (w->TryAcquireSession(min_generation)) return w;
         }
         // 全部 Worker 正在 drain/重建：等回收完成（Recycle* 会 NotifyRouteWaiters）。
@@ -113,14 +112,14 @@ bool WorkerPool::RecycleAll(std::chrono::milliseconds drain_timeout,
         std::scoped_lock lk(route_mu_);
         if (!started_.load()) return false;
         // 双缓冲切换点：先全部关闭准入，任何新会话都不会再落到旧 runtime（旧会话继续 drain）。
-        for (auto& w : workers_) w->SetAccepting(false);
+        for (auto &w : workers_) w->SetAccepting(false);
     }
     route_cv_.notify_all();
 
     // 全部 Worker 共享一个 drain 截止时间：串行回收不会把总等待放大成 N 倍超时。
     const auto deadline = std::chrono::steady_clock::now() + drain_timeout;
     bool ok = true;
-    for (auto& w : workers_) {
+    for (auto &w : workers_) {
         if (!w->RecycleUntil(deadline, target_generation)) ok = false;
         NotifyRouteWaiters();  // 每个 Worker 重建完成后立即恢复接客（其余仍在 drain）
     }

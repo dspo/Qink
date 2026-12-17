@@ -8,24 +8,23 @@
 #include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
+#include <QGuiApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QGuiApplication>
 #include <QStandardPaths>
 #include <QTimer>
 
 #include "MermaidService.h"
 
-using steer::mermaid::MermaidService;
 using steer::mermaid::diagramKind;
+using steer::mermaid::MermaidService;
 
 namespace {
 
 int g_failures = 0;
 
-void check(bool ok, const QString &what)
-{
+void check(bool ok, const QString &what) {
     if (ok) {
         std::printf("PASS %s\n", qPrintable(what));
     } else {
@@ -65,8 +64,7 @@ const char *kGantt =
     "  section 开发\n"
     "  实现 :a2, after a1, 10d\n";
 
-struct RenderOutcome
-{
+struct RenderOutcome {
     QUrl svgPath;
     int width = 0;
     int height = 0;
@@ -76,8 +74,7 @@ struct RenderOutcome
     QString error;
 };
 
-RenderOutcome runRender(MermaidService *service, const QString &source, bool dark)
-{
+RenderOutcome runRender(MermaidService *service, const QString &source, bool dark) {
     RenderOutcome out;
     QEventLoop loop;
     QObject::connect(service, &MermaidService::rendered, &loop,
@@ -99,16 +96,15 @@ RenderOutcome runRender(MermaidService *service, const QString &source, bool dar
     return out;
 }
 
-} // namespace
+}  // namespace
 
-int main(int argc, char **argv)
-{
+int main(int argc, char **argv) {
     // 宿主度量注入用 QFontMetricsF——需要 QGuiApplication（offscreen）
     QGuiApplication app(argc, argv);
 
     // ctest 间 hermetic：上一次运行的磁盘缓存会让「首次渲染未命中」断言翻车
-    QDir(QStandardPaths::writableLocation(QStandardPaths::CacheLocation)
-         + QStringLiteral("/mermaid"))
+    QDir(QStandardPaths::writableLocation(QStandardPaths::CacheLocation) +
+         QStringLiteral("/mermaid"))
         .removeRecursively();
 
     // ---- 图类型识别 ----
@@ -116,11 +112,11 @@ int main(int argc, char **argv)
           "kind: flowchart → flowchart");
     check(diagramKind(QStringLiteral("graph LR\n A-->B")) == QStringLiteral("flowchart"),
           "kind: graph → flowchart");
-    check(diagramKind(QStringLiteral("%% 注释\nsequenceDiagram\n A->>B: x"))
-              == QStringLiteral("sequence"),
+    check(diagramKind(QStringLiteral("%% 注释\nsequenceDiagram\n A->>B: x")) ==
+              QStringLiteral("sequence"),
           "kind: 注释后的 sequenceDiagram");
-    check(diagramKind(QStringLiteral("---\ntitle: 计划\n---\ngantt\n task :a1"))
-              == QStringLiteral("gantt"),
+    check(diagramKind(QStringLiteral("---\ntitle: 计划\n---\ngantt\n task :a1")) ==
+              QStringLiteral("gantt"),
           "kind: yaml front matter 后的 gantt");
     check(diagramKind(QStringLiteral("classDiagram")) == QStringLiteral("class"),
           "kind: classDiagram");
@@ -135,8 +131,7 @@ int main(int argc, char **argv)
     check(QFileInfo::exists(seq.svgPath.toLocalFile()), "sequence SVG 落盘");
     QFile seqFile(seq.svgPath.toLocalFile());
     QString seqSvg;
-    if (seqFile.open(QIODevice::ReadOnly))
-        seqSvg = QString::fromUtf8(seqFile.readAll());
+    if (seqFile.open(QIODevice::ReadOnly)) seqSvg = QString::fromUtf8(seqFile.readAll());
     check(seqSvg.contains("<svg"), "sequence SVG 含根元素");
     // 扁平化成立：不再有 foreignObject / tspan
     check(!seqSvg.contains("<foreignObject"), "sequence 无 foreignObject 残留");
@@ -147,40 +142,34 @@ int main(int argc, char **argv)
     // dark→light 切换（同一 worker 的 mermaid.initialize/themeFor）不串色。
     check(seqSvg.contains("fill=\"#202024\" stroke=\"#34343c\""),
           "sequence(dark) actor 面为深色 #202024/#34343c");
-    check(seqSvg.contains("fill=\"#e8e8ea\""),
-          "sequence(dark) actor 文本提亮为 #e8e8ea");
-    check(!seqSvg.contains("fill=\"#eaeaea\""),
-          "sequence(dark) 不含浅色 actor 底 #eaeaea");
-    std::printf("PERF sequence render=%.1fms flatten=%.2fms bytes=%lld %dx%d\n",
-                seq.renderMs, seq.flattenMs, static_cast<long long>(seqSvg.size()), seq.width,
-                seq.height);
+    check(seqSvg.contains("fill=\"#e8e8ea\""), "sequence(dark) actor 文本提亮为 #e8e8ea");
+    check(!seqSvg.contains("fill=\"#eaeaea\""), "sequence(dark) 不含浅色 actor 底 #eaeaea");
+    std::printf("PERF sequence render=%.1fms flatten=%.2fms bytes=%lld %dx%d\n", seq.renderMs,
+                seq.flattenMs, static_cast<long long>(seqSvg.size()), seq.width, seq.height);
 
     // ---- class / gantt ----
     const RenderOutcome cls = runRender(service, QString::fromUtf8(kClass), false);
     check(cls.error.isEmpty(), "class 渲染无错误: " + cls.error);
     QFile clsFile(cls.svgPath.toLocalFile());
     QString clsSvg;
-    if (clsFile.open(QIODevice::ReadOnly))
-        clsSvg = QString::fromUtf8(clsFile.readAll());
-    check(!clsSvg.contains("<tspan") && !clsSvg.contains("<foreignObject"),
-          "class 扁平化成立");
+    if (clsFile.open(QIODevice::ReadOnly)) clsSvg = QString::fromUtf8(clsFile.readAll());
+    check(!clsSvg.contains("<tspan") && !clsSvg.contains("<foreignObject"), "class 扁平化成立");
     std::printf("PERF class render=%.1fms flatten=%.2fms bytes=%lld %dx%d\n", cls.renderMs,
                 cls.flattenMs, static_cast<long long>(clsSvg.size()), cls.width, cls.height);
 
     const RenderOutcome gantt = runRender(service, QString::fromUtf8(kGantt), true);
     check(gantt.error.isEmpty(), "gantt 渲染无错误: " + gantt.error);
-    std::printf("PERF gantt render=%.1fms flatten=%.2fms %dx%d\n", gantt.renderMs,
-                gantt.flattenMs, gantt.width, gantt.height);
+    std::printf("PERF gantt render=%.1fms flatten=%.2fms %dx%d\n", gantt.renderMs, gantt.flattenMs,
+                gantt.width, gantt.height);
 
     // dy 居中补偿后：nodeLabel 文本基线应有非平凡 y 值（拍平产物）
     //（sequence 不含 node 组；用 flowchart-dark 走服务路径验证 centerNodeLabels）
-    const RenderOutcome flow =
-        runRender(service, QStringLiteral("flowchart TD\n  A[开始] --> B{通过?}\n  B -->|是| C"), true);
+    const RenderOutcome flow = runRender(
+        service, QStringLiteral("flowchart TD\n  A[开始] --> B{通过?}\n  B -->|是| C"), true);
     check(flow.error.isEmpty(), "服务路径 flowchart(dark) 无错误: " + flow.error);
     QFile flowFile(flow.svgPath.toLocalFile());
     QString flowSvg;
-    if (flowFile.open(QIODevice::ReadOnly))
-        flowSvg = QString::fromUtf8(flowFile.readAll());
+    if (flowFile.open(QIODevice::ReadOnly)) flowSvg = QString::fromUtf8(flowFile.readAll());
     check(flowSvg.contains("<text"), "flow 服务 SVG 有 text");
     std::printf("PERF flow render=%.1fms flatten=%.2fms %dx%d\n", flow.renderMs, flow.flattenMs,
                 flow.width, flow.height);
@@ -195,16 +184,15 @@ int main(int argc, char **argv)
     check(seq3.error.isEmpty(), "sequence(light) 渲染无错误: " + seq3.error);
     QFile seq3File(seq3.svgPath.toLocalFile());
     QString seq3Svg;
-    if (seq3File.open(QIODevice::ReadOnly))
-        seq3Svg = QString::fromUtf8(seq3File.readAll());
+    if (seq3File.open(QIODevice::ReadOnly)) seq3Svg = QString::fromUtf8(seq3File.readAll());
     check(seq3Svg.contains("<svg"), "sequence(light) SVG 含根元素");
     // light 态必须回到默认浅色主题（actor 面 #eaeaea/#666、文本默认黑色）；
     // 深色板残留任一颜色即意味着 themeFor(dark=false) 未把 dark 的
     // themeVariables/themeCSS 清干净（issues-1209 issue_7 的病症）。
     check(seq3Svg.contains("fill=\"#eaeaea\" stroke=\"#666\""),
           "sequence(light) actor 面为浅色 #eaeaea/#666（暗→亮不串色）");
-    check(!seq3Svg.contains("#202024") && !seq3Svg.contains("#34343c")
-              && !seq3Svg.contains("#e8e8ea"),
+    check(!seq3Svg.contains("#202024") && !seq3Svg.contains("#34343c") &&
+              !seq3Svg.contains("#e8e8ea"),
           "sequence(light) 无深色板残留（#202024/#34343c/#e8e8ea）");
     check(!seq3Svg.contains("<foreignObject") && !seq3Svg.contains("<tspan"),
           "sequence(light) 扁平化成立");
@@ -215,23 +203,22 @@ int main(int argc, char **argv)
     check(seq4.error.isEmpty(), "sequence(light→dark) 渲染无错误: " + seq4.error);
     QFile seq4File(seq4.svgPath.toLocalFile());
     QString seq4Svg;
-    if (seq4File.open(QIODevice::ReadOnly))
-        seq4Svg = QString::fromUtf8(seq4File.readAll());
-    check(seq4Svg.contains("fill=\"#202024\" stroke=\"#34343c\"")
-              && seq4Svg.contains("fill=\"#e8e8ea\""),
+    if (seq4File.open(QIODevice::ReadOnly)) seq4Svg = QString::fromUtf8(seq4File.readAll());
+    check(seq4Svg.contains("fill=\"#202024\" stroke=\"#34343c\"") &&
+              seq4Svg.contains("fill=\"#e8e8ea\""),
           "sequence(light→dark) actor 面/文本回到深色板（亮→暗不串色）");
-    check(!seq4Svg.contains("fill=\"#eaeaea\""),
-          "sequence(light→dark) 不含浅色 actor 底 #eaeaea");
+    check(!seq4Svg.contains("fill=\"#eaeaea\""), "sequence(light→dark) 不含浅色 actor 底 #eaeaea");
 
     // ---- 失败降级错误路径 ----
-    const RenderOutcome bad = runRender(service, QStringLiteral("flowchart TD\n  A[坏 --> ???"), true);
+    const RenderOutcome bad =
+        runRender(service, QStringLiteral("flowchart TD\n  A[坏 --> ???"), true);
     check(!bad.error.isEmpty(), "坏源返回错误: " + bad.error);
 
     // ---- initMs 性能 ----
     std::printf("PERF init=%.1fms\n", service->initMs());
 
-    const QString cacheRoot = QStandardPaths::writableLocation(QStandardPaths::CacheLocation)
-        + QStringLiteral("/mermaid");
+    const QString cacheRoot = QStandardPaths::writableLocation(QStandardPaths::CacheLocation) +
+                              QStringLiteral("/mermaid");
     std::printf("INFO cache root: %s\n", qPrintable(cacheRoot));
 
     delete service;

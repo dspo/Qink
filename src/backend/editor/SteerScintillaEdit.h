@@ -41,15 +41,14 @@
 // 焦点指示，无焦点描边（描边属 QML 包装面）。
 #pragma once
 
-#include <memory>
-
-#include <QQuickPaintedItem>
-#include <QRectF>
 #include <QElapsedTimer>
 #include <QImage>
 #include <QMetaObject>
 #include <QMutex>
+#include <QQuickPaintedItem>
+#include <QRectF>
 #include <QTimer>
+#include <memory>
 
 class QWidget;
 class ScintillaEditBase;
@@ -63,8 +62,8 @@ class SteerScintillaEdit : public QQuickPaintedItem {
     // QML_ELEMENT 叶子类型新属性一律 FINAL（防 QML 侧遮蔽；M-4，仓库先例
     // ThinkingLink.effort / MermaidService 同款）
     Q_PROPERTY(QString text READ text WRITE setText NOTIFY textChanged FINAL)
-    Q_PROPERTY(int cursorPosition READ cursorPosition WRITE setCursorPosition
-        NOTIFY cursorPositionChanged FINAL)
+    Q_PROPERTY(int cursorPosition READ cursorPosition WRITE setCursorPosition NOTIFY
+                   cursorPositionChanged FINAL)
     Q_PROPERTY(bool composing READ composing NOTIFY composingChanged FINAL)
     // QQuickTextEdit 同口径别名（SuggestWidget IME 守卫等 TextEdit 契约消费面
     // 直读 inputMethodComposing；与 composing 同一真源）
@@ -76,11 +75,10 @@ class SteerScintillaEdit : public QQuickPaintedItem {
     // 软换行不计，长段中文会只露一行）
     Q_PROPERTY(int displayLineCount READ displayLineCount NOTIFY displayLineCountChanged FINAL)
     // 字体族/字号/行高倍数（QML 面绑 Theme.monoFont 与原型 14/1.5）
-    Q_PROPERTY(QString fontFamily READ fontFamily WRITE setFontFamily
-        NOTIFY fontFamilyChanged FINAL)
+    Q_PROPERTY(
+        QString fontFamily READ fontFamily WRITE setFontFamily NOTIFY fontFamilyChanged FINAL)
     Q_PROPERTY(int fontSize READ fontSize WRITE setFontSize NOTIFY fontSizeChanged FINAL)
-    Q_PROPERTY(qreal lineHeight READ lineHeight WRITE setLineHeight
-        NOTIFY lineHeightChanged FINAL)
+    Q_PROPERTY(qreal lineHeight READ lineHeight WRITE setLineHeight NOTIFY lineHeightChanged FINAL)
 
 public:
     explicit SteerScintillaEdit(QQuickItem *parent = nullptr);
@@ -159,7 +157,7 @@ public:
 
     // ---- 主题映射（Theme.dark 切换全量重发；不渐变不插值）----
     Q_INVOKABLE void applyTheme(const QColor &foreground, const QColor &background,
-        const QColor &caret, const QColor &selectionBackground);
+                                const QColor &caret, const QColor &selectionBackground);
 
     // ---- QQuickPaintedItem / QQuickItem 事件转发面 ----
     void paint(QPainter *painter) override;
@@ -206,11 +204,12 @@ private:
     // 文档 UTF-8 字节位 ↔ UTF-16 code unit 索引（QML 契约口径）
     int utf16LengthToDocPosition(int utf16Index) const;
     int docPositionToUtf16Length(int docPosition) const;
-    void refreshTransient(); // 光标矩形/文本脏位 → 属性信号 + 重绘请求
-    void refreshDisplayLineCount(); // displayLineCount 重算 + 变更信号门控
-    bool applyEditShortcut(QKeyEvent *event); // 标准编辑快捷键 → SCI_* 映射
-    void applyTypographicDefaults(); // 字号/行高/等宽落地（SCI_STYLESET*）
-    void forwardEvent(QEvent *event); // 原对象直送 ScintillaEditBase（仅 IME 路径克隆，见 inputMethodEvent）
+    void refreshTransient();                   // 光标矩形/文本脏位 → 属性信号 + 重绘请求
+    void refreshDisplayLineCount();            // displayLineCount 重算 + 变更信号门控
+    bool applyEditShortcut(QKeyEvent *event);  // 标准编辑快捷键 → SCI_* 映射
+    void applyTypographicDefaults();           // 字号/行高/等宽落地（SCI_STYLESET*）
+    void forwardEvent(
+        QEvent *event);  // 原对象直送 ScintillaEditBase（仅 IME 路径克隆，见 inputMethodEvent）
     // GUI 线程光栅生产（updatePolish 相位）：editor → m_raster 全量重画。
     // 重绘请求一律经 requestRepaint 成对 polish+update，同帧合并防忙环
     void renderRaster();
@@ -221,7 +220,7 @@ private:
     //（几何变化/挂窗/dpr 变化点重算；2x retina 下纹理 2x，renderRaster 按
     // 同密度做 widget render 目标矩形换算）
     void syncCanvasDensity();
-    void updateBlinkTimer(); // caret 节拍器只在可见且聚焦时跑（itemChange 驱动启停）
+    void updateBlinkTimer();  // caret 节拍器只在可见且聚焦时跑（itemChange 驱动启停）
     qreal windowDpr() const;
 
     // 永不显示的宿主（ScintillaEditBase 的 widget 父链，RAII 收养）
@@ -230,17 +229,17 @@ private:
 
     bool m_composing = false;
     QRectF m_cursorRectangle;
-    QPointF m_lastMouseLocalPos; // 最近转发鼠标的 item 本地坐标（ungrabMouse 合成 release 落点）
-    int m_cursorPosition = 0; // cursorPositionChanged 真值门控（I-3 消滚动/重绘噪声）
+    QPointF m_lastMouseLocalPos;  // 最近转发鼠标的 item 本地坐标（ungrabMouse 合成 release 落点）
+    int m_cursorPosition = 0;     // cursorPositionChanged 真值门控（I-3 消滚动/重绘噪声）
     int m_lineCount = 1;
-    int m_displayLineCount = 1; // displayLineCountChanged 真值门控缓存
-    bool m_batchEdit = false; // 批编辑操作面期间屏蔽 modified 回声双发（nit7）
-    bool m_wrapDirtyText = false; // 文本/预编辑变更 → refreshTransient 即刻重算
+    int m_displayLineCount = 1;    // displayLineCountChanged 真值门控缓存
+    bool m_batchEdit = false;      // 批编辑操作面期间屏蔽 modified 回声双发（nit7）
+    bool m_wrapDirtyText = false;  // 文本/预编辑变更 → refreshTransient 即刻重算
     QString m_fontFamily;
     int m_fontSize = 14;
     qreal m_lineHeight = 1.5;
-    QImage m_raster; // GUI 线程生产的光栅；与 paint 的换手经 m_rasterMutex
-    QMutex m_rasterMutex; // 光栅句柄换手锁（GUI lock 内 move 入 / paint lock 内拷贝出）
-    QMetaObject::Connection m_dprWatch; // 挂窗后的 screenChanged 观察线
+    QImage m_raster;       // GUI 线程生产的光栅；与 paint 的换手经 m_rasterMutex
+    QMutex m_rasterMutex;  // 光栅句柄换手锁（GUI lock 内 move 入 / paint lock 内拷贝出）
+    QMetaObject::Connection m_dprWatch;  // 挂窗后的 screenChanged 观察线
     QTimer m_blinkTimer;
 };

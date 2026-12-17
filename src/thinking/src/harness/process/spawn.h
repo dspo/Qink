@@ -9,7 +9,6 @@
 #pragma once
 
 #include <sys/types.h>
-#include "harness/boundary/ffi.h"
 
 #include <chrono>
 #include <cstddef>
@@ -20,6 +19,8 @@
 #include <string>
 #include <string_view>
 
+#include "harness/boundary/ffi.h"
+
 namespace harness::process {
 
 // spawn 选项：cwd 空 = 继承进程 cwd。
@@ -29,16 +30,17 @@ struct SpawnOptions {
 
 class SpawnedProcess {
     struct Impl;
+
 public:
-    SpawnedProcess(const SpawnedProcess&) = delete;
-    SpawnedProcess& operator=(const SpawnedProcess&) = delete;
+    SpawnedProcess(const SpawnedProcess &) = delete;
+    SpawnedProcess &operator=(const SpawnedProcess &) = delete;
     // 兜底收尾：Kill + reap + 关闭 stdin（正常路径已显式收尾，此处幂等）。
     ~SpawnedProcess();
 
     // 运行 /bin/sh -c <command>：fork + setsid + stdin/stdout 管道。cwd 不是目录 /
     // pipe / fork / 设置非阻塞失败 → expected 错误（不产子进程或已回收，无残留）。
     [[nodiscard]] static std::expected<std::shared_ptr<SpawnedProcess>, std::string> Spawn(
-        const std::string& command, const SpawnOptions& options = {});
+        const std::string &command, const SpawnOptions &options = {});
 
     [[nodiscard]] pid_t pid() const;
 

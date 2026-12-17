@@ -15,7 +15,7 @@
 //      STEER_DEV_MENU=1，构造时读一次）与 devSurfaces（runtime.devOnly 应用的
 //      surface，声明序，含可选 title/glyph）
 // 验证：ctest -R app_registry 或 ./build/app_registry_test
-#include "host/AppRegistry.h"
+#include <QtQml/qqml.h>
 
 #include <QCoreApplication>
 #include <QFile>
@@ -23,14 +23,14 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QQmlEngine>
-#include <QtQml/qqml.h>
-
 #include <cstdio>
 #include <optional>
 
+#include "host/AppRegistry.h"
+
 using steer::host::AppRegistry;
-using steer::host::ManifestData;
 using steer::host::devSurfaces;
+using steer::host::ManifestData;
 using steer::host::parseManifests;
 
 namespace {
@@ -38,8 +38,7 @@ namespace {
 int s_failures = 0;
 QStringList s_warnings;
 
-void check(bool ok, const QString &what)
-{
+void check(bool ok, const QString &what) {
     if (ok) {
         qDebug().noquote() << "PASS" << what;
     } else {
@@ -49,59 +48,55 @@ void check(bool ok, const QString &what)
 }
 
 // 收集 qWarning（fail-safe 必须告警）；其余级别原样转 stderr
-void messageHandler(QtMsgType type, const QMessageLogContext &, const QString &msg)
-{
-    if (type == QtWarningMsg)
-        s_warnings << msg;
+void messageHandler(QtMsgType type, const QMessageLogContext &, const QString &msg) {
+    if (type == QtWarningMsg) s_warnings << msg;
     fprintf(stderr, "%s\n", msg.toUtf8().constData());
 }
 
 // 最小合法应用（fail-safe 夹具的变异基底）
-QJsonObject goodApp(const QString &id = QStringLiteral("good"), const QString &kind = QStringLiteral("goodkind"))
-{
-    return QJsonObject {
+QJsonObject goodApp(const QString &id = QStringLiteral("good"),
+                    const QString &kind = QStringLiteral("goodkind")) {
+    return QJsonObject{
         {QStringLiteral("schemaVersion"), 1},
         {QStringLiteral("id"), id},
         {QStringLiteral("version"), QStringLiteral("0.0.1")},
-        {QStringLiteral("surfaces"), QJsonArray { QJsonObject {
-            {QStringLiteral("kind"), kind},
-            {QStringLiteral("hosting"), QStringLiteral("qml")},
-            {QStringLiteral("restore"), QStringLiteral("auto")},
-            {QStringLiteral("termination"), QStringLiteral("immediate")},
-            {QStringLiteral("graceMs"), 0},
-        } } },
-        {QStringLiteral("capabilities"), QJsonArray {}},
+        {QStringLiteral("surfaces"),
+         QJsonArray{QJsonObject{
+             {QStringLiteral("kind"), kind},
+             {QStringLiteral("hosting"), QStringLiteral("qml")},
+             {QStringLiteral("restore"), QStringLiteral("auto")},
+             {QStringLiteral("termination"), QStringLiteral("immediate")},
+             {QStringLiteral("graceMs"), 0},
+         }}},
+        {QStringLiteral("capabilities"), QJsonArray{}},
     };
 }
 
-QByteArray aggregate(const QJsonArray &apps)
-{
-    return QJsonDocument(QJsonObject {
-        {QStringLiteral("schemaVersion"), 1},
-        {QStringLiteral("apps"), apps},
-    }).toJson(QJsonDocument::Compact);
+QByteArray aggregate(const QJsonArray &apps) {
+    return QJsonDocument(QJsonObject{
+                             {QStringLiteral("schemaVersion"), 1},
+                             {QStringLiteral("apps"), apps},
+                         })
+        .toJson(QJsonDocument::Compact);
 }
 
 // 单份应用变异后聚合：坏应用 + 好应用同锅，验证「禁用坏的、保住好的」
-ManifestData parseWithBad(const QJsonObject &bad)
-{
+ManifestData parseWithBad(const QJsonObject &bad) {
     s_warnings.clear();
-    return parseManifests(aggregate(QJsonArray { bad, goodApp() }));
+    return parseManifests(aggregate(QJsonArray{bad, goodApp()}));
 }
 
-void checkBadAppDisabled(const QJsonObject &bad, const QString &what)
-{
+void checkBadAppDisabled(const QJsonObject &bad, const QString &what) {
     const ManifestData data = parseWithBad(bad);
-    check(data.apps.size() == 1 && data.surfaceByKind.contains(QStringLiteral("goodkind"))
-              && !data.surfaceByKind.contains(QStringLiteral("badkind")),
+    check(data.apps.size() == 1 && data.surfaceByKind.contains(QStringLiteral("goodkind")) &&
+              !data.surfaceByKind.contains(QStringLiteral("badkind")),
           what + QStringLiteral("：坏应用禁用、好应用存活"));
     check(!s_warnings.isEmpty(), what + QStringLiteral("：伴随 qWarning"));
 }
 
 // 合法 sidecar runtime（新字段齐备的基线：fail-safe 夹具的变异基底）
-QJsonObject goodSidecar()
-{
-    return QJsonObject {
+QJsonObject goodSidecar() {
+    return QJsonObject{
         {QStringLiteral("type"), QStringLiteral("sidecar")},
         {QStringLiteral("binary"), QStringLiteral("zu")},
         {QStringLiteral("distDir"), QStringLiteral("pi-harness/dist")},
@@ -112,8 +107,7 @@ QJsonObject goodSidecar()
 }
 
 // 坏应用挂上给定 runtime 后走「禁用坏的、保住好的」
-void checkSidecarRuntimeDisabled(const QJsonObject &runtime, const QString &what)
-{
+void checkSidecarRuntimeDisabled(const QJsonObject &runtime, const QString &what) {
     QJsonObject bad = goodApp(QStringLiteral("bad"), QStringLiteral("badkind"));
     bad.insert(QStringLiteral("runtime"), runtime);
     checkBadAppDisabled(bad, what);
@@ -124,23 +118,19 @@ void checkSidecarRuntimeDisabled(const QJsonObject &runtime, const QString &what
 void checkSpec(const AppRegistry &reg, const QString &kind, const QString &hosting,
                const QString &restore, const QString &termination, double graceMs,
                const QString &title, const QString &glyph, const QString &appId,
-               std::optional<bool> readOnly = std::nullopt)
-{
+               std::optional<bool> readOnly = std::nullopt) {
     const QVariantMap spec = reg.surfaceSpec(kind);
-    int expectedKeys = 6; // kind/hosting/restore/termination/graceMs/appId
-    if (!title.isNull())
-        ++expectedKeys;
-    if (!glyph.isNull())
-        ++expectedKeys;
-    if (readOnly.has_value())
-        ++expectedKeys;
-    bool ok = spec.size() == expectedKeys
-        && spec.value(QStringLiteral("kind")).toString() == kind
-        && spec.value(QStringLiteral("hosting")).toString() == hosting
-        && spec.value(QStringLiteral("restore")).toString() == restore
-        && spec.value(QStringLiteral("termination")).toString() == termination
-        && spec.value(QStringLiteral("graceMs")).toDouble() == graceMs
-        && spec.value(QStringLiteral("appId")).toString() == appId;
+    int expectedKeys = 6;  // kind/hosting/restore/termination/graceMs/appId
+    if (!title.isNull()) ++expectedKeys;
+    if (!glyph.isNull()) ++expectedKeys;
+    if (readOnly.has_value()) ++expectedKeys;
+    bool ok = spec.size() == expectedKeys &&
+              spec.value(QStringLiteral("kind")).toString() == kind &&
+              spec.value(QStringLiteral("hosting")).toString() == hosting &&
+              spec.value(QStringLiteral("restore")).toString() == restore &&
+              spec.value(QStringLiteral("termination")).toString() == termination &&
+              spec.value(QStringLiteral("graceMs")).toDouble() == graceMs &&
+              spec.value(QStringLiteral("appId")).toString() == appId;
     if (!title.isNull())
         ok = ok && spec.value(QStringLiteral("title")).toString() == title;
     else
@@ -157,10 +147,9 @@ void checkSpec(const AppRegistry &reg, const QString &kind, const QString &hosti
     check(ok, QStringLiteral("surfaceSpec(%1) golden 逐字段").arg(kind));
 }
 
-} // namespace
+}  // namespace
 
-int main(int argc, char *argv[])
-{
+int main(int argc, char *argv[]) {
     QCoreApplication app(argc, argv);
     qInstallMessageHandler(messageHandler);
 
@@ -179,8 +168,8 @@ int main(int argc, char *argv[])
               QStringLiteral("pi"));
     // 子代理只读页签：readOnly 在场（terminal 等其余 kind 必须缺席，逐条经 checkSpec）
     checkSpec(reg, QStringLiteral("subsession"), QStringLiteral("web-app"), QStringLiteral("never"),
-              QStringLiteral("graceful"), 2000, QStringLiteral("子代理会话"), QStringLiteral("branch"),
-              QStringLiteral("pi"), std::optional<bool>(true));
+              QStringLiteral("graceful"), 2000, QStringLiteral("子代理会话"),
+              QStringLiteral("branch"), QStringLiteral("pi"), std::optional<bool>(true));
     checkSpec(reg, QStringLiteral("terminal"), QStringLiteral("qml"), QStringLiteral("never"),
               QStringLiteral("graceful"), 5000, QStringLiteral("终端"), QStringLiteral("terminal"),
               QStringLiteral("terminal"));
@@ -190,12 +179,13 @@ int main(int argc, char *argv[])
 
     // 未知 kind 兜底：逐字等于现 SheetRegistry.qml default 分支（5 键，无 title/glyph/appId）
     const QVariantMap fallback = reg.surfaceSpec(QStringLiteral("no-such-kind"));
-    check(fallback.size() == 5
-              && fallback.value(QStringLiteral("kind")).toString() == QStringLiteral("no-such-kind")
-              && fallback.value(QStringLiteral("hosting")).toString() == QStringLiteral("qml")
-              && fallback.value(QStringLiteral("restore")).toString() == QStringLiteral("manual")
-              && fallback.value(QStringLiteral("termination")).toString() == QStringLiteral("immediate")
-              && fallback.value(QStringLiteral("graceMs")).toInt() == 0,
+    check(fallback.size() == 5 &&
+              fallback.value(QStringLiteral("kind")).toString() == QStringLiteral("no-such-kind") &&
+              fallback.value(QStringLiteral("hosting")).toString() == QStringLiteral("qml") &&
+              fallback.value(QStringLiteral("restore")).toString() == QStringLiteral("manual") &&
+              fallback.value(QStringLiteral("termination")).toString() ==
+                  QStringLiteral("immediate") &&
+              fallback.value(QStringLiteral("graceMs")).toInt() == 0,
           QStringLiteral("未知 kind 兜底逐字等于 SheetRegistry default 分支"));
 
     // ---- 1b. 对 qrc 原始 manifests.json 逐字段交叉核对（映射不漂移）----
@@ -210,7 +200,8 @@ int main(int argc, char *argv[])
         const QString appId = a.value(QStringLiteral("id")).toString();
         for (const auto &sv : a.value(QStringLiteral("surfaces")).toArray()) {
             const QJsonObject surface = sv.toObject();
-            const QVariantMap spec = reg.surfaceSpec(surface.value(QStringLiteral("kind")).toString());
+            const QVariantMap spec =
+                reg.surfaceSpec(surface.value(QStringLiteral("kind")).toString());
             ++crossChecked;
             for (auto it = surface.begin(); it != surface.end(); ++it) {
                 if (spec.value(it.key()) != it.value().toVariant()) {
@@ -218,8 +209,7 @@ int main(int argc, char *argv[])
                     qDebug().noquote() << "  cross mismatch:" << appId << it.key();
                 }
             }
-            if (spec.value(QStringLiteral("appId")).toString() != appId)
-                crossOk = false;
+            if (spec.value(QStringLiteral("appId")).toString() != appId) crossOk = false;
         }
     }
     check(crossChecked == 7 && crossOk, QStringLiteral("7 kind 对 qrc JSON 逐字段交叉核对"));
@@ -227,19 +217,29 @@ int main(int argc, char *argv[])
     // ---- 3. app()/apps()/settingsSections()/metricDecls() ----
     const QVariantList apps = reg.apps();
     check(apps.size() == 6, QStringLiteral("apps() 共 6 应用"));
-    check(reg.app(QStringLiteral("pi")).value(QStringLiteral("runtime")).toMap()
-                  .value(QStringLiteral("type")).toString() == QStringLiteral("sidecar"),
+    check(reg.app(QStringLiteral("pi"))
+                  .value(QStringLiteral("runtime"))
+                  .toMap()
+                  .value(QStringLiteral("type"))
+                  .toString() == QStringLiteral("sidecar"),
           QStringLiteral("app(pi).runtime.type == sidecar"));
     check(reg.app(QStringLiteral("mermaid")).value(QStringLiteral("surfaces")).toList().isEmpty(),
           QStringLiteral("app(mermaid).surfaces 为空（无 surface 的 runtime 锚点）"));
-    check(reg.app(QStringLiteral("no-such-app")).isEmpty(), QStringLiteral("未知 appId 返回空 map"));
+    check(reg.app(QStringLiteral("no-such-app")).isEmpty(),
+          QStringLiteral("未知 appId 返回空 map"));
     // web-app 入口：Pi 迁移 qink-plugin-shell 后通用 WebAppSheet 按 manifest 取 url；
     // 没有 web-app surface 的应用不声明（不凭空出现）
-    check(reg.app(QStringLiteral("pi")).value(QStringLiteral("webApp")).toMap()
-                  .value(QStringLiteral("entry")).toString() == QStringLiteral("qrc:///steer/pi-app/index.html"),
+    check(reg.app(QStringLiteral("pi"))
+                  .value(QStringLiteral("webApp"))
+                  .toMap()
+                  .value(QStringLiteral("entry"))
+                  .toString() == QStringLiteral("qrc:///steer/pi-app/index.html"),
           QStringLiteral("app(pi).webApp.entry == pi-app 入口"));
-    check(reg.app(QStringLiteral("codespace")).value(QStringLiteral("webApp")).toMap()
-                  .value(QStringLiteral("entry")).toString() == QStringLiteral("qrc:///steer/codespace-app/index.html"),
+    check(reg.app(QStringLiteral("codespace"))
+                  .value(QStringLiteral("webApp"))
+                  .toMap()
+                  .value(QStringLiteral("entry"))
+                  .toString() == QStringLiteral("qrc:///steer/codespace-app/index.html"),
           QStringLiteral("app(codespace).webApp.entry == codespace-app 入口"));
     check(!reg.app(QStringLiteral("terminal")).contains(QStringLiteral("webApp")),
           QStringLiteral("app(terminal) 无 webApp（可选键缺席不凭空出现）"));
@@ -257,15 +257,12 @@ int main(int argc, char *argv[])
         const QVariantMap candidate = entry.toMap();
         const QString appId = candidate.value(QStringLiteral("appId")).toString();
         sectionAppIds << appId;
-        if (appId == QStringLiteral("pi"))
-            section = candidate;
-        if (appId == QStringLiteral("host"))
-            hostSection = candidate;
-        if (appId == QStringLiteral("terminal"))
-            terminalSection = candidate;
+        if (appId == QStringLiteral("pi")) section = candidate;
+        if (appId == QStringLiteral("host")) hostSection = candidate;
+        if (appId == QStringLiteral("terminal")) terminalSection = candidate;
     }
     check(sectionAppIds == QStringList({QStringLiteral("host"), QStringLiteral("browser"),
-                                           QStringLiteral("pi"), QStringLiteral("terminal")}),
+                                        QStringLiteral("pi"), QStringLiteral("terminal")}),
           QStringLiteral("分区 appId 集合 == host + browser + pi + terminal"));
     {
         const QVariantList fields = terminalSection.value(QStringLiteral("fields")).toList();
@@ -273,14 +270,16 @@ int main(int argc, char *argv[])
         QStringList enumIds;
         for (const QVariant &v : marks.value(QStringLiteral("enumValues")).toList())
             enumIds << v.toMap().value(QStringLiteral("value")).toString();
-        check(terminalSection.value(QStringLiteral("id")).toString() == QStringLiteral("terminal")
-                && fields.size() == 1 && marks.value(QStringLiteral("key")).toString() == QStringLiteral("marks")
-                && marks.value(QStringLiteral("type")).toString() == QStringLiteral("string-set")
-                && marks.value(QStringLiteral("default")).toList().isEmpty()
-                && enumIds == QStringList({QStringLiteral("pwsh"), QStringLiteral("powershell"),
-                                              QStringLiteral("cmd"), QStringLiteral("gitbash"),
-                                              QStringLiteral("wsl")}),
-              QStringLiteral("terminal 分区只含 terminal.marks string-set（5 壳枚举，默认空）"));
+        check(
+            terminalSection.value(QStringLiteral("id")).toString() == QStringLiteral("terminal") &&
+                fields.size() == 1 &&
+                marks.value(QStringLiteral("key")).toString() == QStringLiteral("marks") &&
+                marks.value(QStringLiteral("type")).toString() == QStringLiteral("string-set") &&
+                marks.value(QStringLiteral("default")).toList().isEmpty() &&
+                enumIds == QStringList({QStringLiteral("pwsh"), QStringLiteral("powershell"),
+                                        QStringLiteral("cmd"), QStringLiteral("gitbash"),
+                                        QStringLiteral("wsl")}),
+            QStringLiteral("terminal 分区只含 terminal.marks string-set（5 壳枚举，默认空）"));
     }
     const QVariantList hostFields = hostSection.value(QStringLiteral("fields")).toList();
     const QVariantMap appearance = hostFields.value(0).toMap();
@@ -289,31 +288,35 @@ int main(int argc, char *argv[])
     QStringList appearanceValues;
     for (const QVariant &entry : appearance.value(QStringLiteral("enumValues")).toList())
         appearanceValues << entry.toMap().value(QStringLiteral("value")).toString();
-    check(hostSection.value(QStringLiteral("id")).toString() == QStringLiteral("appearance")
-              && hostFields.size() == 1
-              && appearance.value(QStringLiteral("key")).toString() == QStringLiteral("appearance")
-              && appearance.value(QStringLiteral("type")).toString() == QStringLiteral("enum")
-              && appearance.value(QStringLiteral("default")).toString() == QStringLiteral("system")
-              && appearanceValues == QStringList({QStringLiteral("light"), QStringLiteral("dark"), QStringLiteral("system")}),
-          QStringLiteral("host 外观分区声明（enum 值域内容与顺序 == light/dark/system，default system）"));
-    check(section.value(QStringLiteral("appId")).toString() == QStringLiteral("pi")
-              && section.value(QStringLiteral("id")).toString() == QStringLiteral("pi")
-              && section.value(QStringLiteral("title")).toString() == QStringLiteral("Pi 会话")
-              && section.value(QStringLiteral("fields")).toList().size() == 1,
+    check(hostSection.value(QStringLiteral("id")).toString() == QStringLiteral("appearance") &&
+              hostFields.size() == 1 &&
+              appearance.value(QStringLiteral("key")).toString() == QStringLiteral("appearance") &&
+              appearance.value(QStringLiteral("type")).toString() == QStringLiteral("enum") &&
+              appearance.value(QStringLiteral("default")).toString() == QStringLiteral("system") &&
+              appearanceValues == QStringList({QStringLiteral("light"), QStringLiteral("dark"),
+                                               QStringLiteral("system")}),
+          QStringLiteral(
+              "host 外观分区声明（enum 值域内容与顺序 == light/dark/system，default system）"));
+    check(section.value(QStringLiteral("appId")).toString() == QStringLiteral("pi") &&
+              section.value(QStringLiteral("id")).toString() == QStringLiteral("pi") &&
+              section.value(QStringLiteral("title")).toString() == QStringLiteral("Pi 会话") &&
+              section.value(QStringLiteral("fields")).toList().size() == 1,
           QStringLiteral("pi 分区声明含 appId/id/title/fields"));
     const QVariantMap field = section.value(QStringLiteral("fields")).toList().value(0).toMap();
-    check(field.value(QStringLiteral("key")).toString() == QStringLiteral("disabledExtensions")
-              && field.value(QStringLiteral("type")).toString() == QStringLiteral("string-set")
-              && field.value(QStringLiteral("topLevel")).toBool(),
+    check(field.value(QStringLiteral("key")).toString() == QStringLiteral("disabledExtensions") &&
+              field.value(QStringLiteral("type")).toString() == QStringLiteral("string-set") &&
+              field.value(QStringLiteral("topLevel")).toBool(),
           QStringLiteral("disabledExtensions 字段声明（string-set/topLevel）"));
 
     const QVariantList metrics = reg.metricDecls(QStringLiteral("pi"));
     check(metrics.size() == 5, QStringLiteral("metricDecls(pi) 共 5 条"));
-    check(metrics.value(0).toMap().value(QStringLiteral("name")).toString() == QStringLiteral("steer_sessions_active")
-              && metrics.value(0).toMap().value(QStringLiteral("kind")).toString() == QStringLiteral("gauge"),
+    check(metrics.value(0).toMap().value(QStringLiteral("name")).toString() ==
+                  QStringLiteral("steer_sessions_active") &&
+              metrics.value(0).toMap().value(QStringLiteral("kind")).toString() ==
+                  QStringLiteral("gauge"),
           QStringLiteral("首条 metric：steer_sessions_active gauge"));
-    check(reg.metricDecls(QStringLiteral("browser")).isEmpty()
-              && reg.metricDecls(QStringLiteral("no-such-app")).isEmpty(),
+    check(reg.metricDecls(QStringLiteral("browser")).isEmpty() &&
+              reg.metricDecls(QStringLiteral("no-such-app")).isEmpty(),
           QStringLiteral("无声明/未知 appId 的 metricDecls 为空"));
 
     // ---- 3b. 开发态入口：devMenu 门 + devSurfaces 清单 ----
@@ -345,9 +348,10 @@ int main(int argc, char *argv[])
     for (const QByteArray &broken : brokenWholes) {
         s_warnings.clear();
         const ManifestData data = parseManifests(broken);
-        check(data.apps.isEmpty() && data.surfaceByKind.isEmpty() && data.settingsSections.isEmpty()
-                  && !s_warnings.isEmpty(),
-              QStringLiteral("整体非法 → 空注册表 + qWarning（%1…）").arg(QString::fromUtf8(broken.left(24))));
+        check(data.apps.isEmpty() && data.surfaceByKind.isEmpty() &&
+                  data.settingsSections.isEmpty() && !s_warnings.isEmpty(),
+              QStringLiteral("整体非法 → 空注册表 + qWarning（%1…）")
+                  .arg(QString::fromUtf8(broken.left(24))));
     }
 
     // 单份应用非法 → 禁用 + qWarning，好应用存活
@@ -364,7 +368,7 @@ int main(int argc, char *argv[])
     checkBadAppDisabled(bad, QStringLiteral("surfaces 类型错"));
 
     bad = goodApp(QStringLiteral("bad"), QStringLiteral("badkind"));
-    bad.insert(QStringLiteral("capabilities"), QJsonObject {});
+    bad.insert(QStringLiteral("capabilities"), QJsonObject{});
     checkBadAppDisabled(bad, QStringLiteral("capabilities 类型错"));
 
     bad = goodApp(QStringLiteral("bad"), QStringLiteral("badkind"));
@@ -372,11 +376,12 @@ int main(int argc, char *argv[])
     checkBadAppDisabled(bad, QStringLiteral("runtime 类型错"));
 
     bad = goodApp(QStringLiteral("bad"), QStringLiteral("badkind"));
-    bad.insert(QStringLiteral("runtime"), QJsonObject { {QStringLiteral("type"), QStringLiteral("wasm")} });
+    bad.insert(QStringLiteral("runtime"),
+               QJsonObject{{QStringLiteral("type"), QStringLiteral("wasm")}});
     checkBadAppDisabled(bad, QStringLiteral("runtime type 非法"));
 
     bad = goodApp(QStringLiteral("bad"), QStringLiteral("badkind"));
-    bad.insert(QStringLiteral("settings"), QJsonArray {});
+    bad.insert(QStringLiteral("settings"), QJsonArray{});
     checkBadAppDisabled(bad, QStringLiteral("settings 类型错"));
 
     bad = goodApp(QStringLiteral("bad"), QStringLiteral("badkind"));
@@ -418,8 +423,9 @@ int main(int argc, char *argv[])
     // 在 apps()（WebAppSheet 据此取 url）
     const QList<QPair<QJsonValue, QString>> badWebApps = {
         {QJsonValue(QStringLiteral("qrc:///steer/x/index.html")), QStringLiteral("非对象")},
-        {QJsonValue(QJsonObject { {QStringLiteral("entry"), QStringLiteral("")} }), QStringLiteral("entry 空串")},
-        {QJsonValue(QJsonObject {}), QStringLiteral("entry 缺失")},
+        {QJsonValue(QJsonObject{{QStringLiteral("entry"), QStringLiteral("")}}),
+         QStringLiteral("entry 空串")},
+        {QJsonValue(QJsonObject{}), QStringLiteral("entry 缺失")},
     };
     for (const auto &[badWebApp, what] : badWebApps) {
         bad = goodApp(QStringLiteral("bad"), QStringLiteral("badkind"));
@@ -433,26 +439,36 @@ int main(int argc, char *argv[])
     webSurface.insert(QStringLiteral("readOnly"), true);
     webSurfaces.replace(0, webSurface);
     web.insert(QStringLiteral("surfaces"), webSurfaces);
-    web.insert(QStringLiteral("webApp"), QJsonObject { {QStringLiteral("entry"), QStringLiteral("qrc:///steer/x/index.html")} });
+    web.insert(QStringLiteral("webApp"),
+               QJsonObject{{QStringLiteral("entry"), QStringLiteral("qrc:///steer/x/index.html")}});
     s_warnings.clear();
-    const ManifestData webData = parseManifests(aggregate(QJsonArray { web }));
-    check(webData.apps.size() == 1 && s_warnings.isEmpty()
-              && webData.apps.value(0).toMap().value(QStringLiteral("webApp")).toMap()
-                     .value(QStringLiteral("entry")).toString() == QStringLiteral("qrc:///steer/x/index.html"),
+    const ManifestData webData = parseManifests(aggregate(QJsonArray{web}));
+    check(webData.apps.size() == 1 && s_warnings.isEmpty() &&
+              webData.apps.value(0)
+                      .toMap()
+                      .value(QStringLiteral("webApp"))
+                      .toMap()
+                      .value(QStringLiteral("entry"))
+                      .toString() == QStringLiteral("qrc:///steer/x/index.html"),
           QStringLiteral("webApp 合法：应用正常注册、entry 原样保留、无告警"));
-    check(webData.surfaceByKind.value(QStringLiteral("webkind")).value(QStringLiteral("readOnly")).toBool() == true
-              && webData.surfaceByKind.value(QStringLiteral("webkind")).value(QStringLiteral("hosting")).toString() == QStringLiteral("web-app"),
+    check(webData.surfaceByKind.value(QStringLiteral("webkind"))
+                      .value(QStringLiteral("readOnly"))
+                      .toBool() == true &&
+              webData.surfaceByKind.value(QStringLiteral("webkind"))
+                      .value(QStringLiteral("hosting"))
+                      .toString() == QStringLiteral("web-app"),
           QStringLiteral("surface readOnly: true 原样进 surfaceByKind（在场才出现）"));
 
     // kind 撞名：跨应用与同应用内重复，后到者禁用
     s_warnings.clear();
-    ManifestData data = parseManifests(aggregate(QJsonArray {
+    ManifestData data = parseManifests(aggregate(QJsonArray{
         goodApp(QStringLiteral("first"), QStringLiteral("shared")),
         goodApp(QStringLiteral("second"), QStringLiteral("shared")),
     }));
-    check(data.apps.size() == 1
-              && data.apps.value(0).toMap().value(QStringLiteral("id")).toString() == QStringLiteral("first")
-              && !s_warnings.isEmpty(),
+    check(data.apps.size() == 1 &&
+              data.apps.value(0).toMap().value(QStringLiteral("id")).toString() ==
+                  QStringLiteral("first") &&
+              !s_warnings.isEmpty(),
           QStringLiteral("跨应用 kind 撞名：先到先得，后到者禁用 + qWarning"));
 
     QJsonObject dup = goodApp(QStringLiteral("dup"), QStringLiteral("dupkind"));
@@ -460,36 +476,41 @@ int main(int argc, char *argv[])
     dupSurfaces.append(dupSurfaces.at(0));
     dup.insert(QStringLiteral("surfaces"), dupSurfaces);
     s_warnings.clear();
-    data = parseManifests(aggregate(QJsonArray { dup }));
+    data = parseManifests(aggregate(QJsonArray{dup}));
     check(data.apps.isEmpty() && !s_warnings.isEmpty(),
           QStringLiteral("同应用内 kind 重复：禁用 + qWarning"));
 
     // 合法可选块不触发禁用：runtime/settings/metrics 齐备的应用正常注册
     QJsonObject full = goodApp(QStringLiteral("full"), QStringLiteral("fullkind"));
-    full.insert(QStringLiteral("runtime"), QJsonObject {
-        {QStringLiteral("type"), QStringLiteral("sidecar")},
-        {QStringLiteral("binary"), QStringLiteral("zu")},
-        {QStringLiteral("distDir"), QStringLiteral("pi-harness/dist")},
-        {QStringLiteral("envOverride"), QStringLiteral("STEER_X")},
-        {QStringLiteral("protocolVersion"), 2},
-        {QStringLiteral("singleton"), true},
-    });
-    full.insert(QStringLiteral("settings"), QJsonObject {
-        {QStringLiteral("sections"), QJsonArray { QJsonObject {
-            {QStringLiteral("id"), QStringLiteral("full")},
-            {QStringLiteral("title"), QStringLiteral("Full")},
-            {QStringLiteral("fields"), QJsonArray {}},
-        } } },
-    });
-    full.insert(QStringLiteral("metrics"), QJsonArray { QJsonObject {
-        {QStringLiteral("name"), QStringLiteral("steer_full_total")},
-        {QStringLiteral("kind"), QStringLiteral("counter")},
-        {QStringLiteral("help"), QStringLiteral("h")},
-    } });
-    data = parseManifests(aggregate(QJsonArray { full }));
-    check(data.apps.size() == 1 && data.surfaceByKind.contains(QStringLiteral("fullkind"))
-              && data.settingsSections.size() == 1
-              && data.settingsSections.value(0).toMap().value(QStringLiteral("appId")).toString() == QStringLiteral("full"),
+    full.insert(QStringLiteral("runtime"),
+                QJsonObject{
+                    {QStringLiteral("type"), QStringLiteral("sidecar")},
+                    {QStringLiteral("binary"), QStringLiteral("zu")},
+                    {QStringLiteral("distDir"), QStringLiteral("pi-harness/dist")},
+                    {QStringLiteral("envOverride"), QStringLiteral("STEER_X")},
+                    {QStringLiteral("protocolVersion"), 2},
+                    {QStringLiteral("singleton"), true},
+                });
+    full.insert(
+        QStringLiteral("settings"),
+        QJsonObject{
+            {QStringLiteral("sections"), QJsonArray{QJsonObject{
+                                             {QStringLiteral("id"), QStringLiteral("full")},
+                                             {QStringLiteral("title"), QStringLiteral("Full")},
+                                             {QStringLiteral("fields"), QJsonArray{}},
+                                         }}},
+        });
+    full.insert(QStringLiteral("metrics"),
+                QJsonArray{QJsonObject{
+                    {QStringLiteral("name"), QStringLiteral("steer_full_total")},
+                    {QStringLiteral("kind"), QStringLiteral("counter")},
+                    {QStringLiteral("help"), QStringLiteral("h")},
+                }});
+    data = parseManifests(aggregate(QJsonArray{full}));
+    check(data.apps.size() == 1 && data.surfaceByKind.contains(QStringLiteral("fullkind")) &&
+              data.settingsSections.size() == 1 &&
+              data.settingsSections.value(0).toMap().value(QStringLiteral("appId")).toString() ==
+                  QStringLiteral("full"),
           QStringLiteral("runtime/settings/metrics 齐备的合法应用正常注册"));
 
     // sidecar 声明新字段（qink-plugin-shell）：缺 distDir / 缺 singleton 禁用；
@@ -528,19 +549,22 @@ int main(int argc, char *argv[])
     checkSidecarRuntimeDisabled(runtime, QStringLiteral("sidecar bundle 非对象"));
 
     runtime = goodSidecar();
-    runtime.insert(QStringLiteral("bundle"), QJsonArray { QStringLiteral("skills") });
+    runtime.insert(QStringLiteral("bundle"), QJsonArray{QStringLiteral("skills")});
     checkSidecarRuntimeDisabled(runtime, QStringLiteral("sidecar bundle 为数组"));
 
     runtime = goodSidecar();
-    runtime.insert(QStringLiteral("bundle"), QJsonObject { {QStringLiteral("files"), QStringLiteral("photon_rs_bg.wasm")} });
+    runtime.insert(QStringLiteral("bundle"),
+                   QJsonObject{{QStringLiteral("files"), QStringLiteral("photon_rs_bg.wasm")}});
     checkSidecarRuntimeDisabled(runtime, QStringLiteral("sidecar bundle.files 非数组"));
 
     runtime = goodSidecar();
-    runtime.insert(QStringLiteral("bundle"), QJsonObject { {QStringLiteral("dirs"), QJsonArray { QStringLiteral("skills"), 1 } } });
+    runtime.insert(QStringLiteral("bundle"),
+                   QJsonObject{{QStringLiteral("dirs"), QJsonArray{QStringLiteral("skills"), 1}}});
     checkSidecarRuntimeDisabled(runtime, QStringLiteral("sidecar bundle.dirs 元素非字符串"));
 
     runtime = goodSidecar();
-    runtime.insert(QStringLiteral("bundle"), QJsonObject { {QStringLiteral("files"), QJsonValue(QJsonValue::Null)} });
+    runtime.insert(QStringLiteral("bundle"),
+                   QJsonObject{{QStringLiteral("files"), QJsonValue(QJsonValue::Null)}});
     checkSidecarRuntimeDisabled(runtime, QStringLiteral("sidecar bundle.files 为 null"));
 
     // 合法新字段全部在场：应用正常注册，字段值原样保留（插件与打包脚本按此读）
@@ -550,29 +574,36 @@ int main(int argc, char *argv[])
     runtime.insert(QStringLiteral("singleton"), false);
     runtime.insert(QStringLiteral("framing"), QStringLiteral("length-prefix"));
     runtime.insert(QStringLiteral("devOnly"), true);
-    runtime.insert(QStringLiteral("bundle"), QJsonObject {
-        {QStringLiteral("files"), QJsonArray { QStringLiteral("photon_rs_bg.wasm") }},
-        {QStringLiteral("dirs"), QJsonArray { QStringLiteral("skills") }},
-    });
+    runtime.insert(QStringLiteral("bundle"),
+                   QJsonObject{
+                       {QStringLiteral("files"), QJsonArray{QStringLiteral("photon_rs_bg.wasm")}},
+                       {QStringLiteral("dirs"), QJsonArray{QStringLiteral("skills")}},
+                   });
     QJsonObject declared = goodApp(QStringLiteral("declared"), QStringLiteral("declaredkind"));
     declared.insert(QStringLiteral("runtime"), runtime);
     s_warnings.clear();
-    data = parseManifests(aggregate(QJsonArray { declared }));
-    check(data.apps.size() == 1 && data.surfaceByKind.contains(QStringLiteral("declaredkind"))
-              && s_warnings.isEmpty(),
+    data = parseManifests(aggregate(QJsonArray{declared}));
+    check(data.apps.size() == 1 && data.surfaceByKind.contains(QStringLiteral("declaredkind")) &&
+              s_warnings.isEmpty(),
           QStringLiteral("sidecar 新字段全部在场的合法应用正常注册、无告警"));
-    const QVariantMap declaredRuntime = data.apps.value(0).toMap().value(QStringLiteral("runtime")).toMap();
+    const QVariantMap declaredRuntime =
+        data.apps.value(0).toMap().value(QStringLiteral("runtime")).toMap();
     const QVariantMap declaredBundle = declaredRuntime.value(QStringLiteral("bundle")).toMap();
-    check(declaredRuntime.value(QStringLiteral("binary")).toString() == QStringLiteral("demo")
-              && declaredRuntime.value(QStringLiteral("distDir")).toString() == QStringLiteral("demos/demo/dist")
-              && declaredRuntime.value(QStringLiteral("singleton")).toBool() == false
-              && declaredRuntime.value(QStringLiteral("framing")).toString() == QStringLiteral("length-prefix")
-              && declaredRuntime.value(QStringLiteral("devOnly")).toBool() == true
-              && declaredRuntime.contains(QStringLiteral("bundle"))
-              && declaredRuntime.value(QStringLiteral("bundle")).typeId() == QMetaType::QVariantMap,
-          QStringLiteral("sidecar 新字段值原样保留：binary/distDir/singleton/framing/devOnly/bundle"));
-    check(declaredBundle.value(QStringLiteral("files")).toStringList() == QStringList { QStringLiteral("photon_rs_bg.wasm") }
-              && declaredBundle.value(QStringLiteral("dirs")).toStringList() == QStringList { QStringLiteral("skills") },
+    check(declaredRuntime.value(QStringLiteral("binary")).toString() == QStringLiteral("demo") &&
+              declaredRuntime.value(QStringLiteral("distDir")).toString() ==
+                  QStringLiteral("demos/demo/dist") &&
+              declaredRuntime.value(QStringLiteral("singleton")).toBool() == false &&
+              declaredRuntime.value(QStringLiteral("framing")).toString() ==
+                  QStringLiteral("length-prefix") &&
+              declaredRuntime.value(QStringLiteral("devOnly")).toBool() == true &&
+              declaredRuntime.contains(QStringLiteral("bundle")) &&
+              declaredRuntime.value(QStringLiteral("bundle")).typeId() == QMetaType::QVariantMap,
+          QStringLiteral(
+              "sidecar 新字段值原样保留：binary/distDir/singleton/framing/devOnly/bundle"));
+    check(declaredBundle.value(QStringLiteral("files")).toStringList() ==
+                  QStringList{QStringLiteral("photon_rs_bg.wasm")} &&
+              declaredBundle.value(QStringLiteral("dirs")).toStringList() ==
+                  QStringList{QStringLiteral("skills")},
           QStringLiteral("sidecar bundle.files/dirs 原样保留（字符串数组）"));
 
     // devSurfaces 过滤正例（qrc 不可注入，自由函数直驱）：declared 带 devOnly
@@ -581,21 +612,22 @@ int main(int argc, char *argv[])
     const QVariantList devOnlyList = devSurfaces(data);
     check(devOnlyList.size() == 1, QStringLiteral("devSurfaces 正例：仅 devOnly 应用入选"));
     const QVariantMap devItem = devOnlyList.value(0).toMap();
-    check(devItem.value(QStringLiteral("appId")).toString() == QStringLiteral("declared")
-              && devItem.value(QStringLiteral("kind")).toString() == QStringLiteral("declaredkind")
-              && devItem.value(QStringLiteral("hosting")).toString() == QStringLiteral("qml")
-              && devItem.size() == 3,
+    check(devItem.value(QStringLiteral("appId")).toString() == QStringLiteral("declared") &&
+              devItem.value(QStringLiteral("kind")).toString() == QStringLiteral("declaredkind") &&
+              devItem.value(QStringLiteral("hosting")).toString() == QStringLiteral("qml") &&
+              devItem.size() == 3,
           QStringLiteral("devSurfaces 逐字段：appId/kind/hosting，无 title/glyph 凭空出现"));
 
     // 可选字段缺席时不凭空出现（读侧按 contains 判缺省，不能被 null/空值误导）
     runtime = goodSidecar();
     QJsonObject minimal = goodApp(QStringLiteral("minimal"), QStringLiteral("minimalkind"));
     minimal.insert(QStringLiteral("runtime"), runtime);
-    data = parseManifests(aggregate(QJsonArray { minimal }));
-    const QVariantMap minimalRuntime = data.apps.value(0).toMap().value(QStringLiteral("runtime")).toMap();
-    check(data.apps.size() == 1 && !minimalRuntime.contains(QStringLiteral("framing"))
-              && !minimalRuntime.contains(QStringLiteral("devOnly"))
-              && !minimalRuntime.contains(QStringLiteral("bundle")),
+    data = parseManifests(aggregate(QJsonArray{minimal}));
+    const QVariantMap minimalRuntime =
+        data.apps.value(0).toMap().value(QStringLiteral("runtime")).toMap();
+    check(data.apps.size() == 1 && !minimalRuntime.contains(QStringLiteral("framing")) &&
+              !minimalRuntime.contains(QStringLiteral("devOnly")) &&
+              !minimalRuntime.contains(QStringLiteral("bundle")),
           QStringLiteral("sidecar 可选字段缺席时不凭空出现"));
 
     // ---- 5. QML 单例纪律：引擎缓存同一实例，自行 new 得到的是新实例 ----
@@ -604,17 +636,23 @@ int main(int argc, char *argv[])
     // 评审 spike A 实证）。此处以回调注册复刻引擎单例缓存，并对照证明纪律的
     // 理由：create() 每次 new 新实例，故 C++ 侧不得自行 new，须向引擎要同一份。
     QQmlEngine engine;
-    qmlRegisterSingletonType<AppRegistry>("Steer", 1, 0, "AppRegistry",
-        [](QQmlEngine *qmlEngine, QJSEngine *jsEngine) -> QObject * {
+    qmlRegisterSingletonType<AppRegistry>(
+        "Steer", 1, 0, "AppRegistry", [](QQmlEngine *qmlEngine, QJSEngine *jsEngine) -> QObject * {
             return AppRegistry::create(qmlEngine, jsEngine);
         });
-    auto *first = engine.singletonInstance<AppRegistry *>(QStringLiteral("Steer"), QStringLiteral("AppRegistry"));
-    auto *second = engine.singletonInstance<AppRegistry *>(QStringLiteral("Steer"), QStringLiteral("AppRegistry"));
-    check(first && first == second, QStringLiteral("引擎单例缓存：singletonInstance 两次取同一实例"));
+    auto *first = engine.singletonInstance<AppRegistry *>(QStringLiteral("Steer"),
+                                                          QStringLiteral("AppRegistry"));
+    auto *second = engine.singletonInstance<AppRegistry *>(QStringLiteral("Steer"),
+                                                           QStringLiteral("AppRegistry"));
+    check(first && first == second,
+          QStringLiteral("引擎单例缓存：singletonInstance 两次取同一实例"));
     auto *manual = AppRegistry::create(&engine, nullptr);
-    check(manual && manual != first, QStringLiteral("纪律理由：create() 自 new 是新实例（须向引擎要同一份）"));
+    check(manual && manual != first,
+          QStringLiteral("纪律理由：create() 自 new 是新实例（须向引擎要同一份）"));
     delete manual;
-    check(first && first->surfaceSpec(QStringLiteral("session")).value(QStringLiteral("graceMs")).toDouble() == 10000,
+    check(first && first->surfaceSpec(QStringLiteral("session"))
+                           .value(QStringLiteral("graceMs"))
+                           .toDouble() == 10000,
           QStringLiteral("引擎单例读 qrc：session graceMs 10000"));
 
     qDebug().noquote() << (s_failures == 0 ? QStringLiteral("ALL PASS")

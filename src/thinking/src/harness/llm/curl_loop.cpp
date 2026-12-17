@@ -1,13 +1,13 @@
 // 进程级单 curl multi 线程运行器实现。契约与不变量见 curl_loop.h。
 #include "harness/llm/curl_loop.h"
-#include "harness/boundary/ffi.h"
-
-#include "harness/boundary/system.h"
 
 #include <chrono>
 #include <cstdint>
 #include <utility>
 #include <vector>
+
+#include "harness/boundary/ffi.h"
+#include "harness/boundary/system.h"
 
 namespace harness::llm {
 
@@ -16,12 +16,12 @@ namespace {
 // kDead 墓碑 = 已析构（进程退出阶段，永不重建）。Alive() 一次 load 即可判定；析构先写墓碑再
 // join，之后任何线程的 Submit/Abort/Resume 都 no-op——不重建、不触碰已析构对象。即便日后有人把
 // 函数局部 static 换成可重建的持有方式，墓碑也保证「析构后永不再用」不被静默破坏成 UAF。
-CurlLoop* const kDead = boundary::ffi::fromToken<CurlLoop>(1);
-std::atomic<CurlLoop*> g_loop{nullptr};
+CurlLoop *const kDead = boundary::ffi::fromToken<CurlLoop>(1);
+std::atomic<CurlLoop *> g_loop{nullptr};
 }  // namespace
 
-CurlLoop* CurlLoop::Alive() {
-    CurlLoop* p = g_loop.load(std::memory_order_acquire);
+CurlLoop *CurlLoop::Alive() {
+    CurlLoop *p = g_loop.load(std::memory_order_acquire);
     if (p == kDead) return nullptr;
     if (p != nullptr) return p;
     // 未构造：函数局部 static 懒构造（进程不用 llm 则不起线程），退出时按 static 顺序析构。
@@ -56,18 +56,18 @@ CurlLoop::~CurlLoop() {
 }
 
 std::uint64_t CurlLoop::Submit(std::shared_ptr<Transfer> t) {
-    CurlLoop* p = Alive();
+    CurlLoop *p = Alive();
     if (p == nullptr) return 0;  // 已析构（进程退出阶段）：丢弃传输，不回调
     return p->SubmitImpl(std::move(t));
 }
 
 void CurlLoop::Abort(std::uint64_t id) {
-    CurlLoop* p = Alive();
+    CurlLoop *p = Alive();
     if (p != nullptr) p->AbortImpl(id);
 }
 
 void CurlLoop::Resume(std::uint64_t id) {
-    CurlLoop* p = Alive();
+    CurlLoop *p = Alive();
     if (p != nullptr) p->ResumeImpl(id);
 }
 
@@ -108,13 +108,13 @@ void CurlLoop::Run(std::stop_token stop) {
                 // multi 级错误（极罕见）：完成全部在飞传输，让上层按 network 错误收束。
                 std::vector<std::uint64_t> ids;
                 ids.reserve(transfers_.size());
-                for (const auto& [id, entry] : transfers_) ids.push_back(id);
+                for (const auto &[id, entry] : transfers_) ids.push_back(id);
                 for (const std::uint64_t id : ids) Complete(transfers_.find(id), CURLE_FAILED_INIT);
                 // 防御 busy-spin：multi 持续出错时 poll 可能立即返回；短睡后再试，不占满 CPU。
                 std::this_thread::sleep_for(std::chrono::milliseconds(50));
             }
             int queued = 0;
-            while (CURLMsg* msg = curl_multi_info_read(multi_, &queued)) {
+            while (CURLMsg *msg = curl_multi_info_read(multi_, &queued)) {
                 if (msg->msg != CURLMSG_DONE) continue;
                 const auto it = by_easy_.find(msg->easy_handle);
                 if (it == by_easy_.end()) continue;
@@ -136,7 +136,7 @@ void CurlLoop::Run(std::stop_token stop) {
         }
     }
     // 停机：残留传输不再回调 OnDone（宿主 Worker 可能已析构），只摘除并释放 easy。
-    for (auto& [id, entry] : transfers_) {
+    for (auto &[id, entry] : transfers_) {
         if (multi_ != nullptr) curl_multi_remove_handle(multi_, entry.easy);
         curl_easy_cleanup(entry.easy);
     }
@@ -150,10 +150,10 @@ void CurlLoop::DrainCommands() {
         std::scoped_lock lk(mu_);
         cmds.swap(commands_);
     }
-    for (auto& c : cmds) {
+    for (auto &c : cmds) {
         switch (c.kind) {
             case Command::Kind::kAdd: {
-                CURL* easy = c.add->Setup();
+                CURL *easy = c.add->Setup();
                 if (easy == nullptr) break;  // 放弃：此后不再 OnDone（实现方自行收尾）
                 Entry entry{easy, std::move(c.add)};
                 CURLMcode mc = CURLM_BAD_HANDLE;

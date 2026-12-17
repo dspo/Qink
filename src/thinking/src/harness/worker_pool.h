@@ -4,8 +4,6 @@
 // Worker 回收（§7.4）先 drain 在途会话，再重建 runtime（清空只增不减的模块注册表）。
 #pragma once
 
-#include "harness/harness.h"
-
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -15,6 +13,8 @@
 #include <mutex>
 #include <string_view>
 #include <vector>
+
+#include "harness/harness.h"
 
 namespace harness {
 
@@ -27,8 +27,8 @@ public:
 
     explicit WorkerPool(unsigned worker_count = DefaultSize());
     ~WorkerPool();
-    WorkerPool(const WorkerPool&) = delete;
-    WorkerPool& operator=(const WorkerPool&) = delete;
+    WorkerPool(const WorkerPool &) = delete;
+    WorkerPool &operator=(const WorkerPool &) = delete;
 
     bool Start();  // 启动全部 Worker 的常驻 loop 线程；任一失败返回 false（不部分启动）
     void Stop();   // 停止全部（幂等）
@@ -38,15 +38,15 @@ public:
     // 动态扩缩需重建哈希环且已有会话不迁移（§2.2），本里程碑不做扩缩。
     [[nodiscard]] size_t IndexFor(std::string_view session_id) const;
     // 诊断/探测用：返回当前可接受会话的亲和 Worker（drain 期间顺延到下一个可用 Worker）。
-    [[nodiscard]] Worker& Route(std::string_view session_id);
-    [[nodiscard]] Worker& At(size_t index);
-    [[nodiscard]] const Worker& At(size_t index) const;
+    [[nodiscard]] Worker &Route(std::string_view session_id);
+    [[nodiscard]] Worker &At(size_t index);
+    [[nodiscard]] const Worker &At(size_t index) const;
 
     // ---- 池会话准入（M6-c）----
     // 为会话登记一个 Worker 槽位（inflight+1），跳过 draining 或代际不足的 Worker；
     // 池已停止返回 nullptr。调用方必须在会话结束后调用 Worker::ReleaseSession()。
     // generation 约束保证热更新后的新会话只落在已重建 runtime 的 Worker 上。
-    [[nodiscard]] Worker* AcquireForSession(std::string_view session_id,
+    [[nodiscard]] Worker *AcquireForSession(std::string_view session_id,
                                             std::uint64_t min_generation = 0);
 
     // ---- Worker 回收（M6-c，§7.4）----

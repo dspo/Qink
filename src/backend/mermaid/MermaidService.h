@@ -1,13 +1,14 @@
 #ifndef STEER_BACKEND_MERMAID_MERMAIDSERVICE_H
 #define STEER_BACKEND_MERMAID_MERMAIDSERVICE_H
 
+#include <QtQml/qqmlregistration.h>
+
 #include <QHash>
 #include <QObject>
 #include <QQueue>
 #include <QString>
 #include <QThread>
 #include <QUrl>
-#include <QtQml/qqmlregistration.h>
 
 class QQmlEngine;
 class QJSEngine;
@@ -31,8 +32,7 @@ QString diagramKind(const QString &source);
 // 生命周期：lazy init——首个 render() 请求才起 worker 线程并装载
 // happy-dom + mermaid（首载约 0.6s，不进启动路径）；SVG 产物按
 // sha256(source|dark) 落 CacheLocation/mermaid/<hash>.svg 供 Image 复用。
-class MermaidService : public QObject
-{
+class MermaidService : public QObject {
     Q_OBJECT
     QML_ELEMENT
     QML_SINGLETON
@@ -58,27 +58,25 @@ signals:
     void initMsChanged();
 
     // svgPath 为本地文件 URL；error 非空即失败（QML 降级徽标 + 原文）。
-    void rendered(int requestId, const QUrl &svgPath, int width, int height,
-                  bool cached, double renderMs, double flattenMs,
-                  const QString &error);
+    void rendered(int requestId, const QUrl &svgPath, int width, int height, bool cached,
+                  double renderMs, double flattenMs, const QString &error);
 
 private:
     void ensureWorker();
 
-    struct Request
-    {
+    struct Request {
         int id = 0;
         QString source;
         bool dark = false;
     };
 
     QThread m_workerThread;
-    QObject *m_worker = nullptr;   // MermaidWorker，运行在 m_workerThread
-    QQueue<Request> m_pending;     // worker 就绪前暂存
+    QObject *m_worker = nullptr;  // MermaidWorker，运行在 m_workerThread
+    QQueue<Request> m_pending;    // worker 就绪前暂存
     int m_nextId = 1;
     double m_initMs = -1;
 };
 
-} // namespace steer::mermaid
+}  // namespace steer::mermaid
 
-#endif // STEER_BACKEND_MERMAID_MERMAIDSERVICE_H
+#endif  // STEER_BACKEND_MERMAID_MERMAIDSERVICE_H

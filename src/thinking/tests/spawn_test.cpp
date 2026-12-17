@@ -2,7 +2,6 @@
 // 超长行跨 chunk）、EOF → readLine null、自然退出码、kill 整组（含孙进程）快速返回 +
 // reap（无僵尸）、cwd 尊重与错误面、已 reap 后写 stdin 为错误而非 SIGPIPE 杀进程、
 // reap 后 pid 不再被 kill（幂等）。
-#include "harness/harness.h"
 #include "harness/process/spawn.h"
 
 #include <sys/wait.h>
@@ -20,29 +19,31 @@
 #include <thread>
 #include <vector>
 
+#include "harness/harness.h"
+
 namespace fs = std::filesystem;
-using harness::process::SpawnOptions;
 using harness::process::SpawnedProcess;
+using harness::process::SpawnOptions;
 
 static int g_fail = 0;
-static void Check(bool cond, const char* name) {
+static void Check(bool cond, const char *name) {
     std::printf("%s %s\n", cond ? "PASS" : "FAIL", name);
     if (!cond) ++g_fail;
 }
 
 // 唯一临时目录（mkdtemp），用完整体回收
-static std::string MakeTempDir(const char* tmpl_name) {
+static std::string MakeTempDir(const char *tmpl_name) {
     std::string tmpl = (fs::temp_directory_path() / tmpl_name).string() + "-XXXXXX";
     std::vector<char> vbuf(tmpl.begin(), tmpl.end());
     vbuf.push_back('\0');
-    const char* d = ::mkdtemp(vbuf.data());
+    const char *d = ::mkdtemp(vbuf.data());
     return d != nullptr ? std::string(d) : std::string();
 }
 
 // stdout 行读取器：跨多次 Read 保留残行（行边界可跨 pipe 读取块）。
 class LineReader {
 public:
-    explicit LineReader(SpawnedProcess& proc) : proc_(proc) {}
+    explicit LineReader(SpawnedProcess &proc) : proc_(proc) {}
 
     // 外层 nullopt = IO 错误；内层 nullopt = EOF。
     std::optional<std::optional<std::string>> Next() {
@@ -69,19 +70,18 @@ public:
     }
 
 private:
-    SpawnedProcess& proc_;
+    SpawnedProcess &proc_;
     std::string buffer_;
 };
 
-static std::string ReadOne(SpawnedProcess& proc) {
+static std::string ReadOne(SpawnedProcess &proc) {
     LineReader reader(proc);
     auto line = reader.Next();
     return line && *line ? **line : std::string();
 }
 
 int main() {
-    constexpr const char* kEchoLoop =
-        R"(while IFS= read -r l; do printf '%s\n' "$l"; done)";
+    constexpr const char *kEchoLoop = R"(while IFS= read -r l; do printf '%s\n' "$l"; done)";
 
     // 行式往返：普通 / 自带换行 / 空行
     {
@@ -144,8 +144,8 @@ int main() {
             const auto two = reader.Next();
             const auto eof = reader.Next();
             code = (*proc)->WaitForExit();
-            lines_ok = one && *one && **one == "one" && two && *two && **two == "two" && eof &&
-                       !*eof;
+            lines_ok =
+                one && *one && **one == "one" && two && *two && **two == "two" && eof && !*eof;
         }
         Check(lines_ok && code == 7, "spawn.exit_code_and_final_partial_line");
     }
@@ -154,8 +154,7 @@ int main() {
     {
         const std::string dir = MakeTempDir("tjs-spawn-tree");
         const std::string marker = dir + "/grandchild-survived";
-        auto proc = SpawnedProcess::Spawn(
-            "(sleep 2; touch '" + marker + "') & echo started; wait");
+        auto proc = SpawnedProcess::Spawn("(sleep 2; touch '" + marker + "') & echo started; wait");
         bool started = false;
         int code = -2;
         if (proc) {
@@ -183,8 +182,7 @@ int main() {
         const int code = proc ? (*proc)->WaitForExit() : -2;
         Check(out == canon && code == 0, "spawn.cwd_respected");
         auto bad = SpawnedProcess::Spawn("echo hi", SpawnOptions{.cwd = "/no/such/dir-tjs"});
-        Check(!bad && bad.error().find("not a directory") != std::string::npos,
-              "spawn.cwd_error");
+        Check(!bad && bad.error().find("not a directory") != std::string::npos, "spawn.cwd_error");
         fs::remove_all(dir, ec);
     }
 

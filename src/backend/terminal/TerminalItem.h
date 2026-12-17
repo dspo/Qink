@@ -1,12 +1,10 @@
 #pragma once
 
-#include <QtQuick/QQuickItem>
-
 #include <QColor>
 #include <QElapsedTimer>
 #include <QSet>
 #include <QTimer>
-
+#include <QtQuick/QQuickItem>
 #include <memory>
 
 #include "GlyphAtlas.h"
@@ -86,8 +84,7 @@ class TerminalSession;
 //   * software 后备：自定义 QSGMaterial 在 QT_QUICK_BACKEND=software 下
 //     不可渲染（§6.3）——检测到即置 softwareFallback 标记并告警；占位 UI
 //     在 TerminalSheet 叠显（session 照常跑，lifecycle 不依赖渲染）。
-class TerminalItem : public QQuickItem
-{
+class TerminalItem : public QQuickItem {
     Q_OBJECT
     QML_ELEMENT
 
@@ -197,7 +194,8 @@ public:
     // QML 菜单只负责弹出/条目呈现，全部动作语义留 C++（单一实现）。
     Q_INVOKABLE void invokeContextMenuAction(const QString &actionId);
     Q_INVOKABLE void applyHostTheme(bool dark, const QColor &fg, const QColor &bg,
-        const QColor &cursor, const QColor &accent, const QColor &success, const QColor &danger);
+                                    const QColor &cursor, const QColor &accent,
+                                    const QColor &success, const QColor &danger);
     QString ownerKey() const { return m_ownerKey; }
     void setOwnerKey(const QString &key);
     bool findOpen() const { return m_findOpen; }
@@ -225,7 +223,7 @@ public:
     void inputMethodEvent(QInputMethodEvent *event) override;
 
     // ---- 属性 ----
-    static constexpr qreal kDefaultPadding = 7.0; // 逻辑像素（见 Q_PROPERTY 注）
+    static constexpr qreal kDefaultPadding = 7.0;  // 逻辑像素（见 Q_PROPERTY 注）
     int cols() const { return m_cols; }
     int rows() const { return m_rows; }
     int cellWidth() const { return m_atlas.cellWidth(); }
@@ -254,9 +252,9 @@ public:
     // （AltGr/Option 产文本时置 consumedMods）全部集中在这里，事件处理器
     // 只投递。preeditActive：IME 组合期间到达的事件打 composing 标（守卫
     // 的数据面）。release 事件不带布局文本（与 sendKeyEvent 旧约定一致）
-    static TerminalSession::TerminalKeyEvent mapKeyEvent(
-        GhosttyKeyAction action, const QKeyEvent &event,
-        bool preeditActive = false);
+    static TerminalSession::TerminalKeyEvent mapKeyEvent(GhosttyKeyAction action,
+                                                         const QKeyEvent &event,
+                                                         bool preeditActive = false);
 
     // Qt 鼠标按钮 → 编码器按钮（mouse/event.h 语义：FOUR/FIVE 已被垂直
     // 滚轮占用，侧键 back/forward 落 EIGHT/NINE；纯函数，headless 测试
@@ -332,7 +330,7 @@ private:
     // ItemDevicePixelRatioHasChanged 传入 Qt 报告的新 DPR（窗口属性可能
     // 尚未刷新）；其余调用点按 window()->effectiveDevicePixelRatio() 取
     void applyFontMetrics(qreal dprOverride = -1.0);
-    void syncGridSize();      // 几何 × 字形度量 → cols/rows → session resize
+    void syncGridSize();  // 几何 × 字形度量 → cols/rows → session resize
     // start 请求的落点（网格达下限 / 兜底到点共用）：防重复 + 停兜底表 +
     // session.start（网格用当前 cols/rows，兜底路径允许小于下限）
     void startPendingSession();
@@ -375,13 +373,13 @@ private:
     QPoint viewportCellForEdge(int dir) const;
 
     GlyphAtlas m_atlas;
-    TerminalSession *m_session = nullptr; // 子对象：析构由 QObject 层收尸
+    TerminalSession *m_session = nullptr;  // 子对象：析构由 QObject 层收尸
     QString m_title;
     // OSC 9;4 进度态镜像（progressChanged 时从 session 取，QML 直读）
-    int m_progressState = 0;    // REMOVE
-    int m_progressPercent = -1; // 未给百分比
-    qreal m_fontSize = TerminalFont::kDefaultPixelSize; // 逻辑像素（#8：Paper 13px）
-    qreal m_padding = kDefaultPadding; // 逻辑像素（渲染/折算时按 DPR 转设备像素）
+    int m_progressState = 0;                             // REMOVE
+    int m_progressPercent = -1;                          // 未给百分比
+    qreal m_fontSize = TerminalFont::kDefaultPixelSize;  // 逻辑像素（#8：Paper 13px）
+    qreal m_padding = kDefaultPadding;                   // 逻辑像素（渲染/折算时按 DPR 转设备像素）
     // 最近一次 applyFontMetrics 实际生效的 (DPR, 字号)：windowChanged /
     // screenChanged / ItemDevicePixelRatioHasChanged 可能重复触发，度量未变
     // 时不重置 atlas 缓存
@@ -415,23 +413,23 @@ private:
     bool m_sessionStartSent = false;
 
     // ---- 帧管线（GUI 线程产出，渲染线程只在 updatePaintNode 读）----
-    std::shared_ptr<const TerminalSnapshot> m_snap; // 最近读取的 view session 快照
+    std::shared_ptr<const TerminalSnapshot> m_snap;  // 最近读取的 view session 快照
     uint64_t m_snapGen = 0;
     int m_preeditCursor = 0;
-    TerminalFrameData m_frame;        // 最近一帧（rebuildFrame 产出）
-    TerminalRowCache m_rowCache;      // 4 级行缓存（GUI 线程，rebuildFrame 消费）
-    QImage m_atlasImage;              // 建帧当刻的 atlas 位图句柄（与 m_frame 的 UV 同代）
-    quint64 m_atlasVersion = 0;       // m_atlasImage 的代数
-    qreal m_frameDpr = 1.0;           // 建帧当刻的 DPR（渲染线程只读它，不查窗口）
+    TerminalFrameData m_frame;    // 最近一帧（rebuildFrame 产出）
+    TerminalRowCache m_rowCache;  // 4 级行缓存（GUI 线程，rebuildFrame 消费）
+    QImage m_atlasImage;          // 建帧当刻的 atlas 位图句柄（与 m_frame 的 UV 同代）
+    quint64 m_atlasVersion = 0;   // m_atlasImage 的代数
+    qreal m_frameDpr = 1.0;       // 建帧当刻的 DPR（渲染线程只读它，不查窗口）
 
     // ---- PR4b：IME / 光标闪烁 / 滚动累计 ----
-    QString m_preeditText; // 组合中文本（overlay 渲染源，不进 vt）
-    TerminalFrameData::Cursor m_lastCursor; // consumeFrame 从帧快照同步
-    bool m_cursorBlinking = false; // vt 报的 blinking 模式（计时器开关）
-    bool m_cursorBlinkOn = true;   // 当前相位（true = 亮半周期）
-    TerminalUx::CursorBlink m_cursorBlink; // 相位锁定闪烁状态机（60s 闲置常亮）
-    QTimer *m_blinkTimer = nullptr; // 500ms 半周期翻转
-    qreal m_scrollRemainder = 0.0;  // 滚轮角度余数（trackpad 细粒度累计成整行）
+    QString m_preeditText;                   // 组合中文本（overlay 渲染源，不进 vt）
+    TerminalFrameData::Cursor m_lastCursor;  // consumeFrame 从帧快照同步
+    bool m_cursorBlinking = false;           // vt 报的 blinking 模式（计时器开关）
+    bool m_cursorBlinkOn = true;             // 当前相位（true = 亮半周期）
+    TerminalUx::CursorBlink m_cursorBlink;   // 相位锁定闪烁状态机（60s 闲置常亮）
+    QTimer *m_blinkTimer = nullptr;          // 500ms 半周期翻转
+    qreal m_scrollRemainder = 0.0;           // 滚轮角度余数（trackpad 细粒度累计成整行）
 
     // ---- UI 长尾/叠加层状态 ----
     QString m_ownerKey;

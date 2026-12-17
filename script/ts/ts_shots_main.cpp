@@ -3,6 +3,7 @@
 // 落 build/shots/ts/；同时输出 1000 行性能数字（stdout PERF 行）。
 // 与 hl_test 共用 hl/ 源码与查询资源；不注册进 ctest（产物型台架）。
 // 运行：./build/ts_shots --out build/shots/ts
+#include <QtQml/qqml.h>
 #include <TsHighlighter.h>
 
 #include <QDir>
@@ -10,11 +11,9 @@
 #include <QImage>
 #include <QQuickItem>
 #include <QQuickView>
-#include <QtQml/QQmlEngine>
-#include <QtQml/qqml.h>
 #include <QTimer>
 #include <QUrl>
-
+#include <QtQml/QQmlEngine>
 #include <cstdio>
 #include <cstring>
 #include <functional>
@@ -22,8 +21,7 @@
 namespace {
 
 // 1000 行级 JS 基准样本：11 行块 × 92 ≈ 1012 行（含关键字/字符串/注释/模板串）
-QString makeThousandLines()
-{
+QString makeThousandLines() {
     const QStringList block = {
         QStringLiteral("// benchmark block"),
         QStringLiteral("export function compute(values, factor) {"),
@@ -40,25 +38,21 @@ QString makeThousandLines()
     const QString joined = block.join(QLatin1Char('\n')) + QLatin1Char('\n');
     QString out;
     out.reserve(joined.size() * 92);
-    for (int i = 0; i < 92; ++i)
-        out += joined;
+    for (int i = 0; i < 92; ++i) out += joined;
     return out;
 }
 
-} // namespace
+}  // namespace
 
-int main(int argc, char *argv[])
-{
+int main(int argc, char *argv[]) {
     // 与 render_test 同约定：QT_QPA_PLATFORM 未设时测试进程内强制 offscreen
-    if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM"))
-        qputenv("QT_QPA_PLATFORM", "offscreen");
+    if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM")) qputenv("QT_QPA_PLATFORM", "offscreen");
     QGuiApplication app(argc, argv);
 
     QString outDir = QStringLiteral("build/shots/ts");
     const QStringList args = app.arguments();
     for (int i = 1; i < args.size(); ++i) {
-        if (args.at(i) == QLatin1String("--out") && i + 1 < args.size())
-            outDir = args.at(i + 1);
+        if (args.at(i) == QLatin1String("--out") && i + 1 < args.size()) outDir = args.at(i + 1);
     }
     QDir().mkpath(outDir);
 
@@ -84,10 +78,10 @@ int main(int argc, char *argv[])
     const auto perf = [&highlighter]() {
         const QString code = makeThousandLines();
         const int iterations = 5;
-        const double ms = highlighter.benchmarkMs(code, QStringLiteral("javascript"), true,
-                                                  iterations);
-        const qsizetype bytes = highlighter.highlight(code, QStringLiteral("javascript"), true,
-                                                      QVariantMap()).size();
+        const double ms =
+            highlighter.benchmarkMs(code, QStringLiteral("javascript"), true, iterations);
+        const qsizetype bytes =
+            highlighter.highlight(code, QStringLiteral("javascript"), true, QVariantMap()).size();
         std::printf("PERF ts 1000-line(%d lines): %.2f ms/iter (%d iters), html %lld chars\n",
                     int(code.count(QLatin1Char('\n'))), ms, iterations,
                     static_cast<long long>(bytes));

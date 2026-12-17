@@ -1,15 +1,4 @@
 #include "TerminalSession.h"
-#include "boundary/ffi.h"
-#include "boundary/qt_ownership.h"
-
-#include "../Compress.h"
-#include "../Theme.h"
-#include "../VtCore.h"
-#include "../authority/TerminalAuthority.h"
-#include "ConnectionState.h"
-#include "PublishState.h"
-
-#include "LoginShellEnv.h"
 
 #include <QClipboard>
 #include <QCoreApplication>
@@ -17,7 +6,6 @@
 #include <QMetaObject>
 #include <QMimeData>
 #include <QUrl>
-
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -27,24 +15,30 @@
 #include <mutex>
 #include <thread>
 
+#include "../Compress.h"
+#include "../Theme.h"
+#include "../VtCore.h"
+#include "../authority/TerminalAuthority.h"
+#include "ConnectionState.h"
+#include "LoginShellEnv.h"
+#include "PublishState.h"
+#include "boundary/ffi.h"
+#include "boundary/qt_ownership.h"
+
 namespace {
 
-int64_t monoNowMs()
-{
+int64_t monoNowMs() {
     using namespace std::chrono;
     return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
 }
 
-uint64_t monoNowNs()
-{
+uint64_t monoNowNs() {
     using namespace std::chrono;
     return uint64_t(duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count());
 }
 
-QString cwdTitleFromPath(const QString &path)
-{
-    if (path.isEmpty())
-        return {};
+QString cwdTitleFromPath(const QString &path) {
+    if (path.isEmpty()) return {};
     QString local = path;
     if (local.startsWith(QLatin1String("file:"))) {
         QString rest = local.mid(5);
@@ -55,124 +49,119 @@ QString cwdTitleFromPath(const QString &path)
         }
         local = QUrl::fromPercentEncoding(rest.toUtf8());
     }
-    while (local.size() > 1 && local.endsWith(QLatin1Char('/')))
-        local.chop(1);
+    while (local.size() > 1 && local.endsWith(QLatin1Char('/'))) local.chop(1);
     const qsizetype slash = local.lastIndexOf(QLatin1Char('/'));
     const QString name = slash >= 0 ? local.mid(slash + 1) : local;
     return name.isEmpty() ? local : name;
 }
 
-QString sanitizeNotification(const std::string &raw, int maxLen)
-{
+QString sanitizeNotification(const std::string &raw, int maxLen) {
     QString text = QString::fromUtf8(raw.data(), qsizetype(raw.size()));
     QString out;
     out.reserve(text.size());
     for (const QChar &ch : text) {
         const QChar::Category category = ch.category();
-        if (category == QChar::Other_Control || category == QChar::Other_Format)
-            continue;
+        if (category == QChar::Other_Control || category == QChar::Other_Format) continue;
         out.append(ch);
     }
     out = out.trimmed();
-    if (out.size() > maxLen)
-        out = out.left(maxLen) + QStringLiteral("…");
+    if (out.size() > maxLen) out = out.left(maxLen) + QStringLiteral("…");
     return out;
 }
 
-MouseBtn toMouseBtn(GhosttyMouseButton b)
-{
+MouseBtn toMouseBtn(GhosttyMouseButton b) {
     switch (b) {
-    case GHOSTTY_MOUSE_BUTTON_LEFT: return MouseBtn::Left;
-    case GHOSTTY_MOUSE_BUTTON_RIGHT: return MouseBtn::Right;
-    case GHOSTTY_MOUSE_BUTTON_MIDDLE: return MouseBtn::Middle;
-    case GHOSTTY_MOUSE_BUTTON_FOUR: return MouseBtn::WheelUp;
-    case GHOSTTY_MOUSE_BUTTON_FIVE: return MouseBtn::WheelDown;
-    case GHOSTTY_MOUSE_BUTTON_SIX: return MouseBtn::WheelLeft;
-    case GHOSTTY_MOUSE_BUTTON_SEVEN: return MouseBtn::WheelRight;
-    case GHOSTTY_MOUSE_BUTTON_EIGHT: return MouseBtn::Back;
-    case GHOSTTY_MOUSE_BUTTON_NINE: return MouseBtn::Forward;
-    default: return MouseBtn::None;
+        case GHOSTTY_MOUSE_BUTTON_LEFT:
+            return MouseBtn::Left;
+        case GHOSTTY_MOUSE_BUTTON_RIGHT:
+            return MouseBtn::Right;
+        case GHOSTTY_MOUSE_BUTTON_MIDDLE:
+            return MouseBtn::Middle;
+        case GHOSTTY_MOUSE_BUTTON_FOUR:
+            return MouseBtn::WheelUp;
+        case GHOSTTY_MOUSE_BUTTON_FIVE:
+            return MouseBtn::WheelDown;
+        case GHOSTTY_MOUSE_BUTTON_SIX:
+            return MouseBtn::WheelLeft;
+        case GHOSTTY_MOUSE_BUTTON_SEVEN:
+            return MouseBtn::WheelRight;
+        case GHOSTTY_MOUSE_BUTTON_EIGHT:
+            return MouseBtn::Back;
+        case GHOSTTY_MOUSE_BUTTON_NINE:
+            return MouseBtn::Forward;
+        default:
+            return MouseBtn::None;
     }
 }
 
-MouseKind toMouseKind(GhosttyMouseAction a)
-{
+MouseKind toMouseKind(GhosttyMouseAction a) {
     switch (a) {
-    case GHOSTTY_MOUSE_ACTION_PRESS: return MouseKind::Press;
-    case GHOSTTY_MOUSE_ACTION_RELEASE: return MouseKind::Release;
-    default: return MouseKind::Move;
+        case GHOSTTY_MOUSE_ACTION_PRESS:
+            return MouseKind::Press;
+        case GHOSTTY_MOUSE_ACTION_RELEASE:
+            return MouseKind::Release;
+        default:
+            return MouseKind::Move;
     }
 }
 
-void addMouseMods(MouseInput *in, GhosttyMods mods)
-{
+void addMouseMods(MouseInput *in, GhosttyMods mods) {
     in->shift = (mods & GHOSTTY_MODS_SHIFT) != 0;
     in->ctrl = (mods & GHOSTTY_MODS_CTRL) != 0;
     in->alt = (mods & GHOSTTY_MODS_ALT) != 0;
     in->cmd = (mods & GHOSTTY_MODS_SUPER) != 0;
 }
 
-} // namespace
+}  // namespace
 
 // ======================= Worker =======================
 
-class TerminalSession::Worker
-{
+class TerminalSession::Worker {
 public:
     explicit Worker(TerminalSession *owner)
-        : m_owner(owner)
-        , m_attachmentId(QStringLiteral("view-%1")
-              .arg(steer::boundary::ffi::pointerValue(owner), 0, 16).toStdString())
-    {
+        : m_owner(owner),
+          m_attachmentId(QStringLiteral("view-%1")
+                             .arg(steer::boundary::ffi::pointerValue(owner), 0, 16)
+                             .toStdString()) {
         m_cellWPx = kDefaultCellWidthPx;
         m_cellHPx = kDefaultCellHeightPx;
     }
 
-    ~Worker()
-    {
-        shutdown();
-    }
+    ~Worker() { shutdown(); }
 
     // ---- setup / start ----
 
     void startAuthority(std::shared_ptr<TerminalAuthority> authority, TerminalId serviceId,
-        const TerminalConfig &config, bool observer, bool takeover, bool ownsServiceEntry,
-        const QString &attachmentId, bool waitInit)
-    {
+                        const TerminalConfig &config, bool observer, bool takeover,
+                        bool ownsServiceEntry, const QString &attachmentId, bool waitInit) {
         m_authority = std::move(authority);
         m_serviceId = serviceId;
         m_config = config;
         m_observer = observer;
         m_takeover = takeover;
         m_ownsService = ownsServiceEntry;
-        if (!attachmentId.isEmpty())
-            m_attachmentId = attachmentId.toStdString();
+        if (!attachmentId.isEmpty()) m_attachmentId = attachmentId.toStdString();
         startThread();
-        if (waitInit)
-            waitInitialized();
+        if (waitInit) waitInitialized();
     }
 
-    void startStream(const TerminalConfig &config, const RestoreState &restore, bool waitInit)
-    {
+    void startStream(const TerminalConfig &config, const RestoreState &restore, bool waitInit) {
         m_stream = true;
         m_config = config;
         m_restore = restore;
         m_ownsService = false;
         startThread();
-        if (waitInit)
-            waitInitialized();
+        if (waitInit) waitInitialized();
     }
 
-    void waitInitialized()
-    {
+    void waitInitialized() {
         std::unique_lock<std::mutex> lock(m_initMutex);
         m_initCv.wait_for(lock, std::chrono::milliseconds(3000), [this] { return m_initDone; });
     }
 
     // ---- command posting (thread-safe, called from GUI or any thread) ----
 
-    void setCellPixelSize(int w, int h)
-    {
+    void setCellPixelSize(int w, int h) {
         Command c;
         c.kind = Kind::SetCellPx;
         c.i1 = w;
@@ -180,8 +169,7 @@ public:
         push(std::move(c));
     }
 
-    void resizeView(int cols, int rows, uint32_t cellW, uint32_t cellH)
-    {
+    void resizeView(int cols, int rows, uint32_t cellW, uint32_t cellH) {
         Command c;
         c.kind = Kind::ResizeView;
         c.i1 = cols;
@@ -191,34 +179,29 @@ public:
         push(std::move(c));
     }
 
-    void sendKeyEvent(const TerminalKeyEvent &ev)
-    {
-        if (ev.composing)
-            return;
+    void sendKeyEvent(const TerminalKeyEvent &ev) {
+        if (ev.composing) return;
         Command c;
         c.kind = Kind::KeyLegacy;
         c.keyEvent = ev;
         push(std::move(c));
     }
 
-    void sendKeyInput(const KeyInput &input)
-    {
+    void sendKeyInput(const KeyInput &input) {
         Command c;
         c.kind = Kind::KeyInput;
         c.keyInput = input;
         push(std::move(c));
     }
 
-    void sendMouseInput(const MouseInput &input)
-    {
+    void sendMouseInput(const MouseInput &input) {
         Command c;
         c.kind = Kind::MouseInput;
         c.mouseInput = input;
         push(std::move(c));
     }
 
-    void sendFocus(bool gained)
-    {
+    void sendFocus(bool gained) {
         Command c;
         c.kind = Kind::Focus;
         c.flag = gained;
@@ -226,8 +209,8 @@ public:
     }
 
     void sendMouseLegacy(GhosttyMouseAction action, GhosttyMouseButton button, GhosttyMods mods,
-        const QPointF &surfacePos, const QSizeF &surfaceSize, const QSizeF &cellSize)
-    {
+                         const QPointF &surfacePos, const QSizeF &surfaceSize,
+                         const QSizeF &cellSize) {
         Command c;
         c.kind = Kind::MouseLegacy;
         c.mouseAction = action;
@@ -240,8 +223,7 @@ public:
     }
 
     bool sendMouseWheelSync(MouseWheelFlow flow, GhosttyMods mods, const QPointF &surfacePos,
-        const QSizeF &surfaceSize, const QSizeF &cellSize)
-    {
+                            const QSizeF &surfaceSize, const QSizeF &cellSize) {
         Command c;
         c.kind = Kind::WheelSync;
         c.wheelFlow = flow;
@@ -257,16 +239,14 @@ public:
         return future.get();
     }
 
-    void inputRaw(const std::vector<uint8_t> &bytes)
-    {
+    void inputRaw(const std::vector<uint8_t> &bytes) {
         Command c;
         c.kind = Kind::InputRaw;
         c.bytes = QByteArray(steer::boundary::ffi::charsOf(bytes.data()), qsizetype(bytes.size()));
         push(std::move(c));
     }
 
-    void pasteText(const QString &text, const QString &clipboardSnapshot)
-    {
+    void pasteText(const QString &text, const QString &clipboardSnapshot) {
         Command c;
         c.kind = Kind::Paste;
         c.text = text;
@@ -274,8 +254,7 @@ public:
         push(std::move(c));
     }
 
-    void selectOp(const SelectionOp &op, bool copyOnSelect = false)
-    {
+    void selectOp(const SelectionOp &op, bool copyOnSelect = false) {
         Command c;
         c.kind = Kind::SelectOp;
         c.selectionOp = op;
@@ -283,8 +262,7 @@ public:
         push(std::move(c));
     }
 
-    void selectWordAt(int col, int row)
-    {
+    void selectWordAt(int col, int row) {
         Command c;
         c.kind = Kind::SelectWordAt;
         c.i1 = col;
@@ -292,8 +270,7 @@ public:
         push(std::move(c));
     }
 
-    void selectLineAt(int col, int row)
-    {
+    void selectLineAt(int col, int row) {
         Command c;
         c.kind = Kind::SelectLineAt;
         c.i1 = col;
@@ -301,22 +278,19 @@ public:
         push(std::move(c));
     }
 
-    void selectAll()
-    {
+    void selectAll() {
         Command c;
         c.kind = Kind::SelectAll;
         push(std::move(c));
     }
 
-    void clearSelection()
-    {
+    void clearSelection() {
         Command c;
         c.kind = Kind::ClearSelection;
         push(std::move(c));
     }
 
-    void gesturePress(int col, int row, qint64 timeMs, const QPointF &posPx)
-    {
+    void gesturePress(int col, int row, qint64 timeMs, const QPointF &posPx) {
         Command c;
         c.kind = Kind::GesturePress;
         c.i1 = col;
@@ -326,9 +300,8 @@ public:
         push(std::move(c));
     }
 
-    void gestureDrag(int col, int row, qint64 timeMs, const QPointF &posPx,
-        qreal surfaceW, qreal surfaceH)
-    {
+    void gestureDrag(int col, int row, qint64 timeMs, const QPointF &posPx, qreal surfaceW,
+                     qreal surfaceH) {
         Command c;
         c.kind = Kind::GestureDrag;
         c.i1 = col;
@@ -339,8 +312,7 @@ public:
         push(std::move(c));
     }
 
-    void gestureRelease(int col, int row)
-    {
+    void gestureRelease(int col, int row) {
         Command c;
         c.kind = Kind::GestureRelease;
         c.i1 = col;
@@ -348,82 +320,66 @@ public:
         push(std::move(c));
     }
 
-    void scrollOp(const ScrollOp &op)
-    {
+    void scrollOp(const ScrollOp &op) {
         Command c;
         c.kind = Kind::Scroll;
         c.scrollOp = op;
         push(std::move(c));
     }
 
-    void find(std::optional<std::string> needle)
-    {
+    void find(std::optional<std::string> needle) {
         Command c;
         c.kind = Kind::Find;
         c.flag = needle.has_value();
-        if (needle)
-            c.text = QString::fromStdString(*needle);
+        if (needle) c.text = QString::fromStdString(*needle);
         push(std::move(c));
     }
 
-    void findStep(bool older)
-    {
+    void findStep(bool older) {
         Command c;
         c.kind = Kind::FindStep;
         c.flag = older;
         push(std::move(c));
     }
 
-    void clearScrollback()
-    {
+    void clearScrollback() {
         Command c;
         c.kind = Kind::ClearScrollback;
         push(std::move(c));
     }
 
-    void setTheme(TerminalTheme theme)
-    {
+    void setTheme(TerminalTheme theme) {
         Command c;
         c.kind = Kind::SetTheme;
         c.theme = theme;
         push(std::move(c));
     }
 
-    void feedStream(const QByteArray &bytes)
-    {
+    void feedStream(const QByteArray &bytes) {
         Command c;
         c.kind = Kind::FeedStream;
         c.bytes = bytes;
         push(std::move(c));
     }
 
-    void terminate(int graceMs)
-    {
+    void terminate(int graceMs) {
         Command c;
         c.kind = Kind::Terminate;
         c.i1 = graceMs;
         push(std::move(c));
     }
 
-    void interact()
-    {
+    void interact() {
         Command c;
         c.kind = Kind::Interact;
         push(std::move(c));
     }
 
-    void sendBreak()
-    {
-        writeBytes(std::vector<uint8_t> { 0x03 });
-    }
+    void sendBreak() { writeBytes(std::vector<uint8_t>{0x03}); }
 
-    void writeBytes(const std::vector<uint8_t> &bytes)
-    {
-        inputRaw(bytes);
-    }
+    void writeBytes(const std::vector<uint8_t> &bytes) { inputRaw(bytes); }
 
-    void updateClipboard(const QString &text)
-    {
+    void updateClipboard(const QString &text) {
         Command c;
         c.kind = Kind::UpdateClipboard;
         c.text = text;
@@ -432,8 +388,7 @@ public:
 
     // ---- snapshot / status (GUI thread) ----
 
-    std::shared_ptr<const TerminalSnapshot> snapshot()
-    {
+    std::shared_ptr<const TerminalSnapshot> snapshot() {
         std::shared_ptr<const TerminalSnapshot> snap;
         {
             std::lock_guard<std::mutex> lock(m_snapshotMutex);
@@ -453,8 +408,7 @@ public:
         return snap;
     }
 
-    std::shared_ptr<const TerminalSnapshot> peek() const
-    {
+    std::shared_ptr<const TerminalSnapshot> peek() const {
         std::lock_guard<std::mutex> lock(m_snapshotMutex);
         return m_currentSnapshot;
     }
@@ -463,25 +417,19 @@ public:
     bool revealed() const { return m_revealed.load(std::memory_order_acquire); }
     int64_t cursorOffset() const { return m_cursorOffset.load(std::memory_order_acquire); }
 
-    SessionStatus status() const
-    {
+    SessionStatus status() const {
         std::lock_guard<std::mutex> lock(m_statusMutex);
         return m_status;
     }
 
-    qint64 pid() const
-    {
-        return m_authority ? qint64(m_authority->info().pid) : -1;
-    }
+    qint64 pid() const { return m_authority ? qint64(m_authority->info().pid) : -1; }
 
-    QString connectionStateName() const
-    {
+    QString connectionStateName() const {
         std::lock_guard<std::mutex> lock(m_connectionNameMutex);
         return m_connectionName;
     }
 
-    std::optional<std::string> selectedTextSync()
-    {
+    std::optional<std::string> selectedTextSync() {
         Command c;
         c.kind = Kind::QuerySelectionText;
         c.strOptP = std::make_shared<std::promise<std::optional<std::string>>>();
@@ -492,8 +440,7 @@ public:
         return f.get();
     }
 
-    std::optional<std::string> selectedHtmlSync()
-    {
+    std::optional<std::string> selectedHtmlSync() {
         Command c;
         c.kind = Kind::QuerySelectionHtml;
         c.strOptP = std::make_shared<std::promise<std::optional<std::string>>>();
@@ -504,20 +451,17 @@ public:
         return f.get();
     }
 
-    bool hasSelectionSync()
-    {
+    bool hasSelectionSync() {
         Command c;
         c.kind = Kind::QueryHasSelection;
         c.boolP = std::make_shared<std::promise<bool>>();
         auto f = c.boolP->get_future();
         push(std::move(c));
-        if (f.wait_for(std::chrono::milliseconds(1500)) != std::future_status::ready)
-            return false;
+        if (f.wait_for(std::chrono::milliseconds(1500)) != std::future_status::ready) return false;
         return f.get();
     }
 
-    std::optional<std::string> hyperlinkAtSync(int col, int row)
-    {
+    std::optional<std::string> hyperlinkAtSync(int col, int row) {
         Command c;
         c.kind = Kind::QueryHyperlink;
         c.i1 = col;
@@ -530,18 +474,15 @@ public:
         return f.get();
     }
 
-    std::vector<VtEvent> drainEvents()
-    {
+    std::vector<VtEvent> drainEvents() {
         std::lock_guard<std::mutex> lock(m_eventMutex);
         std::vector<VtEvent> out;
         out.swap(m_drainedEvents);
         return out;
     }
 
-    void shutdown()
-    {
-        if (!m_thread.joinable())
-            return;
+    void shutdown() {
+        if (!m_thread.joinable()) return;
         {
             std::lock_guard<std::mutex> lock(m_mutex);
             m_stop = true;
@@ -589,8 +530,7 @@ private:
         QueryHyperlink,
     };
 
-    struct Command
-    {
+    struct Command {
         Kind kind = Kind::SetCellPx;
         int i1 = 0;
         int i2 = 0;
@@ -619,45 +559,34 @@ private:
         std::shared_ptr<std::promise<std::optional<std::string>>> strOptP;
     };
 
-    void push(Command command)
-    {
+    void push(Command command) {
         {
             std::lock_guard<std::mutex> lock(m_mutex);
-            if (m_stop)
-                return;
+            if (m_stop) return;
             m_commands.push_back(std::move(command));
         }
         m_cv.notify_one();
     }
 
-    void startThread()
-    {
-        if (m_thread.joinable())
-            return;
+    void startThread() {
+        if (m_thread.joinable()) return;
         m_thread = std::thread([this] { run(); });
     }
 
-    bool hasCommands() const
-    {
-        return !m_commands.empty();
+    bool hasCommands() const { return !m_commands.empty(); }
+
+    void post(std::function<void()> fn) {
+        if (m_owner) QMetaObject::invokeMethod(m_owner, std::move(fn), Qt::QueuedConnection);
     }
 
-    void post(std::function<void()> fn)
-    {
-        if (m_owner)
-            QMetaObject::invokeMethod(m_owner, std::move(fn), Qt::QueuedConnection);
-    }
-
-    void setStatus(SessionStatus status)
-    {
+    void setStatus(SessionStatus status) {
         {
             std::lock_guard<std::mutex> lock(m_statusMutex);
             m_status = std::move(status);
         }
     }
 
-    void setConnectionName(const char *name)
-    {
+    void setConnectionName(const char *name) {
         {
             std::lock_guard<std::mutex> lock(m_connectionNameMutex);
             m_connectionName = QString::fromLatin1(name);
@@ -667,8 +596,7 @@ private:
     }
 
     // ---- thread main ----
-    void run()
-    {
+    void run() {
         if (!setup()) {
             cleanup();
             {
@@ -687,8 +615,7 @@ private:
         while (true) {
             {
                 std::lock_guard<std::mutex> lock(m_mutex);
-                if (m_stop)
-                    break;
+                if (m_stop) break;
             }
             const int64_t now = monoNowMs();
             processCommands();
@@ -703,8 +630,7 @@ private:
         cleanup();
     }
 
-    bool setup()
-    {
+    bool setup() {
         const uint16_t cols = m_config.cols > 0 ? m_config.cols : 80;
         const uint16_t rows = m_config.rows > 0 ? m_config.rows : 24;
         m_cellWPx = m_config.cell_w_px > 0 ? m_config.cell_w_px : kDefaultCellWidthPx;
@@ -721,7 +647,7 @@ private:
                 m_core->feed(m_restore.buffer.data(), m_restore.buffer.size());
             m_viewCols = cols;
             m_viewRows = rows;
-            setStatus({ SessionStatusKind::Connected, std::nullopt, {} });
+            setStatus({SessionStatusKind::Connected, std::nullopt, {}});
             setConnectionName("Live");
             setProgress(0, -1);
             drainVtEvents();
@@ -759,8 +685,7 @@ private:
             attachOffset = snap.info.output.tail;
         }
         m_core->setClipboardReader([this](bool granted, bool, std::string *out) {
-            if (!granted || !out)
-                return false;
+            if (!granted || !out) return false;
             *out = m_clipboardText;
             return true;
         });
@@ -779,15 +704,14 @@ private:
         m_generation = res.generation;
         m_generationAtomic.store(res.generation, std::memory_order_release);
         m_sizing.kind = session::SizingKind::Sized;
-        m_sizing.size = { ccols, crows };
+        m_sizing.size = {ccols, crows};
         m_connection = session::Connection::initial();
         // 初始 pane 尺寸先声张为 canonical size：ReplayComplete 后 controller
         // 会发一帧 control，保证 Live 即 Sized（用户不 resize 也能立刻输入）。
-        m_connection.desired = session::Size { ccols, crows };
+        m_connection.desired = session::Size{ccols, crows};
         m_compress = std::make_unique<Compress>(m_core->compressionActivity(), monoNowMs());
 
-        if (!res.info.title.empty())
-            postTitle(QString::fromStdString(res.info.title));
+        if (!res.info.title.empty()) postTitle(QString::fromStdString(res.info.title));
         if (!res.info.cwd.empty() && res.info.cwd.rfind("file:", 0) == 0)
             postPwd(QString::fromStdString(res.info.cwd));
 
@@ -807,11 +731,9 @@ private:
         return true;
     }
 
-    void cleanup()
-    {
+    void cleanup() {
         if (m_sub) {
-            if (m_authority)
-                m_authority->detach(m_attachmentId);
+            if (m_authority) m_authority->detach(m_attachmentId);
             m_sub->close();
             m_sub.reset();
         }
@@ -826,298 +748,299 @@ private:
 
     // ---- commands ----
 
-    void processCommands()
-    {
+    void processCommands() {
         std::deque<Command> local;
         {
             std::lock_guard<std::mutex> lock(m_mutex);
             local.swap(m_commands);
             m_handoffWake = false;
         }
-        for (Command &cmd : local)
-            executeCommand(&cmd);
+        for (Command &cmd : local) executeCommand(&cmd);
     }
 
-    void executeCommand(Command *cmdPtr)
-    {
+    void executeCommand(Command *cmdPtr) {
         Command &cmd = *cmdPtr;
-        if (!m_core)
-            return;
+        if (!m_core) return;
         const int64_t now = monoNowMs();
         switch (cmd.kind) {
-        case Kind::SetCellPx: {
-            if (cmd.i1 > 0)
-                m_cellWPx = uint32_t(cmd.i1);
-            if (cmd.i2 > 0)
-                m_cellHPx = uint32_t(cmd.i2);
-            m_core->setCellPixelSize(m_cellWPx, m_cellHPx);
-            if (m_stream) {
-                m_core->resize(m_core->cols(), m_core->rows(), m_cellWPx, m_cellHPx);
-                markDirty(session::Urgency::Immediate);
-            } else if (m_authority && m_controller && m_haveViewSize) {
-                m_authority->control(m_attachmentId, m_viewCols, m_viewRows, m_cellWPx, m_cellHPx);
+            case Kind::SetCellPx: {
+                if (cmd.i1 > 0) m_cellWPx = uint32_t(cmd.i1);
+                if (cmd.i2 > 0) m_cellHPx = uint32_t(cmd.i2);
+                m_core->setCellPixelSize(m_cellWPx, m_cellHPx);
+                if (m_stream) {
+                    m_core->resize(m_core->cols(), m_core->rows(), m_cellWPx, m_cellHPx);
+                    markDirty(session::Urgency::Immediate);
+                } else if (m_authority && m_controller && m_haveViewSize) {
+                    m_authority->control(m_attachmentId, m_viewCols, m_viewRows, m_cellWPx,
+                                         m_cellHPx);
+                }
+                break;
             }
-            break;
-        }
-        case Kind::ResizeView: {
-            if (cmd.i3 > 0)
-                m_cellWPx = uint32_t(cmd.i3);
-            if (cmd.i4 > 0)
-                m_cellHPx = uint32_t(cmd.i4);
-            const uint16_t cols = uint16_t(std::max(cmd.i1, 1));
-            const uint16_t rows = uint16_t(std::max(cmd.i2, 1));
-            m_viewCols = cols;
-            m_viewRows = rows;
-            m_haveViewSize = true;
-            m_core->setCellPixelSize(m_cellWPx, m_cellHPx);
-            if (m_stream) {
-                m_core->resize(cols, rows, m_cellWPx, m_cellHPx);
-                markDirty(session::Urgency::Immediate);
-            } else {
-                auto immediate = m_sizing.sampled({ cols, rows }, now);
-                if (immediate)
-                    applyViewSize(*immediate);
+            case Kind::ResizeView: {
+                if (cmd.i3 > 0) m_cellWPx = uint32_t(cmd.i3);
+                if (cmd.i4 > 0) m_cellHPx = uint32_t(cmd.i4);
+                const uint16_t cols = uint16_t(std::max(cmd.i1, 1));
+                const uint16_t rows = uint16_t(std::max(cmd.i2, 1));
+                m_viewCols = cols;
+                m_viewRows = rows;
+                m_haveViewSize = true;
+                m_core->setCellPixelSize(m_cellWPx, m_cellHPx);
+                if (m_stream) {
+                    m_core->resize(cols, rows, m_cellWPx, m_cellHPx);
+                    markDirty(session::Urgency::Immediate);
+                } else {
+                    auto immediate = m_sizing.sampled({cols, rows}, now);
+                    if (immediate) applyViewSize(*immediate);
+                }
+                break;
             }
-            break;
-        }
-        case Kind::KeyLegacy: {
-            const auto &ev = cmd.keyEvent;
-            const KeyAction action = ev.action == GHOSTTY_KEY_ACTION_RELEASE ? KeyAction::Release
-                : ev.action == GHOSTTY_KEY_ACTION_REPEAT ? KeyAction::Repeat : KeyAction::Press;
-            const uint8_t effective = uint8_t(ev.mods & ~ev.consumedMods);
-            const std::string text = ev.utf8.toStdString();
-            const std::string bytes = m_core->encodeKeyRaw(action, ev.key, effective,
-                uint8_t(ev.consumedMods), text, ev.unshiftedCodepoint, true);
-            submitInput(bytes, true);
-            break;
-        }
-        case Kind::KeyInput: {
-            const std::string bytes = m_core->encodeKey(cmd.keyInput);
-            submitInput(bytes, true);
-            break;
-        }
-        case Kind::MouseInput: {
-            const std::string bytes = m_core->encodeMouse(cmd.mouseInput);
-            if (!bytes.empty())
+            case Kind::KeyLegacy: {
+                const auto &ev = cmd.keyEvent;
+                const KeyAction action =
+                    ev.action == GHOSTTY_KEY_ACTION_RELEASE  ? KeyAction::Release
+                    : ev.action == GHOSTTY_KEY_ACTION_REPEAT ? KeyAction::Repeat
+                                                             : KeyAction::Press;
+                const uint8_t effective = uint8_t(ev.mods & ~ev.consumedMods);
+                const std::string text = ev.utf8.toStdString();
+                const std::string bytes =
+                    m_core->encodeKeyRaw(action, ev.key, effective, uint8_t(ev.consumedMods), text,
+                                         ev.unshiftedCodepoint, true);
                 submitInput(bytes, true);
-            break;
-        }
-        case Kind::MouseLegacy: {
-            MouseInput in;
-            in.kind = toMouseKind(cmd.mouseAction);
-            in.button = toMouseBtn(cmd.mouseButton);
-            addMouseMods(&in, cmd.mods);
-            in.x_px = float(cmd.p1.x());
-            in.y_px = float(cmd.p1.y());
-            const uint32_t cw = uint32_t(std::max(cmd.s2.width(), 1.0));
-            const uint32_t ch = uint32_t(std::max(cmd.s2.height(), 1.0));
-            const uint16_t cols = uint16_t(std::max(cmd.s1.width() / std::max(cmd.s2.width(), 1.0), 1.0));
-            const uint16_t rows = uint16_t(std::max(cmd.s1.height() / std::max(cmd.s2.height(), 1.0), 1.0));
-            const std::string bytes = m_core->encodeMouseAt(in, cols, rows, cw, ch);
-            if (!bytes.empty())
-                submitInput(bytes, true);
-            break;
-        }
-        case Kind::WheelSync: {
-            GhosttyMouseButton btn = GHOSTTY_MOUSE_BUTTON_FOUR;
-            switch (cmd.wheelFlow) {
-            case MouseWheelFlow::Up: btn = GHOSTTY_MOUSE_BUTTON_FOUR; break;
-            case MouseWheelFlow::Down: btn = GHOSTTY_MOUSE_BUTTON_FIVE; break;
-            case MouseWheelFlow::Left: btn = GHOSTTY_MOUSE_BUTTON_SIX; break;
-            case MouseWheelFlow::Right: btn = GHOSTTY_MOUSE_BUTTON_SEVEN; break;
+                break;
             }
-            const uint32_t cw = uint32_t(std::max(cmd.s2.width(), 1.0));
-            const uint32_t ch = uint32_t(std::max(cmd.s2.height(), 1.0));
-            const uint16_t cols = uint16_t(std::max(cmd.s1.width() / std::max(cmd.s2.width(), 1.0), 1.0));
-            const uint16_t rows = uint16_t(std::max(cmd.s1.height() / std::max(cmd.s2.height(), 1.0), 1.0));
-            auto makeInput = [&](GhosttyMouseAction action) {
+            case Kind::KeyInput: {
+                const std::string bytes = m_core->encodeKey(cmd.keyInput);
+                submitInput(bytes, true);
+                break;
+            }
+            case Kind::MouseInput: {
+                const std::string bytes = m_core->encodeMouse(cmd.mouseInput);
+                if (!bytes.empty()) submitInput(bytes, true);
+                break;
+            }
+            case Kind::MouseLegacy: {
                 MouseInput in;
-                in.kind = toMouseKind(action);
-                in.button = toMouseBtn(btn);
+                in.kind = toMouseKind(cmd.mouseAction);
+                in.button = toMouseBtn(cmd.mouseButton);
                 addMouseMods(&in, cmd.mods);
                 in.x_px = float(cmd.p1.x());
                 in.y_px = float(cmd.p1.y());
-                return in;
-            };
-            const std::string press = m_core->encodeMouseAt(makeInput(GHOSTTY_MOUSE_ACTION_PRESS),
-                cols, rows, cw, ch);
-            const std::string release = m_core->encodeMouseAt(makeInput(GHOSTTY_MOUSE_ACTION_RELEASE),
-                cols, rows, cw, ch);
-            bool produced = !press.empty();
-            if (produced) {
-                std::string combined = press;
-                combined += release;
-                submitInput(combined, true);
+                const uint32_t cw = uint32_t(std::max(cmd.s2.width(), 1.0));
+                const uint32_t ch = uint32_t(std::max(cmd.s2.height(), 1.0));
+                const uint16_t cols =
+                    uint16_t(std::max(cmd.s1.width() / std::max(cmd.s2.width(), 1.0), 1.0));
+                const uint16_t rows =
+                    uint16_t(std::max(cmd.s1.height() / std::max(cmd.s2.height(), 1.0), 1.0));
+                const std::string bytes = m_core->encodeMouseAt(in, cols, rows, cw, ch);
+                if (!bytes.empty()) submitInput(bytes, true);
+                break;
             }
-            if (cmd.boolP)
-                cmd.boolP->set_value(produced);
-            break;
-        }
-        case Kind::Focus: {
-            const std::string bytes = m_core->encodeFocus(cmd.flag);
-            if (!bytes.empty())
-                submitInput(bytes, true);
-            break;
-        }
-        case Kind::InputRaw: {
-            submitInput(cmd.bytes.toStdString(), true);
-            break;
-        }
-        case Kind::Paste: {
-            if (!cmd.text2.isNull())
-                m_clipboardText = cmd.text2.toStdString();
-            const std::string bytes = m_core->encodePaste(cmd.text.toStdString());
-            if (!bytes.empty())
-                submitInput(bytes, true);
-            break;
-        }
-        case Kind::SelectOp: {
-            m_core->select(cmd.selectionOp);
-            if (cmd.flag)
+            case Kind::WheelSync: {
+                GhosttyMouseButton btn = GHOSTTY_MOUSE_BUTTON_FOUR;
+                switch (cmd.wheelFlow) {
+                    case MouseWheelFlow::Up:
+                        btn = GHOSTTY_MOUSE_BUTTON_FOUR;
+                        break;
+                    case MouseWheelFlow::Down:
+                        btn = GHOSTTY_MOUSE_BUTTON_FIVE;
+                        break;
+                    case MouseWheelFlow::Left:
+                        btn = GHOSTTY_MOUSE_BUTTON_SIX;
+                        break;
+                    case MouseWheelFlow::Right:
+                        btn = GHOSTTY_MOUSE_BUTTON_SEVEN;
+                        break;
+                }
+                const uint32_t cw = uint32_t(std::max(cmd.s2.width(), 1.0));
+                const uint32_t ch = uint32_t(std::max(cmd.s2.height(), 1.0));
+                const uint16_t cols =
+                    uint16_t(std::max(cmd.s1.width() / std::max(cmd.s2.width(), 1.0), 1.0));
+                const uint16_t rows =
+                    uint16_t(std::max(cmd.s1.height() / std::max(cmd.s2.height(), 1.0), 1.0));
+                auto makeInput = [&](GhosttyMouseAction action) {
+                    MouseInput in;
+                    in.kind = toMouseKind(action);
+                    in.button = toMouseBtn(btn);
+                    addMouseMods(&in, cmd.mods);
+                    in.x_px = float(cmd.p1.x());
+                    in.y_px = float(cmd.p1.y());
+                    return in;
+                };
+                const std::string press = m_core->encodeMouseAt(
+                    makeInput(GHOSTTY_MOUSE_ACTION_PRESS), cols, rows, cw, ch);
+                const std::string release = m_core->encodeMouseAt(
+                    makeInput(GHOSTTY_MOUSE_ACTION_RELEASE), cols, rows, cw, ch);
+                bool produced = !press.empty();
+                if (produced) {
+                    std::string combined = press;
+                    combined += release;
+                    submitInput(combined, true);
+                }
+                if (cmd.boolP) cmd.boolP->set_value(produced);
+                break;
+            }
+            case Kind::Focus: {
+                const std::string bytes = m_core->encodeFocus(cmd.flag);
+                if (!bytes.empty()) submitInput(bytes, true);
+                break;
+            }
+            case Kind::InputRaw: {
+                submitInput(cmd.bytes.toStdString(), true);
+                break;
+            }
+            case Kind::Paste: {
+                if (!cmd.text2.isNull()) m_clipboardText = cmd.text2.toStdString();
+                const std::string bytes = m_core->encodePaste(cmd.text.toStdString());
+                if (!bytes.empty()) submitInput(bytes, true);
+                break;
+            }
+            case Kind::SelectOp: {
+                m_core->select(cmd.selectionOp);
+                if (cmd.flag) copySelection(true);
+                markDirty(session::Urgency::Immediate);
+                break;
+            }
+            case Kind::SelectWordAt: {
+                m_core->select(
+                    SelectionOp::word(GridPoint::viewport(uint16_t(cmd.i1), uint16_t(cmd.i2))));
                 copySelection(true);
-            markDirty(session::Urgency::Immediate);
-            break;
-        }
-        case Kind::SelectWordAt: {
-            m_core->select(SelectionOp::word(GridPoint::viewport(uint16_t(cmd.i1), uint16_t(cmd.i2))));
-            copySelection(true);
-            markDirty(session::Urgency::Immediate);
-            break;
-        }
-        case Kind::SelectLineAt: {
-            m_core->select(SelectionOp::line(GridPoint::viewport(uint16_t(cmd.i1), uint16_t(cmd.i2))));
-            copySelection(true);
-            markDirty(session::Urgency::Immediate);
-            break;
-        }
-        case Kind::SelectAll: {
-            m_core->select(SelectionOp::all());
-            markDirty(session::Urgency::Immediate);
-            break;
-        }
-        case Kind::ClearSelection: {
-            m_core->select(SelectionOp::clear());
-            markDirty(session::Urgency::Immediate);
-            break;
-        }
-        case Kind::GesturePress: {
-            handleGesturePress(cmd.i1, cmd.i2, cmd.i64);
-            markDirty(session::Urgency::Immediate);
-            break;
-        }
-        case Kind::GestureDrag: {
-            handleGestureDrag(cmd.i1, cmd.i2);
-            markDirty(session::Urgency::Immediate);
-            break;
-        }
-        case Kind::GestureRelease: {
-            handleGestureRelease(cmd.i1, cmd.i2);
-            markDirty(session::Urgency::Immediate);
-            break;
-        }
-        case Kind::Scroll: {
-            m_core->scroll(cmd.scrollOp);
-            markDirty(session::Urgency::Immediate);
-            break;
-        }
-        case Kind::Find: {
-            m_core->find(cmd.flag ? std::optional<std::string>(cmd.text.toStdString()) : std::nullopt);
-            markDirty(session::Urgency::Immediate);
-            break;
-        }
-        case Kind::FindStep: {
-            m_core->findStep(cmd.flag);
-            markDirty(session::Urgency::Immediate);
-            break;
-        }
-        case Kind::ClearScrollback: {
-            m_core->clearScrollback();
-            markDirty(session::Urgency::Immediate);
-            break;
-        }
-        case Kind::SetTheme: {
-            m_core->setTheme(cmd.theme);
-            markDirty(session::Urgency::Immediate);
-            break;
-        }
-        case Kind::FeedStream: {
-            if (m_stream) {
-                const QByteArray b = cmd.bytes;
-                m_core->feed(steer::boundary::ffi::bytesOf(b.constData()), size_t(b.size()));
-                drainVtEvents();
-                markDirty(session::Urgency::Replaceable);
+                markDirty(session::Urgency::Immediate);
+                break;
             }
-            break;
-        }
-        case Kind::Terminate: {
-            if (m_stream) {
-                if (m_status.kind != SessionStatusKind::Exited) {
-                    setStatus({ SessionStatusKind::Exited, 0, {} });
-                    handleExited(0);
+            case Kind::SelectLineAt: {
+                m_core->select(
+                    SelectionOp::line(GridPoint::viewport(uint16_t(cmd.i1), uint16_t(cmd.i2))));
+                copySelection(true);
+                markDirty(session::Urgency::Immediate);
+                break;
+            }
+            case Kind::SelectAll: {
+                m_core->select(SelectionOp::all());
+                markDirty(session::Urgency::Immediate);
+                break;
+            }
+            case Kind::ClearSelection: {
+                m_core->select(SelectionOp::clear());
+                markDirty(session::Urgency::Immediate);
+                break;
+            }
+            case Kind::GesturePress: {
+                handleGesturePress(cmd.i1, cmd.i2, cmd.i64);
+                markDirty(session::Urgency::Immediate);
+                break;
+            }
+            case Kind::GestureDrag: {
+                handleGestureDrag(cmd.i1, cmd.i2);
+                markDirty(session::Urgency::Immediate);
+                break;
+            }
+            case Kind::GestureRelease: {
+                handleGestureRelease(cmd.i1, cmd.i2);
+                markDirty(session::Urgency::Immediate);
+                break;
+            }
+            case Kind::Scroll: {
+                m_core->scroll(cmd.scrollOp);
+                markDirty(session::Urgency::Immediate);
+                break;
+            }
+            case Kind::Find: {
+                m_core->find(cmd.flag ? std::optional<std::string>(cmd.text.toStdString())
+                                      : std::nullopt);
+                markDirty(session::Urgency::Immediate);
+                break;
+            }
+            case Kind::FindStep: {
+                m_core->findStep(cmd.flag);
+                markDirty(session::Urgency::Immediate);
+                break;
+            }
+            case Kind::ClearScrollback: {
+                m_core->clearScrollback();
+                markDirty(session::Urgency::Immediate);
+                break;
+            }
+            case Kind::SetTheme: {
+                m_core->setTheme(cmd.theme);
+                markDirty(session::Urgency::Immediate);
+                break;
+            }
+            case Kind::FeedStream: {
+                if (m_stream) {
+                    const QByteArray b = cmd.bytes;
+                    m_core->feed(steer::boundary::ffi::bytesOf(b.constData()), size_t(b.size()));
+                    drainVtEvents();
+                    markDirty(session::Urgency::Replaceable);
                 }
-            } else if (m_authority) {
-                if (m_ownsService && m_serviceId != 0) {
-                    m_serviceRemoved = true;
-                    TerminalService::instance().remove(m_serviceId, cmd.i1);
-                } else {
-                    m_authority->terminate(cmd.i1);
+                break;
+            }
+            case Kind::Terminate: {
+                if (m_stream) {
+                    if (m_status.kind != SessionStatusKind::Exited) {
+                        setStatus({SessionStatusKind::Exited, 0, {}});
+                        handleExited(0);
+                    }
+                } else if (m_authority) {
+                    if (m_ownsService && m_serviceId != 0) {
+                        m_serviceRemoved = true;
+                        TerminalService::instance().remove(m_serviceId, cmd.i1);
+                    } else {
+                        m_authority->terminate(cmd.i1);
+                    }
                 }
+                break;
             }
-            break;
-        }
-        case Kind::Interact: {
-            if (!m_stream && m_authority) {
-                auto effects = m_connection.step(session::ConnectionEvent::interacted());
-                executeEffects(effects);
+            case Kind::Interact: {
+                if (!m_stream && m_authority) {
+                    auto effects = m_connection.step(session::ConnectionEvent::interacted());
+                    executeEffects(effects);
+                }
+                break;
             }
-            break;
-        }
-        case Kind::UpdateClipboard: {
-            m_clipboardText = cmd.text.toStdString();
-            break;
-        }
-        case Kind::QuerySelectionText: {
-            // 选区类同步查询是调用方判断「刚做的选区变更已生效」的栅栏：
-            // 先把已标 Immediate 的帧快照发布出去再兑现 promise，避免调用方
-            // 醒来后 polish 读到旧快照（渲染/复制与查询结果不一致）。
-            if (m_dirty && m_dirtyUrgency == session::Urgency::Immediate)
-                maybePublish(monoNowMs());
-            if (cmd.strOptP)
-                cmd.strOptP->set_value(m_core ? m_core->selectedText() : std::nullopt);
-            break;
-        }
-        case Kind::QuerySelectionHtml: {
-            if (m_dirty && m_dirtyUrgency == session::Urgency::Immediate)
-                maybePublish(monoNowMs());
-            if (cmd.strOptP)
-                cmd.strOptP->set_value(m_core ? m_core->selectedHtml() : std::nullopt);
-            break;
-        }
-        case Kind::QueryHasSelection: {
-            if (m_dirty && m_dirtyUrgency == session::Urgency::Immediate)
-                maybePublish(monoNowMs());
-            if (cmd.boolP)
-                cmd.boolP->set_value(m_core && m_core->hasSelection());
-            break;
-        }
-        case Kind::QueryHyperlink: {
-            if (cmd.strOptP)
-                cmd.strOptP->set_value(m_core
-                        ? m_core->hyperlinkAt(uint16_t(std::max(cmd.i1, 0)), uint16_t(std::max(cmd.i2, 0)))
-                        : std::nullopt);
-            break;
-        }
+            case Kind::UpdateClipboard: {
+                m_clipboardText = cmd.text.toStdString();
+                break;
+            }
+            case Kind::QuerySelectionText: {
+                // 选区类同步查询是调用方判断「刚做的选区变更已生效」的栅栏：
+                // 先把已标 Immediate 的帧快照发布出去再兑现 promise，避免调用方
+                // 醒来后 polish 读到旧快照（渲染/复制与查询结果不一致）。
+                if (m_dirty && m_dirtyUrgency == session::Urgency::Immediate)
+                    maybePublish(monoNowMs());
+                if (cmd.strOptP)
+                    cmd.strOptP->set_value(m_core ? m_core->selectedText() : std::nullopt);
+                break;
+            }
+            case Kind::QuerySelectionHtml: {
+                if (m_dirty && m_dirtyUrgency == session::Urgency::Immediate)
+                    maybePublish(monoNowMs());
+                if (cmd.strOptP)
+                    cmd.strOptP->set_value(m_core ? m_core->selectedHtml() : std::nullopt);
+                break;
+            }
+            case Kind::QueryHasSelection: {
+                if (m_dirty && m_dirtyUrgency == session::Urgency::Immediate)
+                    maybePublish(monoNowMs());
+                if (cmd.boolP) cmd.boolP->set_value(m_core && m_core->hasSelection());
+                break;
+            }
+            case Kind::QueryHyperlink: {
+                if (cmd.strOptP)
+                    cmd.strOptP->set_value(m_core
+                                               ? m_core->hyperlinkAt(uint16_t(std::max(cmd.i1, 0)),
+                                                                     uint16_t(std::max(cmd.i2, 0)))
+                                               : std::nullopt);
+                break;
+            }
         }
         (void)now;
     }
 
-    void handleGesturePress(int col, int row, qint64 timeMs)
-    {
-        if (col == m_lastClickCol && row == m_lastClickRow && timeMs - m_lastClickTime <= 400
-                && timeMs >= m_lastClickTime) {
+    void handleGesturePress(int col, int row, qint64 timeMs) {
+        if (col == m_lastClickCol && row == m_lastClickRow && timeMs - m_lastClickTime <= 400 &&
+            timeMs >= m_lastClickTime) {
             ++m_clickCount;
-            if (m_clickCount > 3)
-                m_clickCount = 3;
+            if (m_clickCount > 3) m_clickCount = 3;
         } else {
             m_clickCount = 1;
         }
@@ -1129,21 +1052,21 @@ private:
         if (m_clickCount == 2) {
             m_core->select(SelectionOp::word(m_anchorViewport));
             m_gestureMode = GestureMode::Word;
-            m_core->selectionScreenBounds(&m_anchorSC, &m_anchorSR, &m_anchorEC, &m_anchorER, &m_anchorRect);
+            m_core->selectionScreenBounds(&m_anchorSC, &m_anchorSR, &m_anchorEC, &m_anchorER,
+                                          &m_anchorRect);
         } else if (m_clickCount >= 3) {
             m_core->select(SelectionOp::line(m_anchorViewport));
             m_gestureMode = GestureMode::Line;
-            m_core->selectionScreenBounds(&m_anchorSC, &m_anchorSR, &m_anchorEC, &m_anchorER, &m_anchorRect);
+            m_core->selectionScreenBounds(&m_anchorSC, &m_anchorSR, &m_anchorEC, &m_anchorER,
+                                          &m_anchorRect);
         } else {
             m_core->select(SelectionOp::clear());
             m_gestureMode = GestureMode::Cell;
         }
     }
 
-    void handleGestureDrag(int col, int row)
-    {
-        if (m_gestureMode == GestureMode::None)
-            return;
+    void handleGestureDrag(int col, int row) {
+        if (m_gestureMode == GestureMode::None) return;
         const GridPoint current = GridPoint::viewport(uint16_t(col), uint16_t(row));
         if (m_gestureMode == GestureMode::Cell) {
             m_core->select(SelectionOp::range(m_anchorViewport, current, false));
@@ -1156,7 +1079,9 @@ private:
             uint32_t sr = 0, er = 0;
             bool rect = false;
             if (m_core->selectionScreenBounds(&sc, &sr, &ec, &er, &rect)) {
-                auto at = [](uint16_t c, uint32_t r) { return std::pair<uint32_t, uint16_t>(r, c); };
+                auto at = [](uint16_t c, uint32_t r) {
+                    return std::pair<uint32_t, uint16_t>(r, c);
+                };
                 const auto a1 = at(m_anchorSC, m_anchorSR);
                 const auto a2 = at(m_anchorEC, m_anchorER);
                 const auto c1 = at(sc, sr);
@@ -1170,7 +1095,7 @@ private:
                 const auto start = std::min(first, firstCur);
                 const auto end = std::max(last, lastCur);
                 m_core->select(SelectionOp::range(GridPoint::screen(start.second, start.first),
-                    GridPoint::screen(end.second, end.first), false));
+                                                  GridPoint::screen(end.second, end.first), false));
                 m_dragging = true;
             }
             return;
@@ -1181,7 +1106,9 @@ private:
             uint32_t sr = 0, er = 0;
             bool rect = false;
             if (m_core->selectionScreenBounds(&sc, &sr, &ec, &er, &rect)) {
-                auto at = [](uint16_t c, uint32_t r) { return std::pair<uint32_t, uint16_t>(r, c); };
+                auto at = [](uint16_t c, uint32_t r) {
+                    return std::pair<uint32_t, uint16_t>(r, c);
+                };
                 const auto a1 = at(m_anchorSC, m_anchorSR);
                 const auto a2 = at(m_anchorEC, m_anchorER);
                 const auto c1 = at(sc, sr);
@@ -1189,116 +1116,109 @@ private:
                 const auto first = std::min(std::min(a1, a2), std::min(c1, c2));
                 const auto last = std::max(std::max(a1, a2), std::max(c1, c2));
                 m_core->select(SelectionOp::range(GridPoint::screen(first.second, first.first),
-                    GridPoint::screen(last.second, last.first), false));
+                                                  GridPoint::screen(last.second, last.first),
+                                                  false));
                 m_dragging = true;
             }
             return;
         }
     }
 
-    void handleGestureRelease(int, int)
-    {
-        if (m_gestureMode == GestureMode::None)
-            return;
-        const bool shouldCopy = m_dragging || m_gestureMode == GestureMode::Word
-            || m_gestureMode == GestureMode::Line;
-        if (shouldCopy)
-            copySelection(true);
+    void handleGestureRelease(int, int) {
+        if (m_gestureMode == GestureMode::None) return;
+        const bool shouldCopy =
+            m_dragging || m_gestureMode == GestureMode::Word || m_gestureMode == GestureMode::Line;
+        if (shouldCopy) copySelection(true);
         m_gestureMode = GestureMode::None;
         m_dragging = false;
     }
 
-    void applyViewSize(session::Size size)
-    {
-        if (!m_core)
-            return;
+    void applyViewSize(session::Size size) {
+        if (!m_core) return;
         if (m_stream) {
             m_core->resize(size.cols, size.rows, m_cellWPx, m_cellHPx);
             markDirty(session::Urgency::Immediate);
             return;
         }
-        if (!m_authority)
-            return;
+        if (!m_authority) return;
         auto effects = m_connection.step(session::ConnectionEvent::sizeChanged(size));
         executeEffects(effects);
     }
 
-    void submitInput(std::string bytes, bool userInput)
-    {
-        if (bytes.empty() || !m_core)
-            return;
-        if (userInput)
-            m_lastInputNs = monoNowNs();
-        if (m_stream)
-            return;
+    void submitInput(std::string bytes, bool userInput) {
+        if (bytes.empty() || !m_core) return;
+        if (userInput) m_lastInputNs = monoNowNs();
+        if (m_stream) return;
         std::vector<uint8_t> data(bytes.begin(), bytes.end());
         auto effects = m_connection.step(session::ConnectionEvent::input(std::move(data)));
         executeEffects(effects);
     }
 
-    void executeEffects(const std::vector<session::ConnectionEffect> &effects)
-    {
+    void executeEffects(const std::vector<session::ConnectionEffect> &effects) {
         for (const auto &e : effects) {
             switch (e.kind) {
-            case session::ConnectionEffect::Kind::Resize: {
-                if (!m_core)
+                case session::ConnectionEffect::Kind::Resize: {
+                    if (!m_core) break;
+                    if (e.reset) m_core->resetTerminal();
+                    m_core->resize(e.size.cols, e.size.rows, m_cellWPx, m_cellHPx);
+                    if (e.checkpoint && !e.checkpoint->empty())
+                        m_core->feed(e.checkpoint->data(), e.checkpoint->size());
+                    m_sizing.kind = session::SizingKind::Sized;
+                    m_sizing.size = e.size;
+                    m_sizing.pendingSize.reset();
+                    m_sizing.pendingSinceMs.reset();
+                    markDirty(session::Urgency::Immediate);
                     break;
-                if (e.reset)
-                    m_core->resetTerminal();
-                m_core->resize(e.size.cols, e.size.rows, m_cellWPx, m_cellHPx);
-                if (e.checkpoint && !e.checkpoint->empty())
-                    m_core->feed(e.checkpoint->data(), e.checkpoint->size());
-                m_sizing.kind = session::SizingKind::Sized;
-                m_sizing.size = e.size;
-                m_sizing.pendingSize.reset();
-                m_sizing.pendingSinceMs.reset();
-                markDirty(session::Urgency::Immediate);
-                break;
-            }
-            case session::ConnectionEffect::Kind::Send: {
-                if (!m_authority)
+                }
+                case session::ConnectionEffect::Kind::Send: {
+                    if (!m_authority) break;
+                    if (e.input) {
+                        if (!m_controller)
+                            m_authority->control(m_attachmentId, e.size.cols, e.size.rows,
+                                                 m_cellWPx, m_cellHPx);
+                        m_authority->input(m_attachmentId, e.size.cols, e.size.rows, *e.input,
+                                           m_cellWPx, m_cellHPx);
+                    } else {
+                        m_authority->control(m_attachmentId, e.size.cols, e.size.rows, m_cellWPx,
+                                             m_cellHPx);
+                    }
                     break;
-                if (e.input) {
-                    if (!m_controller)
-                        m_authority->control(m_attachmentId, e.size.cols, e.size.rows, m_cellWPx, m_cellHPx);
-                    m_authority->input(m_attachmentId, e.size.cols, e.size.rows, *e.input,
-                        m_cellWPx, m_cellHPx);
-                } else {
-                    m_authority->control(m_attachmentId, e.size.cols, e.size.rows, m_cellWPx, m_cellHPx);
                 }
-                break;
-            }
-            case session::ConnectionEffect::Kind::Fail: {
-                QString reason;
-                switch (e.failure) {
-                case session::Failure::Disconnected: reason = QStringLiteral("终端连接已关闭"); break;
-                case session::Failure::Outdated: reason = QStringLiteral("终端协议版本不匹配"); break;
-                default: reason = QStringLiteral("终端连接失败"); break;
+                case session::ConnectionEffect::Kind::Fail: {
+                    QString reason;
+                    switch (e.failure) {
+                        case session::Failure::Disconnected:
+                            reason = QStringLiteral("终端连接已关闭");
+                            break;
+                        case session::Failure::Outdated:
+                            reason = QStringLiteral("终端协议版本不匹配");
+                            break;
+                        default:
+                            reason = QStringLiteral("终端连接失败");
+                            break;
+                    }
+                    markFailed(reason);
+                    break;
                 }
-                markFailed(reason);
-                break;
-            }
             }
         }
     }
 
     // ---- authority events ----
 
-    void processAuthorityEvents(int64_t nowMs)
-    {
+    void processAuthorityEvents(int64_t nowMs) {
         (void)nowMs;
-        if (!m_sub)
-            return;
+        if (!m_sub) return;
         const int64_t start = monoNowMs();
         size_t bytesBudget = 0;
         AuthorityEvent ev;
         while (m_sub->tryPop(&ev)) {
             if (ev.kind == AuthorityEvent::Kind::Output) {
                 bytesBudget += ev.bytes.size();
-                if (m_owner && !ev.bytes.empty()
-                        && m_owner->m_rawOutputTap.load(std::memory_order_relaxed)) {
+                if (m_owner && !ev.bytes.empty() &&
+                    m_owner->m_rawOutputTap.load(std::memory_order_relaxed)) {
                     const QByteArray tapBytes(steer::boundary::ffi::charsOf(ev.bytes.data()),
-                        qsizetype(ev.bytes.size()));
+                                              qsizetype(ev.bytes.size()));
                     post([owner = m_owner, tapBytes] { emit owner->rawOutput(tapBytes); });
                 }
                 if (m_core && !ev.bytes.empty()) {
@@ -1308,8 +1228,8 @@ private:
                 m_lastOutputOffset = static_cast<int64_t>(ev.end);
                 m_cursorOffset.store(int64_t(ev.end), std::memory_order_release);
                 markDirty(session::Urgency::Replaceable);
-                if (bytesBudget >= session::kCoalesceMaxBytes
-                        || monoNowMs() - start >= session::kCoalesceBudgetMs)
+                if (bytesBudget >= session::kCoalesceMaxBytes ||
+                    monoNowMs() - start >= session::kCoalesceBudgetMs)
                     break;
                 continue;
             }
@@ -1317,101 +1237,99 @@ private:
         }
     }
 
-    void handleAuthorityEvent(const AuthorityEvent &ev)
-    {
+    void handleAuthorityEvent(const AuthorityEvent &ev) {
         switch (ev.kind) {
-        case AuthorityEvent::Kind::Attached: {
-            m_info = ev.info;
-            m_role = ev.role;
-            m_controller = ev.role == Role::Controller;
-            if (!ev.info.title.empty())
-                postTitle(QString::fromStdString(ev.info.title));
-            auto effects = m_connection.step(session::ConnectionEvent::attached(
-                m_controller, session::Size { ev.info.size.cols, ev.info.size.rows }, 1));
-            executeEffects(effects);
-            setConnectionName("Replaying");
-            setStatus({ SessionStatusKind::Connecting, std::nullopt, {} });
-            if (ev.info.status == ProcessStatusKind::Running && ev.info.pid >= 0)
+            case AuthorityEvent::Kind::Attached: {
+                m_info = ev.info;
+                m_role = ev.role;
+                m_controller = ev.role == Role::Controller;
+                if (!ev.info.title.empty()) postTitle(QString::fromStdString(ev.info.title));
+                auto effects = m_connection.step(session::ConnectionEvent::attached(
+                    m_controller, session::Size{ev.info.size.cols, ev.info.size.rows}, 1));
+                executeEffects(effects);
+                setConnectionName("Replaying");
+                setStatus({SessionStatusKind::Connecting, std::nullopt, {}});
+                if (ev.info.status == ProcessStatusKind::Running && ev.info.pid >= 0)
+                    deliverStartedOnce();
+                if (ev.info.status == ProcessStatusKind::Failed)
+                    markFailed(QString::fromStdString(ev.info.failed_message));
+                else if (ev.info.status == ProcessStatusKind::Exited)
+                    handleExited(ev.info.exit_code.value_or(-1));
+                markDirty(session::Urgency::Immediate);
+                break;
+            }
+            case AuthorityEvent::Kind::Output:
+                // 已由外层处理
+                break;
+            case AuthorityEvent::Kind::ReplayComplete: {
+                auto effects = m_connection.step(session::ConnectionEvent::replayComplete());
+                executeEffects(effects);
+                if (m_status.kind == SessionStatusKind::Connecting) {
+                    setStatus({SessionStatusKind::Connected, std::nullopt, {}});
+                    setConnectionName("Live");
+                }
+                markDirty(session::Urgency::Immediate);
+                break;
+            }
+            case AuthorityEvent::Kind::Resized: {
+                m_info.size = ev.size;
+                auto effects = m_connection.step(
+                    session::ConnectionEvent::resized(session::Size{ev.size.cols, ev.size.rows},
+                                                      ev.checkpoint, !ev.checkpoint.empty()));
+                executeEffects(effects);
+                markDirty(session::Urgency::Immediate);
+                break;
+            }
+            case AuthorityEvent::Kind::ControllerChanged: {
+                m_controller = ev.ours;
+                auto effects =
+                    m_connection.step(session::ConnectionEvent::controllerChanged(ev.ours));
+                executeEffects(effects);
+                break;
+            }
+            case AuthorityEvent::Kind::Exited: {
+                m_info = ev.info;
+                auto effects =
+                    m_connection.step(session::ConnectionEvent::exited(ev.exitCode.value_or(-1)));
+                executeEffects(effects);
+                handleExited(ev.exitCode.value_or(-1));
+                break;
+            }
+            case AuthorityEvent::Kind::Failed: {
+                markFailed(QString::fromStdString(ev.message));
+                break;
+            }
+            case AuthorityEvent::Kind::TitleChanged: {
+                postTitle(QString::fromStdString(ev.title));
+                break;
+            }
+            case AuthorityEvent::Kind::PwdChanged: {
+                postPwd(QString::fromStdString(ev.title));
+                break;
+            }
+            case AuthorityEvent::Kind::ForegroundProcessChanged: {
+                if (m_lastHadForeground && !ev.hasForeground) {
+                    setProgress(0, -1);
+                }
+                m_lastHadForeground = ev.hasForeground;
+                const QString fg = QString::fromStdString(ev.foreground);
+                post([owner = m_owner, fg] { owner->deliverForeground(fg); });
+                break;
+            }
+            case AuthorityEvent::Kind::Started: {
+                m_info.pid = ev.info.pid;
                 deliverStartedOnce();
-            if (ev.info.status == ProcessStatusKind::Failed)
-                markFailed(QString::fromStdString(ev.info.failed_message));
-            else if (ev.info.status == ProcessStatusKind::Exited)
-                handleExited(ev.info.exit_code.value_or(-1));
-            markDirty(session::Urgency::Immediate);
-            break;
-        }
-        case AuthorityEvent::Kind::Output:
-            // 已由外层处理
-            break;
-        case AuthorityEvent::Kind::ReplayComplete: {
-            auto effects = m_connection.step(session::ConnectionEvent::replayComplete());
-            executeEffects(effects);
-            if (m_status.kind == SessionStatusKind::Connecting) {
-                setStatus({ SessionStatusKind::Connected, std::nullopt, {} });
-                setConnectionName("Live");
+                break;
             }
-            markDirty(session::Urgency::Immediate);
-            break;
-        }
-        case AuthorityEvent::Kind::Resized: {
-            m_info.size = ev.size;
-            auto effects = m_connection.step(session::ConnectionEvent::resized(
-                session::Size { ev.size.cols, ev.size.rows }, ev.checkpoint, !ev.checkpoint.empty()));
-            executeEffects(effects);
-            markDirty(session::Urgency::Immediate);
-            break;
-        }
-        case AuthorityEvent::Kind::ControllerChanged: {
-            m_controller = ev.ours;
-            auto effects = m_connection.step(session::ConnectionEvent::controllerChanged(ev.ours));
-            executeEffects(effects);
-            break;
-        }
-        case AuthorityEvent::Kind::Exited: {
-            m_info = ev.info;
-            auto effects = m_connection.step(session::ConnectionEvent::exited(
-                ev.exitCode.value_or(-1)));
-            executeEffects(effects);
-            handleExited(ev.exitCode.value_or(-1));
-            break;
-        }
-        case AuthorityEvent::Kind::Failed: {
-            markFailed(QString::fromStdString(ev.message));
-            break;
-        }
-        case AuthorityEvent::Kind::TitleChanged: {
-            postTitle(QString::fromStdString(ev.title));
-            break;
-        }
-        case AuthorityEvent::Kind::PwdChanged: {
-            postPwd(QString::fromStdString(ev.title));
-            break;
-        }
-        case AuthorityEvent::Kind::ForegroundProcessChanged: {
-            if (m_lastHadForeground && !ev.hasForeground) {
-                setProgress(0, -1);
-            }
-            m_lastHadForeground = ev.hasForeground;
-            const QString fg = QString::fromStdString(ev.foreground);
-            post([owner = m_owner, fg] { owner->deliverForeground(fg); });
-            break;
-        }
-        case AuthorityEvent::Kind::Started: {
-            m_info.pid = ev.info.pid;
-            deliverStartedOnce();
-            break;
-        }
-        case AuthorityEvent::Kind::Closed:
-            break;
+            case AuthorityEvent::Kind::Closed:
+                break;
         }
     }
 
-    void handleExited(int exitCode)
-    {
-        if (m_exitedEmitted)
-            return;
+    void handleExited(int exitCode) {
+        if (m_exitedEmitted) return;
         m_exitedEmitted = true;
-        setStatus({ SessionStatusKind::Exited, exitCode, {} });
+        setStatus({SessionStatusKind::Exited, exitCode, {}});
         setConnectionName("Exited");
         m_sizing.pendingSize.reset();
         markDirty(session::Urgency::Immediate);
@@ -1424,179 +1342,149 @@ private:
 
     // ---- VtCore events ----
 
-    void drainVtEvents()
-    {
-        if (!m_core)
-            return;
+    void drainVtEvents() {
+        if (!m_core) return;
         auto events = m_core->takeEvents();
-        if (events.empty())
-            return;
+        if (events.empty()) return;
         {
             std::lock_guard<std::mutex> lock(m_eventMutex);
             for (const auto &ev : events) {
-                if (m_drainedEvents.size() >= 256)
-                    m_drainedEvents.erase(m_drainedEvents.begin());
+                if (m_drainedEvents.size() >= 256) m_drainedEvents.erase(m_drainedEvents.begin());
                 m_drainedEvents.push_back(ev);
             }
         }
-        for (const auto &ev : events)
-            handleVtEvent(ev);
+        for (const auto &ev : events) handleVtEvent(ev);
     }
 
-    void handleVtEvent(const VtEvent &ev)
-    {
+    void handleVtEvent(const VtEvent &ev) {
         switch (ev.kind) {
-        case VtEventKind::Bell:
-            post([owner = m_owner] { owner->deliverBell(); });
-            break;
-        case VtEventKind::TitleChanged:
-            if (m_stream)
-                postTitle(QString::fromStdString(ev.text));
-            break;
-        case VtEventKind::PwdChanged:
-            if (m_stream)
-                postPwd(QString::fromStdString(ev.text));
-            break;
-        case VtEventKind::RenderHold: {
-            m_renderHold = ev.flag;
-            if (ev.flag) {
-                m_renderHoldSinceMs = monoNowMs();
+            case VtEventKind::Bell:
+                post([owner = m_owner] { owner->deliverBell(); });
+                break;
+            case VtEventKind::TitleChanged:
+                if (m_stream) postTitle(QString::fromStdString(ev.text));
+                break;
+            case VtEventKind::PwdChanged:
+                if (m_stream) postPwd(QString::fromStdString(ev.text));
+                break;
+            case VtEventKind::RenderHold: {
+                m_renderHold = ev.flag;
+                if (ev.flag) {
+                    m_renderHoldSinceMs = monoNowMs();
+                }
+                m_forceHoldRelease = false;
+                markDirty(session::Urgency::Immediate);
+                break;
             }
-            m_forceHoldRelease = false;
-            markDirty(session::Urgency::Immediate);
-            break;
-        }
-        case VtEventKind::ClipboardWrite: {
-            const int loc = ev.value;
-            const bool clear = ev.flag;
-            const QString text = QString::fromStdString(ev.text);
-            post([loc, clear, text] {
+            case VtEventKind::ClipboardWrite: {
+                const int loc = ev.value;
+                const bool clear = ev.flag;
+                const QString text = QString::fromStdString(ev.text);
+                post([loc, clear, text] {
 #if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
-                if (loc != int(GHOSTTY_CLIPBOARD_LOCATION_STANDARD))
-                    return;
+                    if (loc != int(GHOSTTY_CLIPBOARD_LOCATION_STANDARD)) return;
 #endif
-                auto *app = qobject_cast<QGuiApplication *>(QCoreApplication::instance());
-                if (!app || !app->clipboard())
-                    return;
-                QClipboard *cb = app->clipboard();
-                QClipboard::Mode mode = loc == int(GHOSTTY_CLIPBOARD_LOCATION_STANDARD)
-                    ? QClipboard::Clipboard : QClipboard::Selection;
-                if (clear)
-                    cb->clear(mode);
-                else
-                    cb->setText(text, mode);
-            });
-            break;
-        }
-        case VtEventKind::ClipboardRead:
-            break;
-        case VtEventKind::DesktopNotification: {
-            const QString title = sanitizeNotification(ev.text, 120);
-            const QString body = sanitizeNotification(ev.aux, 400);
-            post([owner = m_owner, title, body] { owner->deliverNotification(title, body); });
-            break;
-        }
-        case VtEventKind::ProgressReport: {
-            setProgress(ev.value, ev.extra);
-            break;
-        }
-        case VtEventKind::Reset: {
-            if (m_stream) {
-                setProgress(0, -1);
-                postTitle(QString());
-                postPwd(QString());
+                    auto *app = qobject_cast<QGuiApplication *>(QCoreApplication::instance());
+                    if (!app || !app->clipboard()) return;
+                    QClipboard *cb = app->clipboard();
+                    QClipboard::Mode mode = loc == int(GHOSTTY_CLIPBOARD_LOCATION_STANDARD)
+                                                ? QClipboard::Clipboard
+                                                : QClipboard::Selection;
+                    if (clear)
+                        cb->clear(mode);
+                    else
+                        cb->setText(text, mode);
+                });
+                break;
             }
-            markDirty(session::Urgency::Immediate);
-            break;
-        }
+            case VtEventKind::ClipboardRead:
+                break;
+            case VtEventKind::DesktopNotification: {
+                const QString title = sanitizeNotification(ev.text, 120);
+                const QString body = sanitizeNotification(ev.aux, 400);
+                post([owner = m_owner, title, body] { owner->deliverNotification(title, body); });
+                break;
+            }
+            case VtEventKind::ProgressReport: {
+                setProgress(ev.value, ev.extra);
+                break;
+            }
+            case VtEventKind::Reset: {
+                if (m_stream) {
+                    setProgress(0, -1);
+                    postTitle(QString());
+                    postPwd(QString());
+                }
+                markDirty(session::Urgency::Immediate);
+                break;
+            }
         }
     }
 
-    void setProgress(int state, int percent)
-    {
-        if (m_lastProgressState == state && m_lastProgressPercent == percent)
-            return;
+    void setProgress(int state, int percent) {
+        if (m_lastProgressState == state && m_lastProgressPercent == percent) return;
         m_lastProgressState = state;
         m_lastProgressPercent = percent;
         post([owner = m_owner, state, percent] { owner->deliverProgress(state, percent); });
     }
 
-    void postTitle(const QString &title)
-    {
-        if (title.isEmpty() && m_lastTitle.isEmpty())
-            return;
-        if (m_lastTitle == title)
-            return;
+    void postTitle(const QString &title) {
+        if (title.isEmpty() && m_lastTitle.isEmpty()) return;
+        if (m_lastTitle == title) return;
         m_lastTitle = title;
         post([owner = m_owner, title] { owner->deliverTitle(title); });
     }
 
-    void postPwd(const QString &pwd)
-    {
-        if (m_lastPwd == pwd)
-            return;
+    void postPwd(const QString &pwd) {
+        if (m_lastPwd == pwd) return;
         m_lastPwd = pwd;
         post([owner = m_owner, pwd] { owner->deliverPwd(pwd); });
     }
 
-    void deliverStartedOnce()
-    {
-        if (m_startedEmitted)
-            return;
+    void deliverStartedOnce() {
+        if (m_startedEmitted) return;
         m_startedEmitted = true;
         post([owner = m_owner] { owner->deliverStarted(); });
     }
 
-    void markFailed(const QString &reason)
-    {
+    void markFailed(const QString &reason) {
         if (m_failedEmitted) {
-            setStatus({ SessionStatusKind::Failed, std::nullopt, reason.toStdString() });
+            setStatus({SessionStatusKind::Failed, std::nullopt, reason.toStdString()});
             return;
         }
         m_failedEmitted = true;
-        setStatus({ SessionStatusKind::Failed, std::nullopt, reason.toStdString() });
+        setStatus({SessionStatusKind::Failed, std::nullopt, reason.toStdString()});
         setConnectionName("Failed");
         post([owner = m_owner, reason] { owner->deliverFailed(reason); });
     }
 
-    void copySelection(bool html)
-    {
-        if (!m_core || !m_core->hasSelection())
-            return;
+    void copySelection(bool html) {
+        if (!m_core || !m_core->hasSelection()) return;
         auto textOpt = m_core->selectedText();
-        if (!textOpt || textOpt->empty())
-            return;
+        if (!textOpt || textOpt->empty()) return;
         const QString text = QString::fromStdString(*textOpt);
         QString htmlText;
         if (html) {
             auto htmlOpt = m_core->selectedHtml();
-            if (htmlOpt)
-                htmlText = QString::fromStdString(*htmlOpt);
+            if (htmlOpt) htmlText = QString::fromStdString(*htmlOpt);
         }
         post([owner = m_owner, text, htmlText] { owner->copyToClipboard(text, htmlText); });
     }
 
-    void drainCoreReplies()
-    {
-        if (!m_core)
-            return;
+    void drainCoreReplies() {
+        if (!m_core) return;
         auto replies = m_core->takePtyWrites();
-        if (replies.empty())
-            return;
-        if (m_stream || !m_authority)
-            return;
-        if (!m_controller)
-            return;
+        if (replies.empty()) return;
+        if (m_stream || !m_authority) return;
+        if (!m_controller) return;
         for (const auto &r : replies) {
-            m_authority->replyToPty(m_attachmentId,
-                std::vector<uint8_t>(r.begin(), r.end()));
+            m_authority->replyToPty(m_attachmentId, std::vector<uint8_t>(r.begin(), r.end()));
         }
     }
 
     // ---- timers / publish / compress ----
 
-    void markDirty(session::Urgency urgency)
-    {
+    void markDirty(session::Urgency urgency) {
         if (!m_dirty) {
             m_dirty = true;
             m_dirtyUrgency = urgency;
@@ -1605,10 +1493,8 @@ private:
         }
     }
 
-    void processTimers(int64_t nowMs)
-    {
-        if (!m_core)
-            return;
+    void processTimers(int64_t nowMs) {
+        if (!m_core) return;
         if (!m_stream) {
             if (auto due = m_sizing.due(nowMs)) {
                 applyViewSize(*due);
@@ -1617,57 +1503,46 @@ private:
         (void)nowMs;
     }
 
-    void compressTick(int64_t nowMs)
-    {
-        if (!m_core || !m_compress)
-            return;
-        m_compressDeadline = Compress::runOnce(m_core.get(), m_compress.get(), static_cast<uint64_t>(nowMs));
+    void compressTick(int64_t nowMs) {
+        if (!m_core || !m_compress) return;
+        m_compressDeadline =
+            Compress::runOnce(m_core.get(), m_compress.get(), static_cast<uint64_t>(nowMs));
     }
 
-    void maybePublish(int64_t nowMs)
-    {
-        if (!m_core || !m_dirty)
-            return;
+    void maybePublish(int64_t nowMs) {
+        if (!m_core || !m_dirty) return;
         if (m_stream) {
             publishSnapshot(true, false);
             return;
         }
-        if (!m_authority)
-            return;
+        if (!m_authority) return;
         if (m_renderHold && !m_forceHoldRelease) {
-            if (nowMs - m_renderHoldSinceMs < kRenderHoldTimeoutMs)
-                return;
+            if (nowMs - m_renderHoldSinceMs < kRenderHoldTimeoutMs) return;
             // 超时释放：强制出帧
             m_forceHoldRelease = true;
             m_renderHold = false;
         }
         const uint64_t nowNs = monoNowNs();
-        const bool foregroundEcho = m_lastInputNs != 0
-            && nowNs >= m_lastInputNs
-            && nowNs - m_lastInputNs <= uint64_t(kForegroundEchoWindowMs) * 1'000'000ull;
+        const bool foregroundEcho =
+            m_lastInputNs != 0 && nowNs >= m_lastInputNs &&
+            nowNs - m_lastInputNs <= uint64_t(kForegroundEchoWindowMs) * 1'000'000ull;
         if (m_dirtyUrgency == session::Urgency::Replaceable && !foregroundEcho) {
             m_pressureMode = session::updatePressureMode(m_pressureMode, m_handoff.lagEmaUs());
             const uint64_t paceUs = session::paceWindowUs(m_pressureMode, m_handoff.lagEmaUs());
             if (paceUs > 0) {
-                if (m_coalesceUntilNs == 0)
-                    m_coalesceUntilNs = nowNs + paceUs * 1000ull;
-                if (nowNs < m_coalesceUntilNs)
-                    return;
+                if (m_coalesceUntilNs == 0) m_coalesceUntilNs = nowNs + paceUs * 1000ull;
+                if (nowNs < m_coalesceUntilNs) return;
                 m_coalesceUntilNs = 0;
             }
         }
-        if (m_handoff.claim() == session::Handoff::Claim::Wait)
-            return;
+        if (m_handoff.claim() == session::Handoff::Claim::Wait) return;
         publishSnapshot(false, false);
     }
 
-    void publishSnapshot(bool force, bool final)
-    {
-        if (!m_core)
-            return;
+    void publishSnapshot(bool force, bool final) {
+        if (!m_core) return;
         TerminalSnapshot snap;
-        if (!m_core->buildSnapshot(&snap))
-            return;
+        if (!m_core->buildSnapshot(&snap)) return;
         auto ptr = std::make_shared<const TerminalSnapshot>(std::move(snap));
         {
             std::lock_guard<std::mutex> lock(m_snapshotMutex);
@@ -1675,16 +1550,14 @@ private:
         }
         m_generationAtomic.fetch_add(1, std::memory_order_acq_rel);
         m_handoff.notePublished(monoNowNs());
-        if (force || final || m_stream)
-            m_handoff.published();
+        if (force || final || m_stream) m_handoff.published();
         m_dirty = false;
         m_dirtyUrgency = session::Urgency::Replaceable;
         m_coalesceUntilNs = 0;
         wakeFrameReady();
     }
 
-    void wakeFrameReady()
-    {
+    void wakeFrameReady() {
         if (m_owner && m_owner->m_externalWake) {
             auto wake = m_owner->m_externalWake;
             wake();
@@ -1693,12 +1566,10 @@ private:
         post([owner = m_owner] { owner->deliverFrameReady(); });
     }
 
-    int64_t nextDeadlineMs() const
-    {
+    int64_t nextDeadlineMs() const {
         std::optional<int64_t> best;
         auto consider = [&](std::optional<int64_t> t) {
-            if (t && (!best || *t < *best))
-                best = *t;
+            if (t && (!best || *t < *best)) best = *t;
         };
         if (!m_stream && m_core) {
             consider(m_sizing.deadlineMs());
@@ -1709,27 +1580,22 @@ private:
                 consider(ns / 1000000);
             }
         }
-        if (m_compressDeadline)
-            consider(static_cast<int64_t>(*m_compressDeadline));
+        if (m_compressDeadline) consider(static_cast<int64_t>(*m_compressDeadline));
         return best.value_or(0);
     }
 
-    void waitForWork()
-    {
+    void waitForWork() {
         std::unique_lock<std::mutex> lock(m_mutex);
         while (true) {
-            if (m_stop)
-                return;
+            if (m_stop) return;
             if (m_handoffWake || !m_commands.empty()) {
                 m_handoffWake = false;
                 return;
             }
-            if (m_sub && m_sub->hasPending())
-                return;
+            if (m_sub && m_sub->hasPending()) return;
             const int64_t now = monoNowMs();
             const int64_t deadline = nextDeadlineMs();
-            if (deadline != 0 && deadline <= now)
-                return;
+            if (deadline != 0 && deadline <= now) return;
             if (deadline != 0) {
                 const auto dur = std::chrono::milliseconds(std::max<int64_t>(deadline - now, 0));
                 m_cv.wait_for(lock, dur);
@@ -1777,14 +1643,14 @@ private:
 
     mutable std::mutex m_snapshotMutex;
     std::shared_ptr<const TerminalSnapshot> m_currentSnapshot;
-    std::atomic<uint64_t> m_generationAtomic { 0 };
-    std::atomic<bool> m_revealed { false };
-    std::atomic<int64_t> m_cursorOffset { 0 };
+    std::atomic<uint64_t> m_generationAtomic{0};
+    std::atomic<bool> m_revealed{false};
+    std::atomic<int64_t> m_cursorOffset{0};
     mutable std::mutex m_statusMutex;
     SessionStatus m_status;
     mutable std::mutex m_connectionNameMutex;
     QString m_connectionName = QStringLiteral("Restoring");
-    std::atomic<bool> m_exitedEmitted { false };
+    std::atomic<bool> m_exitedEmitted{false};
     bool m_startedEmitted = false;
     bool m_failedEmitted = false;
     uint64_t m_generation = 0;
@@ -1830,54 +1696,41 @@ private:
 
 // ======================= TerminalSession =======================
 
-TerminalSession::TerminalSession(QObject *parent)
-    : QObject(parent)
-{
+TerminalSession::TerminalSession(QObject *parent) : QObject(parent) {
     m_connectionState = QStringLiteral("Restoring");
 }
 
-TerminalSession::~TerminalSession()
-{
+TerminalSession::~TerminalSession() {
     if (m_worker) {
         m_worker->shutdown();
         m_worker.reset();
     }
 }
 
-void TerminalSession::setOwnerKey(const QString &key)
-{
-    m_ownerKey = key;
-}
+void TerminalSession::setOwnerKey(const QString &key) { m_ownerKey = key; }
 
-
-void TerminalSession::setRawOutputTap(bool enabled)
-{
+void TerminalSession::setRawOutputTap(bool enabled) {
     m_rawOutputTap.store(enabled, std::memory_order_release);
 }
 
-void TerminalSession::start(const QString &shellPath, const QString &cwd,
-    const QVariantMap &env, int cols, int rows, const QStringList &args)
-{
-    if (m_worker)
-        return;
-    if (cols <= 0 || rows <= 0
-            || rows > int(uint16_t(-1)) / 2 || cols > int(uint16_t(-1)) / 2) {
+void TerminalSession::start(const QString &shellPath, const QString &cwd, const QVariantMap &env,
+                            int cols, int rows, const QStringList &args) {
+    if (m_worker) return;
+    if (cols <= 0 || rows <= 0 || rows > int(uint16_t(-1)) / 2 || cols > int(uint16_t(-1)) / 2) {
         emit failed(QStringLiteral("非法格子尺寸 %1x%2").arg(cols).arg(rows));
         return;
     }
     if (m_ownerKey.isEmpty()) {
-        m_ownerKey = QStringLiteral("session-%1")
-            .arg(steer::boundary::ffi::pointerValue(this), 0, 16);
+        m_ownerKey =
+            QStringLiteral("session-%1").arg(steer::boundary::ffi::pointerValue(this), 0, 16);
     }
     QString program = shellPath;
     if (program.isEmpty()) {
         program = LoginShellEnv::loginShellPath();
 #if defined(Q_OS_WIN)
-        if (program.isEmpty())
-            program = QStringLiteral("cmd.exe");
+        if (program.isEmpty()) program = QStringLiteral("cmd.exe");
 #else
-        if (program.isEmpty())
-            program = QStringLiteral("/bin/sh");
+        if (program.isEmpty()) program = QStringLiteral("/bin/sh");
 #endif
     }
     TerminalCreate create;
@@ -1889,14 +1742,12 @@ void TerminalSession::start(const QString &shellPath, const QString &cwd,
     create.loginShell = env.isEmpty() && args.isEmpty();
     for (auto it = env.cbegin(); it != env.cend(); ++it)
         create.env.emplace_back(it.key().toStdString(), it.value().toString().toStdString());
-    for (const QString &a : args)
-        create.args.push_back(a.toStdString());
+    for (const QString &a : args) create.args.push_back(a.toStdString());
 
     TerminalHandle handle = TerminalService::instance().ensure(m_ownerKey.toStdString(), create);
     m_connectionState = QStringLiteral("Restoring");
     const QString initialCwdTitle = cwdTitleFromPath(cwd);
-    if (!initialCwdTitle.isEmpty())
-        deliverTitle(initialCwdTitle);
+    if (!initialCwdTitle.isEmpty()) deliverTitle(initialCwdTitle);
 
     TerminalConfig config;
     config.cols = uint16_t(cols);
@@ -1905,435 +1756,308 @@ void TerminalSession::start(const QString &shellPath, const QString &cwd,
     config.theme = m_pendingTheme.value_or(TerminalTheme::opencodeDark());
 
     m_worker = std::make_unique<Worker>(this);
-    m_worker->startAuthority(handle.authority, handle.id, config, false, false, true,
-        QString(), true);
+    m_worker->startAuthority(handle.authority, handle.id, config, false, false, true, QString(),
+                             true);
 }
 
 void TerminalSession::attachToAuthority(std::shared_ptr<TerminalAuthority> authority,
-    TerminalId terminalId, const TerminalConfig &config, bool observer, bool takeover,
-    bool ownsServiceEntry, const QString &attachmentId)
-{
-    if (m_worker)
-        return;
+                                        TerminalId terminalId, const TerminalConfig &config,
+                                        bool observer, bool takeover, bool ownsServiceEntry,
+                                        const QString &attachmentId) {
+    if (m_worker) return;
     if (m_ownerKey.isEmpty()) {
-        m_ownerKey = QStringLiteral("session-%1")
-            .arg(steer::boundary::ffi::pointerValue(this), 0, 16);
+        m_ownerKey =
+            QStringLiteral("session-%1").arg(steer::boundary::ffi::pointerValue(this), 0, 16);
     }
     TerminalConfig cfg = config;
-    if (m_pendingTheme)
-        cfg.theme = *m_pendingTheme;
+    if (m_pendingTheme) cfg.theme = *m_pendingTheme;
     m_worker = std::make_unique<Worker>(this);
     m_worker->startAuthority(std::move(authority), terminalId, cfg, observer, takeover,
-        ownsServiceEntry, attachmentId, false);
+                             ownsServiceEntry, attachmentId, false);
 }
 
-void TerminalSession::startStream(const TerminalConfig &config, const RestoreState &restore)
-{
-    if (m_worker)
-        return;
+void TerminalSession::startStream(const TerminalConfig &config, const RestoreState &restore) {
+    if (m_worker) return;
     TerminalConfig cfg = config;
-    if (m_pendingTheme)
-        cfg.theme = *m_pendingTheme;
+    if (m_pendingTheme) cfg.theme = *m_pendingTheme;
     m_worker = std::make_unique<Worker>(this);
     m_worker->startStream(cfg, restore, true);
 }
 
 TerminalSession *TerminalSession::spawnStream(const TerminalConfig &config,
-    const RestoreState &restore, std::function<void()> wake, QObject *parent)
-{
+                                              const RestoreState &restore,
+                                              std::function<void()> wake, QObject *parent) {
     auto *session = steer::boundary::qt::createQt<TerminalSession>(parent);
     session->m_externalWake = std::move(wake);
     session->startStream(config, restore);
     return session;
 }
 
-void TerminalSession::feedStream(const QByteArray &bytes)
-{
-    if (m_worker)
-        m_worker->feedStream(bytes);
+void TerminalSession::feedStream(const QByteArray &bytes) {
+    if (m_worker) m_worker->feedStream(bytes);
 }
 
-std::shared_ptr<const TerminalSnapshot> TerminalSession::snapshot()
-{
-    if (!m_worker)
-        return nullptr;
+std::shared_ptr<const TerminalSnapshot> TerminalSession::snapshot() {
+    if (!m_worker) return nullptr;
     return m_worker->snapshot();
 }
 
-std::shared_ptr<const TerminalSnapshot> TerminalSession::peek() const
-{
-    if (!m_worker)
-        return nullptr;
+std::shared_ptr<const TerminalSnapshot> TerminalSession::peek() const {
+    if (!m_worker) return nullptr;
     return m_worker->peek();
 }
 
-uint64_t TerminalSession::generation() const
-{
-    return m_worker ? m_worker->generation() : 0;
-}
+uint64_t TerminalSession::generation() const { return m_worker ? m_worker->generation() : 0; }
 
-SessionStatus TerminalSession::status() const
-{
-    if (!m_worker)
-        return { SessionStatusKind::Failed, std::nullopt, "not started" };
+SessionStatus TerminalSession::status() const {
+    if (!m_worker) return {SessionStatusKind::Failed, std::nullopt, "not started"};
     return m_worker->status();
 }
 
-bool TerminalSession::revealed() const
-{
-    return m_worker && m_worker->revealed();
+bool TerminalSession::revealed() const { return m_worker && m_worker->revealed(); }
+
+int64_t TerminalSession::cursorOffset() const { return m_worker ? m_worker->cursorOffset() : 0; }
+
+void TerminalSession::write_bytes(const std::vector<uint8_t> &bytes) {
+    if (m_worker) m_worker->inputRaw(bytes);
 }
 
-int64_t TerminalSession::cursorOffset() const
-{
-    return m_worker ? m_worker->cursorOffset() : 0;
+void TerminalSession::send_key(const KeyInput &input) {
+    if (m_worker) m_worker->sendKeyInput(input);
 }
 
-void TerminalSession::write_bytes(const std::vector<uint8_t> &bytes)
-{
-    if (m_worker)
-        m_worker->inputRaw(bytes);
+void TerminalSession::send_mouse(const MouseInput &input) {
+    if (m_worker) m_worker->sendMouseInput(input);
 }
 
-void TerminalSession::send_key(const KeyInput &input)
-{
-    if (m_worker)
-        m_worker->sendKeyInput(input);
-}
-
-void TerminalSession::send_mouse(const MouseInput &input)
-{
-    if (m_worker)
-        m_worker->sendMouseInput(input);
-}
-
-void TerminalSession::paste(const std::string &text)
-{
-    if (!m_worker || text.empty())
-        return;
+void TerminalSession::paste(const std::string &text) {
+    if (!m_worker || text.empty()) return;
     QString clip;
 #if defined(Q_OS_MACOS) || defined(Q_OS_LINUX)
     if (auto *app = qobject_cast<QGuiApplication *>(QCoreApplication::instance())) {
-        if (app->clipboard())
-            clip = app->clipboard()->text();
+        if (app->clipboard()) clip = app->clipboard()->text();
     }
 #endif
     m_worker->pasteText(QString::fromStdString(text), clip);
 }
 
-void TerminalSession::scroll(const ScrollOp &op)
-{
-    if (m_worker)
-        m_worker->scrollOp(op);
+void TerminalSession::scroll(const ScrollOp &op) {
+    if (m_worker) m_worker->scrollOp(op);
 }
 
-void TerminalSession::select(const SelectionOp &op)
-{
-    if (m_worker)
-        m_worker->selectOp(op);
+void TerminalSession::select(const SelectionOp &op) {
+    if (m_worker) m_worker->selectOp(op);
 }
 
-void TerminalSession::interact()
-{
-    if (m_worker)
-        m_worker->interact();
+void TerminalSession::interact() {
+    if (m_worker) m_worker->interact();
 }
 
-void TerminalSession::send_break()
-{
-    if (m_worker)
-        m_worker->sendBreak();
+void TerminalSession::send_break() {
+    if (m_worker) m_worker->sendBreak();
 }
 
-void TerminalSession::find(std::optional<std::string> needle)
-{
-    if (m_worker)
-        m_worker->find(needle);
+void TerminalSession::find(std::optional<std::string> needle) {
+    if (m_worker) m_worker->find(needle);
 }
 
-void TerminalSession::find_step(bool older)
-{
-    if (m_worker)
-        m_worker->findStep(older);
+void TerminalSession::find_step(bool older) {
+    if (m_worker) m_worker->findStep(older);
 }
 
-std::optional<std::string> TerminalSession::hyperlink_at(int col, int row) const
-{
-    if (!m_worker)
-        return std::nullopt;
+std::optional<std::string> TerminalSession::hyperlink_at(int col, int row) const {
+    if (!m_worker) return std::nullopt;
     return const_cast<Worker *>(m_worker.get())->hyperlinkAtSync(col, row);
 }
 
-std::optional<std::string> TerminalSession::selected_text() const
-{
-    if (!m_worker)
-        return std::nullopt;
+std::optional<std::string> TerminalSession::selected_text() const {
+    if (!m_worker) return std::nullopt;
     return const_cast<Worker *>(m_worker.get())->selectedTextSync();
 }
 
-std::optional<std::string> TerminalSession::selected_html() const
-{
-    if (!m_worker)
-        return std::nullopt;
+std::optional<std::string> TerminalSession::selected_html() const {
+    if (!m_worker) return std::nullopt;
     return const_cast<Worker *>(m_worker.get())->selectedHtmlSync();
 }
 
-void TerminalSession::clear_scrollback()
-{
-    if (m_worker)
-        m_worker->clearScrollback();
+void TerminalSession::clear_scrollback() {
+    if (m_worker) m_worker->clearScrollback();
 }
 
-void TerminalSession::setTheme(TerminalTheme theme)
-{
+void TerminalSession::setTheme(TerminalTheme theme) {
     m_pendingTheme = theme;
-    if (m_worker)
-        m_worker->setTheme(theme);
+    if (m_worker) m_worker->setTheme(theme);
 }
 
-std::vector<VtEvent> TerminalSession::drain_events()
-{
-    return m_worker ? m_worker->drainEvents() : std::vector<VtEvent> {};
+std::vector<VtEvent> TerminalSession::drain_events() {
+    return m_worker ? m_worker->drainEvents() : std::vector<VtEvent>{};
 }
 
 // ---- legacy facade ----
 
-void TerminalSession::resize(int cols, int rows)
-{
-    if (!m_worker)
-        return;
+void TerminalSession::resize(int cols, int rows) {
+    if (!m_worker) return;
     m_worker->resizeView(cols, rows, 0, 0);
 }
 
-void TerminalSession::sendKey(const TerminalKeyEvent &event)
-{
-    if (m_worker)
-        m_worker->sendKeyEvent(event);
+void TerminalSession::sendKey(const TerminalKeyEvent &event) {
+    if (m_worker) m_worker->sendKeyEvent(event);
 }
 
-void TerminalSession::sendFocus(bool gained)
-{
-    if (m_worker)
-        m_worker->sendFocus(gained);
+void TerminalSession::sendFocus(bool gained) {
+    if (m_worker) m_worker->sendFocus(gained);
 }
 
 void TerminalSession::sendMouse(GhosttyMouseAction action, GhosttyMouseButton button,
-    GhosttyMods mods, const QPointF &surfacePos, const QSizeF &surfaceSize,
-    const QSizeF &cellSize)
-{
+                                GhosttyMods mods, const QPointF &surfacePos,
+                                const QSizeF &surfaceSize, const QSizeF &cellSize) {
     if (m_worker)
         m_worker->sendMouseLegacy(action, button, mods, surfacePos, surfaceSize, cellSize);
 }
 
 bool TerminalSession::sendMouseWheel(bool up, GhosttyMods mods, const QPointF &surfacePos,
-    const QSizeF &surfaceSize, const QSizeF &cellSize)
-{
-    return sendMouseWheel(up ? MouseWheelFlow::Up : MouseWheelFlow::Down, mods,
-        surfacePos, surfaceSize, cellSize);
+                                     const QSizeF &surfaceSize, const QSizeF &cellSize) {
+    return sendMouseWheel(up ? MouseWheelFlow::Up : MouseWheelFlow::Down, mods, surfacePos,
+                          surfaceSize, cellSize);
 }
 
 bool TerminalSession::sendMouseWheel(MouseWheelFlow flow, GhosttyMods mods,
-    const QPointF &surfacePos, const QSizeF &surfaceSize, const QSizeF &cellSize)
-{
-    if (!m_worker)
-        return false;
+                                     const QPointF &surfacePos, const QSizeF &surfaceSize,
+                                     const QSizeF &cellSize) {
+    if (!m_worker) return false;
     return m_worker->sendMouseWheelSync(flow, mods, surfacePos, surfaceSize, cellSize);
 }
 
-void TerminalSession::scrollViewport(int delta)
-{
-    scroll(ScrollOp::delta(delta));
-}
+void TerminalSession::scrollViewport(int delta) { scroll(ScrollOp::delta(delta)); }
 
-bool TerminalSession::hasSelection() const
-{
-    if (!m_worker)
-        return false;
+bool TerminalSession::hasSelection() const {
+    if (!m_worker) return false;
     return const_cast<Worker *>(m_worker.get())->hasSelectionSync();
 }
 
-QString TerminalSession::selectionText() const
-{
+QString TerminalSession::selectionText() const {
     auto s = selected_text();
     return s ? QString::fromStdString(*s) : QString();
 }
 
-QString TerminalSession::selectionHtml() const
-{
+QString TerminalSession::selectionHtml() const {
     auto s = selected_html();
     return s ? QString::fromStdString(*s) : QString();
 }
 
-void TerminalSession::clearSelection()
-{
-    if (m_worker)
-        m_worker->clearSelection();
+void TerminalSession::clearSelection() {
+    if (m_worker) m_worker->clearSelection();
 }
 
-void TerminalSession::selectWordAt(int col, int row)
-{
-    if (m_worker)
-        m_worker->selectWordAt(col, row);
+void TerminalSession::selectWordAt(int col, int row) {
+    if (m_worker) m_worker->selectWordAt(col, row);
 }
 
-void TerminalSession::selectLineAt(int col, int row)
-{
-    if (m_worker)
-        m_worker->selectLineAt(col, row);
+void TerminalSession::selectLineAt(int col, int row) {
+    if (m_worker) m_worker->selectLineAt(col, row);
 }
 
-void TerminalSession::selectAll()
-{
-    if (m_worker)
-        m_worker->selectAll();
+void TerminalSession::selectAll() {
+    if (m_worker) m_worker->selectAll();
 }
 
-GhosttyCodepoints TerminalSession::wordBoundaryCodepoints()
-{
+GhosttyCodepoints TerminalSession::wordBoundaryCodepoints() {
     static const auto &vec = VtCore::wordBoundaryCodepoints();
-    GhosttyCodepoints cp {};
+    GhosttyCodepoints cp{};
     cp.ptr = vec.data();
     cp.len = vec.size();
     return cp;
 }
 
-void TerminalSession::selectionPress(int col, int row, qint64 timeMs, const QPointF &posPx)
-{
-    if (m_worker)
-        m_worker->gesturePress(col, row, timeMs, posPx);
+void TerminalSession::selectionPress(int col, int row, qint64 timeMs, const QPointF &posPx) {
+    if (m_worker) m_worker->gesturePress(col, row, timeMs, posPx);
 }
 
 void TerminalSession::selectionDrag(int col, int row, qint64 timeMs, const QPointF &posPx,
-    qreal surfaceWidthPx, qreal surfaceHeightPx)
-{
-    if (m_worker)
-        m_worker->gestureDrag(col, row, timeMs, posPx, surfaceWidthPx, surfaceHeightPx);
+                                    qreal surfaceWidthPx, qreal surfaceHeightPx) {
+    if (m_worker) m_worker->gestureDrag(col, row, timeMs, posPx, surfaceWidthPx, surfaceHeightPx);
 }
 
-void TerminalSession::selectionRelease(int col, int row)
-{
-    if (m_worker)
-        m_worker->gestureRelease(col, row);
+void TerminalSession::selectionRelease(int col, int row) {
+    if (m_worker) m_worker->gestureRelease(col, row);
 }
 
-bool TerminalSession::pasteText(const QString &text)
-{
-    if (!m_worker || text.isEmpty())
-        return false;
+bool TerminalSession::pasteText(const QString &text) {
+    if (!m_worker || text.isEmpty()) return false;
     paste(text.toStdString());
     return true;
 }
 
-void TerminalSession::setCellPixelSize(int widthPx, int heightPx)
-{
-    if (m_worker)
-        m_worker->setCellPixelSize(widthPx, heightPx);
+void TerminalSession::setCellPixelSize(int widthPx, int heightPx) {
+    if (m_worker) m_worker->setCellPixelSize(widthPx, heightPx);
 }
 
-void TerminalSession::terminate(int graceMs)
-{
-    if (m_worker)
-        m_worker->terminate(graceMs);
+void TerminalSession::terminate(int graceMs) {
+    if (m_worker) m_worker->terminate(graceMs);
 }
 
-qint64 TerminalSession::pid() const
-{
-    return m_worker ? m_worker->pid() : -1;
-}
+qint64 TerminalSession::pid() const { return m_worker ? m_worker->pid() : -1; }
 
-void TerminalSession::write(const QByteArray &bytes)
-{
-    if (!m_worker || bytes.isEmpty())
-        return;
+void TerminalSession::write(const QByteArray &bytes) {
+    if (!m_worker || bytes.isEmpty()) return;
     std::vector<uint8_t> data(bytes.begin(), bytes.end());
     m_worker->inputRaw(data);
 }
 
-void TerminalSession::setClipboardText(const QString &text)
-{
-    if (m_worker)
-        m_worker->updateClipboard(text);
+void TerminalSession::setClipboardText(const QString &text) {
+    if (m_worker) m_worker->updateClipboard(text);
 }
 
-QString TerminalSession::connectionStateName() const
-{
+QString TerminalSession::connectionStateName() const {
     return m_worker ? m_worker->connectionStateName() : m_connectionState;
 }
 
-void TerminalSession::deliverTitle(const QString &title)
-{
-    if (m_title == title)
-        return;
+void TerminalSession::deliverTitle(const QString &title) {
+    if (m_title == title) return;
     m_title = title;
     emit titleChanged(title);
 }
 
-void TerminalSession::deliverPwd(const QString &pwd)
-{
-    if (m_pwd == pwd)
-        return;
+void TerminalSession::deliverPwd(const QString &pwd) {
+    if (m_pwd == pwd) return;
     m_pwd = pwd;
     emit pwdChanged(pwd);
 }
 
-void TerminalSession::deliverForeground(const QString &command)
-{
-    if (m_foreground == command)
-        return;
+void TerminalSession::deliverForeground(const QString &command) {
+    if (m_foreground == command) return;
     m_foreground = command;
     emit foregroundChanged(command);
 }
 
-void TerminalSession::deliverProgress(int state, int percent)
-{
-    if (m_progressState == state && m_progressPercent == percent)
-        return;
+void TerminalSession::deliverProgress(int state, int percent) {
+    if (m_progressState == state && m_progressPercent == percent) return;
     m_progressState = state;
     m_progressPercent = percent;
     emit progressChanged();
 }
 
-void TerminalSession::deliverStarted()
-{
-    emit started();
-}
+void TerminalSession::deliverStarted() { emit started(); }
 
-void TerminalSession::deliverFailed(const QString &reason)
-{
-    emit failed(reason);
-}
+void TerminalSession::deliverFailed(const QString &reason) { emit failed(reason); }
 
-void TerminalSession::deliverExited(int code)
-{
-    emit exited(code);
-}
+void TerminalSession::deliverExited(int code) { emit exited(code); }
 
-void TerminalSession::deliverBell()
-{
-    emit bellReceived();
-}
+void TerminalSession::deliverBell() { emit bellReceived(); }
 
-void TerminalSession::deliverNotification(const QString &title, const QString &body)
-{
+void TerminalSession::deliverNotification(const QString &title, const QString &body) {
     emit notificationReceived(title, body);
 }
 
-void TerminalSession::deliverFrameReady()
-{
-    emit frameReady();
-}
+void TerminalSession::deliverFrameReady() { emit frameReady(); }
 
-void TerminalSession::deliverConnection(const QString &name)
-{
-    m_connectionState = name;
-}
+void TerminalSession::deliverConnection(const QString &name) { m_connectionState = name; }
 
-void TerminalSession::copyToClipboard(const QString &text, const QString &html, bool selectionOnly)
-{
+void TerminalSession::copyToClipboard(const QString &text, const QString &html,
+                                      bool selectionOnly) {
     Q_UNUSED(selectionOnly);
     auto *app = qobject_cast<QGuiApplication *>(QCoreApplication::instance());
-    if (!app || !app->clipboard() || text.isEmpty())
-        return;
+    if (!app || !app->clipboard() || text.isEmpty()) return;
     QClipboard *cb = app->clipboard();
     if (!html.isEmpty()) {
         auto *mime = steer::boundary::qt::createQt<QMimeData>();
@@ -2348,13 +2072,13 @@ void TerminalSession::copyToClipboard(const QString &text, const QString &html, 
 // ======================= TerminalService::attachView (defined here) =======================
 
 std::shared_ptr<TerminalSession> TerminalService::attachView(const std::string &owner,
-    const TerminalConfig &config, bool observer, bool takeover)
-{
+                                                             const TerminalConfig &config,
+                                                             bool observer, bool takeover) {
     auto auth = getByOwner(owner);
-    if (!auth)
-        return nullptr;
+    if (!auth) return nullptr;
     auto idOpt = idForOwner(owner);
     auto session = std::make_shared<TerminalSession>();
-    session->attachToAuthority(auth, idOpt.value_or(0), config, observer, takeover, false, QString());
+    session->attachToAuthority(auth, idOpt.value_or(0), config, observer, takeover, false,
+                               QString());
     return session;
 }

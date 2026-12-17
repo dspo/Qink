@@ -4,13 +4,6 @@
 // 实例，持有 libghostty-vt terminal + render extract + 编码器 + search +
 // marks；不碰 PTY（权威层负责），不依赖 Qt（worker 线程独占）。
 
-#include "GhosttyTerminal.h"
-#include "Marks.h"
-#include "RenderExtract.h"
-#include "Theme.h"
-#include "Types.h"
-#include "boundary/ffi.h"
-
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -19,8 +12,14 @@
 #include <string>
 #include <vector>
 
-class VtCore
-{
+#include "GhosttyTerminal.h"
+#include "Marks.h"
+#include "RenderExtract.h"
+#include "Theme.h"
+#include "Types.h"
+#include "boundary/ffi.h"
+
+class VtCore {
 public:
     static constexpr size_t kDefaultScrollbackLines = 10000;
     static constexpr size_t kMaxPersistScrollback = 2000;
@@ -39,8 +38,10 @@ public:
 
     // ---- VT feed / resize / scroll ----
     void feed(const uint8_t *bytes, size_t len);
-    void feed(const std::string &bytes) { feed(steer::boundary::ffi::bytesOf(bytes.data()), bytes.size()); }
-    void resetTerminal(); // hard reset（保留尺寸）+ 清空视图侧缓存/标记
+    void feed(const std::string &bytes) {
+        feed(steer::boundary::ffi::bytesOf(bytes.data()), bytes.size());
+    }
+    void resetTerminal();  // hard reset（保留尺寸）+ 清空视图侧缓存/标记
     void resize(uint16_t cols, uint16_t rows, uint32_t cellWPx, uint32_t cellHPx);
     void setCellPixelSize(uint32_t cellWPx, uint32_t cellHPx);
     void scroll(ScrollOp op);
@@ -57,8 +58,8 @@ public:
     void clearSelection() { select(SelectionOp::clear()); }
     std::optional<std::string> selectedText() const;
     std::optional<std::string> selectedHtml() const;
-    bool selectionScreenBounds(uint16_t *startCol, uint32_t *startRow,
-        uint16_t *endCol, uint32_t *endRow, bool *rectangular) const;
+    bool selectionScreenBounds(uint16_t *startCol, uint32_t *startRow, uint16_t *endCol,
+                               uint32_t *endRow, bool *rectangular) const;
 
     // ---- find ----
     void find(std::optional<std::string> needle);
@@ -72,10 +73,11 @@ public:
     // ---- input encode ----
     std::string encodeKey(const KeyInput &input);
     std::string encodeKeyRaw(KeyAction action, GhosttyKey key, uint8_t mods, uint8_t consumedMods,
-        const std::string &text, uint32_t unshiftedCodepoint, bool optionAsAlt = true);
+                             const std::string &text, uint32_t unshiftedCodepoint,
+                             bool optionAsAlt = true);
     std::string encodeMouse(const MouseInput &input);
     std::string encodeMouseAt(const MouseInput &input, uint16_t cols, uint16_t rows,
-        uint32_t cellWPx, uint32_t cellHPx);
+                              uint32_t cellWPx, uint32_t cellHPx);
     std::string encodePaste(const std::string &text) const;
     std::string encodeFocus(bool gained) const;
     static bool isPasteSafe(const std::string &text);
@@ -95,17 +97,17 @@ public:
 
     // ---- events / pty writes / clipboard reader ----
     std::vector<VtEvent> takeEvents();
-    std::vector<std::string> takePtyWrites(); // 需经 authority.replyToPty 显式写回的应答
+    std::vector<std::string> takePtyWrites();  // 需经 authority.replyToPty 显式写回的应答
     void collectPtyWrites();
     size_t discardedPtyWrites() const { return m_discardedPtyWrites; }
-    void setClipboardReader(std::function<bool(bool granted, bool primary, std::string *out)> reader)
-    {
+    void setClipboardReader(
+        std::function<bool(bool granted, bool primary, std::string *out)> reader) {
         m_clipboardReader = std::move(reader);
     }
 
     // ---- compression ----
     uint64_t compressionActivity() const;
-    int compressIncremental(); // 0 unsupported / 1 pending / 2 complete
+    int compressIncremental();  // 0 unsupported / 1 pending / 2 complete
     void trimRowCache();
     bool hasCachedRows() const;
     size_t cachedRowBytes() const;
@@ -132,8 +134,8 @@ private:
     bool makeGridRef(GridPoint point, GhosttyGridRef *out) const;
     bool installSelection(const GhosttySelection &sel);
     std::optional<GhosttySelection> currentSelection() const;
-    bool selectionScreenPoints(const GhosttySelection &sel,
-        uint16_t *sc, uint32_t *sr, uint16_t *ec, uint32_t *er, bool *rect) const;
+    bool selectionScreenPoints(const GhosttySelection &sel, uint16_t *sc, uint32_t *sr,
+                               uint16_t *ec, uint32_t *er, bool *rect) const;
     bool pointScreen(GridPoint p, uint16_t *c, uint32_t *r) const;
     std::optional<std::string> selectionAs(GhosttyFormatterFormat fmt) const;
     size_t scrollbackMaxBytesFor(uint16_t cols, uint16_t rows) const;

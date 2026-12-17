@@ -3,24 +3,18 @@
 #include <algorithm>
 #include <cstring>
 
-ReplayBuffer::ReplayBuffer(size_t capacity)
-    : m_capacity(capacity)
-{
+ReplayBuffer::ReplayBuffer(size_t capacity) : m_capacity(capacity) {
     m_data.reserve(std::min<size_t>(capacity, 64 * 1024));
 }
 
-void ReplayBuffer::clear()
-{
+void ReplayBuffer::clear() {
     m_data.clear();
     m_head = 0;
 }
 
-void ReplayBuffer::append(const uint8_t *data, size_t len)
-{
-    if (!data || len == 0)
-        return;
-    if (m_capacity == 0)
-        return;
+void ReplayBuffer::append(const uint8_t *data, size_t len) {
+    if (!data || len == 0) return;
+    if (m_capacity == 0) return;
     if (len >= m_capacity) {
         // 只保留最后 capacity 字节
         const size_t drop = len - m_capacity + m_data.size();
@@ -37,8 +31,7 @@ void ReplayBuffer::append(const uint8_t *data, size_t len)
     m_data.insert(m_data.end(), data, data + len);
 }
 
-ReplayBuffer::ReadResult ReplayBuffer::readFrom(uint64_t offset) const
-{
+ReplayBuffer::ReadResult ReplayBuffer::readFrom(uint64_t offset) const {
     ReadResult out;
     out.requestedOffset = offset;
     out.availableOffset = std::max(offset, m_head);
@@ -51,15 +44,12 @@ ReplayBuffer::ReadResult ReplayBuffer::readFrom(uint64_t offset) const
     return out;
 }
 
-std::vector<uint8_t> ReplayBuffer::slice(uint64_t offset, size_t len) const
-{
+std::vector<uint8_t> ReplayBuffer::slice(uint64_t offset, size_t len) const {
     std::vector<uint8_t> out;
     const uint64_t headOffset = m_head;
     const uint64_t tailOffset = tail();
-    if (offset < headOffset)
-        offset = headOffset;
-    if (offset >= tailOffset || len == 0)
-        return out;
+    if (offset < headOffset) offset = headOffset;
+    if (offset >= tailOffset || len == 0) return out;
     const size_t start = size_t(offset - headOffset);
     const size_t avail = m_data.size() - start;
     const size_t n = std::min(len, avail);

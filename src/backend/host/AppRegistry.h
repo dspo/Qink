@@ -1,12 +1,13 @@
 #pragma once
 
+#include <QtQml/qqml.h>
+
 #include <QByteArray>
 #include <QHash>
 #include <QObject>
 #include <QString>
 #include <QVariantList>
 #include <QVariantMap>
-#include <QtQml/qqml.h>
 
 class QQmlEngine;
 class QJSEngine;
@@ -95,4 +96,4 @@ private:
     bool m_devMenu = false;
 };
 
-} // namespace steer::host
+}  // namespace steer::host

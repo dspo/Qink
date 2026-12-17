@@ -3,8 +3,7 @@
 #include <algorithm>
 
 void TerminalRowCache::beginFrame(const TerminalSnapshot &snap, uint64_t snapGeneration,
-    const RowStyleSig &sig)
-{
+                                  const RowStyleSig &sig) {
     if (m_hasSig && sig != m_sig) {
         // 样式/主题/选区色/字体变化 → 全局失效
         clear();
@@ -15,8 +14,9 @@ void TerminalRowCache::beginFrame(const TerminalSnapshot &snap, uint64_t snapGen
         m_hasSig = true;
     }
 
-    const bool sameFrame = m_lastSnapPtr == &snap && m_lastSnapGen == snapGeneration
-        && m_lastCols == snap.cols && m_lastRows == snap.rows && !m_prevSlots.empty();
+    const bool sameFrame = m_lastSnapPtr == &snap && m_lastSnapGen == snapGeneration &&
+                           m_lastCols == snap.cols && m_lastRows == snap.rows &&
+                           !m_prevSlots.empty();
     m_frameTier0 = sameFrame;
     m_ended = false;
     m_scrollDelta.reset();
@@ -42,11 +42,9 @@ void TerminalRowCache::beginFrame(const TerminalSnapshot &snap, uint64_t snapGen
     }
 }
 
-TerminalRowCache::Lookup TerminalRowCache::lookup(size_t slot, const TerminalRow &row)
-{
+TerminalRowCache::Lookup TerminalRowCache::lookup(size_t slot, const TerminalRow &row) {
     Lookup out;
-    if (slot >= m_slots.size())
-        m_slots.resize(slot + 1);
+    if (slot >= m_slots.size()) m_slots.resize(slot + 1);
     if (m_frameTier0) {
         // Tier0：同一快照 + 同一样式 sig → 直接复用槽位，无需比较行内容
         out.tier = Tier::Tier0;
@@ -60,9 +58,8 @@ TerminalRowCache::Lookup TerminalRowCache::lookup(size_t slot, const TerminalRow
     }
 
     // Tier1：槽位 (RowId, content_hash) 命中
-    if (slot < m_prevSlots.size() && m_prevSlots[slot]
-            && m_prevSlots[slot]->id == row.id
-            && m_prevSlots[slot]->contentHash == row.content_hash) {
+    if (slot < m_prevSlots.size() && m_prevSlots[slot] && m_prevSlots[slot]->id == row.id &&
+        m_prevSlots[slot]->contentHash == row.content_hash) {
         out.tier = Tier::Tier1;
         out.row = m_prevSlots[slot];
         m_slots[slot] = out.row;
@@ -74,9 +71,9 @@ TerminalRowCache::Lookup TerminalRowCache::lookup(size_t slot, const TerminalRow
     if (m_prevSlots.empty() == false) {
         if (m_scrollDelta) {
             const ptrdiff_t idx = ptrdiff_t(slot) + *m_scrollDelta;
-            if (idx >= 0 && size_t(idx) < m_prevSlots.size() && m_prevSlots[size_t(idx)]
-                    && m_prevSlots[size_t(idx)]->id == row.id
-                    && m_prevSlots[size_t(idx)]->contentHash == row.content_hash) {
+            if (idx >= 0 && size_t(idx) < m_prevSlots.size() && m_prevSlots[size_t(idx)] &&
+                m_prevSlots[size_t(idx)]->id == row.id &&
+                m_prevSlots[size_t(idx)]->contentHash == row.content_hash) {
                 out.tier = Tier::Tier2;
                 out.row = m_prevSlots[size_t(idx)];
                 m_slots[slot] = out.row;
@@ -85,8 +82,8 @@ TerminalRowCache::Lookup TerminalRowCache::lookup(size_t slot, const TerminalRow
             }
         } else {
             for (size_t i = 0; i < m_prevSlots.size(); ++i) {
-                if (m_prevSlots[i] && m_prevSlots[i]->id == row.id
-                        && m_prevSlots[i]->contentHash == row.content_hash) {
+                if (m_prevSlots[i] && m_prevSlots[i]->id == row.id &&
+                    m_prevSlots[i]->contentHash == row.content_hash) {
                     m_scrollDelta = ptrdiff_t(i) - ptrdiff_t(slot);
                     out.tier = Tier::Tier2;
                     out.row = m_prevSlots[i];
@@ -99,7 +96,7 @@ TerminalRowCache::Lookup TerminalRowCache::lookup(size_t slot, const TerminalRow
     }
 
     // Tier3：HashMap 兜底
-    const Key key { row.id, row.content_hash };
+    const Key key{row.id, row.content_hash};
     auto it = m_map.find(key);
     if (it != m_map.end()) {
         out.tier = Tier::Tier3;
@@ -115,10 +112,8 @@ TerminalRowCache::Lookup TerminalRowCache::lookup(size_t slot, const TerminalRow
 }
 
 std::shared_ptr<const CachedRow> TerminalRowCache::store(size_t slot, const TerminalRow &row,
-    QVector<TerminalCellInstance> instances)
-{
-    if (slot >= m_slots.size())
-        m_slots.resize(slot + 1);
+                                                         QVector<TerminalCellInstance> instances) {
+    if (slot >= m_slots.size()) m_slots.resize(slot + 1);
     auto cached = std::make_shared<CachedRow>();
     cached->id = row.id;
     cached->contentHash = row.content_hash;
@@ -131,16 +126,14 @@ std::shared_ptr<const CachedRow> TerminalRowCache::store(size_t slot, const Term
     return cached;
 }
 
-void TerminalRowCache::endFrame()
-{
+void TerminalRowCache::endFrame() {
     m_ended = true;
     // 为下一帧准备 prevSlots = 本帧槽位
     m_prevSlots = m_slots;
     // 下一帧若同快照同 gen，beginFrame 会识别 Tier0 并用 prevSlots 填槽位。
 }
 
-void TerminalRowCache::evictIfNeeded()
-{
+void TerminalRowCache::evictIfNeeded() {
     while (m_map.size() > kMaxEntries && !m_mapOrder.empty()) {
         const Key old = m_mapOrder.front();
         m_mapOrder.erase(m_mapOrder.begin());
@@ -148,9 +141,8 @@ void TerminalRowCache::evictIfNeeded()
     }
 }
 
-void TerminalRowCache::cacheInMap(const CachedRow &row)
-{
-    const Key key { row.id, row.contentHash };
+void TerminalRowCache::cacheInMap(const CachedRow &row) {
+    const Key key{row.id, row.contentHash};
     auto it = m_map.find(key);
     if (it != m_map.end()) {
         it->second = std::make_shared<CachedRow>(row);
@@ -161,24 +153,20 @@ void TerminalRowCache::cacheInMap(const CachedRow &row)
     evictIfNeeded();
 }
 
-void TerminalRowCache::trimHiddenRows()
-{
+void TerminalRowCache::trimHiddenRows() {
     // 丢不在本帧槽位里的 map 项（释放后台页/隐藏视图内存）
     std::unordered_map<Key, std::shared_ptr<const CachedRow>, KeyHash> keep;
     std::vector<Key> order;
     for (const auto &slot : m_slots) {
-        if (!slot)
-            continue;
-        const Key key { slot->id, slot->contentHash };
-        if (keep.emplace(key, slot).second)
-            order.push_back(key);
+        if (!slot) continue;
+        const Key key{slot->id, slot->contentHash};
+        if (keep.emplace(key, slot).second) order.push_back(key);
     }
     m_map.swap(keep);
     m_mapOrder.swap(order);
 }
 
-void TerminalRowCache::clearIdleRows()
-{
+void TerminalRowCache::clearIdleRows() {
     m_slots.clear();
     m_prevSlots.clear();
     m_map.clear();
@@ -189,15 +177,13 @@ void TerminalRowCache::clearIdleRows()
     m_frameTier0 = false;
 }
 
-void TerminalRowCache::resetStats()
-{
+void TerminalRowCache::resetStats() {
     const size_t entries = m_map.size();
-    m_stats = Stats {};
+    m_stats = Stats{};
     m_stats.entries = entries;
 }
 
-void TerminalRowCache::clear()
-{
+void TerminalRowCache::clear() {
     m_slots.clear();
     m_prevSlots.clear();
     m_map.clear();
@@ -209,23 +195,22 @@ void TerminalRowCache::clear()
     m_hasSig = false;
     m_frameTier0 = false;
     m_scrollDelta.reset();
-    m_sig = RowStyleSig {};
-    m_stats = Stats {};
+    m_sig = RowStyleSig{};
+    m_stats = Stats{};
 }
 
-TerminalRowCache::Stats TerminalRowCache::stats() const
-{
+TerminalRowCache::Stats TerminalRowCache::stats() const {
     Stats s = m_stats;
     s.entries = m_map.size();
     return s;
 }
 
-size_t TerminalRowCache::estimatedBytes() const
-{
+size_t TerminalRowCache::estimatedBytes() const {
     size_t bytes = sizeof(*this);
     for (const auto &[key, row] : m_map) {
         if (row)
-            bytes += sizeof(CachedRow) + size_t(row->instances.size()) * sizeof(TerminalCellInstance);
+            bytes +=
+                sizeof(CachedRow) + size_t(row->instances.size()) * sizeof(TerminalCellInstance);
     }
     return bytes;
 }

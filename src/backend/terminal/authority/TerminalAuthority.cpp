@@ -1,15 +1,6 @@
 #include "TerminalAuthority.h"
-#include "boundary/ffi.h"
-#include "boundary/qt_ownership.h"
 
-#include "../GhosttyVt.h"
-#include "../GhosttyTerminal.h"
-#include "../Theme.h"
-#include "../Types.h"
 #include <LoginShellEnv.h>
-#include "../Pty.h"
-#include "../ShellIntegration.h"
-#include "../TermProfile.h"
 
 #include <QByteArray>
 #include <QCoreApplication>
@@ -17,10 +8,9 @@
 #include <QFileInfo>
 #include <QMetaObject>
 #include <QProcessEnvironment>
-#include <QUrl>
 #include <QTimer>
+#include <QUrl>
 #include <QVariantMap>
-
 #include <algorithm>
 #include <chrono>
 #include <cstring>
@@ -28,18 +18,25 @@
 #include <mutex>
 #include <unordered_map>
 
+#include "../GhosttyTerminal.h"
+#include "../GhosttyVt.h"
+#include "../Pty.h"
+#include "../ShellIntegration.h"
+#include "../TermProfile.h"
+#include "../Theme.h"
+#include "../Types.h"
+#include "boundary/ffi.h"
+#include "boundary/qt_ownership.h"
+
 namespace {
 
-int64_t nowMs()
-{
+int64_t nowMs() {
     using namespace std::chrono;
     return duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
 }
 
-size_t scrollbackMaxBytes(size_t lines, uint16_t cols, uint16_t rows)
-{
-    if (lines == 0)
-        return 0;
+size_t scrollbackMaxBytes(size_t lines, uint16_t cols, uint16_t rows) {
+    if (lines == 0) return 0;
     const size_t c = std::clamp<size_t>(cols, 80, 240);
     const size_t rowBytes = 8 + 8 * c;
     const size_t total = lines + std::max<size_t>(rows, 1);
@@ -47,10 +44,8 @@ size_t scrollbackMaxBytes(size_t lines, uint16_t cols, uint16_t rows)
     return grid + grid / 24 + (392 * 1024) * 2;
 }
 
-std::string cwdTitleFromPath(const QString &path)
-{
-    if (path.isEmpty())
-        return {};
+std::string cwdTitleFromPath(const QString &path) {
+    if (path.isEmpty()) return {};
     QString local = path;
     if (local.startsWith(QLatin1String("file:"))) {
         // 简单 OSC 7 file:// URI 解析：去 scheme/host，% 解码
@@ -62,48 +57,41 @@ std::string cwdTitleFromPath(const QString &path)
         }
         local = QUrl::fromPercentEncoding(rest.toUtf8());
     }
-    while (local.size() > 1 && local.endsWith(QLatin1Char('/')))
-        local.chop(1);
+    while (local.size() > 1 && local.endsWith(QLatin1Char('/'))) local.chop(1);
     const qsizetype slash = local.lastIndexOf(QLatin1Char('/'));
     const QString name = slash >= 0 ? local.mid(slash + 1) : local;
     return (name.isEmpty() ? local : name).toStdString();
 }
 
-std::string normalizeForegroundCommand(QString cmd)
-{
+std::string normalizeForegroundCommand(QString cmd) {
     // Pty 已做归一化；这里保持空/非空。
     return cmd.toStdString();
 }
 
-} // namespace
+}  // namespace
 
 // ======================= AuthoritySubscription =======================
 
-bool AuthoritySubscription::wait(AuthorityEvent *out, int timeoutMs)
-{
+bool AuthoritySubscription::wait(AuthorityEvent *out, int timeoutMs) {
     std::unique_lock<std::mutex> lock(m_mutex);
     if (!m_cv.wait_for(lock, std::chrono::milliseconds(std::max(timeoutMs, 0)),
-            [this] { return !m_queue.empty() || m_closed; }))
+                       [this] { return !m_queue.empty() || m_closed; }))
         return false;
-    if (m_queue.empty())
-        return false;
+    if (m_queue.empty()) return false;
     *out = std::move(m_queue.front());
     m_queue.pop_front();
     return true;
 }
 
-bool AuthoritySubscription::tryPop(AuthorityEvent *out)
-{
+bool AuthoritySubscription::tryPop(AuthorityEvent *out) {
     std::lock_guard<std::mutex> lock(m_mutex);
-    if (m_queue.empty())
-        return false;
+    if (m_queue.empty()) return false;
     *out = std::move(m_queue.front());
     m_queue.pop_front();
     return true;
 }
 
-void AuthoritySubscription::close()
-{
+void AuthoritySubscription::close() {
     std::function<void()> wake;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
@@ -111,53 +99,45 @@ void AuthoritySubscription::close()
         wake = m_wake;
     }
     m_cv.notify_all();
-    if (wake)
-        wake();
+    if (wake) wake();
 }
 
-void AuthoritySubscription::setWakeCallback(std::function<void()> cb)
-{
+void AuthoritySubscription::setWakeCallback(std::function<void()> cb) {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_wake = std::move(cb);
 }
 
-bool AuthoritySubscription::hasPending() const
-{
+bool AuthoritySubscription::hasPending() const {
     std::lock_guard<std::mutex> lock(m_mutex);
     return !m_queue.empty() || m_closed;
 }
 
-bool AuthoritySubscription::closed() const
-{
+bool AuthoritySubscription::closed() const {
     std::lock_guard<std::mutex> lock(m_mutex);
     return m_closed;
 }
 
-size_t AuthoritySubscription::pending() const
-{
+size_t AuthoritySubscription::pending() const {
     std::lock_guard<std::mutex> lock(m_mutex);
     return m_queue.size();
 }
 
-void AuthoritySubscription::push(AuthorityEvent event)
-{
+void AuthoritySubscription::push(AuthorityEvent event) {
     std::function<void()> wake;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
-        if (m_closed)
-            return;
+        if (m_closed) return;
         wake = m_wake;
         // 背压：慢观察者不拖慢 controller/PTY。输出事件可在队尾合并/丢弃，
         // 非输出事件保留；队列满时丢弃最旧的可丢弃事件（Output/Title）。
         if (event.kind == AuthorityEvent::Kind::Output && !m_queue.empty()) {
             AuthorityEvent &last = m_queue.back();
-            if (last.kind == AuthorityEvent::Kind::Output && last.end == event.start
-                    && last.bytes.size() + event.bytes.size() <= 256 * 1024) {
+            if (last.kind == AuthorityEvent::Kind::Output && last.end == event.start &&
+                last.bytes.size() + event.bytes.size() <= 256 * 1024) {
                 last.bytes.insert(last.bytes.end(), event.bytes.begin(), event.bytes.end());
                 last.end = event.end;
                 m_cv.notify_one();
-                if (wake)
-                    wake();
+                if (wake) wake();
                 return;
             }
         }
@@ -167,37 +147,28 @@ void AuthoritySubscription::push(AuthorityEvent event)
             auto it = std::find_if(m_queue.begin(), m_queue.end(), [](const AuthorityEvent &e) {
                 return e.kind == AuthorityEvent::Kind::Output;
             });
-            if (it != m_queue.end())
-                m_queue.erase(it);
+            if (it != m_queue.end()) m_queue.erase(it);
         }
         m_queue.push_back(std::move(event));
     }
     m_cv.notify_one();
-    if (wake)
-        wake();
+    if (wake) wake();
 }
 
 // ======================= Actor =======================
 
-class TerminalAuthority::Actor : public QObject
-{
+class TerminalAuthority::Actor : public QObject {
 public:
     Actor(TerminalAuthority *owner, TerminalId id, TerminalCreate create)
-        : m_owner(owner)
-        , m_id(id)
-        , m_create(std::move(create))
-    {
-    }
+        : m_owner(owner), m_id(id), m_create(std::move(create)) {}
 
-    ~Actor() override
-    {
+    ~Actor() override {
         if (m_pty) {
             m_pty->terminate(0);
         }
     }
 
-    void start()
-    {
+    void start() {
         m_startedAt = nowMs();
         m_info.id = m_id;
         m_info.command = m_create.command;
@@ -211,8 +182,8 @@ public:
         m_cellWPx = m_create.cell_w_px > 0 ? m_create.cell_w_px : kDefaultCellWidthPx;
         m_cellHPx = m_create.cell_h_px > 0 ? m_create.cell_h_px : kDefaultCellHeightPx;
         m_cwdTitle = cwdTitleFromPath(QString::fromStdString(m_create.cwd));
-        m_userTitle = m_create.title.empty() ? std::nullopt
-                                              : std::optional<std::string>(m_create.title);
+        m_userTitle =
+            m_create.title.empty() ? std::nullopt : std::optional<std::string>(m_create.title);
         m_info.title = m_userTitle ? *m_userTitle : m_cwdTitle;
 
         GhosttyCallbacks cb;
@@ -235,8 +206,7 @@ public:
             broadcast(pv);
         };
         cb.size = [this](GhosttySizeReportSize *out) {
-            if (!out)
-                return false;
+            if (!out) return false;
             // 网格读内核当前值（DECCOLM 等内核内 resize 必须如实反映）
             const uint16_t cols = m_term.cols() > 0 ? m_term.cols() : m_info.size.cols;
             const uint16_t rows = m_term.rows() > 0 ? m_term.rows() : m_info.size.rows;
@@ -247,8 +217,7 @@ public:
             return true;
         };
         cb.deviceAttributes = [](GhosttyDeviceAttributes *out) {
-            if (!out)
-                return false;
+            if (!out) return false;
             out->primary.conformance_level = GHOSTTY_DA_CONFORMANCE_VT520;
             out->primary.features[0] = GHOSTTY_DA_FEATURE_ANSI_COLOR;
             out->primary.num_features = 1;
@@ -259,8 +228,7 @@ public:
             return true;
         };
         cb.resizeWindow = [this](const GhosttyTerminalResizeWindow *request) {
-            if (!request || request->tag != GHOSTTY_TERMINAL_RESIZE_WINDOW_GRID)
-                return;
+            if (!request || request->tag != GHOSTTY_TERMINAL_RESIZE_WINDOW_GRID) return;
             m_hasPendingResize = true;
             m_pendingCols = int(request->value.grid.columns);
             m_pendingRows = int(request->value.grid.rows);
@@ -277,7 +245,7 @@ public:
         std::string error;
         if (!m_term.init(m_info.size.cols, m_info.size.rows, std::move(cb), &error)) {
             markFailed(QString::fromStdString(error).isEmpty() ? QStringLiteral("VT 初始化失败")
-                                                              : QString::fromStdString(error));
+                                                               : QString::fromStdString(error));
             return;
         }
         m_term.setScrollbackMaxBytes(scrollbackMaxBytes(10000, m_info.size.cols, m_info.size.rows));
@@ -285,8 +253,8 @@ public:
         const char decscusr[] = "\x1b[0 q";
         m_term.feed(steer::boundary::ffi::bytesOf(decscusr), sizeof(decscusr) - 1);
         m_term.takePtyWrites();
-        for (GhosttyMode mode : { GHOSTTY_MODE_CURSOR_BLINKING, GHOSTTY_MODE_GRAPHEME_CLUSTER }) {
-            GhosttyTerminalModeConfig cfg {};
+        for (GhosttyMode mode : {GHOSTTY_MODE_CURSOR_BLINKING, GHOSTTY_MODE_GRAPHEME_CLUSTER}) {
+            GhosttyTerminalModeConfig cfg{};
             cfg.mode = mode;
             cfg.value = true;
             m_term.setOption(GHOSTTY_TERMINAL_OPT_MODE_DEFAULT, &cfg);
@@ -307,30 +275,27 @@ public:
         m_pty = steer::boundary::qt::createQt<Pty>(this);
         connect(m_pty, &Pty::started, this, [this]() { onPtyStarted(); });
         connect(m_pty, &Pty::failed, this, [this](const QString &reason) { onPtyFailed(reason); });
-        connect(m_pty, &Pty::readyRead, this, [this](const QByteArray &data) { onPtyReadyRead(data); });
+        connect(m_pty, &Pty::readyRead, this,
+                [this](const QByteArray &data) { onPtyReadyRead(data); });
         connect(m_pty, &Pty::exited, this, [this](int code) { onPtyExited(code); });
         connect(m_pty, &Pty::foregroundChanged, this,
-            [this](const QString &cmd) { onForegroundChanged(cmd); });
+                [this](const QString &cmd) { onForegroundChanged(cmd); });
 
         // 显式命令/脚手架或真实登录 shell 路径
         if (m_create.args.empty() && m_create.env.empty() && m_create.loginShell) {
-            LoginShellEnv::requestEnvironment(this,
-                [this](const QMap<QString, QString> &probed) {
-                    if (m_cancelLaunch)
-                        return;
-                    TermProfile::ensureResolved(this, [this, probed]() {
-                        if (m_cancelLaunch)
-                            return;
-                        finishTerminfoAndLaunch(probed);
-                    });
+            LoginShellEnv::requestEnvironment(this, [this](const QMap<QString, QString> &probed) {
+                if (m_cancelLaunch) return;
+                TermProfile::ensureResolved(this, [this, probed]() {
+                    if (m_cancelLaunch) return;
+                    finishTerminfoAndLaunch(probed);
                 });
+            });
         } else {
             launchShell({}, true);
         }
     }
 
-    void shutdown()
-    {
+    void shutdown() {
         m_cancelLaunch = true;
         if (m_pty) {
             m_pty->terminate(0);
@@ -339,8 +304,8 @@ public:
 
     // ---- attach / detach ----
 
-    AttachResult attach(const std::string &attachmentId, uint64_t offset, Role role, bool takeover)
-    {
+    AttachResult attach(const std::string &attachmentId, uint64_t offset, Role role,
+                        bool takeover) {
         AttachResult result;
         result.info = m_info;
         result.generation = m_generation;
@@ -392,8 +357,8 @@ public:
         result.subscription = sub;
 
         const ReplayBuffer::ReadResult replay = m_replay.readFrom(offset);
-        result.replay = { replay.requestedOffset, replay.availableOffset, replay.endOffset,
-            replay.truncated };
+        result.replay = {replay.requestedOffset, replay.availableOffset, replay.endOffset,
+                         replay.truncated};
         result.info = m_info;
         result.generation = m_generation;
 
@@ -415,7 +380,7 @@ public:
             out.start = off;
             out.end = off + chunk;
             out.bytes.assign(replay.bytes.begin() + ptrdiff_t(pos),
-                replay.bytes.begin() + ptrdiff_t(pos + chunk));
+                             replay.bytes.begin() + ptrdiff_t(pos + chunk));
             sub->push(std::move(out));
             off += chunk;
             pos += chunk;
@@ -441,11 +406,9 @@ public:
         return result;
     }
 
-    void detach(const std::string &attachmentId)
-    {
+    void detach(const std::string &attachmentId) {
         auto it = m_attachments.find(attachmentId);
-        if (it == m_attachments.end())
-            return;
+        if (it == m_attachments.end()) return;
         const bool wasController = m_controllerId == attachmentId;
         it->second.subscription->close();
         m_attachments.erase(it);
@@ -465,36 +428,26 @@ public:
     // ---- input / control / reply ----
 
     void input(const std::string &attachmentId, uint16_t cols, uint16_t rows,
-               const std::vector<uint8_t> &bytes, uint32_t cellWPx, uint32_t cellHPx)
-    {
+               const std::vector<uint8_t> &bytes, uint32_t cellWPx, uint32_t cellHPx) {
         auto it = m_attachments.find(attachmentId);
-        if (it == m_attachments.end() || it->second.role != Role::Controller)
-            return;
-        if (m_info.status != ProcessStatusKind::Running)
-            return;
-        if (cellWPx > 0)
-            m_cellWPx = cellWPx;
-        if (cellHPx > 0)
-            m_cellHPx = cellHPx;
-        if (cols > 0 && rows > 0)
-            applyCanonicalResize(cols, rows);
-        if (bytes.empty() || bytes.size() > kMaxInputBytes)
-            return;
+        if (it == m_attachments.end() || it->second.role != Role::Controller) return;
+        if (m_info.status != ProcessStatusKind::Running) return;
+        if (cellWPx > 0) m_cellWPx = cellWPx;
+        if (cellHPx > 0) m_cellHPx = cellHPx;
+        if (cols > 0 && rows > 0) applyCanonicalResize(cols, rows);
+        if (bytes.empty() || bytes.size() > kMaxInputBytes) return;
         if (m_pty)
-            m_pty->write(QByteArray(steer::boundary::ffi::charsOf(bytes.data()), qsizetype(bytes.size())));
+            m_pty->write(
+                QByteArray(steer::boundary::ffi::charsOf(bytes.data()), qsizetype(bytes.size())));
     }
 
-    void control(const std::string &attachmentId, uint16_t cols, uint16_t rows,
-                 uint32_t cellWPx, uint32_t cellHPx)
-    {
+    void control(const std::string &attachmentId, uint16_t cols, uint16_t rows, uint32_t cellWPx,
+                 uint32_t cellHPx) {
         auto it = m_attachments.find(attachmentId);
-        if (it == m_attachments.end())
-            return;
-        if (m_info.status != ProcessStatusKind::Running)
-            return;
+        if (it == m_attachments.end()) return;
+        if (m_info.status != ProcessStatusKind::Running) return;
         if (it->second.role != Role::Controller) {
-            if (!m_controllerId.empty())
-                return;
+            if (!m_controllerId.empty()) return;
             // 无 controller 时 observer 发 control 取得控制（Interact）
             it->second.role = Role::Controller;
             m_controllerId = attachmentId;
@@ -505,8 +458,7 @@ public:
             ch.generation = m_generation;
             it->second.subscription->push(ch);
             for (auto &[id, att] : m_attachments) {
-                if (id == attachmentId)
-                    continue;
+                if (id == attachmentId) continue;
                 AuthorityEvent other;
                 other.kind = AuthorityEvent::Kind::ControllerChanged;
                 other.ours = false;
@@ -514,35 +466,27 @@ public:
                 att.subscription->push(other);
             }
         }
-        if (cellWPx > 0)
-            m_cellWPx = cellWPx;
-        if (cellHPx > 0)
-            m_cellHPx = cellHPx;
-        if (cols > 0 && rows > 0)
-            applyCanonicalResize(cols, rows);
+        if (cellWPx > 0) m_cellWPx = cellWPx;
+        if (cellHPx > 0) m_cellHPx = cellHPx;
+        if (cols > 0 && rows > 0) applyCanonicalResize(cols, rows);
     }
 
-    void replyToPty(const std::string &attachmentId, const std::vector<uint8_t> &bytes)
-    {
+    void replyToPty(const std::string &attachmentId, const std::vector<uint8_t> &bytes) {
         auto it = m_attachments.find(attachmentId);
-        if (it == m_attachments.end() || it->second.role != Role::Controller)
-            return;
-        if (m_info.status != ProcessStatusKind::Running)
-            return;
-        if (bytes.empty() || bytes.size() > kMaxInputBytes)
-            return;
+        if (it == m_attachments.end() || it->second.role != Role::Controller) return;
+        if (m_info.status != ProcessStatusKind::Running) return;
+        if (bytes.empty() || bytes.size() > kMaxInputBytes) return;
         if (m_pty)
-            m_pty->write(QByteArray(steer::boundary::ffi::charsOf(bytes.data()), qsizetype(bytes.size())));
+            m_pty->write(
+                QByteArray(steer::boundary::ffi::charsOf(bytes.data()), qsizetype(bytes.size())));
     }
 
-    void rename(std::optional<std::string> title)
-    {
+    void rename(std::optional<std::string> title) {
         m_userTitle = title && !title->empty() ? title : std::nullopt;
         publishTitleIfChanged();
     }
 
-    void terminate(int graceMs)
-    {
+    void terminate(int graceMs) {
         if (m_info.status == ProcessStatusKind::Running) {
             if (m_pty && m_pty->running()) {
                 m_pty->terminate(std::max(graceMs, 0));
@@ -554,8 +498,7 @@ public:
         }
     }
 
-    TerminalSnapshotInfo snapshot() const
-    {
+    TerminalSnapshotInfo snapshot() const {
         TerminalSnapshotInfo snap;
         snap.info = m_info;
         snap.text = m_term.formatPlain();
@@ -571,8 +514,7 @@ public:
         return snap;
     }
 
-    std::vector<std::string> readRows(std::optional<uint16_t> rows) const
-    {
+    std::vector<std::string> readRows(std::optional<uint16_t> rows) const {
         const std::string text = m_term.formatPlain();
         std::vector<std::string> lines;
         size_t start = 0;
@@ -580,24 +522,19 @@ public:
             const size_t nl = text.find('\n', start);
             const size_t end = nl == std::string::npos ? text.size() : nl;
             std::string line = text.substr(start, end - start);
-            if (!line.empty() && line.back() == '\r')
-                line.pop_back();
+            if (!line.empty() && line.back() == '\r') line.pop_back();
             lines.push_back(std::move(line));
-            if (nl == std::string::npos)
-                break;
+            if (nl == std::string::npos) break;
             start = nl + 1;
         }
         // 去掉末尾空行（formatter 通常带一个）
-        while (!lines.empty() && lines.back().empty())
-            lines.pop_back();
+        while (!lines.empty() && lines.back().empty()) lines.pop_back();
         if (rows) {
             const size_t want = *rows;
-            if (lines.size() > want)
-                lines.erase(lines.begin(), lines.end() - ptrdiff_t(want));
+            if (lines.size() > want) lines.erase(lines.begin(), lines.end() - ptrdiff_t(want));
         }
         size_t total = 0;
-        for (const auto &l : lines)
-            total += l.size() + 1;
+        for (const auto &l : lines) total += l.size() + 1;
         while (lines.size() > 1 && total > kMaxRowsBytes) {
             total -= lines.front().size() + 1;
             lines.erase(lines.begin());
@@ -608,15 +545,13 @@ public:
     }
 
 private:
-    struct Attachment
-    {
+    struct Attachment {
         std::string id;
         Role role = Role::Observer;
         std::shared_ptr<AuthoritySubscription> subscription;
     };
 
-    std::shared_ptr<AuthoritySubscription> makeSubscription(const std::string &id, Role role)
-    {
+    std::shared_ptr<AuthoritySubscription> makeSubscription(const std::string &id, Role role) {
         auto sub = std::make_shared<AuthoritySubscription>();
         auto it = m_attachments.find(id);
         if (it != m_attachments.end()) {
@@ -627,18 +562,15 @@ private:
             it->second.subscription->close();
             m_attachments.erase(it);
         }
-        m_attachments[id] = Attachment { id, role, sub };
+        m_attachments[id] = Attachment{id, role, sub};
         return sub;
     }
 
-    void broadcast(const AuthorityEvent &event)
-    {
-        for (auto &[id, att] : m_attachments)
-            att.subscription->push(event);
+    void broadcast(const AuthorityEvent &event) {
+        for (auto &[id, att] : m_attachments) att.subscription->push(event);
     }
 
-    void publishInfo()
-    {
+    void publishInfo() {
         m_info.output.head = m_replay.head();
         m_info.output.tail = m_replay.tail();
         m_owner->setMirror(m_info);
@@ -647,17 +579,12 @@ private:
         m_owner->m_replayTail.store(m_replay.tail(), std::memory_order_release);
     }
 
-    void publishTitleIfChanged()
-    {
+    void publishTitleIfChanged() {
         std::string effective = m_cwdTitle;
-        if (!m_foreground.empty())
-            effective = m_foreground;
-        if (!m_oscTitle.empty())
-            effective = m_oscTitle;
-        if (m_userTitle && !m_userTitle->empty())
-            effective = *m_userTitle;
-        if (effective == m_info.title)
-            return;
+        if (!m_foreground.empty()) effective = m_foreground;
+        if (!m_oscTitle.empty()) effective = m_oscTitle;
+        if (m_userTitle && !m_userTitle->empty()) effective = *m_userTitle;
+        if (effective == m_info.title) return;
         m_info.title = effective;
         ++m_generation;
         publishInfo();
@@ -669,8 +596,7 @@ private:
         broadcast(ev);
     }
 
-    void onPtyStarted()
-    {
+    void onPtyStarted() {
         m_info.pid = m_pty ? m_pty->pid() : -1;
         m_info.status = ProcessStatusKind::Running;
         publishInfo();
@@ -681,15 +607,12 @@ private:
         broadcast(ev);
     }
 
-    void onPtyFailed(const QString &reason)
-    {
-        if (m_cancelLaunch)
-            return;
+    void onPtyFailed(const QString &reason) {
+        if (m_cancelLaunch) return;
         markFailed(reason);
     }
 
-    void markFailed(const QString &reason)
-    {
+    void markFailed(const QString &reason) {
         m_info.status = ProcessStatusKind::Failed;
         m_info.failed_message = reason.toStdString();
         ++m_generation;
@@ -704,10 +627,8 @@ private:
         broadcast(ev);
     }
 
-    void onPtyReadyRead(const QByteArray &data)
-    {
-        if (data.isEmpty())
-            return;
+    void onPtyReadyRead(const QByteArray &data) {
+        if (data.isEmpty()) return;
         const uint64_t startOffset = m_replay.tail();
         const auto *raw = steer::boundary::ffi::bytesOf(data.constData());
         const size_t len = size_t(data.size());
@@ -719,8 +640,7 @@ private:
             const size_t chunk = std::min<size_t>(64 * 1024, len - pos);
             m_term.feed(raw + pos, chunk);
             drainAuthorityWrites();
-            if (m_hasPendingResize)
-                applyPendingProgramResize();
+            if (m_hasPendingResize) applyPendingProgramResize();
             // 内核内 resize（DECCOLM 等）后同步 canonical size/PTY/视图
             reconcileTerminalSize();
             pos += chunk;
@@ -729,12 +649,9 @@ private:
         publishInfo();
     }
 
-    void queueOutput(const uint8_t *bytes, size_t len, uint64_t startOffset)
-    {
-        if (len == 0)
-            return;
-        if (m_pendingOutput.empty())
-            m_pendingStart = startOffset;
+    void queueOutput(const uint8_t *bytes, size_t len, uint64_t startOffset) {
+        if (len == 0) return;
+        if (m_pendingOutput.empty()) m_pendingStart = startOffset;
         m_pendingOutput.insert(m_pendingOutput.end(), bytes, bytes + len);
         if (m_pendingOutput.size() >= kOutputBatchBytes) {
             flushOutput();
@@ -749,10 +666,8 @@ private:
         }
     }
 
-    void flushOutput()
-    {
-        if (m_pendingOutput.empty())
-            return;
+    void flushOutput() {
+        if (m_pendingOutput.empty()) return;
         AuthorityEvent ev;
         ev.kind = AuthorityEvent::Kind::Output;
         ev.start = m_pendingStart;
@@ -762,14 +677,11 @@ private:
         broadcast(ev);
     }
 
-    void onPtyExited(int code)
-    {
-        finishExited(code, QString());
-    }
+    void onPtyExited(int code) { finishExited(code, QString()); }
 
-    void finishExited(int code, const QString &)
-    {
-        if (m_info.status == ProcessStatusKind::Exited || m_info.status == ProcessStatusKind::Failed)
+    void finishExited(int code, const QString &) {
+        if (m_info.status == ProcessStatusKind::Exited ||
+            m_info.status == ProcessStatusKind::Failed)
             return;
         flushOutput();
         if (m_hasPendingResize) {
@@ -783,8 +695,7 @@ private:
             const bool wasRunning = !m_foreground.empty();
             m_foreground.clear();
             m_info.foreground.reset();
-            if (wasRunning)
-                m_oscTitle.clear();
+            if (wasRunning) m_oscTitle.clear();
             publishTitleIfChanged();
         }
         ++m_generation;
@@ -801,12 +712,10 @@ private:
         broadcast(ev);
     }
 
-    void onForegroundChanged(const QString &command)
-    {
+    void onForegroundChanged(const QString &command) {
         const bool wasRunning = !m_foreground.empty();
         m_foreground = normalizeForegroundCommand(command);
-        if (wasRunning == m_foreground.empty())
-            m_oscTitle.clear();
+        if (wasRunning == m_foreground.empty()) m_oscTitle.clear();
         if (m_foreground.empty())
             m_info.foreground.reset();
         else
@@ -823,19 +732,14 @@ private:
         broadcast(ev);
     }
 
-    void drainAuthorityWrites()
-    {
+    void drainAuthorityWrites() {
         auto writes = m_term.takePtyWrites();
-        if (!m_pty || !m_pty->running())
-            return;
-        for (const auto &w : writes)
-            m_pty->write(QByteArray(w.data(), qsizetype(w.size())));
+        if (!m_pty || !m_pty->running()) return;
+        for (const auto &w : writes) m_pty->write(QByteArray(w.data(), qsizetype(w.size())));
     }
 
-    void reconcileTerminalSize()
-    {
-        if (!m_term.valid() || !m_pty || !m_pty->running())
-            return;
+    void reconcileTerminalSize() {
+        if (!m_term.valid() || !m_pty || !m_pty->running()) return;
         const uint16_t cols = m_term.cols();
         const uint16_t rows = m_term.rows();
         if (cols == 0 || rows == 0 || (cols == m_info.size.cols && rows == m_info.size.rows))
@@ -855,27 +759,23 @@ private:
         broadcast(ev);
     }
 
-    void applyPendingProgramResize()
-    {
+    void applyPendingProgramResize() {
         m_hasPendingResize = false;
         uint16_t cols = m_pendingCols > 0 ? uint16_t(m_pendingCols) : m_info.size.cols;
         uint16_t rows = m_pendingRows > 0 ? uint16_t(m_pendingRows) : m_info.size.rows;
         applyCanonicalResize(cols, rows);
     }
 
-    void applyCanonicalResize(uint16_t cols, uint16_t rows)
-    {
+    void applyCanonicalResize(uint16_t cols, uint16_t rows) {
         cols = std::max<uint16_t>(cols, 1);
         rows = std::max<uint16_t>(rows, 1);
-        if (cols == m_info.size.cols && rows == m_info.size.rows)
-            return;
+        if (cols == m_info.size.cols && rows == m_info.size.rows) return;
         m_info.size.cols = cols;
         m_info.size.rows = rows;
         ++m_generation;
         m_term.resize(cols, rows, m_cellWPx, m_cellHPx);
         drainAuthorityWrites();
-        if (m_pty && m_pty->running())
-            m_pty->resize(cols, rows);
+        if (m_pty && m_pty->running()) m_pty->resize(cols, rows);
         std::string checkpoint = m_term.formatVt();
         publishInfo();
         AuthorityEvent ev;
@@ -887,36 +787,30 @@ private:
         broadcast(ev);
     }
 
-    void finishTerminfoAndLaunch(const QMap<QString, QString> &probed)
-    {
+    void finishTerminfoAndLaunch(const QMap<QString, QString> &probed) {
         m_term.setTerminfoName(TermProfile::term().toStdString());
         launchShell(probed, false);
     }
 
-    void launchShell(const QMap<QString, QString> &base, bool syncExplicit)
-    {
-        if (m_cancelLaunch)
-            return;
+    void launchShell(const QMap<QString, QString> &base, bool syncExplicit) {
+        if (m_cancelLaunch) return;
         QString program = QString::fromStdString(m_create.command);
         if (program.isEmpty()) {
             program = m_create.command.empty() ? LoginShellEnv::loginShellPath() : program;
 #if defined(Q_OS_WIN)
-            if (program.isEmpty())
-                program = QStringLiteral("cmd.exe");
+            if (program.isEmpty()) program = QStringLiteral("cmd.exe");
 #else
-            if (program.isEmpty())
-                program = QStringLiteral("/bin/sh");
+            if (program.isEmpty()) program = QStringLiteral("/bin/sh");
 #endif
         }
         QStringList args;
-        for (const auto &a : m_create.args)
-            args << QString::fromStdString(a);
+        for (const auto &a : m_create.args) args << QString::fromStdString(a);
         const QString cwd = QString::fromStdString(m_create.cwd);
         bool marked = false;
         if (args.isEmpty() && m_create.loginShell) {
             const auto marks = ShellIntegration::configuredMarks();
-            marked = ShellIntegration::applyToLaunch(&program, &args,
-                ShellIntegration::shellIntegrationDir(), marks);
+            marked = ShellIntegration::applyToLaunch(
+                &program, &args, ShellIntegration::shellIntegrationDir(), marks);
             if (!marked) {
 #ifdef Q_OS_UNIX
                 const QString baseName = QFileInfo(program).fileName();
@@ -929,18 +823,15 @@ private:
         }
         m_info.command = program.toStdString();
         m_info.args.clear();
-        for (const QString &a : args)
-            m_info.args.push_back(a.toStdString());
+        for (const QString &a : args) m_info.args.push_back(a.toStdString());
         m_info.cwd = m_create.cwd;
         publishInfo();
 
         // 环境：应用继承 ⊕ 登录探针/显式 env；locale 兜底。
         QProcessEnvironment inherited = QProcessEnvironment::systemEnvironment();
         QMap<QString, QString> merged;
-        for (const QString &k : inherited.keys())
-            merged.insert(k, inherited.value(k));
-        for (auto it = base.cbegin(); it != base.cend(); ++it)
-            merged.insert(it.key(), it.value());
+        for (const QString &k : inherited.keys()) merged.insert(k, inherited.value(k));
+        for (auto it = base.cbegin(); it != base.cend(); ++it) merged.insert(it.key(), it.value());
         for (const auto &[k, v] : m_create.env)
             merged.insert(QString::fromStdString(k), QString::fromStdString(v));
         LoginShellEnv::ensureLocale(&merged);
@@ -951,13 +842,10 @@ private:
         }
 #endif
         QVariantMap env;
-        for (auto it = merged.cbegin(); it != merged.cend(); ++it)
-            env.insert(it.key(), it.value());
+        for (auto it = merged.cbegin(); it != merged.cend(); ++it) env.insert(it.key(), it.value());
 
-        if (m_cancelLaunch)
-            return;
-        m_pty->start(program, cwd, env,
-            int(m_info.size.cols), int(m_info.size.rows), args);
+        if (m_cancelLaunch) return;
+        m_pty->start(program, cwd, env, int(m_info.size.cols), int(m_info.size.rows), args);
         (void)syncExplicit;
     }
 
@@ -993,21 +881,19 @@ private:
 
 // ======================= TerminalAuthority =======================
 
-std::shared_ptr<TerminalAuthority> TerminalAuthority::create(TerminalId id, const TerminalCreate &create)
-{
+std::shared_ptr<TerminalAuthority> TerminalAuthority::create(TerminalId id,
+                                                             const TerminalCreate &create) {
     auto auth = std::make_shared<TerminalAuthority>(id, create);
     auto actor = std::make_unique<Actor>(auth.get(), id, create);
     auth->m_actor = actor.release();
     auth->m_actor->moveToThread(&auth->m_thread);
     auth->m_thread.start();
-    QMetaObject::invokeMethod(auth->m_actor, [a = auth->m_actor]() { a->start(); },
-        Qt::BlockingQueuedConnection);
+    QMetaObject::invokeMethod(
+        auth->m_actor, [a = auth->m_actor]() { a->start(); }, Qt::BlockingQueuedConnection);
     return auth;
 }
 
-TerminalAuthority::TerminalAuthority(TerminalId id, const TerminalCreate &create)
-    : m_id(id)
-{
+TerminalAuthority::TerminalAuthority(TerminalId id, const TerminalCreate &create) : m_id(id) {
     ProcessInfo info;
     info.id = id;
     info.command = create.command;
@@ -1021,8 +907,7 @@ TerminalAuthority::TerminalAuthority(TerminalId id, const TerminalCreate &create
     m_generation.store(1, std::memory_order_release);
 }
 
-TerminalAuthority::~TerminalAuthority()
-{
+TerminalAuthority::~TerminalAuthority() {
     Actor *actor = m_actor;
     m_actor = nullptr;
     if (m_thread.isRunning()) {
@@ -1040,8 +925,8 @@ TerminalAuthority::~TerminalAuthority()
             // 线程 deleteLater（禁止在 BlockingQueued 回调里直接 delete 自己，
             // 派发结束后 Qt 仍会访问 receiver/QMetaCallEvent）。
             QObject::connect(&m_thread, &QThread::finished, actor, &QObject::deleteLater);
-            QMetaObject::invokeMethod(actor, [actor]() { actor->shutdown(); },
-                Qt::BlockingQueuedConnection);
+            QMetaObject::invokeMethod(
+                actor, [actor]() { actor->shutdown(); }, Qt::BlockingQueuedConnection);
         }
         m_thread.quit();
         m_thread.wait();
@@ -1051,36 +936,32 @@ TerminalAuthority::~TerminalAuthority()
 }
 
 template <typename Fn>
-void TerminalAuthority::runOnActor(Fn &&fn, bool blocking)
-{
+void TerminalAuthority::runOnActor(Fn &&fn, bool blocking) {
     Actor *actor = m_actor;
-    if (!actor)
-        return;
+    if (!actor) return;
     if (QThread::currentThread() == &m_thread) {
         fn(actor);
         return;
     }
-    QMetaObject::invokeMethod(actor, [actor, f = std::forward<Fn>(fn)]() mutable { f(actor); },
+    QMetaObject::invokeMethod(
+        actor, [actor, f = std::forward<Fn>(fn)]() mutable { f(actor); },
         blocking ? Qt::BlockingQueuedConnection : Qt::QueuedConnection);
 }
 
-void TerminalAuthority::setMirror(const ProcessInfo &info)
-{
+void TerminalAuthority::setMirror(const ProcessInfo &info) {
     {
         std::lock_guard<std::mutex> lock(m_infoMutex);
         m_infoMirror = info;
     }
 }
 
-ProcessInfo TerminalAuthority::info() const
-{
+ProcessInfo TerminalAuthority::info() const {
     std::lock_guard<std::mutex> lock(m_infoMutex);
     return m_infoMirror;
 }
 
-AttachResult TerminalAuthority::attach(const std::string &attachmentId, uint64_t offset,
-                                       Role role, bool takeover)
-{
+AttachResult TerminalAuthority::attach(const std::string &attachmentId, uint64_t offset, Role role,
+                                       bool takeover) {
     std::promise<AttachResult> promise;
     auto future = promise.get_future();
     runOnActor([&](Actor *actor) {
@@ -1090,8 +971,7 @@ AttachResult TerminalAuthority::attach(const std::string &attachmentId, uint64_t
 }
 
 AttachResult TerminalAuthority::attach(TerminalId terminalId, uint64_t offset,
-                                       const std::string &attachmentId, Role role, bool takeover)
-{
+                                       const std::string &attachmentId, Role role, bool takeover) {
     if (terminalId != m_id) {
         AttachResult r;
         r.failed = true;
@@ -1101,39 +981,38 @@ AttachResult TerminalAuthority::attach(TerminalId terminalId, uint64_t offset,
     return attach(attachmentId, offset, role, takeover);
 }
 
-void TerminalAuthority::detach(const std::string &attachmentId)
-{
+void TerminalAuthority::detach(const std::string &attachmentId) {
     runOnActor([&](Actor *actor) { actor->detach(attachmentId); });
 }
 
 void TerminalAuthority::input(const std::string &attachmentId, uint16_t cols, uint16_t rows,
-                              const std::vector<uint8_t> &bytes, uint32_t cellWPx, uint32_t cellHPx)
-{
-    runOnActor([attachmentId, cols, rows, bytes, cellWPx, cellHPx](Actor *actor) {
-        actor->input(attachmentId, cols, rows, bytes, cellWPx, cellHPx);
-    }, false);
+                              const std::vector<uint8_t> &bytes, uint32_t cellWPx,
+                              uint32_t cellHPx) {
+    runOnActor(
+        [attachmentId, cols, rows, bytes, cellWPx, cellHPx](Actor *actor) {
+            actor->input(attachmentId, cols, rows, bytes, cellWPx, cellHPx);
+        },
+        false);
 }
 
 void TerminalAuthority::control(const std::string &attachmentId, uint16_t cols, uint16_t rows,
-                                uint32_t cellWPx, uint32_t cellHPx)
-{
-    runOnActor([attachmentId, cols, rows, cellWPx, cellHPx](Actor *actor) {
-        actor->control(attachmentId, cols, rows, cellWPx, cellHPx);
-    }, false);
+                                uint32_t cellWPx, uint32_t cellHPx) {
+    runOnActor([attachmentId, cols, rows, cellWPx, cellHPx](
+                   Actor *actor) { actor->control(attachmentId, cols, rows, cellWPx, cellHPx); },
+               false);
 }
 
-void TerminalAuthority::resizeFor(const std::string &attachmentId, uint16_t cols, uint16_t rows)
-{
+void TerminalAuthority::resizeFor(const std::string &attachmentId, uint16_t cols, uint16_t rows) {
     control(attachmentId, cols, rows);
 }
 
-void TerminalAuthority::replyToPty(const std::string &attachmentId, const std::vector<uint8_t> &bytes)
-{
-    runOnActor([attachmentId, bytes](Actor *actor) { actor->replyToPty(attachmentId, bytes); }, false);
+void TerminalAuthority::replyToPty(const std::string &attachmentId,
+                                   const std::vector<uint8_t> &bytes) {
+    runOnActor([attachmentId, bytes](Actor *actor) { actor->replyToPty(attachmentId, bytes); },
+               false);
 }
 
-TerminalSnapshotInfo TerminalAuthority::snapshot() const
-{
+TerminalSnapshotInfo TerminalAuthority::snapshot() const {
     std::promise<TerminalSnapshotInfo> promise;
     auto future = promise.get_future();
     auto *self = const_cast<TerminalAuthority *>(this);
@@ -1141,8 +1020,7 @@ TerminalSnapshotInfo TerminalAuthority::snapshot() const
     return future.get();
 }
 
-std::vector<std::string> TerminalAuthority::readRows(std::optional<uint16_t> rows) const
-{
+std::vector<std::string> TerminalAuthority::readRows(std::optional<uint16_t> rows) const {
     std::promise<std::vector<std::string>> promise;
     auto future = promise.get_future();
     auto *self = const_cast<TerminalAuthority *>(this);
@@ -1150,199 +1028,159 @@ std::vector<std::string> TerminalAuthority::readRows(std::optional<uint16_t> row
     return future.get();
 }
 
-void TerminalAuthority::rename(std::optional<std::string> title)
-{
+void TerminalAuthority::rename(std::optional<std::string> title) {
     runOnActor([&](Actor *actor) { actor->rename(std::move(title)); });
 }
 
-void TerminalAuthority::terminate(int graceMs)
-{
+void TerminalAuthority::terminate(int graceMs) {
     runOnActor([graceMs](Actor *actor) { actor->terminate(graceMs); }, false);
 }
 
-bool TerminalAuthority::waitForExit(int timeoutMs) const
-{
+bool TerminalAuthority::waitForExit(int timeoutMs) const {
     std::unique_lock<std::mutex> lock(m_exitMutex);
     return m_exitCv.wait_for(lock, std::chrono::milliseconds(std::max(timeoutMs, 0)),
-        [this] { return m_exitedFlag.load(std::memory_order_acquire); });
+                             [this] { return m_exitedFlag.load(std::memory_order_acquire); });
 }
 
-uint64_t TerminalAuthority::replayHead() const
-{
+uint64_t TerminalAuthority::replayHead() const {
     return m_replayHead.load(std::memory_order_acquire);
 }
 
-uint64_t TerminalAuthority::replayTail() const
-{
+uint64_t TerminalAuthority::replayTail() const {
     return m_replayTail.load(std::memory_order_acquire);
 }
 
 // ======================= TerminalService =======================
 
-TerminalService::~TerminalService()
-{
-    shutdown();
-}
+TerminalService::~TerminalService() { shutdown(); }
 
-TerminalService &TerminalService::instance()
-{
+TerminalService &TerminalService::instance() {
     static TerminalService service;
     return service;
 }
 
-TerminalHandle TerminalService::ensure(const std::string &owner, const TerminalCreate &create)
-{
+TerminalHandle TerminalService::ensure(const std::string &owner, const TerminalCreate &create) {
     std::lock_guard<std::mutex> lock(m_mutex);
     auto it = m_byOwner.find(owner);
     if (it != m_byOwner.end()) {
         auto idIt = m_byId.find(it->second);
-        if (idIt != m_byId.end() && idIt->second)
-            return { idIt->first, idIt->second, true };
+        if (idIt != m_byId.end() && idIt->second) return {idIt->first, idIt->second, true};
     }
     TerminalCreate cfg = create;
-    if (cfg.owner.empty())
-        cfg.owner = owner;
+    if (cfg.owner.empty()) cfg.owner = owner;
     const TerminalId id = m_nextId++;
     auto auth = TerminalAuthority::create(id, cfg);
     m_byId[id] = auth;
     m_byOwner[owner] = id;
-    return { id, auth, false };
+    return {id, auth, false};
 }
 
-std::shared_ptr<TerminalAuthority> TerminalService::get(TerminalId id) const
-{
+std::shared_ptr<TerminalAuthority> TerminalService::get(TerminalId id) const {
     std::lock_guard<std::mutex> lock(m_mutex);
     auto it = m_byId.find(id);
     return it == m_byId.end() ? nullptr : it->second;
 }
 
-std::shared_ptr<TerminalAuthority> TerminalService::getByOwner(const std::string &owner) const
-{
+std::shared_ptr<TerminalAuthority> TerminalService::getByOwner(const std::string &owner) const {
     std::lock_guard<std::mutex> lock(m_mutex);
     auto it = m_byOwner.find(owner);
-    if (it == m_byOwner.end())
-        return nullptr;
+    if (it == m_byOwner.end()) return nullptr;
     auto idIt = m_byId.find(it->second);
     return idIt == m_byId.end() ? nullptr : idIt->second;
 }
 
-std::optional<TerminalId> TerminalService::idForOwner(const std::string &owner) const
-{
+std::optional<TerminalId> TerminalService::idForOwner(const std::string &owner) const {
     std::lock_guard<std::mutex> lock(m_mutex);
     auto it = m_byOwner.find(owner);
-    if (it == m_byOwner.end())
-        return std::nullopt;
+    if (it == m_byOwner.end()) return std::nullopt;
     return it->second;
 }
 
-std::vector<ProcessInfo> TerminalService::list() const
-{
+std::vector<ProcessInfo> TerminalService::list() const {
     std::vector<std::shared_ptr<TerminalAuthority>> auths;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         for (const auto &[id, auth] : m_byId)
-            if (auth)
-                auths.push_back(auth);
+            if (auth) auths.push_back(auth);
     }
     std::vector<ProcessInfo> out;
     out.reserve(auths.size());
-    for (const auto &auth : auths)
-        out.push_back(auth->info());
+    for (const auto &auth : auths) out.push_back(auth->info());
     return out;
 }
 
-std::vector<ProcessInfo> TerminalService::listForOwner(const std::string &owner) const
-{
+std::vector<ProcessInfo> TerminalService::listForOwner(const std::string &owner) const {
     auto auth = getByOwner(owner);
-    if (!auth)
-        return {};
-    return { auth->info() };
+    if (!auth) return {};
+    return {auth->info()};
 }
 
-std::optional<ProcessInfo> TerminalService::getInfo(TerminalId id) const
-{
+std::optional<ProcessInfo> TerminalService::getInfo(TerminalId id) const {
     auto auth = get(id);
-    if (!auth)
-        return std::nullopt;
+    if (!auth) return std::nullopt;
     return auth->info();
 }
 
-std::optional<TerminalSnapshotInfo> TerminalService::snapshot(TerminalId id) const
-{
+std::optional<TerminalSnapshotInfo> TerminalService::snapshot(TerminalId id) const {
     auto auth = get(id);
-    if (!auth)
-        return std::nullopt;
+    if (!auth) return std::nullopt;
     return auth->snapshot();
 }
 
-std::vector<std::string> TerminalService::readRows(TerminalId id, std::optional<uint16_t> rows) const
-{
+std::vector<std::string> TerminalService::readRows(TerminalId id,
+                                                   std::optional<uint16_t> rows) const {
     auto auth = get(id);
-    if (!auth)
-        return {};
+    if (!auth) return {};
     return auth->readRows(rows);
 }
 
-void TerminalService::rename(TerminalId id, std::optional<std::string> title)
-{
-    if (auto auth = get(id))
-        auth->rename(std::move(title));
+void TerminalService::rename(TerminalId id, std::optional<std::string> title) {
+    if (auto auth = get(id)) auth->rename(std::move(title));
 }
 
-bool TerminalService::remove(TerminalId id, int graceMs)
-{
+bool TerminalService::remove(TerminalId id, int graceMs) {
     std::shared_ptr<TerminalAuthority> auth;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         auto it = m_byId.find(id);
-        if (it == m_byId.end())
-            return false;
+        if (it == m_byId.end()) return false;
         auth = it->second;
         std::erase_if(m_byOwner, [&](const auto &entry) { return entry.second == id; });
         m_byId.erase(it);
     }
-    if (auth)
-        auth->terminate(graceMs);
+    if (auth) auth->terminate(graceMs);
     return true;
 }
 
-bool TerminalService::removeOwner(const std::string &owner, int graceMs)
-{
+bool TerminalService::removeOwner(const std::string &owner, int graceMs) {
     std::optional<TerminalId> id;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         auto it = m_byOwner.find(owner);
-        if (it == m_byOwner.end())
-            return false;
+        if (it == m_byOwner.end()) return false;
         id = it->second;
     }
     return remove(*id, graceMs);
 }
 
-void TerminalService::shutdown()
-{
+void TerminalService::shutdown() {
     std::vector<std::shared_ptr<TerminalAuthority>> auths;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         for (const auto &[id, auth] : m_byId)
-            if (auth)
-                auths.push_back(auth);
+            if (auth) auths.push_back(auth);
         m_byOwner.clear();
         m_byId.clear();
     }
-    for (const auto &auth : auths)
-        auth->terminate(0);
+    for (const auto &auth : auths) auth->terminate(0);
 }
 
-void TerminalService::resetForTests()
-{
-    shutdown();
-}
+void TerminalService::resetForTests() { shutdown(); }
 
-TerminalHandle TerminalService::createForOwner(const std::string &owner, const std::string &command,
-    const std::vector<std::string> &args, const std::vector<std::pair<std::string, std::string>> &env,
-    const std::string &cwd, uint16_t cols, uint16_t rows)
-{
+TerminalHandle TerminalService::createForOwner(
+    const std::string &owner, const std::string &command, const std::vector<std::string> &args,
+    const std::vector<std::pair<std::string, std::string>> &env, const std::string &cwd,
+    uint16_t cols, uint16_t rows) {
     TerminalCreate create;
     create.owner = owner;
     create.command = command;
@@ -1355,8 +1193,7 @@ TerminalHandle TerminalService::createForOwner(const std::string &owner, const s
     return ensure(owner, create);
 }
 
-size_t TerminalService::activeCount() const
-{
+size_t TerminalService::activeCount() const {
     std::lock_guard<std::mutex> lock(m_mutex);
     return m_byId.size();
 }

@@ -10,8 +10,6 @@
 //    核心线程绝不 join 在途 RPC，因此插件崩溃不会传染核心。
 #include "harness/plugin/plugin_manager.h"
 
-#include "harness/boundary/system.h"
-
 #include <fcntl.h>
 #include <signal.h>
 #include <spawn.h>
@@ -32,11 +30,12 @@
 #include <mutex>
 #include <thread>
 
+#include "harness/boundary/system.h"
 #include "harness/io/fs_ops.h"
 #include "harness/plugin/ipc.h"
 #include "harness/plugin/json_wire.h"
 
-extern char** environ;
+extern char **environ;
 
 namespace harness::plugin {
 
@@ -57,7 +56,7 @@ PluginError ManifestError(std::string message) {
 }
 
 std::string LowerAscii(std::string text) {
-    for (char& c : text)
+    for (char &c : text)
         if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
     return text;
 }
@@ -68,15 +67,15 @@ std::string StripTrailingSlashes(std::string path) {
 }
 
 bool ValidIdChar(char c) {
-    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
-           c == '.' || c == '_' || c == '-';
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' ||
+           c == '_' || c == '-';
 }
 
 bool ValidDomainChar(char c) {
     return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-';
 }
 
-std::expected<std::string, PluginError> ReadTextFile(const std::string& path,
+std::expected<std::string, PluginError> ReadTextFile(const std::string &path,
                                                      std::size_t max_bytes) {
     std::ifstream file(path, std::ios::binary);
     if (!file) {
@@ -90,23 +89,26 @@ std::expected<std::string, PluginError> ReadTextFile(const std::string& path,
         return std::unexpected(Error("EINVAL", std::format("read {} failed", path)));
     }
     if (got > max_bytes) {
-        return std::unexpected(Error("EINVAL", std::format("{} exceeds {} bytes", path, max_bytes)));
+        return std::unexpected(
+            Error("EINVAL", std::format("{} exceeds {} bytes", path, max_bytes)));
     }
     data.resize(got);
     return data;
 }
 
 // 字符串数组解析：present=false 时保持默认；类型不符/元素非字符串 → manifest 错误。
-std::expected<void, PluginError> ParseStringArray(const JsonValue& object, std::string_view key,
-                                                  std::vector<std::string>* out) {
-    const JsonValue* value = object.Find(key);
+std::expected<void, PluginError> ParseStringArray(const JsonValue &object, std::string_view key,
+                                                  std::vector<std::string> *out) {
+    const JsonValue *value = object.Find(key);
     if (value == nullptr || value->is_null()) return {};
-    const auto* array = value->as_array();
-    if (array == nullptr) return std::unexpected(ManifestError(std::format("permissions.{} must be an array", key)));
-    for (const auto& item : *array) {
-        const std::string* text = item.as_string();
+    const auto *array = value->as_array();
+    if (array == nullptr)
+        return std::unexpected(ManifestError(std::format("permissions.{} must be an array", key)));
+    for (const auto &item : *array) {
+        const std::string *text = item.as_string();
         if (text == nullptr || text->empty())
-            return std::unexpected(ManifestError(std::format("permissions.{} entries must be non-empty strings", key)));
+            return std::unexpected(ManifestError(
+                std::format("permissions.{} entries must be non-empty strings", key)));
         out->push_back(*text);
     }
     return {};
@@ -115,31 +117,31 @@ std::expected<void, PluginError> ParseStringArray(const JsonValue& object, std::
 // 权限判定后的实际路径解析：相对 manifest base_dir 归一（weakly_canonical 解析已存在
 // 前缀的符号链接——data/link -> ../secret 会被解析到前缀之外并拒绝），再做前缀校验。
 // 注意：这是进程内策略检查；符号链接 TOCTOU 的硬兜底属 OS 沙箱（M7-b）。
-std::expected<std::string, std::string> AuthorizePath(const PluginManifest& manifest,
-                                                      const std::string& raw) {
+std::expected<std::string, std::string> AuthorizePath(const PluginManifest &manifest,
+                                                      const std::string &raw) {
     if (raw.empty()) return std::unexpected("empty path");
     fs::path path(raw);
     if (path.is_relative()) path = fs::path(manifest.base_dir) / path;
     std::error_code ec;
     const fs::path canonical = fs::weakly_canonical(path, ec);
-    if (ec)
-        return std::unexpected(std::format("cannot resolve {}: {}", raw, ec.message()));
+    if (ec) return std::unexpected(std::format("cannot resolve {}: {}", raw, ec.message()));
     std::string resolved = canonical.string();
     if (!FsPathAllowed(manifest, resolved))
-        return std::unexpected(std::format("permission denied: fs path outside allowlist: {}", raw));
+        return std::unexpected(
+            std::format("permission denied: fs path outside allowlist: {}", raw));
     return resolved;
 }
 
-std::optional<std::string> StringParam(const JsonValue& params, std::string_view key) {
-    const JsonValue* value = params.Find(key);
+std::optional<std::string> StringParam(const JsonValue &params, std::string_view key) {
+    const JsonValue *value = params.Find(key);
     if (value == nullptr) return std::nullopt;
-    const std::string* text = value->as_string();
+    const std::string *text = value->as_string();
     return text != nullptr ? std::optional<std::string>(*text) : std::nullopt;
 }
 
 // ready 帧 "sandbox" 对象 → 类型化报表。字段缺失/类型不符一律按未生效处理：
 // 这是可观测性数据，不参与任何安全判定。
-SandboxLimitStatus ParseSandboxLimit(const JsonValue* value) {
+SandboxLimitStatus ParseSandboxLimit(const JsonValue *value) {
     SandboxLimitStatus limit;
     if (value == nullptr || !value->is_object()) return limit;
     limit.target = static_cast<std::uint64_t>(value->GetInt64("target", 0));
@@ -148,11 +150,11 @@ SandboxLimitStatus ParseSandboxLimit(const JsonValue* value) {
     return limit;
 }
 
-PluginSandboxReport ParseSandboxReport(const JsonValue& value) {
+PluginSandboxReport ParseSandboxReport(const JsonValue &value) {
     PluginSandboxReport report;
     report.memory_mb = static_cast<std::uint64_t>(value.GetInt64("memoryMB", 0));
     report.wall_ms = static_cast<std::uint64_t>(value.GetInt64("wallMs", 0));
-    if (const JsonValue* rlimits = value.Find("rlimits");
+    if (const JsonValue *rlimits = value.Find("rlimits");
         rlimits != nullptr && rlimits->is_object()) {
         report.address_space = ParseSandboxLimit(rlimits->Find("addressSpace"));
         report.cpu = ParseSandboxLimit(rlimits->Find("cpuSeconds"));
@@ -161,7 +163,7 @@ PluginSandboxReport ParseSandboxReport(const JsonValue& value) {
         report.processes = ParseSandboxLimit(rlimits->Find("nproc"));
         report.core_dump = ParseSandboxLimit(rlimits->Find("coreDump"));
     }
-    if (const JsonValue* platform = value.Find("platform");
+    if (const JsonValue *platform = value.Find("platform");
         platform != nullptr && platform->is_object()) {
         report.platform = platform->GetString("name");
         report.platform_applied = platform->GetBool("applied", false);
@@ -176,17 +178,16 @@ struct SpawnedChild {
     int fd = -1;  // 父侧 socketpair 端
 };
 
-std::expected<SpawnedChild, PluginError> SpawnHost(const std::string& host_path,
-                                                   const PluginManifest& manifest,
-                                                   const std::string& entry_path) {
+std::expected<SpawnedChild, PluginError> SpawnHost(const std::string &host_path,
+                                                   const PluginManifest &manifest,
+                                                   const std::string &entry_path) {
     int sv[2] = {-1, -1};
     if (::socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0) {
         return std::unexpected(
             Error("ESPAWN", std::format("socketpair: {}", std::strerror(errno))));
     }
     std::string socket_error;
-    if (!ConfigureIpcSocket(sv[0], &socket_error) ||
-        !ConfigureIpcSocket(sv[1], &socket_error)) {
+    if (!ConfigureIpcSocket(sv[0], &socket_error) || !ConfigureIpcSocket(sv[1], &socket_error)) {
         ::close(sv[0]);
         ::close(sv[1]);
         return std::unexpected(Error("ESPAWN", socket_error));
@@ -217,8 +218,7 @@ std::expected<SpawnedChild, PluginError> SpawnHost(const std::string& host_path,
 #ifdef POSIX_SPAWN_CLOEXEC_DEFAULT
     // macOS：除显式列出的 fd 外全部关闭，避免核心的会话/网络 fd 泄漏进不可信进程。
     // stderr 显式保留（宿主诊断输出）；插件的能力出口只有 IPC fd。
-    if (rc == 0)
-        rc = posix_spawn_file_actions_adddup2(&actions, STDERR_FILENO, STDERR_FILENO);
+    if (rc == 0) rc = posix_spawn_file_actions_adddup2(&actions, STDERR_FILENO, STDERR_FILENO);
 #endif
 
     posix_spawnattr_t attr;
@@ -236,9 +236,9 @@ std::expected<SpawnedChild, PluginError> SpawnHost(const std::string& host_path,
     args.push_back(std::to_string(manifest.wall_ms));
     args.push_back("--plugin-id");
     args.push_back(manifest.id);
-    std::vector<char*> argv;
+    std::vector<char *> argv;
     argv.reserve(args.size() + 1);
-    for (auto& arg : args) argv.push_back(arg.data());
+    for (auto &arg : args) argv.push_back(arg.data());
     argv.push_back(nullptr);
 
     pid_t pid = -1;
@@ -268,16 +268,12 @@ struct PendingCall {
 // 单个插件宿主进程的句柄：IPC 服务端 + 生命周期 + 崩溃遏制。
 class PluginInstance {
 public:
-    PluginInstance(PluginManifest manifest, pid_t pid, int fd,
-                   std::chrono::milliseconds stop_grace)
-        : manifest_(std::move(manifest)),
-          pid_(pid),
-          fd_(fd),
-          stop_grace_(stop_grace) {}
+    PluginInstance(PluginManifest manifest, pid_t pid, int fd, std::chrono::milliseconds stop_grace)
+        : manifest_(std::move(manifest)), pid_(pid), fd_(fd), stop_grace_(stop_grace) {}
 
     ~PluginInstance() { Stop(); }
-    PluginInstance(const PluginInstance&) = delete;
-    PluginInstance& operator=(const PluginInstance&) = delete;
+    PluginInstance(const PluginInstance &) = delete;
+    PluginInstance &operator=(const PluginInstance &) = delete;
 
     [[nodiscard]] bool StartReader() {
         auto started = boundary::startThread([this](std::stop_token) { ReaderLoop(); });
@@ -311,14 +307,14 @@ public:
         MarkDead("plugin unloaded");
     }
 
-    [[nodiscard]] bool WaitReady(std::chrono::milliseconds timeout, std::string* error) {
+    [[nodiscard]] bool WaitReady(std::chrono::milliseconds timeout, std::string *error) {
         std::unique_lock lk(state_mu_);
         state_cv_.wait_for(lk, timeout, [this] { return ready_ || !alive_.load(); });
         if (ready_) return true;
         if (!alive_.load()) {
-            *error = !load_error_.empty() ? load_error_
-                                          : (!death_reason_.empty() ? death_reason_
-                                                                    : "plugin process exited");
+            *error = !load_error_.empty()
+                         ? load_error_
+                         : (!death_reason_.empty() ? death_reason_ : "plugin process exited");
             return false;
         }
         *error = "plugin load timed out";
@@ -333,7 +329,7 @@ public:
     }
 
     [[nodiscard]] pid_t pid() const { return pid_; }
-    [[nodiscard]] const PluginManifest& manifest() const { return manifest_; }
+    [[nodiscard]] const PluginManifest &manifest() const { return manifest_; }
 
     [[nodiscard]] std::vector<PluginEvent> Events() const {
         std::scoped_lock lk(events_mu_);
@@ -351,9 +347,9 @@ public:
         return sandbox_report_;
     }
 
-    [[nodiscard]] std::expected<std::string, PluginError> Call(
-        std::string_view function, std::string_view args_json,
-        std::chrono::milliseconds timeout) {
+    [[nodiscard]] std::expected<std::string, PluginError> Call(std::string_view function,
+                                                               std::string_view args_json,
+                                                               std::chrono::milliseconds timeout) {
         if (function.empty())
             return std::unexpected(Error("EINVAL", "plugin call: empty function name"));
         if (!alive_.load()) return std::unexpected(Error("ECRASH", DeathReason()));
@@ -412,8 +408,7 @@ private:
             if (status != FrameStatus::Ok) {
                 if (status == FrameStatus::Error && !error.empty()) {
                     std::scoped_lock lk(state_mu_);
-                    if (!ready_ && load_error_.empty())
-                        load_error_ = "plugin ipc error: " + error;
+                    if (!ready_ && load_error_.empty()) load_error_ = "plugin ipc error: " + error;
                 }
                 break;
             }
@@ -436,15 +431,15 @@ private:
             state_cv_.notify_all();
             return false;
         }
-        const JsonValue& frame = *parsed;
+        const JsonValue &frame = *parsed;
         if (!frame.is_object()) return false;
-        const JsonValue* method = frame.Find("method");
-        const JsonValue* id = frame.Find("id");
+        const JsonValue *method = frame.Find("method");
+        const JsonValue *id = frame.Find("id");
         if (method != nullptr && method->is_string()) {
             if (id != nullptr) {
                 if (!id->is_number()) return false;
-                ExecuteRequest(static_cast<std::uint64_t>(id->as_int64()),
-                               *method->as_string(), frame.At("params"));
+                ExecuteRequest(static_cast<std::uint64_t>(id->as_int64()), *method->as_string(),
+                               frame.At("params"));
             } else {
                 HandleNotification(*method->as_string(), frame.At("params"));
             }
@@ -452,11 +447,11 @@ private:
         }
         if (id != nullptr && id->is_number()) {
             const auto call_id = static_cast<std::uint64_t>(id->as_int64());
-            if (const JsonValue* failure = frame.Find("error")) {
+            if (const JsonValue *failure = frame.Find("error")) {
                 CompletePending(call_id, false, "null",
                                 failure->is_string() ? *failure->as_string() : failure->Dump());
             } else {
-                const JsonValue* result = frame.Find("result");
+                const JsonValue *result = frame.Find("result");
                 CompletePending(call_id, true, result != nullptr ? result->Dump() : "null", {});
             }
             return true;
@@ -464,21 +459,20 @@ private:
         return false;
     }
 
-    void HandleNotification(std::string_view method, const JsonValue& params) {
+    void HandleNotification(std::string_view method, const JsonValue &params) {
         if (method == "ready") {
             {
                 std::scoped_lock lk(state_mu_);
                 ready_ = true;
                 exports_.clear();
-                if (const JsonValue* list = params.Find("exports");
+                if (const JsonValue *list = params.Find("exports");
                     list != nullptr && list->is_array()) {
-                    for (const auto& item : *list->as_array()) {
-                        if (const std::string* name = item.as_string())
-                            exports_.push_back(*name);
+                    for (const auto &item : *list->as_array()) {
+                        if (const std::string *name = item.as_string()) exports_.push_back(*name);
                     }
                 }
                 sandbox_report_.reset();
-                if (const JsonValue* sandbox = params.Find("sandbox");
+                if (const JsonValue *sandbox = params.Find("sandbox");
                     sandbox != nullptr && sandbox->is_object()) {
                     sandbox_report_ = ParseSandboxReport(*sandbox);
                 }
@@ -495,7 +489,7 @@ private:
     }
 
     // 插件能力请求：manifest 校验在可信核心侧执行，越权直接错误回包，不触碰 I/O。
-    void ExecuteRequest(std::uint64_t id, std::string_view method, const JsonValue& params) {
+    void ExecuteRequest(std::uint64_t id, std::string_view method, const JsonValue &params) {
         JsonValue result;
         std::string error;
         Dispatch(method, params, &result, &error);
@@ -509,8 +503,8 @@ private:
         if (!WriteLocked(response.Dump())) MarkDead("plugin ipc write failed");
     }
 
-    void Dispatch(std::string_view method, const JsonValue& params, JsonValue* result,
-                  std::string* error) {
+    void Dispatch(std::string_view method, const JsonValue &params, JsonValue *result,
+                  std::string *error) {
         if (!CapabilityAllowed(manifest_, method)) {
             *error = std::format("permission denied: capability not allowed: {}", method);
             return;
@@ -528,7 +522,7 @@ private:
                 return;
             }
             auto content = harness::fs::ReadFile(*resolved, params.GetInt64("offset", 0),
-                                        params.GetInt64("limit", 0));
+                                                 params.GetInt64("limit", 0));
             if (!content) {
                 *error = "engine:fs.read_file: " + content.error();
                 return;
@@ -593,7 +587,7 @@ private:
             }
             JsonValue::Array array;
             array.reserve(entries->size());
-            for (const auto& entry : *entries) {
+            for (const auto &entry : *entries) {
                 JsonValue item;
                 item.Set("name", JsonValue(entry.name));
                 item.Set("size", JsonValue(static_cast<double>(entry.info.size)));
@@ -619,7 +613,7 @@ private:
                 *error = "engine:runtime.emit: type (string) required";
                 return;
             }
-            const JsonValue* payload = params.Find("payload");
+            const JsonValue *payload = params.Find("payload");
             std::string payload_json = payload != nullptr ? payload->Dump() : "null";
             {
                 std::scoped_lock lk(events_mu_);
@@ -687,15 +681,15 @@ private:
         pending_.erase(call_id);
     }
 
-    void RejectAllPending(const std::string& message) {
+    void RejectAllPending(const std::string &message) {
         std::vector<std::shared_ptr<PendingCall>> pending;
         {
             std::scoped_lock lk(pending_mu_);
             pending.reserve(pending_.size());
-            for (auto& [id, call] : pending_) pending.push_back(std::move(call));
+            for (auto &[id, call] : pending_) pending.push_back(std::move(call));
             pending_.clear();
         }
-        for (auto& call : pending) {
+        for (auto &call : pending) {
             {
                 std::scoped_lock lk(call->mu);
                 call->done = true;
@@ -706,7 +700,7 @@ private:
         }
     }
 
-    void MarkDead(const std::string& message) {
+    void MarkDead(const std::string &message) {
         if (!alive_.exchange(false)) return;
         {
             std::scoped_lock lk(state_mu_);
@@ -798,10 +792,10 @@ private:
 
 // ---- manifest / 策略 ----
 std::expected<PluginManifest, PluginError> ParseManifest(std::string_view json,
-                                                         const std::string& base_dir) {
+                                                         const std::string &base_dir) {
     auto parsed = JsonValue::Parse(json);
     if (!parsed) return std::unexpected(ManifestError("invalid JSON: " + parsed.error()));
-    const JsonValue& root = *parsed;
+    const JsonValue &root = *parsed;
     if (!root.is_object()) return std::unexpected(ManifestError("root must be an object"));
 
     std::error_code ec;
@@ -813,21 +807,20 @@ std::expected<PluginManifest, PluginError> ParseManifest(std::string_view json,
     PluginManifest manifest;
     manifest.base_dir = StripTrailingSlashes(canonical_base.string());
 
-    const JsonValue* id = root.Find("id");
+    const JsonValue *id = root.Find("id");
     if (id == nullptr || !id->is_string() || id->as_string()->empty())
         return std::unexpected(ManifestError("id must be a non-empty string"));
     manifest.id = *id->as_string();
     if (manifest.id.size() > 128 ||
         !std::all_of(manifest.id.begin(), manifest.id.end(), ValidIdChar))
-        return std::unexpected(
-            ManifestError("id may only contain [A-Za-z0-9._-] (max 128 chars)"));
+        return std::unexpected(ManifestError("id may only contain [A-Za-z0-9._-] (max 128 chars)"));
 
-    if (const JsonValue* version = root.Find("version")) {
+    if (const JsonValue *version = root.Find("version")) {
         if (!version->is_string())
             return std::unexpected(ManifestError("version must be a string"));
         manifest.version = *version->as_string();
     }
-    if (const JsonValue* entry = root.Find("entry")) {
+    if (const JsonValue *entry = root.Find("entry")) {
         if (!entry->is_string() || entry->as_string()->empty())
             return std::unexpected(ManifestError("entry must be a non-empty string"));
         manifest.entry = *entry->as_string();
@@ -835,14 +828,14 @@ std::expected<PluginManifest, PluginError> ParseManifest(std::string_view json,
         manifest.entry = "index.js";
     }
 
-    if (const JsonValue* permissions = root.Find("permissions")) {
+    if (const JsonValue *permissions = root.Find("permissions")) {
         if (!permissions->is_object())
             return std::unexpected(ManifestError("permissions must be an object"));
 
         std::vector<std::string> fs_entries;
         auto fs_parsed = ParseStringArray(*permissions, "fs", &fs_entries);
         if (!fs_parsed) return std::unexpected(fs_parsed.error());
-        for (const auto& raw : fs_entries) {
+        for (const auto &raw : fs_entries) {
             fs::path path(raw);
             if (path.is_relative()) path = canonical_base / path;
             const fs::path canonical = fs::weakly_canonical(path, ec);
@@ -858,20 +851,19 @@ std::expected<PluginManifest, PluginError> ParseManifest(std::string_view json,
         std::vector<std::string> net_entries;
         auto net_parsed = ParseStringArray(*permissions, "net", &net_entries);
         if (!net_parsed) return std::unexpected(net_parsed.error());
-        for (const auto& raw : net_entries) {
+        for (const auto &raw : net_entries) {
             std::string domain = LowerAscii(raw);
             while (!domain.empty() && domain.back() == '.') domain.pop_back();
-            if (domain.empty() ||
-                !std::all_of(domain.begin(), domain.end(), ValidDomainChar))
-                return std::unexpected(ManifestError(
-                    std::format("permissions.net: invalid domain: {}", raw)));
+            if (domain.empty() || !std::all_of(domain.begin(), domain.end(), ValidDomainChar))
+                return std::unexpected(
+                    ManifestError(std::format("permissions.net: invalid domain: {}", raw)));
             manifest.net_domains.push_back(std::move(domain));
         }
 
         std::vector<std::string> capabilities;
         auto caps_parsed = ParseStringArray(*permissions, "capabilities", &capabilities);
         if (!caps_parsed) return std::unexpected(caps_parsed.error());
-        for (const auto& capability : capabilities) {
+        for (const auto &capability : capabilities) {
             if (!capability.starts_with("engine:") ||
                 capability.find_first_of(" \t\r\n") != std::string::npos)
                 return std::unexpected(ManifestError(
@@ -880,33 +872,30 @@ std::expected<PluginManifest, PluginError> ParseManifest(std::string_view json,
         }
     }
 
-    if (const JsonValue* quotas = root.Find("quotas")) {
-        if (!quotas->is_object())
-            return std::unexpected(ManifestError("quotas must be an object"));
-        if (const JsonValue* memory = quotas->Find("memoryMB")) {
+    if (const JsonValue *quotas = root.Find("quotas")) {
+        if (!quotas->is_object()) return std::unexpected(ManifestError("quotas must be an object"));
+        if (const JsonValue *memory = quotas->Find("memoryMB")) {
             if (!memory->is_number())
                 return std::unexpected(ManifestError("quotas.memoryMB must be a number"));
             const auto value = memory->as_int64(-1);
             if (value < 8 || value > 4096)
-                return std::unexpected(
-                    ManifestError("quotas.memoryMB must be within [8, 4096]"));
+                return std::unexpected(ManifestError("quotas.memoryMB must be within [8, 4096]"));
             manifest.memory_mb = static_cast<std::uint64_t>(value);
         }
-        if (const JsonValue* wall = quotas->Find("wallMs")) {
+        if (const JsonValue *wall = quotas->Find("wallMs")) {
             if (!wall->is_number())
                 return std::unexpected(ManifestError("quotas.wallMs must be a number"));
             const auto value = wall->as_int64(-1);
             if (value < 50 || value > 3600000)
-                return std::unexpected(
-                    ManifestError("quotas.wallMs must be within [50, 3600000]"));
+                return std::unexpected(ManifestError("quotas.wallMs must be within [50, 3600000]"));
             manifest.wall_ms = static_cast<std::uint64_t>(value);
         }
     }
     return manifest;
 }
 
-bool CapabilityAllowed(const PluginManifest& manifest, std::string_view method) {
-    for (const auto& capability : manifest.capabilities) {
+bool CapabilityAllowed(const PluginManifest &manifest, std::string_view method) {
+    for (const auto &capability : manifest.capabilities) {
         if (capability == method) return true;
         // 前缀通配：engine:fs.* 匹配 engine:fs. 下的所有方法。
         if (capability.size() > 2 && capability.ends_with(".*")) {
@@ -917,26 +906,25 @@ bool CapabilityAllowed(const PluginManifest& manifest, std::string_view method) 
     return false;
 }
 
-bool FsPathAllowed(const PluginManifest& manifest, std::string_view canonical_path) {
-    for (const auto& prefix : manifest.fs_prefixes) {
+bool FsPathAllowed(const PluginManifest &manifest, std::string_view canonical_path) {
+    for (const auto &prefix : manifest.fs_prefixes) {
         if (prefix == "/") {
             if (!canonical_path.empty() && canonical_path.front() == '/') return true;
             continue;
         }
         if (canonical_path == prefix) return true;
         // 边界必须是路径分隔符：/data2 不得被 /data 前缀放行。
-        if (canonical_path.size() > prefix.size() &&
-            canonical_path.starts_with(prefix) &&
+        if (canonical_path.size() > prefix.size() && canonical_path.starts_with(prefix) &&
             canonical_path[prefix.size()] == '/')
             return true;
     }
     return false;
 }
 
-bool DomainAllowed(const PluginManifest& manifest, std::string_view host) {
+bool DomainAllowed(const PluginManifest &manifest, std::string_view host) {
     std::string normalized = LowerAscii(std::string(host));
     while (!normalized.empty() && normalized.back() == '.') normalized.pop_back();
-    for (const auto& domain : manifest.net_domains) {
+    for (const auto &domain : manifest.net_domains) {
         if (normalized == domain) return true;
         if (normalized.size() > domain.size() && normalized.ends_with(domain) &&
             normalized[normalized.size() - domain.size() - 1] == '.')
@@ -965,8 +953,8 @@ PluginManager::PluginManager(PluginManagerOptions options)
 
 PluginManager::~PluginManager() { StopAll(); }
 
-std::expected<std::string, PluginError> PluginManager::LoadPlugin(
-    const std::string& manifest_path, const std::string& entry_path) {
+std::expected<std::string, PluginError> PluginManager::LoadPlugin(const std::string &manifest_path,
+                                                                  const std::string &entry_path) {
     std::error_code ec;
     const fs::path manifest_abs = fs::weakly_canonical(fs::path(manifest_path), ec);
     if (ec)
@@ -980,8 +968,7 @@ std::expected<std::string, PluginError> PluginManager::LoadPlugin(
     // 宿主可执行文件：选项优先，环境变量兜底（测试/嵌入方显式传路径）。
     std::string host_path = impl_->options.host_path;
     if (host_path.empty()) {
-        if (const char* env = std::getenv("HARNESS_PLUGIN_HOST"); env != nullptr)
-            host_path = env;
+        if (const char *env = std::getenv("HARNESS_PLUGIN_HOST"); env != nullptr) host_path = env;
     }
     if (host_path.empty())
         return std::unexpected(Error(
@@ -989,24 +976,24 @@ std::expected<std::string, PluginError> PluginManager::LoadPlugin(
     fs::path host_abs(host_path);
     if (host_abs.is_relative()) host_abs = fs::absolute(host_abs, ec);
     if (ec)
-        return std::unexpected(
-            Error("ESPAWN", std::format("cannot resolve host path {}: {}", host_path, ec.message())));
+        return std::unexpected(Error(
+            "ESPAWN", std::format("cannot resolve host path {}: {}", host_path, ec.message())));
     if (!fs::is_regular_file(host_abs, ec))
         return std::unexpected(Error("ESPAWN", "plugin host not found: " + host_abs.string()));
 
     // 入口：显式参数覆盖 manifest.entry；相对路径以 manifest 目录为根。
     std::string entry = entry_path.empty() ? manifest->entry : entry_path;
-    if (entry.empty())
-        return std::unexpected(Error("EBADENTRY", "plugin entry not specified"));
+    if (entry.empty()) return std::unexpected(Error("EBADENTRY", "plugin entry not specified"));
     fs::path entry_path_abs(entry);
-    if (entry_path_abs.is_relative()) entry_path_abs = fs::path(manifest->base_dir) / entry_path_abs;
+    if (entry_path_abs.is_relative())
+        entry_path_abs = fs::path(manifest->base_dir) / entry_path_abs;
     // 源码加载硬约束（§15.6）：不可信插件禁止字节码（JS_ReadObject 等同执行任意代码）。
     if (LowerAscii(entry_path_abs.extension().string()) == ".qbc") {
-        return std::unexpected(Error(
-            "EBADENTRY",
-            std::format("plugin entry must be JavaScript source; bytecode is rejected for "
-                        "untrusted plugins: {}",
-                        entry_path_abs.string())));
+        return std::unexpected(
+            Error("EBADENTRY",
+                  std::format("plugin entry must be JavaScript source; bytecode is rejected for "
+                              "untrusted plugins: {}",
+                              entry_path_abs.string())));
     }
     const fs::path entry_canonical = fs::weakly_canonical(entry_path_abs, ec);
     if (ec)
@@ -1014,11 +1001,11 @@ std::expected<std::string, PluginError> PluginManager::LoadPlugin(
             "EBADENTRY",
             std::format("cannot resolve entry {}: {}", entry_path_abs.string(), ec.message())));
     if (LowerAscii(entry_canonical.extension().string()) == ".qbc") {
-        return std::unexpected(Error(
-            "EBADENTRY",
-            std::format("plugin entry must be JavaScript source; bytecode is rejected for "
-                        "untrusted plugins: {}",
-                        entry_canonical.string())));
+        return std::unexpected(
+            Error("EBADENTRY",
+                  std::format("plugin entry must be JavaScript source; bytecode is rejected for "
+                              "untrusted plugins: {}",
+                              entry_canonical.string())));
     }
     if (!fs::is_regular_file(entry_canonical, ec))
         return std::unexpected(
@@ -1027,16 +1014,15 @@ std::expected<std::string, PluginError> PluginManager::LoadPlugin(
     {
         std::scoped_lock lk(impl_->mu);
         if (impl_->plugins.contains(manifest->id))
-            return std::unexpected(
-                Error("EDUP", "plugin already loaded: " + manifest->id));
+            return std::unexpected(Error("EDUP", "plugin already loaded: " + manifest->id));
     }
 
     auto spawned = SpawnHost(host_abs.string(), *manifest, entry_canonical.string());
     if (!spawned) return std::unexpected(spawned.error());
 
     const std::string plugin_id = manifest->id;
-    auto instance = std::make_shared<PluginInstance>(
-        std::move(*manifest), spawned->pid, spawned->fd, impl_->options.stop_grace);
+    auto instance = std::make_shared<PluginInstance>(std::move(*manifest), spawned->pid,
+                                                     spawned->fd, impl_->options.stop_grace);
     if (!instance->StartReader()) {
         instance->Stop();
         return std::unexpected(Error("ESPAWN", "cannot start plugin reader thread"));
@@ -1076,7 +1062,7 @@ void PluginManager::StopAll() {
         std::scoped_lock lk(impl_->mu);
         local.swap(impl_->plugins);
     }
-    for (auto& [id, instance] : local) instance->Stop();
+    for (auto &[id, instance] : local) instance->Stop();
 }
 
 std::expected<std::string, PluginError> PluginManager::CallPlugin(
@@ -1096,7 +1082,7 @@ std::vector<std::string> PluginManager::PluginIds() const {
     std::scoped_lock lk(impl_->mu);
     std::vector<std::string> ids;
     ids.reserve(impl_->plugins.size());
-    for (const auto& entry : impl_->plugins) ids.push_back(entry.first);
+    for (const auto &entry : impl_->plugins) ids.push_back(entry.first);
     return ids;
 }
 

@@ -59,26 +59,25 @@ struct PluginManagerOptions {
 };
 
 // ---- manifest / 权限策略（纯函数，便于单测）----
-[[nodiscard]] std::expected<PluginManifest, PluginError> ParseManifest(
-    std::string_view json, const std::string& base_dir);
+[[nodiscard]] std::expected<PluginManifest, PluginError> ParseManifest(std::string_view json,
+                                                                       const std::string &base_dir);
 
-[[nodiscard]] bool CapabilityAllowed(const PluginManifest& manifest, std::string_view method);
-[[nodiscard]] bool FsPathAllowed(const PluginManifest& manifest,
-                                 std::string_view canonical_path);
-[[nodiscard]] bool DomainAllowed(const PluginManifest& manifest, std::string_view host);
+[[nodiscard]] bool CapabilityAllowed(const PluginManifest &manifest, std::string_view method);
+[[nodiscard]] bool FsPathAllowed(const PluginManifest &manifest, std::string_view canonical_path);
+[[nodiscard]] bool DomainAllowed(const PluginManifest &manifest, std::string_view host);
 
 class PluginManager {
 public:
     explicit PluginManager(PluginManagerOptions options = {});
     ~PluginManager();
-    PluginManager(const PluginManager&) = delete;
-    PluginManager& operator=(const PluginManager&) = delete;
+    PluginManager(const PluginManager &) = delete;
+    PluginManager &operator=(const PluginManager &) = delete;
 
     // 加载插件：读 manifest（entry_path 缺省用 manifest.entry），spawn 宿主并等待
     // ready。成功返回插件 id；失败时子进程已被回收（无僵尸/无残留）。
     // 仅接受 JavaScript 源码入口：字节码（.qbc）一律拒绝（不可信代码禁止 JS_ReadObject）。
     [[nodiscard]] std::expected<std::string, PluginError> LoadPlugin(
-        const std::string& manifest_path, const std::string& entry_path = {});
+        const std::string &manifest_path, const std::string &entry_path = {});
 
     // 卸载：通知 shutdown → 关闭 IPC → 必要时 SIGKILL → waitpid 回收。幂等。
     bool UnloadPlugin(std::string_view id);

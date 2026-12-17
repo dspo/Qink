@@ -11,14 +11,14 @@
 // 接口：std::expected；RAII（Fd / TreeKillGuard）杜绝 fd 泄漏、失控进程组与僵尸。
 #pragma once
 
-#include "harness/abort.h"
-
 #include <chrono>
 #include <cstddef>
 #include <expected>
 #include <optional>
 #include <string>
 #include <vector>
+
+#include "harness/abort.h"
 
 namespace harness::process {
 
@@ -54,8 +54,8 @@ struct ExecOptions {
 // writable_roots 有值而平台 confinement 不可用时 → 错误（不产子进程）。
 // abort_flag 已置位 → 不产子进程直接返回 aborted=true；等待期间置位 → 整组 SIGKILL +
 // reap 后返回 aborted=true（与 timeout 同路径，二者互斥标记）。
-[[nodiscard]] std::expected<ExecResult, std::string> Exec(const std::string& command,
-                                                          const ExecOptions& options = {});
+[[nodiscard]] std::expected<ExecResult, std::string> Exec(const std::string &command,
+                                                          const ExecOptions &options = {});
 
 // 平台写围栏是否可用：macOS = /usr/bin/sandbox-exec 可执行；Linux = landlock ABI >= 1。
 // 其他平台恒 false（Sandbox 模式的带 roots exec 会 fail-closed）。

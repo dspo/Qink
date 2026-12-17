@@ -1,11 +1,11 @@
 #pragma once
 
-#include "host/SidecarFraming.h"
-
 #include <QList>
 #include <QString>
 #include <QStringList>
 #include <QVariantList>
+
+#include "host/SidecarFraming.h"
 
 namespace steer::plugin {
 
@@ -17,18 +17,19 @@ namespace steer::plugin {
 // 无 QObject；运行时插件不读 bundleFiles/bundleDirs（随包拷贝归打包脚本），
 // 留着是为了读侧与声明一一对应、headless 测试能整份比对
 struct SidecarDeclaration {
-    QString appId;       // 查找键（一个子应用一个 sidecar）：manifest id
-    QString binary;      // 产物名：现网随包 sidecar 只有 pi-harness 的 "zu"
-    QString distDir;     // 开发树产物目录（相对仓库根）："pi-harness/dist"
-    QString envOverride; // 程序路径覆盖键（绝对路径原样用）："STEER_PI_HARNESS"
-    QString controlRoute;             // 应用控制路由（hello 留在这里），缺省 "/process"
-    int protocolVersion = 0;          // hello 期望版本（不匹配按握手失败拉黑）
-    bool loginShellEnv = true;        // 是否叠登录 shell 环境
-    bool singleton = false;           // 单实例（宿主监管，instance）/ 多实例（前端 spawn）
-    bool devOnly = false;             // 仅开发态：打包脚本跳过
-    steer::host::SidecarFraming framing = steer::host::SidecarFraming::Newline;   // 分帧方式，缺省换行
-    QStringList bundleFiles;          // 随包旁件（相对 distDir），如 photon_rs_bg.wasm
-    QStringList bundleDirs;           // 随包目录（相对 distDir），如 skills
+    QString appId;              // 查找键（一个子应用一个 sidecar）：manifest id
+    QString binary;             // 产物名：现网随包 sidecar 只有 pi-harness 的 "zu"
+    QString distDir;            // 开发树产物目录（相对仓库根）："pi-harness/dist"
+    QString envOverride;        // 程序路径覆盖键（绝对路径原样用）："STEER_PI_HARNESS"
+    QString controlRoute;       // 应用控制路由（hello 留在这里），缺省 "/process"
+    int protocolVersion = 0;    // hello 期望版本（不匹配按握手失败拉黑）
+    bool loginShellEnv = true;  // 是否叠登录 shell 环境
+    bool singleton = false;     // 单实例（宿主监管，instance）/ 多实例（前端 spawn）
+    bool devOnly = false;       // 仅开发态：打包脚本跳过
+    steer::host::SidecarFraming framing =
+        steer::host::SidecarFraming::Newline;  // 分帧方式，缺省换行
+    QStringList bundleFiles;                   // 随包旁件（相对 distDir），如 photon_rs_bg.wasm
+    QStringList bundleDirs;                    // 随包目录（相对 distDir），如 skills
 };
 
 // 分帧词汇表：manifest runtime.framing 的两个合法名 ↔ 枚举。「未声明」不在这
@@ -45,4 +46,4 @@ steer::host::SidecarFraming parseSidecarFraming(const QString &name, bool *ok);
 // 与 AppRegistry kind 撞名同款）。纯函数，无引擎依赖
 QList<SidecarDeclaration> parseSidecarDeclarations(const QVariantList &apps);
 
-} // namespace steer::plugin
+}  // namespace steer::plugin

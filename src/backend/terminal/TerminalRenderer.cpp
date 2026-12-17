@@ -1,23 +1,22 @@
 #include "TerminalRenderer.h"
-#include "ui/TerminalRowCache.h"
-#include "boundary/qt_ownership.h"
 
 #include <QCoreApplication>
 #include <QThread>
+#include <QtQuick/QQuickWindow>
 #include <QtQuick/QSGGeometry>
 #include <QtQuick/QSGGeometryNode>
 #include <QtQuick/QSGMaterial>
 #include <QtQuick/QSGMaterialShader>
 #include <QtQuick/QSGTexture>
-#include <QtQuick/QQuickWindow>
-
 #include <algorithm>
+
+#include "boundary/qt_ownership.h"
+#include "ui/TerminalRowCache.h"
 
 namespace {
 // 顶点布局：pos2 uv2 fg4 bg4（12 floats，48B）——与 shaders/terminal.vert
 // 的 location 0..3 输入一一对应
-struct CellVertex
-{
+struct CellVertex {
     float x, y;
     float u, v;
     float fg[4];
@@ -27,8 +26,7 @@ static_assert(sizeof(CellVertex) == 48, "顶点布局与 shaders/terminal.vert �
 
 // QSGGeometry 自定义属性集：location 0 必须是顶点坐标（isVertexCoordinate，
 // 批处理用它做剔除/包围），其余自定义属性按 location 与着色器输入对齐
-const QSGGeometry::AttributeSet &cellAttributeSet()
-{
+const QSGGeometry::AttributeSet &cellAttributeSet() {
     static const QSGGeometry::Attribute kAttrs[] = {
         QSGGeometry::Attribute::create(0, 2, QSGGeometry::FloatType, true),
         QSGGeometry::Attribute::create(1, 2, QSGGeometry::FloatType, false),
@@ -48,28 +46,24 @@ QSGMaterialType terminalGlyphType;
 // updatePaintNode 是渲染线程（Qt 文档契约）——帧从那条路建过：
 // consumeFrame 里的 QTimer 启停会报「Timers cannot be started from another
 // thread」而静默失效。走错门在这里当场炸出来
-void assertGuiThread()
-{
+void assertGuiThread() {
     const QCoreApplication *app = QCoreApplication::instance();
     const bool onGuiThread = app && QThread::currentThread() == app->thread();
     Q_ASSERT(onGuiThread);
-    Q_UNUSED(onGuiThread); // release 构建断言被编译掉
+    Q_UNUSED(onGuiThread);  // release 构建断言被编译掉
 }
 
 // updateUniformData 共用体：场景图反射出 uniform 块（qt_Matrix，64B），
 // 矩阵脏时按偏移 0 写入 combinedMatrix
-bool updateCombinedMatrix(QSGMaterialShader::RenderState *state)
-{
-    if (!state->isMatrixDirty())
-        return false;
+bool updateCombinedMatrix(QSGMaterialShader::RenderState *state) {
+    if (!state->isMatrixDirty()) return false;
     QByteArray *buf = state->uniformData();
     std::memcpy(buf->data(), state->combinedMatrix().constData(), 64);
     return true;
 }
 
 // 材质先于着色器定义：着色器的 updateSampledImage 需要访问材质成员
-class TerminalBgMaterial final : public QSGMaterial
-{
+class TerminalBgMaterial final : public QSGMaterial {
 public:
     TerminalBgMaterial() { setFlag(Blending, false); }
 
@@ -79,51 +73,43 @@ public:
     int compare(const QSGMaterial *) const override { return 0; }
 };
 
-class TerminalGlyphMaterial final : public QSGMaterial
-{
+class TerminalGlyphMaterial final : public QSGMaterial {
 public:
     TerminalGlyphMaterial() { setFlag(Blending, true); }
 
     QSGMaterialType *type() const override { return &terminalGlyphType; }
     QSGMaterialShader *createShader(QSGRendererInterface::RenderMode mode) const override;
     // 状态 = atlas 纹理指针：compare 用于批排序/失效
-    int compare(const QSGMaterial *other) const override
-    {
+    int compare(const QSGMaterial *other) const override {
         return static_cast<const TerminalGlyphMaterial *>(other)->texture == texture ? 0 : 1;
     }
 
     QSGTexture *texture = nullptr;
 };
 
-class TerminalBgShader final : public QSGMaterialShader
-{
+class TerminalBgShader final : public QSGMaterialShader {
 public:
-    TerminalBgShader()
-    {
+    TerminalBgShader() {
         setShaderFileName(VertexStage, QStringLiteral(":/terminal-render/terminal.vert.qsb"));
         setShaderFileName(FragmentStage, QStringLiteral(":/terminal-render/terminal_bg.frag.qsb"));
     }
 
     // BND-QT-OVERRIDE：Qt 虚函数签名要求非 const 引用参数。
-    bool updateUniformData(RenderState &state, QSGMaterial *, QSGMaterial *) override
-    {
+    bool updateUniformData(RenderState &state, QSGMaterial *, QSGMaterial *) override {
         return updateCombinedMatrix(&state);
     }
 };
 
-class TerminalGlyphShader final : public QSGMaterialShader
-{
+class TerminalGlyphShader final : public QSGMaterialShader {
 public:
-    TerminalGlyphShader()
-    {
+    TerminalGlyphShader() {
         setShaderFileName(VertexStage, QStringLiteral(":/terminal-render/terminal.vert.qsb"));
         setShaderFileName(FragmentStage,
                           QStringLiteral(":/terminal-render/terminal_glyph.frag.qsb"));
     }
 
     // BND-QT-OVERRIDE：Qt 虚函数签名要求非 const 引用参数。
-    bool updateUniformData(RenderState &state, QSGMaterial *, QSGMaterial *) override
-    {
+    bool updateUniformData(RenderState &state, QSGMaterial *, QSGMaterial *) override {
         return updateCombinedMatrix(&state);
     }
 
@@ -131,8 +117,7 @@ public:
     // 漏调则纹理永不上传，采样恒黑——本机实证）
     // BND-QT-OVERRIDE：Qt 虚函数签名要求非 const 引用参数。
     void updateSampledImage(RenderState &state, int binding, QSGTexture **texture,
-                            QSGMaterial *newMaterial, QSGMaterial *) override
-    {
+                            QSGMaterial *newMaterial, QSGMaterial *) override {
         if (binding == 1) {
             *texture = static_cast<TerminalGlyphMaterial *>(newMaterial)->texture;
             if (*texture)
@@ -142,36 +127,28 @@ public:
 };
 
 // createShader 的 out-of-line 定义（材质先于着色器，着色器类此处才可见）
-inline QSGMaterialShader *TerminalBgMaterial::createShader(QSGRendererInterface::RenderMode) const
-{
+inline QSGMaterialShader *TerminalBgMaterial::createShader(QSGRendererInterface::RenderMode) const {
     return steer::boundary::qt::createQt<TerminalBgShader>();
 }
 
-inline QSGMaterialShader *TerminalGlyphMaterial::createShader(QSGRendererInterface::RenderMode) const
-{
+inline QSGMaterialShader *TerminalGlyphMaterial::createShader(
+    QSGRendererInterface::RenderMode) const {
     return steer::boundary::qt::createQt<TerminalGlyphShader>();
 }
 
-} // namespace
+}  // namespace
 
-const QSGGeometry::AttributeSet &terminalCellAttributeSet()
-{
-    return cellAttributeSet();
-}
+const QSGGeometry::AttributeSet &terminalCellAttributeSet() { return cellAttributeSet(); }
 
-QSGMaterial *terminalCreateBgMaterial()
-{
+QSGMaterial *terminalCreateBgMaterial() {
     return steer::boundary::qt::createQt<TerminalBgMaterial>();
 }
 
 // ---- 帧构建（GUI 线程；render-state 快照读出 + atlas 光栅化）----
 
-QVector<QRectF> terminalCursorQuads(const TerminalFrameData::Cursor &cursor,
-                                    const QSize &cellPx)
-{
+QVector<QRectF> terminalCursorQuads(const TerminalFrameData::Cursor &cursor, const QSize &cellPx) {
     QVector<QRectF> quads;
-    if (!cursor.visible || !cursor.inViewport || cellPx.isEmpty())
-        return quads;
+    if (!cursor.visible || !cursor.inViewport || cellPx.isEmpty()) return quads;
     const qreal cw = cellPx.width();
     const qreal ch = cellPx.height();
     // 光标块原点：停在宽字符尾格时块含头格（光标覆盖整字）
@@ -182,29 +159,26 @@ QVector<QRectF> terminalCursorQuads(const TerminalFrameData::Cursor &cursor,
     const qreal t = qMax<qreal>(2.0, qMin(cw, ch) / 8.0);
 
     switch (cursor.style) {
-    case GHOSTTY_TERMINAL_CURSOR_STYLE_BAR:
-        // 左缘竖条（插入点指示）
-        quads.append(QRectF(block.left(), block.top(), t, block.height()));
-        break;
-    case GHOSTTY_TERMINAL_CURSOR_STYLE_UNDERLINE:
-        // 底缘横条（QRectF 连续坐标：bottom = top + height，quad 取最后 t
-        // 像素行 [height-t, height]）
-        quads.append(QRectF(block.left(), block.top() + block.height() - t,
-                            block.width(), t));
-        break;
-    case GHOSTTY_TERMINAL_CURSOR_STYLE_BLOCK_HOLLOW: {
-        // 四边描边（失焦指示）：上下左右四条
-        quads.append(QRectF(block.left(), block.top(), block.width(), t));
-        quads.append(QRectF(block.left(), block.top() + block.height() - t,
-                            block.width(), t));
-        quads.append(QRectF(block.left(), block.top(), t, block.height()));
-        quads.append(QRectF(block.left() + block.width() - t, block.top(),
-                            t, block.height()));
-        break;
-    }
-    case GHOSTTY_TERMINAL_CURSOR_STYLE_BLOCK:
-    case GHOSTTY_TERMINAL_CURSOR_STYLE_MAX_VALUE:
-        break; // block 整格反色在格子实例里就地完成，无独立 quad
+        case GHOSTTY_TERMINAL_CURSOR_STYLE_BAR:
+            // 左缘竖条（插入点指示）
+            quads.append(QRectF(block.left(), block.top(), t, block.height()));
+            break;
+        case GHOSTTY_TERMINAL_CURSOR_STYLE_UNDERLINE:
+            // 底缘横条（QRectF 连续坐标：bottom = top + height，quad 取最后 t
+            // 像素行 [height-t, height]）
+            quads.append(QRectF(block.left(), block.top() + block.height() - t, block.width(), t));
+            break;
+        case GHOSTTY_TERMINAL_CURSOR_STYLE_BLOCK_HOLLOW: {
+            // 四边描边（失焦指示）：上下左右四条
+            quads.append(QRectF(block.left(), block.top(), block.width(), t));
+            quads.append(QRectF(block.left(), block.top() + block.height() - t, block.width(), t));
+            quads.append(QRectF(block.left(), block.top(), t, block.height()));
+            quads.append(QRectF(block.left() + block.width() - t, block.top(), t, block.height()));
+            break;
+        }
+        case GHOSTTY_TERMINAL_CURSOR_STYLE_BLOCK:
+        case GHOSTTY_TERMINAL_CURSOR_STYLE_MAX_VALUE:
+            break;  // block 整格反色在格子实例里就地完成，无独立 quad
     }
     return quads;
 }
@@ -212,24 +186,20 @@ QVector<QRectF> terminalCursorQuads(const TerminalFrameData::Cursor &cursor,
 namespace {
 // preedit 逐字素铺格的东象形宽度判定（wcwidth 广义范围表；IME 组合文本以
 // CJK 为主，这个保守表覆盖汉字/假名/全角形式，组合用拉丁字符走单格）
-bool isEastAsianWide(char32_t uc)
-{
-    return (uc >= 0x1100 && uc <= 0x115F)   // Hangul Jamo
-        || (uc >= 0x2E80 && uc <= 0x303E)   // CJK 部首 / 康熙部首 / 假名
-        || (uc >= 0x3041 && uc <= 0x33FF)
-        || (uc >= 0x3400 && uc <= 0x4DBF)
-        || (uc >= 0x4E00 && uc <= 0x9FFF)   // CJK 统一表意
-        || (uc >= 0xF900 && uc <= 0xFAFF)   // CJK 兼容表意
-        || (uc >= 0xFE30 && uc <= 0xFE4F)   // CJK 兼容形式
-        || (uc >= 0xFF00 && uc <= 0xFF60)   // 全角形式
-        || (uc >= 0xFFE0 && uc <= 0xFFE6)
-        || (uc >= 0x20000 && uc <= 0x3FFFD); // CJK 扩展 B+
+bool isEastAsianWide(char32_t uc) {
+    return (uc >= 0x1100 && uc <= 0x115F)     // Hangul Jamo
+           || (uc >= 0x2E80 && uc <= 0x303E)  // CJK 部首 / 康熙部首 / 假名
+           || (uc >= 0x3041 && uc <= 0x33FF) || (uc >= 0x3400 && uc <= 0x4DBF) ||
+           (uc >= 0x4E00 && uc <= 0x9FFF)                                          // CJK 统一表意
+           || (uc >= 0xF900 && uc <= 0xFAFF)                                       // CJK 兼容表意
+           || (uc >= 0xFE30 && uc <= 0xFE4F)                                       // CJK 兼容形式
+           || (uc >= 0xFF00 && uc <= 0xFF60)                                       // 全角形式
+           || (uc >= 0xFFE0 && uc <= 0xFFE6) || (uc >= 0x20000 && uc <= 0x3FFFD);  // CJK 扩展 B+
 }
 
 // 一个 preedit 簇的前向宽度（cell 数）：QChar 逐个 + 代理对合一。IME 组合
 // 串里的 ZWJ emoji 链按 v1 边界拆开画，接受
-qsizetype preeditClusterLength(const QString &text, qsizetype i, bool *wide)
-{
+qsizetype preeditClusterLength(const QString &text, qsizetype i, bool *wide) {
     const QChar lead = text[i];
     if (lead.isHighSurrogate() && i + 1 < text.size() && text[i + 1].isLowSurrogate()) {
         const char32_t uc = QChar::surrogateToUcs4(lead, text[i + 1]);
@@ -242,10 +212,8 @@ qsizetype preeditClusterLength(const QString &text, qsizetype i, bool *wide)
 
 // 光标 quad 追加成 bg 实例（fg alpha 0——字形趟画空，背景趟实心）。
 // quads 是格原点坐标系，按 padX/padY（终端内缩 padding，设备像素）平移
-void appendSolidQuads(QVector<TerminalCellInstance> *instances,
-                      const QVector<QRectF> &quads, const QColor &color,
-                      float padX = 0, float padY = 0)
-{
+void appendSolidQuads(QVector<TerminalCellInstance> *instances, const QVector<QRectF> &quads,
+                      const QColor &color, float padX = 0, float padY = 0) {
     for (const QRectF &quad : quads) {
         TerminalCellInstance inst;
         inst.x = padX + float(quad.x());
@@ -259,24 +227,21 @@ void appendSolidQuads(QVector<TerminalCellInstance> *instances,
         instances->append(inst);
     }
 }
-} // namespace
+}  // namespace
 
 namespace {
 
 QColor rgbColor(Rgb c) { return QColor(c.r, c.g, c.b); }
 
-QColor blendColor(const QColor &dst, const QColor &src, qreal alpha)
-{
+QColor blendColor(const QColor &dst, const QColor &src, qreal alpha) {
     const qreal a = qBound(0.0, alpha, 1.0);
-    return QColor::fromRgbF(
-        static_cast<float>(dst.redF() * (1.0 - a) + src.redF() * a),
-        static_cast<float>(dst.greenF() * (1.0 - a) + src.greenF() * a),
-        static_cast<float>(dst.blueF() * (1.0 - a) + src.blueF() * a));
+    return QColor::fromRgbF(static_cast<float>(dst.redF() * (1.0 - a) + src.redF() * a),
+                            static_cast<float>(dst.greenF() * (1.0 - a) + src.greenF() * a),
+                            static_cast<float>(dst.blueF() * (1.0 - a) + src.blueF() * a));
 }
 
-void appendRect(QVector<TerminalCellInstance> *instances, qreal x, qreal y,
-    qreal w, qreal h, const QColor &color)
-{
+void appendRect(QVector<TerminalCellInstance> *instances, qreal x, qreal y, qreal w, qreal h,
+                const QColor &color) {
     TerminalCellInstance inst;
     inst.x = float(x);
     inst.y = float(y);
@@ -291,119 +256,218 @@ void appendRect(QVector<TerminalCellInstance> *instances, qreal x, qreal y,
 }
 
 // 盒绘制/块元素矢量图元（U+2500–257F / U+2580–259F）：不走字体字形。
-bool drawCellArt(uint32_t cp, qreal x, qreal y, qreal w, qreal h,
-    const QColor &color, QVector<TerminalCellInstance> *instances)
-{
-    if ((cp < 0x2500 || cp > 0x259F))
-        return false;
+bool drawCellArt(uint32_t cp, qreal x, qreal y, qreal w, qreal h, const QColor &color,
+                 QVector<TerminalCellInstance> *instances) {
+    if ((cp < 0x2500 || cp > 0x259F)) return false;
     const qreal t = qMax<qreal>(1.0, qMin(w, h) / 8.0);
     const qreal cx = x + w / 2.0;
     const qreal cy = y + h / 2.0;
-    struct Seg { qreal x, y, w, h; };
-    auto lineH = [&](qreal fy, qreal thick) { return Seg { x, y + h * fy - thick / 2, w, thick }; };
-    auto lineV = [&](qreal fx, qreal thick) { return Seg { x + w * fx - thick / 2, y, thick, h }; };
+    struct Seg {
+        qreal x, y, w, h;
+    };
+    auto lineH = [&](qreal fy, qreal thick) { return Seg{x, y + h * fy - thick / 2, w, thick}; };
+    auto lineV = [&](qreal fx, qreal thick) { return Seg{x + w * fx - thick / 2, y, thick, h}; };
     QVector<Seg> segs;
     // 线条方向掩码 helper：bits 1=U 2=R 4=D 8=L
     auto drawBox = [&](int mask, bool dbl) {
         const qreal gap = dbl ? qMax<qreal>(1.0, t) : 0.0;
         auto addHoriz = [&](qreal frac, int side) {
             qreal x0 = x, x1 = x + w;
-            if (side == 0) x0 = cx + gap / 2;
-            else if (side == 1) x1 = cx - gap / 2;
+            if (side == 0)
+                x0 = cx + gap / 2;
+            else if (side == 1)
+                x1 = cx - gap / 2;
             if (mask & 2) x1 = x + w;
             if (mask & 8) x0 = x;
             if (side == 0 && !(mask & 2)) x1 = cx - gap / 2;
             if (side == 1 && !(mask & 8)) x0 = cx + gap / 2;
-            segs.append({ x0, y + h * frac - t / 2, x1 - x0, t });
+            segs.append({x0, y + h * frac - t / 2, x1 - x0, t});
         };
         auto addVert = [&](qreal frac, int side) {
             qreal y0 = y, y1 = y + h;
-            if (side == 0) y0 = cy + gap / 2;
-            else if (side == 1) y1 = cy - gap / 2;
+            if (side == 0)
+                y0 = cy + gap / 2;
+            else if (side == 1)
+                y1 = cy - gap / 2;
             if (mask & 4) y1 = y + h;
             if (mask & 1) y0 = y;
             if (side == 0 && !(mask & 4)) y1 = cy - gap / 2;
             if (side == 1 && !(mask & 1)) y0 = cy + gap / 2;
-            segs.append({ x + w * frac - t / 2, y0, t, y1 - y0 });
+            segs.append({x + w * frac - t / 2, y0, t, y1 - y0});
         };
         if (dbl) {
-            if (mask & (2 | 8)) { addHoriz(0.38, 0); addHoriz(0.62, 1); }
-            if (mask & (1 | 4)) { addVert(0.38, 0); addVert(0.62, 1); }
+            if (mask & (2 | 8)) {
+                addHoriz(0.38, 0);
+                addHoriz(0.62, 1);
+            }
+            if (mask & (1 | 4)) {
+                addVert(0.38, 0);
+                addVert(0.62, 1);
+            }
         } else {
             if (mask & (2 | 8)) segs.append(lineH(0.5, t));
             if (mask & (1 | 4)) segs.append(lineV(0.5, t));
         }
     };
     switch (cp) {
-    // block elements
-    case 0x2580: segs.append({ x, y, w, h / 2 }); break;
-    case 0x2581: segs.append({ x, y + h * 7 / 8, w, h / 8 }); break;
-    case 0x2582: segs.append({ x, y + h * 6 / 8, w, h * 2 / 8 }); break;
-    case 0x2583: segs.append({ x, y + h * 5 / 8, w, h * 3 / 8 }); break;
-    case 0x2584: segs.append({ x, y + h / 2, w, h / 2 }); break;
-    case 0x2585: segs.append({ x, y + h * 3 / 8, w, h * 5 / 8 }); break;
-    case 0x2586: segs.append({ x, y + h * 2 / 8, w, h * 6 / 8 }); break;
-    case 0x2587: segs.append({ x, y + h / 8, w, h * 7 / 8 }); break;
-    case 0x2588: case 0x25A0: segs.append({ x, y, w, h }); break;
-    case 0x2589: segs.append({ x, y, w * 7 / 8, h }); break;
-    case 0x258A: segs.append({ x, y, w * 6 / 8, h }); break;
-    case 0x258B: segs.append({ x, y, w * 5 / 8, h }); break;
-    case 0x258C: segs.append({ x, y, w / 2, h }); break;
-    case 0x258D: segs.append({ x, y, w * 3 / 8, h }); break;
-    case 0x258E: segs.append({ x, y, w * 2 / 8, h }); break;
-    case 0x258F: segs.append({ x, y, w / 8, h }); break;
-    case 0x2590: segs.append({ x + w / 2, y, w / 2, h }); break;
-    case 0x2591: segs.append({ x + w * 0.25, y + h * 0.25, w * 0.5, h * 0.5 }); break;
-    case 0x2592: segs.append({ x + w * 0.15, y + h * 0.15, w * 0.7, h * 0.7 }); break;
-    case 0x2593: segs.append({ x + w * 0.0, y + h * 0.0, w, h }); break;
-    case 0x2594: segs.append({ x, y, w, h / 8 }); break;
-    case 0x2595: segs.append({ x + w * 7 / 8, y, w / 8, h }); break;
-    // box drawing single/double common
-    case 0x2500: drawBox(2 | 8, false); break;
-    case 0x2502: drawBox(1 | 4, false); break;
-    case 0x250C: drawBox(2 | 4, false); break;
-    case 0x2510: drawBox(8 | 4, false); break;
-    case 0x2514: drawBox(2 | 1, false); break;
-    case 0x2518: drawBox(8 | 1, false); break;
-    case 0x251C: drawBox(1 | 2 | 4, false); break;
-    case 0x2524: drawBox(1 | 4 | 8, false); break;
-    case 0x252C: drawBox(2 | 4 | 8, false); break;
-    case 0x2534: drawBox(1 | 2 | 8, false); break;
-    case 0x253C: drawBox(1 | 2 | 4 | 8, false); break;
-    case 0x2550: drawBox(2 | 8, true); break;
-    case 0x2551: drawBox(1 | 4, true); break;
-    case 0x2554: drawBox(2 | 4, true); break;
-    case 0x2557: drawBox(8 | 4, true); break;
-    case 0x255A: drawBox(2 | 1, true); break;
-    case 0x255D: drawBox(8 | 1, true); break;
-    case 0x2560: drawBox(1 | 2 | 4, true); break;
-    case 0x2563: drawBox(1 | 4 | 8, true); break;
-    case 0x2566: drawBox(2 | 4 | 8, true); break;
-    case 0x2569: drawBox(1 | 2 | 8, true); break;
-    case 0x256C: drawBox(1 | 2 | 4 | 8, true); break;
-    default:
-        // 其余盒绘制字符退化为简单十字/横竖线，避免空字形
-        if (cp <= 0x257F) {
-            if (cp % 2 == 0) drawBox(2 | 8, false); else drawBox(1 | 4, false);
-        } else {
-            return false;
-        }
-        break;
+        // block elements
+        case 0x2580:
+            segs.append({x, y, w, h / 2});
+            break;
+        case 0x2581:
+            segs.append({x, y + h * 7 / 8, w, h / 8});
+            break;
+        case 0x2582:
+            segs.append({x, y + h * 6 / 8, w, h * 2 / 8});
+            break;
+        case 0x2583:
+            segs.append({x, y + h * 5 / 8, w, h * 3 / 8});
+            break;
+        case 0x2584:
+            segs.append({x, y + h / 2, w, h / 2});
+            break;
+        case 0x2585:
+            segs.append({x, y + h * 3 / 8, w, h * 5 / 8});
+            break;
+        case 0x2586:
+            segs.append({x, y + h * 2 / 8, w, h * 6 / 8});
+            break;
+        case 0x2587:
+            segs.append({x, y + h / 8, w, h * 7 / 8});
+            break;
+        case 0x2588:
+        case 0x25A0:
+            segs.append({x, y, w, h});
+            break;
+        case 0x2589:
+            segs.append({x, y, w * 7 / 8, h});
+            break;
+        case 0x258A:
+            segs.append({x, y, w * 6 / 8, h});
+            break;
+        case 0x258B:
+            segs.append({x, y, w * 5 / 8, h});
+            break;
+        case 0x258C:
+            segs.append({x, y, w / 2, h});
+            break;
+        case 0x258D:
+            segs.append({x, y, w * 3 / 8, h});
+            break;
+        case 0x258E:
+            segs.append({x, y, w * 2 / 8, h});
+            break;
+        case 0x258F:
+            segs.append({x, y, w / 8, h});
+            break;
+        case 0x2590:
+            segs.append({x + w / 2, y, w / 2, h});
+            break;
+        case 0x2591:
+            segs.append({x + w * 0.25, y + h * 0.25, w * 0.5, h * 0.5});
+            break;
+        case 0x2592:
+            segs.append({x + w * 0.15, y + h * 0.15, w * 0.7, h * 0.7});
+            break;
+        case 0x2593:
+            segs.append({x + w * 0.0, y + h * 0.0, w, h});
+            break;
+        case 0x2594:
+            segs.append({x, y, w, h / 8});
+            break;
+        case 0x2595:
+            segs.append({x + w * 7 / 8, y, w / 8, h});
+            break;
+        // box drawing single/double common
+        case 0x2500:
+            drawBox(2 | 8, false);
+            break;
+        case 0x2502:
+            drawBox(1 | 4, false);
+            break;
+        case 0x250C:
+            drawBox(2 | 4, false);
+            break;
+        case 0x2510:
+            drawBox(8 | 4, false);
+            break;
+        case 0x2514:
+            drawBox(2 | 1, false);
+            break;
+        case 0x2518:
+            drawBox(8 | 1, false);
+            break;
+        case 0x251C:
+            drawBox(1 | 2 | 4, false);
+            break;
+        case 0x2524:
+            drawBox(1 | 4 | 8, false);
+            break;
+        case 0x252C:
+            drawBox(2 | 4 | 8, false);
+            break;
+        case 0x2534:
+            drawBox(1 | 2 | 8, false);
+            break;
+        case 0x253C:
+            drawBox(1 | 2 | 4 | 8, false);
+            break;
+        case 0x2550:
+            drawBox(2 | 8, true);
+            break;
+        case 0x2551:
+            drawBox(1 | 4, true);
+            break;
+        case 0x2554:
+            drawBox(2 | 4, true);
+            break;
+        case 0x2557:
+            drawBox(8 | 4, true);
+            break;
+        case 0x255A:
+            drawBox(2 | 1, true);
+            break;
+        case 0x255D:
+            drawBox(8 | 1, true);
+            break;
+        case 0x2560:
+            drawBox(1 | 2 | 4, true);
+            break;
+        case 0x2563:
+            drawBox(1 | 4 | 8, true);
+            break;
+        case 0x2566:
+            drawBox(2 | 4 | 8, true);
+            break;
+        case 0x2569:
+            drawBox(1 | 2 | 8, true);
+            break;
+        case 0x256C:
+            drawBox(1 | 2 | 4 | 8, true);
+            break;
+        default:
+            // 其余盒绘制字符退化为简单十字/横竖线，避免空字形
+            if (cp <= 0x257F) {
+                if (cp % 2 == 0)
+                    drawBox(2 | 8, false);
+                else
+                    drawBox(1 | 4, false);
+            } else {
+                return false;
+            }
+            break;
     }
-    for (const Seg &sg : segs)
-        appendRect(instances, sg.x, sg.y, sg.w, sg.h, color);
+    for (const Seg &sg : segs) appendRect(instances, sg.x, sg.y, sg.w, sg.h, color);
     return true;
 }
 
-} // namespace
+}  // namespace
 
 static bool buildTerminalFrameImpl(const TerminalSnapshot &snap, GlyphAtlas *atlas,
-    TerminalFrameData *out, const TerminalFrameOptions &options,
-    TerminalRowCache *rowCache, uint64_t snapshotGeneration)
-{
+                                   TerminalFrameData *out, const TerminalFrameOptions &options,
+                                   TerminalRowCache *rowCache, uint64_t snapshotGeneration) {
     assertGuiThread();
-    if (!atlas || !out || atlas->cellWidth() <= 0 || atlas->cellHeight() <= 0)
-        return false;
+    if (!atlas || !out || atlas->cellWidth() <= 0 || atlas->cellHeight() <= 0) return false;
 
     *out = TerminalFrameData();
     out->cols = int(snap.cols);
@@ -419,13 +483,21 @@ static bool buildTerminalFrameImpl(const TerminalSnapshot &snap, GlyphAtlas *atl
     out->cursor.wideTail = snap.cursor.wide_tail;
     out->cursor.blinking = snap.cursor.blinking;
     switch (snap.cursor.shape) {
-    case CursorShape::Block: out->cursor.style = GHOSTTY_TERMINAL_CURSOR_STYLE_BLOCK; break;
-    case CursorShape::Underline: out->cursor.style = GHOSTTY_TERMINAL_CURSOR_STYLE_UNDERLINE; break;
-    case CursorShape::HollowBlock: out->cursor.style = GHOSTTY_TERMINAL_CURSOR_STYLE_BLOCK_HOLLOW; break;
-    default: out->cursor.style = GHOSTTY_TERMINAL_CURSOR_STYLE_BAR; break;
+        case CursorShape::Block:
+            out->cursor.style = GHOSTTY_TERMINAL_CURSOR_STYLE_BLOCK;
+            break;
+        case CursorShape::Underline:
+            out->cursor.style = GHOSTTY_TERMINAL_CURSOR_STYLE_UNDERLINE;
+            break;
+        case CursorShape::HollowBlock:
+            out->cursor.style = GHOSTTY_TERMINAL_CURSOR_STYLE_BLOCK_HOLLOW;
+            break;
+        default:
+            out->cursor.style = GHOSTTY_TERMINAL_CURSOR_STYLE_BAR;
+            break;
     }
-    const bool drawCursor = out->cursor.visible && out->cursor.inViewport
-        && options.cursorBlinkOn && !snap.cursor.password_input;
+    const bool drawCursor = out->cursor.visible && out->cursor.inViewport &&
+                            options.cursorBlinkOn && !snap.cursor.password_input;
 
     const float cw = float(atlas->cellWidth());
     const float ch = float(atlas->cellHeight());
@@ -467,12 +539,11 @@ static bool buildTerminalFrameImpl(const TerminalSnapshot &snap, GlyphAtlas *atl
     }
 
     for (int row = 0; row < out->rows; ++row) {
-        if (size_t(row) >= snap.screen_rows.size() || !snap.screen_rows[size_t(row)])
-            continue;
+        if (size_t(row) >= snap.screen_rows.size() || !snap.screen_rows[size_t(row)]) continue;
         const TerminalRow &trow = *snap.screen_rows[size_t(row)];
-        const bool cursorBlockRow = drawCursor && options.cursorFocused
-            && out->cursor.style == GHOSTTY_TERMINAL_CURSOR_STYLE_BLOCK
-            && row == out->cursor.y;
+        const bool cursorBlockRow = drawCursor && options.cursorFocused &&
+                                    out->cursor.style == GHOSTTY_TERMINAL_CURSOR_STYLE_BLOCK &&
+                                    row == out->cursor.y;
         if (cacheActive && !cursorBlockRow) {
             auto hit = rowCache->lookup(size_t(row), trow);
             if (hit.row) {
@@ -485,26 +556,23 @@ static bool buildTerminalFrameImpl(const TerminalSnapshot &snap, GlyphAtlas *atl
         // 行尾默认空白格在快照里被裁剪（cells.size() <= cols）；光标 block
         // 落在被裁剪的空白格（如行尾）时按默认空格合成该格，否则整格光标
         // 根本不进实例循环（旧渲染路径读全网格无此问题）。
-        const RenderedCell blankCell {};
+        const RenderedCell blankCell{};
         for (int col = 0; col < out->cols; ++col) {
             const bool inCells = size_t(col) < trow.cells.size();
-            const bool cursorCellCol = drawCursor
-                && out->cursor.style == GHOSTTY_TERMINAL_CURSOR_STYLE_BLOCK
-                && options.cursorFocused && row == out->cursor.y
-                && (col == cursorHeadX
-                    || (col == cursorHeadX + 1 && snap.cursor.wide_tail));
-            if (!inCells && !cursorCellCol)
-                break; // 拖尾默认空白格不产实例（整幅背景已铺底）
+            const bool cursorCellCol =
+                drawCursor && out->cursor.style == GHOSTTY_TERMINAL_CURSOR_STYLE_BLOCK &&
+                options.cursorFocused && row == out->cursor.y &&
+                (col == cursorHeadX || (col == cursorHeadX + 1 && snap.cursor.wide_tail));
+            if (!inCells && !cursorCellCol) break;  // 拖尾默认空白格不产实例（整幅背景已铺底）
             const RenderedCell &cell = inCells ? trow.cells[size_t(col)] : blankCell;
-            if (cell.flags.contains(CellFlags::WideSpacerTail))
-                continue;
-            while (spanIdx < trow.bg_spans.size()
-                    && trow.bg_spans[spanIdx].end_col <= uint16_t(col))
+            if (cell.flags.contains(CellFlags::WideSpacerTail)) continue;
+            while (spanIdx < trow.bg_spans.size() &&
+                   trow.bg_spans[spanIdx].end_col <= uint16_t(col))
                 ++spanIdx;
             const BgSpan *span = nullptr;
-            if (spanIdx < trow.bg_spans.size()
-                    && trow.bg_spans[spanIdx].start_col <= uint16_t(col)
-                    && trow.bg_spans[spanIdx].end_col > uint16_t(col))
+            if (spanIdx < trow.bg_spans.size() &&
+                trow.bg_spans[spanIdx].start_col <= uint16_t(col) &&
+                trow.bg_spans[spanIdx].end_col > uint16_t(col))
                 span = &trow.bg_spans[spanIdx];
 
             const float px = padX + float(col) * cw;
@@ -515,18 +583,16 @@ static bool buildTerminalFrameImpl(const TerminalSnapshot &snap, GlyphAtlas *atl
 
             QColor fgColor = rgbColor(cell.fg);
             QColor bgColor = (span && span->color) ? rgbColor(*span->color) : out->bgColor;
-            if (selected)
-                bgColor = blendColor(bgColor, selectionTint, selectionAlpha);
-            if (cursorBlockCovered)
-                bgColor = blendColor(bgColor, out->cursorColor, 0.42);
+            if (selected) bgColor = blendColor(bgColor, selectionTint, selectionAlpha);
+            if (cursorBlockCovered) bgColor = blendColor(bgColor, out->cursorColor, 0.42);
 
             const bool bold = cell.flags.contains(CellFlags::Bold);
             const bool italic = cell.flags.contains(CellFlags::Italic);
             const bool invisible = cell.flags.contains(CellFlags::Invisible);
             const bool faint = cell.flags.contains(CellFlags::Faint);
             const QString text = QString::fromStdString(trow.cellString(cell));
-            const bool noGlyph = text.trimmed().isEmpty()
-                || cell.flags.contains(CellFlags::WideSpacerTail);
+            const bool noGlyph =
+                text.trimmed().isEmpty() || cell.flags.contains(CellFlags::WideSpacerTail);
             const uint32_t cp = cell.grapheme.singleChar().value_or(0);
 
             float fgAlpha = 1.0f;
@@ -535,11 +601,11 @@ static bool buildTerminalFrameImpl(const TerminalSnapshot &snap, GlyphAtlas *atl
             else if (faint)
                 fgAlpha = 0.45f;
 
-            const bool hasVisibleBg = bgColor != out->bgColor || selected || cursorBlockCovered
-                || span != nullptr;
-            const bool hasDecoration = cell.underline != UnderlineKind::None
-                || cell.flags.contains(CellFlags::Strikethrough)
-                || cell.flags.contains(CellFlags::Overline);
+            const bool hasVisibleBg =
+                bgColor != out->bgColor || selected || cursorBlockCovered || span != nullptr;
+            const bool hasDecoration = cell.underline != UnderlineKind::None ||
+                                       cell.flags.contains(CellFlags::Strikethrough) ||
+                                       cell.flags.contains(CellFlags::Overline);
             if (!noGlyph || hasVisibleBg || hasDecoration) {
                 if (hasVisibleBg) {
                     // 背景铺底（独立 bg 实例；fg alpha 0 不画字形）
@@ -578,44 +644,49 @@ static bool buildTerminalFrameImpl(const TerminalSnapshot &snap, GlyphAtlas *atl
                     inst.bg[3] = 1.0f;
                     out->instances.append(inst);
                 } else if (cp >= 0x2500 && cp <= 0x259F) {
-                    drawCellArt(cp, px, py, (isWide ? 2.0 : 1.0) * cw, ch, fgColor, &out->instances);
+                    drawCellArt(cp, px, py, (isWide ? 2.0 : 1.0) * cw, ch, fgColor,
+                                &out->instances);
                 }
                 // 下划线 / 删除线 / 上划线
-                const QColor lineColor = cell.underline_color
-                    ? rgbColor(*cell.underline_color) : fgColor;
+                const QColor lineColor =
+                    cell.underline_color ? rgbColor(*cell.underline_color) : fgColor;
                 const qreal lineH = qMax<qreal>(1.0, ch / 14.0);
                 const qreal cellW = (isWide ? 2.0 : 1.0) * cw;
                 switch (cell.underline) {
-                case UnderlineKind::Single:
-                    appendRect(&out->instances, px, py + ch - lineH * 1.5, cellW, lineH, lineColor);
-                    break;
-                case UnderlineKind::Double:
-                    appendRect(&out->instances, px, py + ch - lineH * 3.0, cellW, lineH, lineColor);
-                    appendRect(&out->instances, px, py + ch - lineH, cellW, lineH, lineColor);
-                    break;
-                case UnderlineKind::Dotted:
-                    for (qreal dx = 0; dx < cellW; dx += lineH * 2.0)
-                        appendRect(&out->instances, px + dx, py + ch - lineH * 1.5,
-                            qMin(lineH, cellW - dx), lineH, lineColor);
-                    break;
-                case UnderlineKind::Dashed:
-                    for (qreal dx = 0; dx < cellW; dx += lineH * 4.0)
-                        appendRect(&out->instances, px + dx, py + ch - lineH * 1.5,
-                            qMin(lineH * 2.0, cellW - dx), lineH, lineColor);
-                    break;
-                case UnderlineKind::Curly: {
-                    const int segs = 4;
-                    const qreal sw = cellW / segs;
-                    for (int i = 0; i < segs; ++i) {
-                        const qreal yy = py + ch - lineH * 2.0 + ((i % 2) ? lineH : 0);
-                        appendRect(&out->instances, px + i * sw, yy, sw, lineH, lineColor);
+                    case UnderlineKind::Single:
+                        appendRect(&out->instances, px, py + ch - lineH * 1.5, cellW, lineH,
+                                   lineColor);
+                        break;
+                    case UnderlineKind::Double:
+                        appendRect(&out->instances, px, py + ch - lineH * 3.0, cellW, lineH,
+                                   lineColor);
+                        appendRect(&out->instances, px, py + ch - lineH, cellW, lineH, lineColor);
+                        break;
+                    case UnderlineKind::Dotted:
+                        for (qreal dx = 0; dx < cellW; dx += lineH * 2.0)
+                            appendRect(&out->instances, px + dx, py + ch - lineH * 1.5,
+                                       qMin(lineH, cellW - dx), lineH, lineColor);
+                        break;
+                    case UnderlineKind::Dashed:
+                        for (qreal dx = 0; dx < cellW; dx += lineH * 4.0)
+                            appendRect(&out->instances, px + dx, py + ch - lineH * 1.5,
+                                       qMin(lineH * 2.0, cellW - dx), lineH, lineColor);
+                        break;
+                    case UnderlineKind::Curly: {
+                        const int segs = 4;
+                        const qreal sw = cellW / segs;
+                        for (int i = 0; i < segs; ++i) {
+                            const qreal yy = py + ch - lineH * 2.0 + ((i % 2) ? lineH : 0);
+                            appendRect(&out->instances, px + i * sw, yy, sw, lineH, lineColor);
+                        }
+                        break;
                     }
-                    break;
-                }
-                default: break;
+                    default:
+                        break;
                 }
                 if (cell.flags.contains(CellFlags::Strikethrough))
-                    appendRect(&out->instances, px, py + ch * 0.5 - lineH / 2, cellW, lineH, fgColor);
+                    appendRect(&out->instances, px, py + ch * 0.5 - lineH / 2, cellW, lineH,
+                               fgColor);
                 if (cell.flags.contains(CellFlags::Overline))
                     appendRect(&out->instances, px, py, cellW, lineH, fgColor);
             }
@@ -628,27 +699,25 @@ static bool buildTerminalFrameImpl(const TerminalSnapshot &snap, GlyphAtlas *atl
             rowCache->store(size_t(row), trow, std::move(rowInstances));
         }
     }
-    if (cacheActive)
-        rowCache->endFrame();
+    if (cacheActive) rowCache->endFrame();
 
     // Find 高亮（背景之上、字形之下）：非选中 accent 0.28 / 选中 0.5
     if (snap.find) {
         const QColor accent = options.findAccent;
         for (const FindHit &hit : snap.find->hits) {
-            if (hit.row >= out->rows)
-                continue;
+            if (hit.row >= out->rows) continue;
             const qreal alpha = hit.selected ? 0.5 : 0.28;
             const QColor fill = blendColor(out->bgColor, accent, alpha);
             const qreal x = padX + qreal(hit.start) * cw;
             const qreal w = qreal(std::min<int>(int(hit.end) + 1, out->cols) - int(hit.start)) * cw;
-            if (w > 0)
-                appendRect(&out->instances, x, padY + qreal(hit.row) * ch, w, ch, fill);
+            if (w > 0) appendRect(&out->instances, x, padY + qreal(hit.row) * ch, w, ch, fill);
         }
     }
 
     // 光标叠加层
     if (drawCursor) {
-        if (!options.cursorFocused || out->cursor.style == GHOSTTY_TERMINAL_CURSOR_STYLE_BLOCK_HOLLOW) {
+        if (!options.cursorFocused ||
+            out->cursor.style == GHOSTTY_TERMINAL_CURSOR_STYLE_BLOCK_HOLLOW) {
             const QColor outline = blendColor(out->bgColor, out->cursorColor, 0.75);
             const qreal x = padX + qreal(cursorHeadX) * cw;
             const qreal y = padY + qreal(out->cursor.y) * ch;
@@ -659,15 +728,14 @@ static bool buildTerminalFrameImpl(const TerminalSnapshot &snap, GlyphAtlas *atl
             appendRect(&out->instances, x + 0.5, y + 0.5, th, ch - 1.0, outline);
             appendRect(&out->instances, x + w - 1.5, y + 0.5, th, ch - 1.0, outline);
         } else if (out->cursor.style != GHOSTTY_TERMINAL_CURSOR_STYLE_BLOCK) {
-            appendSolidQuads(&out->instances,
-                terminalCursorQuads(out->cursor, out->cellPx), out->cursorColor, padX, padY);
+            appendSolidQuads(&out->instances, terminalCursorQuads(out->cursor, out->cellPx),
+                             out->cursorColor, padX, padY);
         }
     }
 
     // Marks 边距圆点（成功/失败/未知）
     for (const auto &[row, mark] : snap.marks) {
-        if (row >= out->rows)
-            continue;
+        if (row >= out->rows) continue;
         QColor dot;
         if (mark.exit && *mark.exit == 0)
             dot = QColor(0x2e, 0x9e, 0x5b);
@@ -685,18 +753,16 @@ static bool buildTerminalFrameImpl(const TerminalSnapshot &snap, GlyphAtlas *atl
 
     // Hover link 下划线
     for (const auto &link : options.hoverLinks) {
-        if (link.row < 0 || link.row >= out->rows)
-            continue;
+        if (link.row < 0 || link.row >= out->rows) continue;
         const QColor color = link.color.isValid() ? link.color : out->fgColor;
-        appendRect(&out->instances,
-            padX + qreal(link.startCol) * cw,
-            padY + qreal(link.row + 1) * ch - 2.0,
-            qreal(link.endCol - link.startCol) * cw, 1.0, color);
+        appendRect(&out->instances, padX + qreal(link.startCol) * cw,
+                   padY + qreal(link.row + 1) * ch - 2.0, qreal(link.endCol - link.startCol) * cw,
+                   1.0, color);
     }
 
     // IME preedit overlay（含 caret）
-    if (options.preedit.visible && !options.preedit.text.isEmpty()
-            && options.preedit.cursorY >= 0 && options.preedit.cursorY < out->rows) {
+    if (options.preedit.visible && !options.preedit.text.isEmpty() &&
+        options.preedit.cursorY >= 0 && options.preedit.cursorY < out->rows) {
         const QColor &eraseBg = out->bgColor;
         const QColor &inkFg = out->fgColor;
         const qreal underlineHeight = qMax<qreal>(2.0, ch / 12.0);
@@ -720,8 +786,7 @@ static bool buildTerminalFrameImpl(const TerminalSnapshot &snap, GlyphAtlas *atl
             if (px + cells > out->cols) {
                 px = 0;
                 ++py;
-                if (py >= out->rows)
-                    break;
+                if (py >= out->rows) break;
             }
             const float qx = padX + float(px) * cw;
             const float qy = padY + float(py) * ch;
@@ -746,8 +811,8 @@ static bool buildTerminalFrameImpl(const TerminalSnapshot &snap, GlyphAtlas *atl
             glyphInst.bg[2] = float(eraseBg.blueF());
             glyphInst.bg[3] = 1.0f;
             out->instances.append(glyphInst);
-            appendRect(&out->instances, qx, qy + ch - underlineHeight, qCellsW,
-                underlineHeight, inkFg);
+            appendRect(&out->instances, qx, qy + ch - underlineHeight, qCellsW, underlineHeight,
+                       inkFg);
             px += cells;
             i += charLen;
         }
@@ -759,30 +824,25 @@ static bool buildTerminalFrameImpl(const TerminalSnapshot &snap, GlyphAtlas *atl
             caretX = padX + qreal(px) * cw;
             caretY = padY + qreal(py) * ch;
         }
-        if (py < out->rows)
-            appendRect(&out->instances, caretX, caretY, 1.0, ch, out->cursorColor);
+        if (py < out->rows) appendRect(&out->instances, caretX, caretY, 1.0, ch, out->cursorColor);
     }
     return true;
 }
 
-bool buildTerminalFrame(const TerminalSnapshot &snap, GlyphAtlas *atlas,
-    TerminalFrameData *out, const TerminalFrameOptions &options)
-{
+bool buildTerminalFrame(const TerminalSnapshot &snap, GlyphAtlas *atlas, TerminalFrameData *out,
+                        const TerminalFrameOptions &options) {
     return buildTerminalFrameImpl(snap, atlas, out, options, nullptr, 0);
 }
 
-bool buildTerminalFrame(const TerminalSnapshot &snap, GlyphAtlas *atlas,
-    TerminalFrameData *out, const TerminalFrameOptions &options,
-    TerminalRowCache *rowCache, uint64_t snapshotGeneration)
-{
+bool buildTerminalFrame(const TerminalSnapshot &snap, GlyphAtlas *atlas, TerminalFrameData *out,
+                        const TerminalFrameOptions &options, TerminalRowCache *rowCache,
+                        uint64_t snapshotGeneration) {
     return buildTerminalFrameImpl(snap, atlas, out, options, rowCache, snapshotGeneration);
 }
 
-bool buildTerminalFrame(const std::shared_ptr<const TerminalSnapshot> &snapshot,
-    GlyphAtlas *atlas, TerminalFrameData *out, const TerminalFrameOptions &options)
-{
-    if (!snapshot)
-        return false;
+bool buildTerminalFrame(const std::shared_ptr<const TerminalSnapshot> &snapshot, GlyphAtlas *atlas,
+                        TerminalFrameData *out, const TerminalFrameOptions &options) {
+    if (!snapshot) return false;
     return buildTerminalFrameImpl(*snapshot, atlas, out, options, nullptr, 0);
 }
 
@@ -790,18 +850,14 @@ bool buildTerminalFrame(const std::shared_ptr<const TerminalSnapshot> &snapshot,
 
 TerminalFrameNode::TerminalFrameNode() = default;
 
-TerminalFrameNode::~TerminalFrameNode()
-{
+TerminalFrameNode::~TerminalFrameNode() {
     // 子节点由 QSGNode 基类析构统一回收；材质由 unique_ptr 成员释放；
     // 纹理按场景图约定走 deleteLater（跨线程安全的延迟删除）
-    if (m_atlasTexture)
-        m_atlasTexture->deleteLater();
+    if (m_atlasTexture) m_atlasTexture->deleteLater();
 }
 
-void TerminalFrameNode::ensureNodes()
-{
-    if (m_bgNode)
-        return;
+void TerminalFrameNode::ensureNodes() {
+    if (m_bgNode) return;
     // 每节点一份材质实例：一个 QSGMaterial 同时挂多个节点是未定义行为
     // （渲染器按材质实例维护激活状态）；同类型多实例可正常合批
     m_backdropMaterial = std::make_unique<TerminalBgMaterial>();
@@ -825,14 +881,12 @@ void TerminalFrameNode::ensureNodes()
     glyphNode->setMaterial(m_glyphMaterial.get());
     glyphNode->setFlag(QSGNode::OwnsGeometry, true);
     m_glyphNode = glyphNode.release();
-    appendChildNode(m_glyphNode); // 后挂者后画：字形叠在背景上
+    appendChildNode(m_glyphNode);  // 后挂者后画：字形叠在背景上
 }
 
-void TerminalFrameNode::syncAtlasTexture(QQuickWindow *window,
-                                         const QImage &atlasImage, quint64 atlasVersion)
-{
-    if (!window || atlasImage.isNull() || atlasVersion == m_atlasVersion)
-        return;
+void TerminalFrameNode::syncAtlasTexture(QQuickWindow *window, const QImage &atlasImage,
+                                         quint64 atlasVersion) {
+    if (!window || atlasImage.isNull() || atlasVersion == m_atlasVersion) return;
     m_atlasVersion = atlasVersion;
     // atlasImage 是 GUI 线程建帧当刻留下的位图句柄（QImage 写时复制）：GUI
     // 线程此刻被阻塞，之后即使继续光栅化 atlas 也只会让自己 detach，这里
@@ -840,19 +894,16 @@ void TerminalFrameNode::syncAtlasTexture(QQuickWindow *window,
     // 重建——全量上传代价有界（atlas ≤ 数 MB，仅键入产生新字形的帧发生），
     // §6.3 权衡记录
     QSGTexture *fresh = window->createTextureFromImage(atlasImage);
-    if (!fresh)
-        return;
-    if (m_atlasTexture)
-        m_atlasTexture->deleteLater();
+    if (!fresh) return;
+    if (m_atlasTexture) m_atlasTexture->deleteLater();
     m_atlasTexture = fresh;
     static_cast<TerminalGlyphMaterial *>(m_glyphMaterial.get())->texture = m_atlasTexture;
-    m_glyphNode->markDirty(QSGNode::DirtyMaterial); // 材质状态变化 → 重新批排序
+    m_glyphNode->markDirty(QSGNode::DirtyMaterial);  // 材质状态变化 → 重新批排序
 }
 
 void TerminalFrameNode::buildCellGeometry(QSGGeometryNode *node,
                                           const QVector<TerminalCellInstance> &instances,
-                                          float invDpr)
-{
+                                          float invDpr) {
     const qsizetype instanceCount = instances.size();
     const int vertexCount = int(instanceCount) * 6;
     QSGGeometry *geometry = node->geometry();
@@ -886,31 +937,23 @@ void TerminalFrameNode::buildCellGeometry(QSGGeometryNode *node,
         const float fgr[4] = {inst.fg[0], inst.fg[1], inst.fg[2], inst.fg[3]};
         const float bgr[4] = {inst.bg[0], inst.bg[1], inst.bg[2], inst.bg[3]};
         CellVertex *v = vertices + 6 * i;
-        v[0] = {x, y, u0, v0, {fgr[0], fgr[1], fgr[2], fgr[3]},
-                {bgr[0], bgr[1], bgr[2], bgr[3]}};
-        v[1] = {x1, y, u1, v0, {fgr[0], fgr[1], fgr[2], fgr[3]},
-                {bgr[0], bgr[1], bgr[2], bgr[3]}};
-        v[2] = {x, y1, u0, v1, {fgr[0], fgr[1], fgr[2], fgr[3]},
-                {bgr[0], bgr[1], bgr[2], bgr[3]}};
-        v[3] = {x, y1, u0, v1, {fgr[0], fgr[1], fgr[2], fgr[3]},
-                {bgr[0], bgr[1], bgr[2], bgr[3]}};
-        v[4] = {x1, y, u1, v0, {fgr[0], fgr[1], fgr[2], fgr[3]},
-                {bgr[0], bgr[1], bgr[2], bgr[3]}};
-        v[5] = {x1, y1, u1, v1, {fgr[0], fgr[1], fgr[2], fgr[3]},
-                {bgr[0], bgr[1], bgr[2], bgr[3]}};
+        v[0] = {x, y, u0, v0, {fgr[0], fgr[1], fgr[2], fgr[3]}, {bgr[0], bgr[1], bgr[2], bgr[3]}};
+        v[1] = {x1, y, u1, v0, {fgr[0], fgr[1], fgr[2], fgr[3]}, {bgr[0], bgr[1], bgr[2], bgr[3]}};
+        v[2] = {x, y1, u0, v1, {fgr[0], fgr[1], fgr[2], fgr[3]}, {bgr[0], bgr[1], bgr[2], bgr[3]}};
+        v[3] = {x, y1, u0, v1, {fgr[0], fgr[1], fgr[2], fgr[3]}, {bgr[0], bgr[1], bgr[2], bgr[3]}};
+        v[4] = {x1, y, u1, v0, {fgr[0], fgr[1], fgr[2], fgr[3]}, {bgr[0], bgr[1], bgr[2], bgr[3]}};
+        v[5] = {x1, y1, u1, v1, {fgr[0], fgr[1], fgr[2], fgr[3]}, {bgr[0], bgr[1], bgr[2], bgr[3]}};
     }
     node->markDirty(QSGNode::DirtyGeometry);
 }
 
 void TerminalFrameNode::setFrame(const TerminalFrameData &frame, QQuickWindow *window,
-                                 const QSizeF &itemPx, qreal dpr,
-                                 const QImage &atlasImage, quint64 atlasVersion)
-{
+                                 const QSizeF &itemPx, qreal dpr, const QImage &atlasImage,
+                                 quint64 atlasVersion) {
     ensureNodes();
     syncAtlasTexture(window, atlasImage, atlasVersion);
 
-    if (dpr <= 0.0)
-        dpr = 1.0;
+    if (dpr <= 0.0) dpr = 1.0;
     const float invDpr = float(1.0 / dpr);
 
     // 整幅背景 quad（取代 QRhi 路径的 clear color，覆盖 item 全区含网格

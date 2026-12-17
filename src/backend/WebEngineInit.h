@@ -15,9 +15,10 @@
 //（ttf / max / p95）对照表决定；web sheet 功能回归（selftest CODESPACE/TERMINAL
 // 组）是采纳的一票否决前置。若数据无优势或 web 功能受损 → 回退到 eager。
 
-#include <QObject>
 #include <QtQml/qqml.h>
 #include <QtQmlIntegration/qqmlintegration.h>
+
+#include <QObject>
 
 class WebEngineInit : public QObject {
     Q_OBJECT

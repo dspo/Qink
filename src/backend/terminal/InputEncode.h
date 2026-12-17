@@ -4,10 +4,10 @@
 // paste/bracketed 框架、mods 位掩码与安全判定集中于此；key/mouse 编码主体由
 // VtCore 持有 libghostty-vt encoder 句柄实现。
 
-#include "Types.h"
-
 #include <cstdint>
 #include <string>
+
+#include "Types.h"
 
 namespace InputEncode {
 
@@ -17,4 +17,4 @@ bool isPasteSafe(const std::string &text);
 uint8_t modsFromKey(const KeyInput &input);
 uint8_t modsFromMouse(const MouseInput &input);
 
-} // namespace InputEncode
+}  // namespace InputEncode

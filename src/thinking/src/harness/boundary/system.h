@@ -28,7 +28,7 @@ struct SystemError {
 
 // 在边界内执行可能抛异常的调用；异常转为 std::expected 错误，绝不外泄。
 template <typename Fn>
-[[nodiscard]] auto invokeCatching(Fn&& fn) noexcept
+[[nodiscard]] auto invokeCatching(Fn &&fn) noexcept
     -> std::expected<std::invoke_result_t<Fn>, SystemError> {
     using Result = std::invoke_result_t<Fn>;
     try {
@@ -38,17 +38,16 @@ template <typename Fn>
         } else {
             return std::invoke(std::forward<Fn>(fn));
         }
-    } catch (const std::exception& e) {
+    } catch (const std::exception &e) {
         return std::unexpected(SystemError{SystemErrorKind::OperationFailed, e.what()});
     } catch (...) {
-        return std::unexpected(
-            SystemError{SystemErrorKind::OperationFailed, "unknown exception"});
+        return std::unexpected(SystemError{SystemErrorKind::OperationFailed, "unknown exception"});
     }
 }
 
 // C/JS/Qt 回调边界：异常不得穿越边界；返回 false 表示回调抛出并被吞掉。
 template <typename Fn>
-[[nodiscard]] bool invokeNoThrow(Fn&& fn) noexcept {
+[[nodiscard]] bool invokeNoThrow(Fn &&fn) noexcept {
     return invokeCatching([&] { std::invoke(std::forward<Fn>(fn)); }).has_value();
 }
 

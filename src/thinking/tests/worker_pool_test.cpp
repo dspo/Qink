@@ -8,7 +8,6 @@
 //  ⑥ per-runtime JS class 注册：codemode 工具桥（sink 类 + finalizer）在每个 worker 上都可
 //     用且无泄漏（class id/class_array 均 per-runtime，经 RuntimeClassIds 表）
 //  ⑦ 干净停机（Debug 下 JS_FreeRuntime 的 gc_obj_list 断言 = 无泄漏硬验收；线程全回收）
-#include "harness/harness.h"
 #include "harness/worker_pool.h"
 
 #include <atomic>
@@ -22,28 +21,30 @@
 #include <thread>
 #include <vector>
 
+#include "harness/harness.h"
+
 using namespace harness;
 
 static int g_fail = 0;
-static void Check(bool cond, const char* name) {
+static void Check(bool cond, const char *name) {
     std::printf("%s %s\n", cond ? "PASS" : "FAIL", name);
     if (!cond) ++g_fail;
 }
 
-static bool HasEvent(const RunResult& r, const std::string& type, const std::string& substr) {
-    for (const auto& [t, p] : r.events)
+static bool HasEvent(const RunResult &r, const std::string &type, const std::string &substr) {
+    for (const auto &[t, p] : r.events)
         if (t == type && p.find(substr) != std::string::npos) return true;
     return false;
 }
 
-static std::string EventPayload(const RunResult& r, const std::string& type) {
-    for (const auto& [t, p] : r.events)
+static std::string EventPayload(const RunResult &r, const std::string &type) {
+    for (const auto &[t, p] : r.events)
         if (t == type) return p;
     return {};
 }
 
 // 并发会话脚本：per-context global 写入 + 循环 await + 回读校验（跨会话泄漏会暴露）。
-static std::string SessionScript(const std::string& sid) {
+static std::string SessionScript(const std::string &sid) {
     std::string src = "import { sleep, emit } from \"engine:runtime\";\n";
     src += "const me = \"" + sid + "\";\n";
     src += "globalThis.__session_marker = me;\n";
@@ -81,7 +82,7 @@ static void TestThreadMode() {
 static void TestCrossThreadPost() {
     WorkerPool pool(2);
     pool.Start();
-    Worker& w = pool.At(1);
+    Worker &w = pool.At(1);
     const std::thread::id expect = w.thread_id();
 
     // 单生产者：任务在目标 worker 线程执行。
@@ -127,7 +128,7 @@ static void TestCrossThreadPost() {
                                            [&] { return producers_done == kProducers; });
         Check(done, "mpsc.all_producers_delivered");
     }
-    for (auto& t : producers) t.join();
+    for (auto &t : producers) t.join();
     Check(executed.load() == kProducers * kPerProducer, "mpsc.all_tasks_executed");
     Check(wrong_thread.load() == 0, "mpsc.all_tasks_on_worker_thread");
     bool fifo = true;
@@ -174,14 +175,14 @@ static void TestConcurrentSessions() {
             for (int si = 0; si < kSessionsPerCaller; ++si) {
                 const std::string sid = "s" + std::to_string(ci) + "-" + std::to_string(si);
                 RunResult r = engine.EvalModule(SessionScript(sid), "pool_session", {}, sid);
-                const bool ok =
-                    r.ok && HasEvent(r, "result", "\"sid\":\"" + sid + "\"") &&
-                    HasEvent(r, "result", "\"sum\":3") && HasEvent(r, "result", "\"same\":true");
+                const bool ok = r.ok && HasEvent(r, "result", "\"sid\":\"" + sid + "\"") &&
+                                HasEvent(r, "result", "\"sum\":3") &&
+                                HasEvent(r, "result", "\"same\":true");
                 if (!ok) failures.fetch_add(1);
             }
         });
     }
-    for (auto& t : callers) t.join();
+    for (auto &t : callers) t.join();
     Check(failures.load() == 0, "concurrent.all_sessions_ok_and_isolated");
 
     bool no_rejections = true;
@@ -192,7 +193,7 @@ static void TestConcurrentSessions() {
 
 static void TestEngineAffinity() {
     Engine engine(EngineOptions{.worker_count = 4});
-    WorkerPool& pool = *engine.pool();
+    WorkerPool &pool = *engine.pool();
 
     // 在每个 worker 自己的 loop 线程写入可观察索引（engine:state KV 是 per-worker 的）。
     std::vector<std::future<void>> ready;
@@ -206,12 +207,11 @@ static void TestEngineAffinity() {
         });
     }
     bool probed = true;
-    for (auto& f : ready)
-        probed = probed &&
-                 f.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
+    for (auto &f : ready)
+        probed = probed && f.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
     Check(probed, "engine_affinity.workers_probed");
 
-    auto worker_of = [&](const std::string& sid) -> std::string {
+    auto worker_of = [&](const std::string &sid) -> std::string {
         RunResult r = engine.EvalModule(
             "import { get } from \"engine:state\";\n"
             "import { emit } from \"engine:runtime\";\n"
@@ -223,8 +223,7 @@ static void TestEngineAffinity() {
     const std::string a = worker_of("affinity-session");
     const std::string b = worker_of("affinity-session");
     Check(!a.empty() && a == b, "engine_affinity.same_id_same_worker");
-    const std::string expected =
-        "\"" + std::to_string(pool.IndexFor("affinity-session")) + "\"";
+    const std::string expected = "\"" + std::to_string(pool.IndexFor("affinity-session")) + "\"";
     Check(a == expected, "engine_affinity.matches_pool_route");
 
     std::set<std::string> hits;
@@ -238,9 +237,9 @@ static void TestDeferredDestroy() {
         "import { sleep, emit, exit } from \"engine:runtime\";\n"
         "let x = 0;\n"
         "await sleep(1);\n"
-        "exit(3);\n"          // DRAINING：pending>0 时不释放 ctx
+        "exit(3);\n"  // DRAINING：pending>0 时不释放 ctx
         "x = 1;\n"
-        "await sleep(1);\n"   // 在途 Promise 挡住销毁
+        "await sleep(1);\n"  // 在途 Promise 挡住销毁
         "x = 2;\n"
         "emit(\"after\", x);\n",
         "pool_deferred_destroy", {}, "deferred-session");
@@ -253,7 +252,7 @@ static void TestDeferredDestroy() {
 // 引用链不释放 → 停机时 JS_FreeRuntime 的 gc_obj_list 断言失败。
 static void TestCodemodeBridgeOnEveryWorker() {
     Engine engine(EngineOptions{.worker_count = 4});
-    WorkerPool& pool = *engine.pool();
+    WorkerPool &pool = *engine.pool();
     bool all_ok = true;
     for (std::size_t idx = 0; idx < pool.size(); ++idx) {
         // 找一个哈希到指定 worker 的 session id，显式钉住路由。
@@ -269,7 +268,8 @@ static void TestCodemodeBridgeOnEveryWorker() {
             "  \"const w = await tools.get_weather({city:'Paris'});"
             " text('t=' + JSON.parse(w.output).tempC); return 7;\",\n"
             "  {}, async (name, args) => ({ output: JSON.stringify({ tempC: 21, name }) }));\n"
-            "emit(\"result\", { value: r.value, text: r.text, calls: r.totalCalls, err: r.error });\n",
+            "emit(\"result\", { value: r.value, text: r.text, calls: r.totalCalls, err: r.error "
+            "});\n",
             "pool_codemode", {}, sid);
         all_ok = all_ok && r.ok && HasEvent(r, "result", "\"value\":\"7\"") &&
                  HasEvent(r, "result", "\"text\":\"t=21\"") &&
@@ -296,7 +296,7 @@ static void TestInlineDefaultUnchanged() {
 static void TestCleanShutdown() {
     {
         Engine engine(EngineOptions{.worker_count = 4});
-        WorkerPool& pool = *engine.pool();
+        WorkerPool &pool = *engine.pool();
         Check(WorkerPool::DefaultSize() >= 1 && WorkerPool::DefaultSize() <= 8,
               "shutdown.default_size_bounded");
 

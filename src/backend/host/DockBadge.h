@@ -1,10 +1,11 @@
 #pragma once
 
+#include <QtQml/qqml.h>
+
 #include <QObject>
 #include <QString>
 #include <QVariantList>
 #include <QVariantMap>
-#include <QtQml/qqml.h>
 
 class QQmlEngine;
 class QJSEngine;
@@ -62,4 +63,4 @@ private:
     QString m_lastLabel;
 };
 
-} // namespace steer::host
+}  // namespace steer::host

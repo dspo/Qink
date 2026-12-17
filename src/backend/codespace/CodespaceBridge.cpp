@@ -1,21 +1,22 @@
 #include "CodespaceBridge.h"
-#include "GitService.h"
-#include "ChangelistStore.h"
-#include "boundary/qt_ownership.h"
 
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
-#include <QSaveFile>
 #include <QFileSystemWatcher>
+#include <QFutureWatcher>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMimeDatabase>
+#include <QSaveFile>
 #include <QTimer>
-#include <QFutureWatcher>
 #include <QtConcurrent>
 #include <algorithm>
+
+#include "ChangelistStore.h"
+#include "GitService.h"
+#include "boundary/qt_ownership.h"
 
 namespace {
 // 文本预览上限：超过即 tooLarge，页面改用 readRange 看头部（对齐上游 fs_probe 语义）
@@ -25,54 +26,42 @@ constexpr qint64 kImageLimit = 32 * 1024 * 1024;
 // 二进制启发式：前 8KB 含 NUL 即视为二进制（与上游 text loading 同启发式）
 constexpr qint64 kBinarySniff = 8192;
 
-bool looksBinary(const QByteArray &head)
-{
-    return head.contains('\0');
-}
+bool looksBinary(const QByteArray &head) { return head.contains('\0'); }
 
-QByteArray readHead(const QString &abs, qint64 n)
-{
+QByteArray readHead(const QString &abs, qint64 n) {
     QFile f(abs);
-    if (!f.open(QIODevice::ReadOnly))
-        return {};
+    if (!f.open(QIODevice::ReadOnly)) return {};
     return f.read(n);
 }
 
-QString toJson(const QVariantMap &map)
-{
-    return QString::fromUtf8(QJsonDocument(QJsonObject::fromVariantMap(map)).toJson(QJsonDocument::Compact));
+QString toJson(const QVariantMap &map) {
+    return QString::fromUtf8(
+        QJsonDocument(QJsonObject::fromVariantMap(map)).toJson(QJsonDocument::Compact));
 }
 
-QStringList parsePaths(const QString &json)
-{
+QStringList parsePaths(const QString &json) {
     QStringList out;
     const auto doc = QJsonDocument::fromJson(json.toUtf8());
-    if (!doc.isArray())
-        return out;
+    if (!doc.isArray()) return out;
     for (const auto &v : doc.array()) {
-        if (v.isString())
-            out << v.toString();
+        if (v.isString()) out << v.toString();
     }
     return out;
 }
-} // namespace
+}  // namespace
 
-CodespaceBridge::CodespaceBridge(QObject *parent)
-    : steer::host::SheetBridge(parent)
-{
+CodespaceBridge::CodespaceBridge(QObject *parent) : steer::host::SheetBridge(parent) {
     m_watcher = steer::boundary::qt::createQt<QFileSystemWatcher>(this);
     m_debounce = steer::boundary::qt::createQt<QTimer>(this);
     m_debounce->setSingleShot(true);
     m_debounce->setInterval(150);
     connect(m_debounce, &QTimer::timeout, this, [this] {
-        if (m_pendingChanges.isEmpty())
-            return;
+        if (m_pendingChanges.isEmpty()) return;
         m_pendingChanges.removeDuplicates();
         const QStringList changed = m_pendingChanges;
         m_pendingChanges.clear();
         QJsonArray arr;
-        for (const auto &p : changed)
-            arr.append(p);
+        for (const auto &p : changed) arr.append(p);
         emit fsChanged(QString::fromUtf8(QJsonDocument(arr).toJson(QJsonDocument::Compact)));
     });
     const auto onChange = [this](const QString &path) {
@@ -85,50 +74,39 @@ CodespaceBridge::CodespaceBridge(QObject *parent)
 
 CodespaceBridge::~CodespaceBridge() = default;
 
-void CodespaceBridge::setRoot(const QString &root)
-{
+void CodespaceBridge::setRoot(const QString &root) {
     QString expanded = root;
-    if (expanded.startsWith(QLatin1String("~/")))
-        expanded = QDir::homePath() + expanded.mid(1);
+    if (expanded.startsWith(QLatin1String("~/"))) expanded = QDir::homePath() + expanded.mid(1);
     const QString canonical = QDir(expanded).canonicalPath();
     const QString next = canonical.isEmpty() ? QDir::cleanPath(expanded) : canonical;
-    if (m_root == next)
-        return;
+    if (m_root == next) return;
     m_root = next;
     emit rootChanged();
 }
 
-void CodespaceBridge::setUiState(const QString &uiState)
-{
-    if (m_uiState == uiState)
-        return;
+void CodespaceBridge::setUiState(const QString &uiState) {
+    if (m_uiState == uiState) return;
     m_uiState = uiState;
     emit uiStateChanged();
 }
 
-QString CodespaceBridge::resolveInside(const QString &path) const
-{
-    if (m_root.isEmpty() || path.isEmpty())
-        return {};
+QString CodespaceBridge::resolveInside(const QString &path) const {
+    if (m_root.isEmpty() || path.isEmpty()) return {};
     QString abs = QDir::isAbsolutePath(path) ? path : m_root + QLatin1Char('/') + path;
     abs = QDir::cleanPath(abs);
     // 存在的路径取 canonical（解析符号链接），防 symlink 逃逸；不存在取 clean 绝对路径
     const QFileInfo fi(abs);
     const QString real = fi.exists() ? fi.canonicalFilePath() : abs;
-    if (real == m_root)
-        return real;
-    if (!real.startsWith(m_root + QLatin1Char('/')))
-        return {};
+    if (real == m_root) return real;
+    if (!real.startsWith(m_root + QLatin1Char('/'))) return {};
     return real;
 }
 
-void CodespaceBridge::emitResponse(int id, const QVariantMap &result)
-{
+void CodespaceBridge::emitResponse(int id, const QVariantMap &result) {
     emit response(id, toJson(result));
 }
 
-void CodespaceBridge::request(int id, const QString &method, const QString &paramsJson)
-{
+void CodespaceBridge::request(int id, const QString &method, const QString &paramsJson) {
     const auto doc = QJsonDocument::fromJson(paramsJson.toUtf8());
     const QJsonObject params = doc.isObject() ? doc.object() : QJsonObject{};
     const QString path = params.value(QLatin1String("path")).toString();
@@ -211,7 +189,8 @@ void CodespaceBridge::request(int id, const QString &method, const QString &para
             emitResponse(id, {{"ok", false}, {"error", "path outside root or invalid"}});
             return;
         }
-        doChangelistAssign(id, m_root, clPath, params.value(QLatin1String("changelistId")).toString());
+        doChangelistAssign(id, m_root, clPath,
+                           params.value(QLatin1String("changelistId")).toString());
         return;
     }
     if (method == QLatin1String("search")) {
@@ -246,8 +225,7 @@ void CodespaceBridge::request(int id, const QString &method, const QString &para
     if (method == QLatin1String("gitRebase")) {
         QStringList todo;
         const QJsonArray arr = params.value(QLatin1String("todo")).toArray();
-        for (const auto &v : arr)
-            todo << v.toString();
+        for (const auto &v : arr) todo << v.toString();
         doGitRebase(id, m_root, params.value(QLatin1String("base")).toString(), todo);
         return;
     }
@@ -284,21 +262,18 @@ void CodespaceBridge::request(int id, const QString &method, const QString &para
         emitResponse(id, {{"ok", false}, {"error", "unknown method: " + method}});
 }
 
-void CodespaceBridge::runFs(int id, const std::function<QVariantMap()> &work)
-{
+void CodespaceBridge::runFs(int id, const std::function<QVariantMap()> &work) {
     // 任务只捕值、不触达 this；QFutureWatcher 是桥的子对象，随桥析构销毁并
     // 自动断连——桥亡后在跑任务的结果无人接收，不触达悬空 this（D-101）。
     auto *watcher = steer::boundary::qt::createQt<QFutureWatcher<QVariantMap>>(this);
-    connect(watcher, &QFutureWatcher<QVariantMap>::finished, this,
-            [this, watcher, id] {
-                emitResponse(id, watcher->result());
-                watcher->deleteLater();
-            });
+    connect(watcher, &QFutureWatcher<QVariantMap>::finished, this, [this, watcher, id] {
+        emitResponse(id, watcher->result());
+        watcher->deleteLater();
+    });
     watcher->setFuture(QtConcurrent::run(work));
 }
 
-void CodespaceBridge::doReadDir(int id, const QString &abs)
-{
+void CodespaceBridge::doReadDir(int id, const QString &abs) {
     runFs(id, [abs] {
         QVariantMap result;
         QDir dir(abs);
@@ -306,11 +281,12 @@ void CodespaceBridge::doReadDir(int id, const QString &abs)
             result = {{"ok", false}, {"error", "not a directory"}};
         } else {
             QVariantList entries;
-            const auto infos = dir.entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden,
-                                                 QDir::DirsFirst | QDir::Name | QDir::IgnoreCase);
+            const auto infos =
+                dir.entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden,
+                                  QDir::DirsFirst | QDir::Name | QDir::IgnoreCase);
             for (const auto &fi : infos) {
                 QString kind = fi.isSymLink() ? QStringLiteral("symlink")
-                    : fi.isDir()              ? QStringLiteral("dir")
+                               : fi.isDir()   ? QStringLiteral("dir")
                                               : QStringLiteral("file");
                 entries.append(QVariantMap{
                     {"name", fi.fileName()},
@@ -327,8 +303,7 @@ void CodespaceBridge::doReadDir(int id, const QString &abs)
     });
 }
 
-void CodespaceBridge::doProbe(int id, const QString &abs)
-{
+void CodespaceBridge::doProbe(int id, const QString &abs) {
     runFs(id, [abs] {
         const QFileInfo fi(abs);
         QVariantMap result;
@@ -345,8 +320,7 @@ void CodespaceBridge::doProbe(int id, const QString &abs)
     });
 }
 
-void CodespaceBridge::doReadText(int id, const QString &abs)
-{
+void CodespaceBridge::doReadText(int id, const QString &abs) {
     runFs(id, [abs] {
         const QFileInfo fi(abs);
         QVariantMap result;
@@ -366,8 +340,7 @@ void CodespaceBridge::doReadText(int id, const QString &abs)
                 } else {
                     QByteArray bytes = f.readAll();
                     const bool hasBom = bytes.startsWith("\xEF\xBB\xBF");
-                    if (hasBom)
-                        bytes.remove(0, 3);
+                    if (hasBom) bytes.remove(0, 3);
                     // 严格 UTF-8 校验：有损解码 roundtrip 不符即非 UTF-8（GBK/Latin-1 等），
                     // 归不可编辑态（binary），杜绝「读→改→存」静默转码破坏原字节（评审问题 1）。
                     // BOM 在 doWriteText 侧按磁盘现状保留，readText 只管剥除供显示
@@ -388,8 +361,7 @@ void CodespaceBridge::doReadText(int id, const QString &abs)
     });
 }
 
-void CodespaceBridge::doReadImage(int id, const QString &abs)
-{
+void CodespaceBridge::doReadImage(int id, const QString &abs) {
     runFs(id, [abs] {
         const QFileInfo fi(abs);
         QVariantMap result;
@@ -407,9 +379,11 @@ void CodespaceBridge::doReadImage(int id, const QString &abs)
                 if (!mime.startsWith(QLatin1String("image/"))) {
                     result = {{"ok", false}, {"error", "not an image"}};
                 } else {
-                    const QString dataUrl = QLatin1String("data:") + mime + QLatin1String(";base64,")
-                        + QString::fromLatin1(bytes.toBase64());
-                    result = {{"ok", true}, {"dataUrl", dataUrl}, {"mime", mime}, {"size", fi.size()}};
+                    const QString dataUrl = QLatin1String("data:") + mime +
+                                            QLatin1String(";base64,") +
+                                            QString::fromLatin1(bytes.toBase64());
+                    result = {
+                        {"ok", true}, {"dataUrl", dataUrl}, {"mime", mime}, {"size", fi.size()}};
                 }
             }
         }
@@ -417,8 +391,7 @@ void CodespaceBridge::doReadImage(int id, const QString &abs)
     });
 }
 
-void CodespaceBridge::doReadRange(int id, const QString &abs, qint64 offset, qint64 length)
-{
+void CodespaceBridge::doReadRange(int id, const QString &abs, qint64 offset, qint64 length) {
     runFs(id, [abs, offset, length] {
         const QFileInfo fi(abs);
         QVariantMap result;
@@ -442,8 +415,8 @@ void CodespaceBridge::doReadRange(int id, const QString &abs, qint64 offset, qin
     });
 }
 
-void CodespaceBridge::doWriteText(int id, const QString &abs, const QString &text, qint64 baseMtime, bool force)
-{
+void CodespaceBridge::doWriteText(int id, const QString &abs, const QString &text, qint64 baseMtime,
+                                  bool force) {
     runFs(id, [abs, text, baseMtime, force] {
         QVariantMap result;
         const QFileInfo fi(abs);
@@ -462,8 +435,7 @@ void CodespaceBridge::doWriteText(int id, const QString &abs, const QString &tex
         }
         QByteArray bytes = text.toUtf8();
         // 保留既有 UTF-8 BOM（读磁盘头 3 字节），避免保存静默丢 BOM（评审问题 1）
-        if (readHead(abs, 3).startsWith("\xEF\xBB\xBF"))
-            bytes.prepend("\xEF\xBB\xBF");
+        if (readHead(abs, 3).startsWith("\xEF\xBB\xBF")) bytes.prepend("\xEF\xBB\xBF");
         if (f.write(bytes) != bytes.size()) {
             result = {{"ok", false}, {"error", "write failed"}};
             return result;
@@ -480,129 +452,114 @@ void CodespaceBridge::doWriteText(int id, const QString &abs, const QString &tex
     });
 }
 
-void CodespaceBridge::doGitStatus(int id, const QString &root)
-{
+void CodespaceBridge::doGitStatus(int id, const QString &root) {
     runFs(id, [root] { return GitService::status(root); });
 }
 
-void CodespaceBridge::doGitDiff(int id, const QString &root, const QString &path, bool staged)
-{
+void CodespaceBridge::doGitDiff(int id, const QString &root, const QString &path, bool staged) {
     runFs(id, [root, path, staged] { return GitService::diff(root, path, staged); });
 }
 
-void CodespaceBridge::doGitLog(int id, const QString &root, const QString &path, int limit)
-{
+void CodespaceBridge::doGitLog(int id, const QString &root, const QString &path, int limit) {
     runFs(id, [root, path, limit] { return GitService::log(root, path, limit); });
 }
 
-void CodespaceBridge::doGitBlame(int id, const QString &root, const QString &path)
-{
+void CodespaceBridge::doGitBlame(int id, const QString &root, const QString &path) {
     runFs(id, [root, path] { return GitService::blame(root, path); });
 }
 
-void CodespaceBridge::doGitShow(int id, const QString &root, const QString &path, const QString &hash)
-{
+void CodespaceBridge::doGitShow(int id, const QString &root, const QString &path,
+                                const QString &hash) {
     runFs(id, [root, path, hash] { return GitService::show(root, hash, path); });
 }
 
-void CodespaceBridge::doGitStage(int id, const QString &root, const QStringList &paths)
-{
+void CodespaceBridge::doGitStage(int id, const QString &root, const QStringList &paths) {
     runFs(id, [root, paths] { return GitService::stage(root, paths); });
 }
 
-void CodespaceBridge::doGitUnstage(int id, const QString &root, const QStringList &paths)
-{
+void CodespaceBridge::doGitUnstage(int id, const QString &root, const QStringList &paths) {
     runFs(id, [root, paths] { return GitService::unstage(root, paths); });
 }
 
-void CodespaceBridge::doGitCommit(int id, const QString &root, const QString &message)
-{
+void CodespaceBridge::doGitCommit(int id, const QString &root, const QString &message) {
     runFs(id, [root, message] { return GitService::commit(root, message); });
 }
 
-void CodespaceBridge::doGitCommitPaths(int id, const QString &root, const QString &message, const QStringList &paths)
-{
+void CodespaceBridge::doGitCommitPaths(int id, const QString &root, const QString &message,
+                                       const QStringList &paths) {
     runFs(id, [root, message, paths] { return GitService::commitPaths(root, message, paths); });
 }
 
-void CodespaceBridge::doGitStageHunk(int id, const QString &root, const QString &path, const QString &hunk, bool reverse)
-{
-    runFs(id, [root, path, hunk, reverse] { return GitService::stageHunk(root, path, hunk, reverse); });
+void CodespaceBridge::doGitStageHunk(int id, const QString &root, const QString &path,
+                                     const QString &hunk, bool reverse) {
+    runFs(id,
+          [root, path, hunk, reverse] { return GitService::stageHunk(root, path, hunk, reverse); });
 }
 
-void CodespaceBridge::doChangelists(int id, const QString &root)
-{
+void CodespaceBridge::doChangelists(int id, const QString &root) {
     runFs(id, [root] { return ChangelistStore::load(root); });
 }
 
-void CodespaceBridge::doChangelistCreate(int id, const QString &root, const QString &name)
-{
+void CodespaceBridge::doChangelistCreate(int id, const QString &root, const QString &name) {
     runFs(id, [root, name] { return ChangelistStore::create(root, name); });
 }
 
-void CodespaceBridge::doChangelistRename(int id, const QString &root, const QString &clId, const QString &name)
-{
+void CodespaceBridge::doChangelistRename(int id, const QString &root, const QString &clId,
+                                         const QString &name) {
     runFs(id, [root, clId, name] { return ChangelistStore::rename(root, clId, name); });
 }
 
-void CodespaceBridge::doChangelistDelete(int id, const QString &root, const QString &clId)
-{
+void CodespaceBridge::doChangelistDelete(int id, const QString &root, const QString &clId) {
     runFs(id, [root, clId] { return ChangelistStore::remove(root, clId); });
 }
 
-void CodespaceBridge::doChangelistAssign(int id, const QString &root, const QString &path, const QString &clId)
-{
+void CodespaceBridge::doChangelistAssign(int id, const QString &root, const QString &path,
+                                         const QString &clId) {
     runFs(id, [root, path, clId] { return ChangelistStore::assign(root, path, clId); });
 }
 
-void CodespaceBridge::doSearch(int id, const QString &root, const QString &query, bool regex, bool caseInsensitive, int limit)
-{
+void CodespaceBridge::doSearch(int id, const QString &root, const QString &query, bool regex,
+                               bool caseInsensitive, int limit) {
     runFs(id, [root, query, regex, caseInsensitive, limit] {
         return GitService::search(root, query, regex, caseInsensitive, limit);
     });
 }
 
-void CodespaceBridge::doGitAmend(int id, const QString &root, const QString &message, bool noEdit)
-{
+void CodespaceBridge::doGitAmend(int id, const QString &root, const QString &message, bool noEdit) {
     runFs(id, [root, message, noEdit] { return GitService::amend(root, message, noEdit); });
 }
 
-void CodespaceBridge::doGitReplace(int id, const QString &root, const QString &query, const QString &replacement,
-                                   bool regex, bool caseInsensitive, const QStringList &paths)
-{
+void CodespaceBridge::doGitReplace(int id, const QString &root, const QString &query,
+                                   const QString &replacement, bool regex, bool caseInsensitive,
+                                   const QStringList &paths) {
     runFs(id, [root, query, replacement, regex, caseInsensitive, paths] {
         return GitService::replace(root, query, replacement, regex, caseInsensitive, paths);
     });
 }
 
-void CodespaceBridge::doGitRebase(int id, const QString &root, const QString &base, const QStringList &todo)
-{
+void CodespaceBridge::doGitRebase(int id, const QString &root, const QString &base,
+                                  const QStringList &todo) {
     runFs(id, [root, base, todo] { return GitService::rebase(root, base, todo); });
 }
 
-void CodespaceBridge::watch(const QString &pathsJson)
-{
+void CodespaceBridge::watch(const QString &pathsJson) {
     const QStringList paths = parsePaths(pathsJson);
     QStringList toAdd;
     for (const auto &p : paths) {
         const QString abs = resolveInside(p);
-        if (!abs.isEmpty() && QFileInfo::exists(abs) && !m_watcher->files().contains(abs)
-            && !m_watcher->directories().contains(abs))
+        if (!abs.isEmpty() && QFileInfo::exists(abs) && !m_watcher->files().contains(abs) &&
+            !m_watcher->directories().contains(abs))
             toAdd << abs;
     }
-    if (!toAdd.isEmpty())
-        m_watcher->addPaths(toAdd);
+    if (!toAdd.isEmpty()) m_watcher->addPaths(toAdd);
 }
 
-void CodespaceBridge::unwatch(const QString &pathsJson)
-{
+void CodespaceBridge::unwatch(const QString &pathsJson) {
     const QStringList paths = parsePaths(pathsJson);
     QStringList toRemove;
     for (const auto &p : paths) {
         const QString abs = resolveInside(p);
-        if (!abs.isEmpty())
-            toRemove << abs;
+        if (!abs.isEmpty()) toRemove << abs;
     }
-    if (!toRemove.isEmpty())
-        m_watcher->removePaths(toRemove);
+    if (!toRemove.isEmpty()) m_watcher->removePaths(toRemove);
 }

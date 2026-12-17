@@ -15,8 +15,8 @@ constexpr std::size_t kMaxDepth = 64;
 constexpr std::size_t kMaxNumberChars = 512;
 
 // UTF-8 编码（含 WTF-8 语义：孤立代理项按 3 字节写出，QuickJS 字符串可承载）。
-void AppendUtf8(std::string* outPtr, std::uint32_t cp) {
-    auto& out = *outPtr;
+void AppendUtf8(std::string *outPtr, std::uint32_t cp) {
+    auto &out = *outPtr;
     if (cp <= 0x7F) {
         out.push_back(static_cast<char>(cp));
     } else if (cp <= 0x7FF) {
@@ -74,8 +74,10 @@ private:
         if (depth > kMaxDepth) return std::unexpected(Error("nesting too deep"));
         if (Eof()) return std::unexpected(Error("unexpected end of input"));
         switch (Peek()) {
-            case '{': return ParseObject(depth);
-            case '[': return ParseArray(depth);
+            case '{':
+                return ParseObject(depth);
+            case '[':
+                return ParseArray(depth);
             case '"': {
                 auto s = ParseString();
                 if (!s) return std::unexpected(s.error());
@@ -99,7 +101,8 @@ private:
                     return JsonValue(nullptr);
                 }
                 break;
-            default: break;
+            default:
+                break;
         }
         if (Peek() == '-' || (Peek() >= '0' && Peek() <= '9')) return ParseNumber();
         return std::unexpected(Error("unexpected character"));
@@ -175,14 +178,30 @@ private:
                 if (Eof()) return std::unexpected(Error("unterminated escape"));
                 const char esc = text_[pos_++];
                 switch (esc) {
-                    case '"': out.push_back('"'); break;
-                    case '\\': out.push_back('\\'); break;
-                    case '/': out.push_back('/'); break;
-                    case 'b': out.push_back('\b'); break;
-                    case 'f': out.push_back('\f'); break;
-                    case 'n': out.push_back('\n'); break;
-                    case 'r': out.push_back('\r'); break;
-                    case 't': out.push_back('\t'); break;
+                    case '"':
+                        out.push_back('"');
+                        break;
+                    case '\\':
+                        out.push_back('\\');
+                        break;
+                    case '/':
+                        out.push_back('/');
+                        break;
+                    case 'b':
+                        out.push_back('\b');
+                        break;
+                    case 'f':
+                        out.push_back('\f');
+                        break;
+                    case 'n':
+                        out.push_back('\n');
+                        break;
+                    case 'r':
+                        out.push_back('\r');
+                        break;
+                    case 't':
+                        out.push_back('\t');
+                        break;
                     case 'u': {
                         auto unit = ParseHex4();
                         if (!unit) return std::unexpected(unit.error());
@@ -203,7 +222,8 @@ private:
                         AppendUtf8(&out, cp);
                         break;
                     }
-                    default: return std::unexpected(Error("bad escape"));
+                    default:
+                        return std::unexpected(Error("bad escape"));
                 }
                 continue;
             }
@@ -250,7 +270,7 @@ private:
         const std::size_t len = pos_ - start;
         if (len > kMaxNumberChars) return std::unexpected(Error("number too long"));
         const std::string token(text_.substr(start, len));
-        char* end = nullptr;
+        char *end = nullptr;
         const double value = std::strtod(token.c_str(), &end);
         if (end == nullptr || *end != '\0') return std::unexpected(Error("bad number"));
         return JsonValue(value);
@@ -260,19 +280,33 @@ private:
     std::size_t pos_ = 0;
 };
 
-void AppendEscaped(std::string* outPtr, std::string_view text) {
-    auto& out = *outPtr;
+void AppendEscaped(std::string *outPtr, std::string_view text) {
+    auto &out = *outPtr;
     out.push_back('"');
     for (const char ch : text) {
         const auto c = static_cast<unsigned char>(ch);
         switch (c) {
-            case '"': out.append("\\\""); break;
-            case '\\': out.append("\\\\"); break;
-            case '\b': out.append("\\b"); break;
-            case '\f': out.append("\\f"); break;
-            case '\n': out.append("\\n"); break;
-            case '\r': out.append("\\r"); break;
-            case '\t': out.append("\\t"); break;
+            case '"':
+                out.append("\\\"");
+                break;
+            case '\\':
+                out.append("\\\\");
+                break;
+            case '\b':
+                out.append("\\b");
+                break;
+            case '\f':
+                out.append("\\f");
+                break;
+            case '\n':
+                out.append("\\n");
+                break;
+            case '\r':
+                out.append("\\r");
+                break;
+            case '\t':
+                out.append("\\t");
+                break;
             default:
                 if (c < 0x20) {
                     out.append(std::format("\\u{:04x}", c));
@@ -284,8 +318,8 @@ void AppendEscaped(std::string* outPtr, std::string_view text) {
     out.push_back('"');
 }
 
-void DumpTo(const JsonValue& value, std::string* outPtr, std::size_t depth) {
-    auto& out = *outPtr;
+void DumpTo(const JsonValue &value, std::string *outPtr, std::size_t depth) {
+    auto &out = *outPtr;
     if (depth > kMaxDepth) {  // 防御：不允许把超深结构写爆栈
         out.append("null");
         return;
@@ -308,7 +342,7 @@ void DumpTo(const JsonValue& value, std::string* outPtr, std::size_t depth) {
     } else if (value.is_array()) {
         out.push_back('[');
         bool first = true;
-        for (const auto& item : *value.as_array()) {
+        for (const auto &item : *value.as_array()) {
             if (!first) out.push_back(',');
             first = false;
             DumpTo(item, &out, depth + 1);
@@ -317,7 +351,7 @@ void DumpTo(const JsonValue& value, std::string* outPtr, std::size_t depth) {
     } else {
         out.push_back('{');
         bool first = true;
-        for (const auto& [key, item] : *value.as_object()) {
+        for (const auto &[key, item] : *value.as_object()) {
             if (!first) out.push_back(',');
             first = false;
             AppendEscaped(&out, key);
@@ -331,63 +365,63 @@ void DumpTo(const JsonValue& value, std::string* outPtr, std::size_t depth) {
 }  // namespace
 
 bool JsonValue::as_bool(bool def) const {
-    const auto* value = std::get_if<bool>(&value_);
+    const auto *value = std::get_if<bool>(&value_);
     return value != nullptr ? *value : def;
 }
 
 double JsonValue::as_number(double def) const {
-    const auto* value = std::get_if<double>(&value_);
+    const auto *value = std::get_if<double>(&value_);
     return value != nullptr ? *value : def;
 }
 
 std::int64_t JsonValue::as_int64(std::int64_t def) const {
-    const auto* value = std::get_if<double>(&value_);
+    const auto *value = std::get_if<double>(&value_);
     if (value == nullptr || !std::isfinite(*value)) return def;
     if (*value < -9.0e18 || *value > 9.0e18) return def;
     return static_cast<std::int64_t>(*value);
 }
 
-const std::string* JsonValue::as_string() const { return std::get_if<std::string>(&value_); }
+const std::string *JsonValue::as_string() const { return std::get_if<std::string>(&value_); }
 
-const JsonValue::Array* JsonValue::as_array() const { return std::get_if<Array>(&value_); }
+const JsonValue::Array *JsonValue::as_array() const { return std::get_if<Array>(&value_); }
 
-const JsonValue::Object* JsonValue::as_object() const { return std::get_if<Object>(&value_); }
+const JsonValue::Object *JsonValue::as_object() const { return std::get_if<Object>(&value_); }
 
-JsonValue::Array* JsonValue::as_array() { return std::get_if<Array>(&value_); }
+JsonValue::Array *JsonValue::as_array() { return std::get_if<Array>(&value_); }
 
-JsonValue::Object* JsonValue::as_object() { return std::get_if<Object>(&value_); }
+JsonValue::Object *JsonValue::as_object() { return std::get_if<Object>(&value_); }
 
-const JsonValue* JsonValue::Find(std::string_view key) const {
-    const auto* object = as_object();
+const JsonValue *JsonValue::Find(std::string_view key) const {
+    const auto *object = as_object();
     if (object == nullptr) return nullptr;
     const auto it = object->find(key);
     return it == object->end() ? nullptr : &it->second;
 }
 
-const JsonValue& JsonValue::At(std::string_view key) const {
+const JsonValue &JsonValue::At(std::string_view key) const {
     static const JsonValue kNull;
-    const JsonValue* value = Find(key);
+    const JsonValue *value = Find(key);
     return value != nullptr ? *value : kNull;
 }
 
 std::string JsonValue::GetString(std::string_view key, std::string_view def) const {
-    const JsonValue* value = Find(key);
+    const JsonValue *value = Find(key);
     if (value == nullptr) return std::string(def);
-    const std::string* text = value->as_string();
+    const std::string *text = value->as_string();
     return text != nullptr ? *text : std::string(def);
 }
 
 bool JsonValue::GetBool(std::string_view key, bool def) const {
-    const JsonValue* value = Find(key);
+    const JsonValue *value = Find(key);
     return value != nullptr ? value->as_bool(def) : def;
 }
 
 std::int64_t JsonValue::GetInt64(std::string_view key, std::int64_t def) const {
-    const JsonValue* value = Find(key);
+    const JsonValue *value = Find(key);
     return value != nullptr ? value->as_int64(def) : def;
 }
 
-JsonValue& JsonValue::Set(std::string key, JsonValue value) {
+JsonValue &JsonValue::Set(std::string key, JsonValue value) {
     if (!is_object()) value_ = Object{};
     std::get<Object>(value_).insert_or_assign(std::move(key), std::move(value));
     return *this;

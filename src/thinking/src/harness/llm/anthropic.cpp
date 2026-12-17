@@ -1,30 +1,29 @@
 #include "harness/llm/anthropic.h"
 
 #include "harness/llm/json_get.h"
-
 #include "simdjson.h"
 
 namespace harness::llm {
 
 namespace {
-simdjson::dom::parser& Parser() {
+simdjson::dom::parser &Parser() {
     // 每线程一个 parser：多会话/多 Worker 线程并发流式解析互不共享
     //（simdjson DOM parser 非线程安全；同线程多次 OnFrame 串行复用安全）。
     thread_local simdjson::dom::parser p;
     return p;
 }
 // prompt-cache 用量（Anthropic usage）：命中 read / 写入 creation / 1h TTL 桶；缺失字段安全归零。
-void FillCacheUsage(simdjson::dom::element usage, StreamEvent* ePtr) {
-    auto& e = *ePtr;
+void FillCacheUsage(simdjson::dom::element usage, StreamEvent *ePtr) {
+    auto &e = *ePtr;
     e.cacheReadTokens = GetInt(usage, "cache_read_input_tokens");
     e.cacheWriteTokens = GetInt(usage, "cache_creation_input_tokens");
     e.cacheWrite1hTokens = GetIntAt(usage, "cache_creation", "ephemeral_1h_input_tokens");
 }
 }  // namespace
 
-void AnthropicAdapter::OnFrame(const SseFrame& frame, std::vector<StreamEvent>* outPtr) {
-    auto& out = *outPtr;
-    const std::string& ev = frame.event;
+void AnthropicAdapter::OnFrame(const SseFrame &frame, std::vector<StreamEvent> *outPtr) {
+    auto &out = *outPtr;
+    const std::string &ev = frame.event;
     if (ev == "ping") return;
     if (frame.data == "[DONE]") {  // 兼容 OpenAI 终止符
         terminal_ = true;
@@ -46,7 +45,8 @@ void AnthropicAdapter::OnFrame(const SseFrame& frame, std::vector<StreamEvent>* 
         StreamEvent e;
         e.type = StreamEventType::Error;
         e.errorType = "provider";
-        e.errorBody = frame.data;  // 错误帧 data 原文（不受 includeRaw 门控：韧性层据此解析 provider 业务码）
+        e.errorBody =
+            frame.data;  // 错误帧 data 原文（不受 includeRaw 门控：韧性层据此解析 provider 业务码）
         if (include_raw_) e.raw = frame.data;
         auto doc = Parser().parse(frame.data.data(), frame.data.size());
         simdjson::dom::element err;

@@ -12,7 +12,7 @@
 namespace steer::boundary::qt {
 
 template <typename T, typename... Args>
-[[nodiscard]] T* createQt(Args&&... args) {
+[[nodiscard]] T *createQt(Args &&...args) {
     return new T(std::forward<Args>(args)...);
 }
 

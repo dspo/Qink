@@ -2,8 +2,6 @@
 // 纯控制台进程、零依赖（ThinkingChannel.h 为 Qt 无关核心）。逐条 PASS/FAIL，
 // 退出码非 0 即失败。验证：./build/thinking_channel_test；也注册进 ctest
 //（ctest -R thinking_channel）。
-#include "ThinkingChannel.h"
-
 #include <atomic>
 #include <cstdio>
 #include <string>
@@ -11,14 +9,16 @@
 #include <utility>
 #include <vector>
 
+#include "ThinkingChannel.h"
+
 using steer::thinking::FrameBuffer;
 using steer::thinking::kEventQueueCap;
 using steer::thinking::LinkEvent;
-using steer::thinking::SnapshotEntry;
 using steer::thinking::SnapshotEntriesOf;
+using steer::thinking::SnapshotEntry;
 
 static int g_fail = 0;
-static void Check(bool cond, const char* name) {
+static void Check(bool cond, const char *name) {
     std::printf("%s %s\n", cond ? "PASS" : "FAIL", name);
     if (!cond) ++g_fail;
 }
@@ -31,9 +31,8 @@ int main() {
         fb.Push("message_update", "llo", "{\"delta\":\"llo\"}");
         fb.Push("agent_end", "", "{}");
         auto out = fb.DrainCoalesced();
-        bool ok = out.size() == 2 && out[0].type == "message_update" &&
-                  out[0].text == "Hello" && out[0].payload.find("Hello") != std::string::npos &&
-                  out[1].type == "agent_end";
+        bool ok = out.size() == 2 && out[0].type == "message_update" && out[0].text == "Hello" &&
+                  out[0].payload.find("Hello") != std::string::npos && out[1].type == "agent_end";
         Check(ok, "coalesce.consecutive_deltas_merge");
         Check(fb.empty(), "coalesce.buffer_drained");
     }
@@ -55,33 +54,32 @@ int main() {
         FrameBuffer fb;
         fb.Push("message_update", "He said \"hi\"\n\ttab", "{}");
         auto out = fb.DrainCoalesced();
-        const std::string& p = out.empty() ? std::string() : out[0].payload;
+        const std::string &p = out.empty() ? std::string() : out[0].payload;
         Check(p.find("\\\"hi\\\"") != std::string::npos && p.find("\\n\\t") != std::string::npos,
               "coalesce.json_escape");
     }
     // ④ 背压：溢出丢 delta 保状态事件 + 计数
     {
         FrameBuffer fb;
-        for (std::size_t i = 0; i < kEventQueueCap + 50; ++i)
-            fb.Push("message_update", "d", "{}");
+        for (std::size_t i = 0; i < kEventQueueCap + 50; ++i) fb.Push("message_update", "d", "{}");
         fb.Push("message_end", "", "{}");  // 状态事件在帽下照常入队
         auto out = fb.DrainCoalesced();
         Check(out.size() <= kEventQueueCap, "backpressure.cap_held");
         Check(fb.dropped() >= 50, "backpressure.dropped_counted");
         bool state_kept = false;
-        for (const auto& e : out)
+        for (const auto &e : out)
             if (e.type == "message_end") state_kept = true;
         Check(state_kept, "backpressure.state_event_kept");
     }
     // ⑤ 背压：全状态事件（无 delta 可丢）→ 丢最旧硬保帽
     {
         FrameBuffer fb;
-        for (std::size_t i = 0; i < kEventQueueCap + 3; ++i)
-            fb.Push("turn_start", "", "{}");
+        for (std::size_t i = 0; i < kEventQueueCap + 3; ++i) fb.Push("turn_start", "", "{}");
         auto out = fb.DrainCoalesced();
         Check(out.size() == kEventQueueCap, "backpressure.hard_cap_drops_oldest");
         Check(fb.dropped() == 3, "backpressure.hard_cap_counted");
-        Check(out.front().type == "turn_start" && out.back().type == "turn_start", "backpressure.order_kept");
+        Check(out.front().type == "turn_start" && out.back().type == "turn_start",
+              "backpressure.order_kept");
     }
     // ⑥ 并发：双线程 Push（sink 多 worker 并发），总量守恒（帽内零丢）
     {
@@ -91,24 +89,24 @@ int main() {
             std::vector<std::thread> ts;
             for (int t = 0; t < kThreads; ++t)
                 ts.emplace_back([&fb] {
-                    for (int i = 0; i < kPer; ++i)
-                        fb.Push("message_update", "x", "{}");
+                    for (int i = 0; i < kPer; ++i) fb.Push("message_update", "x", "{}");
                 });
-            for (auto& t : ts) t.join();
+            for (auto &t : ts) t.join();
         }
         auto out = fb.DrainCoalesced();
         std::size_t text = 0;
-        for (const auto& e : out) text += e.text.size();
+        for (const auto &e : out) text += e.text.size();
         Check(text == static_cast<std::size_t>(kThreads * kPer) && fb.dropped() == 0,
               "mpsc.total_conserved");
     }
     // ⑦ snapshot：行序确定、空行剔除、rowSeq 连续、\r 容错
     {
-        const std::string jsonl = "{\"type\":\"session\",\"id\":\"s1\"}\n"
-                                  "\n"
-                                  "{\"type\":\"message\",\"id\":\"m1\"}\r\n"
-                                  "{\"type\":\"message\",\"id\":\"m2\"}\n"
-                                  "\n";
+        const std::string jsonl =
+            "{\"type\":\"session\",\"id\":\"s1\"}\n"
+            "\n"
+            "{\"type\":\"message\",\"id\":\"m1\"}\r\n"
+            "{\"type\":\"message\",\"id\":\"m2\"}\n"
+            "\n";
         auto out = SnapshotEntriesOf(jsonl);
         bool ok = out.size() == 3 && out[0].row_seq == 0 && out[1].row_seq == 1 &&
                   out[2].row_seq == 2 && out[0].line.find("s1") != std::string::npos &&

@@ -1,8 +1,9 @@
 #pragma once
 
+#include <QtQml/qqml.h>
+
 #include <QObject>
 #include <QString>
-#include <QtQml/qqml.h>
 
 // 会话页 → 外壳的通道（docs/pi-harness-decisions.md Q37）：一个 sheet 一座桥，
 // 与 SheetBridge（sheet 桥）并列注册进同一个 QWebChannel（对象名 shell）。

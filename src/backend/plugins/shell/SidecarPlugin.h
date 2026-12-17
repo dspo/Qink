@@ -1,8 +1,6 @@
 #pragma once
 
-#include "SidecarDeclarations.h"
-#include "SidecarProcess.h"
-#include "host/EventBus.h"
+#include <QtQml/qqml.h>
 
 #include <QHash>
 #include <QObject>
@@ -10,9 +8,11 @@
 #include <QString>
 #include <QStringList>
 #include <QVariantMap>
-#include <QtQml/qqml.h>
-
 #include <optional>
+
+#include "SidecarDeclarations.h"
+#include "SidecarProcess.h"
+#include "host/EventBus.h"
 
 class QQmlEngine;
 class QJSEngine;
@@ -112,4 +112,4 @@ private:
     QString m_lastError;
 };
 
-} // namespace steer::plugin
+}  // namespace steer::plugin

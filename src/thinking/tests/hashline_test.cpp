@@ -5,6 +5,8 @@
 // 的漂移与从未铸造区分 / CRLF+BOM+结尾换行保持 / 原子落盘）。
 #include "harness/edit/hashline.h"
 
+#include <unistd.h>  // mkdtemp
+
 #include <cstdio>
 #include <filesystem>
 #include <format>
@@ -15,13 +17,11 @@
 #include <string_view>
 #include <vector>
 
-#include <unistd.h>  // mkdtemp
-
 namespace fs = std::filesystem;
 using namespace harness::edit;
 
 static int g_fail = 0;
-static void Check(bool cond, const char* name) {
+static void Check(bool cond, const char *name) {
     std::printf("%s %s\n", cond ? "PASS" : "FAIL", name);
     if (!cond) ++g_fail;
 }
@@ -31,21 +31,21 @@ static std::string MakeTempDir() {
     std::string tmpl = (fs::temp_directory_path() / "hashline-test-XXXXXX").string();
     std::vector<char> buf(tmpl.begin(), tmpl.end());
     buf.push_back('\0');
-    const char* d = ::mkdtemp(buf.data());
+    const char *d = ::mkdtemp(buf.data());
     return d != nullptr ? std::string(d) : std::string();
 }
 
-static std::string ReadRaw(const std::string& path) {
+static std::string ReadRaw(const std::string &path) {
     std::ifstream f(path, std::ios::binary);
     return {std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>()};
 }
 
-static void WriteRaw(const std::string& path, std::string_view content) {
+static void WriteRaw(const std::string &path, std::string_view content) {
     std::ofstream f(path, std::ios::binary | std::ios::trunc);
     f.write(content.data(), static_cast<std::streamsize>(content.size()));
 }
 
-static bool IsSixUpperHex(const std::string& s) {
+static bool IsSixUpperHex(const std::string &s) {
     if (s.size() != 6) return false;
     for (const char c : s) {
         if (!((c >= '0' && c <= '9') || (c >= 'A' && c <= 'F'))) return false;
@@ -54,7 +54,7 @@ static bool IsSixUpperHex(const std::string& s) {
 }
 
 // patch 首个 section 的 tag 替换为给定 tag（构造 stale / fresh 用例）。
-static std::string Retag(std::string patch, const std::string& tag) {
+static std::string Retag(std::string patch, const std::string &tag) {
     const size_t b = patch.find('#');
     if (b == std::string::npos) return patch;
     size_t e = b;
@@ -81,7 +81,8 @@ int main() {
     // 关键契约：engine:fs read_file（getline 语义）形状与原始字节形状同 tag——
     // 结尾换行 / 结尾空行不漂移，Read 侧与 EditFile 侧必然一致。
     Check(Tag("a\nb") == Tag("a\nb\n"), "hashline.tag.terminator_insensitive");
-    Check(TagOfRawFile("a\nb\n\n") == TagOfRawFile("a\nb\n") && TagOfRawFile("a\nb\n\n") == Tag("a\nb"),
+    Check(TagOfRawFile("a\nb\n\n") == TagOfRawFile("a\nb\n") &&
+              TagOfRawFile("a\nb\n\n") == Tag("a\nb"),
           "hashline.tag.raw_projection_matches_read");
     Check(Tag("hello") == Tag("hello"), "hashline.tag.no_newline_stable");
 
@@ -100,7 +101,7 @@ int main() {
         Check(p.has_value() && p->files.size() == 1 && p->warnings.empty(),
               "hashline.parse.swap_range");
         if (p && !p->files.empty()) {
-            const Op& op = p->files[0].ops[0];
+            const Op &op = p->files[0].ops[0];
             Check(op.kind == Op::Kind::Swap && op.start == 2 && op.end == 3 &&
                       op.body.size() == 2 && op.body[0] == "x" && op.body[1] == "y",
                   "hashline.parse.swap_range_fields");
@@ -109,9 +110,10 @@ int main() {
         Check(q.has_value() && q->files[0].ops[0].start == 5 && q->files[0].ops[0].end == 5,
               "hashline.parse.swap_single");
         auto r = ParsePatch("[a.rs#1A2B3C]\nDEL 2.=4\nDEL 7");
-        Check(r.has_value() && r->files[0].ops.size() == 2 && r->files[0].ops[0].kind == Op::Kind::Del &&
-                  r->files[0].ops[0].start == 2 && r->files[0].ops[0].end == 4 &&
-                  r->files[0].ops[1].start == 7 && r->files[0].ops[1].end == 7,
+        Check(r.has_value() && r->files[0].ops.size() == 2 &&
+                  r->files[0].ops[0].kind == Op::Kind::Del && r->files[0].ops[0].start == 2 &&
+                  r->files[0].ops[0].end == 4 && r->files[0].ops[1].start == 7 &&
+                  r->files[0].ops[1].end == 7,
               "hashline.parse.del_range_and_single");
     }
     {
@@ -119,7 +121,7 @@ int main() {
             "[a.rs#1A2B3C]\nINS.PRE 2:\n+x\nINS.POST 3:\n+y\nINS.HEAD:\n+h\nINS.TAIL:\n+t");
         Check(p.has_value() && p->files[0].ops.size() == 4, "hashline.parse.ins_variants");
         if (p && p->files[0].ops.size() == 4) {
-            const auto& ops = p->files[0].ops;
+            const auto &ops = p->files[0].ops;
             Check(ops[0].pos == InsPos::Pre && ops[0].anchor_set && ops[0].anchor == 2 &&
                       ops[1].pos == InsPos::Post && ops[1].anchor == 3 && !ops[2].anchor_set &&
                       ops[2].pos == InsPos::Head && ops[3].pos == InsPos::Tail,
@@ -137,7 +139,8 @@ int main() {
         Check(q.has_value() && q->files[0].ops[0].body[0] == "    code",
               "hashline.parse.body_leading_ws");
         auto s = ParsePatch("[a.rs#1A2B3C]\nSWAP 1.=1:\n+a\n\n+b");
-        Check(s.has_value() && s->files[0].ops[0].body.size() == 3 && s->files[0].ops[0].body[1].empty(),
+        Check(s.has_value() && s->files[0].ops[0].body.size() == 3 &&
+                  s->files[0].ops[0].body[1].empty(),
               "hashline.parse.interior_blank");
     }
     {
@@ -164,7 +167,7 @@ int main() {
         auto p2 = ParsePatch("[a.rs#1A2B3C]\nSWAP 2..4:\n+x");
         auto p3 = ParsePatch("[a.rs#1A2B3C]\nSWAP 2 4:\n+x");
         auto p4 = ParsePatch("[a.rs#1A2B3C]\nSWAP 5-:\n+x");
-        auto rng = [](const auto& p) {
+        auto rng = [](const auto &p) {
             return p.has_value() && p->files[0].ops[0].start == 2 && p->files[0].ops[0].end == 4;
         };
         Check(rng(p1) && rng(p2) && rng(p3), "hashline.parse.lenient_separators");
@@ -173,14 +176,15 @@ int main() {
         auto dc = ParsePatch("[a.rs#1A2B3C]\nDEL 2.=4:");
         Check(dc.has_value() && dc->files[0].ops[0].end == 4, "hashline.parse.del_trailing_colon");
         auto es = ParsePatch("[a.rs#1A2B3C]\nSWAP 3.=5:");
-        Check(es.has_value() && es->files[0].ops[0].kind == Op::Kind::Del && es->warnings.size() == 1,
-              "hashline.parse.empty_swap_becomes_del");
+        Check(
+            es.has_value() && es->files[0].ops[0].kind == Op::Kind::Del && es->warnings.size() == 1,
+            "hashline.parse.empty_swap_becomes_del");
     }
     {
         // 具名错误面。
         auto bad_tag = ParsePatch("[a.rs#bad]\nDEL 1");
-        Check(!bad_tag.has_value() && bad_tag.error().message.find("snapshot tag") !=
-                                          std::string::npos,
+        Check(!bad_tag.has_value() &&
+                  bad_tag.error().message.find("snapshot tag") != std::string::npos,
               "hashline.parse.bad_tag_error");
         Check(!ParsePatch("[a.rs#1A2B3C]\nDEL 0").has_value(), "hashline.parse.zero_line_error");
         auto unk = ParsePatch("[a.rs#1A2B3C]\nFROB 1");
@@ -213,11 +217,11 @@ int main() {
 
     // ---- Apply：回前向 + 原始行号不漂移 ----
     {
-        auto r = Apply("A\nB\nC", {Op{.kind = Op::Kind::Swap, .start = 2, .end = 2,
-                                       .body = {"Y"}}});
+        auto r =
+            Apply("A\nB\nC", {Op{.kind = Op::Kind::Swap, .start = 2, .end = 2, .body = {"Y"}}});
         Check(r.has_value() && r->text == "A\nY\nC", "hashline.apply.swap_single");
-        auto g = Apply("A\nB\nC", {Op{.kind = Op::Kind::Swap, .start = 2, .end = 2,
-                                       .body = {"X", "Y", "Z"}}});
+        auto g = Apply("A\nB\nC",
+                       {Op{.kind = Op::Kind::Swap, .start = 2, .end = 2, .body = {"X", "Y", "Z"}}});
         Check(g.has_value() && g->text == "A\nX\nY\nZ\nC", "hashline.apply.swap_range_grows");
         auto d = Apply("A\nB\nC\nD", {Op{.kind = Op::Kind::Del, .start = 2, .end = 3}});
         Check(d.has_value() && d->text == "A\nD", "hashline.apply.del_range");
@@ -226,9 +230,15 @@ int main() {
         //  ins_pre_post_head_tail：锚引用原始文件，PRE 先于 POST（同锚稳定序）。
         const Op head{.kind = Op::Kind::Ins, .pos = InsPos::Head, .body = {"H"}};
         const Op tail{.kind = Op::Kind::Ins, .pos = InsPos::Tail, .body = {"T"}};
-        const Op pre{.kind = Op::Kind::Ins, .anchor_set = true, .anchor = 2, .pos = InsPos::Pre,
+        const Op pre{.kind = Op::Kind::Ins,
+                     .anchor_set = true,
+                     .anchor = 2,
+                     .pos = InsPos::Pre,
                      .body = {"PRE"}};
-        const Op post{.kind = Op::Kind::Ins, .anchor_set = true, .anchor = 2, .pos = InsPos::Post,
+        const Op post{.kind = Op::Kind::Ins,
+                      .anchor_set = true,
+                      .anchor = 2,
+                      .pos = InsPos::Post,
                       .body = {"POST"}};
         const std::vector<Op> ops = {head, tail, pre, post};
         auto r = Apply("A\nB\nC", ops);
@@ -237,10 +247,9 @@ int main() {
     }
     {
         // 多 hunk：行号均引用原始文件，回前向保证互不漂移。
-        auto r = Apply("A\nB\nC", {Op{.kind = Op::Kind::Swap, .start = 1, .end = 1,
-                                       .body = {"X"}},
-                                   Op{.kind = Op::Kind::Swap, .start = 3, .end = 3,
-                                      .body = {"Z"}}});
+        auto r =
+            Apply("A\nB\nC", {Op{.kind = Op::Kind::Swap, .start = 1, .end = 1, .body = {"X"}},
+                              Op{.kind = Op::Kind::Swap, .start = 3, .end = 3, .body = {"Z"}}});
         Check(r.has_value() && r->text == "X\nB\nZ", "hashline.apply.multi_hunk_original_lines");
         // 出身表：旧行 1(B) 保留。
         Check(r.has_value() && r->old_line_count == 3 && r->line_origin.size() == 3 &&
@@ -249,44 +258,49 @@ int main() {
     }
     {
         // 冲突拒绝：消费区间重叠 / 插入点落入消费区间 / 越界 / 空 INS 体。
-        auto ov = Apply("A\nB\nC\nD", {Op{.kind = Op::Kind::Swap, .start = 1, .end = 3,
-                                           .body = {"X"}},
-                                       Op{.kind = Op::Kind::Swap, .start = 2, .end = 4,
-                                          .body = {"Y"}}});
+        auto ov =
+            Apply("A\nB\nC\nD", {Op{.kind = Op::Kind::Swap, .start = 1, .end = 3, .body = {"X"}},
+                                 Op{.kind = Op::Kind::Swap, .start = 2, .end = 4, .body = {"Y"}}});
         Check(!ov.has_value(), "hashline.apply.overlap_rejected");
-        const Op in_pre{.kind = Op::Kind::Ins, .anchor_set = true, .anchor = 5, .pos = InsPos::Pre,
+        const Op in_pre{.kind = Op::Kind::Ins,
+                        .anchor_set = true,
+                        .anchor = 5,
+                        .pos = InsPos::Pre,
                         .body = {"X"}};
         const Op in_swap{.kind = Op::Kind::Swap, .start = 5, .end = 5, .body = {"Y"}};
         Check(!Apply("A\nB\nC\nD\nE", {in_pre, in_swap}).has_value(),
               "hashline.apply.ins_inside_swap_rejected");
-        const Op adj_post{.kind = Op::Kind::Ins, .anchor_set = true, .anchor = 5,
-                          .pos = InsPos::Post, .body = {"Z"}};
+        const Op adj_post{.kind = Op::Kind::Ins,
+                          .anchor_set = true,
+                          .anchor = 5,
+                          .pos = InsPos::Post,
+                          .body = {"Z"}};
         auto adj = Apply("A\nB\nC\nD\nE", {adj_post, in_swap});
         Check(adj.has_value() && adj->text == "A\nB\nC\nD\nY\nZ",
               "hashline.apply.ins_post_adjacent_ok");
-        auto oob = Apply("A\nB", {Op{.kind = Op::Kind::Swap, .start = 1, .end = 99,
-                                      .body = {"X"}}});
+        auto oob =
+            Apply("A\nB", {Op{.kind = Op::Kind::Swap, .start = 1, .end = 99, .body = {"X"}}});
         Check(!oob.has_value(), "hashline.apply.out_of_bounds");
-        const Op empty_ins{.kind = Op::Kind::Ins, .anchor_set = true, .anchor = 1,
-                           .pos = InsPos::Pre, .body = {}};
+        const Op empty_ins{
+            .kind = Op::Kind::Ins, .anchor_set = true, .anchor = 1, .pos = InsPos::Pre, .body = {}};
         Check(!Apply("A", {empty_ins}).has_value(), "hashline.apply.empty_ins_rejected");
     }
     {
         // 边界回声修剪：复读上下文行被剪；结构性 opener 保留；体不剪空。
-        auto below = Apply("A\nB\nC", {Op{.kind = Op::Kind::Swap, .start = 2, .end = 2,
-                                           .body = {"NEW", "C"}}});
+        auto below = Apply(
+            "A\nB\nC", {Op{.kind = Op::Kind::Swap, .start = 2, .end = 2, .body = {"NEW", "C"}}});
         Check(below.has_value() && below->text == "A\nNEW\nC",
               "hashline.apply.repair_drops_below_echo");
-        auto above = Apply("A\nB\nC", {Op{.kind = Op::Kind::Swap, .start = 2, .end = 2,
-                                           .body = {"A", "NEW"}}});
+        auto above = Apply(
+            "A\nB\nC", {Op{.kind = Op::Kind::Swap, .start = 2, .end = 2, .body = {"A", "NEW"}}});
         Check(above.has_value() && above->text == "A\nNEW\nC",
               "hashline.apply.repair_drops_above_echo");
-        auto keep = Apply("A\nB\n{", {Op{.kind = Op::Kind::Swap, .start = 2, .end = 2,
-                                          .body = {"{"}}});
+        auto keep =
+            Apply("A\nB\n{", {Op{.kind = Op::Kind::Swap, .start = 2, .end = 2, .body = {"{"}}});
         Check(keep.has_value() && keep->text == "A\n{\n{",
               "hashline.apply.repair_keeps_unbalanced");
-        auto never = Apply("A\nB\n}\n", {Op{.kind = Op::Kind::Swap, .start = 2, .end = 2,
-                                             .body = {"}", "}"}}});
+        auto never = Apply("A\nB\n}\n",
+                           {Op{.kind = Op::Kind::Swap, .start = 2, .end = 2, .body = {"}", "}"}}});
         Check(never.has_value() && never->text == "A\n}\n}",
               "hashline.apply.repair_never_empties_body");
     }
@@ -322,15 +336,15 @@ int main() {
     RecordMintedTag(live_tag);                       // hash() 绑定侧会在铸造时登记
 
     // fresh patch：SWAP 2（行号引用原始文件），成功 → 落盘 + 新 tag + diff。
-    const std::string patch =
-        std::format("[{}#{}]\nSWAP 2.=2:\n+found you", path, live_tag);
+    const std::string patch = std::format("[{}#{}]\nSWAP 2.=2:\n+found you", path, live_tag);
     auto r = EditFile(path, patch);
     Check(r.has_value(), "hashline.edit.fresh_ok");
     if (r) {
         Check(IsSixUpperHex(r->new_tag), "hashline.edit.new_tag_shape");
         Check(r->new_tag == TagOfRawFile(ReadRaw(path)), "hashline.edit.new_tag_matches_disk");
         Check(ReadRaw(path) == "hello world\nfound you\nbye\n", "hashline.edit.disk_content");
-        Check(r->diff.find("@@") != std::string::npos && r->diff.find("-find me here") != std::string::npos &&
+        Check(r->diff.find("@@") != std::string::npos &&
+                  r->diff.find("-find me here") != std::string::npos &&
                   r->diff.find("+found you") != std::string::npos,
               "hashline.edit.diff_rows");
         Check(r->warnings.empty(), "hashline.edit.no_warnings");
@@ -338,7 +352,8 @@ int main() {
 
     // stale：引用旧 tag → 拒绝且不动盘（「漂移」措辞，tag 已在册）。
     auto stale = EditFile(path, Retag(patch, live_tag));
-    Check(!stale.has_value() && stale.error().find("stale tag, re-read the file") != std::string::npos &&
+    Check(!stale.has_value() &&
+              stale.error().find("stale tag, re-read the file") != std::string::npos &&
               stale.error().find("changed between read and edit") != std::string::npos,
           "hashline.edit.stale_drifted");
     Check(ReadRaw(path) == "hello world\nfound you\nbye\n", "hashline.edit.stale_no_write");
@@ -352,29 +367,32 @@ int main() {
     auto bad = EditFile(path, "DEL 1");
     Check(!bad.has_value() && bad.error().find("no [PATH#TAG] section") != std::string::npos,
           "hashline.edit.no_section");
-    auto oob = EditFile(path, std::format("[{}#{}]\nSWAP 9.=9:\n+x", path, TagOfRawFile(ReadRaw(path))));
+    auto oob =
+        EditFile(path, std::format("[{}#{}]\nSWAP 9.=9:\n+x", path, TagOfRawFile(ReadRaw(path))));
     Check(!oob.has_value() && oob.error().find("out of bounds") != std::string::npos,
           "hashline.edit.range_oob");
 
     // CRLF + BOM + 结尾换行保持：最小内容增量。
     const std::string crlf_path = (fs::path(dir) / "crlf.txt").string();
-    WriteRaw(crlf_path, "\xEF\xBB\xBF" "first\r\nsecond\r\n");
+    WriteRaw(crlf_path,
+             "\xEF\xBB\xBF"
+             "first\r\nsecond\r\n");
     const std::string crlf_tag = TagOfRawFile(ReadRaw(crlf_path));
-    auto crlf_edit = EditFile(crlf_path,
-                              std::format("[{}#{}]\nDEL 2", crlf_path, crlf_tag));
+    auto crlf_edit = EditFile(crlf_path, std::format("[{}#{}]\nDEL 2", crlf_path, crlf_tag));
     Check(crlf_edit.has_value(), "hashline.edit.crlf_ok");
-    Check(ReadRaw(crlf_path) == "\xEF\xBB\xBF" "first\r\n", "hashline.edit.crlf_bom_preserved");
+    Check(ReadRaw(crlf_path) ==
+              "\xEF\xBB\xBF"
+              "first\r\n",
+          "hashline.edit.crlf_bom_preserved");
     if (crlf_edit) {
-        Check(TagOfRawFile(ReadRaw(crlf_path)) == crlf_edit->new_tag,
-              "hashline.edit.crlf_new_tag");
+        Check(TagOfRawFile(ReadRaw(crlf_path)) == crlf_edit->new_tag, "hashline.edit.crlf_new_tag");
     }
 
     // 无结尾换行的文件保持无结尾换行。
     const std::string nonl_path = (fs::path(dir) / "nonl.txt").string();
     WriteRaw(nonl_path, "x\ny");
-    auto nonl_edit = EditFile(nonl_path,
-                              std::format("[{}#{}]\nINS.TAIL:\n+z", nonl_path,
-                                          TagOfRawFile(ReadRaw(nonl_path))));
+    auto nonl_edit = EditFile(nonl_path, std::format("[{}#{}]\nINS.TAIL:\n+z", nonl_path,
+                                                     TagOfRawFile(ReadRaw(nonl_path))));
     Check(nonl_edit.has_value() && ReadRaw(nonl_path) == "x\ny\nz",
           "hashline.edit.no_trailing_newline_preserved");
 
@@ -382,25 +400,23 @@ int main() {
     const std::string multi_path = (fs::path(dir) / "multi.txt").string();
     WriteRaw(multi_path, "1\n2\n3\n4\n5");
     const std::string multi_tag = TagOfRawFile(ReadRaw(multi_path));
-    auto multi_edit = EditFile(multi_path,
-                               std::format("[{}#{}]\nSWAP 1.=1:\n+one\nDEL 4\nINS.POST 2:\n+2b",
-                                           multi_path, multi_tag));
+    auto multi_edit = EditFile(
+        multi_path,
+        std::format("[{}#{}]\nSWAP 1.=1:\n+one\nDEL 4\nINS.POST 2:\n+2b", multi_path, multi_tag));
     Check(multi_edit.has_value() && ReadRaw(multi_path) == "one\n2\n2b\n3\n5",
           "hashline.edit.multi_hunk");
 
     // 体行容错经 EditFile 生效：裸体行收编 + 警告透传。
     const std::string bare_path = (fs::path(dir) / "bare.txt").string();
     WriteRaw(bare_path, "a\nb\nc");
-    auto bare_edit = EditFile(bare_path,
-                              std::format("[{}#{}]\nSWAP 2.=2:\n+X\n}}", bare_path,
-                                          TagOfRawFile(ReadRaw(bare_path))));
+    auto bare_edit = EditFile(bare_path, std::format("[{}#{}]\nSWAP 2.=2:\n+X\n}}", bare_path,
+                                                     TagOfRawFile(ReadRaw(bare_path))));
     Check(bare_edit.has_value() && ReadRaw(bare_path) == "a\nX\n}\nc" &&
               bare_edit->warnings.size() == 1,
           "hashline.edit.bare_body_warning_passthrough");
 
     // 缺文件错误面。
-    Check(!EditFile((fs::path(dir) / "nope.txt").string(),
-                    "[x#ABCDEF]\nDEL 1").has_value(),
+    Check(!EditFile((fs::path(dir) / "nope.txt").string(), "[x#ABCDEF]\nDEL 1").has_value(),
           "hashline.edit.missing_file");
 
     // 清理临时目录（失败留痕，不静默）。

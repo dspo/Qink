@@ -6,22 +6,18 @@
 
 namespace TerminalUx {
 
-bool PasteGuard::containsPasteEnd(const std::string &text)
-{
+bool PasteGuard::containsPasteEnd(const std::string &text) {
     return text.find("\x1b[201~") != std::string::npos;
 }
 
-std::string PasteGuard::withoutLastBreak(const std::string &text)
-{
-    if (text.size() >= 2 && text.ends_with("\r\n"))
-        return text.substr(0, text.size() - 2);
+std::string PasteGuard::withoutLastBreak(const std::string &text) {
+    if (text.size() >= 2 && text.ends_with("\r\n")) return text.substr(0, text.size() - 2);
     if (!text.empty() && (text.back() == '\n' || text.back() == '\r'))
         return text.substr(0, text.size() - 1);
     return text;
 }
 
-PasteJudge PasteGuard::judge(const std::string &text, bool bracketed)
-{
+PasteJudge PasteGuard::judge(const std::string &text, bool bracketed) {
     PasteJudge out;
     if (containsPasteEnd(text)) {
         out.decision = PasteJudge::Decision::Ask;
@@ -59,8 +55,7 @@ PasteJudge PasteGuard::judge(const std::string &text, bool bracketed)
 
 namespace {
 
-void appendUtf8(std::string *out, uint32_t cp)
-{
+void appendUtf8(std::string *out, uint32_t cp) {
     if (cp < 0x80) {
         out->push_back(char(cp));
     } else if (cp < 0x800) {
@@ -78,10 +73,9 @@ void appendUtf8(std::string *out, uint32_t cp)
     }
 }
 
-} // namespace
+}  // namespace
 
-PastePreview PasteGuard::preview(const std::string &text)
-{
+PastePreview PasteGuard::preview(const std::string &text) {
     PastePreview out;
     out.codePointEnd = "\xE2\x80\xA6";
     const std::string body = withoutLastBreak(text);
@@ -90,11 +84,9 @@ PastePreview PasteGuard::preview(const std::string &text)
     while (true) {
         const size_t nl = body.find('\n', pos);
         std::string line = body.substr(pos, nl == std::string::npos ? std::string::npos : nl - pos);
-        if (!line.empty() && line.back() == '\r')
-            line.pop_back();
+        if (!line.empty() && line.back() == '\r') line.pop_back();
         all.push_back(std::move(line));
-        if (nl == std::string::npos)
-            break;
+        if (nl == std::string::npos) break;
         pos = nl + 1;
     }
     out.totalLines = all.size();
@@ -110,9 +102,16 @@ PastePreview PasteGuard::preview(const std::string &text)
             const unsigned char c = static_cast<unsigned char>(raw[p]);
             uint32_t cp = c;
             size_t len = 1;
-            if ((c & 0xE0) == 0xC0 && p + 1 < raw.size()) { cp = c & 0x1F; len = 2; }
-            else if ((c & 0xF0) == 0xE0 && p + 2 < raw.size()) { cp = c & 0x0F; len = 3; }
-            else if ((c & 0xF8) == 0xF0 && p + 3 < raw.size()) { cp = c & 0x07; len = 4; }
+            if ((c & 0xE0) == 0xC0 && p + 1 < raw.size()) {
+                cp = c & 0x1F;
+                len = 2;
+            } else if ((c & 0xF0) == 0xE0 && p + 2 < raw.size()) {
+                cp = c & 0x0F;
+                len = 3;
+            } else if ((c & 0xF8) == 0xF0 && p + 3 < raw.size()) {
+                cp = c & 0x07;
+                len = 4;
+            }
             for (size_t k = 1; k < len; ++k)
                 cp = (cp << 6) | (static_cast<unsigned char>(raw[p + k]) & 0x3F);
             p += len;
@@ -140,51 +139,39 @@ PastePreview PasteGuard::preview(const std::string &text)
     return out;
 }
 
-std::optional<std::string> FindBar::prefillQuery(const std::optional<std::string> &selected)
-{
-    if (!selected || selected->empty())
-        return std::nullopt;
+std::optional<std::string> FindBar::prefillQuery(const std::optional<std::string> &selected) {
+    if (!selected || selected->empty()) return std::nullopt;
     if (selected->find('\n') != std::string::npos || selected->find('\r') != std::string::npos)
         return std::nullopt;
-    if (selected->size() > 200)
-        return std::nullopt;
+    if (selected->size() > 200) return std::nullopt;
     return selected;
 }
 
-std::string FindBar::countText(const FindView *find)
-{
-    if (!find)
-        return {};
+std::string FindBar::countText(const FindView *find) {
+    if (!find) return {};
     const size_t shown = find->selected ? (*find->selected + 1) : 0;
     return std::to_string(shown) + "/" + std::to_string(find->total);
 }
 
-bool FindBar::openAllowed(bool altScreen, bool shift, bool primaryModifier)
-{
-    if (!primaryModifier)
-        return false;
+bool FindBar::openAllowed(bool altScreen, bool shift, bool primaryModifier) {
+    if (!primaryModifier) return false;
     return altScreen ? shift : true;
 }
 
-std::vector<ContextMenuItem> buildContextMenu(bool hasSelection)
-{
+std::vector<ContextMenuItem> buildContextMenu(bool hasSelection) {
     return {
-        { ContextAction::Copy, "copy", "Copy", hasSelection, false },
-        { ContextAction::Paste, "paste", "Paste", true, false },
-        { ContextAction::SelectAll, "select-all", "Select All", true, false },
-        { ContextAction::Find, "find", "Find", true, true },
-        { ContextAction::ClearScrollback, "clear", "Clear Scrollback", true, true },
+        {ContextAction::Copy, "copy", "Copy", hasSelection, false},
+        {ContextAction::Paste, "paste", "Paste", true, false},
+        {ContextAction::SelectAll, "select-all", "Select All", true, false},
+        {ContextAction::Find, "find", "Find", true, true},
+        {ContextAction::ClearScrollback, "clear", "Clear Scrollback", true, true},
     };
 }
 
-bool shouldShowContextMenu(bool mouseTracking, bool shift)
-{
-    return !mouseTracking || shift;
-}
+bool shouldShowContextMenu(bool mouseTracking, bool shift) { return !mouseTracking || shift; }
 
 ScrollbarGeometry scrollbarGeometry(const ScrollbarSnapshot &sb, double trackX, double trackY,
-    double trackWidth, double trackHeight)
-{
+                                    double trackWidth, double trackHeight) {
     ScrollbarGeometry g;
     g.trackX = trackX;
     g.trackY = trackY;
@@ -194,8 +181,7 @@ ScrollbarGeometry scrollbarGeometry(const ScrollbarSnapshot &sb, double trackX, 
     const uint64_t total = std::max<uint64_t>(sb.total, 1);
     const uint64_t len = std::min<uint64_t>(sb.len, total);
     g.visible = total > len;
-    if (!g.visible)
-        return g;
+    if (!g.visible) return g;
     const double ratio = double(len) / double(total);
     g.thumbHeight = std::clamp(ratio * g.trackHeight, kScrollbarMinThumb, g.trackHeight);
     const double maxOffset = double(std::max<uint64_t>(total - len, 1));
@@ -206,59 +192,47 @@ ScrollbarGeometry scrollbarGeometry(const ScrollbarSnapshot &sb, double trackX, 
     return g;
 }
 
-double scrollRowForPointer(const ScrollbarGeometry &geom, double pointerY)
-{
-    if (!geom.visible)
-        return 0.0;
+double scrollRowForPointer(const ScrollbarGeometry &geom, double pointerY) {
+    if (!geom.visible) return 0.0;
     const double travel = std::max(geom.trackHeight - geom.thumbHeight, 0.0);
-    const double frac = std::clamp((pointerY - geom.thumbHeight * 0.5) / std::max(travel, 1.0),
-        0.0, 1.0);
+    const double frac =
+        std::clamp((pointerY - geom.thumbHeight * 0.5) / std::max(travel, 1.0), 0.0, 1.0);
     return std::round(frac * geom.maxRow);
 }
 
-double scrollbarThumbY(const ScrollbarGeometry &geom, double offset, double y)
-{
+double scrollbarThumbY(const ScrollbarGeometry &geom, double offset, double y) {
     (void)geom;
     (void)offset;
     return y;
 }
 
-void CursorBlink::restart(uint64_t nowMs)
-{
+void CursorBlink::restart(uint64_t nowMs) {
     m_epochMs = nowMs;
     m_lastInputMs = nowMs;
     m_anchored = true;
 }
 
-bool CursorBlink::resting(uint64_t nowMs) const
-{
+bool CursorBlink::resting(uint64_t nowMs) const {
     return m_anchored && nowMs >= m_lastInputMs && nowMs - m_lastInputMs >= kIdleMs;
 }
 
-bool CursorBlink::isLit(uint64_t nowMs) const
-{
-    if (!m_anchored)
-        return true;
-    if (resting(nowMs))
-        return true;
+bool CursorBlink::isLit(uint64_t nowMs) const {
+    if (!m_anchored) return true;
+    if (resting(nowMs)) return true;
     const uint64_t elapsed = nowMs >= m_epochMs ? nowMs - m_epochMs : 0;
     return (elapsed / kHalfPeriodMs) % 2 == 0;
 }
 
-std::optional<uint64_t> CursorBlink::nextEdgeMs(uint64_t nowMs) const
-{
-    if (!m_anchored || resting(nowMs))
-        return std::nullopt;
+std::optional<uint64_t> CursorBlink::nextEdgeMs(uint64_t nowMs) const {
+    if (!m_anchored || resting(nowMs)) return std::nullopt;
     const uint64_t elapsed = nowMs >= m_epochMs ? nowMs - m_epochMs : 0;
     const uint64_t nextBoundary = m_epochMs + ((elapsed / kHalfPeriodMs) + 1) * kHalfPeriodMs;
     const uint64_t idleAt = m_lastInputMs + kIdleMs;
     return std::min(nextBoundary, idleAt);
 }
 
-std::string took(uint32_t ms)
-{
-    if (ms < 1000)
-        return std::to_string(ms) + " ms";
+std::string took(uint32_t ms) {
+    if (ms < 1000) return std::to_string(ms) + " ms";
     if (ms < 60000) {
         char buf[32];
         std::snprintf(buf, sizeof(buf), "%.1f s", double(ms) / 1000.0);
@@ -267,8 +241,7 @@ std::string took(uint32_t ms)
     return std::to_string(ms / 60000) + " min " + std::to_string((ms / 1000) % 60) + " s";
 }
 
-std::string markLabel(const CommandMark &mark)
-{
+std::string markLabel(const CommandMark &mark) {
     std::string out;
     if (mark.exit) {
         out = "Exit " + std::to_string(*mark.exit);
@@ -279,13 +252,10 @@ std::string markLabel(const CommandMark &mark)
     return out;
 }
 
-RgbColor markColor(const CommandMark &mark)
-{
-    if (mark.exit && *mark.exit == 0)
-        return { 0x2e, 0x9e, 0x5b };
-    if (mark.exit)
-        return { 0xd9, 0x38, 0x48 };
-    return { 0x8b, 0x8b, 0x91 };
+RgbColor markColor(const CommandMark &mark) {
+    if (mark.exit && *mark.exit == 0) return {0x2e, 0x9e, 0x5b};
+    if (mark.exit) return {0xd9, 0x38, 0x48};
+    return {0x8b, 0x8b, 0x91};
 }
 
-} // namespace TerminalUx
+}  // namespace TerminalUx

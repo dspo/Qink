@@ -1,15 +1,13 @@
 #include "harness/llm/openai.h"
 
 #include "harness/boundary/system.h"
-
 #include "harness/llm/json_get.h"
-
 #include "simdjson.h"
 
 namespace harness::llm {
 
 namespace {
-simdjson::dom::parser& Parser() {
+simdjson::dom::parser &Parser() {
     // 每线程一个 parser：多会话/多 Worker 线程并发流式解析互不共享
     //（simdjson DOM parser 非线程安全；同线程多次 OnFrame 串行复用安全）。
     thread_local simdjson::dom::parser p;
@@ -17,12 +15,12 @@ simdjson::dom::parser& Parser() {
 }
 // 自动前缀缓存命中数：chat 为 usage.prompt_tokens_details.cached_tokens，
 // Responses 为 usage.input_tokens_details.cached_tokens；缺失安全归零（无 cache-write 计数）。
-int64_t GetCachedTokens(simdjson::dom::element usage, const char* details_key) {
+int64_t GetCachedTokens(simdjson::dom::element usage, const char *details_key) {
     return GetIntAt(usage, details_key, "cached_tokens");
 }
 // 推理 token 用量：chat 为 usage.completion_tokens_details.reasoning_tokens，
 // Responses 为 usage.output_tokens_details.reasoning_tokens；缺失安全归零（outputTokens 的子集）。
-int64_t GetReasoningTokens(simdjson::dom::element usage, const char* details_key) {
+int64_t GetReasoningTokens(simdjson::dom::element usage, const char *details_key) {
     return GetIntAt(usage, details_key, "reasoning_tokens");
 }
 // OpenAI finish_reason / Responses incomplete_details.reason → Anthropic stop_reason 词汇
@@ -34,7 +32,8 @@ std::string MapStopReason(std::string_view reason) {
     if (reason == "content_filter" || reason == "refusal") return "refusal";
     return std::string(reason);
 }
-StreamEvent ErrorEvent(std::string msg, const std::string& raw, bool include_raw, const char* error_type) {
+StreamEvent ErrorEvent(std::string msg, const std::string &raw, bool include_raw,
+                       const char *error_type) {
     StreamEvent e;
     e.type = StreamEventType::Error;
     e.error = std::move(msg);
@@ -47,9 +46,9 @@ StreamEvent ErrorEvent(std::string msg, const std::string& raw, bool include_raw
 
 // ---- OpenAI Chat Completions ----
 
-void OpenAIChatAdapter::CloseToolCalls(std::vector<StreamEvent>* outPtr) {
-    auto& out = *outPtr;
-    for (auto& [idx, st] : tools_) {
+void OpenAIChatAdapter::CloseToolCalls(std::vector<StreamEvent> *outPtr) {
+    auto &out = *outPtr;
+    for (auto &[idx, st] : tools_) {
         if (!st.started) {
             if (st.pending.empty()) continue;  // 从未见到 id/name/参数：无内容可上报
             // 非合规网关：只给了参数碎片。仍以空 id/name 开块，参数不静默丢弃。
@@ -72,8 +71,8 @@ void OpenAIChatAdapter::CloseToolCalls(std::vector<StreamEvent>* outPtr) {
     tools_.clear();
 }
 
-void OpenAIChatAdapter::OnFrame(const SseFrame& frame, std::vector<StreamEvent>* outPtr) {
-    auto& out = *outPtr;
+void OpenAIChatAdapter::OnFrame(const SseFrame &frame, std::vector<StreamEvent> *outPtr) {
+    auto &out = *outPtr;
     if (frame.data.empty()) return;  // 空帧 / keepalive，跳过
     if (frame.data == "[DONE]") {
         terminal_ = true;
@@ -86,8 +85,9 @@ void OpenAIChatAdapter::OnFrame(const SseFrame& frame, std::vector<StreamEvent>*
     }
     auto doc = Parser().parse(frame.data.data(), frame.data.size());
     if (doc.error()) {
-        out.push_back(ErrorEvent(std::string("sse json parse: ") + simdjson::error_message(doc.error()),
-                                 frame.data, include_raw_, "protocol"));
+        out.push_back(
+            ErrorEvent(std::string("sse json parse: ") + simdjson::error_message(doc.error()),
+                       frame.data, include_raw_, "protocol"));
         return;
     }
     simdjson::dom::element d = doc.value();
@@ -143,7 +143,7 @@ void OpenAIChatAdapter::OnFrame(const SseFrame& frame, std::vector<StreamEvent>*
     if (GetChild(choice, "delta", delta) && delta.is_object()) {
         // thinking 方言（DeepSeek/llama.cpp 等 OpenAI 兼容端点）：优先 reasoning_content，
         // 退化 reasoning —— 取首个非空字段，避免同一份思考被重复上报。
-        for (const char* key : {"reasoning_content", "reasoning"}) {
+        for (const char *key : {"reasoning_content", "reasoning"}) {
             std::string thinking = GetStr(delta, key);
             if (thinking.empty()) continue;
             StreamEvent e;
@@ -181,8 +181,10 @@ void OpenAIChatAdapter::OnFrame(const SseFrame& frame, std::vector<StreamEvent>*
             for (simdjson::dom::element tc : calls) {
                 int idx = static_cast<int>(GetInt(tc, "index"));
                 auto [it, fresh] = tools_.try_emplace(idx);
-                ToolState& st = it->second;
-                if (fresh) st.content_index = idx;  // 工具 index 即块身份（与 Anthropic block index 同角色）
+                ToolState &st = it->second;
+                if (fresh)
+                    st.content_index =
+                        idx;  // 工具 index 即块身份（与 Anthropic block index 同角色）
                 // id/name 只在首片出现；后至实现（非合规）也接受（start 前暂存参数）。
                 std::string id = GetStr(tc, "id");
                 if (!id.empty()) st.id = std::move(id);
@@ -244,9 +246,9 @@ void OpenAIChatAdapter::OnFrame(const SseFrame& frame, std::vector<StreamEvent>*
 
 // ---- OpenAI Responses ----
 
-void OpenAIResponsesAdapter::CloseToolCalls(std::vector<StreamEvent>* outPtr) {
-    auto& out = *outPtr;
-    for (auto& [idx, st] : tools_) {
+void OpenAIResponsesAdapter::CloseToolCalls(std::vector<StreamEvent> *outPtr) {
+    auto &out = *outPtr;
+    for (auto &[idx, st] : tools_) {
         StreamEvent end;
         end.type = StreamEventType::ToolCallEnd;
         end.contentIndex = st.content_index;
@@ -255,8 +257,8 @@ void OpenAIResponsesAdapter::CloseToolCalls(std::vector<StreamEvent>* outPtr) {
     tools_.clear();
 }
 
-void OpenAIResponsesAdapter::OnFrame(const SseFrame& frame, std::vector<StreamEvent>* outPtr) {
-    auto& out = *outPtr;
+void OpenAIResponsesAdapter::OnFrame(const SseFrame &frame, std::vector<StreamEvent> *outPtr) {
+    auto &out = *outPtr;
     if (frame.data.empty()) return;  // 空帧 / keepalive，跳过
     if (frame.data == "[DONE]") {    // Responses 本无此终止符；网关可能补一层兼容
         terminal_ = true;
@@ -269,8 +271,9 @@ void OpenAIResponsesAdapter::OnFrame(const SseFrame& frame, std::vector<StreamEv
     }
     auto doc = Parser().parse(frame.data.data(), frame.data.size());
     if (doc.error()) {
-        out.push_back(ErrorEvent(std::string("sse json parse: ") + simdjson::error_message(doc.error()),
-                                 frame.data, include_raw_, "protocol"));
+        out.push_back(
+            ErrorEvent(std::string("sse json parse: ") + simdjson::error_message(doc.error()),
+                       frame.data, include_raw_, "protocol"));
         return;
     }
     simdjson::dom::element d = doc.value();
@@ -307,7 +310,8 @@ void OpenAIResponsesAdapter::OnFrame(const SseFrame& frame, std::vector<StreamEv
         e.text = GetStr(d, "delta");
         if (include_raw_) e.raw = frame.data;
         out.push_back(std::move(e));
-    } else if (ev == "response.reasoning_summary_text.delta" || ev == "response.reasoning_text.delta") {
+    } else if (ev == "response.reasoning_summary_text.delta" ||
+               ev == "response.reasoning_text.delta") {
         StreamEvent e;
         e.type = StreamEventType::ThinkingDelta;
         e.contentIndex = static_cast<int>(GetInt(d, "output_index"));
@@ -329,7 +333,7 @@ void OpenAIResponsesAdapter::OnFrame(const SseFrame& frame, std::vector<StreamEv
         int idx = static_cast<int>(GetInt(d, "output_index"));
         auto [it, fresh] = tools_.try_emplace(idx);
         if (!fresh) return;  // 重复 added 帧：块已开，忽略
-        ToolState& st = it->second;
+        ToolState &st = it->second;
         st.content_index = idx;
         saw_tool_call_ = true;
         StreamEvent start;
@@ -412,9 +416,8 @@ void OpenAIResponsesAdapter::OnFrame(const SseFrame& frame, std::vector<StreamEv
             simdjson::dom::element output;
             if (GetChild(response, "output", output) && output.is_array()) {
                 std::string state_json;
-                const auto minified = boundary::invokeCatching([&output] {
-                    return simdjson::minify(output);
-                });
+                const auto minified =
+                    boundary::invokeCatching([&output] { return simdjson::minify(output); });
                 if (minified) state_json = *minified;
                 if (!state_json.empty()) {
                     StreamEvent state;
@@ -437,7 +440,8 @@ void OpenAIResponsesAdapter::OnFrame(const SseFrame& frame, std::vector<StreamEv
                 usage.reasoningTokens = GetReasoningTokens(usage_el, "output_tokens_details");
             }
         }
-        std::string incomplete = has_response ? GetStrAt(response, "incomplete_details", "reason") : "";
+        std::string incomplete =
+            has_response ? GetStrAt(response, "incomplete_details", "reason") : "";
         if (!incomplete.empty()) {
             usage.stopReason = MapStopReason(incomplete);
         } else if (saw_tool_call_) {

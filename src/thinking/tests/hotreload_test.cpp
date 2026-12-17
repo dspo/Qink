@@ -11,9 +11,6 @@
 //  ⑤ 重复稳定性（回收 5x / 热更新 5x）
 //  ⑥ 内联默认路径不受影响；内联模式热更新可用
 //  ⑦ 干净停机：Debug 下 JS_FreeRuntime 的 gc_obj_list 断言 = 无泄漏硬验收
-#include "harness/harness.h"
-#include "harness/worker_pool.h"
-
 #include <unistd.h>
 
 #include <chrono>
@@ -26,24 +23,27 @@
 #include <system_error>
 #include <thread>
 
+#include "harness/harness.h"
+#include "harness/worker_pool.h"
+
 namespace fs = std::filesystem;
 using namespace harness;
 
 static int g_fail = 0;
 static fs::path g_dir;
 
-static void Check(bool cond, const char* name) {
+static void Check(bool cond, const char *name) {
     std::printf("%s %s\n", cond ? "PASS" : "FAIL", name);
     if (!cond) ++g_fail;
 }
 
-static bool WriteFile(const fs::path& path, std::string_view text) {
+static bool WriteFile(const fs::path &path, std::string_view text) {
     std::ofstream f(path, std::ios::binary | std::ios::trunc);
     f.write(text.data(), static_cast<std::streamsize>(text.size()));
     return static_cast<bool>(f);
 }
 
-static bool WaitForFile(const fs::path& path, std::chrono::milliseconds timeout) {
+static bool WaitForFile(const fs::path &path, std::chrono::milliseconds timeout) {
     const auto deadline = std::chrono::steady_clock::now() + timeout;
     while (std::chrono::steady_clock::now() < deadline) {
         std::error_code ec;
@@ -54,20 +54,20 @@ static bool WaitForFile(const fs::path& path, std::chrono::milliseconds timeout)
     return fs::exists(path, ec);
 }
 
-static bool HasEvent(const RunResult& r, const std::string& type, const std::string& substr) {
-    for (const auto& [t, p] : r.events)
+static bool HasEvent(const RunResult &r, const std::string &type, const std::string &substr) {
+    for (const auto &[t, p] : r.events)
         if (t == type && p.find(substr) != std::string::npos) return true;
     return false;
 }
 
-static std::string EventPayload(const RunResult& r, const std::string& type) {
-    for (const auto& [t, p] : r.events)
+static std::string EventPayload(const RunResult &r, const std::string &type) {
+    for (const auto &[t, p] : r.events)
         if (t == type) return p;
     return {};
 }
 
 // JS 字符串字面量（fixture 路径只含 ASCII；仍转义 \ 与 " 以防临时目录特殊字符）。
-static std::string JsStr(const std::string& s) {
+static std::string JsStr(const std::string &s) {
     std::string out = "\"";
     for (const char c : s) {
         if (c == '\\' || c == '"') out.push_back('\\');
@@ -78,7 +78,7 @@ static std::string JsStr(const std::string& s) {
 }
 
 // 找一个哈希到指定 Worker 的 session id（钉住亲和路由）。
-static std::string PinTo(const WorkerPool& pool, std::size_t index, const std::string& prefix) {
+static std::string PinTo(const WorkerPool &pool, std::size_t index, const std::string &prefix) {
     for (int n = 0;; ++n) {
         std::string sid = prefix + "-" + std::to_string(n);
         if (pool.IndexFor(sid) == index) return sid;
@@ -88,7 +88,7 @@ static std::string PinTo(const WorkerPool& pool, std::size_t index, const std::s
 // ---- ① Worker 回收：fresh runtime + 模块级状态重置 ----
 static void TestWorkerRecycle() {
     Engine engine(EngineOptions{.worker_count = 2});
-    WorkerPool& pool = *engine.pool();
+    WorkerPool &pool = *engine.pool();
     constexpr std::size_t kIdx = 0;
     const std::string sid = PinTo(pool, kIdx, "recycle-pin");
 
@@ -108,11 +108,10 @@ static void TestWorkerRecycle() {
     // 同一 Worker 的新会话会看到 first=3/second=4（模块注册表只增不减）。
     const auto run = [&] { return engine.RunFile(entry.string(), {}, sid); };
     const RunResult r1 = run();
-    Check(r1.ok && HasEvent(r1, "count", "\"first\":1") &&
-              HasEvent(r1, "count", "\"second\":2"),
+    Check(r1.ok && HasEvent(r1, "count", "\"first\":1") && HasEvent(r1, "count", "\"second\":2"),
           "recycle.before_module_state_fresh");
 
-    Worker& w = pool.At(kIdx);
+    Worker &w = pool.At(kIdx);
     const std::uint64_t generation = w.generation();
     const std::uint64_t runtimes_before = Worker::runtime_creation_count();
     const int forced_before = w.forced_cancels();
@@ -121,8 +120,7 @@ static void TestWorkerRecycle() {
     const bool recycled = pool.RecycleWorker(kIdx, std::chrono::seconds(5), generation + 1);
     Check(recycled, "recycle.recycle_ok");
     Check(w.generation() == generation + 1, "recycle.generation_bumped");
-    Check(Worker::runtime_creation_count() == runtimes_before + 1,
-          "recycle.runtime_reconstructed");
+    Check(Worker::runtime_creation_count() == runtimes_before + 1, "recycle.runtime_reconstructed");
     Check(w.runtime() != nullptr && w.threaded(), "recycle.worker_restarted");
     Check(w.inflight_sessions() == 0, "recycle.idle_after_recycle");
     Check(w.forced_cancels() == forced_before, "recycle.no_forced_cancel_when_drained");
@@ -131,8 +129,7 @@ static void TestWorkerRecycle() {
     // 模块级 counter 归零是 fresh runtime 的可观察结果（旧 runtime 的模块注册表已随
     // JS_FreeRuntime 释放；新会话重新实例化模块）。
     const RunResult r2 = run();
-    Check(r2.ok && HasEvent(r2, "count", "\"first\":1") &&
-              HasEvent(r2, "count", "\"second\":2"),
+    Check(r2.ok && HasEvent(r2, "count", "\"first\":1") && HasEvent(r2, "count", "\"second\":2"),
           "recycle.module_cache_cleared");
     pool.Stop();
 }
@@ -140,7 +137,7 @@ static void TestWorkerRecycle() {
 // ---- ② 回收期间路由重平衡 ----
 static void TestRecycleRoutingRebalance() {
     Engine engine(EngineOptions{.worker_count = 2});
-    WorkerPool& pool = *engine.pool();
+    WorkerPool &pool = *engine.pool();
 
     // 每个 Worker 在自己的 loop 线程写入可观察索引（engine:state KV 是 per-worker 的）。
     for (std::size_t i = 0; i < pool.size(); ++i) {
@@ -185,8 +182,7 @@ static void TestRecycleRoutingRebalance() {
         "emit(\"worker\", get(\"probe\", \"index\"));\n";
     // 与 slow 会话同一哈希桶（worker0），drain 期间必须顺延到 worker1。
     const RunResult probe = engine.EvalModule(probe_src, "drain_probe", {}, sid0);
-    Check(probe.ok && EventPayload(probe, "worker") == "\"1\"",
-          "drain.new_session_rebalanced");
+    Check(probe.ok && EventPayload(probe, "worker") == "\"1\"", "drain.new_session_rebalanced");
     Check(recycling.get(), "drain.recycle_ok");
     const RunResult slow_result = slow.get();
     Check(slow_result.ok && HasEvent(slow_result, "slow", "1"),
@@ -200,7 +196,7 @@ static void TestRecycleRoutingRebalance() {
 // ---- ③ 双缓冲热更新：旧会话 v1 drain，新会话 v2 ----
 static void TestHotReloadVersionIsolation() {
     Engine engine(EngineOptions{.worker_count = 1});  // 单 Worker：旧 runtime 模块缓存必须清空
-    WorkerPool& pool = *engine.pool();
+    WorkerPool &pool = *engine.pool();
 
     const fs::path version = g_dir / "iso_version.js";
     const fs::path entry_v1 = g_dir / "iso_entry_v1.js";
@@ -212,16 +208,20 @@ static void TestHotReloadVersionIsolation() {
                     "import { write_file } from \"engine:fs\";\n"
                     "import { emit, sleep } from \"engine:runtime\";\n"
                     "import { VERSION } from \"./iso_version.js\";\n"
-                    "write_file(" + JsStr(started_v1.string()) + ", \"1\");\n"
-                    "await sleep(300);\n"
-                    "emit(\"version\", { v: VERSION });\n"),
+                    "write_file(" +
+                        JsStr(started_v1.string()) +
+                        ", \"1\");\n"
+                        "await sleep(300);\n"
+                        "emit(\"version\", { v: VERSION });\n"),
           "hotreload.fixture_entry_v1");
     Check(WriteFile(entry_v2,
                     "import { write_file } from \"engine:fs\";\n"
                     "import { emit } from \"engine:runtime\";\n"
                     "import { VERSION } from \"./iso_version.js\";\n"
-                    "write_file(" + JsStr(started_v2.string()) + ", \"2\");\n"
-                    "emit(\"version\", { v: VERSION });\n"),
+                    "write_file(" +
+                        JsStr(started_v2.string()) +
+                        ", \"2\");\n"
+                        "emit(\"version\", { v: VERSION });\n"),
           "hotreload.fixture_entry_v2");
     engine.SetEntryPath(entry_v1.string());
     Check(engine.entry_path() == entry_v1.string(), "hotreload.entry_configured");
@@ -254,7 +254,7 @@ static void TestHotReloadVersionIsolation() {
 // ---- ④ drain 超时：stalled 会话强制取消 ----
 static void TestHotReloadDrainTimeout() {
     Engine engine(EngineOptions{.worker_count = 1});
-    WorkerPool& pool = *engine.pool();
+    WorkerPool &pool = *engine.pool();
 
     const fs::path version = g_dir / "timeout_version.js";
     const fs::path entry_slow = g_dir / "timeout_entry_slow.js";
@@ -265,9 +265,11 @@ static void TestHotReloadDrainTimeout() {
                     "import { write_file } from \"engine:fs\";\n"
                     "import { emit, sleep } from \"engine:runtime\";\n"
                     "import { VERSION } from \"./timeout_version.js\";\n"
-                    "write_file(" + JsStr(started.string()) + ", \"1\");\n"
-                    "await sleep(60000);\n"  // stalled：远超 drain 超时
-                    "emit(\"version\", { v: VERSION });\n"),
+                    "write_file(" +
+                        JsStr(started.string()) +
+                        ", \"1\");\n"
+                        "await sleep(60000);\n"  // stalled：远超 drain 超时
+                        "emit(\"version\", { v: VERSION });\n"),
           "timeout.fixture_slow");
     Check(WriteFile(entry_fast,
                     "import { emit } from \"engine:runtime\";\n"
@@ -305,7 +307,7 @@ static void TestHotReloadDrainTimeout() {
 static void TestRepeatStability() {
     {
         Engine engine(EngineOptions{.worker_count = 2});
-        WorkerPool& pool = *engine.pool();
+        WorkerPool &pool = *engine.pool();
         const std::string sid = PinTo(pool, 0, "repeat-pin");
         const fs::path counter = g_dir / "repeat_counter.js";
         const fs::path entry = g_dir / "repeat_entry.js";
@@ -412,7 +414,7 @@ static void TestCleanShutdown() {
         const RunResult after = engine.RunEntry({}, "shutdown-after");
         Check(after.ok && HasEvent(after, "version", "2"), "shutdown.run_after_recycle_all");
 
-        WorkerPool& pool = *engine.pool();
+        WorkerPool &pool = *engine.pool();
         const auto t0 = std::chrono::steady_clock::now();
         pool.Stop();
         const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -427,8 +429,8 @@ static void TestCleanShutdown() {
 }
 
 int main() {
-    g_dir = fs::temp_directory_path() /
-            ("harness_hr_" + std::to_string(static_cast<long>(::getpid())));
+    g_dir =
+        fs::temp_directory_path() / ("harness_hr_" + std::to_string(static_cast<long>(::getpid())));
     std::error_code ec;
     fs::remove_all(g_dir, ec);
     fs::create_directories(g_dir);

@@ -12,12 +12,6 @@
 // 直接消费。版本/完整性由容器头 + JS_ReadObject 自身 BC_VERSION 双重校验。
 //
 // 仅可信第一方：JS_ReadObject 不校验恶意字节码（见 quickjs.h 警告）。
-#include "harness/bytecode.h"
-#include "harness/module_path.h"
-#include "harness/boundary/ffi.h"
-
-#include "quickjs.h"
-
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -28,31 +22,37 @@
 #include <string_view>
 #include <vector>
 
+#include "harness/boundary/ffi.h"
+#include "harness/bytecode.h"
+#include "harness/module_path.h"
+#include "quickjs.h"
+
 namespace {
 
 // QuickJS JS_Eval 要求 input 以 '\0' 结尾（quickjs.h 契约）；用 std::string 承载。
-bool ReadAll(const std::string& path, std::string* out) {
+bool ReadAll(const std::string &path, std::string *out) {
     std::ifstream f(path, std::ios::binary);
     if (!f) return false;
     out->assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
     return true;
 }
 
-bool WriteAll(const std::string& path, std::span<const std::uint8_t> data) {
+bool WriteAll(const std::string &path, std::span<const std::uint8_t> data) {
     std::ofstream f(path, std::ios::binary | std::ios::trunc);
     if (!f) return false;
-    f.write(harness::boundary::ffi::charsOf(data.data()), static_cast<std::streamsize>(data.size()));
+    f.write(harness::boundary::ffi::charsOf(data.data()),
+            static_cast<std::streamsize>(data.size()));
     return static_cast<bool>(f);
 }
 
-void PrintException(JSContext* ctx) {
+void PrintException(JSContext *ctx) {
     JSValue exc = JS_GetException(ctx);
-    const char* msg = JS_ToCString(ctx, exc);
+    const char *msg = JS_ToCString(ctx, exc);
     std::fprintf(stderr, "harness-qbc: %s\n", msg ? msg : "compile error");
     JS_FreeCString(ctx, msg);
     JSValue stack = JS_GetPropertyStr(ctx, exc, "stack");
     if (!JS_IsUndefined(stack)) {
-        const char* s = JS_ToCString(ctx, stack);
+        const char *s = JS_ToCString(ctx, stack);
         if (s) std::fprintf(stderr, "%s\n", s);
         JS_FreeCString(ctx, s);
     }
@@ -61,14 +61,14 @@ void PrintException(JSContext* ctx) {
 }
 
 // compile-only 的占位 C 模块：仅满足 import 解析，永不链接/执行。
-int DummyModuleInit(JSContext*, JSModuleDef*) { return -1; }
+int DummyModuleInit(JSContext *, JSModuleDef *) { return -1; }
 
-char* NormalizeCb(JSContext* ctx, const char* base, const char* name, void*) {
+char *NormalizeCb(JSContext *ctx, const char *base, const char *name, void *) {
     if (std::strncmp(name, "engine:", 7) == 0) return js_strdup(ctx, name);
     return js_strdup(ctx, harness::NormalizeModulePath(base ? base : "", name).c_str());
 }
 
-JSModuleDef* LoaderCb(JSContext* ctx, const char* name, void*) {
+JSModuleDef *LoaderCb(JSContext *ctx, const char *name, void *) {
     if (std::strncmp(name, "engine:", 7) == 0) return JS_NewCModule(ctx, name, DummyModuleInit);
     std::string src;
     if (!ReadAll(name, &src)) {
@@ -78,7 +78,7 @@ JSModuleDef* LoaderCb(JSContext* ctx, const char* name, void*) {
     JSValue func = JS_Eval(ctx, src.c_str(), src.size(), name,
                            JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
     if (JS_IsException(func)) return nullptr;
-    JSModuleDef* m = static_cast<JSModuleDef*>(JS_VALUE_GET_PTR(func));
+    JSModuleDef *m = static_cast<JSModuleDef *>(JS_VALUE_GET_PTR(func));
     JS_FreeValue(ctx, func);
     return m;
 }
@@ -89,7 +89,7 @@ enum class ModuleMode { kAuto, kScript, kModule };
 struct Options {
     std::string input;
     std::string output;
-    std::string module_name;       // 内嵌 module_name；缺省用 input 原样
+    std::string module_name;  // 内嵌 module_name；缺省用 input 原样
     ModuleMode mode = ModuleMode::kAuto;
 };
 
@@ -101,10 +101,10 @@ void Usage() {
                  "  -C  强制按 global script 编译（默认按 .mjs / JS_DetectModule 探测）\n");
 }
 
-bool ParseArgs(int argc, char** argv, Options* opt) {
+bool ParseArgs(int argc, char **argv, Options *opt) {
     for (int i = 1; i < argc; i++) {
         std::string_view a = argv[i];
-        auto need_value = [&](std::string* dst) {
+        auto need_value = [&](std::string *dst) {
             if (i + 1 >= argc) return false;
             *dst = argv[++i];
             return true;
@@ -132,7 +132,7 @@ bool ParseArgs(int argc, char** argv, Options* opt) {
 
 }  // namespace
 
-int main(int argc, char** argv) {
+int main(int argc, char **argv) {
     Options opt;
     if (!ParseArgs(argc, argv, &opt)) {
         Usage();
@@ -146,12 +146,12 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    JSRuntime* rt = JS_NewRuntime();
+    JSRuntime *rt = JS_NewRuntime();
     if (!rt) {
         std::fprintf(stderr, "harness-qbc: cannot create QuickJS runtime\n");
         return 1;
     }
-    JSContext* ctx = JS_NewContext(rt);
+    JSContext *ctx = JS_NewContext(rt);
     if (!ctx) {
         std::fprintf(stderr, "harness-qbc: cannot create QuickJS context\n");
         JS_FreeRuntime(rt);
@@ -179,7 +179,7 @@ int main(int argc, char** argv) {
     int rc = 0;
     size_t bc_len = 0;
     // STRIP_SOURCE：交付物不带源码文本（体积/信息面），保留行号等 debug 信息。
-    uint8_t* bc =
+    uint8_t *bc =
         JS_WriteObject(ctx, &bc_len, obj, JS_WRITE_OBJ_BYTECODE | JS_WRITE_OBJ_STRIP_SOURCE);
     if (!bc) {
         PrintException(ctx);

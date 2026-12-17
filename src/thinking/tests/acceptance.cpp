@@ -1,19 +1,19 @@
 // P0 验收测试（headless，逐条 PASS/FAIL，退出码非 0 即失败）。architecture.md §12 P0。
 // 四项核心验收：①await sleep 微任务排空无泄漏 ②intrinsic 冒烟 ③Rejection Tracker ④延迟销毁。
-#include "harness/harness.h"
-
 #include <cstdio>
 #include <string>
 
+#include "harness/harness.h"
+
 static int g_fail = 0;
-static void Check(bool cond, const char* name) {
+static void Check(bool cond, const char *name) {
     std::printf("%s %s\n", cond ? "PASS" : "FAIL", name);
     if (!cond) ++g_fail;
 }
 
-static bool HasEvent(const harness::RunResult& r, const std::string& type,
-                     const std::string& substr) {
-    for (const auto& [t, p] : r.events)
+static bool HasEvent(const harness::RunResult &r, const std::string &type,
+                     const std::string &substr) {
+    for (const auto &[t, p] : r.events)
         if (t == type && p.find(substr) != std::string::npos) return true;
     return false;
 }
@@ -34,7 +34,8 @@ int main() {
             await sleep(5);
             x = 3;
             emit("result", x);
-        )JS", "sleep_drain");
+        )JS",
+                              "sleep_drain");
         Check(r.ok, "sleep_drain.ok");
         Check(HasEvent(r, "result", "3"), "sleep_drain.x_eq_3");
         Check(e.worker()->unhandled_rejections.load() == 0, "sleep_drain.no_rejection");
@@ -46,7 +47,8 @@ int main() {
         auto r = e.EvalModule(R"JS(
             import { sleep } from "engine:runtime";
             for (let i = 0; i < 300; i++) { await sleep(0); await Promise.resolve(); }
-        )JS", "leak");
+        )JS",
+                              "leak");
         JSMemoryUsage mu{};
         JS_ComputeMemoryUsage(e.worker()->runtime(), &mu);
         Check(r.ok, "leak.ok");
@@ -68,7 +70,8 @@ int main() {
             let g = 0; for await (const v of gen()) g += v;
             const big = 2n ** 64n;
             emit("result", { re: re.test("xabcx"), sum, mv, g, big: big.toString(), hasEval: typeof eval });
-        )JS", "intrinsic");
+        )JS",
+                              "intrinsic");
         Check(r.ok, "intrinsic.ok");
         Check(HasEvent(r, "result", "\"re\":true"), "intrinsic.regexp");
         Check(HasEvent(r, "result", "\"sum\":3"), "intrinsic.set_iter");
@@ -85,7 +88,8 @@ int main() {
             Promise.reject(new Error("boom"));
             await sleep(5);
             emit("done", 1);
-        )JS", "rejection");
+        )JS",
+                              "rejection");
         Check(r.ok, "rejection.ok");
         Check(e.worker()->unhandled_rejections.load() >= 1, "rejection.tracked");
     }
@@ -102,7 +106,8 @@ int main() {
             await sleep(5);     // pending>0 挡住销毁，ctx 必须存活
             x = 2;
             emit("result", x);  // 证明 exit 后异步续体仍在活 ctx 上执行
-        )JS", "deferred_destroy");
+        )JS",
+                              "deferred_destroy");
         Check(r.ok, "deferred_destroy.ok");
         Check(HasEvent(r, "result", "2"), "deferred_destroy.ctx_survived_exit");
     }
@@ -124,7 +129,8 @@ int main() {
             import { emit } from "engine:runtime";
             set("ns", "k", "hello");
             emit("result", get("ns", "k"));
-        )JS", "state");
+        )JS",
+                              "state");
         Check(r.ok, "state.ok");
         Check(HasEvent(r, "result", "hello"), "state.roundtrip");
     }
@@ -138,7 +144,8 @@ int main() {
             setTimeout(() => { x = 1; emit("cb", x); }, 5);
             await sleep(20);
             emit("result", x);
-        )JS", "setTimeout");
+        )JS",
+                              "setTimeout");
         Check(r.ok, "setTimeout.ok");
         Check(HasEvent(r, "cb", "1"), "setTimeout.callback_fired");
         Check(HasEvent(r, "result", "1"), "setTimeout.result");

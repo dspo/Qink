@@ -1,95 +1,124 @@
 // M5-b 验收：OpenAI wire 解析（Chat Completions + Responses → 统一 StreamEvent）。
 // 纯内存，真实抓包形状（SSE data 帧 / 语义化 event 帧；抗半包/粘包）。architecture.md §15.7。
 #include "harness/llm/openai.h"
-#include "harness/llm/sse_parser.h"
-
-#include "simdjson.h"
 
 #include <cstdio>
 #include <map>
 #include <string>
 #include <vector>
 
+#include "harness/llm/sse_parser.h"
+#include "simdjson.h"
+
 using namespace harness::llm;
 
 static int g_fail = 0;
-static void Check(bool cond, const char* name) {
+static void Check(bool cond, const char *name) {
     std::printf("%s %s\n", cond ? "PASS" : "FAIL", name);
     if (!cond) ++g_fail;
 }
 
 // ---- 抓包夹具：Chat Completions（仅 data: 行，[DONE] 终止）----
 
-static const char* kChatToolSse =
+static const char *kChatToolSse =
     "data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"model\":\"gpt-test\","
-    "\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":null},\"finish_reason\":null}]}\n\n"
-    "data: {\"id\":\"chatcmpl-1\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,"
-    "\"id\":\"call_abc\",\"type\":\"function\",\"function\":{\"name\":\"get_weather\",\"arguments\":\"\"}}]},"
+    "\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":null},\"finish_"
+    "reason\":null}]}\n\n"
+    "data: "
+    "{\"id\":\"chatcmpl-1\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,"
+    "\"id\":\"call_abc\",\"type\":\"function\",\"function\":{\"name\":\"get_weather\","
+    "\"arguments\":\"\"}}]},"
     "\"finish_reason\":null}]}\n\n"
-    "data: {\"id\":\"chatcmpl-1\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,"
+    "data: "
+    "{\"id\":\"chatcmpl-1\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,"
     "\"function\":{\"arguments\":\"{\\\"city\\\":\"}}]},\"finish_reason\":null}]}\n\n"
-    "data: {\"id\":\"chatcmpl-1\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,"
+    "data: "
+    "{\"id\":\"chatcmpl-1\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,"
     "\"function\":{\"arguments\":\"\\\"Paris\\\"}\"}}]},\"finish_reason\":null}]}\n\n"
-    "data: {\"id\":\"chatcmpl-1\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n"
-    "data: {\"id\":\"chatcmpl-1\",\"choices\":[],\"usage\":{\"prompt_tokens\":21,\"completion_tokens\":13,"
+    "data: "
+    "{\"id\":\"chatcmpl-1\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_"
+    "calls\"}]}\n\n"
+    "data: "
+    "{\"id\":\"chatcmpl-1\",\"choices\":[],\"usage\":{\"prompt_tokens\":21,\"completion_tokens\":"
+    "13,"
     "\"total_tokens\":34}}\n\n"
     "data: [DONE]\n\n";
 
-static const char* kChatTextSse =
-    "data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"reasoning_content\":\"Let me check.\"},"
+static const char *kChatTextSse =
+    "data: "
+    "{\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"reasoning_content\":\"Let me "
+    "check.\"},"
     "\"finish_reason\":null}]}\n\n"
-    "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"It's 21\\u00b0C \"},\"finish_reason\":null}]}\n\n"
-    "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"and sunny in Paris.\"},\"finish_reason\":null}]}\n\n"
+    "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"It's 21\\u00b0C "
+    "\"},\"finish_reason\":null}]}\n\n"
+    "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"and sunny in "
+    "Paris.\"},\"finish_reason\":null}]}\n\n"
     "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],"
     "\"usage\":{\"prompt_tokens\":50,\"completion_tokens\":15,\"total_tokens\":65}}\n\n"
     "data: [DONE]\n\n";
 
 // ---- 抓包夹具：Responses（语义化 event: 行）----
 
-static const char* kResponsesToolSse =
+static const char *kResponsesToolSse =
     "event: response.created\n"
-    "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\",\"status\":\"in_progress\"}}\n\n"
+    "data: "
+    "{\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\",\"status\":\"in_progress\"}}"
+    "\n\n"
     "event: response.output_item.added\n"
     "data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"id\":\"msg_1\","
     "\"type\":\"message\",\"role\":\"assistant\",\"content\":[]}}\n\n"
     "event: response.output_text.delta\n"
-    "data: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"item_id\":\"msg_1\",\"delta\":\"Let me \"}\n\n"
+    "data: "
+    "{\"type\":\"response.output_text.delta\",\"output_index\":0,\"item_id\":\"msg_1\",\"delta\":"
+    "\"Let me \"}\n\n"
     "event: response.output_text.delta\n"
-    "data: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"item_id\":\"msg_1\",\"delta\":\"check.\"}\n\n"
+    "data: "
+    "{\"type\":\"response.output_text.delta\",\"output_index\":0,\"item_id\":\"msg_1\",\"delta\":"
+    "\"check.\"}\n\n"
     "event: response.output_item.done\n"
     "data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"id\":\"msg_1\","
-    "\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Let me check.\"}]}}\n\n"
+    "\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":"
+    "\"Let me check.\"}]}}\n\n"
     "event: response.output_item.added\n"
     "data: {\"type\":\"response.output_item.added\",\"output_index\":1,\"item\":{\"id\":\"fc_1\","
-    "\"type\":\"function_call\",\"call_id\":\"call_xyz\",\"name\":\"get_weather\",\"arguments\":\"\"}}\n\n"
+    "\"type\":\"function_call\",\"call_id\":\"call_xyz\",\"name\":\"get_weather\",\"arguments\":"
+    "\"\"}}\n\n"
     "event: response.function_call_arguments.delta\n"
-    "data: {\"type\":\"response.function_call_arguments.delta\",\"output_index\":1,\"item_id\":\"fc_1\","
+    "data: "
+    "{\"type\":\"response.function_call_arguments.delta\",\"output_index\":1,\"item_id\":\"fc_1\","
     "\"delta\":\"{\\\"city\\\":\"}\n\n"
     "event: response.function_call_arguments.delta\n"
-    "data: {\"type\":\"response.function_call_arguments.delta\",\"output_index\":1,\"item_id\":\"fc_1\","
+    "data: "
+    "{\"type\":\"response.function_call_arguments.delta\",\"output_index\":1,\"item_id\":\"fc_1\","
     "\"delta\":\"\\\"Paris\\\"}\"}\n\n"
     "event: response.function_call_arguments.done\n"
-    "data: {\"type\":\"response.function_call_arguments.done\",\"output_index\":1,\"item_id\":\"fc_1\","
+    "data: "
+    "{\"type\":\"response.function_call_arguments.done\",\"output_index\":1,\"item_id\":\"fc_1\","
     "\"arguments\":\"{\\\"city\\\":\\\"Paris\\\"}\"}\n\n"
     "event: response.output_item.done\n"
     "data: {\"type\":\"response.output_item.done\",\"output_index\":1,\"item\":{\"id\":\"fc_1\","
     "\"type\":\"function_call\",\"call_id\":\"call_xyz\",\"name\":\"get_weather\","
     "\"arguments\":\"{\\\"city\\\":\\\"Paris\\\"}\"}}\n\n"
     "event: response.completed\n"
-    "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\","
+    "data: "
+    "{\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\","
     "\"usage\":{\"input_tokens\":30,\"output_tokens\":12,\"total_tokens\":42}}}\n\n";
 
-static const char* kResponsesTextSse =
+static const char *kResponsesTextSse =
     "event: response.created\n"
-    "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_2\",\"status\":\"in_progress\"}}\n\n"
+    "data: "
+    "{\"type\":\"response.created\",\"response\":{\"id\":\"resp_2\",\"status\":\"in_progress\"}}"
+    "\n\n"
     "event: response.output_item.added\n"
     "data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"id\":\"rs_1\","
     "\"type\":\"reasoning\",\"summary\":[]}}\n\n"
     "event: response.reasoning_summary_text.delta\n"
-    "data: {\"type\":\"response.reasoning_summary_text.delta\",\"output_index\":0,\"summary_index\":0,"
+    "data: "
+    "{\"type\":\"response.reasoning_summary_text.delta\",\"output_index\":0,\"summary_index\":0,"
     "\"delta\":\"Thinking.\"}\n\n"
     "event: response.reasoning_summary_part.done\n"
-    "data: {\"type\":\"response.reasoning_summary_part.done\",\"output_index\":0,\"summary_index\":0}\n\n"
+    "data: "
+    "{\"type\":\"response.reasoning_summary_part.done\",\"output_index\":0,\"summary_index\":0}\n\n"
     "event: response.output_item.done\n"
     "data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"id\":\"rs_1\","
     "\"type\":\"reasoning\",\"summary\":[{\"type\":\"summary_text\",\"text\":\"Thinking.\"}]}}\n\n"
@@ -97,7 +126,9 @@ static const char* kResponsesTextSse =
     "data: {\"type\":\"response.output_item.added\",\"output_index\":1,\"item\":{\"id\":\"msg_2\","
     "\"type\":\"message\",\"role\":\"assistant\",\"content\":[]}}\n\n"
     "event: response.output_text.delta\n"
-    "data: {\"type\":\"response.output_text.delta\",\"output_index\":1,\"item_id\":\"msg_2\",\"delta\":\"It's 21\\u00b0C \"}\n\n"
+    "data: "
+    "{\"type\":\"response.output_text.delta\",\"output_index\":1,\"item_id\":\"msg_2\",\"delta\":"
+    "\"It's 21\\u00b0C \"}\n\n"
     "event: response.output_text.delta\n"
     "data: {\"type\":\"response.output_text.delta\",\"output_index\":1,\"item_id\":\"msg_2\","
     "\"delta\":\"and sunny in Paris.\"}\n\n"
@@ -109,12 +140,13 @@ static const char* kResponsesTextSse =
     "\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\","
     "\"text\":\"It's 21\\u00b0C and sunny in Paris.\"}]}}\n\n"
     "event: response.completed\n"
-    "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_2\",\"status\":\"completed\","
+    "data: "
+    "{\"type\":\"response.completed\",\"response\":{\"id\":\"resp_2\",\"status\":\"completed\","
     "\"usage\":{\"input_tokens\":50,\"output_tokens\":15,\"total_tokens\":65}}}\n\n";
 
 // ---- 工具 ----
 
-static std::vector<SseFrame> ParseSliced(const std::string& s, size_t slice) {
+static std::vector<SseFrame> ParseSliced(const std::string &s, size_t slice) {
     SseParser p;
     std::vector<SseFrame> frames;
     for (size_t i = 0; i < s.size(); i += slice) {
@@ -125,17 +157,17 @@ static std::vector<SseFrame> ParseSliced(const std::string& s, size_t slice) {
 }
 
 template <typename AdapterT>
-static std::vector<StreamEvent> Adapt(const std::vector<SseFrame>& frames) {
+static std::vector<StreamEvent> Adapt(const std::vector<SseFrame> &frames) {
     AdapterT a;
     std::vector<StreamEvent> evs;
-    for (const auto& f : frames) a.OnFrame(f, &evs);
+    for (const auto &f : frames) a.OnFrame(f, &evs);
     return evs;
 }
 
 // 事件序列归一化转储（半包/粘包等价性比较用；raw 不参与，因切片无关）。
-static std::string Dump(const std::vector<StreamEvent>& evs) {
+static std::string Dump(const std::vector<StreamEvent> &evs) {
     std::string s;
-    for (const auto& e : evs) {
+    for (const auto &e : evs) {
         s += StreamEventTypeName(e.type);
         s += "|" + std::to_string(e.contentIndex);
         s += "|" + e.text;
@@ -150,14 +182,14 @@ static std::string Dump(const std::vector<StreamEvent>& evs) {
     return s;
 }
 
-static bool ValidJson(const std::string& s) {
+static bool ValidJson(const std::string &s) {
     simdjson::dom::parser p;
     return !p.parse(s.data(), s.size()).error();
 }
 
-static int CountType(const std::vector<StreamEvent>& evs, StreamEventType t) {
+static int CountType(const std::vector<StreamEvent> &evs, StreamEventType t) {
     int n = 0;
-    for (const auto& e : evs) n += e.type == t ? 1 : 0;
+    for (const auto &e : evs) n += e.type == t ? 1 : 0;
     return n;
 }
 
@@ -179,7 +211,7 @@ int main() {
         int64_t in_tok = 0, out_tok = 0;
         int done_count = 0;
         bool done_last = false;
-        for (const auto& e : evs) {
+        for (const auto &e : evs) {
             if (e.type == StreamEventType::TextDelta) text += e.text;
             if (e.type == StreamEventType::ThinkingDelta) thinking += e.text;
             if (e.type == StreamEventType::Usage) {
@@ -209,7 +241,7 @@ int main() {
                    "\"prompt_tokens_details\":{\"cached_tokens\":80}}}"},
                   &evs);
         bool usage_ok = false;
-        for (const auto& e : evs) {
+        for (const auto &e : evs) {
             if (e.type != StreamEventType::Usage) continue;
             usage_ok = e.inputTokens == 100 && e.outputTokens == 5 && e.cacheReadTokens == 80;
         }
@@ -225,7 +257,7 @@ int main() {
                    "\"prompt_tokens_details\":{\"cached_tokens\":30}}}]}"},
                   &evs);
         int64_t cache_read = 0;
-        for (const auto& e : evs) {
+        for (const auto &e : evs) {
             if (e.type == StreamEventType::Usage) cache_read = e.cacheReadTokens;
         }
         Check(cache_read == 30, "openai_chat.choice_usage_cache_read_tokens");
@@ -238,7 +270,7 @@ int main() {
         int start = 0, end = 0, start_idx = -2, end_idx = -2;
         bool idx_consistent = true;
         int delta_idx = -2;
-        for (const auto& e : evs) {
+        for (const auto &e : evs) {
             if (e.type == StreamEventType::ToolCallStart) {
                 ++start;
                 id = e.toolCallId;
@@ -256,10 +288,13 @@ int main() {
             }
             if (e.type == StreamEventType::Usage && !e.stopReason.empty()) stop = e.stopReason;
         }
-        Check(start == 1 && id == "call_abc" && name == "get_weather", "openai_chat.toolcall_start");
-        Check(args == "{\"city\":\"Paris\"}" && ValidJson(args), "openai_chat.toolcall_args_valid_json");
+        Check(start == 1 && id == "call_abc" && name == "get_weather",
+              "openai_chat.toolcall_start");
+        Check(args == "{\"city\":\"Paris\"}" && ValidJson(args),
+              "openai_chat.toolcall_args_valid_json");
         Check(end == 1, "openai_chat.toolcall_end");
-        Check(idx_consistent && start_idx == delta_idx && start_idx == end_idx, "openai_chat.toolcall_index_pairing");
+        Check(idx_consistent && start_idx == delta_idx && start_idx == end_idx,
+              "openai_chat.toolcall_index_pairing");
         Check(stop == "tool_use", "openai_chat.tool_stop_reason");
     }
 
@@ -267,17 +302,19 @@ int main() {
     {
         OpenAIChatAdapter a;
         std::vector<StreamEvent> evs;
-        a.OnFrame({"message", ""}, &evs);                                        // 空 data → 跳过
-        a.OnFrame({"message", "{}"}, &evs);                                      // 空对象 → 跳过
-        a.OnFrame({"message", "{\"choices\":[{\"delta\":{}}]}"}, &evs);           // 空 delta → 跳过
-        a.OnFrame({"message", "{\"choices\":[{\"delta\":{\"audio\":{}}}]}"}, &evs);  // 未知字段 → 跳过
+        a.OnFrame({"message", ""}, &evs);                                // 空 data → 跳过
+        a.OnFrame({"message", "{}"}, &evs);                              // 空对象 → 跳过
+        a.OnFrame({"message", "{\"choices\":[{\"delta\":{}}]}"}, &evs);  // 空 delta → 跳过
+        a.OnFrame({"message", "{\"choices\":[{\"delta\":{\"audio\":{}}}]}"},
+                  &evs);  // 未知字段 → 跳过
         Check(evs.empty(), "openai_chat.skip_empty_unknown");
     }
     {
         OpenAIChatAdapter a;
         std::vector<StreamEvent> evs;
         a.OnFrame({"message", "{\"choices\":"}, &evs);  // 半截 JSON
-        Check(evs.size() == 1 && evs[0].type == StreamEventType::Error, "openai_chat.parse_error_event");
+        Check(evs.size() == 1 && evs[0].type == StreamEventType::Error,
+              "openai_chat.parse_error_event");
 
         std::vector<StreamEvent> err_evs;
         OpenAIChatAdapter b;
@@ -315,7 +352,7 @@ int main() {
                   &evs);
         a.OnFrame({"message", "[DONE]"}, &evs);
         std::string args;
-        for (const auto& e : evs) {
+        for (const auto &e : evs) {
             if (e.type == StreamEventType::ToolCallDelta) args += e.text;
         }
         Check(no_early_start && CountType(evs, StreamEventType::ToolCallStart) == 1 &&
@@ -330,7 +367,8 @@ int main() {
         auto a = Adapt<OpenAIResponsesAdapter>(resp_tool);
         auto b = Adapt<OpenAIResponsesAdapter>(ParseSliced(kResponsesToolSse, 1));
         auto c = Adapt<OpenAIResponsesAdapter>(ParseSliced(kResponsesToolSse, 7));
-        Check(Dump(a) == Dump(b) && Dump(a) == Dump(c), "openai_responses.half_sticky_packet_equiv");
+        Check(Dump(a) == Dump(b) && Dump(a) == Dump(c),
+              "openai_responses.half_sticky_packet_equiv");
     }
 
     // ---- Responses：文本 + 思考 + usage ----
@@ -339,7 +377,7 @@ int main() {
         std::string text, thinking, stop;
         int64_t in_tok = 0, out_tok = 0;
         bool done_last = false;
-        for (const auto& e : evs) {
+        for (const auto &e : evs) {
             if (e.type == StreamEventType::TextDelta) text += e.text;
             if (e.type == StreamEventType::ThinkingDelta) thinking += e.text;
             if (e.type == StreamEventType::Usage) {
@@ -352,7 +390,8 @@ int main() {
         Check(text == "It's 21°C and sunny in Paris.", "openai_responses.text_delta_concat");
         Check(thinking == "Thinking.\n\n", "openai_responses.thinking_delta");
         Check(stop == "end_turn" && in_tok == 50 && out_tok == 15, "openai_responses.usage_stop");
-        Check(CountType(evs, StreamEventType::Done) == 1 && done_last, "openai_responses.done_once_last");
+        Check(CountType(evs, StreamEventType::Done) == 1 && done_last,
+              "openai_responses.done_once_last");
     }
 
     // ---- Responses：prompt cache 命中数（input_tokens_details.cached_tokens）----
@@ -365,7 +404,7 @@ int main() {
                    "\"input_tokens_details\":{\"cached_tokens\":60}}}}"},
                   &evs);
         bool usage_ok = false;
-        for (const auto& e : evs) {
+        for (const auto &e : evs) {
             if (e.type != StreamEventType::Usage) continue;
             usage_ok = e.inputTokens == 90 && e.outputTokens == 7 && e.cacheReadTokens == 60;
         }
@@ -378,7 +417,7 @@ int main() {
         std::string args, id, name, stop, text;
         bool pair_ok = true;
         int start_idx = -2, end_idx = -2, delta_idx = -2;
-        for (const auto& e : evs) {
+        for (const auto &e : evs) {
             if (e.type == StreamEventType::ToolCallStart) {
                 id = e.toolCallId;
                 name = e.toolName;
@@ -397,7 +436,8 @@ int main() {
         }
         Check(text == "Let me check.", "openai_responses.tool_turn_text");
         Check(id == "call_xyz" && name == "get_weather", "openai_responses.toolcall_start");
-        Check(args == "{\"city\":\"Paris\"}" && ValidJson(args), "openai_responses.toolcall_args_valid_json");
+        Check(args == "{\"city\":\"Paris\"}" && ValidJson(args),
+              "openai_responses.toolcall_args_valid_json");
         Check(CountType(evs, StreamEventType::ToolCallStart) == 1 &&
                   CountType(evs, StreamEventType::ToolCallEnd) == 1,
               "openai_responses.toolcall_start_end_once");
@@ -410,7 +450,8 @@ int main() {
     {
         OpenAIResponsesAdapter a;
         std::vector<StreamEvent> evs;
-        a.OnFrame({"error", "{\"type\":\"error\",\"code\":\"server_error\",\"message\":\"boom\"}"}, &evs);
+        a.OnFrame({"error", "{\"type\":\"error\",\"code\":\"server_error\",\"message\":\"boom\"}"},
+                  &evs);
         Check(evs.size() == 1 && evs[0].type == StreamEventType::Error && evs[0].error == "boom",
               "openai_responses.error_event");
     }
@@ -421,15 +462,17 @@ int main() {
                    "{\"type\":\"response.failed\",\"response\":{\"status\":\"failed\","
                    "\"error\":{\"code\":\"rate_limit\",\"message\":\"slow down\"}}}"},
                   &evs);
-        Check(evs.size() == 1 && evs[0].type == StreamEventType::Error && evs[0].error == "slow down",
-              "openai_responses.failed_event");
+        Check(
+            evs.size() == 1 && evs[0].type == StreamEventType::Error && evs[0].error == "slow down",
+            "openai_responses.failed_event");
     }
     {
         OpenAIResponsesAdapter a;
         std::vector<StreamEvent> evs;
         a.OnFrame({"response.output_item.added",
                    "{\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":"
-                   "{\"type\":\"function_call\",\"call_id\":\"call_z\",\"name\":\"f\",\"arguments\":\"\"}}"},
+                   "{\"type\":\"function_call\",\"call_id\":\"call_z\",\"name\":\"f\","
+                   "\"arguments\":\"\"}}"},
                   &evs);
         a.OnFrame({"response.function_call_arguments.done",
                    "{\"type\":\"response.function_call_arguments.done\",\"output_index\":0,"
@@ -440,7 +483,7 @@ int main() {
                    "\"usage\":{\"input_tokens\":1,\"output_tokens\":2}}}"},
                   &evs);
         std::string args;
-        for (const auto& e : evs) {
+        for (const auto &e : evs) {
             if (e.type == StreamEventType::ToolCallDelta) args += e.text;
         }
         Check(args == "{\"k\":1}", "openai_responses.arguments_done_only_once");
@@ -461,7 +504,8 @@ int main() {
     {
         OpenAIResponsesAdapter a;
         std::vector<StreamEvent> evs;
-        a.OnFrame({"response.output_text.delta", "{\"type\":\"response.output_text.delta\","}, &evs);
+        a.OnFrame({"response.output_text.delta", "{\"type\":\"response.output_text.delta\","},
+                  &evs);
         Check(evs.size() == 1 && evs[0].type == StreamEventType::Error,
               "openai_responses.parse_error_event");
     }
@@ -471,18 +515,24 @@ int main() {
         OpenAIChatAdapter a;
         std::vector<StreamEvent> evs;
         Check(!a.saw_terminal(), "openai_chat.saw_terminal_initial_false");
-        a.OnFrame({"message", "{\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"},\"finish_reason\":null}]}"}, &evs);
+        a.OnFrame(
+            {"message",
+             "{\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"},\"finish_reason\":null}]}"},
+            &evs);
         Check(!a.saw_terminal(), "openai_chat.saw_terminal_false_before_finish");
-        a.OnFrame({"message", "{\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}"}, &evs);
+        a.OnFrame(
+            {"message", "{\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}"},
+            &evs);
         Check(a.saw_terminal(), "openai_chat.saw_terminal_true_on_finish");
     }
     {
         OpenAIChatAdapter a(false);
         auto frames = ParseSliced(kChatTextSse, 4096);
         std::vector<StreamEvent> evs;
-        for (const auto& f : frames) a.OnFrame(f, &evs);
+        for (const auto &f : frames) a.OnFrame(f, &evs);
         bool no_raw = true;
-        for (const auto& e : evs) if (!e.raw.empty()) no_raw = false;
+        for (const auto &e : evs)
+            if (!e.raw.empty()) no_raw = false;
         Check(no_raw && a.saw_terminal(), "openai_chat.include_raw_false_omits_raw");
     }
     {
@@ -500,16 +550,22 @@ int main() {
     {
         OpenAIChatAdapter a;
         std::vector<StreamEvent> evs;
-        auto feed = [&](const char* data) { a.OnFrame({"message", data}, &evs); };
-        feed("{\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_a\","
-             "\"function\":{\"name\":\"get_weather\",\"arguments\":\"\"}}]},\"finish_reason\":null}]}");
-        feed("{\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,"
-             "\"function\":{\"arguments\":\"{\\\"city\\\":\"}}]},\"finish_reason\":null}]}");
-        feed("{\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":1,\"id\":\"call_b\","
-             "\"function\":{\"name\":\"get_weather\",\"arguments\":\"{\\\"city\\\":\\\"Rome\\\"}\"}}]},"
-             "\"finish_reason\":null}]}");
-        feed("{\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,"
-             "\"function\":{\"arguments\":\"\\\"Paris\\\"}\"}}]},\"finish_reason\":null}]}");
+        auto feed = [&](const char *data) { a.OnFrame({"message", data}, &evs); };
+        feed(
+            "{\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_a\","
+            "\"function\":{\"name\":\"get_weather\",\"arguments\":\"\"}}]},\"finish_reason\":null}]"
+            "}");
+        feed(
+            "{\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,"
+            "\"function\":{\"arguments\":\"{\\\"city\\\":\"}}]},\"finish_reason\":null}]}");
+        feed(
+            "{\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":1,\"id\":\"call_b\","
+            "\"function\":{\"name\":\"get_weather\",\"arguments\":\"{\\\"city\\\":\\\"Rome\\\"}\"}}"
+            "]},"
+            "\"finish_reason\":null}]}");
+        feed(
+            "{\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,"
+            "\"function\":{\"arguments\":\"\\\"Paris\\\"}\"}}]},\"finish_reason\":null}]}");
         feed("{\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}");
         a.OnFrame({"message", "[DONE]"}, &evs);
 
@@ -518,7 +574,7 @@ int main() {
         int starts = 0, ends = 0;
         bool end_pair_ok = true;
         std::map<int, bool> started;
-        for (const auto& e : evs) {
+        for (const auto &e : evs) {
             if (e.type == StreamEventType::ToolCallStart) {
                 starts++;
                 ids[e.contentIndex] = e.toolCallId;
@@ -549,7 +605,8 @@ int main() {
         // errorBody 不受 includeRaw 门控（诊断/业务码解析用），raw 仍受门控
         OpenAIChatAdapter noraw(false);
         std::vector<StreamEvent> nr;
-        noraw.OnFrame({"message", "{\"error\":{\"code\":\"rate_limit_exceeded\",\"message\":\"x\"}}"}, &nr);
+        noraw.OnFrame(
+            {"message", "{\"error\":{\"code\":\"rate_limit_exceeded\",\"message\":\"x\"}}"}, &nr);
         Check(nr.size() == 1 && nr[0].errorBody.find("rate_limit_exceeded") != std::string::npos &&
                   nr[0].raw.empty(),
               "openai_chat.error_body_not_gated_by_include_raw");
@@ -573,8 +630,8 @@ int main() {
                    "{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"call_xyz\","
                    "\"name\":\"get_weather\",\"arguments\":\"{\\\"city\\\":\\\"Paris\\\"}\"}]}}"},
                   &evs);
-        const StreamEvent* state = nullptr;
-        for (const auto& e : evs) {
+        const StreamEvent *state = nullptr;
+        for (const auto &e : evs) {
             if (e.type == StreamEventType::ProviderState) state = &e;
         }
         bool parsed_ok = false;
@@ -631,11 +688,12 @@ int main() {
                    "\"finish_reason\":null}]}"},
                   &evs);
         a.OnFrame({"message",
-                   "{\"choices\":[{\"index\":0,\"delta\":{\"refusal\":\" Sorry.\"},\"finish_reason\":null}]}"},
+                   "{\"choices\":[{\"index\":0,\"delta\":{\"refusal\":\" "
+                   "Sorry.\"},\"finish_reason\":null}]}"},
                   &evs);
         std::string text;
         bool idx_default = true;
-        for (const auto& e : evs) {
+        for (const auto &e : evs) {
             if (e.type != StreamEventType::TextDelta) continue;
             text += e.text;
             idx_default = idx_default && e.contentIndex < 0;  // Chat 文本块无 index：缺省
@@ -661,7 +719,8 @@ int main() {
         // include_raw=false：refusal 帧同样不透 raw
         OpenAIChatAdapter a(false);
         std::vector<StreamEvent> evs;
-        a.OnFrame({"message", "{\"choices\":[{\"index\":0,\"delta\":{\"refusal\":\"no\"}}]}"}, &evs);
+        a.OnFrame({"message", "{\"choices\":[{\"index\":0,\"delta\":{\"refusal\":\"no\"}}]}"},
+                  &evs);
         Check(evs.size() == 1 && evs[0].raw.empty(), "openai_chat.delta_refusal_include_raw_false");
     }
 
@@ -669,9 +728,10 @@ int main() {
     {
         OpenAIChatAdapter a;
         std::vector<StreamEvent> evs;
-        a.OnFrame({"message",
-                   "{\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"content_filter\"}]}"},
-                  &evs);
+        a.OnFrame(
+            {"message",
+             "{\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"content_filter\"}]}"},
+            &evs);
         Check(evs.size() == 1 && evs[0].type == StreamEventType::Usage &&
                   evs[0].stopReason == "refusal" && a.saw_terminal(),
               "openai_chat.finish_reason_content_filter_maps_to_refusal");
@@ -740,7 +800,7 @@ int main() {
                   &evs);
         std::string text;
         bool idx_ok = true;
-        for (const auto& e : evs) {
+        for (const auto &e : evs) {
             if (e.type != StreamEventType::TextDelta) continue;
             text += e.text;
             idx_ok = idx_ok && e.contentIndex == 0;
@@ -775,7 +835,7 @@ int main() {
                    "\"output_tokens_details\":{\"reasoning_tokens\":50}}}}"},
                   &evs);
         bool usage_ok = false;
-        for (const auto& e : evs) {
+        for (const auto &e : evs) {
             if (e.type != StreamEventType::Usage) continue;
             usage_ok = e.inputTokens == 90 && e.outputTokens == 70 && e.cacheReadTokens == 60 &&
                        e.reasoningTokens == 50;

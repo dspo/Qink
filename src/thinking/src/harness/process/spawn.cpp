@@ -1,9 +1,6 @@
 // 长活子进程原语实现（接口与契约见 spawn.h）。复用 posix.h 的 RAII fd / 进程组
 // 信号 / 子进程 errno 诊断；fork 子进程内只调 async-signal-safe 函数。
 #include "harness/process/spawn.h"
-#include "harness/boundary/ffi.h"
-
-#include "harness/process/posix.h"
 
 #include <fcntl.h>
 #include <poll.h>
@@ -19,6 +16,9 @@
 #include <mutex>
 #include <thread>
 #include <utility>
+
+#include "harness/boundary/ffi.h"
+#include "harness/process/posix.h"
 
 namespace harness::process {
 
@@ -53,8 +53,8 @@ public:
         }
         ::pthread_sigmask(SIG_SETMASK, &old_, nullptr);
     }
-    SigpipeBlock(const SigpipeBlock&) = delete;
-    SigpipeBlock& operator=(const SigpipeBlock&) = delete;
+    SigpipeBlock(const SigpipeBlock &) = delete;
+    SigpipeBlock &operator=(const SigpipeBlock &) = delete;
     void NoteEpipe() { epipe_ = true; }
 
 private:
@@ -115,13 +115,12 @@ SpawnedProcess::~SpawnedProcess() {
 }
 
 std::expected<std::shared_ptr<SpawnedProcess>, std::string> SpawnedProcess::Spawn(
-    const std::string& command, const SpawnOptions& options) {
+    const std::string &command, const SpawnOptions &options) {
     // cwd 预检（与 Exec 同错误面：fork 前失败 → 不产子进程）
     if (!options.cwd.empty()) {
         std::error_code ec;
         if (ec || !fs::is_directory(options.cwd, ec)) {
-            return std::unexpected(
-                std::format("spawn: cwd is not a directory: {}", options.cwd));
+            return std::unexpected(std::format("spawn: cwd is not a directory: {}", options.cwd));
         }
     }
 
@@ -150,8 +149,7 @@ std::expected<std::shared_ptr<SpawnedProcess>, std::string> SpawnedProcess::Spaw
             detail::WriteChildErr("sh: chdir failed, errno=");
             ::_exit(127);
         }
-        if (::dup2(in_read.get(), STDIN_FILENO) < 0 ||
-            ::dup2(out_write.get(), STDOUT_FILENO) < 0) {
+        if (::dup2(in_read.get(), STDIN_FILENO) < 0 || ::dup2(out_write.get(), STDOUT_FILENO) < 0) {
             detail::WriteChildErr("sh: dup2 failed, errno=");
             ::_exit(127);
         }
@@ -159,7 +157,7 @@ std::expected<std::shared_ptr<SpawnedProcess>, std::string> SpawnedProcess::Spaw
         in_write.reset();
         out_read.reset();
         out_write.reset();
-        ::execl("/bin/sh", "sh", "-c", command.c_str(), static_cast<char*>(nullptr));
+        ::execl("/bin/sh", "sh", "-c", command.c_str(), static_cast<char *>(nullptr));
         detail::WriteChildErr("sh: exec /bin/sh failed, errno=");  // 仅 exec 失败才到达
         ::_exit(127);
     }
@@ -173,8 +171,7 @@ std::expected<std::shared_ptr<SpawnedProcess>, std::string> SpawnedProcess::Spaw
         detail::KillGroup(pid);
         int status = 0;
         ::waitpid(pid, &status, 0);  // SIGKILL 必死，即刻 reap（无僵尸）
-        return std::unexpected(
-            std::format("spawn: fcntl(O_NONBLOCK): {}", std::strerror(saved)));
+        return std::unexpected(std::format("spawn: fcntl(O_NONBLOCK): {}", std::strerror(saved)));
     }
 
     auto impl = std::make_unique<Impl>();
@@ -195,7 +192,7 @@ std::expected<void, std::string> SpawnedProcess::WriteLine(std::string_view line
     if (fd < 0) return std::unexpected("spawn: stdin is closed");
 
     SigpipeBlock sigpipe;  // 写已死管道：EPIPE 错误面，不杀本进程
-    const char* p = payload.data();
+    const char *p = payload.data();
     std::size_t left = payload.size();
     while (left > 0) {
         const ssize_t n = ::write(fd, p, left);
@@ -223,8 +220,7 @@ void SpawnedProcess::CloseStdin() {
     impl_->stdin_write.reset();
 }
 
-std::expected<bool, std::string> SpawnedProcess::WaitReadable(
-    std::chrono::milliseconds timeout) {
+std::expected<bool, std::string> SpawnedProcess::WaitReadable(std::chrono::milliseconds timeout) {
     pollfd pfd{impl_->stdout_read.get(), POLLIN, 0};
     const int ms = static_cast<int>(std::clamp<long long>(timeout.count(), 0, 60'000));
     const int ready = ::poll(&pfd, 1, ms);

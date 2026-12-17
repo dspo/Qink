@@ -4,8 +4,6 @@
 //   ② sink 契约：抛异常不穿越 C 边界；多会话并发 sink（线程池多宿主线程）
 //   ③ SessionHandle：PostCommand FIFO 投递 / RequestAbort reason 透传 / 状态查询 /
 //      Wait / teardown 竞态（落定后投递丢弃、不复活会话）
-#include "harness/harness.h"
-
 #include <atomic>
 #include <cstdio>
 #include <mutex>
@@ -16,8 +14,10 @@
 #include <utility>
 #include <vector>
 
+#include "harness/harness.h"
+
 static int g_fail = 0;
-static void Check(bool cond, const char* name) {
+static void Check(bool cond, const char *name) {
     std::printf("%s %s\n", cond ? "PASS" : "FAIL", name);
     if (!cond) ++g_fail;
 }
@@ -37,7 +37,7 @@ struct SinkLog {
     size_t CountOf(std::string_view type) {
         std::scoped_lock lk(mu);
         size_t n = 0;
-        for (const auto& [t, _] : items)
+        for (const auto &[t, _] : items)
             if (t == type) ++n;
         return n;
     }
@@ -52,7 +52,7 @@ struct SinkLog {
         std::unique_lock lk(mu);
         return cv.wait_for(lk, timeout, [&] {
             size_t c = 0;
-            for (const auto& [t, _] : items)
+            for (const auto &[t, _] : items)
                 if (t == type) ++c;
             return c >= n;
         });
@@ -63,7 +63,7 @@ struct SinkLog {
 // - user_message：空闲态开新 turn（emit turn_start/turn_end，证明空闲→turn 语义）
 // - 其余命令按序登记（digest 回执：FIFO 顺序断言）
 // - abort：emit aborted{reason}（分类透传）后收尾；close：emit session_close 后收尾
-static const char* kInteractiveEntry = R"JS(
+static const char *kInteractiveEntry = R"JS(
 import { onCommand } from "engine:host";
 import { emit } from "engine:runtime";
 const seen = [];
@@ -93,7 +93,7 @@ await closed;
 )JS";
 
 // 批式事件入口：emit 3 条（验证缓冲保留 + sink 同步送达）
-static const char* kEmitEntry = R"JS(
+static const char *kEmitEntry = R"JS(
 import { emit } from "engine:runtime";
 emit("alpha", {"n": 1});
 emit("beta", {"n": 2});
@@ -111,12 +111,12 @@ int main() {
     {
         SinkLog log;
         Engine e;
-        RunResult r = e.EvalModule(kEmitEntry, "sink_basic", {}, {},
-                                   {[&](std::string_view t, std::string_view p) {
-                                       log.Append(t, p);
-                                   }});
+        RunResult r =
+            e.EvalModule(kEmitEntry, "sink_basic", {}, {},
+                         {[&](std::string_view t, std::string_view p) { log.Append(t, p); }});
         Check(r.ok, "sink_basic.ok");
-        Check(log.CountOf("alpha") == 2 && log.CountOf("beta") == 1, "sink_basic.delivered_in_order");
+        Check(log.CountOf("alpha") == 2 && log.CountOf("beta") == 1,
+              "sink_basic.delivered_in_order");
         bool ordered = false;
         {
             std::scoped_lock lk(log.mu);
@@ -137,10 +137,10 @@ int main() {
     // ② 契约②：sink 抛异常不得穿越 C 边界（会话照常完成、缓冲完整）
     {
         Engine e;
-        RunResult r = e.EvalModule(kEmitEntry, "sink_throw", {}, {},
-                                   {[](std::string_view, std::string_view) {
-                                       throw std::runtime_error("sink must not throw");
-                                   }});
+        RunResult r =
+            e.EvalModule(kEmitEntry, "sink_throw", {}, {}, {[](std::string_view, std::string_view) {
+                             throw std::runtime_error("sink must not throw");
+                         }});
         Check(r.ok, "sink_throw.swallowed");
         Check(r.events.size() == 3, "sink_throw.buffer_kept");
     }
@@ -157,10 +157,9 @@ int main() {
                 ts.emplace_back([&] {
                     for (int j = 0; j < kPerThread; ++j) {
                         SinkLog log;
-                        RunResult r = e.EvalModule(kEmitEntry, "sink_mt", {}, {},
-                                                   {[&](std::string_view t, std::string_view) {
-                                                       log.Append(t, {});
-                                                   }});
+                        RunResult r = e.EvalModule(
+                            kEmitEntry, "sink_mt", {}, {},
+                            {[&](std::string_view t, std::string_view) { log.Append(t, {}); }});
                         if (r.ok && r.events.size() == 3 && log.CountOf("alpha") == 2) {
                             ++ok_sessions;
                             total.fetch_add(3);
@@ -168,7 +167,7 @@ int main() {
                     }
                 });
             }
-            for (auto& t : ts) t.join();
+            for (auto &t : ts) t.join();
         }
         Check(ok_sessions == kThreads * kPerThread, "sink_mt.all_sessions_ok");
         Check(total.load() == kThreads * kPerThread * 3, "sink_mt.event_totals_match");
@@ -178,7 +177,7 @@ int main() {
     {
         SinkLog log;
         Engine e;
-        SessionHandle* h =
+        SessionHandle *h =
             e.StartSession(kInteractiveEntry, "interactive", {},
                            {[&](std::string_view t, std::string_view p) { log.Append(t, p); }});
         Check(h != nullptr, "interactive.start_session");
@@ -195,13 +194,12 @@ int main() {
                   "interactive.turn_end_via_sink");
             // 命令 FIFO：混合 steer/follow_up/abort 后 close 收尾，digest 回执断言顺序
             for (int i = 0; i < 20; ++i) {
-                const char* cmd = (i % 2 == 0) ? "steer" : "follow_up";
+                const char *cmd = (i % 2 == 0) ? "steer" : "follow_up";
                 h->PostCommand(std::string(R"({"cmd":")") + cmd + R"(","text":"c)" +
                                std::to_string(i) + R"("})");
             }
             Check(h->RequestAbort("user_cancel"), "interactive.request_abort");
-            Check(log.WaitFor("aborted", 1, std::chrono::seconds(5)),
-                  "interactive.aborted_event");
+            Check(log.WaitFor("aborted", 1, std::chrono::seconds(5)), "interactive.aborted_event");
             Check(log.LastPayloadOf("aborted").find("user_cancel") != std::string::npos,
                   "interactive.abort_reason_passthrough");
             Check(h->Wait(std::chrono::seconds(5)), "interactive.entry_settled_on_abort");
@@ -217,15 +215,16 @@ int main() {
     {
         SinkLog log;
         Engine e;
-        SessionHandle* h =
+        SessionHandle *h =
             e.StartSession(kInteractiveEntry, "interactive2", {},
                            {[&](std::string_view t, std::string_view p) { log.Append(t, p); }});
         Check(h != nullptr, "close.start_session");
         if (h != nullptr) {
             std::string digest_expect;
             for (int i = 0; i < 50; ++i) {
-                const char* cmd = (i % 3 == 0) ? "steer" : (i % 3 == 1 ? "follow_up" : "abort");
-                std::string detail = (cmd[0] == 'a') ? std::to_string(i) : ("c" + std::to_string(i));
+                const char *cmd = (i % 3 == 0) ? "steer" : (i % 3 == 1 ? "follow_up" : "abort");
+                std::string detail =
+                    (cmd[0] == 'a') ? std::to_string(i) : ("c" + std::to_string(i));
                 h->PostCommand(std::string(R"({"cmd":")") + cmd + R"(","text":")" + detail +
                                R"(","reason":")" + detail + R"("})");
                 if (!digest_expect.empty()) digest_expect += "|";
@@ -245,7 +244,7 @@ int main() {
     // ③ 入口求值失败：句柄返回但入口立即落定（错误可见，Wait 返回）
     {
         Engine e;
-        SessionHandle* h = e.StartSession("import { missing } from \"./nope.js\";", "broken");
+        SessionHandle *h = e.StartSession("import { missing } from \"./nope.js\";", "broken");
         Check(h != nullptr, "broken.start_session");
         if (h != nullptr) Check(h->Wait(std::chrono::seconds(5)), "broken.settles");
     }
@@ -253,7 +252,7 @@ int main() {
     // ③ 未注册 onCommand 的交互会话：命令静默丢弃（不崩溃、可正常 close 收尾）
     {
         Engine e;
-        SessionHandle* h = e.StartSession(R"JS(
+        SessionHandle *h = e.StartSession(R"JS(
             import { sleep } from "engine:runtime";
             await sleep(10);
         )JS",
@@ -272,13 +271,11 @@ int main() {
         constexpr int kSessions = 3, kCommands = 30;
         std::atomic<int> digests{0};
         SinkLog per_session[kSessions];
-        std::vector<SessionHandle*> hs;
+        std::vector<SessionHandle *> hs;
         for (std::size_t i = 0; i < static_cast<std::size_t>(kSessions); ++i) {
-            SessionHandle* h =
-                e.StartSession(kInteractiveEntry, "multi" + std::to_string(i), {},
-                               {[&, i](std::string_view t, std::string_view p) {
-                                   per_session[i].Append(t, p);
-                               }});
+            SessionHandle *h = e.StartSession(
+                kInteractiveEntry, "multi" + std::to_string(i), {},
+                {[&, i](std::string_view t, std::string_view p) { per_session[i].Append(t, p); }});
             Check(h != nullptr, "multi.start_session");
             hs.push_back(h);
         }
@@ -293,7 +290,7 @@ int main() {
                     hs[i]->PostCommand(R"({"cmd":"close"})");
                 });
             }
-            for (auto& t : ts) t.join();
+            for (auto &t : ts) t.join();
         }
         for (std::size_t i = 0; i < static_cast<std::size_t>(kSessions); ++i) {
             if (hs[i] != nullptr) {

@@ -1,13 +1,12 @@
 #pragma once
 
-#include <QtQuick/QSGNode>
-
 #include <QColor>
 #include <QImage>
-#include <memory>
 #include <QRect>
 #include <QSize>
 #include <QVector>
+#include <QtQuick/QSGNode>
+#include <memory>
 
 #include "GhosttyVt.h"
 #include "GlyphAtlas.h"
@@ -23,15 +22,14 @@ class QSGTexture;
 // 每 cell 一个实例，64 字节定长。这是 CPU 侧的中间表示：TerminalFrameNode
 // 把它展开成逐顶点数据（QSG 公共 API 无 instancing）。语义字段见
 // shaders/terminal.vert 注释。
-struct TerminalCellInstance
-{
-    float x = 0;         // quad 左上角 x（设备像素）
-    float y = 0;         // quad 左上角 y（设备像素，向下为正）
-    float w = 0;         // quad 宽（宽字符 = 2 格）
-    float h = 0;         // quad 高
-    float u0 = 0;        // atlas UV 左上（归一化）
+struct TerminalCellInstance {
+    float x = 0;   // quad 左上角 x（设备像素）
+    float y = 0;   // quad 左上角 y（设备像素，向下为正）
+    float w = 0;   // quad 宽（宽字符 = 2 格）
+    float h = 0;   // quad 高
+    float u0 = 0;  // atlas UV 左上（归一化）
     float v0 = 0;
-    float u1 = 0;        // atlas UV 右下
+    float u1 = 0;  // atlas UV 右下
     float v1 = 0;
     float fg[4] = {0, 0, 0, 1};  // 前景（字形趟 tint；alpha 0 = 无字形）
     float bg[4] = {0, 0, 0, 1};  // 背景（背景趟实心填充）
@@ -41,46 +39,43 @@ static_assert(sizeof(TerminalCellInstance) == 64, "实例布局与展开逻辑�
 // 一帧快照：由 buildTerminalFrame 从 GhosttyRenderState 读出（GUI 线程、
 // updatePolish 期），此后与 vt 状态、GlyphAtlas 都解耦——渲染线程在
 // updatePaintNode 只收这份不可变数据（GUI 阻塞期读安全）。
-struct TerminalFrameData
-{
+struct TerminalFrameData {
     int cols = 0;
     int rows = 0;
-    QSize cellPx;            // 单格像素尺寸（设备像素）
-    QColor bgColor;          // 终端默认背景（整幅背景 quad 的填充色）
-    QColor fgColor;          // 终端默认前景（缺省字形色）
+    QSize cellPx;    // 单格像素尺寸（设备像素）
+    QColor bgColor;  // 终端默认背景（整幅背景 quad 的填充色）
+    QColor fgColor;  // 终端默认前景（缺省字形色）
     struct Cursor {
         bool visible = false;
         bool inViewport = false;
-        int x = 0;           // 光标列（viewport 格坐标）
+        int x = 0;  // 光标列（viewport 格坐标）
         int y = 0;
-        bool wideTail = false; // 光标停在宽字符尾格（光标块实际横跨头尾两格）
-        bool blinking = false; // vt 模式要求闪烁（CSI ?12h / DECSCUSR blink 位）
-        GhosttyTerminalCursorStyle style = GHOSTTY_TERMINAL_CURSOR_STYLE_BLOCK; // DECSCUSR 样式
+        bool wideTail = false;  // 光标停在宽字符尾格（光标块实际横跨头尾两格）
+        bool blinking = false;  // vt 模式要求闪烁（CSI ?12h / DECSCUSR blink 位）
+        GhosttyTerminalCursorStyle style = GHOSTTY_TERMINAL_CURSOR_STYLE_BLOCK;  // DECSCUSR 样式
     };
     Cursor cursor;
-    QColor cursorColor;      // 光标填充色（无显式光标色时 = fgColor）
+    QColor cursorColor;  // 光标填充色（无显式光标色时 = fgColor）
     QVector<TerminalCellInstance> instances;
 };
 
 // IME preedit overlay 描述（PR4b，§6.4）：组合中文本在光标处叠画，不进
 // vt 状态。文本由 TerminalItem（GUI 线程）持有，建帧时传入；坐标是光标
 // 所在 cell（viewport 格坐标），preedit 从该格起横排铺开。
-struct TerminalPreedit
-{
+struct TerminalPreedit {
     bool visible = false;
     int cursorX = 0;
     int cursorY = 0;
     QString text;
-    int cursorPos = 0; // preedit 光标字符下标（caret 位置；默认 0/末尾由调用方给）
+    int cursorPos = 0;  // preedit 光标字符下标（caret 位置；默认 0/末尾由调用方给）
 };
 
 // 建帧时的调用方附加状态（默认值即「无 preedit、无内缩、闪烁相位可见」
 // ——既有直调点零改动）
-struct TerminalFrameOptions
-{
+struct TerminalFrameOptions {
     TerminalPreedit preedit;
-    bool cursorBlinkOn = true; // blinking 光标的当前相位；false = 半周期 off，
-                               // 光标整体隐藏（TerminalItem 的 500ms 计时器）
+    bool cursorBlinkOn = true;  // blinking 光标的当前相位；false = 半周期 off，
+                                // 光标整体隐藏（TerminalItem 的 500ms 计时器）
     // 网格相对 item 左上角的内缩 padding（设备像素，TerminalItem 按 DPR
     // 折算）。帧内所有实例坐标（格子/光标 quad/preedit overlay/选区反色）
     // 都以「格原点 = padding」产出；整幅背景 quad 不在此列——TerminalFrameNode
@@ -88,12 +83,11 @@ struct TerminalFrameOptions
     // 与既有测试的坐标语义不变）
     qreal paddingPx = 0;
     // 焦点/叠加层（对齐 opencode qt-rendering ref §5/§6）
-    bool cursorFocused = true; // false = 空心描边 cursor（alpha 0.75）
-    struct HoverLink
-    {
+    bool cursorFocused = true;  // false = 空心描边 cursor（alpha 0.75）
+    struct HoverLink {
         int row = 0;
         int startCol = 0;
-        int endCol = 1; // exclusive
+        int endCol = 1;  // exclusive
         QColor color;
     };
     QVector<HoverLink> hoverLinks;
@@ -104,18 +98,16 @@ struct TerminalFrameOptions
 // 因此只许 GUI 线程调用：QFont/QTextLayout/QPainter 不是渲染线程安全的，
 // Debug 构建入口有线程断言；行/格数据只在下一次 render_state_update 前有效，
 // 读完即走）。state 为空或 atlas 未 configure 时返回 false。
-bool buildTerminalFrame(const TerminalSnapshot &snapshot, GlyphAtlas *atlas,
-                        TerminalFrameData *out,
+bool buildTerminalFrame(const TerminalSnapshot &snapshot, GlyphAtlas *atlas, TerminalFrameData *out,
                         const TerminalFrameOptions &options = {});
-bool buildTerminalFrame(const std::shared_ptr<const TerminalSnapshot> &snapshot,
-                        GlyphAtlas *atlas, TerminalFrameData *out,
-                        const TerminalFrameOptions &options = {});
+bool buildTerminalFrame(const std::shared_ptr<const TerminalSnapshot> &snapshot, GlyphAtlas *atlas,
+                        TerminalFrameData *out, const TerminalFrameOptions &options = {});
 // 带 4 级行缓存（TerminalItem 路径）：按 RowStyleSig/槽位/滚动位移复用行实例，
 // 仅重建变化行（光标块所在行旁路缓存以保证 0.42 混色语义）。
 class TerminalRowCache;
-bool buildTerminalFrame(const TerminalSnapshot &snapshot, GlyphAtlas *atlas,
-                        TerminalFrameData *out, const TerminalFrameOptions &options,
-                        TerminalRowCache *rowCache, uint64_t snapshotGeneration = 0);
+bool buildTerminalFrame(const TerminalSnapshot &snapshot, GlyphAtlas *atlas, TerminalFrameData *out,
+                        const TerminalFrameOptions &options, TerminalRowCache *rowCache,
+                        uint64_t snapshotGeneration = 0);
 
 // 光标样式 → 相对光标块原点的 quad 矩形列表（设备像素、格原点坐标系
 // ——不含 padding 偏移，调用方按 TerminalFrameOptions::paddingPx 平移；
@@ -123,14 +115,12 @@ bool buildTerminalFrame(const TerminalSnapshot &snapshot, GlyphAtlas *atlas,
 // BLOCK 走「整格背景反色」路径（复用格子实例，无独立 quad），返回空表；
 // BAR = 左缘竖条、UNDERLINE = 底缘横条、BLOCK_HOLLOW = 四边描边（4 条）。
 // 纯函数，headless 测试直接断言几何。
-QVector<QRectF> terminalCursorQuads(const TerminalFrameData::Cursor &cursor,
-                                    const QSize &cellPx);
+QVector<QRectF> terminalCursorQuads(const TerminalFrameData::Cursor &cursor, const QSize &cellPx);
 
 // ---- render_test 最小复现辅助（仅测试链接；生产代码勿用）----
 // 暴露顶点布局与背景材质的最小构造面，使 render_test 能在 TerminalFrameNode
 // 之外以同款材质/几何做隔离诊断
-struct TerminalTestVertex
-{
+struct TerminalTestVertex {
     float x, y;
     float u, v;
     float fg[4];
@@ -167,8 +157,7 @@ Q_QUICK_EXPORT QSGMaterial *terminalCreateBgMaterial();
 //     视觉与 QRhi 路径的 SrcAlpha 混合一致。
 //   * v1 范围同前：光标 block/bar/underline/hollow + 闪烁相位、选区反色
 //     高亮、preedit overlay；无下划线/删除线样式、无 kitty 图片。
-class TerminalFrameNode final : public QSGNode
-{
+class TerminalFrameNode final : public QSGNode {
 public:
     TerminalFrameNode();
     ~TerminalFrameNode() override;
@@ -179,17 +168,14 @@ public:
     //   itemPx：item 逻辑尺寸（整幅背景 quad 的尺寸输入）
     //   dpr：帧的设备像素 ÷ dpr = item 逻辑坐标（QSG 顶点坐标系）
     //   atlasImage / atlasVersion：atlas 快照与其代数（null = 尚无内容）
-    void setFrame(const TerminalFrameData &frame, QQuickWindow *window,
-                  const QSizeF &itemPx, qreal dpr, const QImage &atlasImage,
-                  quint64 atlasVersion);
+    void setFrame(const TerminalFrameData &frame, QQuickWindow *window, const QSizeF &itemPx,
+                  qreal dpr, const QImage &atlasImage, quint64 atlasVersion);
 
 private:
     void ensureNodes();
-    void syncAtlasTexture(QQuickWindow *window, const QImage &atlasImage,
-                          quint64 atlasVersion);
+    void syncAtlasTexture(QQuickWindow *window, const QImage &atlasImage, quint64 atlasVersion);
     static void buildCellGeometry(QSGGeometryNode *node,
-                                  const QVector<TerminalCellInstance> &instances,
-                                  float invDpr);
+                                  const QVector<TerminalCellInstance> &instances, float invDpr);
 
     // 三子节点：整幅背景（取代 clear color）→ 背景趟 → 字形趟。
     // 背景必须独立成节点：与 cells 同批时，「首 quad 覆盖全 item」会触发
@@ -204,5 +190,5 @@ private:
     // atlas 纹理归本节点：代数变化即整幅重建，旧纹理 deleteLater（场景图
     // 线程删除语义）
     QSGTexture *m_atlasTexture = nullptr;
-    quint64 m_atlasVersion = 0; // 上次见到的 atlas 代数
+    quint64 m_atlasVersion = 0;  // 上次见到的 atlas 代数
 };

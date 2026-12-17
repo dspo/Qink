@@ -4,7 +4,6 @@
 
 #include <QColor>
 #include <QVariantMap>
-
 #include <array>
 #include <memory>
 #include <vector>
@@ -17,9 +16,8 @@ constexpr uint16_t kBel = 0x07;
 // QTextHtmlParser 对 9 位 #AARRGGBB 的支持面不做赌注）
 constexpr qreal kFaintMix = 0.5;
 
-struct SgrState
-{
-    bool styled = false;   // 有任意可见属性（避免无属性正文套 span）
+struct SgrState {
+    bool styled = false;  // 有任意可见属性（避免无属性正文套 span）
     bool bold = false;
     bool italic = false;
     bool underline = false;
@@ -33,8 +31,7 @@ struct SgrState
 };
 
 // ghostty 默认 256 色调色板（惰性初始化；8/16/256 色索引统一走这里）
-const std::array<GhosttyColorRgb, 256> &defaultPalette()
-{
+const std::array<GhosttyColorRgb, 256> &defaultPalette() {
     static const std::array<GhosttyColorRgb, 256> palette = [] {
         std::array<GhosttyColorRgb, 256> p;
         ghostty_color_palette_default(p.data());
@@ -43,21 +40,16 @@ const std::array<GhosttyColorRgb, 256> &defaultPalette()
     return palette;
 }
 
-QColor paletteColor(uint8_t index)
-{
+QColor paletteColor(uint8_t index) {
     const GhosttyColorRgb &c = defaultPalette()[size_t(index)];
     return QColor(int(c.r), int(c.g), int(c.b));
 }
 
-bool isFinalByte(uint16_t ch)
-{
-    return ch >= 0x40 && ch <= 0x7e;
-}
+bool isFinalByte(uint16_t ch) { return ch >= 0x40 && ch <= 0x7e; }
 
 // ---- SGR 态 ↔ QVariantMap（QML 行级缓存串接的序列化面）----
 
-QVariantMap sgrStateToVariant(const SgrState &st)
-{
+QVariantMap sgrStateToVariant(const SgrState &st) {
     QVariantMap m;
     m.insert(QStringLiteral("bold"), st.bold);
     m.insert(QStringLiteral("italic"), st.italic);
@@ -67,18 +59,14 @@ QVariantMap sgrStateToVariant(const SgrState &st)
     m.insert(QStringLiteral("faint"), st.faint);
     m.insert(QStringLiteral("hasFg"), st.hasFg);
     m.insert(QStringLiteral("hasBg"), st.hasBg);
-    if (st.hasFg)
-        m.insert(QStringLiteral("fg"), st.fg.name(QColor::HexRgb));
-    if (st.hasBg)
-        m.insert(QStringLiteral("bg"), st.bg.name(QColor::HexRgb));
+    if (st.hasFg) m.insert(QStringLiteral("fg"), st.fg.name(QColor::HexRgb));
+    if (st.hasBg) m.insert(QStringLiteral("bg"), st.bg.name(QColor::HexRgb));
     return m;
 }
 
-SgrState sgrStateFromVariant(const QVariantMap &m)
-{
+SgrState sgrStateFromVariant(const QVariantMap &m) {
     SgrState st;
-    if (m.isEmpty())
-        return st;
+    if (m.isEmpty()) return st;
     st.bold = m.value(QStringLiteral("bold")).toBool();
     st.italic = m.value(QStringLiteral("italic")).toBool();
     st.underline = m.value(QStringLiteral("underline")).toBool();
@@ -87,22 +75,17 @@ SgrState sgrStateFromVariant(const QVariantMap &m)
     st.faint = m.value(QStringLiteral("faint")).toBool();
     st.hasFg = m.value(QStringLiteral("hasFg")).toBool();
     st.hasBg = m.value(QStringLiteral("hasBg")).toBool();
-    if (st.hasFg)
-        st.fg = QColor(m.value(QStringLiteral("fg")).toString());
-    if (st.hasBg)
-        st.bg = QColor(m.value(QStringLiteral("bg")).toString());
+    if (st.hasFg) st.fg = QColor(m.value(QStringLiteral("fg")).toString());
+    if (st.hasBg) st.bg = QColor(m.value(QStringLiteral("bg")).toString());
     return st;
 }
 
 // 核心 run-length 着色：text 按传入 SGR 态着色并就地更新为出口态
 //（toHtml 全文路径传初始态；toHtmlSegment 行级路径传上一行出口态）
-QString renderToHtml(const QString &text, SgrState &st, const QVariantMap &tokens)
-{
+QString renderToHtml(const QString &text, SgrState &st, const QVariantMap &tokens) {
     GhosttySgrParser sgr = nullptr;
-    if (ghostty_sgr_new(nullptr, &sgr) != GHOSTTY_SUCCESS)
-        sgr = nullptr;
-    struct SgrGuard
-    {
+    if (ghostty_sgr_new(nullptr, &sgr) != GHOSTTY_SUCCESS) sgr = nullptr;
+    struct SgrGuard {
         GhosttySgrParser p;
         ~SgrGuard() { ghostty_sgr_free(p); }
     } guard{sgr};
@@ -115,28 +98,42 @@ QString renderToHtml(const QString &text, SgrState &st, const QVariantMap &token
     html.reserve(text.size() * 2);
 
     const auto styledNow = [&st]() {
-        return st.bold || st.italic || st.underline || st.strike || st.hasBg || st.hasFg
-            || st.inverse || st.faint;
+        return st.bold || st.italic || st.underline || st.strike || st.hasBg || st.hasFg ||
+               st.inverse || st.faint;
     };
 
     const auto appendEscaped = [&html](const QString &s) {
         for (qsizetype k = 0; k < s.size(); ++k) {
             switch (s.at(k).unicode()) {
-            case '\n': html += QLatin1String("<br/>"); break;
-            case '\r': break;
-            case '\t': html += QLatin1String("&nbsp;&nbsp;&nbsp;&nbsp;"); break;
-            case ' ': html += QLatin1String("&nbsp;"); break;
-            case '&': html += QLatin1String("&amp;"); break;
-            case '<': html += QLatin1String("&lt;"); break;
-            case '>': html += QLatin1String("&gt;"); break;
-            default: html += s.at(k); break;
+                case '\n':
+                    html += QLatin1String("<br/>");
+                    break;
+                case '\r':
+                    break;
+                case '\t':
+                    html += QLatin1String("&nbsp;&nbsp;&nbsp;&nbsp;");
+                    break;
+                case ' ':
+                    html += QLatin1String("&nbsp;");
+                    break;
+                case '&':
+                    html += QLatin1String("&amp;");
+                    break;
+                case '<':
+                    html += QLatin1String("&lt;");
+                    break;
+                case '>':
+                    html += QLatin1String("&gt;");
+                    break;
+                default:
+                    html += s.at(k);
+                    break;
             }
         }
     };
 
     const auto flush = [&]() {
-        if (pending.isEmpty())
-            return;
+        if (pending.isEmpty()) return;
         if (!styledNow()) {
             // 无属性正文仍需空白实体化（RichText 折叠空白）
             appendEscaped(pending);
@@ -157,24 +154,21 @@ QString renderToHtml(const QString &text, SgrState &st, const QVariantMap &token
             bg = oldFg;
         }
         if (st.faint && fg.isValid() && defaultBg.isValid()) {
-            fg.setRedF(static_cast<float>(fg.redF() * (1.0 - kFaintMix)
-                                          + defaultBg.redF() * kFaintMix));
-            fg.setGreenF(static_cast<float>(fg.greenF() * (1.0 - kFaintMix)
-                                            + defaultBg.greenF() * kFaintMix));
-            fg.setBlueF(static_cast<float>(fg.blueF() * (1.0 - kFaintMix)
-                                           + defaultBg.blueF() * kFaintMix));
+            fg.setRedF(
+                static_cast<float>(fg.redF() * (1.0 - kFaintMix) + defaultBg.redF() * kFaintMix));
+            fg.setGreenF(static_cast<float>(fg.greenF() * (1.0 - kFaintMix) +
+                                            defaultBg.greenF() * kFaintMix));
+            fg.setBlueF(
+                static_cast<float>(fg.blueF() * (1.0 - kFaintMix) + defaultBg.blueF() * kFaintMix));
         }
 
         QString css;
         if (fg.isValid())
             css += QStringLiteral("color:") + fg.name(QColor::HexRgb) + QLatin1Char(';');
         if (bg.isValid())
-            css += QStringLiteral("background-color:") + bg.name(QColor::HexRgb)
-                + QLatin1Char(';');
-        if (st.bold)
-            css += QLatin1String("font-weight:bold;");
-        if (st.italic)
-            css += QLatin1String("font-style:italic;");
+            css += QStringLiteral("background-color:") + bg.name(QColor::HexRgb) + QLatin1Char(';');
+        if (st.bold) css += QLatin1String("font-weight:bold;");
+        if (st.italic) css += QLatin1String("font-style:italic;");
         if (st.underline && st.strike)
             css += QLatin1String("text-decoration:underline line-through;");
         else if (st.underline)
@@ -190,44 +184,79 @@ QString renderToHtml(const QString &text, SgrState &st, const QVariantMap &token
 
     const auto applyAttr = [&](const GhosttySgrAttribute &attr) {
         switch (attr.tag) {
-        case GHOSTTY_SGR_ATTR_BOLD: st.bold = true; return;
-        // SGR 22（normal intensity）同清粗体与暗淡
-        case GHOSTTY_SGR_ATTR_RESET_BOLD: st.bold = false; st.faint = false; return;
-        case GHOSTTY_SGR_ATTR_ITALIC: st.italic = true; return;
-        case GHOSTTY_SGR_ATTR_RESET_ITALIC: st.italic = false; return;
-        case GHOSTTY_SGR_ATTR_FAINT: st.faint = true; return;
-        case GHOSTTY_SGR_ATTR_UNDERLINE:
-            st.underline = attr.value.underline != GHOSTTY_SGR_UNDERLINE_NONE;
-            return;
-        case GHOSTTY_SGR_ATTR_STRIKETHROUGH: st.strike = true; return;
-        case GHOSTTY_SGR_ATTR_INVERSE: st.inverse = true; return;
-        case GHOSTTY_SGR_ATTR_RESET_INVERSE: st.inverse = false; return;
-        case GHOSTTY_SGR_ATTR_RESET_FG: st.hasFg = false; st.fg = QColor(); return;
-        case GHOSTTY_SGR_ATTR_RESET_BG: st.hasBg = false; st.bg = QColor(); return;
-        case GHOSTTY_SGR_ATTR_FG_8: st.fg = paletteColor(attr.value.fg_8); st.hasFg = true; return;
-        case GHOSTTY_SGR_ATTR_BRIGHT_FG_8:
-            st.fg = paletteColor(attr.value.bright_fg_8);
-            st.hasFg = true;
-            return;
-        case GHOSTTY_SGR_ATTR_FG_256: st.fg = paletteColor(attr.value.fg_256); st.hasFg = true; return;
-        case GHOSTTY_SGR_ATTR_DIRECT_COLOR_FG:
-            st.fg = QColor(int(attr.value.direct_color_fg.r), int(attr.value.direct_color_fg.g),
-                           int(attr.value.direct_color_fg.b));
-            st.hasFg = true;
-            return;
-        case GHOSTTY_SGR_ATTR_BG_8: st.bg = paletteColor(attr.value.bg_8); st.hasBg = true; return;
-        case GHOSTTY_SGR_ATTR_BRIGHT_BG_8:
-            st.bg = paletteColor(attr.value.bright_bg_8);
-            st.hasBg = true;
-            return;
-        case GHOSTTY_SGR_ATTR_BG_256: st.bg = paletteColor(attr.value.bg_256); st.hasBg = true; return;
-        case GHOSTTY_SGR_ATTR_DIRECT_COLOR_BG:
-            st.bg = QColor(int(attr.value.direct_color_bg.r), int(attr.value.direct_color_bg.g),
-                           int(attr.value.direct_color_bg.b));
-            st.hasBg = true;
-            return;
-        default:
-            return; // 未知/下划线色/闪烁等本泳道不呈现
+            case GHOSTTY_SGR_ATTR_BOLD:
+                st.bold = true;
+                return;
+            // SGR 22（normal intensity）同清粗体与暗淡
+            case GHOSTTY_SGR_ATTR_RESET_BOLD:
+                st.bold = false;
+                st.faint = false;
+                return;
+            case GHOSTTY_SGR_ATTR_ITALIC:
+                st.italic = true;
+                return;
+            case GHOSTTY_SGR_ATTR_RESET_ITALIC:
+                st.italic = false;
+                return;
+            case GHOSTTY_SGR_ATTR_FAINT:
+                st.faint = true;
+                return;
+            case GHOSTTY_SGR_ATTR_UNDERLINE:
+                st.underline = attr.value.underline != GHOSTTY_SGR_UNDERLINE_NONE;
+                return;
+            case GHOSTTY_SGR_ATTR_STRIKETHROUGH:
+                st.strike = true;
+                return;
+            case GHOSTTY_SGR_ATTR_INVERSE:
+                st.inverse = true;
+                return;
+            case GHOSTTY_SGR_ATTR_RESET_INVERSE:
+                st.inverse = false;
+                return;
+            case GHOSTTY_SGR_ATTR_RESET_FG:
+                st.hasFg = false;
+                st.fg = QColor();
+                return;
+            case GHOSTTY_SGR_ATTR_RESET_BG:
+                st.hasBg = false;
+                st.bg = QColor();
+                return;
+            case GHOSTTY_SGR_ATTR_FG_8:
+                st.fg = paletteColor(attr.value.fg_8);
+                st.hasFg = true;
+                return;
+            case GHOSTTY_SGR_ATTR_BRIGHT_FG_8:
+                st.fg = paletteColor(attr.value.bright_fg_8);
+                st.hasFg = true;
+                return;
+            case GHOSTTY_SGR_ATTR_FG_256:
+                st.fg = paletteColor(attr.value.fg_256);
+                st.hasFg = true;
+                return;
+            case GHOSTTY_SGR_ATTR_DIRECT_COLOR_FG:
+                st.fg = QColor(int(attr.value.direct_color_fg.r), int(attr.value.direct_color_fg.g),
+                               int(attr.value.direct_color_fg.b));
+                st.hasFg = true;
+                return;
+            case GHOSTTY_SGR_ATTR_BG_8:
+                st.bg = paletteColor(attr.value.bg_8);
+                st.hasBg = true;
+                return;
+            case GHOSTTY_SGR_ATTR_BRIGHT_BG_8:
+                st.bg = paletteColor(attr.value.bright_bg_8);
+                st.hasBg = true;
+                return;
+            case GHOSTTY_SGR_ATTR_BG_256:
+                st.bg = paletteColor(attr.value.bg_256);
+                st.hasBg = true;
+                return;
+            case GHOSTTY_SGR_ATTR_DIRECT_COLOR_BG:
+                st.bg = QColor(int(attr.value.direct_color_bg.r), int(attr.value.direct_color_bg.g),
+                               int(attr.value.direct_color_bg.b));
+                st.hasBg = true;
+                return;
+            default:
+                return;  // 未知/下划线色/闪烁等本泳道不呈现
         }
     };
 
@@ -241,9 +270,9 @@ QString renderToHtml(const QString &text, SgrState &st, const QVariantMap &token
             continue;
         }
 
-        flush(); // 控制序列切 run：序列前的正文按当前状态落 span
+        flush();  // 控制序列切 run：序列前的正文按当前状态落 span
         if (i + 1 >= n) {
-            ++i; // 悬孤 ESC：不落入正文
+            ++i;  // 悬孤 ESC：不落入正文
             continue;
         }
         const uint16_t next = text.at(i + 1).unicode();
@@ -257,18 +286,16 @@ QString renderToHtml(const QString &text, SgrState &st, const QVariantMap &token
             }
             const uint16_t finalCh = j < n ? text.at(j).unicode() : 0;
             i = j < n ? j + 1 : n;
-            if (finalCh != u'm' || !sgr)
-                continue; // 非 SGR 控制序列（光标移动等）剔除
+            if (finalCh != u'm' || !sgr) continue;  // 非 SGR 控制序列（光标移动等）剔除
 
             // 参数与分隔符喂 ghostty SGR 解析器（支持 4:3 冒号形态）
             std::vector<uint16_t> values;
             std::vector<char> seps;
             qsizetype start = 0;
             for (qsizetype k = 0; k <= params.size(); ++k) {
-                const bool boundary = k == params.size() || params.at(k) == u';'
-                    || params.at(k) == u':';
-                if (!boundary)
-                    continue;
+                const bool boundary =
+                    k == params.size() || params.at(k) == u';' || params.at(k) == u':';
+                if (!boundary) continue;
                 const QStringView piece(params.constData() + start, k - start);
                 bool ok = false;
                 const uint v = piece.toUShort(&ok);
@@ -277,13 +304,11 @@ QString renderToHtml(const QString &text, SgrState &st, const QVariantMap &token
                 seps.push_back(k < params.size() && params.at(k) == u':' ? ':' : ';');
                 start = k + 1;
             }
-            if (values.empty())
-                values.push_back(0);
-            if (ghostty_sgr_set_params(sgr, values.data(), seps.data(), values.size())
-                == GHOSTTY_SUCCESS) {
+            if (values.empty()) values.push_back(0);
+            if (ghostty_sgr_set_params(sgr, values.data(), seps.data(), values.size()) ==
+                GHOSTTY_SUCCESS) {
                 GhosttySgrAttribute attr;
-                while (ghostty_sgr_next(sgr, &attr))
-                    applyAttr(attr);
+                while (ghostty_sgr_next(sgr, &attr)) applyAttr(attr);
             }
             continue;
         }
@@ -292,8 +317,7 @@ QString renderToHtml(const QString &text, SgrState &st, const QVariantMap &token
             qsizetype j = i + 2;
             while (j < n) {
                 const uint16_t c = text.at(j).unicode();
-                if (c == kBel)
-                    break;
+                if (c == kBel) break;
                 if (c == kEsc && j + 1 < n && text.at(j + 1).unicode() == u'\\') {
                     ++j;
                     break;
@@ -318,37 +342,31 @@ QString renderToHtml(const QString &text, SgrState &st, const QVariantMap &token
             continue;
         }
         if (next == u'(' || next == u')' || next == u'*' || next == u'+') {
-            i += 3; // charset 指派：ESC ( B
+            i += 3;  // charset 指派：ESC ( B
             continue;
         }
-        i += 2; // ESC c / ESC 7 / ESC 8 等
+        i += 2;  // ESC c / ESC 7 / ESC 8 等
     }
     flush();
     return html;
 }
 
-} // namespace
+}  // namespace
 
-AnsiHighlighter::AnsiHighlighter(QObject *parent)
-    : QObject(parent)
-{
-}
+AnsiHighlighter::AnsiHighlighter(QObject *parent) : QObject(parent) {}
 
-QString AnsiHighlighter::toHtml(const QString &text, bool dark, const QVariantMap &tokens) const
-{
-    Q_UNUSED(dark); // ghostty 默认调色板为单一集合；深浅轴留待主题化调色板
+QString AnsiHighlighter::toHtml(const QString &text, bool dark, const QVariantMap &tokens) const {
+    Q_UNUSED(dark);  // ghostty 默认调色板为单一集合；深浅轴留待主题化调色板
 
     SgrState st;
     return renderToHtml(text, st, tokens);
 }
 
 QVariantMap AnsiHighlighter::toHtmlSegment(const QString &text, const QVariantMap &state,
-                                           const QVariantMap &tokens) const
-{
+                                           const QVariantMap &tokens) const {
     SgrState st = sgrStateFromVariant(state);
     QVariantMap out;
     out.insert(QStringLiteral("html"), renderToHtml(text, st, tokens));
     out.insert(QStringLiteral("state"), sgrStateToVariant(st));
     return out;
 }
-

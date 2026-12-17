@@ -8,7 +8,6 @@
 // 独立在 tests/bridge/。
 #include <QtQuickTest/quicktest.h>
 
-int main(int argc, char *argv[])
-{
+int main(int argc, char *argv[]) {
     return quick_test_main(argc, argv, "sheet_bridge_base", SHEET_BRIDGE_TEST_SOURCE_DIR);
 }

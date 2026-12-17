@@ -3,9 +3,9 @@
 // 终端主题（对齐 OpenCode `crates/terminal/src/theme.rs` + host `theme_from_pal`）：
 // 纯值类型与调色板生成放在这里；Qt/QColor 互转在 UI 层做。
 
-#include "Types.h"
-
 #include <array>
+
+#include "Types.h"
 
 inline constexpr float kSelectionAlphaDark = 0.25f;
 inline constexpr float kSelectionAlphaLight = 0.20f;

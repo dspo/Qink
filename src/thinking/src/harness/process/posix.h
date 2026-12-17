@@ -20,10 +20,10 @@ public:
     Fd() = default;
     explicit Fd(int fd) : fd_(fd) {}
     ~Fd() { reset(); }
-    Fd(const Fd&) = delete;
-    Fd& operator=(const Fd&) = delete;
-    Fd(Fd&& o) noexcept : fd_(std::exchange(o.fd_, -1)) {}
-    Fd& operator=(Fd&& o) noexcept {
+    Fd(const Fd &) = delete;
+    Fd &operator=(const Fd &) = delete;
+    Fd(Fd &&o) noexcept : fd_(std::exchange(o.fd_, -1)) {}
+    Fd &operator=(Fd &&o) noexcept {
         if (this != &o) {
             reset();
             fd_ = std::exchange(o.fd_, -1);
@@ -48,8 +48,8 @@ inline void KillGroup(pid_t pid) {
 
 // 子进程内错误上报（仅 async-signal-safe 子集：write(2) + 手工进制；禁 stdio/format）。
 // 多线程进程 fork 后的子进程只能调用 async-signal-safe 函数。
-inline void WriteChildErr(const char* prefix) {
-    const auto die = [](const char* p, std::size_t n) { (void)!::write(STDERR_FILENO, p, n); };
+inline void WriteChildErr(const char *prefix) {
+    const auto die = [](const char *p, std::size_t n) { (void)!::write(STDERR_FILENO, p, n); };
     die(prefix, std::strlen(prefix));
     char digits[16];
     int v = errno;

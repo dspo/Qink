@@ -26,4 +26,4 @@ bool bundledRegistered();
 // GlyphAtlas 据此按 DPR 换算设备像素后定字形变体。
 QFont create(qreal logicalPixelSize);
 
-} // namespace TerminalFont
+}  // namespace TerminalFont

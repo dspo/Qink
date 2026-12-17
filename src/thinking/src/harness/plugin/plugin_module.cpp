@@ -14,11 +14,6 @@
 //   pluginEvents(id) -> [{type, payload}]
 //   pluginExports(id) -> string[]                        ready 帧上报的可调用导出
 // 错误面一律可捕获 PlainError（quickjs-ng v0.18 InternalError 不可捕获，保留给 OOM/中断）。
-#include "harness/boundary/qjs.h"
-#include "harness/boundary/system.h"
-#include "harness/harness.h"
-#include "harness/plugin/plugin_manager.h"
-
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
@@ -32,6 +27,11 @@
 #include <utility>
 #include <vector>
 
+#include "harness/boundary/qjs.h"
+#include "harness/boundary/system.h"
+#include "harness/harness.h"
+#include "harness/plugin/plugin_manager.h"
+
 namespace harness {
 
 namespace {
@@ -42,14 +42,13 @@ using plugin::PluginError;
 using plugin::PluginManager;
 
 // 可捕获错误（与 net/process 模块同形状；v0.18 InternalError 不可捕获）。
-JSValue PlainError(JSContext* ctx, std::string_view message) {
+JSValue PlainError(JSContext *ctx, std::string_view message) {
     JSValue err = JS_NewError(ctx);
-    JS_SetPropertyStr(ctx, err, "message",
-                      JS_NewStringLen(ctx, message.data(), message.size()));
+    JS_SetPropertyStr(ctx, err, "message", JS_NewStringLen(ctx, message.data(), message.size()));
     return err;
 }
 
-std::string ErrorText(std::string_view prefix, const PluginError& error) {
+std::string ErrorText(std::string_view prefix, const PluginError &error) {
     return std::format("{}: {}: {}", prefix, error.code, error.message);
 }
 
@@ -57,7 +56,7 @@ std::string ErrorText(std::string_view prefix, const PluginError& error) {
 // 同目录的 harness-plugin-host（CMake 产物与 CLI/e2e 同 build 目录）。找不到时留空，
 // PluginManager::LoadPlugin 会以明确的 EINVAL 报错（不猜测、不静默禁用插件）。
 std::string ResolveHostPath() {
-    if (const char* env = std::getenv("HARNESS_PLUGIN_HOST"); env != nullptr && *env != '\0')
+    if (const char *env = std::getenv("HARNESS_PLUGIN_HOST"); env != nullptr && *env != '\0')
         return env;
     char buffer[8192];
     std::size_t size = sizeof(buffer);
@@ -69,13 +68,13 @@ std::string ResolveHostPath() {
 }
 
 // JS 字符串参数（严格 string；数字等不隐式转换）。
-bool ReadStringArg(JSContext* ctx, JSValueConst value, std::string* out) {
+bool ReadStringArg(JSContext *ctx, JSValueConst value, std::string *out) {
     if (!JS_IsString(value)) {
         JS_ThrowTypeError(ctx, "expected a string");
         return false;
     }
     std::size_t length = 0;
-    const char* text = JS_ToCStringLen(ctx, &length, value);
+    const char *text = JS_ToCStringLen(ctx, &length, value);
     if (text == nullptr) return false;  // 转换异常已挂到 ctx
     out->assign(text, length);
     JS_FreeCString(ctx, text);
@@ -85,10 +84,10 @@ bool ReadStringArg(JSContext* ctx, JSValueConst value, std::string* out) {
 // callPlugin 的跨线程作业（process/ExecJob 同构）：后台线程跑阻塞 RPC，投递回 loop
 // 落定 Promise。thread lambda 与投递 lambda 各持 shared_ptr，析构 join 兜底。
 struct CallJob : std::enable_shared_from_this<CallJob> {
-    Worker* worker = nullptr;
-    JSContext* ctx = nullptr;
-    PendingPromise* pp = nullptr;  // BridgeAsync 创建，仅 loop 线程读写
-    PluginManager* manager = nullptr;
+    Worker *worker = nullptr;
+    JSContext *ctx = nullptr;
+    PendingPromise *pp = nullptr;  // BridgeAsync 创建，仅 loop 线程读写
+    PluginManager *manager = nullptr;
     std::string id;
     std::string function;
     std::string args_json;
@@ -134,8 +133,7 @@ struct CallJob : std::enable_shared_from_this<CallJob> {
         if (JS_IsException(value)) {
             JSValue exception = JS_GetException(ctx);  // 清异常，统一走 reject 面
             JS_FreeValue(ctx, exception);
-            RejectOnWorker(
-                pp, PlainError(ctx, "plugin.callPlugin: plugin returned invalid JSON"));
+            RejectOnWorker(pp, PlainError(ctx, "plugin.callPlugin: plugin returned invalid JSON"));
             return;
         }
         ResolveOnWorker(pp, value);
@@ -143,25 +141,29 @@ struct CallJob : std::enable_shared_from_this<CallJob> {
 };
 
 // loadPlugin(manifestPath, entryPath?) -> id（同步：spawn 子进程并等待 ready 帧）
-JSValue PluginLoad(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+JSValue PluginLoad(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
     if (argc < 1)
-        return JS_ThrowTypeError(ctx, "loadPlugin(manifestPath, entryPath?) requires a manifest path");
+        return JS_ThrowTypeError(ctx,
+                                 "loadPlugin(manifestPath, entryPath?) requires a manifest path");
     std::string manifest_path;
     if (!ReadStringArg(ctx, argv[0], &manifest_path)) return JS_EXCEPTION;
     std::string entry_path;
     if (argc > 1 && !JS_IsUndefined(argv[1]) && !JS_IsNull(argv[1])) {
         if (!ReadStringArg(ctx, argv[1], &entry_path)) return JS_EXCEPTION;
     }
-    Session* session = boundary::quickjs::contextOpaque<Session>(ctx);
+    Session *session = boundary::quickjs::contextOpaque<Session>(ctx);
     auto loaded = session->worker->plugin_manager()->LoadPlugin(manifest_path, entry_path);
-    if (!loaded) return JS_ThrowPlainError(ctx, "%s", ErrorText("plugin.loadPlugin", loaded.error()).c_str());
+    if (!loaded)
+        return JS_ThrowPlainError(ctx, "%s",
+                                  ErrorText("plugin.loadPlugin", loaded.error()).c_str());
     return JS_NewStringLen(ctx, loaded->data(), loaded->size());
 }
 
 // callPlugin(id, function, argsArray?, timeoutMs?) -> Promise<unknown>
-JSValue PluginCall(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+JSValue PluginCall(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
     if (argc < 2)
-        return JS_ThrowTypeError(ctx, "callPlugin(id, function, args?, timeoutMs?) requires id and function");
+        return JS_ThrowTypeError(
+            ctx, "callPlugin(id, function, args?, timeoutMs?) requires id and function");
     auto job = std::make_shared<CallJob>();
     if (!ReadStringArg(ctx, argv[0], &job->id)) return JS_EXCEPTION;
     if (!ReadStringArg(ctx, argv[1], &job->function)) return JS_EXCEPTION;
@@ -182,11 +184,11 @@ JSValue PluginCall(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
         job->timeout = std::chrono::milliseconds(static_cast<std::int64_t>(ms));
     }
 
-    Session* session = boundary::quickjs::contextOpaque<Session>(ctx);
+    Session *session = boundary::quickjs::contextOpaque<Session>(ctx);
     job->worker = session->worker;
     job->ctx = ctx;
     job->manager = session->worker->plugin_manager();
-    return BridgeAsync(ctx, [job](PendingPromise* pp) {
+    return BridgeAsync(ctx, [job](PendingPromise *pp) {
         job->pp = pp;
         job->worker->StreamBegin();  // 撑住事件循环直到 RPC 落定（std::thread 非 uv 句柄）
         auto started = boundary::startThread([job] { job->Run(); });
@@ -198,21 +200,21 @@ JSValue PluginCall(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
 }
 
 // unloadPlugin(id) -> boolean（同步：shutdown → 关闭 IPC → 必要时 SIGKILL → reap）
-JSValue PluginUnload(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+JSValue PluginUnload(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
     if (argc < 1) return JS_ThrowTypeError(ctx, "unloadPlugin(id) requires a plugin id");
     std::string id;
     if (!ReadStringArg(ctx, argv[0], &id)) return JS_EXCEPTION;
-    Session* session = boundary::quickjs::contextOpaque<Session>(ctx);
+    Session *session = boundary::quickjs::contextOpaque<Session>(ctx);
     return JS_NewBool(ctx, session->worker->plugin_manager()->UnloadPlugin(id));
 }
 
 // plugins() -> [{id, alive}]
-JSValue PluginList(JSContext* ctx, JSValueConst, int, JSValueConst*) {
-    Session* session = boundary::quickjs::contextOpaque<Session>(ctx);
-    PluginManager* manager = session->worker->plugin_manager();
+JSValue PluginList(JSContext *ctx, JSValueConst, int, JSValueConst *) {
+    Session *session = boundary::quickjs::contextOpaque<Session>(ctx);
+    PluginManager *manager = session->worker->plugin_manager();
     JSValue array = JS_NewArray(ctx);
     std::uint32_t index = 0;
-    for (const auto& id : manager->PluginIds()) {
+    for (const auto &id : manager->PluginIds()) {
         JSValue item = JS_NewObject(ctx);
         JS_SetPropertyStr(ctx, item, "id", JS_NewStringLen(ctx, id.data(), id.size()));
         JS_SetPropertyStr(ctx, item, "alive", JS_NewBool(ctx, manager->Alive(id)));
@@ -222,15 +224,15 @@ JSValue PluginList(JSContext* ctx, JSValueConst, int, JSValueConst*) {
 }
 
 // pluginEvents(id) -> [{type, payload}]（payload 为 host 上报的 JSON 值）
-JSValue PluginEvents(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+JSValue PluginEvents(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
     if (argc < 1) return JS_ThrowTypeError(ctx, "pluginEvents(id) requires a plugin id");
     std::string id;
     if (!ReadStringArg(ctx, argv[0], &id)) return JS_EXCEPTION;
-    Session* session = boundary::quickjs::contextOpaque<Session>(ctx);
+    Session *session = boundary::quickjs::contextOpaque<Session>(ctx);
     const auto events = session->worker->plugin_manager()->Events(id);
     JSValue array = JS_NewArray(ctx);
     std::uint32_t index = 0;
-    for (const auto& event : events) {
+    for (const auto &event : events) {
         JSValue item = JS_NewObject(ctx);
         JS_SetPropertyStr(ctx, item, "type",
                           JS_NewStringLen(ctx, event.type.data(), event.type.size()));
@@ -247,21 +249,20 @@ JSValue PluginEvents(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv)
 }
 
 // pluginExports(id) -> string[]（ready 帧上报的可调用导出名）
-JSValue PluginFunctions(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+JSValue PluginFunctions(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
     if (argc < 1) return JS_ThrowTypeError(ctx, "pluginExports(id) requires a plugin id");
     std::string id;
     if (!ReadStringArg(ctx, argv[0], &id)) return JS_EXCEPTION;
-    Session* session = boundary::quickjs::contextOpaque<Session>(ctx);
+    Session *session = boundary::quickjs::contextOpaque<Session>(ctx);
     const auto names = session->worker->plugin_manager()->Exports(id);
     JSValue array = JS_NewArray(ctx);
     std::uint32_t index = 0;
-    for (const auto& name : names)
-        JS_SetPropertyUint32(ctx, array, index++,
-                             JS_NewStringLen(ctx, name.data(), name.size()));
+    for (const auto &name : names)
+        JS_SetPropertyUint32(ctx, array, index++, JS_NewStringLen(ctx, name.data(), name.size()));
     return array;
 }
 
-int PluginInit(JSContext* ctx, JSModuleDef* module) {
+int PluginInit(JSContext *ctx, JSModuleDef *module) {
     JS_SetModuleExport(ctx, module, "loadPlugin",
                        JS_NewCFunction(ctx, PluginLoad, "loadPlugin", 2));
     JS_SetModuleExport(ctx, module, "callPlugin",
@@ -280,7 +281,7 @@ int PluginInit(JSContext* ctx, JSModuleDef* module) {
 
 // 每 Worker（= 每 JSRuntime / 每 OS 线程，share-nothing）一个插件管理器。仅 loop 线程
 // 调用（engine:plugin 全部入口都在 JS 线程），后台线程只经 PluginManager 自身锁并发。
-plugin::PluginManager* Worker::plugin_manager() {
+plugin::PluginManager *Worker::plugin_manager() {
     if (!plugin_manager_) {
         plugin::PluginManagerOptions options;
         options.host_path = ResolveHostPath();
@@ -289,8 +290,8 @@ plugin::PluginManager* Worker::plugin_manager() {
     return plugin_manager_.get();
 }
 
-JSModuleDef* LoadPluginModule(JSContext* ctx, const char* name) {
-    JSModuleDef* module = JS_NewCModule(ctx, name, PluginInit);
+JSModuleDef *LoadPluginModule(JSContext *ctx, const char *name) {
+    JSModuleDef *module = JS_NewCModule(ctx, name, PluginInit);
     if (module == nullptr) return nullptr;
     JS_AddModuleExport(ctx, module, "loadPlugin");
     JS_AddModuleExport(ctx, module, "callPlugin");

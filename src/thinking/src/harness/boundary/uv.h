@@ -6,7 +6,7 @@
 // 避免在业务代码散落裸 new/delete 与 reinterpret_cast<uv_handle_t*>。
 #pragma once
 
-#include "uv.h"
+#include <uv.h>
 
 #include <cstdint>
 #include <memory>
@@ -15,40 +15,40 @@
 namespace harness::boundary::uv {
 
 template <typename Handle>
-[[nodiscard]] uv_handle_t* asHandle(Handle* handle) noexcept {
-    return reinterpret_cast<uv_handle_t*>(handle);
+[[nodiscard]] uv_handle_t *asHandle(Handle *handle) noexcept {
+    return reinterpret_cast<uv_handle_t *>(handle);
 }
 
 template <typename T>
-[[nodiscard]] T* handleData(const uv_handle_t* handle) noexcept {
-    return static_cast<T*>(handle->data);
+[[nodiscard]] T *handleData(const uv_handle_t *handle) noexcept {
+    return static_cast<T *>(handle->data);
 }
 
 template <typename T>
-void attachHandleData(uv_handle_t* handle, std::unique_ptr<T> value) noexcept {
+void attachHandleData(uv_handle_t *handle, std::unique_ptr<T> value) noexcept {
     handle->data = value.release();
 }
 
 template <typename T>
-[[nodiscard]] std::unique_ptr<T> takeHandleData(uv_handle_t* handle) noexcept {
-    return std::unique_ptr<T>(static_cast<T*>(handle->data));
+[[nodiscard]] std::unique_ptr<T> takeHandleData(uv_handle_t *handle) noexcept {
+    return std::unique_ptr<T>(static_cast<T *>(handle->data));
 }
 
 // JS 可见的整数句柄编码/解码（setTimeout 返回、clearTimeout 解析）收口于此。
 template <typename T>
-[[nodiscard]] std::int64_t encodeHandle(const T* pointer) noexcept {
+[[nodiscard]] std::int64_t encodeHandle(const T *pointer) noexcept {
     return static_cast<std::int64_t>(reinterpret_cast<std::uintptr_t>(pointer));
 }
 
 template <typename T>
-[[nodiscard]] T* decodeHandle(std::int64_t raw) noexcept {
-    return reinterpret_cast<T*>(static_cast<std::uintptr_t>(raw));
+[[nodiscard]] T *decodeHandle(std::int64_t raw) noexcept {
+    return reinterpret_cast<T *>(static_cast<std::uintptr_t>(raw));
 }
 
 // 关闭 handle：uv close 回调执行时释放附着在 data 上的 T 所有权。
 template <typename T>
-void closeHandleWithOwnedData(uv_handle_t* handle) noexcept {
-    uv_close(handle, [](uv_handle_t* h) { static_cast<void>(takeHandleData<T>(h)); });
+void closeHandleWithOwnedData(uv_handle_t *handle) noexcept {
+    uv_close(handle, [](uv_handle_t *h) { static_cast<void>(takeHandleData<T>(h)); });
 }
 
 }  // namespace harness::boundary::uv
