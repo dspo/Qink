@@ -28,7 +28,7 @@ cp Steer/*.js "$LINT_DIR/"
 # thinking/ 子目录同构拷贝（qmldir 里条目是 Steer/thinking/X.qml，改写后相对路径命中）
 cp Steer/thinking/*.qml Steer/thinking/*.js "$LINT_DIR/thinking/"
 # thinking/suggest/ 子目录同构拷贝（Composer 以相对导入 import "suggest" 引用）
-cp Steer/thinking/suggest/*.qml Steer/thinking/suggest/*.js "$LINT_DIR/thinking/suggest/"
+cp Steer/thinking/suggest/*.qml "$LINT_DIR/thinking/suggest/"
 # math/ 与 mermaid/ 子目录整树拷贝（MarkdownBlocks 静态 import "math"/"mermaid"，
 # vendor JS 与字体随目录就位；bench-only 验收页也一并过 lint）
 cp -R Steer/thinking/math "$LINT_DIR/thinking/math"

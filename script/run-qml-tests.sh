@@ -1,7 +1,8 @@
 #!/bin/sh
-# QtQuick.Test 用例跑法（qmltestrunner，offscreen 不弹窗）。
+# QtQuick.Test 用例跑法（steer_qmltest_runner，offscreen 不弹窗）。
 # 原理：Steer 模块按 bench 同构拷进 build/testmod（qrc 化 qmldir 改写后以
-# -I 暴露给用例），qmltestrunner 跑 tests/qml/tst_*.qml。
+# -I 暴露给用例），自定义 runner 注册迁入 C++ 的 QML 单例（MarkdownSplit 等）
+# 后跑 tests/qml/tst_*.qml；stock qmltestrunner 无法注册 C++ 类型。
 # 用法：script/run-qml-tests.sh（需先完成一次 cmake 构建）
 # 产物：交互拖选截图落 build/shots/finish/（用例内 grabToImage 驱动）。
 set -e
@@ -14,7 +15,8 @@ cd "$ROOT"
 QMLMOD=build/Steer
 [ "$(uname)" = "Darwin" ] || QMLMOD=build/Steer-qml
 [ -f "$QMLMOD/qmldir" ] || { echo "需先完成一次 cmake 构建（$QMLMOD/qmldir）" >&2; exit 1; }
-[ -x "$(command -v qmltestrunner)" ] || { echo "找不到 qmltestrunner（需 Qt bin 在 PATH）" >&2; exit 1; }
+RUNNER="$ROOT/build/steer_qmltest_runner"
+[ -x "$RUNNER" ] || { echo "找不到 build/steer_qmltest_runner（需先完成一次 cmake 构建）" >&2; exit 1; }
 
 TESTMOD=build/testmod
 # 整目录重建（评审三轮应修项 6）：旧写法只清 math/mermaid、其余纯 cp 覆盖——
@@ -33,8 +35,8 @@ cp Steer/thinking/*.qml Steer/thinking/*.js "$TESTMOD/Steer/thinking/"
 cp -R Steer/thinking/math "$TESTMOD/Steer/thinking/math"
 cp -R Steer/thinking/mermaid "$TESTMOD/Steer/thinking/mermaid"
 cp Steer/thinking/annotate/*.qml "$TESTMOD/Steer/thinking/annotate/"
-# QuoteComposer 经模块 singleton 加载链拉起 suggest 子树：qml + js 随拷贝
-cp Steer/thinking/suggest/*.qml Steer/thinking/suggest/*.js "$TESTMOD/Steer/thinking/suggest/"
+# QuoteComposer 经模块 singleton 加载链拉起 suggest 子树：qml 随拷贝
+cp Steer/thinking/suggest/*.qml "$TESTMOD/Steer/thinking/suggest/"
 # 编辑器子树（Composer → ScintillaInput 换装；Wave3H 的 ThinkingSheet 用例
 # 实例化生产 sheet）：源拷贝 + 引擎件同签名垫片（SteerScintillaEdit 是
 # QApplication 侧 C++ 件，qmltestrunner 注不了，垫片经同目录隐式解析；
@@ -47,7 +49,7 @@ sed -e '/^prefer /d' -e 's/ 1\.0 / /' -e 's| Steer/| |g' -e '/^SteerScintillaEdi
 mv "$TESTMOD/Steer/qmldir.tmp" "$TESTMOD/Steer/qmldir"
 
 QT_QPA_PLATFORM=offscreen QT_QUICK_CONTROLS_STYLE=Basic \
-    qmltestrunner -import "$ROOT/$TESTMOD" -input "$ROOT/tests/qml"
+    "$RUNNER" -import "$ROOT/$TESTMOD" -input "$ROOT/tests/qml"
 
 # ---- P3 泳道 J：IME 守卫用例不在本脚本跑 ----
 # tests/ime/tst_ImeGuards.qml 需要 SteerIme/ImeInject（QInputMethodEvent 合成

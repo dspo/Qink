@@ -36,8 +36,8 @@ rm -rf "$BENCH_DIR/Steer/thinking/math" "$BENCH_DIR/Steer/thinking/mermaid"
 cp -R Steer/thinking/math "$BENCH_DIR/Steer/thinking/math"
 cp -R Steer/thinking/mermaid "$BENCH_DIR/Steer/thinking/mermaid"
 cp Steer/thinking/annotate/*.qml "$BENCH_DIR/Steer/thinking/annotate/"
-# Composer 经模块 singleton 加载链拉起 suggest 子树：qml + js 必须随拷贝
-cp Steer/thinking/suggest/*.qml Steer/thinking/suggest/*.js "$BENCH_DIR/Steer/thinking/suggest/"
+# Composer 经模块 singleton 加载链拉起 suggest 子树：qml 必须随拷贝
+cp Steer/thinking/suggest/*.qml "$BENCH_DIR/Steer/thinking/suggest/"
 sed -e '/^prefer /d' -e 's/ 1\.0 / /' -e 's| Steer/| |g' "$BENCH_DIR/Steer/qmldir" > "$BENCH_DIR/Steer/qmldir.tmp"
 mv "$BENCH_DIR/Steer/qmldir.tmp" "$BENCH_DIR/Steer/qmldir"
 # 编辑器子树（Composer → ScintillaInput 换装）：源拷贝 + 引擎件同签名垫片
@@ -49,7 +49,7 @@ cp script/bench-shims/SteerScintillaEdit.qml "$BENCH_DIR/Steer/thinking/editor/S
 sed -e '/^SteerScintillaEdit/d' "$BENCH_DIR/Steer/qmldir" > "$BENCH_DIR/Steer/qmldir.tmp"
 mv "$BENCH_DIR/Steer/qmldir.tmp" "$BENCH_DIR/Steer/qmldir"
 
-QML_BIN=${QML_BIN:-qml}
+QML_BIN=${QML_BIN:-$ROOT/build/steer_qml_runner}
 
 # ---- 注释矩阵（AnnotateShots fixture 台架）----
 run_step() {

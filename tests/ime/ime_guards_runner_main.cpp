@@ -6,8 +6,10 @@
 #include <QtQuickTest/quicktest.h>
 
 #include "imeinject.h"
+#include "steer_qml_runner_types.h"
 
 int main(int argc, char *argv[]) {
+    registerSteerQmlRunnerTypes();
     qmlRegisterSingletonType<ImeInject>(
         "SteerIme", 1, 0, "ImeInject", [](QQmlEngine *qmlEngine, QJSEngine *jsEngine) -> QObject * {
             // 所有权归 QML 引擎（Qt 单例惯例）。

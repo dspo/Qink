@@ -24,7 +24,7 @@ cp build/Steer/Steer.qmltypes "$BENCH_DIR/Steer/Steer.qmltypes"
 cp Steer/*.qml "$BENCH_DIR/Steer/"
 cp Steer/*.js "$BENCH_DIR/Steer/"
 cp Steer/thinking/*.qml Steer/thinking/*.js "$BENCH_DIR/Steer/thinking/"
-cp Steer/thinking/suggest/*.qml Steer/thinking/suggest/*.js "$BENCH_DIR/Steer/thinking/suggest/"
+cp Steer/thinking/suggest/*.qml "$BENCH_DIR/Steer/thinking/suggest/"
 sed -e '/^prefer /d' -e 's/ 1\.0 / /' -e 's| Steer/| |g' "$BENCH_DIR/Steer/qmldir" > "$BENCH_DIR/Steer/qmldir.tmp"
 mv "$BENCH_DIR/Steer/qmldir.tmp" "$BENCH_DIR/Steer/qmldir"
 # 编辑器子树（Composer → ScintillaInput 换装）：源拷贝 + 引擎件同签名垫片
@@ -36,7 +36,7 @@ cp script/bench-shims/SteerScintillaEdit.qml "$BENCH_DIR/Steer/thinking/editor/S
 sed -e '/^SteerScintillaEdit/d' "$BENCH_DIR/Steer/qmldir" > "$BENCH_DIR/Steer/qmldir.tmp"
 mv "$BENCH_DIR/Steer/qmldir.tmp" "$BENCH_DIR/Steer/qmldir"
 
-QML_BIN=${QML_BIN:-qml}
+QML_BIN=${QML_BIN:-$ROOT/build/steer_qml_runner}
 
 run_step() {
     step=$1

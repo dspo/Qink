@@ -318,6 +318,9 @@ set(STEER_HL_SOURCES
     Steer/thinking/hl/TsHighlighter.cpp
     Steer/thinking/hl/AnsiHighlighter.h
     Steer/thinking/hl/AnsiHighlighter.cpp
+    # 回退词法器 C++ 单例（原 Steer/thinking/Highlight.js 迁入）
+    Steer/thinking/hl/Highlight.h
+    Steer/thinking/hl/Highlight.cpp
 )
 
 # ---- thinking.js 引擎（src/thinking，git subtree 吸收，保留上游历史）----
@@ -539,6 +542,12 @@ qt_add_qml_module(Steer
         # attention 事实的单一登记，toast/系统通知/dock badge 只读消费
         src/backend/host/AttentionRegistry.h
         src/backend/host/AttentionRegistry.cpp
+        # markdown 块级/行内数学切分（原 Steer/thinking/MarkdownSplit.js 迁入 C++）
+        Steer/thinking/MarkdownSplit.h
+        Steer/thinking/MarkdownSplit.cpp
+        # suggest 触发形状/模糊排序/参数与文件源（原 SuggestSources.js 迁入 C++）
+        Steer/thinking/suggest/SuggestSources.h
+        Steer/thinking/suggest/SuggestSources.cpp
         src/backend/Workspaces.h
         src/backend/Workspaces.cpp
         # 原生多选目录面板（PR multi-root，进程内 API）：macOS Obj-C++
@@ -779,7 +788,6 @@ qt_add_qml_module(Steer
         # @ 文件 · # 预留），行为基线见 thinking sheet UI 方案 §5.1
         Steer/thinking/suggest/SuggestWidget.qml
         Steer/thinking/suggest/SuggestTriggers.qml
-        Steer/thinking/suggest/SuggestSources.js
         Steer/thinking/PerfMeter.qml
         # P3 泳道 K：模型来源选择器（冻结组件 API：models/current/select；
         # 经 ThinkingSheet.modelPickerComp 槽位外挂，ThinkingLink.requestModels
@@ -794,8 +802,6 @@ qt_add_qml_module(Steer
         Steer/thinking/annotate/QuoteComposer.qml
         Steer/thinking/MockAgent.js
         Steer/thinking/TranscriptStore.js
-        Steer/thinking/MarkdownSplit.js
-        Steer/thinking/Highlight.js
         # 数学块（P2）：KaTeX(JS, MIT) → MathML → 递归 QML；KaTeX 字体 TTF
         # 不在此段——走下方 math-fonts 资源段（qrc 前缀与模块一致，相对
         # FontLoader 路径解析依赖它）
@@ -1181,7 +1187,7 @@ set_target_properties(Steer PROPERTIES
 # <AppRegistry.h>/<SheetBridge.h> 进 QML 注册面）
 target_include_directories(Steer PRIVATE src/backend src/backend/browser src/backend/terminal
     src/backend/codespace src/backend/mermaid src/backend/host src/backend/plugins/shell
-    Steer/thinking/math Steer/thinking/hl)
+    Steer/thinking Steer/thinking/math Steer/thinking/hl Steer/thinking/suggest)
 # src/backend/plugins/shell：qmltyperegistrar 生成的 steer_qmltyperegistrations.cpp 按基名
 # include（<SidecarChannel.h> 等，受 __has_include 保护）——目录不在包含路径里，插件
 # 三个 QML 类型就会被静默跳过、命名空间解析失败（与 host/ 同目录同款纪律）
@@ -1754,6 +1760,66 @@ set_target_properties(attention_registry_test PROPERTIES
 )
 add_test(NAME attention_registry COMMAND attention_registry_test)
 
+# ---- markdown_split_test：块级 markdown / 行内数学切分 C++ 单例回归 ----
+# 原 Steer/thinking/MarkdownSplit.js 迁入 C++ 后语义锁定（split/
+# splitIncremental/inlineSegments/hasInlineMath）；纯控制台。
+qt_add_executable(markdown_split_test
+    Steer/thinking/markdown_split_test.cpp
+    Steer/thinking/MarkdownSplit.h
+    Steer/thinking/MarkdownSplit.cpp
+)
+target_include_directories(markdown_split_test PRIVATE src/backend Steer/thinking)
+target_link_libraries(markdown_split_test PRIVATE
+    Qt6::Core
+    Qt6::Qml
+)
+set_target_properties(markdown_split_test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+)
+add_test(NAME markdown_split COMMAND markdown_split_test)
+
+# ---- suggest_sources_test：原 SuggestSources.js 迁入 C++ 后的语义锁定 ----
+# 覆盖触发形状（slash/file）、命令/参数/文件源排序与富文本标注、mock 文件表
+# 与上限。纯控制台。
+qt_add_executable(suggest_sources_test
+    Steer/thinking/suggest/suggest_sources_test.cpp
+    Steer/thinking/suggest/SuggestSources.h
+    Steer/thinking/suggest/SuggestSources.cpp
+)
+target_include_directories(suggest_sources_test PRIVATE src/backend Steer/thinking/suggest)
+target_link_libraries(suggest_sources_test PRIVATE
+    Qt6::Core
+    Qt6::Qml
+)
+set_target_properties(suggest_sources_test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+)
+add_test(NAME suggest_sources COMMAND suggest_sources_test)
+
+# ---- qml 直跑台架运行器（qml CLI 无 C++ 类型注册；替换 $QML_BIN 默认）----
+# 显式注册迁入 C++ 的 QML 单例（MarkdownSplit / Highlight / SuggestSources）
+# 后加载 QML 文件；与 build/Steer/qmldir 公共 QML 类型并存（Phase 2 迁移基础设施）。
+qt_add_executable(steer_qml_runner
+    tests/support/steer_qml_runner_main.cpp
+    tests/support/steer_qml_runner_types.h
+    Steer/thinking/MarkdownSplit.h
+    Steer/thinking/MarkdownSplit.cpp
+    Steer/thinking/hl/Highlight.h
+    Steer/thinking/hl/Highlight.cpp
+    Steer/thinking/suggest/SuggestSources.h
+    Steer/thinking/suggest/SuggestSources.cpp
+)
+target_include_directories(steer_qml_runner PRIVATE
+    src/backend Steer/thinking Steer/thinking/hl Steer/thinking/suggest tests/support)
+target_link_libraries(steer_qml_runner PRIVATE
+    Qt6::Gui
+    Qt6::Qml
+    Qt6::Quick
+)
+set_target_properties(steer_qml_runner PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+)
+
 # ---- sheet_bridge_base_qmltest：sheet 桥（SheetBridge）+ 插件句柄的 WebChannel
 # 发布面回归（sub-app 框架 PR1 任务 2b 起，Pi 迁移 qink-plugin-shell 后 sheet 桥
 # 转为可直接创建的宿主集成面；docs/subapp-framework.md §5.3，评审 r2 附录 A）----
@@ -2090,7 +2156,7 @@ qt_add_executable(hl_test
     Steer/thinking/hl/hl_test.cpp
     ${STEER_HL_SOURCES}
 )
-target_include_directories(hl_test PRIVATE Steer/thinking/hl)
+target_include_directories(hl_test PRIVATE src/backend Steer/thinking/hl)
 qt_add_resources(hl_test "ts-queries"
     PREFIX "/ts-queries"
     FILES ${TS_QUERY_ALIAS_FILES}
@@ -2126,7 +2192,7 @@ set_source_files_properties(script/ts/TsShotsView.qml PROPERTIES
 target_compile_definitions(ts_shots PRIVATE
     "TS_SHOTS_VIEW=\"${CMAKE_CURRENT_SOURCE_DIR}/script/ts/TsShotsView.qml\""
 )
-target_include_directories(ts_shots PRIVATE Steer/thinking/hl)
+target_include_directories(ts_shots PRIVATE src/backend Steer/thinking/hl)
 target_link_libraries(ts_shots PRIVATE
     Qt6::Quick
     # QML_ELEMENT 注解需要 QtQml 头
@@ -2205,8 +2271,8 @@ set_tests_properties(math_doc PROPERTIES
 # 无拖拽链接点击保留 linkActivated、纯文本点击不起选。模块副本与截图落盘
 # 在 script/run-qml-tests.sh 内完成（build/testmod + build/shots/finish/）。
 # 需先完成一次主构建（build/Steer/qmldir）。验证：ctest -R annotate_selection_qmltest
-find_program(QMLTESTRUNNER_BIN qmltestrunner)
-if(QMLTESTRUNNER_BIN)
+# runner 在下方与 Qt6::QuickTest 一起定义（steer_qmltest_runner），脚本直跑它。
+if(TARGET Qt6::QuickTest)
     add_test(NAME annotate_selection_qmltest
         COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/script/run-qml-tests.sh"
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
@@ -2236,9 +2302,6 @@ qt_add_qml_module(render2_shots
     QML_FILES
         script/render2/Render2Shots.qml
         Steer/Theme.qml
-        # MathRichText 行内切分相对 import "../MarkdownSplit.js"：md 源路径
-        # 共用件随 math 子树带上（P3 泳道 G）
-        Steer/thinking/MarkdownSplit.js
         Steer/thinking/mermaid/MermaidBlock.qml
         Steer/thinking/mermaid/mermaid-parse.js
         Steer/thinking/mermaid/mermaid-layout.js
@@ -2265,6 +2328,8 @@ qt_add_qml_module(render2_shots
         src/backend/mermaid/MermaidService.cpp
         Steer/thinking/math/MathDoc.h
         Steer/thinking/math/MathDoc.cpp
+        Steer/thinking/MarkdownSplit.h
+        Steer/thinking/MarkdownSplit.cpp
 )
 set_source_files_properties(Steer/Theme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
 qt_add_resources(render2_shots "mermaid-host"
@@ -2309,6 +2374,7 @@ target_link_libraries(render2_shots PRIVATE
 target_include_directories(render2_shots PRIVATE
     src/backend
     src/backend/mermaid
+    Steer/thinking
     Steer/thinking/math
 )
 set_target_properties(render2_shots PROPERTIES
@@ -2348,9 +2414,7 @@ qt_add_qml_module(mathvisual_shots
         # MarkdownBlocks 真路径依赖面：md 块分派（code/quote/hr 组件存在但
         # 本页不实例化 code，CodeCard 类型面随带保型）+ math/mermaid 子树
         Steer/thinking/MarkdownBlocks.qml
-        Steer/thinking/MarkdownSplit.js
         Steer/thinking/CodeCard.qml
-        Steer/thinking/Highlight.js
         Steer/thinking/math/MathBlock.qml
         Steer/thinking/math/MathNode.qml
         Steer/thinking/math/MathLeaf.qml
@@ -2379,6 +2443,10 @@ qt_add_qml_module(mathvisual_shots
         src/backend/mermaid/MermaidService.cpp
         Steer/thinking/math/MathDoc.h
         Steer/thinking/math/MathDoc.cpp
+        Steer/thinking/MarkdownSplit.h
+        Steer/thinking/MarkdownSplit.cpp
+        Steer/thinking/hl/Highlight.h
+        Steer/thinking/hl/Highlight.cpp
 )
 set_source_files_properties(Steer/Theme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
 qt_add_resources(mathvisual_shots "mermaid-host"
@@ -2420,7 +2488,9 @@ target_link_libraries(mathvisual_shots PRIVATE
 target_include_directories(mathvisual_shots PRIVATE
     src/backend
     src/backend/mermaid
+    Steer/thinking
     Steer/thinking/math
+    Steer/thinking/hl
 )
 set_target_properties(mathvisual_shots PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
@@ -2487,15 +2557,55 @@ endif()
 # 目录纪律（实测口径）：qmltestrunner -input 会递归子目录，故本组用例独立在
 # tests/ime/（不入 tests/qml/），stock runner（run-qml-tests.sh）不见它。
 # 模块副本依赖 annotate_selection_qmltest 先建（build/testmod 作 -import）。
+# ---- steer_qmltest_runner：qmltestrunner 无 C++ 类型注册，迁入 C++ 的 QML
+# 单例（MarkdownSplit / Highlight / SuggestSources，后续 Phase 2 继续追加）
+# 由此 runner 注册后跑 tests/qml。
+if(TARGET Qt6::QuickTest)
+    qt_add_executable(steer_qmltest_runner
+        tests/support/steer_qmltest_runner_main.cpp
+        tests/support/steer_qml_runner_types.h
+        Steer/thinking/MarkdownSplit.h
+        Steer/thinking/MarkdownSplit.cpp
+        Steer/thinking/hl/Highlight.h
+        Steer/thinking/hl/Highlight.cpp
+        Steer/thinking/suggest/SuggestSources.h
+        Steer/thinking/suggest/SuggestSources.cpp
+    )
+    target_include_directories(steer_qmltest_runner PRIVATE
+        src/backend Steer/thinking Steer/thinking/hl Steer/thinking/suggest tests/support)
+    target_link_libraries(steer_qmltest_runner PRIVATE
+        Qt6::QuickTest
+        Qt6::Quick
+        Qt6::Qml
+        Qt6::Gui
+    )
+    set_target_properties(steer_qmltest_runner PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+    )
+endif()
+
 find_package(Qt6 COMPONENTS QuickTest QUIET)
-if(TARGET Qt6::QuickTest AND QMLTESTRUNNER_BIN)
+if(TARGET Qt6::QuickTest)
     qt_add_executable(ime_guards_runner
         tests/ime/ime_guards_runner_main.cpp
         # ImeInject 为 Q_OBJECT 头文件单例：列进目标源 AUTOMOC 才生成 moc
         tests/ime/imeinject.h
+        tests/support/steer_qml_runner_types.h
+        Steer/thinking/MarkdownSplit.h
+        Steer/thinking/MarkdownSplit.cpp
+        Steer/thinking/hl/Highlight.h
+        Steer/thinking/hl/Highlight.cpp
+        Steer/thinking/suggest/SuggestSources.h
+        Steer/thinking/suggest/SuggestSources.cpp
     )
     target_link_libraries(ime_guards_runner PRIVATE Qt6::QuickTest Qt6::Qml Qt6::Gui)
-    target_include_directories(ime_guards_runner PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tests/ime")
+    target_include_directories(ime_guards_runner PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/ime"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/support"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking/hl"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking/suggest"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/backend")
     target_compile_definitions(ime_guards_runner PRIVATE
         IME_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/ime")
     add_test(NAME ime_guards_qmltest
@@ -2612,6 +2722,8 @@ qt_add_qml_module(integrate_shots
     SOURCES
         src/backend/editor/SteerScintillaEdit.h
         src/backend/editor/SteerScintillaEdit.cpp
+        Steer/thinking/suggest/SuggestSources.h
+        Steer/thinking/suggest/SuggestSources.cpp
     QML_FILES
         script/integrate/IntegrateShots.qml
         Steer/Theme.qml
@@ -2623,7 +2735,6 @@ qt_add_qml_module(integrate_shots
         Steer/thinking/MockAgent.js
         Steer/thinking/suggest/SuggestTriggers.qml
         Steer/thinking/suggest/SuggestWidget.qml
-        Steer/thinking/suggest/SuggestSources.js
         Steer/thinking/editor/ScintillaInput.qml
 )
 target_link_libraries(integrate_shots PRIVATE
@@ -2632,7 +2743,10 @@ target_link_libraries(integrate_shots PRIVATE
     Qt6::Widgets
     Steer::scintilla
 )
-target_include_directories(integrate_shots PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/backend/editor")
+target_include_directories(integrate_shots PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/backend/editor"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/backend"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking/suggest")
 set_target_properties(integrate_shots PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
 )

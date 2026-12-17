@@ -19,11 +19,11 @@ import Steer
  *
  * 契约：
  *   editor: TextArea（宿主须 Keys.priority: Keys.BeforeItem 先喂 handleKey）
- *   triggers: [{ trigger:"/", match(before)->{tokenStart,query,replaceFrom?}|null,
+ *   triggers: [{ trigger:"/", match(before)->{tokenStart,query,replaceFrom?}|null/undefined,
  *                source:{ query(q, cb) } }]，cb(list) 同步或异步皆可，
- *               list 行 = {label, rich, detail, icon, apply?}
+ *               list 行 = {label, rich, detail, icon, applyText? / apply?}
  *   accepted(entry): 接受后发射；替换 [replaceFrom ?? tokenStart, cursor) 为
- *               entry.apply ? entry.apply(label) : label
+ *               entry.applyText ?? (entry.apply ? entry.apply(label) : label)
  * 无障碍：ListView 取 List 角色，行取 ListItem 角色 + selected 表达
  *   activeDescendant 语义（Qt Accessible 无 activedescendant 直映）。
  */
@@ -263,7 +263,7 @@ Item {
             if (!editor || editor.composing || editor.inputMethodComposing) return
             const before = editor.text.slice(0, editor.cursorPosition)
             for (let i = 0; i < triggers.length; i++) {
-                if (triggers[i].match(before) !== null) return // 已复活，别关
+                if (triggers[i].match(before) != null) return // 已复活，别关（null/undefined 同为失配）
             }
             close()
         }
@@ -330,7 +330,9 @@ Item {
     function acceptAt(i) {
         if (i < 0 || i >= items.length || !editor) return
         const entry = items[i]
-        const inserted = entry.apply ? entry.apply(entry.label) : entry.label
+        const inserted = entry.applyText !== undefined
+            ? entry.applyText
+            : (entry.apply ? entry.apply(entry.label) : entry.label)
         const from = replaceFrom >= 0 ? replaceFrom : tokenStart
         const after = editor.cursorPosition
         editor.text = editor.text.slice(0, from) + inserted + editor.text.slice(after)

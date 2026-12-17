@@ -1,7 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import Steer
-import "SuggestSources.js" as Mock
 
 // SuggestTriggers — suggest 触发注册表与数据源装配（`/` 命令 · `@` 文件 · `#` 预留）。
 //
@@ -12,7 +11,7 @@ import "SuggestSources.js" as Mock
 //   `@` 源 = requestFiles → filesReady：200ms debounce 保留（键停才发，期间
 //          widget 旧列表原样保留——防闪空靠 widget 代际号）；应答按 query 匹配，
 //          迟到的旧 query 丢弃。
-//   mock 模式（bench / P1 UI 期）回退 SuggestSources.js 的 lab mock 源，
+//   mock 模式（bench / P1 UI 期）回退 C++ SuggestSources 单例的 lab mock 源，
 //   行为与实验一致（命令/参数领地同步、文件源 200ms debounce + 200 行虚拟化表）。
 //
 // widget 侧单源形状分支/代际防闪空/高度帽语义见 SuggestWidget.qml 头注。
@@ -21,17 +20,17 @@ QtObject {
 
     /** Composer 直接绑定 SuggestWidget.triggers 的注册表 */
     readonly property var triggers: [
-        { trigger: "/", match: (before) => Mock.matchSlash(before), source: commandSource },
-        { trigger: "@", match: (before) => Mock.matchFile(before), source: fileSource },
+        { trigger: "/", match: (before) => SuggestSources.matchSlash(before), source: commandSource },
+        { trigger: "@", match: (before) => SuggestSources.matchFile(before), source: fileSource },
         { trigger: "#", match: () => null, source: null } // 注册表预留位
     ]
 
-    Component.onCompleted: Mock.init(String(Theme.info)) // 匹配高亮随主题现取
+    Component.onCompleted: SuggestSources.init(String(Theme.info)) // 匹配高亮随主题现取
 
     // 高亮色随 Theme 双套切换（浅/深）联动
     property Connections themeLink: Connections {
         target: Theme
-        function onInfoChanged() { Mock.init(String(Theme.info)) }
+        function onInfoChanged() { SuggestSources.init(String(Theme.info)) }
     }
 
     // —— `/` 命令源：单源形状分支（命令领地/参数领地同源）——
@@ -42,7 +41,7 @@ QtObject {
 
         function query(q, cb) {
             if (ThinkingPort.mockMode) {
-                const list = q.indexOf(" ") >= 0 ? (Mock.argumentItems(q) || []) : Mock.commandItems(q)
+                const list = q.indexOf(" ") >= 0 ? (SuggestSources.argumentItems(q) || []) : SuggestSources.commandItems(q)
                 cb(list)
                 return
             }
@@ -56,8 +55,9 @@ QtObject {
         function mergedTable(list) {
             const table = []
             const seen = {}
-            for (let i = 0; i < Mock.COMMANDS.length; i++) {
-                const c = Mock.COMMANDS[i]
+            const commands = SuggestSources.commands()
+            for (let i = 0; i < commands.length; i++) {
+                const c = commands[i]
                 if (!c.local) continue
                 seen[c.label] = true
                 table.push({ label: c.label, detail: c.detail, icon: c.icon, local: true })
@@ -84,7 +84,7 @@ QtObject {
             pendingCb = null
             cb(pendingQuery.indexOf(" ") >= 0
                 ? [] // 参数领地：真源无参数表，弹层闭（不翻旧列表、不翻面）
-                : Mock.commandItemsFrom(mergedTable(list), pendingQuery))
+                : SuggestSources.commandItemsFrom(mergedTable(list), pendingQuery))
         }
     }
 
@@ -98,7 +98,7 @@ QtObject {
             onTriggered: {
                 if (ThinkingPort.mockMode) {
                     if (root.fileSource.pendingCb !== null)
-                        root.fileSource.pendingCb(Mock.fileItems(root.fileSource.pendingQuery))
+                        root.fileSource.pendingCb(SuggestSources.fileItems(root.fileSource.pendingQuery, 200))
                 } else {
                     ThinkingPort.requestFiles(root.fileSource.pendingQuery)
                 }
@@ -124,7 +124,7 @@ QtObject {
                     detail: String(r.kind || "file") === "dir" ? "目录" : "文件",
                 })
             }
-            cb(Mock.fileItemsFrom(rows, pendingQuery, 200))
+            cb(SuggestSources.fileItemsFrom(rows, pendingQuery, 200))
         }
     }
 

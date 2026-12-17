@@ -1,8 +1,9 @@
 // ts_shots：高亮对照截图台架（P2 验收，offscreen 不弹窗）。
-// TsHighlighter(tree-sitter) 与词法器（Highlight.js）同码对照，深/浅各一张，
+// TsHighlighter(tree-sitter) 与词法器（Highlight C++ 单例）同码对照，深/浅各一张，
 // 落 build/shots/ts/；同时输出 1000 行性能数字（stdout PERF 行）。
 // 与 hl_test 共用 hl/ 源码与查询资源；不注册进 ctest（产物型台架）。
 // 运行：./build/ts_shots --out build/shots/ts
+#include <Highlight.h>
 #include <QtQml/qqml.h>
 #include <TsHighlighter.h>
 
@@ -57,7 +58,9 @@ int main(int argc, char *argv[]) {
     QDir().mkpath(outDir);
 
     TsHighlighter highlighter;
+    Highlight lexer;
     qmlRegisterSingletonInstance("TsShots", 1, 0, "TsHighlighter", &highlighter);
+    qmlRegisterSingletonInstance("TsShots", 1, 0, "Highlight", &lexer);
 
     QQuickView view;
     view.setResizeMode(QQuickView::SizeRootObjectToView);

@@ -4,9 +4,8 @@ import QtQuick
 // C++ 模块（无 qmldir/qmltypes），qmllint 静态不可解析（局部豁免）
 // qmllint disable import
 import TsShots
-import "../../Steer/thinking/Highlight.js" as Highlight
 
-// 高亮对照视图：左列 tree-sitter（TsHighlighter）、右列词法器（Highlight.js
+// 高亮对照视图：左列 tree-sitter（TsHighlighter）、右列词法器（Highlight
 // 词法器回退路径），同码深/浅对照。调色板为 Theme 语义 token 的镜像值
 //（色相单一事实源在 Theme.qml；台架脱离 shell 独跑故取镜像），两引擎共用
 // 同一 tokens，保证对照只差解析器。

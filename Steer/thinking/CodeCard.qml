@@ -2,7 +2,6 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls.Basic
 import Steer
-import "Highlight.js" as Highlight
 
 // 代码块卡（P2 tree-sitter 主路线，方案 §3.2）：语言标签 + 复制 + 换行切换 +
 // 分段彩色 RichText 正文。TsHighlighter 整块一次 parse，按 120 行/段堆叠

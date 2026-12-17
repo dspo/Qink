@@ -19,7 +19,7 @@ cp build/Steer/Steer.qmltypes "$BENCH_DIR/Steer/Steer.qmltypes"
 cp Steer/*.qml "$BENCH_DIR/Steer/"
 cp Steer/*.js "$BENCH_DIR/Steer/"
 cp Steer/thinking/*.qml Steer/thinking/*.js "$BENCH_DIR/Steer/thinking/"
-cp Steer/thinking/suggest/*.qml Steer/thinking/suggest/*.js "$BENCH_DIR/Steer/thinking/suggest/"
+cp Steer/thinking/suggest/*.qml "$BENCH_DIR/Steer/thinking/suggest/"
 rm -rf "$BENCH_DIR/Steer/thinking/math" "$BENCH_DIR/Steer/thinking/mermaid"
 cp -R Steer/thinking/math "$BENCH_DIR/Steer/thinking/math"
 cp -R Steer/thinking/mermaid "$BENCH_DIR/Steer/thinking/mermaid"
@@ -36,7 +36,7 @@ sed -e '/^SteerScintillaEdit/d' "$BENCH_DIR/Steer/qmldir" > "$BENCH_DIR/Steer/qm
 mv "$BENCH_DIR/Steer/qmldir.tmp" "$BENCH_DIR/Steer/qmldir"
 # ComposerEditFormat 行高垫片随 Scintilla 换装退役（行高走引擎 SCI extra ascent）
 
-QML_BIN=${QML_BIN:-qml}
+QML_BIN=${QML_BIN:-$ROOT/build/steer_qml_runner}
 
 # 退出码直通（评审三轮阻断项 5）：捕获 qml 工具 rc，非零即 exit rc——
 # 旧 `| grep … || true` 吞掉加载失败/崩溃退出码。过滤行只做输出降噪。

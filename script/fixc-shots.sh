@@ -32,7 +32,7 @@ cp build/Steer/Steer.qmltypes "$BENCH_DIR/Steer/Steer.qmltypes"
 cp Steer/*.qml "$BENCH_DIR/Steer/"
 cp Steer/*.js "$BENCH_DIR/Steer/"
 cp Steer/thinking/*.qml Steer/thinking/*.js "$BENCH_DIR/Steer/thinking/"
-cp Steer/thinking/suggest/*.qml Steer/thinking/suggest/*.js "$BENCH_DIR/Steer/thinking/suggest/"
+cp Steer/thinking/suggest/*.qml "$BENCH_DIR/Steer/thinking/suggest/"
 rm -rf "$BENCH_DIR/Steer/thinking/math" "$BENCH_DIR/Steer/thinking/mermaid"
 cp -R Steer/thinking/math "$BENCH_DIR/Steer/thinking/math"
 cp -R Steer/thinking/mermaid "$BENCH_DIR/Steer/thinking/mermaid"
@@ -43,7 +43,7 @@ sed -e '/^prefer /d' -e 's/ 1\.0 / /' -e 's| Steer/| |g' -e '/^SteerScintillaEdi
     "$BENCH_DIR/Steer/qmldir" > "$BENCH_DIR/Steer/qmldir.tmp"
 mv "$BENCH_DIR/Steer/qmldir.tmp" "$BENCH_DIR/Steer/qmldir"
 
-QML_BIN=${QML_BIN:-qml}
+QML_BIN=${QML_BIN:-$ROOT/build/steer_qml_runner}
 
 # 退出码直通（评审三轮阻断项 5）：qml 工具按 QML 侧 Qt.exit 退出——
 # ASSERT FAIL 累计 failCount → exit 1；旧 `| grep … || true` 吞码。

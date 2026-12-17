@@ -3,7 +3,6 @@ import QtQuick
 import Steer
 import "math"
 import "mermaid"
-import "MarkdownSplit.js" as MarkdownSplit
 
 // 助手消息正文：稳定块 ListModel + 增量管线（profiler 根因修正，P1 必修）。
 //

@@ -1,7 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import Steer
-import "../MarkdownSplit.js" as MarkdownSplit
 
 // 行内数学富文本组件（机制 B）：富文本路径中的 <span data-tex="…"> 占位或
 // markdown 源中的 $…$/$$…$$ 经 MathDoc 嵌入自定义文本对象（PNG）。两种源

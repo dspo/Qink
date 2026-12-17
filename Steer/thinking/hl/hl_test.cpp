@@ -9,6 +9,7 @@
 #include <cstdio>
 
 #include "AnsiHighlighter.h"
+#include "Highlight.h"
 #include "TsHighlighter.h"
 
 namespace {
@@ -180,6 +181,47 @@ int main(int argc, char *argv[]) {
     const QString a7 =
         ansi.toHtml(QStringLiteral("\x1b[2mdim\x1b[0m \x1b[0mbright"), true, invTokens);
     check(contains(a7, QStringLiteral("#848485")), "faint blended toward default bg");
+
+    // ---- Highlight 回退词法器（原 Steer/thinking/Highlight.js 迁入 C++）----
+    Highlight lexer;
+    QVariantMap lexPalette;
+    lexPalette.insert(QStringLiteral("keyword"), QStringLiteral("#111111"));
+    lexPalette.insert(QStringLiteral("string"), QStringLiteral("#222222"));
+    lexPalette.insert(QStringLiteral("number"), QStringLiteral("#333333"));
+    lexPalette.insert(QStringLiteral("comment"), QStringLiteral("#444444"));
+    lexPalette.insert(QStringLiteral("func"), QStringLiteral("#555555"));
+    const QString lexCode =
+        QStringLiteral("// hi\nconst n = 42;\nfunction f(x) { return \"a&b\"; }");
+    const QString lexHtml =
+        lexer.highlight(lexCode, QStringLiteral("js"), lexPalette, QStringLiteral("dark"));
+    check(contains(lexHtml, QStringLiteral("color:#111111\">const<")),
+          "Highlight keyword slot color");
+    check(contains(lexHtml, QStringLiteral("color:#444444\">//&nbsp;hi<")),
+          "Highlight line comment slot color");
+    check(contains(lexHtml, QStringLiteral("color:#333333\">42<")), "Highlight number slot color");
+    check(contains(lexHtml, QStringLiteral("a&amp;b")), "Highlight string escapes ampersand");
+    check(contains(lexHtml, QStringLiteral("color:#555555\">f<")),
+          "Highlight function-call slot color");
+    check(contains(lexHtml, QStringLiteral("&nbsp;")), "Highlight space entity-ized");
+    check(contains(lexHtml, QStringLiteral("<br/>")), "Highlight newline as br");
+    const QString blockHtml =
+        lexer.highlight(QStringLiteral("/* c */ int x = 1;"), QStringLiteral("cpp"), lexPalette,
+                        QStringLiteral("dark"));
+    check(contains(blockHtml, QStringLiteral("color:#444444\">/*&nbsp;c&nbsp;*/<")),
+          "Highlight block comment slot color");
+    const QString unknownHtml = lexer.highlight(QStringLiteral("a < b\n"), QStringLiteral("yaml"),
+                                                lexPalette, QStringLiteral("dark"));
+    check(unknownHtml == QStringLiteral("a&nbsp;&lt;&nbsp;b<br/>"),
+          "Highlight unknown language falls back to escaped plain text");
+    const QString cachedAgain =
+        lexer.highlight(lexCode, QStringLiteral("js"), lexPalette, QStringLiteral("dark"));
+    check(cachedAgain == lexHtml, "Highlight cache returns identical html");
+    QVariantMap lightPalette = lexPalette;
+    lightPalette.insert(QStringLiteral("keyword"), QStringLiteral("#aaaaaa"));
+    const QString lightLex =
+        lexer.highlight(lexCode, QStringLiteral("js"), lightPalette, QStringLiteral("light"));
+    check(contains(lightLex, QStringLiteral("color:#aaaaaa\">const<")),
+          "Highlight theme key distinguishes cache entry");
 
     if (g_failures == 0) {
         std::printf("hl_test: ALL PASS\n");

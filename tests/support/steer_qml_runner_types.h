@@ -1,0 +1,25 @@
+#pragma once
+
+#include <QtQml/qqml.h>
+
+#include "Highlight.h"
+#include "MarkdownSplit.h"
+#include "SuggestSources.h"
+
+// qml CLI / qmltestrunner 无 C++ 类型注册入口：把迁入 C++ 的 QML 单例以 URI
+// "Steer" 显式注册，和 build/bench、build/testmod 的 QML 模块副本并存。
+// 后续 Phase 2 迁移的纯逻辑类型统一加在这里。
+inline void registerSteerQmlRunnerTypes() {
+    qmlRegisterSingletonType<MarkdownSplit>(
+        "Steer", 1, 0, "MarkdownSplit", [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {
+            return MarkdownSplit::create(engine, jsEngine);
+        });
+    qmlRegisterSingletonType<Highlight>("Steer", 1, 0, "Highlight",
+                                        [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {
+                                            return Highlight::create(engine, jsEngine);
+                                        });
+    qmlRegisterSingletonType<SuggestSources>(
+        "Steer", 1, 0, "SuggestSources", [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {
+            return SuggestSources::create(engine, jsEngine);
+        });
+}
