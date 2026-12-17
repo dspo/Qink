@@ -29,6 +29,7 @@
 #include "TerminalItem.h"
 #include "TerminalRenderer.h"
 #include "TerminalSession.h"
+#include "ui/TerminalRowCache.h"
 
 #include <QClipboard>
 #include <QColor>
@@ -84,45 +85,45 @@ void check(bool ok, const char *name, const QString &detail = {})
 }
 
 // render-state 快照读成文本行（一次性读完即走；同 session_test 的读法）
-QStringList readRows(GhosttyRenderState state)
+QStringList readRows(TerminalSession *session)
 {
     QStringList rows;
-    GhosttyRenderStateRowIterator it = nullptr;
-    GhosttyRenderStateRowCells cells = nullptr;
-    if (ghostty_render_state_row_iterator_new(nullptr, &it) != GHOSTTY_SUCCESS)
+    auto snap = session ? session->snapshot() : nullptr;
+    if (!snap)
         return rows;
-    ghostty_render_state_row_cells_new(nullptr, &cells);
-    ghostty_render_state_get(state, GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR, &it);
-    while (ghostty_render_state_row_iterator_next(it)) {
+    for (const auto &row : snap->screen_rows) {
         QString line;
-        if (ghostty_render_state_row_get(it, GHOSTTY_RENDER_STATE_ROW_DATA_CELLS, &cells)
-            == GHOSTTY_SUCCESS) {
-            while (ghostty_render_state_row_cells_next(cells)) {
-                uint8_t buf[128];
-                GhosttyBuffer utf8 = { buf, sizeof(buf), 0 };
-                if (ghostty_render_state_row_cells_get(
-                        cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_UTF8, &utf8)
-                        == GHOSTTY_SUCCESS
-                    && utf8.len > 0)
-                    line += QString::fromUtf8(reinterpret_cast<const char *>(buf),
-                                              qsizetype(utf8.len));
-                else
+        if (row) {
+            for (const RenderedCell &cell : row->cells) {
+                const std::string t = row->cellString(cell);
+                if (t.empty())
                     line += QLatin1Char(' ');
+                else
+                    line += QString::fromStdString(t);
             }
         }
+        while (line.size() < int(snap->cols))
+            line += QLatin1Char(' ');
         rows.append(line);
     }
-    ghostty_render_state_row_cells_free(cells);
-    ghostty_render_state_row_iterator_free(it);
     return rows;
 }
 
+bool buildFrameForSession(TerminalSession *session, GlyphAtlas *atlas,
+                          TerminalFrameData *out,
+                          const TerminalFrameOptions &options = {})
+{
+    auto snap = session ? session->snapshot() : nullptr;
+    if (!snap)
+        return false;
+    return buildTerminalFrame(*snap, atlas, out, options);
+}
 bool waitForRowText(TerminalSession *session, const QString &needle)
 {
     QElapsedTimer timer;
     timer.start();
     while (!timer.hasExpired(kWaitTimeoutMs)) {
-        const QStringList rows = readRows(session->renderState());
+        const QStringList rows = readRows(session);
         for (const QString &row : rows) {
             // 宽字符尾格在行文本里是空格（spacer 不产字形），先压掉再比
             if (QString(row).remove(QLatin1Char(' ')).contains(needle))
@@ -131,7 +132,7 @@ bool waitForRowText(TerminalSession *session, const QString &needle)
         QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
         QThread::msleep(10);
     }
-    const QStringList rows = readRows(session->renderState());
+    const QStringList rows = readRows(session);
     for (int i = 0; i < rows.size(); ++i) {
         const QString trimmed = rows[i];
         if (!trimmed.trimmed().isEmpty())
@@ -149,7 +150,7 @@ bool waitForFrameCondition(TerminalSession *session, GlyphAtlas *atlas,
     timer.start();
     while (!timer.hasExpired(kWaitTimeoutMs)) {
         TerminalFrameData frame;
-        if (buildTerminalFrame(session->renderState(), atlas, &frame) && predicate(frame)) {
+        if (buildFrameForSession(session, atlas, &frame) && predicate(frame)) {
             if (out)
                 *out = frame;
             return true;
@@ -159,7 +160,7 @@ bool waitForFrameCondition(TerminalSession *session, GlyphAtlas *atlas,
     }
     if (out) {
         TerminalFrameData last;
-        buildTerminalFrame(session->renderState(), atlas, &last);
+        buildFrameForSession(session, atlas, &last);
         *out = last;
     }
     return false;
@@ -226,6 +227,14 @@ FixtureSession startFixture(int cols, int rows, const char *cmd, const QString &
                      [&failReason](const QString &reason) { failReason = reason; });
     f.session->start(QStringLiteral("/bin/sh"), cwd, {}, cols, rows,
                      { QStringLiteral("-c"), QString::fromUtf8(cmd) });
+    {
+        QElapsedTimer waitStart;
+        waitStart.start();
+        while (!started && failReason.isEmpty() && waitStart.elapsed() < 5000) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+            QThread::msleep(5);
+        }
+    }
     f.ok = started;
     if (!failReason.isEmpty())
         qWarning("session 启动失败：%s", qPrintable(failReason));
@@ -329,6 +338,9 @@ struct GlHarness {
     // render → end）；sync/render 契约要求 frame 内
     void renderFrame()
     {
+        // 先泵一拍 GUI 事件：session worker 的 frameReady 经 queued 投递后才
+        // 调 refresh()->polish()；真实事件循环常驻，render harness 需手动补。
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
         if (!gl->makeCurrent(surface))
             return;
         control->polishItems();
@@ -428,6 +440,9 @@ TerminalItem *spawnStageItem(GlHarness &harness, const char *cmd, const QString 
     auto *item = new TerminalItem(parentItem ? parentItem : harness.window->contentItem());
     harness.item = item;
     item->setSize(QSizeF(harness.size));
+    // 真窗里 TerminalSheet shown 时 forceActiveFocus；独立 render harness 也
+    // 模拟聚焦态（否则「未聚焦空心 cursor」会让聚焦态像素断言全落空）。
+    item->forceActiveFocus();
 
     bool started = false;
     QString failed;
@@ -436,6 +451,14 @@ TerminalItem *spawnStageItem(GlHarness &harness, const char *cmd, const QString 
                      [&failed](const QString &reason) { failed = reason; });
     item->session()->start(QStringLiteral("/bin/sh"), cwd, {}, item->cols(), item->rows(),
                            { QStringLiteral("-c"), QString::fromUtf8(cmd) });
+    {
+        QElapsedTimer waitStart;
+        waitStart.start();
+        while (!started && failed.isEmpty() && waitStart.elapsed() < 5000) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+            QThread::msleep(5);
+        }
+    }
     if (!started) {
         ++g_failures;
         std::printf("FAIL 像素：stage session 启动（%s）\n", qPrintable(failed));
@@ -584,7 +607,7 @@ void runCursorQuadsTests()
     check(terminalCursorQuads(block, cell).isEmpty(), "光标 quad：block 无独立 quad（整格反色）");
 
     TerminalFrameData::Cursor bar = block;
-    bar.style = GHOSTTY_CURSOR_STYLE_BAR;
+    bar.style = GHOSTTY_TERMINAL_CURSOR_STYLE_BAR;
     const QVector<QRectF> barQuads = terminalCursorQuads(bar, cell);
     check(barQuads.size() == 1 && barQuads[0].x() == 0 && barQuads[0].y() == 0
               && barQuads[0].height() == 20 && barQuads[0].width() >= 2,
@@ -593,7 +616,7 @@ void runCursorQuadsTests()
               .arg(barQuads.value(0).height()));
 
     TerminalFrameData::Cursor underline = block;
-    underline.style = GHOSTTY_CURSOR_STYLE_UNDERLINE;
+    underline.style = GHOSTTY_TERMINAL_CURSOR_STYLE_UNDERLINE;
     const QVector<QRectF> underQuads = terminalCursorQuads(underline, cell);
     check(underQuads.size() == 1 && underQuads[0].y() + underQuads[0].height() == 20
               && underQuads[0].width() == 10 && underQuads[0].height() >= 2,
@@ -601,7 +624,7 @@ void runCursorQuadsTests()
           QStringLiteral("y+h=%1").arg(underQuads.value(0).y() + underQuads.value(0).height()));
 
     TerminalFrameData::Cursor hollow = block;
-    hollow.style = GHOSTTY_CURSOR_STYLE_BLOCK_HOLLOW;
+    hollow.style = GHOSTTY_TERMINAL_CURSOR_STYLE_BLOCK_HOLLOW;
     const QVector<QRectF> hollowQuads = terminalCursorQuads(hollow, cell);
     check(hollowQuads.size() == 4, "光标 quad：hollow 四边描边", QString::number(hollowQuads.size()));
     bool hollowEdgesOk = hollowQuads.size() == 4;
@@ -622,7 +645,7 @@ void runCursorQuadsTests()
     TerminalFrameData::Cursor wide = block;
     wide.x = 5;
     wide.wideTail = true;
-    wide.style = GHOSTTY_CURSOR_STYLE_BAR;
+    wide.style = GHOSTTY_TERMINAL_CURSOR_STYLE_BAR;
     const QVector<QRectF> wideQuads = terminalCursorQuads(wide, cell);
     check(wideQuads.size() == 1 && wideQuads[0].x() == 40,
           "光标 quad：宽字符尾格锚定头格",
@@ -651,7 +674,7 @@ void runFrameLogicTests(GlyphAtlas *atlas, const QString &cwd)
     TerminalSession *session = hello.session.get();
 
     TerminalFrameData frame;
-    check(buildTerminalFrame(session->renderState(), atlas, &frame),
+    check(buildFrameForSession(session, atlas, &frame),
           "buildTerminalFrame");
     check(frame.cols == 80 && frame.rows == 24, "网格 80x24",
           QStringLiteral("%1x%2").arg(frame.cols).arg(frame.rows));
@@ -704,7 +727,7 @@ void runFrameLogicTests(GlyphAtlas *atlas, const QString &cwd)
     settle.start();
     while (settle.elapsed() < kWaitTimeoutMs) {
         QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
-        const QStringList rows = readRows(session->renderState());
+        const QStringList rows = readRows(session);
         const QString row0 = rows.value(0);
         if (row0.startsWith(QLatin1String("HELLOa")))
             typedSeen = true;
@@ -716,13 +739,13 @@ void runFrameLogicTests(GlyphAtlas *atlas, const QString &cwd)
         if (typedSeen && row0.startsWith(QLatin1String("HELLO ")))
             backspaceSeen = true;
         TerminalFrameData nextFrame;
-        buildTerminalFrame(session->renderState(), atlas, &nextFrame);
+        buildFrameForSession(session, atlas, &nextFrame);
         if (backspaceSeen && nextFrame.cursor.x == 5)
             break;
         QThread::msleep(10);
     }
     TerminalFrameData afterBackspace;
-    check(buildTerminalFrame(session->renderState(), atlas, &afterBackspace)
+    check(buildFrameForSession(session, atlas, &afterBackspace)
               && afterBackspace.cursor.x == 5,
           "sendKey BACKSPACE → vt 光标回 (5,0)",
           QStringLiteral("cursor=%1").arg(afterBackspace.cursor.x));
@@ -735,7 +758,7 @@ void runFrameLogicTests(GlyphAtlas *atlas, const QString &cwd)
         return;
     check(waitForRowText(cjk.session.get(), QStringLiteral("世界")), "vt 收全 CJK 行");
     TerminalFrameData cjkFrame;
-    check(buildTerminalFrame(cjk.session->renderState(), atlas, &cjkFrame),
+    check(buildFrameForSession(cjk.session.get(), atlas, &cjkFrame),
           "buildTerminalFrame CJK");
     int wideCount = 0;
     for (const TerminalCellInstance &i : std::as_const(cjkFrame.instances))
@@ -753,16 +776,26 @@ void runFrameLogicTests(GlyphAtlas *atlas, const QString &cwd)
     check(session->selectionText().trimmed() == QLatin1String("HELLO"),
           "PR4b：选区文本提取 = HELLO", session->selectionText());
     TerminalFrameData selFrame;
-    check(buildTerminalFrame(session->renderState(), atlas, &selFrame),
+    check(buildFrameForSession(session, atlas, &selFrame),
           "PR4b：选区帧构建");
     bool selectionSwapFound = false;
-    for (const TerminalCellInstance &inst : std::as_const(selFrame.instances)) {
-        if (inst.x == 0 && inst.y == 0
-            && colorNear(QColor::fromRgbF(inst.bg[0], inst.bg[1], inst.bg[2]),
-                         selFrame.fgColor, 16))
-            selectionSwapFound = true;
+    {
+        auto selSnap = session->snapshot();
+        const qreal alpha = selSnap ? selSnap->selection_alpha : 0.25;
+        auto mix = [alpha](const QColor &dst, const QColor &src) {
+            return QColor::fromRgbF(
+                static_cast<float>(dst.redF() * (1.0 - alpha) + src.redF() * alpha),
+                static_cast<float>(dst.greenF() * (1.0 - alpha) + src.greenF() * alpha),
+                static_cast<float>(dst.blueF() * (1.0 - alpha) + src.blueF() * alpha));
+        };
+        const QColor expect = mix(selFrame.bgColor, selFrame.fgColor);
+        for (const TerminalCellInstance &inst : std::as_const(selFrame.instances)) {
+            if (inst.x == 0 && inst.y == 0
+                && colorNear(QColor::fromRgbF(inst.bg[0], inst.bg[1], inst.bg[2]), expect, 16))
+                selectionSwapFound = true;
+        }
     }
-    check(selectionSwapFound, "PR4b：选中格实例反转（bg=fg）");
+    check(selectionSwapFound, "PR4b：选中格实例底色按 selection_alpha 混色");
     session->clearSelection();
     check(!session->hasSelection(), "PR4b：clearSelection 清选区");
 
@@ -902,9 +935,9 @@ void runFrameLogicTests(GlyphAtlas *atlas, const QString &cwd)
         TerminalFrameData pastedFrame;
         while (pasteTimer.elapsed() < kWaitTimeoutMs) {
             QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
-            if (buildTerminalFrame(session->renderState(), atlas, &pastedFrame)
+            if (buildFrameForSession(session, atlas, &pastedFrame)
                 && pastedFrame.cursor.x == 8) {
-                const QStringList rows = readRows(session->renderState());
+                const QStringList rows = readRows(session);
                 if (rows.value(0).startsWith(QLatin1String("HELLOXYZ"))) {
                     pastedSeen = true;
                     break;
@@ -921,7 +954,7 @@ void runFrameLogicTests(GlyphAtlas *atlas, const QString &cwd)
     {
         const int baseCount = [&] {
             TerminalFrameData f;
-            buildTerminalFrame(session->renderState(), atlas, &f);
+            buildFrameForSession(session, atlas, &f);
             return int(f.instances.size());
         }();
         TerminalFrameOptions options;
@@ -930,7 +963,7 @@ void runFrameLogicTests(GlyphAtlas *atlas, const QString &cwd)
         options.preedit.cursorY = 0;
         options.preedit.text = QStringLiteral("中a");
         TerminalFrameData preeditFrame;
-        check(buildTerminalFrame(session->renderState(), atlas, &preeditFrame, options),
+        check(buildFrameForSession(session, atlas, &preeditFrame, options),
               "PR4b：preedit 帧构建");
         check(preeditFrame.instances.size() >= baseCount + 6,
               "PR4b：preedit 每簇三实例（中=2格簇 + a=1格簇）",
@@ -945,9 +978,10 @@ void runFrameLogicTests(GlyphAtlas *atlas, const QString &cwd)
             TerminalFrameData barFrame;
             const bool ok = waitForFrameCondition(bar.session.get(), atlas,
                 [](const TerminalFrameData &f) {
-                    return f.cursor.style == GHOSTTY_CURSOR_STYLE_BAR;
+                    return f.cursor.style == GHOSTTY_TERMINAL_CURSOR_STYLE_BAR
+                        && !f.cursor.blinking;
                 }, &barFrame);
-            check(ok, "PR4b：DECSCUSR 6 → bar 样式（vt → 帧）");
+            check(ok, "PR4b：DECSCUSR 6 → steady bar 样式（vt → 帧）");
             check(!barFrame.cursor.blinking, "PR4b：steady bar 不闪烁");
             check(terminalCursorQuads(barFrame.cursor, barFrame.cellPx).size() == 1,
                   "PR4b：bar 光标 quad 1 条");
@@ -964,11 +998,11 @@ void runFrameLogicTests(GlyphAtlas *atlas, const QString &cwd)
             TerminalFrameOptions offPhase;
             offPhase.cursorBlinkOn = false;
             TerminalFrameData offFrame;
-            check(buildTerminalFrame(blink.session->renderState(), atlas, &offFrame, offPhase),
+            check(buildFrameForSession(blink.session.get(), atlas, &offFrame, offPhase),
                   "PR4b：blink off 相位帧构建");
             check(offFrame.instances.isEmpty(), "PR4b：blink off 相位无光标实例");
             TerminalFrameData onFrame;
-            check(buildTerminalFrame(blink.session->renderState(), atlas, &onFrame),
+            check(buildFrameForSession(blink.session.get(), atlas, &onFrame),
                   "PR4b：blink on 相位帧构建");
             check(onFrame.instances.size() == 1, "PR4b：blink on 相位 1 条 bar 实例",
                   QString::number(onFrame.instances.size()));
@@ -981,7 +1015,7 @@ void runFrameLogicTests(GlyphAtlas *atlas, const QString &cwd)
             TerminalFrameData ulFrame;
             const bool ok = waitForFrameCondition(underline.session.get(), atlas,
                 [](const TerminalFrameData &f) {
-                    return f.cursor.style == GHOSTTY_CURSOR_STYLE_UNDERLINE;
+                    return f.cursor.style == GHOSTTY_TERMINAL_CURSOR_STYLE_UNDERLINE;
                 }, &ulFrame);
             check(ok, "PR4b：DECSCUSR 4 → underline 样式（vt → 帧）");
             check(terminalCursorQuads(ulFrame.cursor, ulFrame.cellPx).size() == 1,
@@ -1009,7 +1043,7 @@ void runFrameLogicTests(GlyphAtlas *atlas, const QString &cwd)
             mouseTimer.start();
             while (mouseTimer.elapsed() < kWaitTimeoutMs && !pressSeen) {
                 QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
-                pressSeen = readRows(ms->renderState())
+                pressSeen = readRows(ms)
                                 .join(QLatin1Char('\n'))
                                 .contains(QLatin1String("<0;3;4M"));
                 if (!pressSeen)
@@ -1022,7 +1056,7 @@ void runFrameLogicTests(GlyphAtlas *atlas, const QString &cwd)
             mouseTimer.restart();
             while (mouseTimer.elapsed() < kWaitTimeoutMs && !releaseSeen) {
                 QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
-                releaseSeen = readRows(ms->renderState())
+                releaseSeen = readRows(ms)
                                   .join(QLatin1Char('\n'))
                                   .contains(QLatin1String("<0;3;4m"));
                 if (!releaseSeen)
@@ -1037,7 +1071,7 @@ void runFrameLogicTests(GlyphAtlas *atlas, const QString &cwd)
             mouseTimer.restart();
             while (mouseTimer.elapsed() < kWaitTimeoutMs && !wheelSeen) {
                 QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
-                wheelSeen = readRows(ms->renderState())
+                wheelSeen = readRows(ms)
                                 .join(QLatin1Char('\n'))
                                 .contains(QLatin1String("<64;"));
                 if (!wheelSeen)
@@ -1062,7 +1096,7 @@ void runFrameLogicTests(GlyphAtlas *atlas, const QString &cwd)
             QStringList before;
             while (scrollTimer.elapsed() < kWaitTimeoutMs) {
                 QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
-                before = readRows(ss->renderState());
+                before = readRows(ss);
                 if (before.join(QLatin1Char('\n')).contains(QLatin1String("L120")))
                     break;
                 QThread::msleep(10);
@@ -1076,17 +1110,42 @@ void runFrameLogicTests(GlyphAtlas *atlas, const QString &cwd)
             check(wheelLocal, "PR4b：无跟踪时 wheel 零输出（落本地滚回）");
 
             ss->scrollViewport(-10);
-            const QStringList after = readRows(ss->renderState());
-            bool shiftedOk = after.size() == before.size();
-            for (int i = 0; shiftedOk && i + 10 < after.size(); ++i)
-                shiftedOk = shiftedOk && after[i + 10] == before[i];
+            QStringList after;
+            auto shifted = [&] {
+                after = readRows(ss);
+                bool ok = after.size() == before.size();
+                for (int i = 0; ok && i + 10 < after.size(); ++i)
+                    ok = after[i + 10] == before[i];
+                return ok;
+            };
+            bool shiftedOk = false;
+            {
+                QElapsedTimer t;
+                t.start();
+                while (t.elapsed() < kWaitTimeoutMs) {
+                    if (shifted()) { shiftedOk = true; break; }
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                    QThread::msleep(10);
+                }
+            }
             check(shiftedOk, "PR4b：scrollViewport(-10) 视口行整体上移",
                   QStringLiteral("after.size=%1 before.size=%2")
                       .arg(after.size())
                       .arg(before.size()));
             ss->scrollViewport(10);
-            const QStringList restored = readRows(ss->renderState());
-            check(restored == before, "PR4b：scrollViewport(+10) 恢复原视口");
+            QStringList restored;
+            bool restoreOk = false;
+            {
+                QElapsedTimer t;
+                t.start();
+                while (t.elapsed() < kWaitTimeoutMs) {
+                    restored = readRows(ss);
+                    if (restored == before) { restoreOk = true; break; }
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                    QThread::msleep(10);
+                }
+            }
+            check(restoreOk, "PR4b：scrollViewport(+10) 恢复原视口");
         }
     }
 }
@@ -1185,6 +1244,14 @@ void runClipboardShortcutIntegration(const QString &cwd)
                      [&failed](const QString &reason) { failed = reason; });
     item.session()->start(QStringLiteral("/bin/sh"), cwd, {}, item.cols(), item.rows(),
                           { QStringLiteral("-c"), QStringLiteral("printf 'HELLO'; cat") });
+    {
+        QElapsedTimer waitStart;
+        waitStart.start();
+        while (!started && failed.isEmpty() && waitStart.elapsed() < 5000) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+            QThread::msleep(5);
+        }
+    }
     check(started, "快捷键：夹具会话启动", failed);
     if (!started)
         return;
@@ -1225,7 +1292,7 @@ void runClipboardShortcutIntegration(const QString &cwd)
     bool leaked = false;
     while (probeTimer.elapsed() < 400) {
         QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
-        const QStringList rows = readRows(item.session()->renderState());
+        const QStringList rows = readRows(item.session());
         leaked = leaked || rows.join(QLatin1Char('\n')).contains(QStringLiteral("PHYSCTRLV"));
         QThread::msleep(10);
     }
@@ -1246,7 +1313,7 @@ void runClipboardShortcutIntegration(const QString &cwd)
     echoTimer.start();
     while (!ctrlAEchoed && echoTimer.elapsed() < 1000) {
         QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
-        const QStringList rows = readRows(item.session()->renderState());
+        const QStringList rows = readRows(item.session());
         ctrlAEchoed = rows.join(QLatin1Char('\n')).contains(QLatin1String("^A"));
         QThread::msleep(10);
     }
@@ -1299,6 +1366,14 @@ void runClipboardShortcutIntegration(const QString &cwd)
         kittyItem.rows(),
         { QStringLiteral("-c"),
           QStringLiteral("printf '\\033[>1u'; printf 'KITTYON\\n'; exec cat") });
+    {
+        QElapsedTimer waitStart;
+        waitStart.start();
+        while (!kittyStarted && kittyFailed.isEmpty() && waitStart.elapsed() < 5000) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+            QThread::msleep(5);
+        }
+    }
     check(kittyStarted, "kitty：夹具会话启动", kittyFailed);
     if (!kittyStarted)
         return;
@@ -1312,7 +1387,7 @@ void runClipboardShortcutIntegration(const QString &cwd)
         timer.start();
         while (timer.elapsed() < 1000) {
             QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
-            const QStringList rows = readRows(kittyItem.session()->renderState());
+            const QStringList rows = readRows(kittyItem.session());
             if (rows.join(QLatin1Char('\n')).contains(QLatin1String(needle)))
                 return true;
             QThread::msleep(10);
@@ -1462,7 +1537,9 @@ void runPixelTests(GlyphAtlas *atlas, const QString &cwd, int requestedDpr)
     // ---- Stage A：HELLO + ANSI 红块 + 光标块 + 选区 + preedit + 键入/退格 ----
     {
         bool ok = true;
-        TerminalItem *item = spawnStageItem(harness, "printf 'HELLO\\033[41m  \\033[0m'; cat",
+        // 默认光标口径为 Bar+blink（对齐 OpenCode）；Stage A 显式 DECSCUSR 2
+        // 钉成 steady block 以验整格混合覆盖，Stage B/C 再切 bar/underline。
+        TerminalItem *item = spawnStageItem(harness, "printf '\\033[2 qHELLO\\033[41m  \\033[0m'; cat",
                                             cwd, &ok);
         if (!ok || !item)
             return;
@@ -1470,7 +1547,7 @@ void runPixelTests(GlyphAtlas *atlas, const QString &cwd, int requestedDpr)
               "像素：vt 收全 HELLO 行");
 
         TerminalFrameData frame;
-        check(buildTerminalFrame(item->session()->renderState(), item->glyphAtlas(), &frame),
+        check(buildFrameForSession(item->session(), item->glyphAtlas(), &frame),
               "像素：buildTerminalFrame");
         const float cw = cellW(frame);
         const float ch = cellH(frame);
@@ -1528,13 +1605,17 @@ void runPixelTests(GlyphAtlas *atlas, const QString &cwd, int requestedDpr)
             check(redCount > (2 * int(cw) * int(ch)) / 3,
                   "像素：红块落在 (5,0)-(6,0)（变换/翻转防回潮）", QString::number(redCount));
 
-            // 光标块：shell 停在 col 7，中心 = 光标色（默认 = fg）
+            // 光标块：shell 停在 col 7；block = 整格按 cursorColor 混 42%
             check(frame.cursor.x == 7, "像素：光标位置 (7,0)", QString::number(frame.cursor.x));
+            const QColor blockBg = QColor::fromRgbF(
+                static_cast<float>(frame.bgColor.redF() * 0.58 + frame.cursorColor.redF() * 0.42),
+                static_cast<float>(frame.bgColor.greenF() * 0.58 + frame.cursorColor.greenF() * 0.42),
+                static_cast<float>(frame.bgColor.blueF() * 0.58 + frame.cursorColor.blueF() * 0.42));
             const QColor cursorCenter =
                 grab.pixelColor(pad + int(7 * cw + cw / 2), pad + int(ch / 2));
-            check(colorNear(cursorCenter, frame.cursorColor), "像素：光标块存在",
+            check(colorNear(cursorCenter, blockBg), "像素：光标块存在（block 42% 混色）",
                   QStringLiteral("读回 %1 vs 期望 %2")
-                      .arg(cursorCenter.name(), frame.cursorColor.name()));
+                      .arg(cursorCenter.name(), blockBg.name()));
         }
 
         // 键入 'a' → 墨水进 (7,0)；BACKSPACE → 光标回位
@@ -1562,26 +1643,43 @@ void runPixelTests(GlyphAtlas *atlas, const QString &cwd, int requestedDpr)
             const QImage afterGrab = snap("退格后");
             if (!afterGrab.isNull()) {
                 TerminalFrameData afterFrame;
-                buildTerminalFrame(item->session()->renderState(), item->glyphAtlas(), &afterFrame);
+                buildFrameForSession(item->session(), item->glyphAtlas(), &afterFrame);
                 const QColor center = afterGrab.pixelColor(pad + int(7 * cw + cw / 2),
                                                            pad + int(ch / 2));
-                check(colorNear(center, afterFrame.cursorColor),
-                      "像素：退格后光标块仍在原位");
+                const QColor blockBg = QColor::fromRgbF(
+                    static_cast<float>(afterFrame.bgColor.redF() * 0.58 + afterFrame.cursorColor.redF() * 0.42),
+                    static_cast<float>(afterFrame.bgColor.greenF() * 0.58 + afterFrame.cursorColor.greenF() * 0.42),
+                    static_cast<float>(afterFrame.bgColor.blueF() * 0.58 + afterFrame.cursorColor.blueF() * 0.42));
+                check(colorNear(center, blockBg),
+                      "像素：退格后光标块仍在原位",
+                      QStringLiteral("读回 %1 vs 期望 %2").arg(center.name(), blockBg.name()));
             }
         }
 
-        // 选区反色高亮：行选区覆盖内容格 → fg 实底；远端空格保持默认背景
+        // 选区高亮：选中格底色 = bg 与 fg 按 snapshot.selection_alpha 混色
+        // （opencode 口径，不再旧式 fg/bg 互换）；远端空格保持默认背景
         item->session()->selectLineAt(0, 0);
         check(item->session()->hasSelection(), "像素：选区建立");
         {
             const QImage selGrab = snap("选区");
             if (!selGrab.isNull()) {
                 TerminalFrameData selFrame;
-                buildTerminalFrame(item->session()->renderState(), item->glyphAtlas(), &selFrame);
+                buildFrameForSession(item->session(), item->glyphAtlas(), &selFrame);
+                const auto selSnap = item->session()->snapshot();
+                const qreal alpha = selSnap ? selSnap->selection_alpha : 0.25;
+                const auto mix = [alpha](const QColor &dst, const QColor &src) {
+                    return QColor::fromRgbF(
+                        static_cast<float>(dst.redF() * (1.0 - alpha) + src.redF() * alpha),
+                        static_cast<float>(dst.greenF() * (1.0 - alpha) + src.greenF() * alpha),
+                        static_cast<float>(dst.blueF() * (1.0 - alpha) + src.blueF() * alpha));
+                };
+                const QColor selBg = mix(selFrame.bgColor, selFrame.fgColor);
                 const QRect rowRegion(pad, pad, int(7 * cw), int(ch));
-                const int fgPixels = countColorPixels(selGrab, rowRegion, selFrame.fgColor);
-                check(fgPixels > int(5 * cw * ch / 4),
-                      "像素：选区高亮（选中行 fg 实底块）", QString::number(fgPixels));
+                const int selPixels = countColorPixels(selGrab, rowRegion, selBg);
+                check(selPixels > int(5 * cw * ch / 4),
+                      "像素：选区高亮（选中行 selection_alpha 混色底）",
+                      QStringLiteral("pixels=%1 alpha=%2 expect=%3")
+                          .arg(selPixels).arg(alpha).arg(selBg.name()));
                 const QColor untouched = selGrab.pixelColor(pad + int(14 * cw + cw / 2),
                                                             pad + int(ch / 2));
                 check(colorNear(untouched, selFrame.bgColor), "像素：未选中格保持默认背景");
@@ -1624,7 +1722,7 @@ void runPixelTests(GlyphAtlas *atlas, const QString &cwd, int requestedDpr)
         TerminalFrameData barFrame;
         const bool settled = waitForFrameCondition(item->session(), item->glyphAtlas(),
             [](const TerminalFrameData &f) {
-                return f.cursor.style == GHOSTTY_CURSOR_STYLE_BAR && f.cursor.x == 3;
+                return f.cursor.style == GHOSTTY_TERMINAL_CURSOR_STYLE_BAR && f.cursor.x == 3;
             }, &barFrame);
         check(settled, "像素：DECSCUSR 6 → bar（vt → 帧，光标 (3,0)）");
         if (settled) {
@@ -1657,7 +1755,7 @@ void runPixelTests(GlyphAtlas *atlas, const QString &cwd, int requestedDpr)
         TerminalFrameData ulFrame;
         const bool settled = waitForFrameCondition(item->session(), item->glyphAtlas(),
             [](const TerminalFrameData &f) {
-                return f.cursor.style == GHOSTTY_CURSOR_STYLE_UNDERLINE && f.cursor.x == 1;
+                return f.cursor.style == GHOSTTY_TERMINAL_CURSOR_STYLE_UNDERLINE && f.cursor.x == 1;
             }, &ulFrame);
         check(settled, "像素：DECSCUSR 4 → underline（vt → 帧，光标 (1,0)）");
         if (settled) {
@@ -1690,7 +1788,7 @@ void runPixelTests(GlyphAtlas *atlas, const QString &cwd, int requestedDpr)
         check(cjkSeen, "像素：CJK 写入 vt");
         if (cjkSeen) {
             TerminalFrameData cjkFrame;
-            check(buildTerminalFrame(item->session()->renderState(), item->glyphAtlas(), &cjkFrame),
+            check(buildFrameForSession(item->session(), item->glyphAtlas(), &cjkFrame),
                   "像素：CJK 帧构建");
             const float cw = cellW(cjkFrame);
             const float ch = cellH(cjkFrame);
@@ -1804,7 +1902,7 @@ void runPixelTests(GlyphAtlas *atlas, const QString &cwd, int requestedDpr)
                     const QString needle = QStringLiteral("fixture%1x%2")
                                                .arg(item->rows())
                                                .arg(item->cols());
-                    const QStringList rows = readRows(item->session()->renderState());
+                    const QStringList rows = readRows(item->session());
                     for (const QString &row : rows) {
                         if (QString(row).remove(QLatin1Char(' ')).contains(needle))
                             return true;
@@ -1812,7 +1910,7 @@ void runPixelTests(GlyphAtlas *atlas, const QString &cwd, int requestedDpr)
                     QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
                     QThread::msleep(10);
                 }
-                const QStringList rows = readRows(item->session()->renderState());
+                const QStringList rows = readRows(item->session());
                 QStringList trimmed;
                 for (const QString &row : rows)
                     trimmed.append(row.trimmed());
@@ -2003,6 +2101,67 @@ void runPixelTests(GlyphAtlas *atlas, const QString &cwd, int requestedDpr)
     stageRunning = nullptr; // 全部阶段跑完：守卫只拆除、不留 SKIP
 }
 
+
+void runRowCacheFrameTest(GlyphAtlas *atlas, const QString &cwd)
+{
+    Q_UNUSED(cwd);
+    auto *stream = TerminalSession::spawnStream({}, {}, [] {});
+    stream->feedStream(QByteArrayLiteral("hello\r\nworld\r\n!"));
+    bool got = false;
+    QElapsedTimer t;
+    t.start();
+    while (t.elapsed() < 2000) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        auto s = stream->snapshot();
+        if (s && s->screen_rows.size() > 2 && s->screen_rows[1]
+                && s->screen_rows[1]->trimmedText().find("world") != std::string::npos) {
+            got = true;
+            break;
+        }
+        QThread::msleep(5);
+    }
+    check(got, "RowCache 帧集成：stream 夹具就绪");
+    if (!got) {
+        delete stream;
+        return;
+    }
+    TerminalRowCache cache;
+    TerminalFrameData f1, f2, f3;
+    auto snap1 = stream->snapshot();
+    check(buildTerminalFrame(*snap1, atlas, &f1, {}, &cache, 77), "RowCache 帧：首帧构建");
+    const auto st1 = cache.stats();
+    check(st1.misses >= 20 && st1.rebuilds == st1.misses,
+        "RowCache 帧：首帧全 miss/rebuild");
+    check(buildTerminalFrame(*snap1, atlas, &f2, {}, &cache, 77), "RowCache 帧：同帧再建");
+    const auto st2 = cache.stats();
+    check(st2.tier0 >= 20 && st2.rebuilds == st1.rebuilds,
+        "RowCache 帧：Tier0 同快照零重建");
+    check(f1.instances.size() == f2.instances.size(), "RowCache 帧：同帧实例一致");
+    stream->feedStream(QByteArrayLiteral("Z"));
+    bool changed = false;
+    QElapsedTimer t2;
+    t2.start();
+    while (t2.elapsed() < 2000) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        auto s = stream->snapshot();
+        if (s && s->screen_rows.size() > 2 && s->screen_rows[2]
+                && s->screen_rows[2]->trimmedText().find("!Z") != std::string::npos) {
+            changed = true;
+            break;
+        }
+        QThread::msleep(5);
+    }
+    check(changed, "RowCache 帧：新输出快照更新");
+    if (changed) {
+        auto snap2 = stream->snapshot();
+        check(buildTerminalFrame(*snap2, atlas, &f3, {}, &cache, 78), "RowCache 帧：变更帧构建");
+        const auto st3 = cache.stats();
+        check(st3.rebuilds == st2.rebuilds + 1 && st3.tier1 >= 15,
+            "RowCache 帧：hash 变只重建改动行，其余 Tier1 复用");
+    }
+    delete stream;
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -2150,6 +2309,7 @@ int main(int argc, char **argv)
     runClipboardShortcutTests();
     runCursorQuadsTests();
     runFrameLogicTests(&atlas, cwd);
+    runRowCacheFrameTest(&atlas, cwd);
     runInputMethodItemTests();
     runClipboardShortcutIntegration(cwd);
 

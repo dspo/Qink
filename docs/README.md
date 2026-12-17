@@ -18,6 +18,15 @@
 | [sheet-termination-protocol.md](sheet-termination-protocol.md) | sheet 关闭/归档/退出时怎么体面收尾（终止契约与两相 drain） |
 | [canvas-persistence.md](canvas-persistence.md) | 画布布局怎么落盘、重开怎么按 restore 策略还原（持久化协议） |
 | [terminal-architecture.md](terminal-architecture.md) | 集成终端分几层、PTY/VT 仿真/渲染各怎么做、sheet 怎么接（已落地） |
+| [terminal-architecture-v2.md](terminal-architecture-v2.md) | 终端 v2 主设计：纯 C++ 单进程双 VT（TerminalAuthority 权威层 + TerminalSession 视图层）、libghostty-vt 1.4.0、Shell integration/marks、UI 长尾与验收 |
+| [terminal-ref-authority.md](terminal-ref-authority.md) | 权威层（TerminalAuthority/TerminalService）详设：PTY/重放/checkpoint/roles/canonical size/查询应答 |
+| [terminal-ref-vt-session.md](terminal-ref-vt-session.md) | 视图层（GhosttyTerminal 1.4/VtCore/TerminalSession）详设：快照/行缓存/状态机/发布/压缩/查找/选区/marks |
+| [terminal-ref-qt-rendering.md](terminal-ref-qt-rendering.md) | Qt 表现层渲染详设：TerminalRenderer/RowCache/GlyphAtlas/overlay/光标/主题 |
+| [terminal-ref-input-ui.md](terminal-ref-input-ui.md) | 输入编码、链接、查找、粘贴保护、菜单与交互详设 |
+| [terminal-ref-shell-integration.md](terminal-ref-shell-integration.md) | Shell integration / OSC 133 marks / 提示符跳转详设 |
+| [terminal-ref-subapp-sheet.md](terminal-ref-subapp-sheet.md) | 宿主-子应用架构与 TerminalSheet 集成详设 |
+| [terminal-ref-build-test.md](terminal-ref-build-test.md) | libghostty-vt 1.4.0 vendoring、构建与三平台测试/conformance 口径 |
+| [terminal-ui-parity-gaps.md](terminal-ui-parity-gaps.md) | 终端 UI 长尾与 OpenCode Rune 表现层差距盘点及处置 |
 | [openidea-removal.md](openidea-removal.md) | OpenIDEA 集成全量移除的决策记录：为什么删、实测事实归档、用户自配 IDE MCP 配方 |
 | [subapp-framework.md](subapp-framework.md) | sub-app 框架详设（已落地：PR1–PR3 + 监视器切片 + qink-plugin-shell 插件 + Pi 原生对接）：Surface/Runtime/Capability/Manifest 四概念、宿主 C++ 底座、SDK 边界、设置写者（topLevel 规则）、指标面随消费方交付、插件与两级句柄、迁移序列；评审证据见 [reviews/](reviews/) |
 | [design-language.md](design-language.md) | 全端视觉统一规范：Zu 设计性格、token 三层与单源生成、图标正典裁决、spinner taxonomy、阅读语域与可达性裁决、护栏门禁 |

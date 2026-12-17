@@ -1,60 +1,85 @@
-# ghostty-vt（第三方，FetchContent 路线）
+# ghostty-vt（第三方，vendored 1.4.0 安装树）
 
 libghostty-vt：VT 仿真是集成终端（Terminal Sheet）的第二层，选型与构建策略
-见 `docs/terminal-architecture.md` §2 / §5.3。本目录是 clean-room 包装——
-不含上游源码，自写 CMake 胶水（imported target + smoke），不抄上游打包脚本。
+见 `docs/terminal-architecture.md`（v2 起并入 `docs/terminal-*.md`）§2 / §5.3。
+本目录是 clean-room 包装——不含上游源码，自写 CMake 胶水（imported target
++ smoke），不抄上游打包脚本。
 
-预编译二进制与头文件不再入库（四层取料第 3 层，例外 D3，
-docs/dependency-management.md）：根 CMakeLists 按 URL+SHA256 从上游官方
-release 拉取 xcframework 解包消费，本目录只留许可随包义务件（LICENSE、
-LICENSES/）、qrc 用的 terminfo/、smoke/ 与本台账。Linux 例外——上游
-不发 Linux 预编译，其 slice 按下文「Linux vendoring」从源码 tarball
-一次构建后入库（D3 同款例外口径）。
+**1.4.0 路线（D3 例外扩围）**：上游在 pin commit `83fb95624b0439ee660c2679b43b38c8b63769cd`
+没有发布官方预编译工件（macOS xcframework / Windows DLL / Linux 都没有）。
+因此三平台统一从上游 `tip.files.ghostty.org` 的 pin 源码 tarball + 固定
+Zig 0.17.x 本地构建后把安装树 vendored 入库；日常开发不碰 Zig、不联网。
+旧的根 CMakeLists `FetchContent`（vt-1.0.2 xcframework）已移除，仓库内不再
+有 1.0.2 工件或 URL。
 
-## 版本与来源
+## 版本与来源（台账单一事实源）
 
 | 项 | 值 |
 |---|---|
-| 版本 | vt-1.0.2（锁 1.0.x；上游承诺 semver + SONAME，minor/patch 升级无需重链） |
-| 来源 | `https://release.files.ghostty.org/libghostty-vt/1.0.2/ghostty-vt-1.0.2.xcframework.zip` |
-| SHA256 | `15477209ce86ad1c944f217e925c84acf796ecc51aba7a935aaa1a7769890bd6` |
-| 双锚 | FetchContent `URL_HASH`（根 CMakeLists）与上行同值；手工校验命令：`curl -sL <来源> \| shasum -a 256`（2026-12 本机下载实算与台账一致）。不符即停，对照上游发布页核实，不得猜 |
-| 接入 | 根 CMakeLists FetchContent(ghostty_vt) + `add_subdirectory(third_party/ghostty-vt)`，imported target `ghostty-vt::ghostty-vt` |
-| 验证 | `cmake --build build --target ghostty_vt_smoke && ./build/ghostty_vt_smoke`（构建根输出）退出 0 |
+| 版本 | libghostty-vt **1.4.0**（`build.zig.zon` `.version = "1.4.0"`；对齐 OpenCode Rune 终端） |
+| 源码 pin | commit `83fb95624b0439ee660c2679b43b38c8b63769cd`（tarball 根目录名 `libghostty-vt-1.4.0-main+83fb956`） |
+| 来源 | `https://tip.files.ghostty.org/83fb95624b0439ee660c2679b43b38c8b63769cd/libghostty-vt-source.tar.gz` |
+| 来源 SHA256 | `ed57ae9b95581c88f2614e976c1d3f146c02d443a3c26139200eb9de6e645eb4` |
+| 运行时 ABI 版本串 | `0.1.0-dev`（`build.zig` 的 `lib_version` 独立于应用版本；`ghostty_build_info(VERSION_STRING)` 返回；公共头不再有 `GHOSTTY_VT_VERSION` 宏） |
+| 工具链 | Zig **0.17.1**（`minimum_zig_version = "0.17.0"`） |
+| 许可 | Ghostty MIT（`LICENSE`）；内置依赖 `LICENSES/{simdutf,highway,wuffs,uucode}.txt` 与 terminfo `xterm-ghostty-terminfo.txt` |
+| 接入 | 根 `CMakeLists.txt` 不再 FetchContent ghostty_vt；`add_subdirectory(third_party/ghostty-vt)` 定义 imported target `ghostty-vt::ghostty-vt`，`steer-terminal` PUBLIC 链接 |
+| 验证 | `cmake --build build --target ghostty_vt_smoke && ./build/ghostty_vt_smoke`（明确断言 `VERSION_STRING == 0.1.0-dev`、major/minor/patch = 0/1/0，退出 0） |
 
-## 解包布局与消费（xcframework 实测 1.0.2）
+## 构建命令（三平台同源 tarball）
 
-zip 内顶层为 `ghostty-vt.xcframework/`，含三个 slice；FetchContent 解包时
-剔除单层顶层目录（实测，同本仓 tree-sitter 段），slice 直接落在
-`${ghostty_vt_SOURCE_DIR}` 下：
+解压 tarball 到临时目录（含 `zig-pkg/` 离线依赖），从源码根执行：
 
+```sh
+# macOS（本机原生 arm64 切片）
+zig build -Demit-lib-vt=true -Doptimize=ReleaseFast --prefix /tmp/ghostty-macos-out
+# Linux x86_64
+zig build -Demit-lib-vt=true -Doptimize=ReleaseFast -Dtarget=x86_64-linux-gnu --prefix /tmp/ghostty-linux-out
+# Windows x86_64（gnu ABI 静态库）
+zig build -Demit-lib-vt=true -Doptimize=ReleaseFast -Dtarget=x86_64-windows-gnu --prefix /tmp/ghostty-win-out
 ```
-${ghostty_vt_SOURCE_DIR}/
-    macos-arm64_x86_64/           macos universal 单片（x86_64 + arm64 实测 lipo 确认）
-        Headers/ghostty/…         公共头（与 vendored 时代 include/ 树逐字节一致）
-        libghostty-vt.a
-        Info.plist / module.modulemap
-    ios-arm64/                    不消费（iOS 不在支持矩阵）
-    ios-arm64-simulator/          不消费
-    Info.plist
-```
 
-胶水只消费 `macos-arm64_x86_64/` 的 Headers 与 .a（防御式兼容不剥层的解包
-行为，见胶水内双路径解析）；modulemap 供 Swift module 消费，本项目走
-C++ include，不消费。
+随后只把安装树的 `include/ghostty` 与静态库拷入本目录（Linux 不要 `.so`，
+Windows 取 `lib/ghostty-vt-static.lib` 静态链接路线，不随包 DLL）；
+构建于 2026-12-17，Zig 0.17.1。
+
+## 入库产物与校验和
+
+三平台公共头 `include/ghostty/` 与源码 tarball `include/ghostty` 一致，
+互相对 `diff -r` 零差异（`terminal.h` sha256 `73d009eba803ba9296688dff5a862281013e662d01aa84b49ed3329940ba50d7`）。
+
+| 平台树 | 产物 | 架构/ABI | 大小 | SHA256 |
+|---|---|---|---|---|
+| `macos/` | `include/` + `lib/libghostty-vt.a` | arm64-darwin 静态库（原生切片） | ≈12 MiB | `a28c11c6d2b9db5d87455c51f7f766bf03651ad3adba53cac13b097cc40f8b4c` |
+| `linux/` | `include/` + `lib/libghostty-vt.a` | x86_64-linux-gnu 静态库 | ≈21 MiB | `e526aae169d4b6dce1c862be81a7e568776b13c98505c4a97e92cfa497ab6145` |
+| `windows/` | `include/` + `lib/ghostty-vt-static.lib` | x86_64-windows-gnu 静态库 | ≈12 MiB | `a87bddccc06c877fe205e5fe4bfab22867e645dcc9f530dbd2a151af0c4972f6` |
+
+**macOS 架构说明**：1.4.0 pin tarball 在 Apple Silicon 上构建得到 arm64 单切片
+（旧 1.0.2 xcframework 曾为 universal）。Intel Mac / 通用二进制需用同一 tarball
+追加 `-Dtarget=x86_64-macos` 构建并 `lipo` 合并（同时更新上表校验和）；
+当前 CMake 在发现非 arm64 的 `CMAKE_OSX_ARCHITECTURES` 时 FATAL_ERROR 指路。
+
+**Windows 说明**：CMake 已接 `WIN32` 分支消费 `windows/lib/ghostty-vt-static.lib`
+（静态链接，无 DLL 随包义务）；本表产物在本机 macOS 用 Zig 交叉编出并入库，
+真实 Windows 工具链（MSVC/MinGW）构建与 smoke 尚未在本机实测——首次 Windows
+构建机验证时先跑 `ghostty_vt_smoke`，若链接/CRT 需调整在此追加台账。
 
 ## 本目录保留件
 
 ```
 third_party/ghostty-vt/
-    LICENSE                     ghostty MIT 全文（取自 GitHub vt-1.0.2 tag 根 LICENSE；随分发义务，安装规则路径不变）
-    linux/lib/libghostty-vt.a   x86_64 静态库（上游源码 tarball 本地构建，D3 例外——
-                                上游不发 Linux 预编译，见下文）
-    LICENSES/simdutf.txt        内置依赖 simdutf：Apache-2.0 OR MIT 双许可全文
-    LICENSES/highway.txt        内置依赖 Highway：Apache-2.0 OR BSD-3-Clause 双许可全文
+    LICENSE                     Ghostty MIT 全文（随分发义务；安装路径不变）
+    LICENSES/simdutf.txt        内置依赖 simdutf（Apache-2.0 OR MIT）
+    LICENSES/highway.txt        内置依赖 Highway（Apache-2.0 OR BSD-3-Clause）
+    LICENSES/wuffs.txt          内置依赖 Wuffs（MIT OR Apache-2.0）
+    LICENSES/uucode.txt         内置依赖 uucode（MIT）
+    LICENSES/xterm-ghostty-terminfo.txt  terminfo 源许可
+    macos/{include,lib}/        1.4.0 macOS arm64 安装树
+    linux/{include,lib}/        1.4.0 Linux x86_64 安装树
+    windows/{include,lib}/      1.4.0 Windows x86_64 静态库安装树
     terminfo/                   xterm-ghostty terminfo 源（根 CMakeLists terminfo-src qrc 段消费，路径不变）
-    smoke/smoke.cpp             纯控制台校验（headers 宏 vs 库运行时版本）——正是头/库一致性断言
-    CMakeLists.txt              imported target + smoke 目标（自写，指 xcframework slice）
+    smoke/smoke.cpp             纯控制台校验（headers/库运行时版本明确断言）
+    CMakeLists.txt              三平台 imported target + smoke 目标（自写胶水）
     README.md                   本台账
 ```
 
@@ -62,62 +87,43 @@ third_party/ghostty-vt/
 
 | 平台 | 状态 | 说明 |
 |---|---|---|
-| macOS | ✅ | xcframework macos universal 单片静态链接进 Steer（FetchContent 拉上游官方 release；上游 macOS 无预编译 dylib） |
-| Windows | ⬜ | 上游预编译 `ghostty-vt.dll`（gnu ABI）+ 导入库；届时接入并在胶水补 `WIN32` 分支 |
-| Linux | ✅ | 上游**不发** Linux 预编译；从上游源码 tarball 按 `PACKAGING-LIBGHOSTTY.md` 规范一次性构建出 `libghostty-vt.a` vendored 静态链接（D3 例外，见下节） |
+| macOS | ✅ | vendored arm64 静态库，Steer 静态链接；Intel/universal 需按上文追加切片 |
+| Linux | ✅ | vendored x86_64 静态库（tarball 源码构建，D3 例外）；不随包 `.so`，无 glibc 版本符号约束 |
+| Windows | ⚠️ 产物已入库/待真机验证 | vendored x86_64-windows-gnu `ghostty-vt-static.lib`，CMake WIN32 分支已接；首次 Windows 构建机跑 smoke 确认 |
 
-Windows 平台 configure 时在本目录 CMakeLists.txt 直接 `FATAL_ERROR` 指路，
-不留到链接期报含糊错误。
+## 静态链接说明
 
-## Linux vendoring（源码 tarball 本地构建）
-
-上游发布物只覆盖 Apple（xcframework）/ Windows（DLL）/ wasm 与源码包，没有
-Linux 预编译。Linux slice 由上游为打包者发布的源码 tarball + 依赖 tarball
-一次性构建后入库，只取静态库（macOS 同构：零运行期 so 部署、不带 glibc 版本
-符号约束，宿主与 flatpak runtime 各自链接各自的 glibc）。构建时点（2026-12-10）：
-
-| 项 | 值 |
-|---|---|
-| 工具链 | Zig 0.17.1（`build.zig.zon` `minimum_zig_version = 0.17.0`，minor.patch 须 ≥） |
-| 构建 | `zig build --prefix /usr --system <deps目录> -Doptimize=ReleaseFast -Dcpu=baseline`（`ZIG_GLOBAL_CACHE_DIR` 为全新空目录，离线 `--system` 依赖，照上游 `PACKAGING-LIBGHOSTTY.md`） |
-| 入库产物 | 仅 `linux/lib/libghostty-vt.a`（x86_64； ReleaseFast 与 xcframework 同档） |
-| 头文件核验 | 构建树 `include/ghostty` 与 xcframework macos slice 的 `Headers/` `diff -r` 零差异（C 接口平台无关，Linux 消费同源） |
-
-来源 SHA256（下载数据不可信，逐一校验后才入库）：
-
-```
-libghostty-vt-1.0.2.tar.gz      1dcafa8a3357f3a6bbf4f2696e61de611400c5469518716793dfffd35f008b3e
-libghostty-vt-1.0.2-deps.tar.gz c56156dbea82fdf71f13bf0d704cdf4393b6a04208d7f9691e0d7f60c7f9ca4d
-linux/lib/libghostty-vt.a       549f4bba2df9c521ac8b1305bfb528dbd0008cd06c9f5d9a43e2f123e21afe97
-```
-
-## 静态链接说明（macOS）
-
-`libghostty-vt.a` 由 Zig 构建、内部 C++ 实现（SIMD 解析），符号表带 C++
-运行时与 compiler-rt 引用。本项目两个消费方（Steer、ghostty_vt_smoke）都是
-C++ 目标，编译器驱动默认链 libc++ + clang runtime，实测零额外链接项。
-（若未来出现纯 C 消费方，需显式 `target_link_libraries(... c++)`。）
-
-## 静态链接说明（Linux）
-
-Linux 构建的 `libghostty-vt.a` 符号表零 C++ 运行时引用（`nm -u` 仅 libc /
-libm / libgcc builtins，如 `__extenddftf2`），GCC 驱动默认全给，纯 C 消费方
-也只需 `target_link_libraries(... m)` 级别的常规项。
+- macOS：`libghostty-vt.a` 由 Zig 构建、内部 C++ 实现（SIMD 解析），符号表带
+  C++ 运行时与 compiler-rt 引用；Steer 与 `ghostty_vt_smoke` 都是 C++ 目标，
+  编译器驱动默认链 libc++ + clang runtime，实测零额外链接项（纯 C 消费方需
+  显式 `c++`）。
+- Linux：`libghostty-vt.a` x86_64 静态库；C++ 消费方由 GCC/Clang 驱动默认
+  链接 `libstdc++`/`libc`；不发布共享库。
+- Windows：静态链接 `ghostty-vt-static.lib`；具体系统库由 Zig 归档的默认库
+  需求与 CMake 默认链接项处理，待 Windows 构建机验证。
 
 ## 升级流程
 
-1. 下载新版 xcframework zip（macOS）与源码/依赖 tarball（Linux）到临时目录，
-   `shasum -a 256` 与上游发布页比对（下载数据不可信，校验不过就停）；
-2. macOS：根 CMakeLists 的 FetchContent(ghostty_vt) URL/URL_HASH 与本 README
-   版本/来源台账同 PR 同步改（双锚）；核对解包后 slice 目录名（升级可能变）
-   与 Headers 布局，胶水的 `GHOSTTY_VT_MACOS_SLICE` 探测按实测更新。
-   Linux：按下文 Linux vendoring 节从源码 tarball 重出 `.a` 入库，更新该节
-   SHA256 台账（上游仅此路线，无预编译可拉）；
-3. 构建 `ghostty_vt_smoke` 并运行，确认 headers 与 library 版本一致（退出 0）；
-4. **重探默认词边界**（1.0.x 也要做）：上游只承诺 ABI/semver，不承诺内建
-   词边界表不变，而 TerminalSession 的取词边界表以「ASCII 基线 == 内建
-   默认 17 件」为承重前提（传入集合是替换而非追加，缺 0x0020 即双击整行）。
-   跑 `item_test` 组 4e（逐码点对照裸库默认的内容断言）即自动核验；红了
-   就黑盒重探默认集合（逐码点喂 "aaCbb" 对 a 取词），同步改
-   TerminalSession.cpp 的 kWordBoundaryCodepoints 基线段与注释；
-5. 1.0.x 内升级零源码改动；major 升级按 PR 评审走。
+1. 按 pin commit 从 `tip.files.ghostty.org/<commit>/libghostty-vt-source.tar.gz`
+   下载到临时目录，`shasum -a 256` 与台账比对（下载数据不可信，不符即停）；
+2. 按上文三条 Zig 命令重出三平台静态库（先确认 `.minimum_zig_version` 与
+   工具链一致），把 `include/ghostty` 与静态库替换入库，更新本 README 的
+   版本/commit/sha256/运行时版本串/产物校验和与日期；
+3. 若运行时 ABI 版本串变化，同步 `smoke/smoke.cpp` 的 `kExpectedVersion`
+   常量并核对 major/minor/patch；
+4. 构建 `ghostty_vt_smoke` 并运行（退出 0，三平台均验证）；
+5. **重测 esctest 基线**（见下文）并按 `script/conformance.mjs` 重跑
+   `make conformance`，差异逐项 triage；
+6. **重探默认词边界**（1.0.x→1.4.0 曾扩展 opencode 表）：`item_test` 组 4e
+   对裸库默认 17 件与 Steer 扩展 20 件做逐码点断言，红了就黑盒重探并同步
+   `TerminalSession.cpp`/`VtCore.cpp` 基线段与注释。
+
+## esctest 基线测量（1.4.0 已执行）
+
+Ghostty 源码 `test/esctest/`（pin commit 同上）+ esctest2；macOS 上把
+`main.zig` 的 `std.c.T.IOCSWINSZ` 替换为 `@bitCast(@as(u32, 0x80087467))`
+（跑完还原）。Zig 0.17.1 `-Doptimize=ReleaseFast` 实测：391 passed / 42 known
+bugs / 134 failed（567）。在 1.0.2 的 114 项内核基线之外新增 20 项
+DECBI/DECDC/DECFI/DECIC（1.4.0 内核未实现，`ESC 6`/`ESC 9`、`CSI Ps ' }`/
+`CSI Ps ' ~`）；Steer 嵌入式终端实测失败集合与该 134 项逐项一致（ours=0）。
+基线文件：`src/backend/terminal/conformance/esctest-baseline.txt`。

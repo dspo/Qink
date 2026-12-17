@@ -1,0 +1,138 @@
+# Terminal reference：Qt 表现层渲染详设（QSG 渲染器 / 快照消费 / overlay）
+
+> 保留现有件：`TerminalItem`（QQuickItem，ItemHasContents/IME/焦点/DPR/padding/启动防线）、`TerminalRenderer`（QSGGeometryNode×3 + 自定义材质 + qsb shader）、`GlyphAtlas`（QTextLayout/QRawFont/HarfBuzz + QImage + LRU）、`TerminalFont`（内嵌 JetBrains Mono）。
+> 改动核心：**帧数据源从现有 `TerminalSession`(ghostty render state) 改为新的 `TerminalSession`(开放快照 `TerminalSnapshot`)**；按 opencode `features/terminal-surface/src/grid/*` 的语义补齐行缓存、矢量绘制、overlay、光标与滚动条等（UI 差距清单 P0/P1）。
+
+## 1. 两相帧管线（保持现有纪律）
+
+```
+wake（worker 线程 → Qt queued）/ 闪烁定时器 / resize / DPR / theme / IME / selection / scroll / find
+  → refresh()  [GUI]   （!isVisible() 直接返回；回到可见：ItemVisibleHasChanged 无条件补一帧）
+  → polish()/updatePolish() [GUI]
+       · 取 session->snapshot()（generation 变化才取；读走即允许 worker 发布下一张）
+       · RowCache：按 (snap_gen, RowStyleSig, slot_rows) 命中；未命中已 shaping 的行 → 建行
+       · 组装不可变帧：所有行的实例（终端格/背景/字形/光标 quad/overlay）→ TerminalFrameData
+       · 同步光标闪烁计时器（blinking 且可见才跑）、updateInputMethod()
+       · update()
+  → updatePaintNode() [渲染线程，GUI 阻塞期]
+       · setFrame(不可变帧, atlas 快照)：atlas 代数变了整幅重建纹理；全量展开顶点/绘制
+       · 不读快照、不碰 GlyphAtlas、不启停 QTimer
+```
+
+- 线程纪律不变：`rebuildFrame`/`buildTerminalFrame` 入口 Debug 线程断言；atlas 快照走 `QImage` COW。
+- 隐藏不建帧（`!isVisible()` 早退，含祖先不可见）；`RenderHold` 期间不建帧（`?2026`，超时 1s 由 session 解除）。
+- 现有软件渲染后备占位（`QT_QUICK_BACKEND=software`）保持。
+
+## 2. 快照消费（`TerminalItem` ↔ `TerminalSession`）
+
+- `TerminalItem` 持有 `shared_ptr<const TerminalSnapshot> m_snap`、`uint64_t m_snapGen`；
+  - `onWorkerWake()`（queued）：若可见且 `session->generation() != m_snapGen` → `refresh()`；
+  - `rebuildFrame()`：`if (generation changed) m_snap = session->snapshot();`（`snapshot()` 读走语义见 vt-session ref §4.3；隐藏时不读 → worker 不抽取 → 零成本）；
+  - `updatePolish` 只读 `m_snap`，不调 session 的其它状态。
+- `snapshot` 中已含：viewport 行（`screen_rows`）、cursor、scrollbar、find、marks、mouse modes（决定 hover/pointer 行为）、`alt_screen`、`selection`（已体现在 `cell.selected`/`bg_span.selected`）。
+- `TerminalFrameOptions`：`cursorBlinkOn`（phase）、`preedit{visible,text,cursorCell,caretByte?}`、`padding`、atlas、DPR。
+- `VtEvent`（Bell/RenderHold/…）由 `TerminalItem`/`TerminalSheet` drain：bell → 信号；render hold 已反映在 session 侧不发布新快照；title/pwd 走 authority（不进渲染）。
+
+## 3. 4 级行缓存（`ui/TerminalRowCache`，移植 `grid/rows.rs`）
+
+目标：PTY 高频输出/光标闪烁时只重建受影响行；`Rc<GridRow>` 等价 = 每行可复用的「行绘制数据」（顶点/字形引用）缓存。
+
+- **缓存键**：
+  - `RowStyleSig`：`style_key`（字体/字号/字重/行高/字距等风格），`family_tag/family_ptr`（自定义字体）、`font_epoch`、`dark`、`selection_rgba[4]`、`palette/theme generation`；
+  - 行身份：`row.id (u128)` + `row.content_hash (u64)`；
+  - 槽位：`slots[idx]`（按 viewport 槽位存），`snap_gen/snap_ptr`。
+- **4 级查找**（照 opencode）：
+  - Tier 0：`(snap_gen, snap_ptr, RowStyleSig, slot_rows)` 完全相同 → 零比较/零重建（光标闪烁、hover、bell 等无关整树提交时命中）；
+  - Tier 1：`slots[idx]` 的 `(row.id, content_hash)` 匹配 → 2 次整数比较；
+  - Tier 2：滚动位移命中 `slots[idx + delta]`（流式滚动 `cargo build`/`cat` 大日志时保持 `DrawnRow` 复用）→ 2 次整数比较；
+  - Tier 3：可复用 `HashMap<(id,hash), Row>` 兜底（任意跳转后懒填充）。
+- **失效**：`RowStyleSig` 变（主题/选区颜色/字体/DPR）、`snap_gen` 变但行 hash 变、resize/cols 变、行缓存被 trim 掉。选中态改变在 style sig 里（selection_rgba）→ 全局失效（或照 opencode 由 `RowStyleSig` 含 selection 处理）。
+- **内存裁剪**：`trimHiddenRows`/`clearIdleRows`/`evictTabRows`（隐藏/空闲/页面切走时裁行缓存）；行缓存上限与 `memory.rs` 常量对齐；`RowStyleSig` 的 `font_epoch` 由 `GlyphAtlas` 代数驱动。
+- **构建行**（`buildRow`）：
+  - `row.cells` → 逐 cell：`grapheme` 文本（`row.text` 切片/内联）、fg、flags、underline、width（宽字符 2 格、spacer tail 跳过）、selected（选区底色按 `selection_alpha` 与 fg 混色——复用现有 `TerminalBgMaterial` 的 bg 色空间计算）；
+  - `row.bg_spans` 游程 → 背景段（先画 bg）；
+  - 缺失字素通过 `GlyphAtlas::glyph(cluster,bold,italic,wide)` shaping+光栅化（GUI 线程）；生成 `TerminalCellInstance`（背景/字形两趟，现有 48B/顶点布局保持）；
+  - 输出 `CachedRow { id, hash, cells 引用/实例数组, height/宽, ascii_1to1 快速路径 }`；
+  - **全帧组装**：`updatePaintNode` 前把可见槽位的行实例 `memcpy` 拼成整帧实例缓冲（O(rows×cells) 拷贝，远小于 shaping；Qt 公共 SG 无 instancing 的既定代价）。
+- `ascii_1to1` 快路径：每 cell 单字节 ASCII 时跳过 grapheme 解析/簇切片。
+
+## 4. 矢量图元（移植 `grid/draw.rs` + `grid/paint.rs`）
+
+- **box-drawing / block elements 矢量绘制**：U+2500–257F（box drawing）与 U+2580–259F（block elements）不走字体字形，用四边形/线段直接画（对齐 terminal 字体差异；opencode `draw_cell_art` 的几何表：线宽 band = cell 短边的 1/8 且 ≥1px、弧角/虚线/对角线规则，按 opencode 的 `Px`/`band` 算法移植）。在 QSG 层作为「矢量实例」追加到 bg/fg 趟（或单独节点；注意现有「背景 quad 必须独立节点」的结构红线不变）。
+- **下划线样式**：`UnderlineKind{None,Single,Double,Curly,Dotted,Dashed}` + `underline_color`（缺省 fg）→ 线/点/波浪（正弦近似折线）四边形；`draw_special_underline` 移植。
+- 光标块反色覆盖逻辑保持现有实现（`cursorBlockCovered` 用 cell 实例 bg/fg 互换）。
+
+## 5. Overlay（按 z 序从底到顶）
+
+1. **选区**：来自 `cell.selected` / `bg_span.selected`（已有渲染路径；颜色用 `selection_alpha`，dark 0.25 / light 0.20 对齐 opencode）。
+2. **Find 高亮**（`snapshot.find.hits`）：非选中命中 `accent` alpha 0.28，选中命中 0.5；矩形按 `hit.start..=end` 列宽（宽字符按 cell width）；在字形之下（背景之上）。
+3. **Hovered link 下划线**：`links.rs` 的 span（run: row, firstCol, colPastLast）→ 每 run 一条 1px 线，颜色 = 该 run 起始 cell 的前景色，y = 行底 − 2；跨软换行每行分段；`mouse_tracking` 时不显示（见 input-ui ref）。
+4. **Marks 圆点**（`snapshot.marks`）：左侧边距（`PAD_X` 外）6px 直径圆点（`(PAD_X-6)/2` 居中），颜色 `success`(exit 0) / `danger`(exit≠0) / `muted`(未知)；tooltip / `Accessible.name/help` 文案：耗时 `340 ms` / `2.4 s` / `3 min 5 s`（`took()` 语义照 opencode）。
+5. **光标**：见 §6。
+6. **IME preedit**：背景擦除 + 字形 + 下划线 + **caret**（输入法 `preeditCursor` 位置，1px 竖线，颜色 cursor_color）；preedit 不进 VT 状态；现有 compositing guard 保持。
+7. **光标/滚动条**（QML/QSG 叠加层）：滚动条见 §7。
+
+> 说明：opencode 的 quote bar（选区引用按钮）属其 composer 产品交互，本期不搬（D3/UI 差距清单 J）。
+
+## 6. 光标（移植 `grid/paint.rs::render_cursor` + `machines.rs::CursorBlink`）
+
+- 形状（`CursorShape`）：`Bar`（左缘 2px 竖条）、`Block`（整格填充，`alpha 0.42`，在 cell 实例里反色/覆盖）、`Underline`（底缘 2px 横条）、`HollowBlock`（四边描边）。
+- **未聚焦或 HollowBlock**：描边（`alpha 0.75`，1px 线，四边），无论形状；聚焦时按形状画（lit 相位画，off 相位不画）。
+- **相位锁定闪烁状态机**（移植 `CursorBlink`）：
+  - 默认半周期 500ms（Steer 现有）；opencode 使用 phase-locked 相位（`epoch`、`is_lit(clock)`、`next_edge`、`flips_at`、`BLINK_IDLE_SECS=60.0` 后 resting solid）；
+  - 只在可见时跑定时器；键盘/鼠标/粘贴输入 → `restartCursorBlink()`（重置相位并唤醒）；
+  - 光标 `visible/in_viewport/wide_tail` 来自 snapshot；`password_input` 若启用则隐藏（可选）。
+- 现有 `terminalCursorQuads` 支持 4 形状，补「未聚焦 hollow 描边」与 idle-rest 相位。
+
+## 7. 滚动条 / 视口语义
+
+- **可见滚动条**（`snapshot.scrollbar{total,offset,len,at_bottom}`）：`total > len` 时显示（右侧/左侧边缘，按 opencode 的 island 风格适配 Steer Theme）；拇指高 = `len/total`，位置 = `offset/total`；可拖拽（`TerminalUx` 处理 pointer 拖动 → `session.scroll(ScrollOp::Row(...))`/delta）；hover 高亮；不抢占内容网格。
+- **输入回底**：任何输入（键/鼠标点击/粘贴）前 `reset_view`：清选区 + 若 `!at_bottom` → `ScrollOp::Bottom`（见 input-ui ref）。
+- **滚轮**：见 input-ui ref（Shift 旁路、alt-screen 箭头、精确滚动）。
+
+## 8. 主题与字体
+
+- **主题跟随**（对齐 opencode `theme_from_pal`）：
+  - 从 Steer 当前 Theme/Pal（明暗、accent、success/danger/muted 等）构造 `TerminalTheme{dark, fg, bg, cursor, selection_alpha, ansi_base[16]}`：`fg/bg/cursor` 取终端调色；ansi_base 16 映射自 Steer 语义色（或采用 opencode `opencode_dark/light` 基准色板 + 调以 Steer 主题，需在实现时对照 `open-core` 的 `TerminalTheme::opencode_dark/light` 与 `theme_from_pal` 逐项确定，避免拍脑袋）；
+  - `selection_alpha`：暗 0.25 / 亮 0.20（opencode）；
+  - 主题切换（app 明暗/主题变更、系统对比度若支持）→ `session.set_theme(theme)` → 帧重建（`RowStyleSig` 里含 palette/dark → 行缓存全失效重建，可接受）；
+  - 现有固定 Paper 主题移除（`applyPaperColors` 不再）。
+- **字体**：按 D8 不做外观设置入口。保留：内嵌 JetBrains Mono、`TerminalFont::create`、`TerminalItem.fontSize` 属性（无 UI）；字体/字号/DPR 变化时重算度量并重折算网格（现有）。可选对齐 opencode 的 cell tracking（`cell_tracking`）——实现时用当前 QFontMetrics + tracking 对齐 `grid/metrics.rs` 的「整设备像素测量」算法（`measure` 缓存按 (choice, scale, epoch)）。**不引入** `TERM_FONT/TERM_SIZE` 设置页（与 subapp-framework §10.2 #8 冲突，按 D8 保持现决定）。
+- Bell：保留现有「页签脉冲（handle.bellAt）+ 系统提示音」；opencode 的终端内顶边 140ms 视觉闪可选后置（不阻塞）。
+
+## 9. 无障碍（a11y，P1 基础）
+
+- `TerminalItem`：`setAccessibleName`（自定义标题 / 「终端 N」）、`AccessibleDescription`（离开终端提示），不画 focus ring（Qt QQuickItem 默认无）。
+- 可选深入：`QAccessibleTextInterface` 暴露 viewport 行文字与光标位置（读屏可读网格与光标，等价 opencode `rune::grid().grid_caret(...)` 的读屏效果）；实现时以 `snapshot->screen_rows` 生成文本，按行/列索引映射；性能上只对可见 viewport 生成。
+- Marks/Find 的 a11y：圆点有 `Accessible.name`（耗时/退出），find 命中可在 find bar 里读（不逐个做节点）；基础阶段先做 screen 名称/描述 + rows 文本。
+
+## 10. 交互组件（见 `terminal-ref-input-ui.md` 分文件，但结构在此）
+
+`TerminalUx`（C++ 层）与 QML 组件：
+- `FindBar`（QML，面板右上角）：查询/命中数/上一步下一步/关闭；键盘焦点/Esc；高亮数据来自 `snapshot.find`。
+- `PasteDialog` / `Osc8Dialog`（QML 模态叠层）：粘贴确认预览、OSC8 防伪确认（可见文本/真实目标/域名）。
+- `ContextMenu`（QML/QMenu 或 Steer 现成弹出层）：Copy/Paste/SelectAll/Find/Clear scrollback（+ 不适用项去掉）。program reads mouse 且未按 Shift 不弹。
+- `Quote`：不搬。
+- `Narrow/TouchKeys/Tabs`：不搬（D3）。
+
+## 11. 测试（保留 + 扩展）
+
+- **像素组**（cocoa + QQuickRenderControl/GL FBO，DPR 1/2 两腿，现有 `render_test`）：
+  - 用测试专用 stream 会话（`TerminalSession` 的 fixture 模式：喂录制 VT 字节）作为快照源：ASCII/CJK/emoji 宽字符、选区、光标 4 形状含 hollow/unfocused、闪烁相位、box-drawing 矢量、各种下划线、find 高亮、marks、hover link 下划线、preedit（含 caret）、主题暗/亮两套；
+  - 网格折算断言（`cols·cellW ≤ 可视宽 < (cols+1)·cellW`）保持；
+  - RowCache 命中/失效断言（同 gen 不重建；hash 变只重建该行；style/theme 变全失效；滚动 slot delta 命中）；
+  - 隐藏不建帧（自身/祖先隐藏两条路径；回场补一帧）；
+  - fullscreen TUI 夹具经 authority+PTY 回放（新链路）。
+- **帧逻辑单测**（offscreen）：overlay 坐标换算、preedit 折行、光标 quad、滚动条几何、mark tooltip 文案。
+- **a11y 探针**（可选）：Accessible.name/描述。
+
+## 12. 落地顺序建议（Phase 3）
+
+1. `TerminalItem/Renderer` 接新 snapshot（先用 stream fixture 驱动，不动 authority）→ 像素回归拿到基线；
+2. RowCache + 4 级命中 + 行内存裁剪；
+3. 矢量 draw + 下划线；光标形状/hollow/idle blink；preedit caret；
+4. 主题跟随 + 行缓存失效；
+5. overlay：find 高亮、marks、hover link；
+6. 滚动条 + 键鼠滚动/选区细节（与 input-ui ref 一起）；
+7. a11y 基础；
+8. 双 DPR 像素测试全量重跑。

@@ -195,11 +195,18 @@ int main(int argc, char *argv[])
     qInstallMessageHandler(messageHandler);
 
     // qrc manifests.json 与主应用同源（configure 期 gen 产物）：真实 schema
-    // = 内置 host 外观分区 + pi + browser 应用分区（host 居首）。
+    // = 内置 host 外观分区 + browser + pi + terminal 应用分区（host 居首）。
     // 下文各例按 appId 寻址 pi，其余分区在场不参与这些断言。
     const AppRegistry reg;
     const QVariantList realSections = reg.settingsSections();
-    check(realSections.size() == 3, QStringLiteral("真实 schema：host + pi + browser 三分区（qrc 同源）"));
+    check(realSections.size() == 4,
+          QStringLiteral("真实 schema：host + browser + pi + terminal 四分区（qrc 同源）"));
+    {
+        SettingsStore probe(realSections, QDir::tempPath() + QStringLiteral("/steer-settings-probe-nonexistent"));
+        check(probe.get(QStringLiteral("terminal"))
+                  == QVariantMap { {QStringLiteral("marks"), QVariantList {}} },
+              QStringLiteral("真实 schema：terminal.marks 默认空 string-set"));
+    }
     const QVariantList demo = demoSections();
     check(demo.size() == 1 && demo.value(0).toMap().value(QStringLiteral("fields")).toList().size() == 6,
           QStringLiteral("合成 demo schema：五控件 + topLevel 字段经 parseManifests 管线"));

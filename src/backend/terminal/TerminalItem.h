@@ -2,8 +2,12 @@
 
 #include <QtQuick/QQuickItem>
 
+#include <QColor>
 #include <QElapsedTimer>
+#include <QSet>
 #include <QTimer>
+
+#include <memory>
 
 #include "GlyphAtlas.h"
 #include "TerminalFont.h"
@@ -11,6 +15,9 @@
 // TerminalKeyEvent（mapKeyEvent 的返回类型）随本头可见；本头此前只前向声明
 // TerminalSession，mapKeyEvent 提为纯函数后需要完整类型
 #include "TerminalSession.h"
+#include "ui/TerminalLinks.h"
+#include "ui/TerminalRowCache.h"
+#include "ui/TerminalUx.h"
 
 // vendored key.h 同样漏了 extern "C" 包裹（TerminalSession.h 顶部注释同款
 // 问题）——消费侧包装；若本类先于 TerminalSession.h 被包含，裸 include 会让
@@ -103,6 +110,23 @@ class TerminalItem : public QQuickItem
     // 二者同时变化、共用 progressChanged 通知
     Q_PROPERTY(int progressState READ progressState NOTIFY progressChanged)
     Q_PROPERTY(int progressPercent READ progressPercent NOTIFY progressChanged)
+    Q_PROPERTY(QString ownerKey READ ownerKey WRITE setOwnerKey NOTIFY ownerKeyChanged)
+    Q_PROPERTY(bool findOpen READ findOpen NOTIFY findOpenChanged)
+    Q_PROPERTY(QString findQuery READ findQuery NOTIFY findQueryChanged)
+    Q_PROPERTY(QString findCount READ findCount NOTIFY findCountChanged)
+    Q_PROPERTY(bool findHasMatches READ findHasMatches NOTIFY findCountChanged)
+    Q_PROPERTY(bool pasteDialogOpen READ pasteDialogOpen NOTIFY pasteDialogChanged)
+    Q_PROPERTY(QString pastePreviewTitle READ pastePreviewTitle NOTIFY pasteDialogChanged)
+    Q_PROPERTY(QString pastePreviewText READ pastePreviewText NOTIFY pasteDialogChanged)
+    Q_PROPERTY(bool osc8DialogOpen READ osc8DialogOpen NOTIFY osc8DialogChanged)
+    Q_PROPERTY(QString osc8Visible READ osc8Visible NOTIFY osc8DialogChanged)
+    Q_PROPERTY(QString osc8Url READ osc8Url NOTIFY osc8DialogChanged)
+    Q_PROPERTY(QString osc8Host READ osc8Host NOTIFY osc8DialogChanged)
+    Q_PROPERTY(double scrollbarTotal READ scrollbarTotal NOTIFY scrollbarChanged)
+    Q_PROPERTY(double scrollbarOffset READ scrollbarOffset NOTIFY scrollbarChanged)
+    Q_PROPERTY(double scrollbarLen READ scrollbarLen NOTIFY scrollbarChanged)
+    Q_PROPERTY(bool scrollbarAtBottom READ scrollbarAtBottom NOTIFY scrollbarChanged)
+    Q_PROPERTY(bool darkTheme READ darkTheme NOTIFY themeChanged)
 
 public:
     explicit TerminalItem(QQuickItem *parent = nullptr);
@@ -153,6 +177,38 @@ public:
     // 无 QApplication 的进程（headless 纯 QGuiApplication/QCoreApplication
     // 测试）no-op，offscreen 平台无音频输出
     Q_INVOKABLE void attentionBeep();
+
+    // ---- 交互叠加层 / 长尾（QML 消费）----
+    Q_INVOKABLE void openFind();
+    Q_INVOKABLE void closeFind();
+    Q_INVOKABLE void setFindQuery(const QString &query);
+    Q_INVOKABLE void findStep(bool older);
+    Q_INVOKABLE void confirmPaste();
+    Q_INVOKABLE void cancelPaste();
+    Q_INVOKABLE void confirmOsc8();
+    Q_INVOKABLE void cancelOsc8();
+    Q_INVOKABLE void scrollToRow(int row);
+    Q_INVOKABLE QString markLabelAt(int row) const;
+    Q_INVOKABLE void applyHostTheme(bool dark, const QColor &fg, const QColor &bg,
+        const QColor &cursor, const QColor &accent, const QColor &success, const QColor &danger);
+    QString ownerKey() const { return m_ownerKey; }
+    void setOwnerKey(const QString &key);
+    bool findOpen() const { return m_findOpen; }
+    QString findQuery() const { return m_findQuery; }
+    QString findCount() const { return m_findCount; }
+    bool findHasMatches() const { return m_findHasMatches; }
+    bool pasteDialogOpen() const { return m_pasteDialogOpen; }
+    QString pastePreviewTitle() const { return m_pastePreviewTitle; }
+    QString pastePreviewText() const { return m_pastePreviewText; }
+    bool osc8DialogOpen() const { return m_osc8DialogOpen; }
+    QString osc8Visible() const { return m_osc8Visible; }
+    QString osc8Url() const { return m_osc8Url; }
+    QString osc8Host() const { return m_osc8Host; }
+    double scrollbarTotal() const { return m_scrollTotal; }
+    double scrollbarOffset() const { return m_scrollOffset; }
+    double scrollbarLen() const { return m_scrollLen; }
+    bool scrollbarAtBottom() const { return m_scrollAtBottom; }
+    bool darkTheme() const { return m_darkTheme; }
 
     // IME 查询（QQuickItem 声明为 protected virtual，此处提为 public——
     // QQuickTextInput 同款先例；headless 测试直调断言 ImCursorRectangle）
@@ -232,6 +288,14 @@ signals:
     void failed(const QString &reason);
     void bellReceived();
     void notificationReceived(const QString &title, const QString &body);
+    void findOpenChanged();
+    void findQueryChanged();
+    void findCountChanged();
+    void pasteDialogChanged();
+    void osc8DialogChanged();
+    void scrollbarChanged();
+    void themeChanged();
+    void ownerKeyChanged();
 
 protected:
     // polish 相位（GUI 线程，先于 sync）：建帧 + 末尾 update()。帧内容入口
@@ -284,6 +348,17 @@ private:
     // activeFocusChanged 与窗口 activeChanged 两路都汇到这里，变化才发
     // session.sendFocus
     void updateFocusReporting();
+    void pasteFromClipboard();
+    void resetView();
+    void updateHover(const QPointF &itemPos, Qt::KeyboardModifiers mods);
+    void clearHover();
+    bool followLinkAt(const QPoint &cell, Qt::KeyboardModifiers mods);
+    void openLinkTarget(const LinkTarget &target, bool shift);
+    void openWebLink(const QString &url);
+    void openLocalLink(const QString &href);
+    void showContextMenu(const QPointF &itemPos);
+    void updateOverlayState(const TerminalSnapshot *snap);
+    QPoint viewportCellForEdge(int dir) const;
 
     GlyphAtlas m_atlas;
     TerminalSession *m_session = nullptr; // 子对象：析构由 QObject 层收尸
@@ -326,7 +401,11 @@ private:
     bool m_sessionStartSent = false;
 
     // ---- 帧管线（GUI 线程产出，渲染线程只在 updatePaintNode 读）----
+    std::shared_ptr<const TerminalSnapshot> m_snap; // 最近读取的 view session 快照
+    uint64_t m_snapGen = 0;
+    int m_preeditCursor = 0;
     TerminalFrameData m_frame;        // 最近一帧（rebuildFrame 产出）
+    TerminalRowCache m_rowCache;      // 4 级行缓存（GUI 线程，rebuildFrame 消费）
     QImage m_atlasImage;              // 建帧当刻的 atlas 位图句柄（与 m_frame 的 UV 同代）
     quint64 m_atlasVersion = 0;       // m_atlasImage 的代数
     qreal m_frameDpr = 1.0;           // 建帧当刻的 DPR（渲染线程只读它，不查窗口）
@@ -336,10 +415,47 @@ private:
     TerminalFrameData::Cursor m_lastCursor; // consumeFrame 从帧快照同步
     bool m_cursorBlinking = false; // vt 报的 blinking 模式（计时器开关）
     bool m_cursorBlinkOn = true;   // 当前相位（true = 亮半周期）
+    TerminalUx::CursorBlink m_cursorBlink; // 相位锁定闪烁状态机（60s 闲置常亮）
     QTimer *m_blinkTimer = nullptr; // 500ms 半周期翻转
     qreal m_scrollRemainder = 0.0;  // 滚轮角度余数（trackpad 细粒度累计成整行）
 
     // ---- resize trailing debounce（§4.6）----
     QTimer *m_resizeDebounce = nullptr; // 80ms trailing（停手才落 session resize）
     bool m_gridApplied = false; // 首次定版闸：true 前的 resize 立即生效（首帧尺寸不错）
+
+    // ---- UI 长尾/叠加层状态 ----
+    QString m_ownerKey;
+    QString m_startedIn;
+    bool m_findOpen = false;
+    QString m_findQuery;
+    QString m_findCount;
+    bool m_findHasMatches = false;
+    bool m_pasteDialogOpen = false;
+    QString m_pastePreviewTitle;
+    QString m_pastePreviewText;
+    QString m_pendingPasteText;
+    bool m_osc8DialogOpen = false;
+    QString m_osc8Visible;
+    QString m_osc8Url;
+    QString m_osc8Host;
+    std::optional<LinkTarget> m_pendingOsc8Target;
+    bool m_pendingOsc8Shift = false;
+    double m_scrollTotal = 0;
+    double m_scrollOffset = 0;
+    double m_scrollLen = 0;
+    bool m_scrollAtBottom = true;
+    bool m_hostThemeApplied = false;
+    bool m_darkTheme = true;
+    TerminalLinks::HoverSpanCache m_hoverCache;
+    int m_hoverCol = -1;
+    int m_hoverRow = -1;
+    bool m_hoverFollow = false;
+    std::vector<LinkRun> m_hoverRuns;
+    QTimer *m_edgeScrollTimer = nullptr;
+    int m_edgeScrollDir = 0;
+    bool m_leftSelecting = false;
+    QPoint m_dragCell;
+    bool m_pointerCursor = false;
+    Qt::MouseButton m_pressedMouseButton = Qt::NoButton;
+    QSet<int> m_consumedKeys;
 };

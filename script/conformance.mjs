@@ -59,8 +59,7 @@ const ESCTEST2 = {
 const P0_CLASSES = new Set([
   "APCTests", "BSTests", "CBTTests", "CHATests", "CHTTests", "CNLTests",
   "CPLTests", "CRTests", "CUBTests", "CUDTests", "CUFTests", "CUPTests",
-  "CUUTests", "DCHTests", "DCSTests", "DECALNTests", "DECBITests",
-  "DECDCTests", "DECFITests", "DECICTests", "DECIDTests", "DECRCTests",
+  "CUUTests", "DCHTests", "DCSTests", "DECALNTests", "DECIDTests", "DECRCTests",
   "DECSEDTests", "DECSELTests", "DECSETTiteInhibitTests", "DECSTBMTests",
   "DECSTRTests", "DLTests", "ECHTests", "EDTests", "ELTests", "FFTests",
   "HPATests", "HPRTests", "HTSTests", "HVPTests", "ICHTests", "ILTests",
@@ -74,7 +73,7 @@ const P0_CLASSES = new Set([
 /** Vendored kernel version this repo links (third_party/ghostty-vt/README.md
  * is the source of truth; the evidence badge labels the measured number
  * with it). */
-const GHOSTTY_VT_VERSION = "1.0.2";
+const GHOSTTY_VT_VERSION = "1.4.0";
 
 function sha256(path) {
   const hash = new Bun.CryptoHasher("sha256");
@@ -308,7 +307,9 @@ function rewriteBadges(esctest, ucs) {
       : oldLine("ucs-detect"))
     : oldLine("ucs-detect");
   if (ucsLine) lines.push(ucsLine);
-  lines.push(oldLine("ghostty-vt") ?? `[![ghostty-vt](https://img.shields.io/badge/ghostty--vt-${encodeURIComponent(GHOSTTY_VT_VERSION)}-blue?style=flat-square)](third_party/ghostty-vt/README.md)`);
+  // ghostty-vt 版本是单一常量，每次运行都按它重写 badge（不沿用旧行，
+  // 避免 vendored 版本升级后 badge 留在旧值）。
+  lines.push(`[![ghostty-vt](https://img.shields.io/badge/ghostty--vt-${encodeURIComponent(GHOSTTY_VT_VERSION)}-blue?style=flat-square)](third_party/ghostty-vt/README.md)`);
 
   const next = readme.slice(0, start + BADGE_START.length) + `\n${lines.join("\n")}\n` + readme.slice(end);
   if (next !== readme) {

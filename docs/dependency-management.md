@@ -11,8 +11,8 @@ web 侧（bun workspaces）不在此管辖，见根 package.json / bun.lock。
 |---|---|---|---|
 | 1 | Qt 官方开源二进制（aqt / install-qt-action） | Qt 6.12.1 + qt5compat 模块 | 版本号双锚：`script/setup-qt.sh` 的 `QT_VERSION` 与 `.github/workflows/ci.yml` install-qt-action `version`（互指同源，升级同 PR 同步改） |
 | 2 | vcpkg 清单模式（manifest mode） | libuv / simdjson / xxhash / curl | `vcpkg.json`：`builtin-baseline` 钉 registry 快照 commit + `overrides` 钉包版本（首轮与原工程 FetchContent 同版）；curl 不 override，取 baseline 最新 |
-| 3 | FetchContent 兜底（URL+SHA256 钉上游发布工件） | vcpkg 没有合意版本的包：quickjs-ng、tree-sitter 族、scintilla、ghostty-vt | URL 指上游官方发布工件 + SHA256 双锚纪律（见下）；SOURCE_SUBDIR 指不存在目录 = 只解包不执行（tree-sitter 族先例） |
-| 4 | vendor / 资产 | 字体（JetBrains Mono / Geist / KaTeX）、vendor JS（KaTeX 包装 / mermaid / happy-dom） | 各目录 README 台账，范围外不动 |
+| 3 | FetchContent 兜底（URL+SHA256 钉上游发布工件） | vcpkg 没有合意版本的包：quickjs-ng、tree-sitter 族、scintilla | URL 指上游官方发布工件 + SHA256 双锚纪律（见下）；SOURCE_SUBDIR 指不存在目录 = 只解包不执行（tree-sitter 族先例） |
+| 4 | vendor / 资产 | 字体（JetBrains Mono / Geist / KaTeX）、vendor JS（KaTeX 包装 / mermaid / happy-dom）、ghostty-vt（D3 例外） | 各目录 README 台账，范围外不动；ghostty-vt 1.4.0 上游无官方预编译工件，三平台源码构建 vendored（见 D3） |
 
 ### 平台口径
 
@@ -91,7 +91,7 @@ preset 不设 `CMAKE_BUILD_TYPE`，与改造前 `cmake -B build -G Ninja` 的开
 | tree-sitter core | v0.27.2 | 第 3 层例外 D2 | 根 CMakeLists FetchContent | MIT |
 | tree-sitter 语法库 ×10 | 见根 CMakeLists 白名单注释 | 第 3 层例外 D2 | 根 CMakeLists FetchContent | MIT（逐仓实证） |
 | scintilla | 5.7.0 | 第 3 层 | 根 CMakeLists FetchContent + cmake/scintilla 胶水 | HPND 式宽松（License.txt 随分发） |
-| ghostty-vt | vt-1.0.2 | 第 3 层例外 D3 | 根 CMakeLists FetchContent + third_party/ghostty-vt 胶水 | MIT + 双许可内置件（LICENSES/） |
+| ghostty-vt | vt-1.4.0（pin 83fb9562…，ABI `0.1.0-dev`） | 第 3 层例外 D3（三平台 vendored 安装树） | third_party/ghostty-vt/README.md + 胶水 CMakeLists | MIT + 内置件 LICENSES/（simdutf/highway/wuffs/uucode/terminfo） |
 
 ### SHA256 双锚纪律（第 3 层通用）
 
@@ -118,17 +118,27 @@ FetchContent_Declare），届时同步收敛 BUILD/INSTALL 双面。
 要么丢查询要么改 ABI，成本>收益。既有 URL+SHA256 钉法本就满足第 3 层纪律，
 保持现状。
 
-### D3：ghostty-vt 从 vendor 预编译 .a 迁 FetchContent
+### D3：ghostty-vt 1.4.0 三平台源码构建 vendored（对齐 OpenCode Rune 终端）
 
-预编译产物（上游官方 release 的 xcframework，macos slice 为 x86_64+arm64
-universal 单片）不再入库（26MB .a 的 checkout 成本）；改为第 3 层
-FetchContent：
-URL `https://release.files.ghostty.org/libghostty-vt/1.0.2/ghostty-vt-1.0.2.xcframework.zip`，
-SHA256 `15477209ce86ad1c944f217e925c84acf796ecc51aba7a935aaa1a7769890bd6`。
-胶水（imported target + smoke 头/库一致性断言）仍在
-`third_party/ghostty-vt/CMakeLists.txt`；许可证随包义务不变（LICENSE、
-LICENSES/ 随分发，qrc 的 terminfo 路径不变）。scintilla 5.7.0 同批从 vendor
-源码树迁第 3 层（官方 tgz，胶水移到 `cmake/scintilla/`），消费方零改动。
+上游在 pin commit `83fb95624b0439ee660c2679b43b38c8b63769cd` 没有官方
+预编译工件（1.4.0 的 macOS xcframework / Windows DLL / Linux 静态库均不
+发布），因此原 1.0.2 FetchContent 路线（及 `URL_HASH`）已移除，D3 例外
+扩围：从上游 `tip.files.ghostty.org/<pin>/libghostty-vt-source.tar.gz`
+（SHA256 `ed57ae9b95581c88f2614e976c1d3f146c02d443a3c26139200eb9de6e645eb4`）
+用固定 Zig 0.17.1 一次构建三平台安装树并 vendored 入库：
+
+- `third_party/ghostty-vt/macos/{include,lib/libghostty-vt.a}`（arm64）
+- `third_party/ghostty-vt/linux/{include,lib/libghostty-vt.a}`（x86_64）
+- `third_party/ghostty-vt/windows/{include,lib/ghostty-vt-static.lib}`（x86_64 gnu ABI）
+
+根 `CMakeLists.txt` 不再 FetchContent ghostty_vt；`third_party/ghostty-vt/CMakeLists.txt`
+按平台选树定义 imported target `ghostty-vt::ghostty-vt`，`ghostty_vt_smoke`
+明确断言运行时 `ghostty_build_info(VERSION_STRING) == "0.1.0-dev"`（1.4.0 的
+ABI 版本串独立于应用版本）与 major/minor/patch。来源/commit/构建命令/产物
+SHA256/架构说明与升级流程见 `third_party/ghostty-vt/README.md`；许可证
+（MIT + LICENSES/）随包分发义务不变（LICENSE、LICENSES/ 随分发，qrc 的
+terminfo 路径不变）。scintilla 5.7.0 同批从 vendor 源码树迁第 3 层（官方
+tgz，胶水移到 `cmake/scintilla/`），消费方零改动。
 
 ## 例行刷新 SOP
 

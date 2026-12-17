@@ -4,44 +4,17 @@
 #include "selftest_util.h"
 
 #include "TerminalItem.h"
+#include <QApplication>
+#include <QClipboard>
+#include <QKeyEvent>
+#include <QMenu>
+#include <QMouseEvent>
 #include "TerminalSession.h"
 
 namespace SteerSelfTest {
 
 // render-state 快照读成文本行（session_test / 真窗探针同款）：TS11 用夹具
 // 水印核对子进程感知尺寸
-static QStringList terminalSheetRows(GhosttyRenderState state)
-{
-    QStringList rows;
-    GhosttyRenderStateRowIterator it = nullptr;
-    if (ghostty_render_state_row_iterator_new(nullptr, &it) != GHOSTTY_SUCCESS)
-        return rows;
-    GhosttyRenderStateRowCells cells = nullptr;
-    ghostty_render_state_row_cells_new(nullptr, &cells);
-    ghostty_render_state_get(state, GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR, &it);
-    while (ghostty_render_state_row_iterator_next(it)) {
-        QString line;
-        if (ghostty_render_state_row_get(it, GHOSTTY_RENDER_STATE_ROW_DATA_CELLS, &cells)
-            == GHOSTTY_SUCCESS) {
-            while (ghostty_render_state_row_cells_next(cells)) {
-                uint8_t buf[64];
-                GhosttyBuffer utf8 = { buf, sizeof(buf), 0 };
-                if (ghostty_render_state_row_cells_get(cells,
-                        GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_UTF8, &utf8)
-                        == GHOSTTY_SUCCESS && utf8.len > 0) {
-                    line += QString::fromUtf8(reinterpret_cast<const char *>(buf), qsizetype(utf8.len));
-                } else {
-                    line += QLatin1Char(' ');
-                }
-            }
-        }
-        rows.append(line);
-    }
-    ghostty_render_state_row_cells_free(cells);
-    ghostty_render_state_row_iterator_free(it);
-    return rows;
-}
-
 // ---- TERMINAL_SHEET. 终端 sheet 集成（STEER_SELFTEST_TERMINAL_SHEET=1）：
 // 入口三处探针、注册语义（qml 承载 / restore never / graceful(5000)）、
 // graceful 终止闭环（drain → needsTime → proceed → terminate → exited →
@@ -522,8 +495,13 @@ int runTerminalSheet(QQuickWindow *window, QQuickItem *selfTest)
         if (!rzItem || !rzItem->session())
             return false;
         const QString needle = QStringLiteral("fixture%1x%2").arg(rzItem->rows()).arg(rzItem->cols());
-        for (const QString &row : terminalSheetRows(rzItem->session()->renderState())) {
-            if (QString(row).remove(QLatin1Char(' ')).contains(needle))
+        const auto snap = rzItem->session()->snapshot();
+        if (!snap)
+            return false;
+        for (const auto &row : snap->screen_rows) {
+            if (!row)
+                continue;
+            if (QString::fromStdString(row->trimmedText()).remove(QLatin1Char(' ')).contains(needle))
                 return true;
         }
         return false;
@@ -549,10 +527,10 @@ int runTerminalSheet(QQuickWindow *window, QQuickItem *selfTest)
                   .arg(rzBody ? rzBody->width() : -1).arg(rzBody ? rzBody->height() : -1));
         uint16_t vc = 0, vr = 0;
         if (rzItem && rzItem->session()) {
-            ghostty_render_state_get(rzItem->session()->renderState(),
-                                     GHOSTTY_RENDER_STATE_DATA_COLS, &vc);
-            ghostty_render_state_get(rzItem->session()->renderState(),
-                                     GHOSTTY_RENDER_STATE_DATA_ROWS, &vr);
+            if (const auto snap = rzItem->session()->snapshot()) {
+                vc = snap->cols;
+                vr = snap->rows;
+            }
         }
         check(rzItem && int(vc) == rzItem->cols() && int(vr) == rzItem->rows(),
               QStringLiteral("resize%1：vt 网格 == item 网格（vt %2x%3 / item %4x%5）")
@@ -570,6 +548,208 @@ int runTerminalSheet(QQuickWindow *window, QQuickItem *selfTest)
           }, 15000),
           "resize 夹具收尾：drain 完成归档");
     QFile::remove(rzWrapper);
+
+    // TS12. 交互/协议探针（Phase 3+4 新增）：find bar / 粘贴保护确认框 /
+    // OSC 8 链接确认框 / 右键菜单 / 双 VT 查询去重 / 权威 canonical CSI 8t /
+    // OSC 133 marks / 滚动条等 QML 叠加层存在性。
+    {
+        const QString featPath = QDir::tempPath()
+            + QStringLiteral("/steer-selftest-features-%1.sh")
+                  .arg(QCoreApplication::applicationPid());
+        {
+            QFile f(featPath);
+            if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                f.write("#!/bin/sh\n"
+                        "printf 'READY\\n'\n"
+                        "printf '\\033[8;24;100t'\n"
+                        "sleep 0.8\n"
+                        "printf '\\033[c'\n"
+                        "printf '\\033]133;A\\007$ \\033]133;C\\007\\ncmd-out\\n\\033]133;D;0\\007'\n"
+                        "printf '\\033]8;;https://example.com\\007link\\033]8;;\\007\\n'\n"
+                        "while :; do sleep 3600; done\n");
+                f.setPermissions(QFile::ReadOwner | QFile::WriteOwner
+                                 | QFile::ExeOwner | QFile::ExeGroup | QFile::ExeOther);
+            }
+        }
+        const QString cid8 = call(selfTest, "setupTerminalContainer").toString();
+        const QString featId = call(selfTest, "setupTerminal", featPath, {}, 1).toString();
+        QPointer<QQuickItem> featBody;
+        const bool featReady = waitUntil([&] {
+            featBody = bodyOf(featId);
+            return featBody != nullptr;
+        }) && waitUntil([&] {
+            return featBody && featBody->property("sessionStarted").toBool();
+        }, 10000);
+        check(featReady, "交互探针夹具：终端起跑");
+        QQuickItem *featTerm = featBody
+            ? findItem(featBody.data(), QStringLiteral("terminalItem")) : nullptr;
+        TerminalItem *featItem = qobject_cast<TerminalItem *>(featTerm);
+        check(featItem && featItem->session(), "交互探针夹具：TerminalItem 就位");
+        if (featItem && featItem->session()) {
+            TerminalSession *ts = featItem->session();
+            QByteArray raw;
+            QObject::connect(ts, &TerminalSession::rawOutput, featItem,
+                [&raw](const QByteArray &b) { raw += b; });
+            ts->setRawOutputTap(true);
+
+            // QML 叠加层存在性（find bar / paste dialog / osc8 dialog / scrollbar）
+            check(findNamedObject(window, QStringLiteral("terminalFindBar")) != nullptr,
+                  "交互探针：find bar 就位（objectName）");
+            check(findNamedObject(window, QStringLiteral("terminalPasteDialog")) != nullptr,
+                  "交互探针：粘贴确认框就位");
+            check(findNamedObject(window, QStringLiteral("terminalOsc8Dialog")) != nullptr,
+                  "交互探针：OSC 8 确认框就位");
+            check(findNamedObject(window, QStringLiteral("terminalScrollBar")) != nullptr,
+                  "交互探针：滚动条就位");
+
+            // 双 VT 查询去重：DA1 只由权威应答一次，视图侧不重复
+            const bool daSeen = waitUntil([&] { return raw.contains("?65;22c"); }, 6000);
+            pump(350);
+            int daCount = 0;
+            for (qsizetype at = raw.indexOf("?65;22c"); at >= 0;
+                 at = raw.indexOf("?65;22c", at + 1))
+                ++daCount;
+            check(daSeen && daCount == 1,
+                  QStringLiteral("交互探针：DA1 应答仅一次（%1 次，raw=%2B）")
+                      .arg(daCount).arg(raw.size()));
+
+            // 权威 canonical CSI 8t → 视图/网格收敛到 100x24
+            const bool canonOk = waitUntil([&] {
+                auto snap = ts->snapshot();
+                return snap && snap->cols == 100 && snap->rows == 24
+                    && featItem->cols() == 100 && featItem->rows() == 24;
+            }, 6000);
+            check(canonOk, "交互探针：CSI 8t canonical resize → 100x24 收敛");
+
+            // OSC 133 marks 进入快照
+            const bool marksOk = waitUntil([&] {
+                auto snap = ts->snapshot();
+                return snap && !snap->marks.empty() && snap->marks.front().second.exit.has_value()
+                    && *snap->marks.front().second.exit == 0;
+            }, 6000);
+            check(marksOk, "交互探针：OSC 133 命令 mark 进入快照（exit=0）");
+
+            // find bar 打开/查询/关闭
+            featItem->openFind();
+            pump(120);
+            auto *findBar = dynamic_cast<QQuickItem *>(
+                findNamedObject(window, QStringLiteral("terminalFindBar")));
+            check(findBar && findBar->isVisible(), "交互探针：openFind → find bar 可见");
+            featItem->setFindQuery(QStringLiteral("READY"));
+            const bool findHit = waitUntil([&] {
+                return featItem->property("findHasMatches").toBool()
+                    && !featItem->property("findCount").toString().isEmpty();
+            }, 5000);
+            check(findHit, QStringLiteral("交互探针：find 命中且计数落定（%1）")
+                               .arg(featItem->property("findCount").toString()));
+            featItem->closeFind();
+            pump(120);
+            check(!featItem->property("findOpen").toBool()
+                      && (!findBar || !findBar->isVisible()),
+                  "交互探针：closeFind → find bar 隐藏");
+
+            // 粘贴保护：多行未 bracketed → 弹确认框；取消/单行直接发
+            if (QClipboard *clip = QGuiApplication::clipboard()) {
+                clip->setText(QStringLiteral("line one\nline two\n"));
+                QKeyEvent pastePress(QEvent::KeyPress, Qt::Key_Insert, Qt::ShiftModifier);
+                QCoreApplication::sendEvent(featItem, &pastePress);
+                pump(120);
+                auto *pasteDlg = dynamic_cast<QQuickItem *>(
+                    findNamedObject(window, QStringLiteral("terminalPasteDialog")));
+                check(featItem->property("pasteDialogOpen").toBool()
+                          && pasteDlg && pasteDlg->isVisible(),
+                      "交互探针：多行粘贴弹确认框（paste guard）");
+                check(!featItem->property("pastePreviewText").toString().isEmpty(),
+                      "交互探针：粘贴确认框带预览文本");
+                featItem->cancelPaste();
+                pump(100);
+                check(!featItem->property("pasteDialogOpen").toBool()
+                          && (!pasteDlg || !pasteDlg->isVisible()),
+                      "交互探针：取消粘贴 → 确认框关闭");
+                clip->setText(QStringLiteral("ok"));
+                QKeyEvent pastePress2(QEvent::KeyPress, Qt::Key_Insert, Qt::ShiftModifier);
+                QCoreApplication::sendEvent(featItem, &pastePress2);
+                pump(100);
+                check(!featItem->property("pasteDialogOpen").toBool(),
+                      "交互探针：单行粘贴不弹确认框");
+            }
+
+            // OSC 8 链接：可见文本与目标不同 → 点击弹确认框
+            auto linkInfo = [&]() -> std::optional<QPoint> {
+                auto snap = ts->snapshot();
+                if (!snap)
+                    return std::nullopt;
+                for (size_t r = 0; r < snap->screen_rows.size(); ++r) {
+                    const auto &row = snap->screen_rows[r];
+                    if (!row)
+                        continue;
+                    const QString txt = QString::fromStdString(row->trimmedText());
+                    const qsizetype col = txt.indexOf(QStringLiteral("link"));
+                    if (col >= 0)
+                        return QPoint(int(col), int(r));
+                }
+                return std::nullopt;
+            };
+            std::optional<QPoint> linkCell;
+            const bool linkReady = waitUntil([&] {
+                linkCell = linkInfo();
+                return linkCell.has_value() && ts->hyperlink_at(linkCell->x(), linkCell->y()).has_value();
+            }, 6000);
+            check(linkReady, "交互探针：OSC 8 链接进入快照");
+            if (linkReady && linkCell) {
+                const qreal dpr = window->effectiveDevicePixelRatio() > 0
+                    ? window->effectiveDevicePixelRatio() : 1.0;
+                const qreal cw = qreal(featItem->cellWidth()) / dpr;
+                const qreal ch = qreal(featItem->cellHeight()) / dpr;
+                const QPointF pos(featItem->padding() + (linkCell->x() + 0.5) * cw,
+                                  featItem->padding() + (linkCell->y() + 0.5) * ch);
+                QMouseEvent press(QEvent::MouseButtonPress, pos, pos, Qt::LeftButton,
+                                  Qt::LeftButton, Qt::ControlModifier);
+                QCoreApplication::sendEvent(featItem, &press);
+                QMouseEvent release(QEvent::MouseButtonRelease, pos, pos, Qt::LeftButton,
+                                    Qt::NoButton, Qt::ControlModifier);
+                QCoreApplication::sendEvent(featItem, &release);
+                pump(150);
+                auto *oscDlg = dynamic_cast<QQuickItem *>(
+                    findNamedObject(window, QStringLiteral("terminalOsc8Dialog")));
+                check(featItem->property("osc8DialogOpen").toBool()
+                          && oscDlg && oscDlg->isVisible(),
+                      "交互探针：⌘点击 OSC 8 链接弹防伪确认框");
+                featItem->cancelOsc8();
+                pump(100);
+                check(!featItem->property("osc8DialogOpen").toBool(),
+                      "交互探针：取消 OSC 8 确认框");
+            }
+
+            // 右键菜单（非 tracking）→ terminalContextMenu popup
+            {
+                QMouseEvent rpress(QEvent::MouseButtonPress, QPointF(40, 40), QPointF(40, 40),
+                                   Qt::RightButton, Qt::RightButton, Qt::NoModifier);
+                QCoreApplication::sendEvent(featItem, &rpress);
+                pump(150);
+                QMenu *ctx = nullptr;
+                for (QWidget *w : QApplication::topLevelWidgets()) {
+                    if (auto *m = qobject_cast<QMenu *>(w);
+                            m && m->objectName() == QLatin1String("terminalContextMenu"))
+                        ctx = m;
+                }
+                check(ctx != nullptr && ctx->actions().size() >= 5,
+                      "交互探针：右键弹出 terminalContextMenu（>=5 项）");
+                if (ctx) {
+                    ctx->close();
+                    ctx->deleteLater();
+                }
+                pump(80);
+            }
+        }
+        call(selfTest, "closeOnlySheet");
+        check(waitUntil([&] {
+                  return !call(selfTest, "hasOpenSheet", featId, {}, 1).toBool()
+                      && call(selfTest, "isArchived", cid8, {}, 1).toBool();
+              }, 15000),
+              "交互探针夹具收尾：drain 完成归档");
+        QFile::remove(featPath);
+    }
 
     QDir(qEnvironmentVariable("STEER_STATE_ROOT")).removeRecursively();
     qDebug().noquote() << (s_failures == 0 ? "SELFTEST OK" : "SELFTEST FAILED");

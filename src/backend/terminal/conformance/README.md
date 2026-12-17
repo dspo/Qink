@@ -1,22 +1,22 @@
 # esctest-baseline.txt
 
 The esctest2 tests the vendored libghostty-vt kernel
-（`third_party/ghostty-vt/`，vt-1.0.2）also fails when Ghostty's own
+（`third_party/ghostty-vt/`，vt-1.4.0）also fails when Ghostty's own
 esctest runner drives it: the kernel's ceiling, not our embedding's. A
 conformance failure on this list is kernel-limited (improves only with
 the next Ghostty bump); one outside this list is ours — except tests
 bucketed in `esctest-known-ours.txt` (known-racy ours-class, counted
 separately as `known-ours`, never gated; see below).
 
-## 本清单的来历（vt-1.0.2 口径）
+## 本清单的来历（vt-1.4.0 口径）
 
-vt-1.0.2 没有自己的 esctest 基线测量，本文件初版移植自姊妹仓库
-nsh-pi（`native/conformance/esctest-baseline.txt`）对 pin
-`042b16b`（vt-1.0.2 发布前 6 天的内核快照）的实测：114 项。1.0.2
-相对该快照的内核面修复不涉及 esctest 覆盖的行为（release notes：
-mouse encoder），因此按「同一天花板」移植。移植口径经首跑验证：
-本项目终端在 esctest2 下的全部失败均落在本清单内（否则本 README
-与清单会被同 PR 更新）。
+1.4.0 清单由 Ghostty 官方 runner（Ghostty 源码 `test/esctest/`，pin commit
+`83fb95624b0439ee660c2679b43b38c8b63769cd`，Zig 0.17.1，ReleaseFast）在本机
+重新测量：391 passed / 42 known bugs / 134 failed（567）。在 1.0.2 的 114 项
+之上新增 20 项——内核 1.4.0 仍未实现 DECBI/DECDC/DECFI/DECIC
+（`ESC 6`/`ESC 9`、`CSI Ps ' }`/`CSI Pn ' ~`），因此这 4 类从 P0 类
+（`script/conformance.mjs`）移出、归入内核基线。本项目嵌入式终端实测的
+全部失败集合与该 134 项逐项一致（ours = 0）。
 
 升级 vendored vt 版本时：
 

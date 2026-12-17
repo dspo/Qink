@@ -1,4 +1,11 @@
-# 集成终端架构（Terminal Sheet）
+# 集成终端架构（Terminal Sheet）—— v1 历史参考
+
+> **已被替代**：本页记录 1.0.2 时期旧架构（单 VT、TerminalSession 自持权威）。
+> 现行架构为纯 C++ 单进程「权威层 TerminalAuthority + 视图层 TerminalSession」
+> 双 VT（libghostty-vt 1.4.0），主设计见 `docs/terminal-architecture-v2.md`，
+> 分卷详设见 `docs/terminal-ref-*.md`、`docs/terminal-ui-parity-gaps.md`。
+> 本页仅保留作历史背景，具体版本/接口/测试口径以 v2 文档与代码为准。
+
 
 ## 1. 一句话
 

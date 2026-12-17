@@ -137,11 +137,9 @@ private:
 
     // 测试观测 Pty::readyRead 的旁路（session_test 同款：经 QObject 父子
     // 关系找到内部 Pty 挂 spy，不为此扩公开面）
-    Pty *spyPty(TerminalSession *s)
+    TerminalSession *spyPty(TerminalSession *s)
     {
-        Pty *p = s->findChild<Pty *>();
-        Q_ASSERT(p);
-        return p;
+        return s;
     }
 
     // ---- 测试矩阵 ----
@@ -210,11 +208,21 @@ private:
     {
         beginPhase("3. OSC 52 读 fail-closed", 12000);
         auto *s = newSession();
-        connect(spyPty(s), &Pty::readyRead, this, [this, s](const QByteArray &b) {
-            m_acc += b;
-            if (!m_phaseDone && m_acc.contains(kOsc52ReadReplyCore))
-                s->terminate(500); // 拿到应答回显即收尾（子进程是常驻 sleep）
+        auto *poll = new QTimer(s);
+        connect(poll, &QTimer::timeout, this, [this, s]() {
+            if (m_phaseDone)
+                return;
+            QString text;
+            if (const auto snap = s->snapshot()) {
+                for (const auto &row : snap->screen_rows)
+                    if (row)
+                        text += QString::fromStdString(row->text) + QLatin1Char('\n');
+            }
+            m_acc = text.toUtf8();
+            if (m_acc.contains(kOsc52ReadReplyCore))
+                s->terminate(500);
         });
+        poll->start(50);
         connect(s, &TerminalSession::exited, this, [this, s](int code) {
             const bool ok = m_acc.contains(kOsc52ReadReplyCore);
             if (ok)
@@ -327,7 +335,7 @@ private:
         m_step = 0;
         m_fgRunning = false;
         auto *s = newSession();
-        Pty *p = spyPty(s);
+        TerminalSession *p = spyPty(s);
         // 前置条件事件驱动：进度 (1;50) 到达 且 前台命令检出非空（sleep 已是
         // 前台进程组）才发 ⌃C——不靠固定延时等 300ms 轮询（title_test 同款）
         const auto maybeSendCtrlC = [this, p] {
@@ -338,7 +346,7 @@ private:
             m_step = 2;
             p->write(QByteArrayLiteral("\x03"));
         };
-        connect(p, &Pty::foregroundChanged, this, [this, maybeSendCtrlC](const QString &command) {
+        connect(s, &TerminalSession::foregroundChanged, this, [this, maybeSendCtrlC](const QString &command) {
             m_fgRunning = !command.isEmpty();
             maybeSendCtrlC();
         });

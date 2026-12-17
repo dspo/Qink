@@ -160,10 +160,6 @@ private:
             m_lastExit = code;
             s->deleteLater();
         });
-        // 原始字节观测走 Pty 旁路（同 session_test）
-        Pty *p = s->findChild<Pty *>();
-        if (p)
-            connect(p, &Pty::readyRead, this, [this](const QByteArray &b) { m_acc += b; });
         return s;
     }
 
@@ -173,19 +169,24 @@ private:
     void driveQuery(TerminalSession *s, int settleMs,
                     const std::function<void(const QString &)> &onReady)
     {
-        connect(s, &TerminalSession::started, this, [s, onReady] {
-            Pty *p = s->findChild<Pty *>();
-            QTimer::singleShot(200, s, [p] {
-                if (p)
-                    p->write(QByteArray(kEnvQuery));
+        connect(s, &TerminalSession::started, this, [s] {
+            QTimer::singleShot(200, s, [s] {
+                s->write(QByteArray(kEnvQuery));
             });
         });
         auto *poll = new QTimer(s);
         connect(poll, &QTimer::timeout, this, [this, s, poll, settleMs, onReady] {
             if (m_phaseDone)
                 return;
-            const QString text =
-                QString::fromUtf8(m_acc).replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+            QString text;
+            if (const auto snap = s->snapshot()) {
+                for (const auto &row : snap->screen_rows) {
+                    if (!row)
+                        continue;
+                    text += QString::fromStdString(row->trimmedText()) + QLatin1Char('\n');
+                }
+            }
+            text.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
             if (m_step == 0 && text.contains(QLatin1String(kSentinel))) {
                 m_step = 1;
                 // 哨兵输出 = printenv 输出已齐（引号拼接保证回显不误触）；再让

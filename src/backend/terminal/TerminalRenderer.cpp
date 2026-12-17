@@ -1,4 +1,5 @@
 #include "TerminalRenderer.h"
+#include "ui/TerminalRowCache.h"
 
 #include <QCoreApplication>
 #include <QThread>
@@ -147,10 +148,6 @@ inline QSGMaterialShader *TerminalGlyphMaterial::createShader(QSGRendererInterfa
     return new TerminalGlyphShader;
 }
 
-QColor toQColor(const GhosttyColorRgb &rgb)
-{
-    return QColor(rgb.r, rgb.g, rgb.b);
-}
 } // namespace
 
 const QSGGeometry::AttributeSet &terminalCellAttributeSet()
@@ -181,17 +178,17 @@ QVector<QRectF> terminalCursorQuads(const TerminalFrameData::Cursor &cursor,
     const qreal t = qMax<qreal>(2.0, qMin(cw, ch) / 8.0);
 
     switch (cursor.style) {
-    case GHOSTTY_CURSOR_STYLE_BAR:
+    case GHOSTTY_TERMINAL_CURSOR_STYLE_BAR:
         // 左缘竖条（插入点指示）
         quads.append(QRectF(block.left(), block.top(), t, block.height()));
         break;
-    case GHOSTTY_CURSOR_STYLE_UNDERLINE:
+    case GHOSTTY_TERMINAL_CURSOR_STYLE_UNDERLINE:
         // 底缘横条（QRectF 连续坐标：bottom = top + height，quad 取最后 t
         // 像素行 [height-t, height]）
         quads.append(QRectF(block.left(), block.top() + block.height() - t,
                             block.width(), t));
         break;
-    case GHOSTTY_CURSOR_STYLE_BLOCK_HOLLOW: {
+    case GHOSTTY_TERMINAL_CURSOR_STYLE_BLOCK_HOLLOW: {
         // 四边描边（失焦指示）：上下左右四条
         quads.append(QRectF(block.left(), block.top(), block.width(), t));
         quads.append(QRectF(block.left(), block.top() + block.height() - t,
@@ -201,8 +198,8 @@ QVector<QRectF> terminalCursorQuads(const TerminalFrameData::Cursor &cursor,
                             t, block.height()));
         break;
     }
-    case GHOSTTY_CURSOR_STYLE_BLOCK:
-    case GHOSTTY_CURSOR_STYLE_MAX_VALUE:
+    case GHOSTTY_TERMINAL_CURSOR_STYLE_BLOCK:
+    case GHOSTTY_TERMINAL_CURSOR_STYLE_MAX_VALUE:
         break; // block 整格反色在格子实例里就地完成，无独立 quad
     }
     return quads;
@@ -260,222 +257,442 @@ void appendSolidQuads(QVector<TerminalCellInstance> *instances,
 }
 } // namespace
 
-bool buildTerminalFrame(GhosttyRenderState state, GlyphAtlas *atlas,
-                        TerminalFrameData *out, const TerminalFrameOptions &options)
+namespace {
+
+QColor rgbColor(Rgb c) { return QColor(c.r, c.g, c.b); }
+
+QColor blendColor(const QColor &dst, const QColor &src, qreal alpha)
+{
+    const qreal a = qBound(0.0, alpha, 1.0);
+    return QColor::fromRgbF(
+        static_cast<float>(dst.redF() * (1.0 - a) + src.redF() * a),
+        static_cast<float>(dst.greenF() * (1.0 - a) + src.greenF() * a),
+        static_cast<float>(dst.blueF() * (1.0 - a) + src.blueF() * a));
+}
+
+void appendRect(QVector<TerminalCellInstance> *instances, qreal x, qreal y,
+    qreal w, qreal h, const QColor &color)
+{
+    TerminalCellInstance inst;
+    inst.x = float(x);
+    inst.y = float(y);
+    inst.w = float(w);
+    inst.h = float(h);
+    inst.fg[3] = 0.0f;
+    inst.bg[0] = float(color.redF());
+    inst.bg[1] = float(color.greenF());
+    inst.bg[2] = float(color.blueF());
+    inst.bg[3] = 1.0f;
+    instances->append(inst);
+}
+
+// 盒绘制/块元素矢量图元（U+2500–257F / U+2580–259F）：不走字体字形。
+bool drawCellArt(uint32_t cp, qreal x, qreal y, qreal w, qreal h,
+    const QColor &color, QVector<TerminalCellInstance> *instances)
+{
+    if ((cp < 0x2500 || cp > 0x259F))
+        return false;
+    const qreal t = qMax<qreal>(1.0, qMin(w, h) / 8.0);
+    const qreal cx = x + w / 2.0;
+    const qreal cy = y + h / 2.0;
+    struct Seg { qreal x, y, w, h; };
+    auto lineH = [&](qreal fy, qreal thick) { return Seg { x, y + h * fy - thick / 2, w, thick }; };
+    auto lineV = [&](qreal fx, qreal thick) { return Seg { x + w * fx - thick / 2, y, thick, h }; };
+    QVector<Seg> segs;
+    // 线条方向掩码 helper：bits 1=U 2=R 4=D 8=L
+    auto drawBox = [&](int mask, bool dbl) {
+        const qreal gap = dbl ? qMax<qreal>(1.0, t) : 0.0;
+        auto addHoriz = [&](qreal frac, int side) {
+            qreal x0 = x, x1 = x + w;
+            if (side == 0) x0 = cx + gap / 2;
+            else if (side == 1) x1 = cx - gap / 2;
+            if (mask & 2) x1 = x + w;
+            if (mask & 8) x0 = x;
+            if (side == 0 && !(mask & 2)) x1 = cx - gap / 2;
+            if (side == 1 && !(mask & 8)) x0 = cx + gap / 2;
+            segs.append({ x0, y + h * frac - t / 2, x1 - x0, t });
+        };
+        auto addVert = [&](qreal frac, int side) {
+            qreal y0 = y, y1 = y + h;
+            if (side == 0) y0 = cy + gap / 2;
+            else if (side == 1) y1 = cy - gap / 2;
+            if (mask & 4) y1 = y + h;
+            if (mask & 1) y0 = y;
+            if (side == 0 && !(mask & 4)) y1 = cy - gap / 2;
+            if (side == 1 && !(mask & 1)) y0 = cy + gap / 2;
+            segs.append({ x + w * frac - t / 2, y0, t, y1 - y0 });
+        };
+        if (dbl) {
+            if (mask & (2 | 8)) { addHoriz(0.38, 0); addHoriz(0.62, 1); }
+            if (mask & (1 | 4)) { addVert(0.38, 0); addVert(0.62, 1); }
+        } else {
+            if (mask & (2 | 8)) segs.append(lineH(0.5, t));
+            if (mask & (1 | 4)) segs.append(lineV(0.5, t));
+        }
+    };
+    switch (cp) {
+    // block elements
+    case 0x2580: segs.append({ x, y, w, h / 2 }); break;
+    case 0x2581: segs.append({ x, y + h * 7 / 8, w, h / 8 }); break;
+    case 0x2582: segs.append({ x, y + h * 6 / 8, w, h * 2 / 8 }); break;
+    case 0x2583: segs.append({ x, y + h * 5 / 8, w, h * 3 / 8 }); break;
+    case 0x2584: segs.append({ x, y + h / 2, w, h / 2 }); break;
+    case 0x2585: segs.append({ x, y + h * 3 / 8, w, h * 5 / 8 }); break;
+    case 0x2586: segs.append({ x, y + h * 2 / 8, w, h * 6 / 8 }); break;
+    case 0x2587: segs.append({ x, y + h / 8, w, h * 7 / 8 }); break;
+    case 0x2588: case 0x25A0: segs.append({ x, y, w, h }); break;
+    case 0x2589: segs.append({ x, y, w * 7 / 8, h }); break;
+    case 0x258A: segs.append({ x, y, w * 6 / 8, h }); break;
+    case 0x258B: segs.append({ x, y, w * 5 / 8, h }); break;
+    case 0x258C: segs.append({ x, y, w / 2, h }); break;
+    case 0x258D: segs.append({ x, y, w * 3 / 8, h }); break;
+    case 0x258E: segs.append({ x, y, w * 2 / 8, h }); break;
+    case 0x258F: segs.append({ x, y, w / 8, h }); break;
+    case 0x2590: segs.append({ x + w / 2, y, w / 2, h }); break;
+    case 0x2591: segs.append({ x + w * 0.25, y + h * 0.25, w * 0.5, h * 0.5 }); break;
+    case 0x2592: segs.append({ x + w * 0.15, y + h * 0.15, w * 0.7, h * 0.7 }); break;
+    case 0x2593: segs.append({ x + w * 0.0, y + h * 0.0, w, h }); break;
+    case 0x2594: segs.append({ x, y, w, h / 8 }); break;
+    case 0x2595: segs.append({ x + w * 7 / 8, y, w / 8, h }); break;
+    // box drawing single/double common
+    case 0x2500: drawBox(2 | 8, false); break;
+    case 0x2502: drawBox(1 | 4, false); break;
+    case 0x250C: drawBox(2 | 4, false); break;
+    case 0x2510: drawBox(8 | 4, false); break;
+    case 0x2514: drawBox(2 | 1, false); break;
+    case 0x2518: drawBox(8 | 1, false); break;
+    case 0x251C: drawBox(1 | 2 | 4, false); break;
+    case 0x2524: drawBox(1 | 4 | 8, false); break;
+    case 0x252C: drawBox(2 | 4 | 8, false); break;
+    case 0x2534: drawBox(1 | 2 | 8, false); break;
+    case 0x253C: drawBox(1 | 2 | 4 | 8, false); break;
+    case 0x2550: drawBox(2 | 8, true); break;
+    case 0x2551: drawBox(1 | 4, true); break;
+    case 0x2554: drawBox(2 | 4, true); break;
+    case 0x2557: drawBox(8 | 4, true); break;
+    case 0x255A: drawBox(2 | 1, true); break;
+    case 0x255D: drawBox(8 | 1, true); break;
+    case 0x2560: drawBox(1 | 2 | 4, true); break;
+    case 0x2563: drawBox(1 | 4 | 8, true); break;
+    case 0x2566: drawBox(2 | 4 | 8, true); break;
+    case 0x2569: drawBox(1 | 2 | 8, true); break;
+    case 0x256C: drawBox(1 | 2 | 4 | 8, true); break;
+    default:
+        // 其余盒绘制字符退化为简单十字/横竖线，避免空字形
+        if (cp <= 0x257F) {
+            if (cp % 2 == 0) drawBox(2 | 8, false); else drawBox(1 | 4, false);
+        } else {
+            return false;
+        }
+        break;
+    }
+    for (const Seg &sg : segs)
+        appendRect(instances, sg.x, sg.y, sg.w, sg.h, color);
+    return true;
+}
+
+} // namespace
+
+static bool buildTerminalFrameImpl(const TerminalSnapshot &snap, GlyphAtlas *atlas,
+    TerminalFrameData *out, const TerminalFrameOptions &options,
+    TerminalRowCache *rowCache, uint64_t snapshotGeneration)
 {
     assertGuiThread();
-    if (!state || !atlas || !out || atlas->cellWidth() <= 0 || atlas->cellHeight() <= 0)
+    if (!atlas || !out || atlas->cellWidth() <= 0 || atlas->cellHeight() <= 0)
         return false;
 
-    uint16_t cols = 0;
-    uint16_t rows = 0;
-    GhosttyColorRgb bg = {};
-    GhosttyColorRgb fg = {};
-    ghostty_render_state_get(state, GHOSTTY_RENDER_STATE_DATA_COLS, &cols);
-    ghostty_render_state_get(state, GHOSTTY_RENDER_STATE_DATA_ROWS, &rows);
-    ghostty_render_state_get(state, GHOSTTY_RENDER_STATE_DATA_COLOR_BACKGROUND, &bg);
-    ghostty_render_state_get(state, GHOSTTY_RENDER_STATE_DATA_COLOR_FOREGROUND, &fg);
-
-    GhosttyRenderStateCursor cursor = GHOSTTY_INIT_SIZED(GhosttyRenderStateCursor);
-    ghostty_render_state_get(state, GHOSTTY_RENDER_STATE_DATA_CURSOR, &cursor);
-    GhosttyColorRgb cursorRgb = fg;
-    bool cursorHasColor = false;
-    bool hasValue = false;
-    ghostty_render_state_get(state, GHOSTTY_RENDER_STATE_DATA_COLOR_CURSOR_HAS_VALUE, &hasValue);
-    if (hasValue)
-        cursorHasColor =
-            ghostty_render_state_get(state, GHOSTTY_RENDER_STATE_DATA_COLOR_CURSOR, &cursorRgb)
-            == GHOSTTY_SUCCESS;
-
     *out = TerminalFrameData();
-    out->cols = int(cols);
-    out->rows = int(rows);
+    out->cols = int(snap.cols);
+    out->rows = int(snap.rows);
     out->cellPx = QSize(atlas->cellWidth(), atlas->cellHeight());
-    out->bgColor = toQColor(bg);
-    out->fgColor = toQColor(fg);
-    out->cursorColor = cursorHasColor ? toQColor(cursorRgb) : out->fgColor;
-    out->cursor.visible = cursor.visible;
-    out->cursor.inViewport = cursor.viewport_has_value;
-    out->cursor.x = cursor.viewport_x;
-    out->cursor.y = cursor.viewport_y;
-    out->cursor.wideTail = cursor.wide_tail;
-    out->cursor.blinking = cursor.blinking;
-    out->cursor.style = cursor.visual_style;
-    // 闪烁 off 相位：光标整体隐藏（样式 quad 与反色覆盖都不画）
+    out->bgColor = rgbColor(snap.bg);
+    out->fgColor = rgbColor(snap.fg);
+    out->cursorColor = rgbColor(snap.cursor_color);
+    out->cursor.visible = snap.cursor.visible;
+    out->cursor.inViewport = snap.cursor.in_viewport;
+    out->cursor.x = snap.cursor.col;
+    out->cursor.y = snap.cursor.row;
+    out->cursor.wideTail = snap.cursor.wide_tail;
+    out->cursor.blinking = snap.cursor.blinking;
+    switch (snap.cursor.shape) {
+    case CursorShape::Block: out->cursor.style = GHOSTTY_TERMINAL_CURSOR_STYLE_BLOCK; break;
+    case CursorShape::Underline: out->cursor.style = GHOSTTY_TERMINAL_CURSOR_STYLE_UNDERLINE; break;
+    case CursorShape::HollowBlock: out->cursor.style = GHOSTTY_TERMINAL_CURSOR_STYLE_BLOCK_HOLLOW; break;
+    default: out->cursor.style = GHOSTTY_TERMINAL_CURSOR_STYLE_BAR; break;
+    }
     const bool drawCursor = out->cursor.visible && out->cursor.inViewport
-        && options.cursorBlinkOn;
+        && options.cursorBlinkOn && !snap.cursor.password_input;
 
     const float cw = float(atlas->cellWidth());
     const float ch = float(atlas->cellHeight());
-    // 网格内缩 padding（设备像素）：格原点 = item 左上角 + padding（底色由
-    // TerminalFrameNode 的整幅背景 quad 满幅兜底，不随 cells 内缩）
     const float padX = float(options.paddingPx);
     const float padY = padX;
     const float atlasW = float(atlas->atlasSize().width());
     const float atlasH = float(atlas->atlasSize().height());
-    const GlyphAtlas::Rect blank = atlas->blankRect();
     const int cursorHeadX = out->cursor.wideTail ? out->cursor.x - 1 : out->cursor.x;
+    const QColor selectionTint = out->fgColor;
+    const qreal selectionAlpha = snap.selection_alpha;
 
-    // 迭代器与 cells 容器复用（render.h 推荐做法：整轮一次分配）
-    GhosttyRenderStateRowIterator rowIt = nullptr;
-    GhosttyRenderStateRowCells cells = nullptr;
-    if (ghostty_render_state_row_iterator_new(nullptr, &rowIt) != GHOSTTY_SUCCESS
-        || ghostty_render_state_row_cells_new(nullptr, &cells) != GHOSTTY_SUCCESS) {
-        ghostty_render_state_row_cells_free(cells);
-        ghostty_render_state_row_iterator_free(rowIt);
-        return false;
+    const bool cacheActive = rowCache != nullptr;
+    if (cacheActive) {
+        RowStyleSig sig;
+        uint64_t sk = 1469598103934665603ull;
+        auto mix = [&sk](uint64_t v) {
+            sk ^= v;
+            sk *= 1099511628211ull;
+        };
+        mix(uint64_t(atlas->cellWidth()));
+        mix(uint64_t(atlas->cellHeight()));
+        mix(uint64_t(qRound(atlas->devicePixelRatio() * 1000.0)));
+        mix(snap.cols);
+        mix(snap.rows);
+        mix(uint64_t(qRound(options.paddingPx * 1000.0)));
+        mix(uint64_t(out->bgColor.rgba()));
+        mix(uint64_t(out->fgColor.rgba()));
+        mix(uint64_t(out->cursorColor.rgba()));
+        sig.styleKey = sk;
+        sig.familyTag = 0;
+        sig.fontEpoch = atlas->epoch();
+        sig.dark = qGray(out->bgColor.rgb()) < 128;
+        sig.selectionRgba[0] = float(selectionTint.redF());
+        sig.selectionRgba[1] = float(selectionTint.greenF());
+        sig.selectionRgba[2] = float(selectionTint.blueF());
+        sig.selectionRgba[3] = float(selectionAlpha);
+        sig.paletteGeneration = 0;
+        rowCache->beginFrame(snap, snapshotGeneration, sig);
     }
-    // ROW_ITERATOR / CELLS 的 out 都是指向句柄的指针（句柄本身是 opaque 指针）
-    ghostty_render_state_get(state, GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR, &rowIt);
 
-    bool cursorHeadIsWide = false;
-    int row = 0;
-    while (row < out->rows && ghostty_render_state_row_iterator_next(rowIt)) {
-        if (ghostty_render_state_row_get(rowIt, GHOSTTY_RENDER_STATE_ROW_DATA_CELLS, &cells)
-            == GHOSTTY_SUCCESS) {
-            // 本行选区范围（GhosttyRenderStateRowSelection，无选区返回
-            // NO_VALUE）；渲染策略（反色）按经典终端语义由渲染器自定
-            GhosttyRenderStateRowSelection rowSelection =
-                GHOSTTY_INIT_SIZED(GhosttyRenderStateRowSelection);
-            const bool rowHasSelection =
-                ghostty_render_state_row_get(rowIt,
-                    GHOSTTY_RENDER_STATE_ROW_DATA_SELECTION, &rowSelection)
-                == GHOSTTY_SUCCESS;
+    for (int row = 0; row < out->rows; ++row) {
+        if (size_t(row) >= snap.screen_rows.size() || !snap.screen_rows[size_t(row)])
+            continue;
+        const TerminalRow &trow = *snap.screen_rows[size_t(row)];
+        const bool cursorBlockRow = drawCursor && options.cursorFocused
+            && out->cursor.style == GHOSTTY_TERMINAL_CURSOR_STYLE_BLOCK
+            && row == out->cursor.y;
+        if (cacheActive && !cursorBlockRow) {
+            auto hit = rowCache->lookup(size_t(row), trow);
+            if (hit.row) {
+                out->instances += hit.row->instances;
+                continue;
+            }
+        }
+        const qsizetype rowInstanceStart = out->instances.size();
+        size_t spanIdx = 0;
+        // 行尾默认空白格在快照里被裁剪（cells.size() <= cols）；光标 block
+        // 落在被裁剪的空白格（如行尾）时按默认空格合成该格，否则整格光标
+        // 根本不进实例循环（旧渲染路径读全网格无此问题）。
+        const RenderedCell blankCell {};
+        for (int col = 0; col < out->cols; ++col) {
+            const bool inCells = size_t(col) < trow.cells.size();
+            const bool cursorCellCol = drawCursor
+                && out->cursor.style == GHOSTTY_TERMINAL_CURSOR_STYLE_BLOCK
+                && options.cursorFocused && row == out->cursor.y
+                && (col == cursorHeadX
+                    || (col == cursorHeadX + 1 && snap.cursor.wide_tail));
+            if (!inCells && !cursorCellCol)
+                break; // 拖尾默认空白格不产实例（整幅背景已铺底）
+            const RenderedCell &cell = inCells ? trow.cells[size_t(col)] : blankCell;
+            if (cell.flags.contains(CellFlags::WideSpacerTail))
+                continue;
+            while (spanIdx < trow.bg_spans.size()
+                    && trow.bg_spans[spanIdx].end_col <= uint16_t(col))
+                ++spanIdx;
+            const BgSpan *span = nullptr;
+            if (spanIdx < trow.bg_spans.size()
+                    && trow.bg_spans[spanIdx].start_col <= uint16_t(col)
+                    && trow.bg_spans[spanIdx].end_col > uint16_t(col))
+                span = &trow.bg_spans[spanIdx];
 
-            int col = 0;
-            while (col < out->cols && ghostty_render_state_row_cells_next(cells)) {
-                const float px = padX + float(col) * cw;
-                const float py = padY + float(row) * ch;
+            const float px = padX + float(col) * cw;
+            const float py = padY + float(row) * ch;
+            const bool isWide = cell.width >= 2 || cell.flags.contains(CellFlags::Wide);
+            const bool cursorBlockCovered = cursorCellCol;
+            const bool selected = cell.selected || (span && span->selected);
 
-                // 光标覆盖：仅 block 样式整格反色（宽字符头格连着尾格一起
-                // 盖）；bar/underline/hollow 走独立 quad，格子保持本色
-                const bool cursorBlockCovered = drawCursor
-                    && out->cursor.style == GHOSTTY_CURSOR_STYLE_BLOCK
-                    && row == out->cursor.y
-                    && (col == cursorHeadX
-                        || (col == cursorHeadX + 1 && cursorHeadIsWide));
+            QColor fgColor = rgbColor(cell.fg);
+            QColor bgColor = (span && span->color) ? rgbColor(*span->color) : out->bgColor;
+            if (selected)
+                bgColor = blendColor(bgColor, selectionTint, selectionAlpha);
+            if (cursorBlockCovered)
+                bgColor = blendColor(bgColor, out->cursorColor, 0.42);
 
-                // 字素簇 UTF-8（一次读全簇；256B 覆盖 emoji ZWJ 长链，
-                // 再长按 v1 边界放掉）
-                uint8_t utf8[256];
-                GhosttyBuffer utf8Buf = { utf8, sizeof(utf8), 0 };
-                const GhosttyResult utf8Result =
-                    ghostty_render_state_row_cells_get(
-                        cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_UTF8, &utf8Buf);
-                QString text;
-                if (utf8Result == GHOSTTY_SUCCESS && utf8Buf.len > 0)
-                    text = QString::fromUtf8(reinterpret_cast<const char *>(utf8),
-                                             qsizetype(utf8Buf.len));
+            const bool bold = cell.flags.contains(CellFlags::Bold);
+            const bool italic = cell.flags.contains(CellFlags::Italic);
+            const bool invisible = cell.flags.contains(CellFlags::Invisible);
+            const bool faint = cell.flags.contains(CellFlags::Faint);
+            const QString text = QString::fromStdString(trow.cellString(cell));
+            const bool noGlyph = text.trimmed().isEmpty()
+                || cell.flags.contains(CellFlags::WideSpacerTail);
+            const uint32_t cp = cell.grapheme.singleChar().value_or(0);
 
-                // 宽度语义（raw cell → cell_get）：宽头画双格 quad，
-                // 头/尾 spacer 只铺背景
-                GhosttyCell rawCell = 0;
-                uint32_t wide = 0;
-                if (ghostty_render_state_row_cells_get(
-                        cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_RAW, &rawCell)
-                    == GHOSTTY_SUCCESS)
-                    ghostty_cell_get(rawCell, GHOSTTY_CELL_DATA_WIDE, &wide);
-                const bool isWide = wide == GHOSTTY_CELL_WIDE_WIDE;
-                const bool isSpacer = wide == GHOSTTY_CELL_WIDE_SPACER_HEAD
-                    || wide == GHOSTTY_CELL_WIDE_SPACER_TAIL;
-                if (row == out->cursor.y && col == cursorHeadX)
-                    cursorHeadIsWide = isWide;
+            float fgAlpha = 1.0f;
+            if (invisible)
+                fgAlpha = 0.0f;
+            else if (faint)
+                fgAlpha = 0.45f;
 
-                // 样式旗标
-                GhosttyStyle style = {};
-                ghostty_render_state_row_cells_get(
-                    cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_STYLE, &style);
-                const bool bold = style.flags & GHOSTTY_STYLE_FLAG_BOLD;
-                const bool italic = style.flags & GHOSTTY_STYLE_FLAG_ITALIC;
-                const bool inverse = style.flags & GHOSTTY_STYLE_FLAG_INVERSE;
-                const bool invisible = style.flags & GHOSTTY_STYLE_FLAG_INVISIBLE;
-                const bool faint = style.flags & GHOSTTY_STYLE_FLAG_FAINT;
-
-                // 色：cells 已解析（palette/rgb 直通），无则用终端默认。
-                // 粗体提亮/下划线/删除线样式留 v2
-                GhosttyColorRgb cellFg = {};
-                GhosttyColorRgb cellBg = {};
-                const bool hasFg =
-                    ghostty_render_state_row_cells_get(
-                        cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_FG_COLOR, &cellFg)
-                    == GHOSTTY_SUCCESS;
-                const bool hasBg =
-                    ghostty_render_state_row_cells_get(
-                        cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_BG_COLOR, &cellBg)
-                    == GHOSTTY_SUCCESS;
-                QColor fgColor = hasFg ? toQColor(cellFg) : out->fgColor;
-                QColor bgColor = hasBg ? toQColor(cellBg) : out->bgColor;
-                if (inverse)
-                    std::swap(fgColor, bgColor);
-
-                // 选区反色高亮（经典反转语义；与 inverse 叠加即二次反转还原，
-                // 光标块优先于选区——光标所在格永远光标语义）
-                const bool colSelected = rowHasSelection
-                    && col >= int(rowSelection.start_x)
-                    && col <= int(rowSelection.end_x);
-                if (colSelected && !cursorBlockCovered)
-                    std::swap(fgColor, bgColor);
-
-                float fgAlpha = 1.0f;
-                if (invisible)
-                    fgAlpha = 0.0f;
-                else if (faint)
-                    fgAlpha = 0.45f;
-
-                const QColor instanceBg = cursorBlockCovered ? out->cursorColor : bgColor;
-                const QColor instanceFg = cursorBlockCovered ? bgColor : fgColor;
-
-                // 空白格 + 默认背景 + 无光标 + 无选区：整格跳过（整幅背景
-                // quad 已是背景色）；选区内的空格也要画（fg 色块背景）
-                const bool cellIsEmpty = text.isEmpty() && !cursorBlockCovered
-                    && !hasBg && !inverse && !colSelected
-                    && instanceBg == out->bgColor;
-                if (!cellIsEmpty) {
-                    // 空白簇（含纯空格文本）与 spacer 都落保留透明区：quad 按
-                    // 整格画，字形槽只有真字形才决定宽度（blank 槽仅 2px）
-                    const bool noGlyph = text.trimmed().isEmpty() || isSpacer;
-                    const GlyphAtlas::Rect slot = noGlyph ? blank
-                        : atlas->glyph(text, bold, italic, isWide);
+            const bool hasVisibleBg = bgColor != out->bgColor || selected || cursorBlockCovered
+                || span != nullptr;
+            const bool hasDecoration = cell.underline != UnderlineKind::None
+                || cell.flags.contains(CellFlags::Strikethrough)
+                || cell.flags.contains(CellFlags::Overline);
+            if (!noGlyph || hasVisibleBg || hasDecoration) {
+                if (hasVisibleBg) {
+                    // 背景铺底（独立 bg 实例；fg alpha 0 不画字形）
+                    if (noGlyph) {
+                        TerminalCellInstance bgInst;
+                        bgInst.x = px;
+                        bgInst.y = py;
+                        bgInst.w = (isWide ? 2.0f : 1.0f) * cw;
+                        bgInst.h = ch;
+                        bgInst.fg[3] = 0.0f;
+                        bgInst.bg[0] = float(bgColor.redF());
+                        bgInst.bg[1] = float(bgColor.greenF());
+                        bgInst.bg[2] = float(bgColor.blueF());
+                        bgInst.bg[3] = 1.0f;
+                        out->instances.append(bgInst);
+                    }
+                }
+                if (!noGlyph) {
+                    const GlyphAtlas::Rect slot = atlas->glyph(text, bold, italic, isWide);
                     TerminalCellInstance inst;
                     inst.x = px;
                     inst.y = py;
-                    inst.w = noGlyph ? cw : float(slot.w);
+                    inst.w = float(slot.w);
                     inst.h = ch;
                     inst.u0 = float(slot.x) / atlasW;
                     inst.v0 = float(slot.y) / atlasH;
                     inst.u1 = float(slot.x + slot.w) / atlasW;
                     inst.v1 = float(slot.y + slot.h) / atlasH;
-                    inst.fg[0] = float(instanceFg.redF());
-                    inst.fg[1] = float(instanceFg.greenF());
-                    inst.fg[2] = float(instanceFg.blueF());
-                    inst.fg[3] = noGlyph ? 0.0f : fgAlpha;
-                    inst.bg[0] = float(instanceBg.redF());
-                    inst.bg[1] = float(instanceBg.greenF());
-                    inst.bg[2] = float(instanceBg.blueF());
+                    inst.fg[0] = float(fgColor.redF());
+                    inst.fg[1] = float(fgColor.greenF());
+                    inst.fg[2] = float(fgColor.blueF());
+                    inst.fg[3] = fgAlpha;
+                    inst.bg[0] = float(bgColor.redF());
+                    inst.bg[1] = float(bgColor.greenF());
+                    inst.bg[2] = float(bgColor.blueF());
                     inst.bg[3] = 1.0f;
                     out->instances.append(inst);
+                } else if (cp >= 0x2500 && cp <= 0x259F) {
+                    drawCellArt(cp, px, py, (isWide ? 2.0 : 1.0) * cw, ch, fgColor, &out->instances);
                 }
-                ++col;
+                // 下划线 / 删除线 / 上划线
+                const QColor lineColor = cell.underline_color
+                    ? rgbColor(*cell.underline_color) : fgColor;
+                const qreal lineH = qMax<qreal>(1.0, ch / 14.0);
+                const qreal cellW = (isWide ? 2.0 : 1.0) * cw;
+                switch (cell.underline) {
+                case UnderlineKind::Single:
+                    appendRect(&out->instances, px, py + ch - lineH * 1.5, cellW, lineH, lineColor);
+                    break;
+                case UnderlineKind::Double:
+                    appendRect(&out->instances, px, py + ch - lineH * 3.0, cellW, lineH, lineColor);
+                    appendRect(&out->instances, px, py + ch - lineH, cellW, lineH, lineColor);
+                    break;
+                case UnderlineKind::Dotted:
+                    for (qreal dx = 0; dx < cellW; dx += lineH * 2.0)
+                        appendRect(&out->instances, px + dx, py + ch - lineH * 1.5,
+                            qMin(lineH, cellW - dx), lineH, lineColor);
+                    break;
+                case UnderlineKind::Dashed:
+                    for (qreal dx = 0; dx < cellW; dx += lineH * 4.0)
+                        appendRect(&out->instances, px + dx, py + ch - lineH * 1.5,
+                            qMin(lineH * 2.0, cellW - dx), lineH, lineColor);
+                    break;
+                case UnderlineKind::Curly: {
+                    const int segs = 4;
+                    const qreal sw = cellW / segs;
+                    for (int i = 0; i < segs; ++i) {
+                        const qreal yy = py + ch - lineH * 2.0 + ((i % 2) ? lineH : 0);
+                        appendRect(&out->instances, px + i * sw, yy, sw, lineH, lineColor);
+                    }
+                    break;
+                }
+                default: break;
+                }
+                if (cell.flags.contains(CellFlags::Strikethrough))
+                    appendRect(&out->instances, px, py + ch * 0.5 - lineH / 2, cellW, lineH, fgColor);
+                if (cell.flags.contains(CellFlags::Overline))
+                    appendRect(&out->instances, px, py, cellW, lineH, fgColor);
             }
         }
-        ++row;
+        if (cacheActive && !cursorBlockRow) {
+            QVector<TerminalCellInstance> rowInstances;
+            rowInstances.reserve(out->instances.size() - rowInstanceStart);
+            for (qsizetype instIdx = rowInstanceStart; instIdx < out->instances.size(); ++instIdx)
+                rowInstances.append(out->instances[instIdx]);
+            rowCache->store(size_t(row), trow, std::move(rowInstances));
+        }
     }
-    ghostty_render_state_row_cells_free(cells);
-    ghostty_render_state_row_iterator_free(rowIt);
+    if (cacheActive)
+        rowCache->endFrame();
 
-    // 光标样式 quad（bar/underline/hollow）：独立 bg 实例，盖在格子之上
-    // （实例顺序即绘制顺序，opaque 趟后画者胜）
+    // Find 高亮（背景之上、字形之下）：非选中 accent 0.28 / 选中 0.5
+    if (snap.find) {
+        const QColor accent = options.findAccent;
+        for (const FindHit &hit : snap.find->hits) {
+            if (hit.row >= out->rows)
+                continue;
+            const qreal alpha = hit.selected ? 0.5 : 0.28;
+            const QColor fill = blendColor(out->bgColor, accent, alpha);
+            const qreal x = padX + qreal(hit.start) * cw;
+            const qreal w = qreal(std::min<int>(int(hit.end) + 1, out->cols) - int(hit.start)) * cw;
+            if (w > 0)
+                appendRect(&out->instances, x, padY + qreal(hit.row) * ch, w, ch, fill);
+        }
+    }
+
+    // 光标叠加层
     if (drawCursor) {
-        appendSolidQuads(&out->instances,
-                         terminalCursorQuads(out->cursor, out->cellPx),
-                         out->cursorColor, padX, padY);
+        if (!options.cursorFocused || out->cursor.style == GHOSTTY_TERMINAL_CURSOR_STYLE_BLOCK_HOLLOW) {
+            const QColor outline = blendColor(out->bgColor, out->cursorColor, 0.75);
+            const qreal x = padX + qreal(cursorHeadX) * cw;
+            const qreal y = padY + qreal(out->cursor.y) * ch;
+            const qreal w = (out->cursor.wideTail ? 2.0 : 1.0) * cw;
+            const qreal th = 1.0;
+            appendRect(&out->instances, x + 0.5, y + 0.5, w - 1.0, th, outline);
+            appendRect(&out->instances, x + 0.5, y + ch - 1.5, w - 1.0, th, outline);
+            appendRect(&out->instances, x + 0.5, y + 0.5, th, ch - 1.0, outline);
+            appendRect(&out->instances, x + w - 1.5, y + 0.5, th, ch - 1.0, outline);
+        } else if (out->cursor.style != GHOSTTY_TERMINAL_CURSOR_STYLE_BLOCK) {
+            appendSolidQuads(&out->instances,
+                terminalCursorQuads(out->cursor, out->cellPx), out->cursorColor, padX, padY);
+        }
     }
 
-    // IME preedit overlay（§6.4）：组合中文本从光标 cell 起横排铺开，不进
-    // vt 状态。每簇三实例——底（擦掉底下内容）、字形、下划线（组合中文本
-    // 的通用区分标记）；超出行宽折行，超出视口行数截断
+    // Marks 边距圆点（成功/失败/未知）
+    for (const auto &[row, mark] : snap.marks) {
+        if (row >= out->rows)
+            continue;
+        QColor dot;
+        if (mark.exit && *mark.exit == 0)
+            dot = QColor(0x2e, 0x9e, 0x5b);
+        else if (mark.exit)
+            dot = QColor(0xd9, 0x38, 0x48);
+        else
+            dot = QColor(0x8b, 0x8b, 0x91);
+        const qreal dotSize = 6.0;
+        const qreal dx = std::max<qreal>(0.0, (padX - dotSize) / 2.0);
+        const qreal dy = padY + qreal(row) * ch + (ch - dotSize) / 2.0;
+        appendRect(&out->instances, dx + 1.0, dy, dotSize - 2.0, 2.0, dot);
+        appendRect(&out->instances, dx, dy + 2.0, dotSize, 2.0, dot);
+        appendRect(&out->instances, dx + 1.0, dy + 4.0, dotSize - 2.0, 2.0, dot);
+    }
+
+    // Hover link 下划线
+    for (const auto &link : options.hoverLinks) {
+        if (link.row < 0 || link.row >= out->rows)
+            continue;
+        const QColor color = link.color.isValid() ? link.color : out->fgColor;
+        appendRect(&out->instances,
+            padX + qreal(link.startCol) * cw,
+            padY + qreal(link.row + 1) * ch - 2.0,
+            qreal(link.endCol - link.startCol) * cw, 1.0, color);
+    }
+
+    // IME preedit overlay（含 caret）
     if (options.preedit.visible && !options.preedit.text.isEmpty()
-        && options.preedit.cursorY >= 0 && options.preedit.cursorY < out->rows) {
+            && options.preedit.cursorY >= 0 && options.preedit.cursorY < out->rows) {
         const QColor &eraseBg = out->bgColor;
         const QColor &inkFg = out->fgColor;
         const qreal underlineHeight = qMax<qreal>(2.0, ch / 12.0);
@@ -483,13 +700,20 @@ bool buildTerminalFrame(GhosttyRenderState state, GlyphAtlas *atlas,
         int py = options.preedit.cursorY;
         qsizetype i = 0;
         const QString &text = options.preedit.text;
+        qreal caretX = padX + qreal(px) * cw;
+        qreal caretY = padY + qreal(py) * ch;
+        bool caretSet = false;
         while (i < text.size() && py < out->rows) {
+            if (!caretSet && i >= options.preedit.cursorPos) {
+                caretX = padX + qreal(px) * cw;
+                caretY = padY + qreal(py) * ch;
+                caretSet = true;
+            }
             bool wide = false;
             const qsizetype charLen = preeditClusterLength(text, i, &wide);
             const QString cluster = text.mid(i, charLen);
-            const int cellWidth = wide ? 2 : 1;
-            if (px + cellWidth > out->cols) {
-                // 折行（行尾放不下）
+            const int cells = wide ? 2 : 1;
+            if (px + cells > out->cols) {
                 px = 0;
                 ++py;
                 if (py >= out->rows)
@@ -497,23 +721,8 @@ bool buildTerminalFrame(GhosttyRenderState state, GlyphAtlas *atlas,
             }
             const float qx = padX + float(px) * cw;
             const float qy = padY + float(py) * ch;
-            const float qCellsW = float(cellWidth) * cw;
-
-            // 底：整块擦成默认背景（preedit 是 overlay，压住底下格子）。
-            // 注意实例顺序：bg 趟不透明、后画者胜——字形实例的 bg 也填擦除
-            // 色（不透明趟无法跳过实例），下划线必须最后追加才不被盖掉
-            TerminalCellInstance base;
-            base.x = qx;
-            base.y = qy;
-            base.w = qCellsW;
-            base.h = ch;
-            base.bg[0] = float(eraseBg.redF());
-            base.bg[1] = float(eraseBg.greenF());
-            base.bg[2] = float(eraseBg.blueF());
-            base.bg[3] = 1.0f;
-            out->instances.append(base);
-
-            // 字形：atlas 光栅化（GUI 线程=调用线程）
+            const float qCellsW = float(cells) * cw;
+            appendRect(&out->instances, qx, qy, qCellsW, ch, eraseBg);
             const GlyphAtlas::Rect slot = atlas->glyph(cluster, false, false, wide);
             TerminalCellInstance glyphInst;
             glyphInst.x = qx;
@@ -528,29 +737,49 @@ bool buildTerminalFrame(GhosttyRenderState state, GlyphAtlas *atlas,
             glyphInst.fg[1] = float(inkFg.greenF());
             glyphInst.fg[2] = float(inkFg.blueF());
             glyphInst.fg[3] = 1.0f;
-            glyphInst.bg[0] = base.bg[0]; // bg 趟按擦除色重画（视觉 = base）
-            glyphInst.bg[1] = base.bg[1];
-            glyphInst.bg[2] = base.bg[2];
+            glyphInst.bg[0] = float(eraseBg.redF());
+            glyphInst.bg[1] = float(eraseBg.greenF());
+            glyphInst.bg[2] = float(eraseBg.blueF());
             glyphInst.bg[3] = 1.0f;
             out->instances.append(glyphInst);
-
-            // 下划线：块底缘细条（fg 色），最后追加保证可见
-            TerminalCellInstance underline;
-            underline.x = qx;
-            underline.y = qy + ch - float(underlineHeight);
-            underline.w = qCellsW;
-            underline.h = float(underlineHeight);
-            underline.bg[0] = float(inkFg.redF());
-            underline.bg[1] = float(inkFg.greenF());
-            underline.bg[2] = float(inkFg.blueF());
-            underline.bg[3] = 1.0f;
-            out->instances.append(underline);
-
-            px += cellWidth;
+            appendRect(&out->instances, qx, qy + ch - underlineHeight, qCellsW,
+                underlineHeight, inkFg);
+            px += cells;
             i += charLen;
         }
+        if (!caretSet) {
+            if (px >= out->cols) {
+                px = 0;
+                ++py;
+            }
+            caretX = padX + qreal(px) * cw;
+            caretY = padY + qreal(py) * ch;
+        }
+        if (py < out->rows)
+            appendRect(&out->instances, caretX, caretY, 1.0, ch, out->cursorColor);
     }
     return true;
+}
+
+bool buildTerminalFrame(const TerminalSnapshot &snap, GlyphAtlas *atlas,
+    TerminalFrameData *out, const TerminalFrameOptions &options)
+{
+    return buildTerminalFrameImpl(snap, atlas, out, options, nullptr, 0);
+}
+
+bool buildTerminalFrame(const TerminalSnapshot &snap, GlyphAtlas *atlas,
+    TerminalFrameData *out, const TerminalFrameOptions &options,
+    TerminalRowCache *rowCache, uint64_t snapshotGeneration)
+{
+    return buildTerminalFrameImpl(snap, atlas, out, options, rowCache, snapshotGeneration);
+}
+
+bool buildTerminalFrame(const std::shared_ptr<const TerminalSnapshot> &snapshot,
+    GlyphAtlas *atlas, TerminalFrameData *out, const TerminalFrameOptions &options)
+{
+    if (!snapshot)
+        return false;
+    return buildTerminalFrameImpl(*snapshot, atlas, out, options, nullptr, 0);
 }
 
 // ---- 场景图节点 ----

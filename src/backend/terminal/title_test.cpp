@@ -166,11 +166,9 @@ private:
 
     // 测试观测/驱动 Pty 的旁路（TerminalSession 不扩公开面，session_test
     // 同款 spy 模式）：foregroundChanged 在会话层合成进标题，输入经 Pty.write
-    Pty *spyPty(TerminalSession *s)
+    TerminalSession *spyPty(TerminalSession *s)
     {
-        Pty *p = s->findChild<Pty *>();
-        Q_ASSERT(p);
-        return p;
+        return s;
     }
 
     TerminalSession *newSession()
@@ -184,15 +182,14 @@ private:
                 if (m_currentSession == s)
                     m_titleLast = t;
             });
-        // 前台观测（会话相位无 newPty 的接线，补一份；仅 Unix 发）
-        if (Pty *p = s->findChild<Pty *>())
-            connect(p, &Pty::foregroundChanged, this,
-                [this, s](const QString &name) {
-                    if (m_currentSession != s)
-                        return;
-                    m_fgLast = name;
-                    m_fgHistory.append(name);
-                });
+        // 前台观测走会话转发信号（权威层 ForegroundProcessChanged → view signal）
+        connect(s, &TerminalSession::foregroundChanged, this,
+            [this, s](const QString &name) {
+                if (m_currentSession != s)
+                    return;
+                m_fgLast = name;
+                m_fgHistory.append(name);
+            });
         connect(s, &TerminalSession::failed, this, [this, s](const QString &reason) {
             fail(QStringLiteral("启动失败：%1").arg(reason));
             s->deleteLater();
@@ -267,7 +264,7 @@ private:
         const QString cwdBase = QFileInfo(cwd).fileName();
         beginPhase("2. 优先级（运行期 OSC>命令行；空闲命令行>cwd）", 30000);
         auto *s = newSession();
-        Pty *p = spyPty(s);
+        TerminalSession *p = spyPty(s);
         const qint64 gen = phaseGen();
         auto *poll = new QTimer(s);
         connect(poll, &QTimer::timeout, this,
@@ -335,7 +332,7 @@ private:
         const QString expected = full.left(32) + QStringLiteral("…");
         beginPhase("3. 32 截断（长 argv 命令行）", 30000);
         auto *s = newSession();
-        Pty *p = spyPty(s);
+        TerminalSession *p = spyPty(s);
         const qint64 gen = phaseGen();
         auto *poll = new QTimer(s);
         connect(poll, &QTimer::timeout, this,
@@ -393,7 +390,7 @@ private:
         const QString cwdBase = QFileInfo(cwd).fileName();
         beginPhase("4. cwd 缺省（start basename + OSC 7 跟随）", 30000);
         auto *s = newSession();
-        Pty *p = spyPty(s);
+        TerminalSession *p = spyPty(s);
         const qint64 gen = phaseGen();
         auto *poll = new QTimer(s);
         connect(poll, &QTimer::timeout, this,
@@ -443,7 +440,7 @@ private:
         const QString cwdBase = QFileInfo(cwd).fileName();
         beginPhase("5. 跳变双向清 OSC（空闲 OSC 不带入运行期）", 30000);
         auto *s = newSession();
-        Pty *p = spyPty(s);
+        TerminalSession *p = spyPty(s);
         const qint64 gen = phaseGen();
         auto *poll = new QTimer(s);
         connect(poll, &QTimer::timeout, this,

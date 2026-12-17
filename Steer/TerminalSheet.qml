@@ -70,6 +70,9 @@ Item {
         anchors.fill: parent
         // 自检按名字定位本 item（TERMINAL_SHEET 组：闪烁节拍器/焦点释放探针）
         objectName: "terminalItem"
+        ownerKey: root.sheetId
+        Accessible.name: term.title !== "" ? term.title : qsTr("终端")
+        Accessible.description: qsTr("终端：键入输入命令，⌘F 查找，⌘点击打开链接")
 
         // 聚焦态上报外壳：全局快捷键（Ctrl+N 等）在终端聚焦时让路给 shell 键道
         onActiveFocusChanged: ShellStore.terminalInputFocused = term.activeFocus && root.shown
@@ -211,6 +214,335 @@ Item {
         }
     }
 
+    // ---- Find bar（F1/F3/F4）：右上角浮层 ----
+    Rectangle {
+        id: findBar
+        objectName: "terminalFindBar"
+        visible: term.findOpen
+        anchors.top: parent.top
+        anchors.right: parent.right
+        anchors.topMargin: Theme.space4
+        anchors.rightMargin: Theme.space4
+        width: Math.min(parent.width - Theme.space8, 360)
+        height: 38
+        radius: 8
+        color: Theme.popover
+        border.color: Theme.borderColor
+        border.width: 1
+        z: 20
+
+        Row {
+            anchors.fill: parent
+            anchors.leftMargin: 10
+            anchors.rightMargin: 6
+            spacing: 6
+
+            TextInput {
+                id: findInput
+                objectName: "terminalFindInput"
+                width: parent.width - findCountText.width - 92
+                anchors.verticalCenter: parent.verticalCenter
+                color: Theme.foreground
+                selectionColor: Theme.primary
+                selectedTextColor: Theme.primaryForeground
+                font.pixelSize: Theme.uiSm
+                clip: true
+                onTextChanged: {
+                    if (term.findQuery !== text)
+                        term.setFindQuery(text)
+                }
+                Keys.onPressed: function(event) {
+                    if (event.key === Qt.Key_Escape) {
+                        term.closeFind()
+                        event.accepted = true
+                    } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                        term.findStep(!(event.modifiers & Qt.ShiftModifier))
+                        event.accepted = true
+                    } else if (event.key === Qt.Key_Up) {
+                        term.findStep(false)
+                        event.accepted = true
+                    } else if (event.key === Qt.Key_Down) {
+                        term.findStep(true)
+                        event.accepted = true
+                    }
+                }
+            }
+            Text {
+                id: findCountText
+                objectName: "terminalFindCount"
+                anchors.verticalCenter: parent.verticalCenter
+                text: term.findQuery === "" ? "" : (term.findCount === "" ? "0/0" : term.findCount)
+                color: Theme.mutedForeground
+                font.pixelSize: Theme.uiXs
+            }
+            Rectangle {
+                width: 24; height: 24; radius: 5
+                anchors.verticalCenter: parent.verticalCenter
+                color: prevArea.containsMouse ? Theme.hover : "transparent"
+                Text { anchors.centerIn: parent; text: "↑"; color: Theme.foreground }
+                MouseArea {
+                    id: prevArea; anchors.fill: parent; hoverEnabled: true
+                    enabled: term.findHasMatches
+                    onClicked: term.findStep(false)
+                }
+            }
+            Rectangle {
+                width: 24; height: 24; radius: 5
+                anchors.verticalCenter: parent.verticalCenter
+                color: nextArea.containsMouse ? Theme.hover : "transparent"
+                Text { anchors.centerIn: parent; text: "↓"; color: Theme.foreground }
+                MouseArea {
+                    id: nextArea; anchors.fill: parent; hoverEnabled: true
+                    enabled: term.findHasMatches
+                    onClicked: term.findStep(true)
+                }
+            }
+            Rectangle {
+                width: 24; height: 24; radius: 5
+                anchors.verticalCenter: parent.verticalCenter
+                color: closeFindArea.containsMouse ? Theme.hover : "transparent"
+                Text { anchors.centerIn: parent; text: "✕"; color: Theme.foreground }
+                MouseArea {
+                    id: closeFindArea; anchors.fill: parent; hoverEnabled: true
+                    onClicked: term.closeFind()
+                }
+            }
+        }
+    }
+
+    // ---- 粘贴保护确认框（S2）----
+    Rectangle {
+        id: pasteDialog
+        objectName: "terminalPasteDialog"
+        visible: term.pasteDialogOpen
+        anchors.fill: parent
+        color: Theme.scrim
+        z: 40
+        MouseArea { anchors.fill: parent; onClicked: term.cancelPaste() }
+        Rectangle {
+            anchors.centerIn: parent
+            width: Math.min(parent.width - Theme.space8, 520)
+            height: Math.min(parent.height - Theme.space8, Math.max(200, pastePreview.implicitHeight + 150))
+            radius: 12
+            color: Theme.popover
+            border.color: Theme.borderColor
+            border.width: 1
+            MouseArea { anchors.fill: parent } // 吞掉点击
+            Column {
+                anchors.fill: parent
+                anchors.margins: Theme.space5
+                spacing: Theme.space4
+                Text {
+                    text: term.pastePreviewTitle
+                    color: Theme.foreground
+                    font.pixelSize: Theme.uiLg
+                    font.weight: Theme.weightSemibold
+                }
+                Rectangle {
+                    width: parent.width
+                    height: Math.min(220, pastePreview.implicitHeight + 16)
+                    radius: 6
+                    color: Theme.inset
+                    clip: true
+                    Flickable {
+                        anchors.fill: parent
+                        anchors.margins: 8
+                        contentWidth: width
+                        contentHeight: pastePreview.implicitHeight
+                        clip: true
+                        Text {
+                            id: pastePreview
+                            objectName: "terminalPastePreview"
+                            width: parent.width
+                            text: term.pastePreviewText
+                            color: Theme.code
+                            font.family: "Menlo"
+                            font.pixelSize: Theme.uiSm
+                            wrapMode: Text.NoWrap
+                        }
+                    }
+                }
+                Row {
+                    anchors.right: parent.right
+                    spacing: Theme.space3
+                    Rectangle {
+                        width: 72; height: 30; radius: 6
+                        color: Theme.muted
+                        Text { anchors.centerIn: parent; text: qsTr("取消"); color: Theme.foreground }
+                        MouseArea { anchors.fill: parent; onClicked: term.cancelPaste() }
+                    }
+                    Rectangle {
+                        width: 72; height: 30; radius: 6
+                        color: Theme.primary
+                        Text { anchors.centerIn: parent; text: qsTr("粘贴"); color: Theme.primaryForeground }
+                        MouseArea { anchors.fill: parent; onClicked: term.confirmPaste() }
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- OSC 8 链接防伪确认框（L5）----
+    Rectangle {
+        id: osc8Dialog
+        objectName: "terminalOsc8Dialog"
+        visible: term.osc8DialogOpen
+        anchors.fill: parent
+        color: Theme.scrim
+        z: 50
+        MouseArea { anchors.fill: parent; onClicked: term.cancelOsc8() }
+        Rectangle {
+            anchors.centerIn: parent
+            width: Math.min(parent.width - Theme.space8, 500)
+            height: 210
+            radius: 12
+            color: Theme.popover
+            border.color: Theme.borderColor
+            border.width: 1
+            MouseArea { anchors.fill: parent }
+            Column {
+                anchors.fill: parent
+                anchors.margins: Theme.space5
+                spacing: Theme.space3
+                Text {
+                    text: qsTr("打开链接？")
+                    color: Theme.foreground
+                    font.pixelSize: Theme.uiLg
+                    font.weight: Theme.weightSemibold
+                }
+                Text {
+                    width: parent.width
+                    text: qsTr("终端中显示的文字与实际目标不一致，或该链接并非网页。确认要打开吗？")
+                    color: Theme.mutedForeground
+                    font.pixelSize: Theme.uiSm
+                    wrapMode: Text.Wrap
+                }
+                Text {
+                    width: parent.width
+                    text: term.osc8Visible
+                    color: Theme.foreground
+                    font.family: "Menlo"
+                    font.pixelSize: Theme.uiSm
+                    elide: Text.ElideRight
+                }
+                Text {
+                    width: parent.width
+                    text: term.osc8Url
+                    color: Theme.mutedForeground
+                    font.family: "Menlo"
+                    font.pixelSize: Theme.uiXs
+                    wrapMode: Text.Wrap
+                    maximumLineCount: 2
+                    elide: Text.ElideRight
+                }
+                Text {
+                    width: parent.width
+                    text: term.osc8Host
+                    color: Theme.foreground
+                    font.family: "Menlo"
+                    font.pixelSize: Theme.uiSm
+                    elide: Text.ElideRight
+                }
+                Row {
+                    anchors.right: parent.right
+                    spacing: Theme.space3
+                    Rectangle {
+                        width: 72; height: 30; radius: 6
+                        color: Theme.muted
+                        Text { anchors.centerIn: parent; text: qsTr("取消"); color: Theme.foreground }
+                        MouseArea { anchors.fill: parent; onClicked: term.cancelOsc8() }
+                    }
+                    Rectangle {
+                        width: 72; height: 30; radius: 6
+                        color: Theme.primary
+                        Text { anchors.centerIn: parent; text: qsTr("打开"); color: Theme.primaryForeground }
+                        MouseArea { anchors.fill: parent; onClicked: term.confirmOsc8() }
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- 可见可拖拽滚动条（S13）----
+    Item {
+        id: scrollbar
+        objectName: "terminalScrollBar"
+        visible: term.scrollbarTotal > term.scrollbarLen && term.scrollbarLen > 0
+        anchors.top: parent.top
+        anchors.right: parent.right
+        anchors.topMargin: term.padding
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: term.padding
+        width: 10
+        z: 15
+
+        readonly property real trackHeight: height
+        readonly property real thumbHeight: Math.max(20,
+            Math.min(height, height * term.scrollbarLen / Math.max(1, term.scrollbarTotal)))
+        readonly property real maxOffset: Math.max(1, term.scrollbarTotal - term.scrollbarLen)
+        readonly property real travel: Math.max(0, trackHeight - thumbHeight)
+        readonly property real thumbY: Math.max(0, Math.min(travel,
+            term.scrollbarOffset / maxOffset * travel))
+
+        Rectangle {
+            anchors.fill: parent
+            radius: 4
+            color: Theme.track
+            opacity: scrollArea.containsMouse || scrollArea.pressed ? 0.9 : 0.45
+        }
+        Rectangle {
+            x: parent.width - width - 2
+            y: scrollbar.thumbY
+            width: 4
+            height: scrollbar.thumbHeight
+            radius: 2
+            color: scrollArea.containsMouse || scrollArea.pressed
+                ? Theme.faint : Theme.mutedForeground
+        }
+        MouseArea {
+            id: scrollArea
+            anchors.fill: parent
+            hoverEnabled: true
+            onPressed: function(mouse) {
+                scrollbar.dragTo(mouse.y)
+            }
+            onPositionChanged: function(mouse) {
+                if (pressed)
+                    scrollbar.dragTo(mouse.y)
+            }
+        }
+        function dragTo(y) {
+            if (!term.scrollbarTotal || term.scrollbarTotal <= term.scrollbarLen)
+                return
+            const frac = Math.max(0, Math.min(1,
+                (y - thumbHeight * 0.5) / Math.max(1, travel)))
+            term.scrollToRow(Math.round(frac * maxOffset))
+        }
+    }
+
+    function applyHostTheme() {
+        term.applyHostTheme(Theme.dark, Theme.foreground, Theme.background,
+            Theme.foreground, Theme.primary, Theme.up, Theme.destructive)
+    }
+
+    Connections {
+        target: Theme
+        function onDarkChanged() { root.applyHostTheme() }
+    }
+
+    Connections {
+        target: term
+        function onFindOpenChanged() {
+            if (term.findOpen) {
+                findInput.text = term.findQuery
+                findInput.forceActiveFocus()
+                findInput.selectAll()
+            } else {
+                term.forceActiveFocus()
+            }
+        }
+    }
+
     // 后事收尾（幂等）：只有 releasing 相态才发 done——自然退出不经契约不发
     function finishRelease() {
         if (root.lifecyclePhase !== "releasing")
@@ -242,6 +574,7 @@ Item {
     }
 
     Component.onCompleted: {
+        root.applyHostTheme()
         // 网格未就绪时 start 挂起到首帧（TerminalItem 内部处理）
         term.start(root.shellPath, root.cwd)
         // 新建即聚焦（shown 默认 true，onShownChanged 不会再触发）

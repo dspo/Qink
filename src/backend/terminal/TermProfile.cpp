@@ -11,10 +11,13 @@
 #include <QFile>
 #include <QProcess>
 #include <QTemporaryDir>
+#include <QThread>
+#include <QPointer>
 #include <QTimer>
 
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <utility>
 #include <vector>
 
@@ -45,6 +48,12 @@ struct State
     QString term;                               // Done 后有效；失败 = fallbackTerm()
     std::vector<std::function<void()>> waiters; // Running 期间的排队回调
 };
+
+std::mutex &stateMutex()
+{
+    static std::mutex m;
+    return m;
+}
 
 State &state()
 {
@@ -149,20 +158,29 @@ private:
     std::unique_ptr<QTemporaryDir> m_sourceDir;
 };
 
-// 探针链收尾：落缓存 + 翻相态 + 洗排队回调
+// 探针链收尾：落缓存 + 翻相态 + 洗排队回调（可来自任意启动探针的线程）
 void onProbeFinished(const QString &result)
 {
-    auto &s = state();
-    s.term = result;
-    s.phase = Phase::Done;
-    for (const auto &w : std::exchange(s.waiters, {}))
+    std::vector<std::function<void()>> drained;
+    {
+        std::lock_guard<std::mutex> lock(stateMutex());
+        auto &s = state();
+        s.term = result;
+        s.phase = Phase::Done;
+        drained = std::exchange(s.waiters, {});
+    }
+    for (const auto &w : drained)
         w();
 }
 
+// 调用方已持锁把 phase 标为 Running；QProcess 事件在调用线程的事件循环
+// （GUI 或 authority actor 线程）处理，完成回调经 QPointer 投递回 receiver。
 void startProbe()
 {
-    state().phase = Phase::Running;
-    auto *probe = new Probe(QCoreApplication::instance());
+    QObject *probeParent = (QCoreApplication::instance()
+        && QCoreApplication::instance()->thread() == QThread::currentThread())
+        ? QCoreApplication::instance() : nullptr;
+    auto *probe = new Probe(probeParent);
     QObject::connect(probe, &Probe::finished, probe,
         [](const QString &result) { onProbeFinished(result); });
     probe->run();
@@ -177,6 +195,7 @@ QString fallbackTerm()
 
 QString term()
 {
+    std::lock_guard<std::mutex> lock(stateMutex());
     const State &s = state();
     return s.phase == Phase::Done ? s.term : fallbackTerm();
 }
@@ -188,16 +207,31 @@ void ensureResolved(QObject *receiver, const std::function<void()> &onDone)
     QTimer::singleShot(0, receiver, onDone);
     return;
 #else
-    auto &s = state();
-    if (s.phase == Phase::Done) {
+    bool alreadyDone = false;
+    bool needStart = false;
+    {
+        std::lock_guard<std::mutex> lock(stateMutex());
+        auto &s = state();
+        if (s.phase == Phase::Done) {
+            alreadyDone = true;
+        } else {
+            QPointer<QObject> guard(receiver);
+            s.waiters.push_back([guard, onDone] {
+                // receiver 销毁即不回调（QTimer 带上下文的单拍）
+                if (guard)
+                    QTimer::singleShot(0, guard, onDone);
+            });
+            if (s.phase == Phase::Idle) {
+                s.phase = Phase::Running;
+                needStart = true;
+            }
+        }
+    }
+    if (alreadyDone) {
         QTimer::singleShot(0, receiver, onDone);
         return;
     }
-    s.waiters.push_back([receiver, onDone] {
-        // receiver 销毁即不回调（QTimer 带上下文的单拍）
-        QTimer::singleShot(0, receiver, onDone);
-    });
-    if (s.phase == Phase::Idle)
+    if (needStart)
         startProbe();
 #endif
 }
@@ -205,7 +239,15 @@ void ensureResolved(QObject *receiver, const std::function<void()> &onDone)
 void warmUp()
 {
 #ifdef Q_OS_UNIX
-    if (state().phase == Phase::Idle)
+    bool needStart = false;
+    {
+        std::lock_guard<std::mutex> lock(stateMutex());
+        if (state().phase == Phase::Idle) {
+            state().phase = Phase::Running;
+            needStart = true;
+        }
+    }
+    if (needStart)
         startProbe();
 #endif
 }

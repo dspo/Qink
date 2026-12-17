@@ -22,4 +22,31 @@ export default {
   // C++ 进程内服务（PTY 监管；数据面是终端字节流，不过 JSON 行协议）
   runtime: { type: "native" },
   capabilities: [],
+  // 仅 shell integration 开关（D8：不新增终端外观/字体/字号设置入口）。
+  // 写入 settings.json 分区 terminal.marks（string-set），默认 [] = 不注入；
+  // 取值 id 对齐 ShellIntegration::id()（pwsh/powershell/cmd/gitbash/wsl）。
+  settings: {
+    sections: [
+      {
+        id: "terminal",
+        title: "终端",
+        fields: [
+          {
+            key: "marks",
+            type: "string-set",
+            label: "标记命令（OSC 133）",
+            description: "为所选 shell 注入提示符标记；Nushell 自带标记。",
+            default: [],
+            enumValues: [
+              { value: "pwsh", label: "PowerShell 7" },
+              { value: "powershell", label: "Windows PowerShell" },
+              { value: "cmd", label: "cmd" },
+              { value: "gitbash", label: "Git Bash" },
+              { value: "wsl", label: "WSL" },
+            ],
+          },
+        ],
+      },
+    ],
+  },
 } satisfies SubAppManifest;

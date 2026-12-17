@@ -106,18 +106,10 @@ include(GNUInstallDirs)
 include(FetchContent)
 set(FETCHCONTENT_QUIET OFF)
 
-# ghostty-vt：macOS 26MB 预编译 .a 不再入库（checkout 成本），改拉上游官方
-# release 的 xcframework（macos slice 为 x86_64+arm64 universal 单片，ios
-# slice 解包后不消费）。胶水（imported target + smoke）仍在
-# third_party/ghostty-vt/，台账升级流程见其 README.md（例外 D3）。
-FetchContent_Declare(ghostty_vt
-    URL https://release.files.ghostty.org/libghostty-vt/1.0.2/ghostty-vt-1.0.2.xcframework.zip
-    URL_HASH SHA256=15477209ce86ad1c944f217e925c84acf796ecc51aba7a935aaa1a7769890bd6
-    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
-    SOURCE_SUBDIR _upstream_no_cmake
-    EXCLUDE_FROM_ALL
-)
-FetchContent_MakeAvailable(ghostty_vt)
+# ghostty-vt 1.4.0（对齐 OpenCode Rune 终端）：三平台统一从上游 pin
+# commit 的源码 tarball 构建后 vendored 入库（D3 例外；上游该版本没有官方
+# 预编译工件）。布局 third_party/ghostty-vt/{macos,linux,windows}/；来源/
+# commit/sha256/Zig 0.17.x/构建命令/产物校验和见 third_party/ghostty-vt/README.md。
 
 # scintilla 5.7.0：vendor 源码树退场，改拉官方 tgz（FetchContent 剔除单层
 # 顶层目录，src/include/qt 直接落 ${scintilla_SOURCE_DIR}，同 tree-sitter
@@ -428,8 +420,47 @@ add_library(steer-terminal STATIC
     src/backend/terminal/PtyConPty.cpp
     src/backend/terminal/TermProfile.h
     src/backend/terminal/TermProfile.cpp
+    src/backend/terminal/Types.h
+    src/backend/terminal/Theme.h
+    src/backend/terminal/Theme.cpp
+    src/backend/terminal/GhosttyVt.h
+    src/backend/terminal/GhosttyTerminal.h
+    src/backend/terminal/GhosttyTerminal.cpp
+    src/backend/terminal/Marks.h
+    src/backend/terminal/Marks.cpp
+    src/backend/terminal/RenderExtract.h
+    src/backend/terminal/RenderExtract.cpp
+    src/backend/terminal/VtCore.h
+    src/backend/terminal/VtCore.cpp
+    src/backend/terminal/Compress.h
+    src/backend/terminal/Compress.cpp
+    src/backend/terminal/Selection.h
+    src/backend/terminal/Selection.cpp
+    src/backend/terminal/Find.h
+    src/backend/terminal/Find.cpp
+    src/backend/terminal/InputEncode.h
+    src/backend/terminal/InputEncode.cpp
+    src/backend/terminal/ui/TerminalLinks.h
+    src/backend/terminal/ui/TerminalLinks.cpp
+    src/backend/terminal/ui/TerminalUx.h
+    src/backend/terminal/ui/TerminalUx.cpp
+    src/backend/terminal/ui/TerminalRowCache.h
+    src/backend/terminal/ui/TerminalRowCache.cpp
+    src/backend/terminal/ShellIntegration.h
+    src/backend/terminal/ShellIntegration.cpp
+    src/backend/terminal/integration_bash_generated.inc
+    src/backend/terminal/integration_pwsh_generated.inc
+    src/backend/terminal/authority/ReplayBuffer.h
+    src/backend/terminal/authority/ReplayBuffer.cpp
+    src/backend/terminal/authority/TerminalAuthority.h
+    src/backend/terminal/authority/TerminalAuthority.cpp
+    src/backend/terminal/session/ConnectionState.h
+    src/backend/terminal/session/ConnectionState.cpp
+    src/backend/terminal/session/PublishState.h
+    src/backend/terminal/session/PublishState.cpp
     src/backend/terminal/TerminalSession.h
-    src/backend/terminal/TerminalSession.cpp
+    src/backend/terminal/session/TerminalSession.h
+    src/backend/terminal/session/TerminalSession.cpp
     src/backend/terminal/GlyphAtlas.h
     src/backend/terminal/GlyphAtlas.cpp
     src/backend/terminal/TerminalRenderer.h
@@ -1365,6 +1396,31 @@ target_link_libraries(ptysize_test PRIVATE
 set_target_properties(ptysize_test PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
 )
+
+# ---- terminal_core_test：双 VT 权威/视图/核心逻辑 headless 回归 ----
+qt_add_executable(terminal_core_test
+    src/backend/terminal/core_test.cpp
+)
+target_link_libraries(terminal_core_test PRIVATE
+    steer-terminal
+)
+set_target_properties(terminal_core_test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+    AUTOMOC ON
+)
+add_test(NAME terminal_core_test COMMAND terminal_core_test)
+
+# ---- terminal_ui_test：ShellIntegration / UI 纯逻辑（links/ux）/ 4 级 RowCache ----
+qt_add_executable(terminal_ui_test
+    src/backend/terminal/terminal_ui_test.cpp
+)
+target_link_libraries(terminal_ui_test PRIVATE
+    steer-terminal
+)
+set_target_properties(terminal_ui_test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+)
+add_test(NAME terminal_ui_test COMMAND terminal_ui_test)
 
 # ---- session_test：TerminalSession vt 编排 headless 回归（PR3）----
 # 纯控制台 QCoreApplication，绝不打开 GUI；经 steer-terminal 共用与 Steer

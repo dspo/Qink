@@ -4,6 +4,7 @@
 #include <QFileInfo>
 #include <QPointer>
 #include <QProcess>
+#include <QThread>
 #include <QSet>
 #include <QTimer>
 #include <QUuid>
@@ -13,6 +14,7 @@
 #include <unistd.h>
 #endif
 
+#include <mutex>
 #include <utility>
 #include <vector>
 
@@ -26,6 +28,14 @@ namespace {
 constexpr int kProbeTimeoutMs = 10 * 1000;
 
 #ifdef Q_OS_UNIX
+// 全局状态（缓存/在途集/等待队列）可被多个 TerminalAuthority actor 线程与
+// GUI 线程并发访问，统一经此互斥锁保护；锁内只做容器读写，回调投递在锁外。
+std::mutex &globalMutex()
+{
+    static std::mutex m;
+    return m;
+}
+
 // 进程内缓存（requestEnvironment 注释是契约）：shell 路径 → 成功探得的
 // 环境。只缓存成功——失败/超时不落缓存，下次请求照常重试
 QMap<QString, QMap<QString, QString>> &cache()
@@ -142,7 +152,12 @@ void startProbeForShell(const QString &shell, const QString &cacheKey)
     const QString script = QStringLiteral("printf '%1\\0' %2; env -0; printf '%1\\0' %2")
                                .arg(QStringLiteral("%s"), mark);
 
-    auto *probe = new QProcess(QCoreApplication::instance());
+    // 探针可能在非 GUI 线程（TerminalAuthority actor）发起：QProcess 父对象
+    // 必须与当前线程同属，否则 Qt 报跨线程 parent 警告；无父时由收尾 deleteLater 回收
+    QObject *probeParent = (QCoreApplication::instance()
+        && QCoreApplication::instance()->thread() == QThread::currentThread())
+        ? QCoreApplication::instance() : nullptr;
+    auto *probe = new QProcess(probeParent);
     // stdin 接 /dev/null：shell 配置里要是有读输入的命令，不至于挂到超时
     probe->setStandardInputFile(QProcess::nullDevice());
 
@@ -150,18 +165,21 @@ void startProbeForShell(const QString &shell, const QString &cacheKey)
     // receiver 已亡的跳过（QPointer）。singleShot 带上下文投递，保持回调
     // 「不在收尾栈内同步重入」的老约定
     auto complete = [probe, shell, cacheKey](QMap<QString, QString> env) {
-        if (!env.isEmpty())
-            cache().insert(cacheKey, env);
-        probesInFlight().remove(cacheKey);
-        // 只洗本键的等待者；异键的请求继续排自己的探针
         std::vector<Waiter> drained;
-        auto &all = waiters();
-        for (auto it = all.begin(); it != all.end();) {
-            if (it->key == cacheKey) {
-                drained.push_back(std::move(*it));
-                it = all.erase(it);
-            } else {
-                ++it;
+        {
+            std::lock_guard<std::mutex> lock(globalMutex());
+            if (!env.isEmpty())
+                cache().insert(cacheKey, env);
+            probesInFlight().remove(cacheKey);
+            // 只洗本键的等待者；异键的请求继续排自己的探针
+            auto &all = waiters();
+            for (auto it = all.begin(); it != all.end();) {
+                if (it->key == cacheKey) {
+                    drained.push_back(std::move(*it));
+                    it = all.erase(it);
+                } else {
+                    ++it;
+                }
             }
         }
         for (const Waiter &w : drained) {
@@ -231,18 +249,31 @@ void requestEnvironment(QObject *receiver, const EnvCallback &onDone)
 #else
     const QString shell = loginShellPath();
     const QString key = probeCacheKey(shell);
-    // 缓存命中：下一拍直接回缓存值（保持异步语义——调用方按「回调必来」写）
-    const auto hit = cache().constFind(key);
-    if (hit != cache().cend()) {
-        QTimer::singleShot(0, receiver, [onDone, env = hit.value()] { onDone(env); });
+    bool cacheHit = false;
+    QMap<QString, QString> cachedEnv;
+    bool startProbe = false;
+    {
+        std::lock_guard<std::mutex> lock(globalMutex());
+        // 缓存命中：下一拍直接回缓存值（保持异步语义——调用方按「回调必来」写）
+        const auto hit = cache().constFind(key);
+        if (hit != cache().cend()) {
+            cacheHit = true;
+            cachedEnv = hit.value();
+        } else {
+            // 未命中：并队等待；本键探针未在途才真起（同键并发共享一次探针）
+            waiters().push_back({QPointer<QObject>(receiver), key, onDone});
+            if (!probesInFlight().contains(key)) {
+                probesInFlight().insert(key);
+                startProbe = true;
+            }
+        }
+    }
+    if (cacheHit) {
+        QTimer::singleShot(0, receiver, [onDone, env = cachedEnv] { onDone(env); });
         return;
     }
-    // 未命中：并队等待；本键探针未在途才真起（同键并发共享一次探针）
-    waiters().push_back({QPointer<QObject>(receiver), key, onDone});
-    if (probesInFlight().contains(key))
-        return;
-    probesInFlight().insert(key);
-    startProbeForShell(shell, key);
+    if (startProbe)
+        startProbeForShell(shell, key);
 #endif
 }
 

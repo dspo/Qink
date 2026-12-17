@@ -79,14 +79,14 @@ open build/Steer.app        # macOS bundle
 行为断言）与 ucs-detect（宽字符/emoji 宽度测量，record-only）作为普通终端程序
 跑在产品同款 Pty + TerminalSession 上——过的每一项就是产品的真实行为。失败按
 内核基线（src/backend/terminal/conformance/）切成「内核天花板（随 vendored
-版本改善，不用修）」与「ours（我们的接线，必须修）」；P0 类（59 个基础行为类）
+版本改善，不用修）」与「ours（我们的接线，必须修）」；P0 类（55 个基础行为类）
 作硬门禁，CI macOS 腿执行。
 
 <!-- conformance-badges:start -->
-[![esctest2](https://img.shields.io/badge/esctest2-411%2F567-green?style=flat-square)](docs/evidence/conformance.json)
-[![P0](https://img.shields.io/badge/P0-59%20classes%20pass-green?style=flat-square)](docs/evidence/conformance.json)
+[![esctest2](https://img.shields.io/badge/esctest2-390%2F567-green?style=flat-square)](docs/evidence/conformance.json)
+[![P0](https://img.shields.io/badge/P0-55%20classes%20pass-green?style=flat-square)](docs/evidence/conformance.json)
 [![ucs-detect](https://img.shields.io/badge/ucs--detect-2.3.13%20%2F%20Unicode%2018.0.0-green?style=flat-square)](docs/evidence/conformance.json)
-[![ghostty-vt](https://img.shields.io/badge/ghostty--vt-1.0.2-blue?style=flat-square)](third_party/ghostty-vt/README.md)
+[![ghostty-vt](https://img.shields.io/badge/ghostty--vt-1.4.0-blue?style=flat-square)](third_party/ghostty-vt/README.md)
 <!-- conformance-badges:end -->
 
 ```sh

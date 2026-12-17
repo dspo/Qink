@@ -1,17 +1,17 @@
 {
   "v": 1,
   "ghostty-vt": {
-    "version": "1.0.2"
+    "version": "1.4.0"
   },
   "esctest2": {
-    "passed": 411,
+    "passed": 390,
     "knownBugs": 42,
-    "failed": 114,
+    "failed": 135,
     "total": 567,
     "ours": 0,
-    "knownOurs": 0,
+    "knownOurs": 1,
     "p0Failing": 0,
-    "measured": "2026-12-10",
+    "measured": "2026-12-17",
     "against": "bun script/conformance.mjs"
   },
   "ucs-detect": {

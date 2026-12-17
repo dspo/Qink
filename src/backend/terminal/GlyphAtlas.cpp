@@ -28,6 +28,7 @@ QFont GlyphAtlas::variantFont(bool bold, bool italic) const
 
 void GlyphAtlas::configure(const QFont &baseFont, qreal devicePixelRatio)
 {
+    ++m_epoch;
     m_baseFont = baseFont;
     m_dpr = devicePixelRatio > 0 ? devicePixelRatio : 1.0;
 
@@ -182,6 +183,7 @@ GlyphAtlas::Rect GlyphAtlas::rasterize(const GlyphKey &key)
             if (index < 0)
                 return blankRect(); // 空表 + 扩不动：防御（理论不可达）
             m_entries.remove(m_slots[index].key);
+            ++m_evictions;
             rect = Rect{m_slots[index].rect.x, m_slots[index].rect.y, slotW, slotH};
             if (rect.x + rect.w > m_image.width())
                 return blankRect(); // 宽度放不下（防御），放弃本字形

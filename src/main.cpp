@@ -9,6 +9,7 @@
 #include "LoginShellEnv.h"
 #include "selftest.h"
 #include "terminal/TermProfile.h"
+#include "terminal/authority/TerminalAuthority.h"
 
 int main(int argc, char *argv[])
 {
@@ -126,6 +127,9 @@ int main(int argc, char *argv[])
     // 退出不经 closing，这里经 qmlTypeId 取回 ShellStore 单例直调兜底。连接放在
     // 装载之后：singletonInstance 会按需实例化，过早取会打破装载次序）
     QObject::connect(&app, &QGuiApplication::aboutToQuit, &engine, [&engine]() {
+        // 退出清理：终止并回收所有终端 authority actor/PTY（未走 sheet drain
+        // 的异常退出/未来 harness 终端同样清场；静态单例析构晚于事件循环）。
+        TerminalService::instance().shutdown();
         const int tid = qmlTypeId("Steer", 1, 0, "ShellStore");
         if (tid < 0)
             return;

@@ -8,8 +8,9 @@
 #include <QSize>
 #include <QVector>
 
+#include "GhosttyVt.h"
 #include "GlyphAtlas.h"
-#include <ghostty/vt/render.h>
+#include "Types.h"
 
 class QQuickWindow;
 class QSGGeometryNode;
@@ -53,7 +54,7 @@ struct TerminalFrameData
         int y = 0;
         bool wideTail = false; // 光标停在宽字符尾格（光标块实际横跨头尾两格）
         bool blinking = false; // vt 模式要求闪烁（CSI ?12h / DECSCUSR blink 位）
-        GhosttyCursorStyle style = GHOSTTY_CURSOR_STYLE_BLOCK; // DECSCUSR 样式
+        GhosttyTerminalCursorStyle style = GHOSTTY_TERMINAL_CURSOR_STYLE_BLOCK; // DECSCUSR 样式
     };
     Cursor cursor;
     QColor cursorColor;      // 光标填充色（无显式光标色时 = fgColor）
@@ -69,6 +70,7 @@ struct TerminalPreedit
     int cursorX = 0;
     int cursorY = 0;
     QString text;
+    int cursorPos = 0; // preedit 光标字符下标（caret 位置；默认 0/末尾由调用方给）
 };
 
 // 建帧时的调用方附加状态（默认值即「无 preedit、无内缩、闪烁相位可见」
@@ -84,15 +86,35 @@ struct TerminalFrameOptions
     // 恒画满 item（底色满幅延伸到边）。默认 0 = 无内缩（session 级直调帧
     // 与既有测试的坐标语义不变）
     qreal paddingPx = 0;
+    // 焦点/叠加层（对齐 opencode qt-rendering ref §5/§6）
+    bool cursorFocused = true; // false = 空心描边 cursor（alpha 0.75）
+    struct HoverLink
+    {
+        int row = 0;
+        int startCol = 0;
+        int endCol = 1; // exclusive
+        QColor color;
+    };
+    QVector<HoverLink> hoverLinks;
+    QColor findAccent = QColor(110, 90, 224);
 };
 
 // 从 render-state 快照构建一帧（含经 atlas 光栅化取得字形 UV——miss 时光栅化，
 // 因此只许 GUI 线程调用：QFont/QTextLayout/QPainter 不是渲染线程安全的，
 // Debug 构建入口有线程断言；行/格数据只在下一次 render_state_update 前有效，
 // 读完即走）。state 为空或 atlas 未 configure 时返回 false。
-bool buildTerminalFrame(GhosttyRenderState state, GlyphAtlas *atlas,
+bool buildTerminalFrame(const TerminalSnapshot &snapshot, GlyphAtlas *atlas,
                         TerminalFrameData *out,
                         const TerminalFrameOptions &options = {});
+bool buildTerminalFrame(const std::shared_ptr<const TerminalSnapshot> &snapshot,
+                        GlyphAtlas *atlas, TerminalFrameData *out,
+                        const TerminalFrameOptions &options = {});
+// 带 4 级行缓存（TerminalItem 路径）：按 RowStyleSig/槽位/滚动位移复用行实例，
+// 仅重建变化行（光标块所在行旁路缓存以保证 0.42 混色语义）。
+class TerminalRowCache;
+bool buildTerminalFrame(const TerminalSnapshot &snapshot, GlyphAtlas *atlas,
+                        TerminalFrameData *out, const TerminalFrameOptions &options,
+                        TerminalRowCache *rowCache, uint64_t snapshotGeneration = 0);
 
 // 光标样式 → 相对光标块原点的 quad 矩形列表（设备像素、格原点坐标系
 // ——不含 padding 偏移，调用方按 TerminalFrameOptions::paddingPx 平移；

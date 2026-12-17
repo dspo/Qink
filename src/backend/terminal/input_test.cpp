@@ -77,8 +77,7 @@ void check(bool ok, const char *name, const QString &detail = {})
 struct FixtureSession
 {
     std::unique_ptr<TerminalSession> session;
-    QByteArray echoed; // Pty 旁路原始字节（回显断言面）
-    Pty *pty = nullptr;
+    QByteArray echoed; // 原始 PTY 输出字节（rawOutput 观测面）
     bool ok = false;
 };
 
@@ -93,13 +92,17 @@ FixtureSession startFixture(int cols, int rows, const char *cmd,
         [&started] { started = true; });
     QObject::connect(f.session.get(), &TerminalSession::failed,
         [&failReason](const QString &reason) { failReason = reason; });
-    f.pty = f.session->findChild<Pty *>();
-    if (f.pty) {
-        QObject::connect(f.pty, &Pty::readyRead, f.session.get(),
-            [&f](const QByteArray &b) { f.echoed += b; });
-    }
+    QObject::connect(f.session.get(), &TerminalSession::rawOutput, f.session.get(),
+        [&f](const QByteArray &b) { f.echoed += b; });
+    f.session->setRawOutputTap(true);
     f.session->start(QStringLiteral("/bin/sh"), cwd, env, cols, rows,
         { QStringLiteral("-c"), QString::fromUtf8(cmd) });
+    QElapsedTimer startTimer;
+    startTimer.start();
+    while (!started && failReason.isEmpty() && !startTimer.hasExpired(5000)) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        QThread::msleep(5);
+    }
     f.ok = started;
     if (!failReason.isEmpty())
         qWarning("夹具启动失败：%s", qPrintable(failReason));
@@ -159,7 +162,7 @@ QByteArray encodeDirect(uint8_t kittyFlags, GhosttyKeyAction action,
     GhosttyKeyEvent event = nullptr;
     ghostty_key_encoder_new(nullptr, &encoder);
     ghostty_key_event_new(nullptr, &event);
-    ghostty_key_encoder_set(encoder, GHOSTTY_KEY_ENCODER_OPT_KITTY_FLAGS,
+    ghostty_key_encoder_setopt(encoder, GHOSTTY_KEY_ENCODER_OPT_KITTY_FLAGS,
         &kittyFlags);
     ghostty_key_event_set_action(event, action);
     ghostty_key_event_set_key(event, key);
@@ -167,19 +170,15 @@ QByteArray encodeDirect(uint8_t kittyFlags, GhosttyKeyAction action,
     ghostty_key_event_set_consumed_mods(event, consumedMods);
     ghostty_key_event_set_unshifted_codepoint(event, codepoint);
     ghostty_key_event_set_composing(event, composing);
-    if (utf8) {
-        const GhosttyString text = {
-            reinterpret_cast<const uint8_t *>(utf8), qstrlen(utf8),
-        };
-        ghostty_key_event_set_utf8(event, text);
-    }
-    uint8_t buf[256];
+    if (utf8)
+        ghostty_key_event_set_utf8(event, utf8, qstrlen(utf8));
+    char buf[256];
     size_t written = 0;
     QByteArray out;
     if (ghostty_key_encoder_encode(encoder, event, buf, sizeof(buf), &written)
             == GHOSTTY_SUCCESS
         && written > 0)
-        out = QByteArray(reinterpret_cast<const char *>(buf), int(written));
+        out = QByteArray(buf, int(written));
     ghostty_key_event_free(event);
     ghostty_key_encoder_free(encoder);
     return out;
@@ -793,7 +792,10 @@ int main(int argc, char *argv[])
                 QStringLiteral("%1 press+release SGR 回显（%2 / m）")
                     .arg(buttonName, QString::fromLatin1(c.pressSgr))
                     .toUtf8()
-                    .constData());
+                    .constData(),
+                press && release ? QString()
+                                 : QStringLiteral("tail=%1")
+                                       .arg(QString::fromLatin1(f.echoed.right(120))));
         }
         // 水平滚轮：button 6/7 press+release 对
         check(f.session->sendMouseWheel(
@@ -906,11 +908,9 @@ int main(int argc, char *argv[])
             { QStringLiteral("-c"),
                 QStringLiteral("printf 'R'; stty -echo -icanon; exec cat -v") });
         QByteArray echoed;
-        Pty *pty = item.session()->findChild<Pty *>();
-        if (pty) {
-            QObject::connect(pty, &Pty::readyRead, item.session(),
-                [&echoed](const QByteArray &b) { echoed += b; });
-        }
+        QObject::connect(item.session(), &TerminalSession::rawOutput, item.session(),
+            [&echoed](const QByteArray &b) { echoed += b; });
+        item.session()->setRawOutputTap(true);
         QElapsedTimer timer;
         timer.start();
         while (!timer.hasExpired(kEchoPollBudgetMs) && !(started && echoed.contains("R")))
