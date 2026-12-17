@@ -82,6 +82,9 @@ struct TerminalFrameOptions {
     // 恒画满 item（底色满幅延伸到边）。默认 0 = 无内缩（session 级直调帧
     // 与既有测试的坐标语义不变）
     qreal paddingPx = 0;
+    // 设备像素比：hover 下划线等叠加层按「逻辑 1px」折算到帧内设备像素坐标
+    //（帧内 cells/overlay 全用设备像素；缺省 1.0 兼容 headless 直调）。
+    qreal devicePixelRatio = 1.0;
     // 焦点/叠加层（对齐 opencode qt-rendering ref §5/§6）
     bool cursorFocused = true;  // false = 空心描边 cursor（alpha 0.75）
     struct HoverLink {

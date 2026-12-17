@@ -221,6 +221,7 @@ void appendSolidQuads(QVector<TerminalCellInstance> *instances, const QVector<QR
         inst.y = padY + static_cast<float>(quad.y());
         inst.w = static_cast<float>(quad.width());
         inst.h = static_cast<float>(quad.height());
+        inst.fg[3] = 0.0f;  // 字形趟画空：实心 quad 只走背景趟
         inst.bg[0] = color.redF();
         inst.bg[1] = color.greenF();
         inst.bg[2] = color.blueF();
@@ -765,13 +766,18 @@ static bool buildTerminalFrameImpl(const TerminalSnapshot &snap, GlyphAtlas *atl
         appendRect(&out->instances, dx + 1.0, dy + 4.0, dotSize - 2.0, 2.0, dot);
     }
 
-    // Hover link 下划线
+    // Hover link 下划线：文档口径「底缘上方 2px、1px 线」按逻辑像素执行
+    //（帧内坐标是设备像素，Retina DPR2 下厚 1 设备像素只有 0.5pt，肉眼与
+    //  截图都近乎不可见；按 DPR 折成 dpr 设备像素 = 1 逻辑像素并保持同一
+    //  逻辑间距）。
+    const qreal uiDpr = options.devicePixelRatio > 0 ? options.devicePixelRatio : 1.0;
+    const qreal linkLineH = qMax<qreal>(1.0, uiDpr);
     for (const auto &link : options.hoverLinks) {
         if (link.row < 0 || link.row >= out->rows) continue;
         const QColor color = link.color.isValid() ? link.color : out->fgColor;
         appendRect(&out->instances, padX + static_cast<qreal>(link.startCol) * cw,
-                   padY + static_cast<qreal>(link.row + 1) * ch - 2.0,
-                   static_cast<qreal>(link.endCol - link.startCol) * cw, 1.0, color);
+                   padY + static_cast<qreal>(link.row + 1) * ch - 2.0 * linkLineH,
+                   static_cast<qreal>(link.endCol - link.startCol) * cw, linkLineH, color);
     }
 
     // IME preedit overlay（含 caret）

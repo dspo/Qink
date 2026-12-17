@@ -666,6 +666,7 @@ TerminalFrameOptions TerminalItem::frameOptions() const {
     TerminalFrameOptions options;
     options.cursorBlinkOn = m_cursorBlinkOn;
     options.paddingPx = paddingPx();  // 建帧格原点 = item 左上角 + padding
+    options.devicePixelRatio = devicePixelRatio();
     if (!m_preeditText.isEmpty()) {
         options.preedit.visible = true;
         // 锚定光标头格（光标停在宽字符尾格时块含头格，preedit 从块头起）
@@ -1498,14 +1499,14 @@ void TerminalItem::hoverMoveEvent(QHoverEvent *event) {
     const Qt::KeyboardModifiers mods = event->modifiers();
     const bool tracking = m_snap && m_snap->mouse_tracking;
     if (tracking && !(mods & Qt::ShiftModifier)) {
-        // TUI any-event 跟踪：无按键移动也上报（格原点系，减 padding）
+        // TUI any-event 跟踪：无按键移动也上报（格原点系，减 padding）。
+        // 上报不吞掉链接提示：TUI（如 opencode 开启鼠标模式）里的 URL /
+        // OSC 8 仍保留 hover 下划线反馈（光标手型仍只随 primary/shift）。
         m_session->sendMouse(GHOSTTY_MOUSE_ACTION_MOTION, GHOSTTY_MOUSE_BUTTON_UNKNOWN,
                              mapModifiers(mods), gridDevicePos(event->position()),
                              gridSurfaceSize(), cellPixelSize());
-        clearHover();
-    } else {
-        updateHover(event->position(), mods);
     }
+    updateHover(event->position(), mods);
     event->accept();
 }
 
@@ -2052,10 +2053,6 @@ void TerminalItem::resetView() {
 
 void TerminalItem::updateHover(const QPointF &itemPos, Qt::KeyboardModifiers mods) {
     if (!m_session || !m_snap) {
-        clearHover();
-        return;
-    }
-    if (m_snap->mouse_tracking && !(mods & Qt::ShiftModifier)) {
         clearHover();
         return;
     }

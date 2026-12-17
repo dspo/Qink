@@ -114,12 +114,12 @@ struct KeyInput {
 - `span(col,row)` 返回该链接的分段 runs（row, firstCol, colPastLast）用于画下划线（跨软换行每行一段）。
 
 ### 6.2 Hover
-- 指针移动（非 mouse tracking；或 tracking 时按住 Shift）：记录 `HoverLink{None, Plain{col,row}, Followable{col,row}}`：
+- 指针移动（含 mouse tracking 期间）：记录 `HoverLink{None, Plain{col,row}, Followable{col,row}}`；tracking 时同一移动仍并发上报给 PTY，不吞 TUI 鼠标事件：
   - `primary` = mac `⌘` / 其他 `Ctrl`；`alt` 按住清 hover；`shift` 只在 `is_url_at` 时给 Followable（Shift+点 URL）；
   - `Followable` 才会变 pointer 光标与触发点击；`Plain` 只画下划线（或仅 hover 高亮）。
 - 缓存：`HoverSpanCache` 按软换行行身份（`first_row, row_count, cols, col, row` + 各行 `(id, content_hash)`）做 2-slot LRU；命中零分配/不整屏扫描（性能对齐）。
 - 渲染：1px 下划线（颜色 = run 起始 cell fg，y = 行底−2）；**鼠标指针 `Qt::PointingHandCursor`**（`follows=true` 时），否则 `Qt::IBeamCursor`/默认。
-- 离开/失焦/滚动/输出变化 → 重新计算（或清除）；`mouse_tracking` 时 `hovered` 视为无（不留 hover 下划线）。
+- 离开/失焦/滚动/输出变化 → 重新计算（或清除）。`mouse_tracking` 开启（opencode 等全屏 TUI）时仍保留 hover 下划线：motion 照常上报，仅链接提示由本地面板绘制（否则 TUI 内 URL/OSC 8 完全失去悬停反馈；指针手型仍只在 `Followable` 即 primary/shift 时出现）。
 
 ### 6.3 点击打开（`follow()`）
 - 修饰：`primary`（⌘/Ctrl）或 Shift（Shift 仅对 OSC8/URL，file 引用 Shift 不打开）。

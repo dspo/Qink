@@ -5,7 +5,9 @@
 #include <QIcon>
 #include <QLockFile>
 #include <QQmlApplicationEngine>
+#include <QQuickGraphicsConfiguration>
 #include <QQuickStyle>
+#include <QQuickWindow>
 #include <memory>
 
 #include "LoginShellEnv.h"
@@ -118,6 +120,17 @@ int main(int argc, char *argv[]) {
 
     engine.loadFromModule("Steer", "Main");
     if (engine.rootObjects().isEmpty()) return -1;
+    // 终端自绘 QSG 几何（TerminalFrameNode）在默认 2D 深度缓冲下 z 全为 0，
+    // 同节点内先提交的格子背景会盖住后提交的光标/hover 下划线等叠加层。
+    // 关闭 2D 深度缓冲，场景图按提交顺序画家算法合成（与 render_test 同口径）；
+    // 须在事件循环启动、场景图初始化前设置。
+    for (QObject *rootObj : engine.rootObjects()) {
+        if (auto *win = qobject_cast<QQuickWindow *>(rootObj)) {
+            QQuickGraphicsConfiguration conf = win->graphicsConfiguration();
+            conf.setDepthBufferFor2D(false);
+            win->setGraphicsConfiguration(conf);
+        }
+    }
 
     // 退出前把活动容器布局同步落盘（关窗走 Main.qml onClosing；Cmd+Q 与程序性
     // 退出不经 closing，这里经 qmlTypeId 取回 ShellStore 单例直调兜底。连接放在

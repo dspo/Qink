@@ -1678,6 +1678,171 @@ void runPixelTests(GlyphAtlas *atlas, const QString &cwd, int requestedDpr) {
         }
     }
 
+    stageRunning = "Stage H（URL hover 下划线）";
+    // ---- Stage H：纯文本 URL hover 下划线（跨色段 / DPR 逻辑 1px）----
+    {
+        bool ok = true;
+        TerminalItem *item = spawnStageItem(harness,
+            "printf '  \\033[33mhttp://127.0.0.1\\033[0m\\033[32m:8080\\033[0m\\n'; cat", cwd, &ok);
+        if (!ok || !item)
+            return;
+        check(waitForRowText(item->session(), QStringLiteral("http://127.0.0.1:8080")),
+              "像素：hover URL 文本落屏");
+        {
+            QElapsedTimer settle;
+            settle.start();
+            while (settle.elapsed() < 250) {
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                QThread::msleep(5);
+            }
+        }
+        harness.renderFrame(); // polishItems：让 item 持有当前快照（hover 依赖 m_snap）
+        TerminalFrameData hFrame;
+        check(buildFrameForSession(item->session(), item->glyphAtlas(), &hFrame),
+              "像素：hover 帧构建");
+        const float cw = cellW(hFrame);
+        const float ch = cellH(hFrame);
+        const qreal dpr = harness.window->effectiveDevicePixelRatio();
+        const qreal pad = item->padding() * dpr;
+        const QPointF pos(item->padding() + 8.5 * cw / dpr,
+                          item->padding() + 0.5 * ch / dpr);
+        QHoverEvent hover(QEvent::HoverMove, pos, pos, pos, Qt::NoModifier);
+        QCoreApplication::sendEvent(item, &hover);
+        {
+            QElapsedTimer settle;
+            settle.start();
+            while (settle.elapsed() < 150) {
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                QThread::msleep(5);
+            }
+        }
+        const TerminalFrameOptions fo = item->frameOptions();
+        check(fo.hoverLinks.size() == 1
+                  && fo.hoverLinks[0].row == 0 && fo.hoverLinks[0].startCol == 2
+                  && fo.hoverLinks[0].endCol == 23,
+              "像素：hoverLinks 生成（row0 col2..23）",
+              QStringLiteral("n=%1").arg(fo.hoverLinks.size()));
+        const QImage hGrab = snap("hover");
+        if (!hGrab.isNull() && !fo.hoverLinks.isEmpty()) {
+            const TerminalFrameOptions::HoverLink &hl = fo.hoverLinks[0];
+            const qreal lineH = qMax<qreal>(1.0, dpr);
+            const qreal lineTop = pad + qreal(hl.row + 1) * ch - 2.0 * lineH;
+            const int yTop = int(lineTop + 0.01);
+            const int yLast = int(lineTop + lineH - 0.01);
+            const int yAbove = int(lineTop - 2.0);
+            const int yBelow = int(lineTop + lineH + 1.0);
+            const int x0 = int(pad + qreal(hl.startCol) * cw);
+            const int x1 = int(pad + qreal(hl.endCol) * cw);
+            int topColored = 0;
+            int lastColored = 0;
+            int aboveColored = 0;
+            int belowColored = 0;
+            for (int xx = x0; xx < x1; ++xx) {
+                if (colorNear(hGrab.pixelColor(xx, yTop), hl.color, 24))
+                    ++topColored;
+                if (colorNear(hGrab.pixelColor(xx, yLast), hl.color, 24))
+                    ++lastColored;
+                if (colorNear(hGrab.pixelColor(xx, yAbove), hl.color, 24))
+                    ++aboveColored;
+                if (colorNear(hGrab.pixelColor(xx, yBelow), hl.color, 24))
+                    ++belowColored;
+            }
+            const int span = x1 - x0;
+            check(topColored > span / 2 && lastColored > span / 2,
+                  "像素：hover 下划线按逻辑 1px 着色（DPR 厚度）",
+                  QStringLiteral("dpr=%1 lineH=%2 top=%3 last=%4 span=%5 color=%6")
+                      .arg(dpr).arg(lineH).arg(topColored).arg(lastColored).arg(span)
+                      .arg(hl.color.name()));
+            check(aboveColored < span / 4 && belowColored < span / 4,
+                  "像素：hover 下划线仅占底缘 1 逻辑 px",
+                  QStringLiteral("above=%1 below=%2 span=%3")
+                      .arg(aboveColored).arg(belowColored).arg(span));
+        }
+    }
+
+    stageRunning = "Stage H2（mouse tracking 下保留 hover 下划线）";
+    // ---- Stage H2：TUI 开启 mouse tracking 时 hover 下划线/手型仍可用 ----
+    {
+        bool ok = true;
+        TerminalItem *item = spawnStageItem(harness,
+            "printf '\\033[?1000h\\033[?1003h  http://127.0.0.1:8080\\n'; cat", cwd, &ok);
+        if (!ok || !item)
+            return;
+        check(waitForRowText(item->session(), QStringLiteral("http://127.0.0.1:8080")),
+              "像素：tracking URL 文本落屏");
+        bool trackingSeen = false;
+        {
+            QElapsedTimer wait;
+            wait.start();
+            while (wait.elapsed() < 600) {
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                if (const auto tsTrack = item->session()->snapshot())
+                    trackingSeen = tsTrack->mouse_tracking;
+                QThread::msleep(5);
+            }
+        }
+        check(trackingSeen, "像素：mouse tracking 夹具生效（?1000h+?1003h）");
+        harness.renderFrame();
+        TerminalFrameData tFrame;
+        check(buildFrameForSession(item->session(), item->glyphAtlas(), &tFrame),
+              "像素：tracking 帧构建");
+        const float cw = cellW(tFrame);
+        const float ch = cellH(tFrame);
+        const qreal dpr = harness.window->effectiveDevicePixelRatio();
+        const QPointF pos(item->padding() + 8.5 * cw / dpr,
+                          item->padding() + 0.5 * ch / dpr);
+        QHoverEvent hover(QEvent::HoverMove, pos, pos, pos, Qt::NoModifier);
+        QCoreApplication::sendEvent(item, &hover);
+        {
+            QElapsedTimer settle;
+            settle.start();
+            while (settle.elapsed() < 120) {
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                QThread::msleep(5);
+            }
+        }
+        check(!item->frameOptions().hoverLinks.isEmpty(),
+              "像素：mouse tracking 下 hoverLinks 仍生成");
+        check(item->cursor().shape() != Qt::PointingHandCursor,
+              "像素：mouse tracking 普通 hover 不换手型");
+        QHoverEvent hoverPrimary(QEvent::HoverMove, pos, pos, pos, Qt::ControlModifier);
+        QCoreApplication::sendEvent(item, &hoverPrimary);
+        check(item->cursor().shape() == Qt::PointingHandCursor,
+              "像素：mouse tracking + primary hover → 手型指针");
+    }
+
+    stageRunning = "Stage I（光标左移到已有字形格）";
+    // ---- Stage I：光标停在已有字形格（echo '' + BS；关联真窗叠加层可见性）----
+    {
+        bool ok = true;
+        TerminalItem *item = spawnStageItem(harness,
+            "printf 'echo \\047\\047\\b'; cat", cwd, &ok);
+        if (!ok || !item)
+            return;
+        TerminalFrameData curFrame;
+        const bool settled = waitForFrameCondition(item->session(), item->glyphAtlas(),
+            [](const TerminalFrameData &f) {
+                return f.cursor.visible && f.cursor.inViewport
+                    && f.cursor.style == GHOSTTY_TERMINAL_CURSOR_STYLE_BAR
+                    && f.cursor.x == 6 && f.cursor.y == 0;
+            }, &curFrame);
+        check(settled, "像素：光标左移到 col6 已有字形格（vt → 帧）");
+        if (settled) {
+            const QImage grab = snap("cursor-left");
+            if (!grab.isNull()) {
+                const float cw = cellW(curFrame);
+                const float ch = cellH(curFrame);
+                const int pad =
+                    int(item->padding() * harness.window->effectiveDevicePixelRatio());
+                const QColor bar = grab.pixelColor(pad + int(6 * cw) + 1, pad + int(ch / 2));
+                check(colorNear(bar, curFrame.cursorColor), "像素：左移后光标竖条仍可见",
+                      QStringLiteral("读回 %1 vs 光标 %2 (style %3)")
+                          .arg(bar.name(), curFrame.cursorColor.name())
+                          .arg(int(curFrame.cursor.style)));
+            }
+        }
+    }
+
     stageRunning = "Stage D（CJK 宽字符）";
     // ---- Stage D：CJK 宽字符 ----
     {

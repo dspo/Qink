@@ -4,6 +4,7 @@
 #include <QClipboard>
 #include <QKeyEvent>
 #include <QMouseEvent>
+#include <QQuickGraphicsConfiguration>
 #include <algorithm>
 
 #include "TerminalItem.h"
@@ -27,6 +28,11 @@ namespace SteerSelfTest {
 int runTerminalSheet(QQuickWindow *window, QQuickItem *selfTest) {
     const bool softwareExpected =
         window->rendererInterface()->graphicsApi() == QSGRendererInterface::GraphicsApi::Software;
+    // 终端叠加层（光标 / hover 下划线 / marks）在 TerminalFrameNode 内按提交
+    // 顺序画家算法合成；正式主窗必须关闭 2D 深度缓冲，否则格子背景盖住后提交
+    // 的叠加层（渲染像素腿 render_test 的独立 harness 也显式关同项）。
+    check(!window->graphicsConfiguration().isDepthBufferEnabledFor2D(),
+          "TS0：主窗 2D 深度缓冲关闭（终端叠加层按提交顺序合成）");
     auto bodyOf = [&](const QString &id) {
         return findSheetBody(window, QStringLiteral("terminalSheet"), id);
     };
@@ -580,6 +586,7 @@ int runTerminalSheet(QQuickWindow *window, QQuickItem *selfTest) {
                     "printf '\\033[c'\n"
                     "printf '\\033]133;A\\007$ \\033]133;C\\007\\ncmd-out\\n\\033]133;D;0\\007'\n"
                     "printf '\\033]8;;https://example.com\\007link\\033]8;;\\007\\n'\n"
+                    "printf 'https://localhost:8080/\\n'\n"
                     "while :; do sleep 3600; done\n");
                 f.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner |
                                  QFile::ExeGroup | QFile::ExeOther);
@@ -742,6 +749,65 @@ int runTerminalSheet(QQuickWindow *window, QQuickItem *selfTest) {
                 pump(100);
                 check(!featItem->property("osc8DialogOpen").toBool(),
                       "交互探针：取消 OSC 8 确认框");
+            }
+
+            // 纯文本 URL hover：命中 span → hoverLinks 覆盖该格；普通 hover
+            // 仅下划线不换手型，primary 按住才变 PointingHandCursor。
+            {
+                const QString needle = QStringLiteral("https://localhost:8080/");
+                std::optional<QPoint> urlCell;
+                const bool urlReady = waitUntil(
+                    [&] {
+                        auto snap = ts->snapshot();
+                        if (!snap) return false;
+                        for (size_t r = 0; r < snap->screen_rows.size(); ++r) {
+                            const auto &row = snap->screen_rows[r];
+                            if (!row) continue;
+                            const QString txt = QString::fromStdString(row->trimmedText());
+                            const qsizetype col = txt.indexOf(needle);
+                            if (col >= 0) {
+                                urlCell = QPoint(static_cast<int>(col) + 3, static_cast<int>(r));
+                                return true;
+                            }
+                        }
+                        return false;
+                    },
+                    5000);
+                check(urlReady, "交互探针：URL 文本落屏");
+                pump(200);
+                if (urlCell) {
+                    const qreal dpr =
+                        window->effectiveDevicePixelRatio() > 0
+                            ? window->effectiveDevicePixelRatio()
+                            : 1.0;
+                    const qreal cw = static_cast<qreal>(featItem->cellWidth()) / dpr;
+                    const qreal ch = static_cast<qreal>(featItem->cellHeight()) / dpr;
+                    const QPointF pos(featItem->padding() + (urlCell->x() + 0.5) * cw,
+                                      featItem->padding() + (urlCell->y() + 0.5) * ch);
+                    QHoverEvent hover(QEvent::HoverMove, pos, pos, pos, Qt::NoModifier);
+                    QCoreApplication::sendEvent(featItem, &hover);
+                    pump(120);
+                    const TerminalFrameOptions fo = featItem->frameOptions();
+                    bool covered = false;
+                    for (const auto &hl : fo.hoverLinks)
+                        if (static_cast<int>(hl.row) == urlCell->y() &&
+                            static_cast<int>(hl.startCol) <= urlCell->x() &&
+                            static_cast<int>(hl.endCol) > urlCell->x())
+                            covered = true;
+                    check(covered, QStringLiteral("交互探针：URL hover → hoverLinks 覆盖 (%1)")
+                                       .arg(fo.hoverLinks.size()));
+                    check(featItem->cursor().shape() != Qt::PointingHandCursor,
+                          "交互探针：URL 普通 hover 不换手型（仅下划线）");
+                    QHoverEvent hoverMod(QEvent::HoverMove, pos, pos, pos, Qt::ControlModifier);
+                    QCoreApplication::sendEvent(featItem, &hoverMod);
+                    pump(80);
+                    check(featItem->cursor().shape() == Qt::PointingHandCursor,
+                          "交互探针：URL + primary hover → 手型指针");
+                    QHoverEvent leave(QEvent::HoverLeave, QPointF(-10, -10), QPointF(-10, -10),
+                                      QPointF(-10, -10), Qt::NoModifier);
+                    QCoreApplication::sendEvent(featItem, &leave);
+                    pump(60);
+                }
             }
 
             // 右键菜单（非 tracking）→ QML StyledMenu 弹出（无 Qt Widgets）

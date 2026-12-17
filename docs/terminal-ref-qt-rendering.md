@@ -66,11 +66,13 @@ wake（worker 线程 → Qt queued）/ 闪烁定时器 / resize / DPR / theme / 
 
 1. **选区**：来自 `cell.selected` / `bg_span.selected`（已有渲染路径；颜色用 `selection_alpha`，dark 0.25 / light 0.20 对齐 opencode）。
 2. **Find 高亮**（`snapshot.find.hits`）：非选中命中 `accent` alpha 0.28，选中命中 0.5；矩形按 `hit.start..=end` 列宽（宽字符按 cell width）；在字形之下（背景之上）。
-3. **Hovered link 下划线**：`links.rs` 的 span（run: row, firstCol, colPastLast）→ 每 run 一条 1px 线，颜色 = 该 run 起始 cell 的前景色，y = 行底 − 2；跨软换行每行分段；`mouse_tracking` 时不显示（见 input-ui ref）。
+3. **Hovered link 下划线**：`links.rs` 的 span（run: row, firstCol, colPastLast）→ 每 run 一条 1 逻辑像素线（设备像素 = DPR；Retina 下半物理像素线会淡到不可见），颜色 = 该 run 起始 cell 的前景色，y = 行底 − 2 逻辑像素；跨软换行每行分段；`mouse_tracking` 期间仍显示（见 input-ui ref）。
 4. **Marks 圆点**（`snapshot.marks`）：左侧边距（`PAD_X` 外）6px 直径圆点（`(PAD_X-6)/2` 居中），颜色 `success`(exit 0) / `danger`(exit≠0) / `muted`(未知)。v1 只画圆点；tooltip / `Accessible.name/help` 文案（耗时 `340 ms` / `2.4 s` / `3 min 5 s`）helper 已实现并有单测，交互接线列为后续增强。
 5. **光标**：见 §6。
 6. **IME preedit**：背景擦除 + 字形 + 下划线 + **caret**（输入法 `preeditCursor` 位置，1px 竖线，颜色 cursor_color）；preedit 不进 VT 状态；现有 compositing guard 保持。
 7. **光标/滚动条**（QML/QSG 叠加层）：滚动条见 §7。
+
+> 真窗 2D 深度：`TerminalFrameNode` 自绘几何的顶点 z 恒为 0；Qt Quick 默认开启的 2D 深度缓冲会让先提交的格子背景盖住后提交的光标 / hover 下划线 / marks 等叠加层。正式主窗必须在建场景图前经 `QQuickGraphicsConfiguration::setDepthBufferFor2D(false)` 关闭（`main.cpp` 装载 Main 后逐 QQuickWindow root 设置，与 `render_test` harness 同口径）；关闭后按提交顺序画家算法合成。
 
 > 说明：opencode 的 quote bar（选区引用按钮）属其 composer 产品交互，本期不搬（D3/UI 差距清单 J）。
 
