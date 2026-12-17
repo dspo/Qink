@@ -35,7 +35,7 @@ public:
         fmt.setFontUnderline(true);
         QList<QInputMethodEvent::Attribute> attrs;
         attrs.append(QInputMethodEvent::Attribute(
-            QInputMethodEvent::TextFormat, 0, preeditText.length(), QVariant(fmt)));
+            QInputMethodEvent::TextFormat, 0, static_cast<int>(preeditText.length()), QVariant(fmt)));
         QInputMethodEvent event(preeditText, attrs);
         QCoreApplication::sendEvent(item, &event);
         return event.isAccepted();

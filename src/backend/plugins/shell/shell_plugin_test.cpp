@@ -339,7 +339,7 @@ int main(int argc, char **argv)
               QStringLiteral("stop → exited(0)"));
         check(plugin.instance(QStringLiteral("s")) == a,
               QStringLiteral("退出后 instance 仍是同一句柄"));
-        const int exitsBefore = srec->exits.size();
+        const int exitsBefore = static_cast<int>(srec->exits.size());
         a->send(QStringLiteral("again"));
         check(waitUntil([&] { return srec->msgs.contains(QStringLiteral("again")); })
                   && srec->exits.size() == exitsBefore,
@@ -400,7 +400,7 @@ int main(int argc, char **argv)
               QStringLiteral("就绪前排队的 send 就绪后到达"));
         check(waitUntil([&] { return rec->bytes.contains(bin); }),
               QStringLiteral("sendBytes 含非 UTF-8 字节 → bytesReceived 逐字节相等"));
-        const int bi = rec->bytes.indexOf(bin);
+        const int bi = static_cast<int>(rec->bytes.indexOf(bin));
         check(bi == 0 && rec->msgs.size() == 2 && rec->msgs.at(bi) == QString::fromUtf8(bin),
               QStringLiteral("bytes 先发、text 后发（text = UTF-8 视图）"));
     }
@@ -531,10 +531,10 @@ int main(int argc, char **argv)
               QStringLiteral("等待期间夹具补发的在途帧投给本频道（不再「不投给任何句柄」）"));
         check(waitUntil([&] { return closing.isNull(); }),
               QStringLiteral("命令式建的频道 close 后 deleteLater"));
-        const int procMsgs = rec->msgs.size();
-        const int procBytes = rec->bytes.size();
-        const int otherMsgs = orr->msgs.size();
-        const int otherBytes = orr->bytes.size();
+        const int procMsgs = static_cast<int>(rec->msgs.size());
+        const int procBytes = static_cast<int>(rec->bytes.size());
+        const int otherMsgs = static_cast<int>(orr->msgs.size());
+        const int otherBytes = static_cast<int>(orr->bytes.size());
         pump(400);
         check(rec->msgs.size() == procMsgs && rec->bytes.size() == procBytes
                   && orr->msgs.size() == otherMsgs && orr->bytes.size() == otherBytes,
@@ -627,7 +627,7 @@ int main(int argc, char **argv)
         check(waitUntil([&] { return ncr->exits.size() == 1; }) && ncr->exits.last() == 0
                   && nrec->exits.size() == 1 && !nc->established(),
               QStringLiteral("stop → exited(0) 传播到频道、established=false"));
-        const int startFailsBefore = nrec->startFails.size();
+        const int startFailsBefore = static_cast<int>(nrec->startFails.size());
         nc->close();
         pump(300);
         check(ncr->closed == 1 && !n->running() && nrec->exits.size() == 1
@@ -1061,7 +1061,7 @@ int main(int argc, char **argv)
 
         // (b) address 非活频道 → 丢弃；不带 address + 自定义名（非 steer. 前缀）→ 照发且
         //     无 address 键、可选键全缺省；顺序屏障：后面跟一条有效事件，只有它到达
-        const int n1 = busEvents.size();
+        const int n1 = static_cast<int>(busEvents.size());
         sendCtlHost(QVariantMap{
             {QStringLiteral("op"), QStringLiteral("event")},
             {QStringLiteral("address"), QStringLiteral("no-such-channel")},
@@ -1083,7 +1083,7 @@ int main(int argc, char **argv)
               QStringLiteral("address 非活频道 → 丢弃；不带 address + 自定义名照发（无 address 键、可选键缺省）"));
 
         // (c) 空串 address 视同缺省（信封无 address 键）
-        const int n2 = busEvents.size();
+        const int n2 = static_cast<int>(busEvents.size());
         sendCtlHost(QVariantMap{
             {QStringLiteral("op"), QStringLiteral("event")},
             {QStringLiteral("address"), QString()},
@@ -1095,7 +1095,7 @@ int main(int argc, char **argv)
               QStringLiteral("address 空串视同缺省 → 信封无 address 键"));
 
         // (d) 缺 name / 空串 name / 非串 name → 丢弃（后跟有效事件做顺序屏障）
-        const int n3 = busEvents.size();
+        const int n3 = static_cast<int>(busEvents.size());
         sendCtlHost(QVariantMap{{QStringLiteral("op"), QStringLiteral("event")},
                                 {QStringLiteral("address"), addr},
                                 {QStringLiteral("summary"), QStringLiteral("no name")}});
@@ -1110,7 +1110,7 @@ int main(int argc, char **argv)
               QStringLiteral("缺 name / 空串 name / 非串 name → 丢弃（只有后续有效事件到达）"));
 
         // (e) summary 非字符串 / data 非 map → 忽略该键（事件照发）
-        const int n4 = busEvents.size();
+        const int n4 = static_cast<int>(busEvents.size());
         sendCtlHost(QVariantMap{{QStringLiteral("op"), QStringLiteral("event")},
                                 {QStringLiteral("name"), QStringLiteral("my.bad-fields")},
                                 {QStringLiteral("summary"), 5},
@@ -1123,7 +1123,7 @@ int main(int argc, char **argv)
 
         // (f) 无总线（未注入）→ 告警丢弃；以 /host echo 作顺序屏障确认该行已被处理
         plugin.setEventBus(nullptr);
-        const int n5 = busEvents.size();
+        const int n5 = static_cast<int>(busEvents.size());
         sendCtlHost(QVariantMap{{QStringLiteral("op"), QStringLiteral("event")},
                                 {QStringLiteral("name"), QStringLiteral("steer.workCompleted")}});
         sendCtlHost(QVariantMap{{QStringLiteral("op"), QStringLiteral("echo")},

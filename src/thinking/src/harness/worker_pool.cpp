@@ -48,8 +48,8 @@ void WorkerPool::Stop() {
 std::size_t WorkerPool::IndexFor(std::string_view session_id) const {
     // FNV-1a 64：实现无关的稳定哈希（std::hash<string> 不保证跨实现/跨版本稳定）。
     std::uint64_t h = 14695981039346656037ULL;
-    for (const unsigned char c : session_id) {
-        h ^= c;
+    for (const char ch : session_id) {
+        h ^= static_cast<unsigned char>(ch);
         h *= 1099511628211ULL;
     }
     return static_cast<std::size_t>(h % workers_.size());

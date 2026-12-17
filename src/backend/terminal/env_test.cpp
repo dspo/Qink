@@ -173,7 +173,7 @@ private:
     void driveQuery(TerminalSession *s, int settleMs,
                     const std::function<void(const QString &)> &onReady)
     {
-        connect(s, &TerminalSession::started, this, [this, s, settleMs, onReady] {
+        connect(s, &TerminalSession::started, this, [s, onReady] {
             Pty *p = s->findChild<Pty *>();
             QTimer::singleShot(200, s, [p] {
                 if (p)
@@ -340,7 +340,7 @@ private:
             s->terminate(500);
         });
         s->start(QStringLiteral("/bin/sh"), m_cwd, {}, 80, 24);
-        connect(s, &TerminalSession::exited, this, [this, s](int) {
+        connect(s, &TerminalSession::exited, this, [s](int) {
             qunsetenv("STEER_PI_NO_LOGIN_ENV");
             s->deleteLater();
         });

@@ -537,7 +537,7 @@ private:
             }
         };
         auto *poll = new QTimer(s);
-        connect(poll, &QTimer::timeout, this, [this, s, poll, snapshotOk] {
+        connect(poll, &QTimer::timeout, this, [this, s, snapshotOk] {
             if (m_phaseDone)
                 return;
             if (m_stepPending == -1) {

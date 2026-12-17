@@ -213,7 +213,7 @@ QVariantList loadContainers(const QString &root,
             QString firstTitle;
             walkV1Sheets(layoutFile.value("root").toObject(), v1Sheets, &firstTitle,
                          layoutFile.value("sheets").toObject());
-            sheetCount = v1Sheets.size();
+            sheetCount = static_cast<int>(v1Sheets.size());
             panelsJson = QString::fromUtf8(
                 QJsonDocument(QJsonArray::fromStringList(v1Sheets)).toJson(QJsonDocument::Compact));
             // 激活态在 payload.active（nid → 下标）里，这里只取任一值作侧栏展示，
@@ -228,12 +228,12 @@ QVariantList loadContainers(const QString &root,
             const QJsonObject center = layoutFile.value("layout").toObject()
                                            .value("center").toObject();
             const QJsonArray panels = center.value("panels").toArray();
-            sheetCount = panels.size();
+            sheetCount = static_cast<int>(panels.size());
             panelsJson = QString::fromUtf8(QJsonDocument(panels).toJson(QJsonDocument::Compact));
             activeIndex = center.value("activeIndex").toInt();
         } else {
             const QJsonArray sheetOrder = c.value("sheetOrder").toArray();
-            sheetCount = sheetOrder.size();
+            sheetCount = static_cast<int>(sheetOrder.size());
             panelsJson = QString::fromUtf8(
                 QJsonDocument(sheetOrder).toJson(QJsonDocument::Compact));
         }
@@ -261,7 +261,7 @@ void runAsync(Workspaces *target, Compute compute, Deliver deliver)
 {
     QThreadPool::globalInstance()->start([target, compute, deliver]() {
         auto result = compute();
-        QMetaObject::invokeMethod(target, [target, deliver, result = std::move(result)]() {
+        QMetaObject::invokeMethod(target, [deliver, result = std::move(result)]() {
             deliver(result);
         }, Qt::QueuedConnection);
     });

@@ -487,8 +487,8 @@ bool buildTerminalFrame(GhosttyRenderState state, GlyphAtlas *atlas,
             bool wide = false;
             const qsizetype charLen = preeditClusterLength(text, i, &wide);
             const QString cluster = text.mid(i, charLen);
-            const int cells = wide ? 2 : 1;
-            if (px + cells > out->cols) {
+            const int cellWidth = wide ? 2 : 1;
+            if (px + cellWidth > out->cols) {
                 // 折行（行尾放不下）
                 px = 0;
                 ++py;
@@ -497,7 +497,7 @@ bool buildTerminalFrame(GhosttyRenderState state, GlyphAtlas *atlas,
             }
             const float qx = padX + float(px) * cw;
             const float qy = padY + float(py) * ch;
-            const float qCellsW = float(cells) * cw;
+            const float qCellsW = float(cellWidth) * cw;
 
             // 底：整块擦成默认背景（preedit 是 overlay，压住底下格子）。
             // 注意实例顺序：bg 趟不透明、后画者胜——字形实例的 bg 也填擦除
@@ -546,7 +546,7 @@ bool buildTerminalFrame(GhosttyRenderState state, GlyphAtlas *atlas,
             underline.bg[3] = 1.0f;
             out->instances.append(underline);
 
-            px += cells;
+            px += cellWidth;
             i += charLen;
         }
     }

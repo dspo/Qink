@@ -128,7 +128,7 @@ QString cwdTitleFromPath(const QString &path)
     }
     while (local.size() > 1 && local.endsWith(QLatin1Char('/')))
         local.chop(1);
-    const int slash = local.lastIndexOf(QLatin1Char('/'));
+    const qsizetype slash = local.lastIndexOf(QLatin1Char('/'));
     const QString name = slash >= 0 ? local.mid(slash + 1) : local;
     return name.isEmpty() ? local : name;
 }
@@ -799,6 +799,7 @@ void TerminalSession::selectionDrag(int col, int row, qint64 timeMs,
                                     const QPointF &posPx, qreal surfaceWidthPx,
                                     qreal surfaceHeightPx)
 {
+    Q_UNUSED(surfaceWidthPx);
     if (!m_terminal)
         return;
     ensureSelectionGesture();

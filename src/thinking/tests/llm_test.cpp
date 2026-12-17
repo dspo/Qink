@@ -102,19 +102,19 @@ int main() {
     Check(sticky.size() == bulk.size(), "sse.sticky_packet_equiv");
 
     // 文本响应 → 统一事件序列
-    auto evs = Adapt(bulk);
-    std::string text;
+    auto textEvs = Adapt(bulk);
+    std::string textBody;
     bool has_start = false, has_done = false;
     int64_t in_tok = 0, out_tok = 0;
     std::string stop;
-    for (const auto& e : evs) {
+    for (const auto& e : textEvs) {
         if (e.type == StreamEventType::MessageStart) { has_start = true; in_tok = e.inputTokens; }
-        if (e.type == StreamEventType::TextDelta) text += e.text;
+        if (e.type == StreamEventType::TextDelta) textBody += e.text;
         if (e.type == StreamEventType::Usage) { out_tok = e.outputTokens; stop = e.stopReason; }
         if (e.type == StreamEventType::Done) has_done = true;
     }
     Check(has_start && in_tok == 25, "anthropic.text_message_start");
-    Check(text == "Hello world", "anthropic.text_delta_concat");
+    Check(textBody == "Hello world", "anthropic.text_delta_concat");
     Check(out_tok == 12 && stop == "end_turn", "anthropic.text_usage_stop");
     Check(has_done, "anthropic.text_done");
 

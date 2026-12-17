@@ -1405,6 +1405,7 @@ void checkGridMath(const TerminalItem *item, qreal dpr, const char *name)
 
 void runPixelTests(GlyphAtlas *atlas, const QString &cwd, int requestedDpr)
 {
+    Q_UNUSED(atlas);
     GlHarness harness;
     if (!harness.create(QSize(360, 240))) {
         ++g_failures;

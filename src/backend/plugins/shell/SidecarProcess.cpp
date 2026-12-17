@@ -321,7 +321,7 @@ void SidecarProcess::cancelQueuedChannelOpen(const QString &address)
 {
     m_runtime->removeQueuedFrames([this, &address](const QByteArray &wrapped) {
         const QByteArray body = m_runtime->unwrapFrame(wrapped);
-        const int sp = body.indexOf(' ');
+        const qsizetype sp = body.indexOf(' ');
         if (sp < 0 || body.left(sp) != QByteArrayLiteral(kHostRoute))
             return false;
         const QJsonObject o = QJsonDocument::fromJson(body.mid(sp + 1)).object();
@@ -502,7 +502,7 @@ void SidecarProcess::onPendingFramesDropped(const QList<QByteArray> &frames)
     bool own = false;
     for (const QByteArray &wrapped : frames) {
         const QByteArray body = m_runtime->unwrapFrame(wrapped);
-        const int sp = body.indexOf(' ');
+        const qsizetype sp = body.indexOf(' ');
         const QString address = sp < 0 ? QString() : QString::fromUtf8(body.left(sp));
         if (address.isEmpty()) {
             own = true;

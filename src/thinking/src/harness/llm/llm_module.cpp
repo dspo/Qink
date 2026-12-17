@@ -533,17 +533,17 @@ void LlmStream::FinishOnCurl(CURLcode code, long http_code) {
     TransportResult r;
     r.code = code;
     r.http_status = http_code > 0 ? static_cast<int>(http_code) : 0;
-    std::string body;
+    std::string bodyPreview;
     std::string redirect_to;
     {
         std::scoped_lock lk(mu);
-        body = raw_body.substr(0, 512);
+        bodyPreview = raw_body.substr(0, 512);
         redirect_to = location;
     }
     if (r.http_status >= 300) {
         // I7：3xx 也归 HTTP 错误——不跟随重定向后响应体是 HTML，绝不能流进 SSE 解析变成「截断、可重试」。
         r.error_type = "http";
-        r.error = "HTTP " + std::to_string(r.http_status) + ": " + body;
+        r.error = "HTTP " + std::to_string(r.http_status) + ": " + bodyPreview;
         {
             // 结构化错误体（JS 解析 provider 业务码）：仅错误响应按需取数（成功 SSE 不拷贝 2KiB）。
             std::scoped_lock lk(mu);
@@ -721,7 +721,7 @@ JSValue LlmChat(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
         JS_ToInt32(ctx, &len, lenv);
         JS_FreeValue(ctx, lenv);
         for (int i = 0; i < len; i++) {
-            JSValue item = JS_GetPropertyUint32(ctx, harr, i);
+            JSValue item = JS_GetPropertyUint32(ctx, harr, static_cast<uint32_t>(i));
             std::string h = Stringify(ctx, item);
             JS_FreeValue(ctx, item);
             if (h.find_first_of("\r\n") != std::string::npos) {

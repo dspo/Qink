@@ -273,7 +273,7 @@ int main() {
         std::atomic<int> digests{0};
         SinkLog per_session[kSessions];
         std::vector<SessionHandle*> hs;
-        for (int i = 0; i < kSessions; ++i) {
+        for (std::size_t i = 0; i < static_cast<std::size_t>(kSessions); ++i) {
             SessionHandle* h =
                 e.StartSession(kInteractiveEntry, "multi" + std::to_string(i), {},
                                {[&, i](std::string_view t, std::string_view p) {
@@ -284,7 +284,7 @@ int main() {
         }
         {
             std::vector<std::thread> ts;
-            for (int i = 0; i < kSessions; ++i) {
+            for (std::size_t i = 0; i < static_cast<std::size_t>(kSessions); ++i) {
                 ts.emplace_back([&, i] {
                     for (int j = 0; j < kCommands; ++j) {
                         hs[i]->PostCommand(std::string(R"({"cmd":"steer","text":"s)") +
@@ -295,7 +295,7 @@ int main() {
             }
             for (auto& t : ts) t.join();
         }
-        for (int i = 0; i < kSessions; ++i) {
+        for (std::size_t i = 0; i < static_cast<std::size_t>(kSessions); ++i) {
             if (hs[i] != nullptr) {
                 Check(hs[i]->Wait(std::chrono::seconds(10)), "multi.session_settled");
                 Check(per_session[i].WaitFor("digest", 1, std::chrono::seconds(5)),

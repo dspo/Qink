@@ -395,8 +395,8 @@ QVariantMap GitService::search(const QString &root, const QString &query, bool r
     const QStringList lines = res["stdout"].toString().split(QLatin1Char('\n'), Qt::SkipEmptyParts);
     for (const auto &line : lines) {
         // path:line:text（path 不含冒号；text 可含冒号，取前两个冒号分割）
-        const int c1 = line.indexOf(QLatin1Char(':'));
-        const int c2 = line.indexOf(QLatin1Char(':'), c1 + 1);
+        const qsizetype c1 = line.indexOf(QLatin1Char(':'));
+        const qsizetype c2 = line.indexOf(QLatin1Char(':'), c1 + 1);
         if (c1 <= 0 || c2 <= c1)
             continue;
         if (matches.size() >= cap) {
@@ -481,7 +481,7 @@ QVariantMap GitService::replace(const QString &root, const QString &query, const
             }
             newText.replace(re, replacement);
         } else {
-            count = text.count(query, cs);
+            count = static_cast<int>(text.count(query, cs));
             newText.replace(query, replacement, cs);
         }
         if (count == 0)

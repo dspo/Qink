@@ -352,7 +352,7 @@ void ThinkingLink::open(const QString &sessionId, const QString &workspaceRoot) 
     const QString sessionsDir = QFileInfo(slotPtr->jsonlPath).absolutePath();
     if (!QDir().mkpath(sessionsDir)) {
         slotPtr->failed = true;
-        emit event(QStringLiteral("link_error"),
+        emit sessionEvent(QStringLiteral("link_error"),
                    QVariantMap{{"message",
                                 QStringLiteral("sessions dir create failed: %1")
                                     .arg(sessionsDir)}});
@@ -375,7 +375,7 @@ void ThinkingLink::emitSnapshot(const QString &sessionId, const QString &jsonlPa
         const QByteArray raw = f.readAll();
         const auto rows = steer::thinking::SnapshotEntriesOf(
             std::string(raw.constData(), static_cast<std::size_t>(raw.size())));
-        entries.reserve(rows.size());
+        entries.reserve(static_cast<qsizetype>(rows.size()));
         for (const auto &row : rows) {
             const QJsonDocument doc = QJsonDocument::fromJson(
                 QByteArray::fromRawData(row.line.data(), static_cast<qsizetype>(row.line.size())));
@@ -408,7 +408,7 @@ void ThinkingLink::startSession(SessionSlot &slot) {
     if (!m_engine) return;
     const std::string entry = m_engine->entry_path();
     if (entry.empty() || !QFile::exists(QString::fromStdString(entry))) {
-        emit event(QStringLiteral("link_error"),
+        emit sessionEvent(QStringLiteral("link_error"),
                    QVariantMap{{"message",
                                 QStringLiteral("thinking entry not found: %1")
                                     .arg(QString::fromStdString(entry))}});
@@ -465,7 +465,7 @@ void ThinkingLink::startSession(SessionSlot &slot) {
 
     slot.handle = m_engine->StartEntry(config, options);
     if (slot.handle == nullptr) {
-        emit event(QStringLiteral("link_error"),
+        emit sessionEvent(QStringLiteral("link_error"),
                    QVariantMap{{"message",
                                 QStringLiteral("StartEntry failed (entry: %1)")
                                     .arg(QString::fromStdString(entry))}});
@@ -508,14 +508,14 @@ void ThinkingLink::drainFrame() {
                 continue;
             }
             if (active)
-                emit event(type, payloadToVariant(e.payload));
+                emit sessionEvent(type, payloadToVariant(e.payload));
             // 非活跃槽位：状态已静默应用（busy/unread），事件不外发——落盘 JSONL
             // 权威，重绑定走快照（方案 §7 背压同源语义，头文件「多活会话」节）。
         }
         const quint64 dropped = slot.frame.dropped();
         if (active && dropped != slot.droppedReported) {
             // 背压计数告警（方案 §7）：增量一次性透出，UI 断档走 snapshot resync。
-            emit event(QStringLiteral("backpressure"),
+            emit sessionEvent(QStringLiteral("backpressure"),
                        QVariantMap{{"dropped",
                                     static_cast<qint64>(dropped - slot.droppedReported)},
                                    {"total", static_cast<qint64>(dropped)}});
@@ -946,7 +946,7 @@ void ThinkingLink::reloadEntry(const QString &entryPath) {
         // 入口不可读时保持旧版本并 link_error（HotReload 返回 false）。
         if (!nextEntry.empty() && m_engine != nullptr) {
             if (!m_engine->HotReload(nextEntry, kReloadDrainTimeout)) {
-                emit event(QStringLiteral("link_error"),
+                emit sessionEvent(QStringLiteral("link_error"),
                            QVariantMap{{"message",
                                         QStringLiteral("HotReload failed (entry: %1)")
                                             .arg(entryPath)}});

@@ -104,9 +104,9 @@ void MathObjectHandler::drawObject(QPainter *painter, const QRectF &rect, QTextD
 
 MathDoc::MathDoc(QObject *parent)
     : QObject(parent)
-    , m_handler(new MathObjectHandler(this))
     , m_cacheRoot(QStandardPaths::writableLocation(QStandardPaths::CacheLocation)
                   + QStringLiteral("/math"))
+    , m_handler(new MathObjectHandler(this))
 {
     QDir().mkpath(m_cacheRoot);
     pruneStalePngs();
@@ -287,7 +287,7 @@ int MathDoc::placeTokens(QTextDocument *doc, const QVector<Entry> &spans)
         if (index >= 0 && index < spans.size())
             placements.append({match.capturedStart(), match.capturedLength()});
     }
-    for (int i = placements.size() - 1; i >= 0; --i) {
+    for (qsizetype i = placements.size() - 1; i >= 0; --i) {
         const auto [start, length] = placements.at(i);
         const Entry &entry = spans.at(i);
         QTextCursor cursor(doc);
@@ -699,12 +699,12 @@ void MathDoc::evictEntries()
 
 int MathDoc::pendingCount() const
 {
-    return m_pending.size();
+    return static_cast<int>(m_pending.size());
 }
 
 int MathDoc::entryCount() const
 {
-    return m_entries.size();
+    return static_cast<int>(m_entries.size());
 }
 
 void MathDoc::rejectPending(const QString &tex, double fontSize, bool display, bool dark)
@@ -723,7 +723,7 @@ void MathDoc::replayPending()
 {
     // 键形：tex@size#D|#I#dk|#lt（tex 自身可含 @/#，故从尾部解析）
     for (const QString &key : std::as_const(m_pending)) {
-        const int at = key.lastIndexOf(QLatin1Char('@'));
+        const qsizetype at = key.lastIndexOf(QLatin1Char('@'));
         if (at < 0)
             continue;
         const QStringList segments = key.mid(at + 1).split(QLatin1Char('#'));

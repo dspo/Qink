@@ -305,8 +305,8 @@ private:
             });
         connect(s, &TerminalSession::exited, this, [s] { s->deleteLater(); });
         connect(s, &TerminalSession::started, this,
-            [this, s, p, poll, cwdBase, gen] {
-                QTimer::singleShot(800, s, [this, s, p, poll, cwdBase, gen] {
+            [this, s, poll, cwdBase, gen] {
+                QTimer::singleShot(800, s, [this, s, poll, cwdBase, gen] {
                     if (gen != m_phaseGen || m_phaseDone)
                         return;
                     if (s->title() != cwdBase || m_titleLast != cwdBase) {
@@ -339,7 +339,7 @@ private:
         const qint64 gen = phaseGen();
         auto *poll = new QTimer(s);
         connect(poll, &QTimer::timeout, this,
-            [this, s, p, poll, cwdBase, expected, gen] {
+            [this, s, poll, cwdBase, expected, gen] {
                 if (gen != m_phaseGen || m_phaseDone)
                     return;
                 if (s->title() != m_titleLast) {
@@ -397,7 +397,7 @@ private:
         const qint64 gen = phaseGen();
         auto *poll = new QTimer(s);
         connect(poll, &QTimer::timeout, this,
-            [this, s, p, poll, cwdBase, gen] {
+            [this, s, poll, cwdBase, gen] {
                 if (gen != m_phaseGen || m_phaseDone)
                     return;
                 if (s->title() != m_titleLast) {

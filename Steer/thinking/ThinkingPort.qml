@@ -18,6 +18,8 @@ import "MockAgent.js" as MockAgent
 // 根因修正的后端半边）；断档 UI 走 open 重取 snapshot resync。
 //
 // 非冻结运维面（在冻结 API 之外，与 ThinkingLink 运维面同惯例）：forceClose
+// （注：C++ ThinkingLink 信号名 sessionEvent 避免遮蔽 QObject::event，QML
+// 转发面仍向 UI 暴露冻结契约名 event。）
 // ——SheetLifecycle.forceHook 宽限到点强释（不等 graceful 应答）。
 //
 // mock 会话寻址：sessionId 含 "snapshot" 走回放快照路径；含 tour/stream/
@@ -39,7 +41,7 @@ QtObject {
     property Connections linkForward: Connections {
         target: root.mockMode ? null : ThinkingLink
 
-        function onEvent(type, payload) {
+        function onSessionEvent(type, payload) {
             root.event(type, payload)
         }
         function onSnapshotReady(sessionId, entries) {

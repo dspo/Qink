@@ -97,16 +97,16 @@ QMap<QString, QString> parseProbedEnv(const QByteArray &out, const QByteArray &m
 {
     QMap<QString, QString> result;
     const QByteArray framed = marker + '\0';
-    const int begin = out.indexOf(framed);
+    const qsizetype begin = out.indexOf(framed);
     if (begin < 0)
         return result;
-    const int from = begin + framed.size();
-    const int end = out.indexOf(framed, from);
+    const qsizetype from = begin + framed.size();
+    const qsizetype end = out.indexOf(framed, from);
     if (end < 0)
         return result;
     const QList<QByteArray> records = out.mid(from, end - from).split('\0');
     for (const QByteArray &record : records) {
-        const int eq = record.indexOf('=');
+        const qsizetype eq = record.indexOf('=');
         // 没有键名的记录跳过
         if (eq <= 0)
             continue;
@@ -174,7 +174,7 @@ void startProbeForShell(const QString &shell, const QString &cacheKey)
     };
 
     QObject::connect(probe, &QProcess::errorOccurred, probe,
-            [probe, complete, shell](QProcess::ProcessError error) {
+            [complete, shell](QProcess::ProcessError error) {
                 // 启动不了登录 shell 时 finished 不会来：这里收尾，否则排队
                 // 的后续动作永远排着。超时 kill 的 Crashed 走 finished 分支
                 if (error != QProcess::FailedToStart)

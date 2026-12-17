@@ -196,10 +196,10 @@ JSValue AwaitReject(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv, 
         state->done = true;
         state->failed = true;
         if (argc > 0) {
-            const char* raw = JS_ToCString(ctx, argv[0]);
-            if (raw != nullptr) {
-                state->error = raw;
-                JS_FreeCString(ctx, raw);
+            const char* reason = JS_ToCString(ctx, argv[0]);
+            if (reason != nullptr) {
+                state->error = reason;
+                JS_FreeCString(ctx, reason);
             }
         }
         if (state->error.empty()) state->error = "promise rejected";

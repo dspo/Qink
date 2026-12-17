@@ -394,13 +394,13 @@ int main(int argc, char **argv)
         probe.setCursorPosition(5);
         // 点线行垂直中点（y=0 在线顶边界外，SCI_POSITIONFROMPOINT 须点落行内）
         const qreal yMid = probe.lineHeightPx() / 2.0;
-        const QPointF p0(probe.pointFromPosition(0).x(), yMid);
-        QMouseEvent press(QEvent::MouseButtonPress, p0, p0, Qt::LeftButton, Qt::LeftButton,
-            Qt::NoModifier);
+        const QPointF clickPos(probe.pointFromPosition(0).x(), yMid);
+        QMouseEvent press(QEvent::MouseButtonPress, clickPos, clickPos, Qt::LeftButton,
+            Qt::LeftButton, Qt::NoModifier);
         probe.mousePressEvent(&press);
         check(probe.cursorPosition() == 0, "真引擎 mousePress 光标落位（从 5 移到点击处 0）");
-        QMouseEvent release(QEvent::MouseButtonRelease, p0, p0, Qt::LeftButton, Qt::NoButton,
-            Qt::NoModifier);
+        QMouseEvent release(QEvent::MouseButtonRelease, clickPos, clickPos, Qt::LeftButton,
+            Qt::NoButton, Qt::NoModifier);
         probe.mouseReleaseEvent(&release);
         probe.setParentItem(nullptr);
     }

@@ -261,8 +261,8 @@ int runCodespace(QQuickWindow *window, QQuickItem *selfTest)
         }
         const QVariantMap hd = csRpc(24, "gitDiff", QString("{\"path\":\"%1/hunks.txt\"}").arg(csRoot));
         const QString diffText = hd["diff"].toString();
-        const int firstHunk = diffText.indexOf(QStringLiteral("@@"));
-        const int secondHunk = diffText.indexOf(QStringLiteral("\n@@"), firstHunk + 2);
+        const qsizetype firstHunk = diffText.indexOf(QStringLiteral("@@"));
+        const qsizetype secondHunk = diffText.indexOf(QStringLiteral("\n@@"), firstHunk + 2);
         check(secondHunk > firstHunk, "gitStageHunk 夹具：diff 确有两个 hunk");
         const QString hunk1 = diffText.mid(firstHunk, secondHunk - firstHunk);
         QJsonObject shParams;

@@ -172,7 +172,7 @@ int runRestore(QQuickWindow *window, QQuickItem *selfTest)
         const QJsonArray openArr = QJsonDocument::fromJson(
             call(selfTest, "openSheetIdsJson").toString().toUtf8()).array();
         return openArr.contains(sessionId)
-            && process->findChannel(sessionId.mid(qstrlen("session:"))) != nullptr;
+            && process->findChannel(sessionId.mid(QStringLiteral("session:").size())) != nullptr;
     }, 10000);
     check(sessLive, "RESTORE：auto 策略——会话 body 常驻、频道登记（后台真实装载）");
 
@@ -235,7 +235,7 @@ int runRestore(QQuickWindow *window, QQuickItem *selfTest)
     // auto 会话照常关闭（释放运行时，频道注销）
     call(selfTest, "closeSheet", sessionId, {}, 1);
     const bool sessClosed = !process || waitUntil([&] {
-        return process->findChannel(sessionId.mid(qstrlen("session:"))) == nullptr;
+        return process->findChannel(sessionId.mid(QStringLiteral("session:").size())) == nullptr;
     }, 5000);
     check(sessClosed, "RESTORE：auto 会话关闭释放运行时");
 
@@ -943,11 +943,11 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
             QStringLiteral("java\tscript:alert(1)"),
             QStringLiteral("example.com/a"),
         };
-        const qsizetype before = probe.received.size();
+        const qsizetype receivedBefore = probe.received.size();
         bool denyOk = true;
         for (const QString &url : denied)
             denyOk = denyOk && !bridge.openExternal(url);
-        check(denyOk && probe.received.size() == before,
+        check(denyOk && probe.received.size() == receivedBefore,
               "V6 白名单：危险/自定义 scheme、空 path 与混淆引用维持拒绝");
 
         for (const QString &scheme : schemes)
@@ -1350,14 +1350,14 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
              {}, 1);
         pump(20);
         {
-            const QList<QQuickItem *> before =
+            const QList<QQuickItem *> toastsBefore =
                 collectNamed(window->contentItem(), QStringLiteral("hostToastCard"));
             call(selfTest, "dismissHostToast", "probe:p2", {}, 1);
             pump(20);
             const QList<QQuickItem *> after =
                 collectNamed(window->contentItem(), QStringLiteral("hostToastCard"));
-            check(before.size() == 2 && after.size() == 1
-                      && before.at(0) == after.at(0),
+            check(toastsBefore.size() == 2 && after.size() == 1
+                      && toastsBefore.at(0) == after.at(0),
                   "HOSTTOAST：撤一条 toast 其余卡片 delegate 不重建（不重放入场动画）");
         }
 

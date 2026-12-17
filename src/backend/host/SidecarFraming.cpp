@@ -22,7 +22,7 @@ public:
     {
         m_buf += chunk;
         while (true) {
-            const int nl = m_buf.indexOf('\n');
+            const qsizetype nl = m_buf.indexOf('\n');
             if (nl < 0)
                 break;
             const QByteArray frame = m_buf.left(nl);

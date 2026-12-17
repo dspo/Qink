@@ -15,10 +15,10 @@
 - 标准：**C++23**，`CMAKE_CXX_STANDARD 23`、`CMAKE_CXX_STANDARD_REQUIRED ON`、`CMAKE_CXX_EXTENSIONS OFF`。
 - 导出 `CMAKE_EXPORT_COMPILE_COMMANDS ON`，供 `clang-tidy` 与编辑器使用。
 - 严格警告（仅项目目标，经 `cmake/SteerStrictWarnings.cmake` 统一施加，第三方/依赖目标不施加）：
-  - GCC/Clang：`-Wall -Wextra -Wpedantic -Wshadow -Wnon-virtual-dtor -Wold-style-cast -Wcast-align -Woverloaded-virtual -Wconversion -Wsign-conversion`
-  - MSVC：`/W4 /permissive-`
+  - GCC/Clang：`-Wall -Wextra -Wpedantic -Wshadow -Wnon-virtual-dtor -Wold-style-cast -Wcast-align -Woverloaded-virtual -Wconversion -Wsign-conversion -Werror`
+  - MSVC：`/W4 /permissive- /WX`
 - 所有第三方头文件目录（FetchContent、vcpkg、Scintilla、quickjs、tree-sitter、ghostty-vt）对消费方必须标记为 `SYSTEM`，不得让第三方头文件警告污染项目门禁。
-- 门禁目标：项目自身源码在 `-std=c++23` 下零警告。
+- 门禁：项目自身源码在 `-std=c++23` 下零警告（`-Werror` 已启用）。
 
 **异常与 RTTI**：不关闭例外、不关闭 RTTI（Qt MOC/QML、vcpkg 依赖需要）。项目业务逻辑不得用 C++ 异常做控制流；优先 `qobject_cast`（Qt MOC 元数据）而非 `dynamic_cast`；`dynamic_cast` 仅允许出现在测试或第三方边界。
 

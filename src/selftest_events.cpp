@@ -115,7 +115,7 @@ int runEvents(QQuickWindow *window, QQuickItem *selfTest)
         const QString cid = call(selfTest, "activeContainerId").toString();
         sidA = call(selfTest, "firstSheetOfContainer", cid, {}, 1).toString();
         check(!sidA.isEmpty(), "EVENTS：web sheet 就位（facade 探针）");
-        const int before = got.size();
+        const int before = static_cast<int>(got.size());
         call3(selfTest, "publishSheetEvent", sidA, QStringLiteral("custom.sheet.event"),
               QStringLiteral("摘要"));
         const QVariantMap ev = got.size() == before + 1 ? got.last().toMap() : QVariantMap{};

@@ -23,16 +23,6 @@ static void Check(bool cond, const char* name) {
     if (!cond) ++g_fail;
 }
 
-static LinkEvent Delta(std::string text) {
-    return LinkEvent{"message_update", std::move(text), "{\"delta\":\"x\"}"};
-}
-static LinkEvent Reason(std::string text) {
-    return LinkEvent{"reasoning_update", std::move(text), "{}"};
-}
-static LinkEvent State(std::string type) {
-    return LinkEvent{std::move(type), "", "{}"};
-}
-
 int main() {
     // ① 合帧：连续同类型 delta 合并为单事件，payload 重造含合并文本
     {

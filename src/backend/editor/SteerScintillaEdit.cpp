@@ -28,8 +28,6 @@
 
 namespace {
 
-constexpr int kDefaultFontSize = 14;
-
 QByteArray utf8Of(const QString &s) { return s.toUtf8(); }
 
 } // namespace
@@ -124,11 +122,11 @@ public:
     QString text(int startOffset, int endOffset) const override
     {
         const QString t = fullText();
-        const int s = qBound(0, startOffset, t.size());
-        const int end = qBound(s, endOffset, t.size());
+        const int s = qBound(0, startOffset, static_cast<int>(t.size()));
+        const int end = qBound(s, endOffset, static_cast<int>(t.size()));
         return t.mid(s, end - s);
     }
-    int characterCount() const override { return fullText().size(); }
+    int characterCount() const override { return static_cast<int>(fullText().size()); }
     int cursorPosition() const override
     {
         SteerScintillaEdit *e = edit();
@@ -599,7 +597,9 @@ void SteerScintillaEdit::insertAt(int pos, const QString &insertText)
     const QByteArray utf8 = utf8Of(insertText);
     send(SCI_REPLACESEL, 0, reinterpret_cast<qintptr>(utf8.constData()));
     m_batchEdit = false;
-    const int curAfter = curBefore >= pos ? curBefore + insertText.length() : curBefore;
+    const int curAfter = curBefore >= pos
+                             ? curBefore + static_cast<int>(insertText.length())
+                             : curBefore;
     setCursorPosition(curAfter);
     if (text() != prev)
         emit textChanged();
@@ -707,7 +707,7 @@ void SteerScintillaEdit::applyTheme(const QColor &foreground, const QColor &back
     send(SCI_STYLESETFORE, static_cast<quintptr>(STYLE_DEFAULT), rgb(foreground));
     send(SCI_STYLESETBACK, static_cast<quintptr>(STYLE_DEFAULT), rgb(background));
     send(SCI_STYLECLEARALL, 0, 0); // 全量重发（浅深切换不插值不残留）
-    send(SCI_SETCARETFORE, rgb(caret), 0);
+    send(SCI_SETCARETFORE, static_cast<quintptr>(rgb(caret)), 0);
     send(SCI_SETSELBACK, 1, rgb(selectionBackground));
     send(SCI_SETSELFORE, 0, 0); // 选区不换字色（原型口径）
     requestRepaint();

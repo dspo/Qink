@@ -97,7 +97,7 @@ int main(int argc, char *argv[])
     const auto shoot = [&view, root, outDir](bool light, const QString &name,
                                              std::function<void()> next) {
         root->setProperty("light", light);
-        QTimer::singleShot(250, &view, [&view, root, outDir, name, next]() {
+        QTimer::singleShot(250, &view, [&view, outDir, name, next]() {
             const QImage img = view.grabWindow();
             const QString path = outDir + QLatin1Char('/') + name;
             const bool ok = img.save(path);

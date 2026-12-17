@@ -10,11 +10,11 @@ include_guard(GLOBAL)
 function(_steer_strict_warning_genex out_var)
     if(MSVC)
         set(${out_var}
-            "$<$<OR:$<COMPILE_LANGUAGE:CXX>,$<COMPILE_LANGUAGE:OBJCXX>>:/W4;/permissive->"
+            "$<$<OR:$<COMPILE_LANGUAGE:CXX>,$<COMPILE_LANGUAGE:OBJCXX>>:/W4;/permissive-;/WX>"
             PARENT_SCOPE)
     else()
         set(${out_var}
-            "$<$<OR:$<COMPILE_LANGUAGE:CXX>,$<COMPILE_LANGUAGE:OBJCXX>>:-Wall;-Wextra;-Wpedantic;-Wshadow;-Wnon-virtual-dtor;-Wold-style-cast;-Wcast-align;-Woverloaded-virtual;-Wconversion;-Wsign-conversion>"
+            "$<$<OR:$<COMPILE_LANGUAGE:CXX>,$<COMPILE_LANGUAGE:OBJCXX>>:-Wall;-Wextra;-Wpedantic;-Wshadow;-Wnon-virtual-dtor;-Wold-style-cast;-Wcast-align;-Woverloaded-virtual;-Wconversion;-Wsign-conversion;-Werror>"
             PARENT_SCOPE)
     endif()
 endfunction()

@@ -35,7 +35,7 @@ qint64 edgeGradientMean(const QImage &image, qreal *meanOut)
             total += qAbs(int(line[x]) - int(line[x - 1]));
     }
     const qint64 count = qint64(w) * (h - 1 > 0 ? h : 1);
-    const qreal mean = count > 0 ? qreal(total) / count : 0.0;
+    const qreal mean = count > 0 ? static_cast<qreal>(total) / static_cast<qreal>(count) : 0.0;
     if (meanOut)
         *meanOut = mean;
     return total;

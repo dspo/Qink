@@ -157,9 +157,12 @@ QString renderToHtml(const QString &text, SgrState &st, const QVariantMap &token
             bg = oldFg;
         }
         if (st.faint && fg.isValid() && defaultBg.isValid()) {
-            fg.setRedF(fg.redF() * (1 - kFaintMix) + defaultBg.redF() * kFaintMix);
-            fg.setGreenF(fg.greenF() * (1 - kFaintMix) + defaultBg.greenF() * kFaintMix);
-            fg.setBlueF(fg.blueF() * (1 - kFaintMix) + defaultBg.blueF() * kFaintMix);
+            fg.setRedF(static_cast<float>(fg.redF() * (1.0 - kFaintMix)
+                                          + defaultBg.redF() * kFaintMix));
+            fg.setGreenF(static_cast<float>(fg.greenF() * (1.0 - kFaintMix)
+                                            + defaultBg.greenF() * kFaintMix));
+            fg.setBlueF(static_cast<float>(fg.blueF() * (1.0 - kFaintMix)
+                                           + defaultBg.blueF() * kFaintMix));
         }
 
         QString css;

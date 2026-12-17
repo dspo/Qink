@@ -230,7 +230,7 @@ void SidecarRuntime::sendFrame(const QByteArray &frameBody)
 
 void SidecarRuntime::removeQueuedFrames(const std::function<bool(const QByteArray &)> &match)
 {
-    for (int i = m_outQueue.size() - 1; i >= 0; --i) {
+    for (qsizetype i = m_outQueue.size() - 1; i >= 0; --i) {
         if (match(m_outQueue.at(i)))
             m_outQueue.removeAt(i);
     }
@@ -247,7 +247,7 @@ void SidecarRuntime::removeQueuedFrames(const std::function<bool(const QByteArra
 // Bun 侧 JSON.stringify 恒输出合法 UTF-8，Pi 不会触发）
 void SidecarRuntime::dispatchFrame(const QByteArray &frame)
 {
-    const int sp = frame.indexOf(' ');
+    const qsizetype sp = frame.indexOf(' ');
     const QByteArray addressBytes = sp < 0 ? QByteArray() : frame.left(sp);
     const QByteArray payload = sp < 0 ? frame : frame.mid(sp + 1);
 

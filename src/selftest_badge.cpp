@@ -239,13 +239,13 @@ int runBadge(QQuickWindow *window, QQuickItem *selfTest)
     QMetaObject::invokeMethod(dock, "setCount", Q_ARG(int, 99));
     check(lastCount() == 99 && lastLabel() == QStringLiteral("99"),
           "BADGE：99 → 「99」");
-    const int beforeDup = records().size();
+    const int beforeDup = static_cast<int>(records().size());
     QMetaObject::invokeMethod(dock, "setCount", Q_ARG(int, 99));
     check(records().size() == beforeDup, "BADGE：同值 setCount 不重复记录（去重）");
     QMetaObject::invokeMethod(dock, "setCount", Q_ARG(int, 100));
     check(lastCount() == 100 && lastLabel() == QStringLiteral("99+"),
           "BADGE：100 → 「99+」");
-    const int afterHundred = records().size();
+    const int afterHundred = static_cast<int>(records().size());
     QMetaObject::invokeMethod(dock, "setCount", Q_ARG(int, 120));
     check(records().size() == afterHundred,
           "BADGE：同为 99+ 的不同计数不重复记录（同 label 去重）");

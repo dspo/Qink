@@ -187,7 +187,7 @@ GlyphAtlas::Rect GlyphAtlas::rasterize(const GlyphKey &key)
                 return blankRect(); // 宽度放不下（防御），放弃本字形
         } else {
             rect = Rect{kBlankSize + m_nextCol, m_nextRow * slotH, slotW, slotH};
-            index = m_slots.size();
+            index = static_cast<int>(m_slots.size());
             m_slots.append(Slot{});
             m_nextCol += slotW;
         }

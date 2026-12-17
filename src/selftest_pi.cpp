@@ -307,9 +307,9 @@ int runSubsession(QQuickWindow *window, QQuickItem *selfTest)
         return QJsonDocument::fromJson(call(selfTest, "activeMapJson").toString().toUtf8())
             .object().value(nid).toInt(-1);
     };
-    auto openSheetCount = [&] {
-        return QJsonDocument::fromJson(
-                   call(selfTest, "openSheetIdsJson").toString().toUtf8()).array().size();
+    auto openSheetCount = [&]() -> int {
+        return static_cast<int>(QJsonDocument::fromJson(
+                   call(selfTest, "openSheetIdsJson").toString().toUtf8()).array().size());
     };
     auto statusOf = [&](const QString &sid) {
         return QJsonDocument::fromJson(
@@ -666,7 +666,7 @@ int runSubsession(QQuickWindow *window, QQuickItem *selfTest)
     // 经 captain 频道手动派发一条 queued 运行（假后端没有 runner，它永远在飞；
     // 镜像把 queued 折叠成 state running），开它的只读页签等 busy 亮起再关——裁决
     // 若读了状态就会进询问相
-    const int dispatchMark = captainRec.papers().size();
+    const int dispatchMark = static_cast<int>(captainRec.papers().size());
     if (captainChannel) {
         captainChannel->send(paper(QStringLiteral("7010"), QStringLiteral("_zu/subagents/dispatch"),
                                    QStringLiteral(",\"agent\":\"scout\",\"task\":\"在飞的 queued 行\"")));
@@ -822,7 +822,7 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
         });
         check(kept, "Y 组夹具：7 容器，前两个容器 body 仍常驻（不驱逐）");
         // 会话频道基线：记下实例指针，回场后断言同一实例（body 从未销毁的强证据）
-        const QString sessSid = sessSheet.mid(qstrlen("session:"));
+        const QString sessSid = sessSheet.mid(QStringLiteral("session:").size());
         const QPointer<SidecarChannel> channelBefore = waitChannel(process, sessSid);
         check(!channelBefore.isNull(), "Y 组夹具：会话频道已登记");
         // 回场 1：web 页签句柄持续登记——kind 不落兜底占位、未挂门的不误挂
@@ -857,7 +857,7 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
         call(selfTest, "setupSession");
         const QString sid0 = layout(selfTest)["sheets"].toArray().at(0).toString();
         const QString piSid0 = sid0.startsWith(QLatin1String("session:"))
-                                   ? sid0.mid(qstrlen("session:")) : QString();
+                                   ? sid0.mid(QStringLiteral("session:").size()) : QString();
         const QPointer<SidecarChannel> channel0 = waitChannel(process, piSid0);
         call(selfTest, "addSheetTo", call(selfTest, "activeNid").toString(), QVariant(), 1);
         const bool bgEstablished = channel0 && waitChannelEstablished(channel0);
@@ -871,7 +871,7 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
         const QJsonObject sessRoot = layout(selfTest);
         const QString sheetId = sessRoot["sheets"].toArray().at(0).toString();
         const QString piSid = sheetId.startsWith(QLatin1String("session:"))
-                                  ? sheetId.mid(qstrlen("session:")) : QString();
+                                  ? sheetId.mid(QStringLiteral("session:").size()) : QString();
         check(sheetId.startsWith(QLatin1String("session:")) && piSid.size() == 36
                   && call(selfTest, "sheetKind", sheetId, {}, 1).toString() == QLatin1String("session"),
               "实例化 session：id 形如 session:<uuid> 且 kind 为 session");
@@ -955,7 +955,7 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
             // 每处至少要有一个实例；页签条那处每个页签组各有一份，都要有。
             // 逐 kind 覆盖：Pi harness 与 thinking 一样三处缺一不可
             bool missing = false;
-            for (const QString label : {dialog, QStringLiteral("Thinking")}) {
+            for (const QString &label : {dialog, QStringLiteral("Thinking")}) {
                 for (const char *suffix : {".sidebar", ".tabGroup"}) {
                     const QList<QObject *> found = menusNamed(QLatin1String(suffix));
                     if (found.isEmpty()) {
@@ -1039,7 +1039,7 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
 
         if (channel) {
             // 桩经真实管道回信：频道发出的行到达桩，回程按地址投回同一频道（纯 Pi JSON）
-            const int sentBefore = rec.lines().size();
+            const int sentBefore = static_cast<int>(rec.lines().size());
             channel->send(probe("7", "get_state"));
             bool noPrefix = true;
             const bool roundTrip = waitUntil([&] {
@@ -1098,7 +1098,7 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
             }
 
             // 桩发来未知 id 的行（地址 nope）：不崩溃、被丢弃、管道不失步
-            const int leakedBefore = rec.lines().size();
+            const int leakedBefore = static_cast<int>(rec.lines().size());
             channel->send(probe("9", "_stub_unknown_route"));
             pump(500);
             bool leaked = false;
@@ -1116,7 +1116,7 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
             // B1. 超长完整行：上限临时调小（512B——须大于「地址 + 正常小行」，
             // 只让桩故意回的大行越限），宿主只应丢大行，正常行必须照常到达频道
             process->setMaxLineBytes(512);
-            const int beforeHuge = rec.lines().size();
+            const int beforeHuge = static_cast<int>(rec.lines().size());
             channel->send(probe("31", "_stub_huge_line"));
             const bool hugeOk = waitUntil([&] {
                 for (int i = beforeHuge; i < rec.lines().size(); i++) {
@@ -1545,10 +1545,10 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
                       && bootPhase() == QLatin1String("resources"),
                   "SCRIPTED：附着进度经频道转发（models 与 resources 依次到达，会话就绪后保留现值）");
             // SC5b 的参照：此后每次热重开（幂等 open）都不得让 loading 阶段再涨
-            const int bootPhasesAfterOpen = rec.bootPhases().size();
+            const int bootPhasesAfterOpen = static_cast<int>(rec.bootPhases().size());
 
             // SC2. 完整一轮：频道发 prompt，事件序列照真实时序，增量拼出全文
-            const int beforeText = rec.papers().size();
+            const int beforeText = static_cast<int>(rec.papers().size());
             sSend(QStringLiteral("{\"id\":\"s1\",\"type\":\"prompt\",\"message\":\"text:你好\"}"));
             const bool textSettled = rec.waitPaper([](const QJsonObject &o) {
                 return o.value("type").toString() == QLatin1String("agent_settled");
@@ -1645,7 +1645,7 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
                     || process->stderrTail().contains(QStringLiteral("[mux] close %1，").arg(sSid));
             };
             // busyBefore 起的新信纸：录制器的 hasPaper(match, from) 就是这个语义
-            const int busyBefore = rec.papers().size();
+            const int busyBefore = static_cast<int>(rec.papers().size());
             auto busyPaper = [&](const std::function<bool(const QJsonObject &)> &match) {
                 return rec.hasPaper(match, busyBefore);
             };
@@ -1688,7 +1688,7 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
             // SC4（审批卡）已随审批门整体移除：脚本化后端不再有 tools 的 select 门，
             // 扩展界面请求的待答卡面（对话内应答）由 pi-app 的组件测试覆盖。工具卡折叠柄的点击面
             // （原先由 SC4 的 tools 一轮顺手留在转录里）改由这里自己起一轮。
-            const int beforeTools = rec.papers().size();
+            const int beforeTools = static_cast<int>(rec.papers().size());
             sSend(QStringLiteral("{\"id\":\"s4\",\"type\":\"prompt\",\"message\":\"tools:演示\"}"));
             const bool toolsSettled = waitUntil([&] {
                 for (int i = beforeTools; i < rec.papers().size(); i++) {
@@ -1726,7 +1726,7 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
             // 落点），那些不算重放。切回后页面 attach() → establish()：频道再收一条
             // channel.open 的应答（opened 再发），夹具按地址计的 open 次数跟着加一
             const int openedBeforeReplay = rec.opened();
-            const int beforeReplay = rec.papers().size();
+            const int beforeReplay = static_cast<int>(rec.papers().size());
             sView = sViewOf();
             if (sView)
                 call(selfTest, "attachJsProbe", QVariant::fromValue<QObject *>(sView), {}, 1);
@@ -1915,7 +1915,7 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
                 "(() => { const el = document.querySelector('[data-testid=session-input]');"
                 " return window.__steerType(el, 'text:打字', false); })()"));
             const bool typed = typedResult == QLatin1String("ok");
-            const int beforeTyped = rec.papers().size();
+            const int beforeTyped = static_cast<int>(rec.papers().size());
             const bool clickedSend = clickTestID(QStringLiteral("session-send"));
             // prompt 是上行命令，不在下行记录里：断言它的下行应答
             const bool typedPrompt = waitUntil([&] {
@@ -2154,7 +2154,6 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
             scrollTo(QStringLiteral("el.scrollHeight"));
             if (sView)
                 sView->forceActiveFocus();
-            const int beforeImage = rec.papers().size();
             const QString imagePasteStart = pageEval(QStringLiteral(
                 "(() => {"
                 " const canvas = document.createElement('canvas');"
@@ -2205,7 +2204,7 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
             const QString typedImageResult = pageEval(QLatin1String(kComposerHelpersJs) + QStringLiteral(
                 "(() => { const el = document.querySelector('[data-testid=session-input]');"
                 " return window.__steerType(el, 'text:图片粘贴', false); })()"));
-            const int beforeImagePrompt = rec.papers().size();
+            const int beforeImagePrompt = static_cast<int>(rec.papers().size());
             const bool clickedImageSend = clickTestID(QStringLiteral("session-send"));
             const bool imagePromptAnswered = waitUntil([&] {
                 for (int i = beforeImagePrompt; i < rec.papers().size(); i++) {
@@ -2457,7 +2456,7 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
             // SC15. 结构化提问（ask_user_question）：脚本后端发 zu.ask 公告
             // 条目（entry_appended）→ 页面挂卡 → 真实点击选项、翻页、Submit →
             // 脚本后端收到 accept 与逐题答案并写收据 → 收据条目退休卡片。
-            const int beforeAsk = rec.papers().size();
+            const int beforeAsk = static_cast<int>(rec.papers().size());
             sSend(QStringLiteral("{\"id\":\"s15\",\"type\":\"prompt\",\"message\":\"ask:提问\"}"));
             const bool askCardShown = waitUntil([&] {
                 return pageEval(QStringLiteral(
@@ -2542,7 +2541,7 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
             // 当前项经 ticker 的 agent-frame-main 播放）；plan-item/plan-toggle 不变
             // （主 Agent 组内迁，编辑能力守恒）。常驻表单退役后 plan-add-input 由
             // 节头的 plan-add-toggle（平铺形态的「+」）开合。
-            const int beforeTodos = rec.papers().size();
+            const int beforeTodos = static_cast<int>(rec.papers().size());
             // 诊断缝：页面级 error 监听（SC10 的宿主探针只有 message，这里补
             // file/line/stack），失败诊断时随 [SC16 诊断] 打印
             pageEval(QStringLiteral(
@@ -2708,7 +2707,7 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
             // （页面 reportTitle → 桥 title 属性 → sheet 转写），全链路与
             // SC-W 的 web 标题上报同缝。编号照 SC2b 先例：须在 SC17（/quit
             // 退休本 sheet）之前跑。
-            const int beforeTitle = rec.papers().size();
+            const int beforeTitle = static_cast<int>(rec.papers().size());
             sSend(QStringLiteral("{\"id\":\"s18\",\"type\":\"prompt\",\"message\":\"title:会话标题自检\"}"));
             auto titleEntry = [](const QJsonObject &o, const QString &source) {
                 if (o.value("type").toString() != QLatin1String("entry_appended"))
@@ -2799,7 +2798,7 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
             // /skill:<name> <args> 在 prompt() 里原地展开成 <skill> 全文落盘，频道上
             // 回来的用户消息是展开形——页面归约时还原成「技能标签 + 参数」，气泡
             // 里不铺全文（旧会话重载同样生效）；点标签才展开正文
-            const int beforeSkill = rec.papers().size();
+            const int beforeSkill = static_cast<int>(rec.papers().size());
             sSend(QStringLiteral(
                 "{\"id\":\"s16f\",\"type\":\"prompt\",\"message\":\"/skill:scripted-skill 列出风险点\"}"));
             const bool skillSettled = waitUntil([&] {
@@ -2844,7 +2843,7 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
             // setModel 只落盘不广播 entry_appended，页面是靠 set_model 成功后重取
             // 条目快照拿到 model_change 条目的——宿主侧直接发 set_model 页面无从
             // 得知，那不是产品里存在的路径
-            const int beforeModel = rec.papers().size();
+            const int beforeModel = static_cast<int>(rec.papers().size());
             const bool menuClickedForModel = clickTestID(QStringLiteral("model-picker"));
             const bool menuItemShown = waitUntil([&] {
                 return pageEval(QStringLiteral(
@@ -2862,7 +2861,7 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
                 }
                 return false;
             }, 8000);
-            const int beforeModelReply = rec.papers().size();
+            const int beforeModelReply = static_cast<int>(rec.papers().size());
             sSend(QStringLiteral(
                 "{\"id\":\"s16g2\",\"type\":\"prompt\",\"message\":\"text:换个模型再说一句\"}"));
             const bool modelReplySettled = waitUntil([&] {
@@ -2926,7 +2925,7 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
                 if (o.value("type").toString() == QLatin1String("message_end")
                     && o.value("message").toObject().value("role").toString() == QLatin1String("user"))
                     userTs.insert(o.value("message").toObject().value("timestamp").toDouble());
-            const int userEnds = userTs.size();
+            const int userEnds = static_cast<int>(userTs.size());
             const bool railGeometry = railM.value("left").toDouble() >= 11.5 && railM.value("left").toDouble() <= 12.5
                 && railM.value("width").toDouble() == 24 && userEnds >= 2 && railM.value("setsize").toInt() == userEnds;
             // 滚回顶：active 落第一刻度，rail 自滚到顶保证 tick-0 挂载
@@ -3109,7 +3108,6 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
             // 草稿并按 Enter（排队，纯客户端暂存）/ ⌘Enter（引导，steer RPC）/
             // ⇧⌘Enter（打断，_zu/interrupt）；停靠区出现、空草稿主位变停止且
             // 停止后队列暂停。须在 SC17（/quit 退休本 sheet）之前跑。
-            const int beforeLanes = rec.papers().size();
             sSend(QStringLiteral("{\"id\":\"s16c\",\"type\":\"prompt\",\"message\":\"long:发送三态\"}"));
             const bool lanesRunning = rec.waitPaper([](const QJsonObject &o) {
                 return o.value("type").toString() == QLatin1String("agent_start");
@@ -3227,7 +3225,7 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
             // 浏览器 sheet）由外壳通道 V 组与 ShellBridge 的白名单背书，这里不追。
             // details 指向的小文件在会话 cwd 下现建现删（.pi/artifacts/ 是
             // ARTIFACTS_RULE 的交付物去处；cwd 可能带 ~，先展开）
-            const int beforeViz = rec.papers().size();
+            const int beforeViz = static_cast<int>(rec.papers().size());
             // 会话 cwd = 容器 cwd（WebAppSheet 的 sessionCwd 经 open 的 params.cwd
             // 交给夹具；镜像页与频道都不带 cwd 属性），与 Workspaces.expandPath 同款展开 ~
             QString vizCwd = call(selfTest, "containerCwd",
@@ -3331,7 +3329,7 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
             // 编号照 SC2b 先例：须在 SC17（/quit 退休本 sheet）之前跑；中途会切
             // 到子页签再切回（故 captain 页的断言分两段），提示 id 取 s20（main
             // 已用 s16/s16c/s18/s19）。
-            const int beforeSubagents = rec.papers().size();
+            const int beforeSubagents = static_cast<int>(rec.papers().size());
             sSend(QStringLiteral("{\"id\":\"s20\",\"type\":\"prompt\",\"message\":\"subagents:派个活\"}"));
             const bool subagentsSettled = waitUntil([&] {
                 for (int i = beforeSubagents; i < rec.papers().size(); i++) {
@@ -3618,7 +3616,7 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
             }, 5000);
             const bool scRunTyped = scRunEditorShown
                 && typeTextArea(scRunAddInput, QString::fromUtf8("面板给子代理加的一步\n第二条"));
-            const int beforeRunAdd = rec.papers().size();
+            const int beforeRunAdd = static_cast<int>(rec.papers().size());
             const bool scRunSubmitted = scRunTyped && revealAndClick(QStringLiteral("subplan-add-run-selftest-running"));
             // 两行 = 两次 _zu/todos/write，都成功，末次回显的计划里两条都在
             const bool scRunAddsApplied = scRunSubmitted && waitUntil([&] {
@@ -3728,13 +3726,6 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
             // 收到 confirmed:true。bg 剧本：后台命令行出现、运行中的那条带停止钮
             // （点它 → 页面发 _zu/tasks/stop），展开出预览终端（xterm 按需加载）。
             // dispatch 剧本：派发卡的动词从「正在派发」走到「已派发」。
-            const int settledBeforeSc20 = [&] {
-                int n = 0;
-                for (const QJsonObject &o : rec.papers())
-                    if (o.value("type").toString() == QLatin1String("agent_settled"))
-                        n += 1;
-                return n;
-            }();
             // 等一轮落定：agent_settled 的计数越过当时记下的那条线
             auto settledCount = [&] {
                 int n = 0;
@@ -3911,7 +3902,7 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
             call(selfTest, "setupSession");
             const QString sidR = layout(selfTest)["sheets"].toArray().at(0).toString();
             const QString piSidR = sidR.startsWith(QLatin1String("session:"))
-                                       ? sidR.mid(qstrlen("session:")) : QString();
+                                       ? sidR.mid(QStringLiteral("session:").size()) : QString();
             const QPointer<SidecarChannel> channelR = waitChannel(process, piSidR);
             // 录制器先于等 opened 挂上：页面加载期间就会发出快照请求（get_state /
             // get_entries…），晚挂会漏录先到家的一批应答（竞态，曾偶发红）
@@ -3952,7 +3943,7 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
             // R2. 后端空闲退出（exited(0)、running 变 false）后，经频道重新 establish
             // 并发 get_state：进程重新拉起、会话重新 open（opened 再发），仍拿到成功应答
             const bool exited = waitUntil([&] { return rRec.exitCode() == 0 && !process->running(); }, 15000);
-            const int markerR2 = rRec.papers().size();
+            const int markerR2 = static_cast<int>(rRec.papers().size());
             const int openedBefore = rRec.opened();
             if (channelR) {
                 channelR->establish();
@@ -3973,7 +3964,7 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
             // R3. 发 prompt：没有可用模型，后端回一条失败应答，页面一侧不会一直
             // 挂着。只有确认过「没有可用模型」才发——有模型的话这一条就真的打到
             // 模型上去了
-            const int markerR3 = rRec.papers().size();
+            const int markerR3 = static_cast<int>(rRec.papers().size());
             if (noModel && channelR) {
                 channelR->send(QStringLiteral(
                     "{\"id\":\"selftest-52\",\"type\":\"prompt\",\"message\":\"hi\"}"));

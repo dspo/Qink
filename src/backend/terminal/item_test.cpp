@@ -452,15 +452,15 @@ int main(int argc, char *argv[])
 
                 // 4a. 真实 cellAt 链双击取词：像素 → cellAt → 手势词选
                 //（合成事件带显式时间戳，与真实事件同语义）
-                QMouseEvent p1(QEvent::MouseButtonPress, wordPos,
+                QMouseEvent p1(QEvent::MouseButtonPress, wordPos, wordPos,
                     Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
                 p1.setTimestamp(1000);
                 QCoreApplication::sendEvent(item, &p1);
-                QMouseEvent r1(QEvent::MouseButtonRelease, wordPos,
+                QMouseEvent r1(QEvent::MouseButtonRelease, wordPos, wordPos,
                     Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
                 r1.setTimestamp(1005);
                 QCoreApplication::sendEvent(item, &r1);
-                QMouseEvent p2(QEvent::MouseButtonPress, wordPos,
+                QMouseEvent p2(QEvent::MouseButtonPress, wordPos, wordPos,
                     Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
                 p2.setTimestamp(1250);
                 QCoreApplication::sendEvent(item, &p2);
@@ -471,14 +471,14 @@ int main(int argc, char *argv[])
                 // 4b. 释放前左漂 3 格（真实误触路径）：词并集止于相邻词
                 const QPointF driftPos(pad + (26 + 0.5) * cw,
                                        wordRow * ch + ch / 2.0);
-                QMouseEvent drag(QEvent::MouseMove, driftPos,
+                QMouseEvent drag(QEvent::MouseMove, driftPos, driftPos,
                     Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
                 QCoreApplication::sendEvent(item, &drag);
                 check(s->selectionText().trimmed()
                         == QStringLiteral("approve-with-comments (address"),
                     "端到端双击左漂：词并集止于相邻词（不吞「结论：」）",
                     s->selectionText());
-                QMouseEvent r2(QEvent::MouseButtonRelease, driftPos,
+                QMouseEvent r2(QEvent::MouseButtonRelease, driftPos, driftPos,
                     Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
                 QCoreApplication::sendEvent(item, &r2);
 

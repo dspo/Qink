@@ -96,7 +96,7 @@ int runThinkingSheet(QQuickWindow *window, QQuickItem *selfTest)
     // echo 无 user 事件，user 行归快照面）。旗标逐轮重置：每轮都要看到一次
     // 完整的 true→false 迁移，不借上一轮的旧迁移充数
     for (int turn = 1; turn <= 2; turn++) {
-        const int eventsBefore = eventTypes().size();
+        const int eventsBefore = static_cast<int>(eventTypes().size());
         call(selfTest, "thinkingResetBusyProbe");
         sendUser(turn == 1 ? QStringLiteral("第一轮") : QStringLiteral("第二轮"));
         check(waitUntil([&] { return busyJson().value(QStringLiteral("seen")).toBool(); },
@@ -547,7 +547,7 @@ int runThinkingApproval(QQuickWindow *window, QQuickItem *selfTest)
     auto lastAssistantText = [&]() -> QString {
         const QStringList lines = jsonlLines(wsRoot + QStringLiteral(
             "/.steer/thinking/sessions/%1.jsonl").arg(sheetId.mid(9)));
-        for (int i = lines.size() - 1; i >= 0; i--) {
+        for (qsizetype i = lines.size() - 1; i >= 0; i--) {
             const QJsonObject line = QJsonDocument::fromJson(lines.at(i).toUtf8()).object();
             if (line.value(QStringLiteral("role")).toString() == QLatin1String("assistant"))
                 return line.value(QStringLiteral("text")).toString();
@@ -607,8 +607,8 @@ int runThinkingApproval(QQuickWindow *window, QQuickItem *selfTest)
           }, 8000),
           "session：工具执行完成（JSONL assistant 行落回执）");
 
-    const int rowsBeforeFree = jsonlLines(wsRoot + QStringLiteral(
-        "/.steer/thinking/sessions/%1.jsonl").arg(sheetId.mid(9))).size();
+    const int rowsBeforeFree = static_cast<int>(jsonlLines(wsRoot + QStringLiteral(
+        "/.steer/thinking/sessions/%1.jsonl").arg(sheetId.mid(9))).size());
     sendUser(QStringLiteral("approval-session-2"));
     check(waitUntil([&] {
               // 二次免问判据：turn 完成（JSONL +2 行）且全程无审批卡

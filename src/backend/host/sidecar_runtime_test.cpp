@@ -322,7 +322,7 @@ int main(int argc, char **argv)
               }),
               QStringLiteral("未知路由：按第一个空格切 route/letter 盲转发"));
 
-        const int controlBefore = rec.control.size();
+        const int controlBefore = static_cast<int>(rec.control.size());
         rt.sendLine(QStringLiteral("/ctl {\"op\":\"badcontrol\"}"));
         pump(400);
         check(rec.control.size() == controlBefore,
@@ -650,7 +650,7 @@ int main(int argc, char **argv)
                   && rec.host.last().value(QLatin1String("ok")).toBool()
                   && rec.host.last().value(QLatin1String("seq")).toInt() == 1,
               QStringLiteral("宿主路由行：JSON 载荷经 hostLine 转发"));
-        const int controlBefore = rec.control.size();
+        const int controlBefore = static_cast<int>(rec.control.size());
         rt.sendLine(QStringLiteral("/ctl {\"op\":\"badhost\"}"));
         pump(400);
         check(rec.host.size() == 1 && rec.control.size() == controlBefore,

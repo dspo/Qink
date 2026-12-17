@@ -62,7 +62,7 @@ public:
     QString sessionId;                              // 最近一次 snapshotReady 的会话 id
 
     explicit LinkHarness(QObject *parent = nullptr) : QObject(parent) {
-        connect(&link, &ThinkingLink::event, this,
+        connect(&link, &ThinkingLink::sessionEvent, this,
                 [this](const QString &type, const QVariant &payload) {
                     QString pj = Serialize(payload);
                     if (!sessionId.isEmpty()) pj.replace(sessionId, QStringLiteral("@ID"));

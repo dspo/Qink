@@ -216,7 +216,7 @@ QString Pty::spawnProcess(const QString &shellPath, const QStringList &args,
 
     // 3) argv/envp 父进程构建完毕（先建 QByteArray 存储，再建指针表）
     std::vector<QByteArray> argvStorage;
-    argvStorage.reserve(args.size() + 1);
+    argvStorage.reserve(static_cast<std::size_t>(args.size() + 1));
     argvStorage.push_back(shell);
     for (const QString &a : args)
         argvStorage.push_back(a.toUtf8());

@@ -4,7 +4,7 @@
 // 单例链路，API 表面逐字符合冻结契约（ThinkingPort，UI 篇 §10）——总装时 UI 的
 // mock 实现委派到本单例，API 不变。
 //
-//   信号：event(type,payload) / snapshotReady(sessionId,entries) /
+//   信号：sessionEvent(type,payload) / snapshotReady(sessionId,entries) /
 //         stateChanged(busy,unread,failed) / commandsReady(list) / filesReady(query,list)
 //   方法：open(sessionId,workspaceRoot) / sendUser(text,quotes) / steer / followUp /
 //         abort(reason) / approve(id,decision)（P3a 接线：PostCommand approve）/
@@ -110,14 +110,14 @@ public:
     Q_INVOKABLE void queueSetMode(const QString &id, const QString &mode);
     // 审批决策回流（P3a，方案 §3.3）：UI 审批卡三态（allow/deny/allow_session）→
     // PostCommand{cmd:"approve", id, decision} → 业务 dispatch → ApprovalGate 结算
-    // await 中的工具调用（control_request 事件经 event 信号外发，payload 带 kind）。
+    // await 中的工具调用（control_request 事件经 sessionEvent 信号外发，payload 带 kind）。
     Q_INVOKABLE void approve(const QString &id, const QString &decision);
     // ---- edit/retry/fork/rewind（P3 泳道 I，运维面直调）----
     // ThinkingPort 冻结契约面无 edit 方法；四动作经本运维面直调（RowActions.qml
     // 文档化约定），命令经 PostCommand 进业务 dispatch edit 族（session.ts v3 树
     // append-only 分支语义：navigateTo 切支 + 重跑 / forkSession 新文件 / 检查点
-    // 副本恢复，皆围栏内）。回执经既有 event 信号外发（冻结 event 面不改签名，
-    // payload 携 kind 语义同 control_request 惯例）：
+    // 副本恢复，皆围栏内）。回执经既有 sessionEvent 信号外发（QML 冻结面仍叫
+    // event，签名不改；payload 携 kind 语义同 control_request 惯例）：
     //   branch_cut{op,rowId|turnId,abandonedLeaf} —— edit/retry 切支落定（重跑轮次
     //     经既有 agent_start/turn_start/message_* 词汇自然回流）；
     //   session_forked{newSessionId,sourceSessionId,fromRowId,path} —— fork 回执携
@@ -191,7 +191,7 @@ public:
     // 成员：新 open 的会话经 startSession config["reasoningEffort"] 下发初值；已存活
     // 会话经 setEffort → PostCommand{cmd:"set_effort", effort} 运行期即时生效
     //（dispatch 校验后写 cfg.reasoningEffort，buildBody 每请求现取）+ effort_changed
-    // 事件回流（UI 徽标经 event 信号镜像）。
+    // 事件回流（UI 徽标经 sessionEvent 信号镜像）。
     Q_PROPERTY(QString effort READ effort WRITE setEffort NOTIFY effortChanged FINAL)
     Q_INVOKABLE void setEffort(const QString &level);
     QString effort() const { return m_effort; }
@@ -199,7 +199,7 @@ public:
     // ---- 冻结契约：信号面 ----
 signals:
     // Pi 事件词汇（§0 表），已合帧（40ms，delta 每 tick 每行单事件）；仅 active 会话。
-    void event(const QString &type, const QVariant &payload);
+    void sessionEvent(const QString &type, const QVariant &payload);
     // JSONL 回放快照（entries：解析后的行对象 + rowSeq；blockId 重建归 UI 归约器）。
     void snapshotReady(const QString &sessionId, const QVariant &entries);
     void stateChanged(bool busy, bool unread, bool failed);

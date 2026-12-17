@@ -43,7 +43,9 @@ didReceiveNotificationResponse:(UNNotificationResponse *)response
         const QString qid = QString::fromNSString(identifier ? identifier : @"");
         if ([response.actionIdentifier isEqualToString:@"steer.reply"]
                 && [response isKindOfClass:[UNTextInputNotificationResponse class]]) {
-            NSString *text = ((UNTextInputNotificationResponse *)response).userText;
+            UNTextInputNotificationResponse *inputResponse =
+                static_cast<UNTextInputNotificationResponse *>(response);
+            NSString *text = inputResponse.userText;
             QMetaObject::invokeMethod(gSteerNotifierOwner.data(), "simulateReply",
                                       Q_ARG(QString, qid),
                                       Q_ARG(QString, QString::fromNSString(text ? text : @"")));
@@ -140,7 +142,7 @@ SystemNotifier::SystemNotifier(QObject *parent)
                 // delegate 为 weak 引用：强持有的这份永不释放（进程生命周期）
                 gSteerNotificationDelegate = [[SteerNotificationDelegate alloc] init];
             }
-            center.delegate = (SteerNotificationDelegate *)gSteerNotificationDelegate;
+            center.delegate = static_cast<SteerNotificationDelegate *>(gSteerNotificationDelegate);
             // 「回复」文本输入动作（内联回复）：category 标识固定，通知按需引用
             UNTextInputNotificationAction *replyAction =
                 [UNTextInputNotificationAction actionWithIdentifier:@"steer.reply"
@@ -272,7 +274,7 @@ void SystemNotifier::cancel(const QString &identifier)
     }
 #if defined(Q_OS_MACOS)
     @autoreleasepool {
-        for (int i = m_impl->pending.size() - 1; i >= 0; --i) {
+        for (qsizetype i = m_impl->pending.size() - 1; i >= 0; --i) {
             if (m_impl->pending.at(i).identifier == identifier)
                 m_impl->pending.removeAt(i);
         }
