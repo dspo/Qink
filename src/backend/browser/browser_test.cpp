@@ -67,6 +67,12 @@ void testBrowserUa() {
           "BrowserUa empty version token untouched");
     check(ua.chromeForm(QStringLiteral("xQtWebEngine/1.0 y")) == QStringLiteral("x y"),
           "BrowserUa removes token without leading space");
+
+    check(ua.chromeShimName() == QStringLiteral("steerChromeShim"), "BrowserUa chrome shim name");
+    check(ua.chromeShimSource() ==
+              QStringLiteral("if (!window.chrome) { window.chrome = { runtime: {} }; }"
+                             " else if (!window.chrome.runtime) { window.chrome.runtime = {}; }"),
+          "BrowserUa chrome shim source only fills missing chrome runtime");
 }
 
 void testOmniboxConstants(Omnibox &omni) {

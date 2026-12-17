@@ -30,11 +30,9 @@ Item {
     property bool aiMode: false
 
     function navigate(target) {
-        let t = String(target).trim()
+        const t = Omnibox.navigationTarget(String(target))
         if (t === "")
             return
-        if (t.indexOf("://") < 0 && t.indexOf("about:") < 0)
-            t = "https://" + t
         root.currentUrl = t
         webView.url = t
         address.text = t

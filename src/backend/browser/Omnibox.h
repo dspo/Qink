@@ -48,6 +48,8 @@ public:
     Q_INVOKABLE QString searchUrl(const QString &query);
     Q_INVOKABLE QString aiModeUrl(const QString &query);
     Q_INVOKABLE QString resolve(const QString &input, bool aiMode);
+    // WebSheet.navigate 的目标归一：trim；空串不导航；缺 :// 且非 about: 补 https://。
+    Q_INVOKABLE QString navigationTarget(const QString &target) const;
 
 signals:
     void homeUrlChanged();

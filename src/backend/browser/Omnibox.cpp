@@ -155,4 +155,12 @@ QString Omnibox::resolve(const QString &input, bool aiMode) {
     return aiMode ? aiModeUrl(t) : searchUrl(t);
 }
 
+QString Omnibox::navigationTarget(const QString &target) const {
+    QString t = target.trimmed();
+    if (t.isEmpty()) return {};
+    if (t.indexOf(QLatin1String("://")) < 0 && t.indexOf(QLatin1String("about:")) < 0)
+        return QStringLiteral("https://") + t;
+    return t;
+}
+
 }  // namespace steer::browser

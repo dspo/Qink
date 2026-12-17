@@ -33,23 +33,16 @@ WebEngineProfile {
         // 无绑定可保；空串进空串出（仍回落引擎默认），不会误清。
         httpUserAgent = BrowserUa.chromeForm(httpUserAgent)
 
-        // window.chrome 最小存在性 shim：部分站点按 window.chrome /
-        // chrome.runtime 存在性 gating。实测（Qt WebEngine 6.140 / Chromium
-        // 140，UA 回声 harness）：内核原生已带 window.chrome = {}（空对象、
-        // 无 runtime、可扩展）——对象存在性天然过，缺的是 runtime。故守卫式
-        // 补齐：对象缺失才建 { runtime: {} }；对象已在只补缺失的空 runtime，
-        // 绝不覆盖已存在的真实对象或真实 runtime。空 runtime 仅满足存在性
-        // 检查——不伪造 sendMessage/connect 扩展消息能力、不伪造 loadTimes/
-        // csi 遥测（存在 ≠ 能力，不越 truthful/非冒充边界）。
+        // window.chrome 最小存在性 shim 的源码/名称单一事实源在 C++ BrowserUa
+        //（守卫式补齐，不伪造 sendMessage/connect/loadTimes/csi 能力）。
         // DocumentCreation 先于页面脚本嗅探；MainWorld 页面 JS 才看得见；
         // runsOnSubFrames 让 iframe 同治。
         const shim = WebEngine.script()
-        shim.name = "steerChromeShim"
+        shim.name = BrowserUa.chromeShimName()
         shim.injectionPoint = WebEngineScript.DocumentCreation
         shim.worldId = WebEngineScript.MainWorld
         shim.runsOnSubFrames = true
-        shim.sourceCode = "if (!window.chrome) { window.chrome = { runtime: {} }; }"
-            + " else if (!window.chrome.runtime) { window.chrome.runtime = {}; }"
+        shim.sourceCode = BrowserUa.chromeShimSource()
         userScripts.insert(shim)
     }
 }

@@ -28,6 +28,10 @@ public:
 
     // 剥离「QtWebEngine/<版本>」令牌及其前导空格；无令牌/令牌后为空原样返回。
     Q_INVOKABLE QString chromeForm(const QString &defaultUa) const;
+
+    // window.chrome 最小存在性 shim 注入参数（BrowserProfile 薄 QML 装配消费）。
+    Q_INVOKABLE QString chromeShimName() const;
+    Q_INVOKABLE QString chromeShimSource() const;
 };
 
 }  // namespace steer::browser
