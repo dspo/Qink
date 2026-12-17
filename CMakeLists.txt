@@ -562,6 +562,9 @@ qt_add_qml_module(Steer
         # ModelPicker 纯逻辑（原 ModelPicker.qml 内嵌 JS 迁入 C++）
         Steer/thinking/ModelPickerLogic.h
         Steer/thinking/ModelPickerLogic.cpp
+        # mock 会话时间线（原 MockAgent.js 迁入 C++）
+        Steer/thinking/MockAgent.h
+        Steer/thinking/MockAgent.cpp
         src/backend/Workspaces.h
         src/backend/Workspaces.cpp
         # 原生多选目录面板（PR multi-root，进程内 API）：macOS Obj-C++
@@ -806,7 +809,6 @@ qt_add_qml_module(Steer
         Steer/thinking/annotate/SelectionMenu.qml
         Steer/thinking/annotate/QuoteChip.qml
         Steer/thinking/annotate/QuoteComposer.qml
-        Steer/thinking/MockAgent.js
         Steer/thinking/TranscriptStore.js
         # 数学块（P2）：KaTeX(JS, MIT) → MathML → 递归 QML；KaTeX 字体 TTF
         # 不在此段——走下方 math-fonts 资源段（qrc 前缀与模块一致，相对
@@ -1837,6 +1839,24 @@ set_target_properties(model_picker_logic_test PROPERTIES
 )
 add_test(NAME model_picker_logic COMMAND model_picker_logic_test)
 
+# ---- mock_agent_test：MockAgent.js 迁入 C++ 后的语义锁定 ----
+# 覆盖各 mock 场景事件数/类型序列/文本与工具输出哈希、快照 entries 特例与
+# replyTurn 动态应答结构。纯控制台。
+qt_add_executable(mock_agent_test
+    Steer/thinking/mock_agent_test.cpp
+    Steer/thinking/MockAgent.h
+    Steer/thinking/MockAgent.cpp
+)
+target_include_directories(mock_agent_test PRIVATE src/backend Steer/thinking)
+target_link_libraries(mock_agent_test PRIVATE
+    Qt6::Core
+    Qt6::Qml
+)
+set_target_properties(mock_agent_test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+)
+add_test(NAME mock_agent COMMAND mock_agent_test)
+
 # ---- qml 直跑台架运行器（qml CLI 无 C++ 类型注册；替换 $QML_BIN 默认）----
 # 显式注册迁入 C++ 的 QML 单例（MarkdownSplit / Highlight / SuggestSources）
 # 后加载 QML 文件；与 build/Steer/qmldir 公共 QML 类型并存（Phase 2 迁移基础设施）。
@@ -1851,6 +1871,8 @@ qt_add_executable(steer_qml_runner
     Steer/thinking/suggest/SuggestSources.cpp
     Steer/thinking/ModelPickerLogic.h
     Steer/thinking/ModelPickerLogic.cpp
+    Steer/thinking/MockAgent.h
+    Steer/thinking/MockAgent.cpp
 )
 target_include_directories(steer_qml_runner PRIVATE
     src/backend Steer/thinking Steer/thinking/hl Steer/thinking/suggest tests/support)
@@ -2627,6 +2649,8 @@ if(TARGET Qt6::QuickTest)
         Steer/thinking/suggest/SuggestSources.cpp
         Steer/thinking/ModelPickerLogic.h
         Steer/thinking/ModelPickerLogic.cpp
+        Steer/thinking/MockAgent.h
+        Steer/thinking/MockAgent.cpp
     )
     target_include_directories(steer_qmltest_runner PRIVATE
         src/backend Steer/thinking Steer/thinking/hl Steer/thinking/suggest tests/support)
@@ -2656,6 +2680,8 @@ if(TARGET Qt6::QuickTest)
         Steer/thinking/suggest/SuggestSources.cpp
         Steer/thinking/ModelPickerLogic.h
         Steer/thinking/ModelPickerLogic.cpp
+        Steer/thinking/MockAgent.h
+        Steer/thinking/MockAgent.cpp
     )
     target_link_libraries(ime_guards_runner PRIVATE Qt6::QuickTest Qt6::Qml Qt6::Gui)
     target_include_directories(ime_guards_runner PRIVATE
@@ -2770,6 +2796,8 @@ qt_add_qml_module(integrate_shots
         Steer/thinking/suggest/SuggestSources.cpp
         Steer/thinking/ModelPickerLogic.h
         Steer/thinking/ModelPickerLogic.cpp
+        Steer/thinking/MockAgent.h
+        Steer/thinking/MockAgent.cpp
     QML_FILES
         script/integrate/IntegrateShots.qml
         Steer/Theme.qml
@@ -2780,7 +2808,6 @@ qt_add_qml_module(integrate_shots
         Steer/thinking/ModelPicker.qml
         Steer/thinking/Composer.qml
         Steer/thinking/ThinkingPort.qml
-        Steer/thinking/MockAgent.js
         Steer/thinking/suggest/SuggestTriggers.qml
         Steer/thinking/suggest/SuggestWidget.qml
         Steer/thinking/editor/EditorInput.qml

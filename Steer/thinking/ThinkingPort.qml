@@ -2,7 +2,6 @@ pragma ComponentBehavior: Bound
 pragma Singleton
 import QtQuick
 import Steer
-import "MockAgent.js" as MockAgent
 
 // ThinkingPort：thinking sheet 与后端之间冻结契约的单例表面（接线篇 §11）。
 // P1 UI 期为 mock 实现（本文件内驱动 lab 四场景时间线）；总装后同一 API 委派

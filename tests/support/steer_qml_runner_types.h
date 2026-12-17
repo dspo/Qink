@@ -4,6 +4,7 @@
 
 #include "Highlight.h"
 #include "MarkdownSplit.h"
+#include "MockAgent.h"
 #include "ModelPickerLogic.h"
 #include "SuggestSources.h"
 
@@ -28,4 +29,8 @@ inline void registerSteerQmlRunnerTypes() {
         [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {
             return ModelPickerLogic::create(engine, jsEngine);
         });
+    qmlRegisterSingletonType<MockAgent>("Steer", 1, 0, "MockAgent",
+                                        [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {
+                                            return MockAgent::create(engine, jsEngine);
+                                        });
 }
