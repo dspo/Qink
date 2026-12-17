@@ -43,8 +43,10 @@ bool startsWithCI(const std::string &s, const std::string &prefix) {
 
 struct LogicalLine {
     std::string text;
-    std::vector<std::pair<uint16_t, uint16_t>>
-        cells;  // per char (col,row) (宽尾/多码点 cluster 多 char 同 cell)
+    // per UTF-8 byte (col,row)：text 的 tokenRange/urlSlice 索引单位都是字节，
+    // span() 回映射到列坐标必须逐字节同步（多字节字符的每个字节映射到同一
+    // cell；否则非 ASCII 前缀会把后续 URL 的下划线整体右移）。
+    std::vector<std::pair<uint16_t, uint16_t>> cells;
     std::optional<size_t> at;
 };
 
@@ -96,7 +98,8 @@ LogicalLine lineAt(const TerminalSnapshot &snap, uint16_t col, uint16_t row) {
                     }
                 }
                 out.text += s;
-                out.cells.emplace_back(static_cast<uint16_t>(c), static_cast<uint16_t>(r));
+                for (size_t k = 0; k < s.size(); ++k)
+                    out.cells.emplace_back(static_cast<uint16_t>(c), static_cast<uint16_t>(r));
                 lastCharByte = out.text.size() - 1;
             } else if (cell.grapheme.isEmpty()) {
                 out.text.push_back(' ');
@@ -104,11 +107,8 @@ LogicalLine lineAt(const TerminalSnapshot &snap, uint16_t col, uint16_t row) {
                 lastCharByte = out.text.size() - 1;
             } else {
                 const std::string cluster = tr.clusterStr(cell.grapheme);
-                for (char k : cluster) {
-                    // 按字符映射（字节索引对 ASCII token 足够；多字节按 UTF-8 首字节记）
-                    if ((static_cast<unsigned char>(k) & 0xC0) != 0x80)
-                        out.cells.emplace_back(static_cast<uint16_t>(c), static_cast<uint16_t>(r));
-                }
+                for (size_t k = 0; k < cluster.size(); ++k)
+                    out.cells.emplace_back(static_cast<uint16_t>(c), static_cast<uint16_t>(r));
                 out.text += cluster;
                 lastCharByte = out.text.size() - 1;
             }
@@ -509,7 +509,8 @@ std::vector<LinkRun> span(const TerminalSnapshot &snap, uint16_t col, uint16_t r
         (void)f;
         end = range->first + trimTrailing(word, ".,;:)]").size();
     }
-    // 按 char 映射到 (row,col) runs（简化：按字节索引取字符近似）
+    // line.cells 按 UTF-8 字节同步映射到 (row,col)；连续字节落同一格 / 连续格
+    // 合并成一条 run（run 的列坐标仍以 cell 为单位）
     std::vector<LinkRun> out;
     for (size_t i = start; i < end && i < line.cells.size(); ++i) {
         const auto [c, r] = line.cells[i];

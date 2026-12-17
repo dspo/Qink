@@ -66,6 +66,54 @@ std::shared_ptr<TerminalRow> asciiRow(uint64_t idLo, const std::string &text,
     return r;
 }
 
+std::shared_ptr<TerminalRow> utf8Row(uint64_t idLo, const std::string &text,
+                                     uint64_t hashSalt = 0) {
+    auto r = std::make_shared<TerminalRow>();
+    r->id = RowId{idLo, 0xabc};
+    r->ascii_1to1 = false;
+    r->text = text;
+    uint64_t h = 0xcbf29ce484222325ull ^ hashSalt;
+    for (size_t i = 0; i < text.size();) {
+        const auto c = static_cast<unsigned char>(text[i]);
+        uint32_t cp = c;
+        size_t len = 1;
+        if ((c & 0xE0) == 0xC0 && i + 1 < text.size()) {
+            cp = ((c & 0x1Fu) << 6) | (static_cast<unsigned char>(text[i + 1]) & 0x3Fu);
+            len = 2;
+        } else if ((c & 0xF0) == 0xE0 && i + 2 < text.size()) {
+            cp = ((c & 0x0Fu) << 12) | ((static_cast<unsigned char>(text[i + 1]) & 0x3Fu) << 6) |
+                 (static_cast<unsigned char>(text[i + 2]) & 0x3Fu);
+            len = 3;
+        } else if ((c & 0xF8) == 0xF0 && i + 3 < text.size()) {
+            cp = ((c & 0x07u) << 18) | ((static_cast<unsigned char>(text[i + 1]) & 0x3Fu) << 12) |
+                 ((static_cast<unsigned char>(text[i + 2]) & 0x3Fu) << 6) |
+                 (static_cast<unsigned char>(text[i + 3]) & 0x3Fu);
+            len = 4;
+        }
+        for (size_t k = 0; k < len; ++k) {
+            h ^= static_cast<unsigned char>(text[i + k]);
+            h *= 1099511628211ull;
+        }
+        const bool wide = (cp >= 0x1100 && cp <= 0x115F) || (cp >= 0x2E80 && cp <= 0xA4CF) ||
+                          (cp >= 0xAC00 && cp <= 0xD7A3) || (cp >= 0xF900 && cp <= 0xFAFF) ||
+                          (cp >= 0xFF00 && cp <= 0xFF60);
+        RenderedCell cell;
+        cell.grapheme = Grapheme{cp};
+        cell.width = wide ? 2 : 1;
+        cell.fg = {0xd4, 0xd4, 0xd4};
+        if (wide) cell.flags.set(CellFlags::Wide);
+        r->cells.push_back(cell);
+        if (wide) {
+            RenderedCell tail;
+            tail.flags.set(CellFlags::WideSpacerTail);
+            r->cells.push_back(tail);
+        }
+        i += len;
+    }
+    r->content_hash = h;
+    return r;
+}
+
 TerminalSnapshot makeSnap(int cols, std::vector<std::string> lines, const std::string &pwd = {}) {
     TerminalSnapshot s;
     s.cols = static_cast<uint16_t>(cols);
@@ -508,6 +556,37 @@ void testLinks() {
             !runs.empty() && runs[0].row == 0 && runs[0].startCol == 3 && runs[0].endCol == 3 + 21,
             "links span：URL run 范围");
         check(isUrlAt(s, 5, 0) && !isUrlAt(s, 33, 0), "links isUrlAt URL true / 文件 false");
+    }
+    {
+        // 非 ASCII 前缀（3 字节 prompt 符号）：URL 字节索引与列坐标之间曾整体
+        // 右移 2 格，漏掉开头 "ht" 并多覆盖尾部引号。
+        TerminalSnapshot s;
+        s.cols = 40;
+        s.rows = 1;
+        s.fg = {0xd4, 0xd4, 0xd4};
+        s.bg = {0x19, 0x15, 0x15};
+        s.screen_rows.push_back(utf8Row(1, "\xE2\x9D\xAF echo 'https://localhost:8080'"));
+        auto t = at(s, 12, 0);
+        check(t && t->kind == LinkTarget::Kind::Url && t->url == "https://localhost:8080",
+              "links at：非 ASCII prompt 前缀后 URL 识别正确");
+        auto runs = span(s, 12, 0);
+        check(runs.size() == 1 && runs[0].row == 0 && runs[0].startCol == 8 && runs[0].endCol == 30,
+              "links span：非 ASCII prompt 前缀后 URL 列映射不错位");
+    }
+    {
+        // 中文宽字符前缀（每个汉字 3 字节 / 2 列）：逐字节映射覆盖全部列。
+        TerminalSnapshot s;
+        s.cols = 40;
+        s.rows = 1;
+        s.fg = {0xd4, 0xd4, 0xd4};
+        s.bg = {0x19, 0x15, 0x15};
+        s.screen_rows.push_back(utf8Row(2, "\xE6\x9F\xA5\xE7\x9C\x8B https://example.com/a"));
+        auto t = at(s, 10, 0);
+        check(t && t->kind == LinkTarget::Kind::Url && t->url == "https://example.com/a",
+              "links at：中文宽字符前缀后 URL 识别正确");
+        auto runs = span(s, 10, 0);
+        check(runs.size() == 1 && runs[0].row == 0 && runs[0].startCol == 5 && runs[0].endCol == 26,
+              "links span：中文宽字符前缀后 URL 列映射不错位");
     }
     {
         TerminalSnapshot s;
