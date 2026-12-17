@@ -1,4 +1,5 @@
 #include "TerminalAuthority.h"
+#include "boundary/ffi.h"
 
 #include "../GhosttyVt.h"
 #include "../GhosttyTerminal.h"
@@ -281,7 +282,7 @@ public:
         m_term.setScrollbackMaxBytes(scrollbackMaxBytes(10000, m_info.size.cols, m_info.size.rows));
         m_term.setDefaultCursor(true);
         const char decscusr[] = "\x1b[0 q";
-        m_term.feed(reinterpret_cast<const uint8_t *>(decscusr), sizeof(decscusr) - 1);
+        m_term.feed(steer::boundary::ffi::bytesOf(decscusr), sizeof(decscusr) - 1);
         m_term.takePtyWrites();
         for (GhosttyMode mode : { GHOSTTY_MODE_CURSOR_BLINKING, GHOSTTY_MODE_GRAPHEME_CLUSTER }) {
             GhosttyTerminalModeConfig cfg {};
@@ -479,7 +480,7 @@ public:
         if (bytes.empty() || bytes.size() > kMaxInputBytes)
             return;
         if (m_pty)
-            m_pty->write(QByteArray(reinterpret_cast<const char *>(bytes.data()), qsizetype(bytes.size())));
+            m_pty->write(QByteArray(steer::boundary::ffi::charsOf(bytes.data()), qsizetype(bytes.size())));
     }
 
     void control(const std::string &attachmentId, uint16_t cols, uint16_t rows,
@@ -530,7 +531,7 @@ public:
         if (bytes.empty() || bytes.size() > kMaxInputBytes)
             return;
         if (m_pty)
-            m_pty->write(QByteArray(reinterpret_cast<const char *>(bytes.data()), qsizetype(bytes.size())));
+            m_pty->write(QByteArray(steer::boundary::ffi::charsOf(bytes.data()), qsizetype(bytes.size())));
     }
 
     void rename(std::optional<std::string> title)
@@ -707,7 +708,7 @@ private:
         if (data.isEmpty())
             return;
         const uint64_t startOffset = m_replay.tail();
-        const auto *raw = reinterpret_cast<const uint8_t *>(data.constData());
+        const auto *raw = steer::boundary::ffi::bytesOf(data.constData());
         const size_t len = size_t(data.size());
         m_replay.append(raw, len);
 

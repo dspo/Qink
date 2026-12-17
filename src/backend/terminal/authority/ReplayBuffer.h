@@ -5,6 +5,7 @@
 // 偏移（累计写入字节总数）。仅由 authority actor 线程读写。
 
 #include <cstddef>
+#include "boundary/ffi.h"
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -19,7 +20,7 @@ public:
     void append(const uint8_t *data, size_t len);
     void append(const std::string &s)
     {
-        append(reinterpret_cast<const uint8_t *>(s.data()), s.size());
+        append(steer::boundary::ffi::bytesOf(s.data()), s.size());
     }
 
     uint64_t head() const { return m_head; }

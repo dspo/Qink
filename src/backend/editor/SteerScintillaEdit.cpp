@@ -1,4 +1,5 @@
 #include "SteerScintillaEdit.h"
+#include "../boundary/ffi.h"
 
 #include <QAccessible>
 #include <QAccessibleEditableTextInterface>
@@ -242,7 +243,7 @@ public:
         e->send(SCI_SETSEL, static_cast<quintptr>(e->utf16LengthToDocPosition(startOffset)),
             e->utf16LengthToDocPosition(endOffset));
         const QByteArray utf8 = utf8Of(text);
-        e->send(SCI_REPLACESEL, 0, reinterpret_cast<qintptr>(utf8.constData()));
+        e->send(SCI_REPLACESEL, 0, steer::boundary::ffi::intPtrValue(utf8.constData()));
     }
 
 private:
@@ -401,7 +402,7 @@ void SteerScintillaEdit::applyTypographicDefaults()
 {
     const QByteArray family = utf8Of(m_fontFamily);
     send(SCI_STYLESETFONT, static_cast<quintptr>(STYLE_DEFAULT),
-        reinterpret_cast<qintptr>(family.constData()));
+        steer::boundary::ffi::intPtrValue(family.constData()));
     // 14px → 1050 百分点（SIZEFRACTIONAL 以百分点计，SC_FONT_SIZE_MULTIPLIER=100
     // 即 1/100 磅；px×75 = px×100×3/4，96dpi 下 14px = 10.5pt = 1050 百分点）
     send(SCI_STYLESETSIZEFRACTIONAL, static_cast<quintptr>(STYLE_DEFAULT),
@@ -464,7 +465,7 @@ QString SteerScintillaEdit::text() const
     const qintptr length = send(SCI_GETTEXTLENGTH);
     QByteArray buffer(static_cast<qsizetype>(length) + 1, Qt::Uninitialized);
     send(SCI_GETTEXT, static_cast<quintptr>(length) + 1,
-        reinterpret_cast<qintptr>(buffer.data()));
+        steer::boundary::ffi::intPtrValue(buffer.data()));
     return QString::fromUtf8(buffer.constData());
 }
 
@@ -474,7 +475,7 @@ void SteerScintillaEdit::setText(const QString &text)
     const QByteArray utf8 = utf8Of(text);
     m_batchEdit = true;
     send(SCI_BEGINUNDOACTION, 0, 0);
-    send(SCI_SETTEXT, 0, reinterpret_cast<qintptr>(utf8.constData()));
+    send(SCI_SETTEXT, 0, steer::boundary::ffi::intPtrValue(utf8.constData()));
     send(SCI_ENDUNDOACTION, 0, 0);
     send(SCI_GOTOPOS, 0, 0);
     m_batchEdit = false;
@@ -575,7 +576,7 @@ void SteerScintillaEdit::clear()
     m_batchEdit = true;
     send(SCI_BEGINUNDOACTION, 0, 0);
     send(SCI_TARGETWHOLEDOCUMENT, 0, 0);
-    send(SCI_REPLACETARGET, 0, reinterpret_cast<qintptr>(kEmpty));
+    send(SCI_REPLACETARGET, 0, steer::boundary::ffi::intPtrValue(kEmpty));
     send(SCI_ENDUNDOACTION, 0, 0);
     m_batchEdit = false;
     if (text() != prev)
@@ -595,7 +596,7 @@ void SteerScintillaEdit::insertAt(int pos, const QString &insertText)
     m_batchEdit = true;
     send(SCI_GOTOPOS, static_cast<quintptr>(docPos), 0);
     const QByteArray utf8 = utf8Of(insertText);
-    send(SCI_REPLACESEL, 0, reinterpret_cast<qintptr>(utf8.constData()));
+    send(SCI_REPLACESEL, 0, steer::boundary::ffi::intPtrValue(utf8.constData()));
     m_batchEdit = false;
     const int curAfter = curBefore >= pos
                              ? curBefore + static_cast<int>(insertText.length())

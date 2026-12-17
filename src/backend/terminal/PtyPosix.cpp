@@ -1,4 +1,5 @@
 #include "Pty.h"
+#include "boundary/ffi.h"
 
 #if defined(Q_OS_UNIX) // 平台分册：macOS / Linux
 
@@ -280,7 +281,7 @@ QString Pty::spawnProcess(const QString &shellPath, const QStringList &args,
             ::signal(sig, SIG_DFL);
         // pipe 回传统一 EINTR 重试：极端竞态下短写会把 exec 失败误判成功
         auto writeFull = [](int fd, const int &value) {
-            const char *buf = reinterpret_cast<const char *>(&value);
+            const char *buf = steer::boundary::ffi::charsOf(&value);
             size_t left = sizeof(value);
             while (left > 0) {
                 const ssize_t n = ::write(fd, buf, left);
@@ -342,7 +343,7 @@ QString Pty::spawnProcess(const QString &shellPath, const QStringList &args,
     int status = 0;
     ssize_t got = 0;
     while (got < ssize_t(sizeof(status))) {
-        const ssize_t n = ::read(ready[0], reinterpret_cast<char *>(&status) + got,
+        const ssize_t n = ::read(ready[0], steer::boundary::ffi::mutableCharsOf(&status) + got,
                                  sizeof(status) - size_t(got));
         if (n < 0 && errno == EINTR)
             continue;
@@ -363,7 +364,7 @@ QString Pty::spawnProcess(const QString &shellPath, const QStringList &args,
     int execErr = 0;
     got = 0;
     while (got < ssize_t(sizeof(execErr))) {
-        const ssize_t n = ::read(execOk[0], reinterpret_cast<char *>(&execErr) + got,
+        const ssize_t n = ::read(execOk[0], steer::boundary::ffi::mutableCharsOf(&execErr) + got,
                                  sizeof(execErr) - size_t(got));
         if (n < 0 && errno == EINTR)
             continue;

@@ -1,4 +1,5 @@
 #include "Theme.h"
+#include "boundary/ffi.h"
 
 #include <ghostty/vt/color.h>
 
@@ -97,7 +98,7 @@ TerminalTheme TerminalTheme::paper()
 std::array<Rgb, 256> terminalFullPalette(const TerminalTheme &theme)
 {
     std::array<Rgb, 256> out {};
-    ghostty_color_palette_default(reinterpret_cast<GhosttyColorRgb *>(out.data()));
+    ghostty_color_palette_default(steer::boundary::ffi::layoutCast<GhosttyColorRgb>(out.data()));
     for (size_t i = 0; i < 16; ++i)
         out[i] = theme.ansiBase[i];
     return out;

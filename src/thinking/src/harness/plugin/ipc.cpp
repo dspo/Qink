@@ -1,5 +1,6 @@
 // 插件 IPC 帧实现（见 ipc.h）。只用 POSIX read/write；fd 生命周期由调用方负责。
 #include "harness/plugin/ipc.h"
+#include "harness/boundary/ffi.h"
 
 #include <fcntl.h>
 #include <sys/socket.h>
@@ -60,7 +61,7 @@ bool ReadAll(int fd, char* data, std::size_t len, std::string* error, bool* clos
 FrameStatus ReadFrame(int fd, std::string* payload, std::string* error) {
     unsigned char header[4] = {0, 0, 0, 0};
     bool closed = false;
-    if (!ReadAll(fd, reinterpret_cast<char*>(header), sizeof(header), error, &closed))
+    if (!ReadAll(fd, boundary::ffi::mutableCharsOf(header), sizeof(header), error, &closed))
         return closed ? FrameStatus::Closed : FrameStatus::Error;
     const std::size_t length = (static_cast<std::size_t>(header[0]) << 24) |
                                (static_cast<std::size_t>(header[1]) << 16) |

@@ -1,5 +1,6 @@
 // 进程级单 curl multi 线程运行器实现。契约与不变量见 curl_loop.h。
 #include "harness/llm/curl_loop.h"
+#include "harness/boundary/ffi.h"
 
 #include "harness/boundary/system.h"
 
@@ -15,7 +16,7 @@ namespace {
 // kDead 墓碑 = 已析构（进程退出阶段，永不重建）。Alive() 一次 load 即可判定；析构先写墓碑再
 // join，之后任何线程的 Submit/Abort/Resume 都 no-op——不重建、不触碰已析构对象。即便日后有人把
 // 函数局部 static 换成可重建的持有方式，墓碑也保证「析构后永不再用」不被静默破坏成 UAF。
-CurlLoop* const kDead = reinterpret_cast<CurlLoop*>(std::uintptr_t{1});
+CurlLoop* const kDead = boundary::ffi::fromToken<CurlLoop>(1);
 std::atomic<CurlLoop*> g_loop{nullptr};
 }  // namespace
 

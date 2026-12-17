@@ -1,4 +1,5 @@
 #include "RenderExtract.h"
+#include "boundary/ffi.h"
 
 #include "VtCore.h"
 
@@ -230,18 +231,18 @@ std::shared_ptr<TerminalRow> RenderExtract::extractRow(GhosttyRenderStateRowIter
             GhosttyRenderStateRowCellsData graphemeData = GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_UTF8;
             // First query with a small stack buffer; rare long clusters retry heap.
             char small[64];
-            utf8.ptr = reinterpret_cast<uint8_t *>(small);
+            utf8.ptr = steer::boundary::ffi::mutableBytesOf(small);
             utf8.cap = sizeof(small);
             utf8.len = 0;
             GhosttyResult gres = ghostty_render_state_row_cells_get(cells, graphemeData, &utf8);
             std::string heapCluster;
-            const uint8_t *clusterPtr = reinterpret_cast<const uint8_t *>(small);
+            const uint8_t *clusterPtr = steer::boundary::ffi::bytesOf(small);
             size_t clusterLen = utf8.len;
             if (gres == GHOSTTY_OUT_OF_SPACE && utf8.len > sizeof(small)) {
                 heapCluster.resize(utf8.len);
-                GhosttyBuffer retry { reinterpret_cast<uint8_t *>(heapCluster.data()), heapCluster.size(), 0 };
+                GhosttyBuffer retry { steer::boundary::ffi::mutableBytesOf(heapCluster.data()), heapCluster.size(), 0 };
                 if (ghostty_render_state_row_cells_get(cells, graphemeData, &retry) == GHOSTTY_SUCCESS) {
-                    clusterPtr = reinterpret_cast<const uint8_t *>(heapCluster.data());
+                    clusterPtr = steer::boundary::ffi::bytesOf(heapCluster.data());
                     clusterLen = retry.len;
                 } else {
                     clusterLen = 0;
@@ -254,7 +255,7 @@ std::shared_ptr<TerminalRow> RenderExtract::extractRow(GhosttyRenderStateRowIter
             if (clusterLen > 0 && !flags.contains(CellFlags::WideSpacerTail)) {
                 for (size_t i = 0; i < clusterLen; ++i)
                     hashMix(hash, clusterPtr[i]);
-                m_textScratch.append(reinterpret_cast<const char *>(clusterPtr), clusterLen);
+                m_textScratch.append(steer::boundary::ffi::charsOf(clusterPtr), clusterLen);
                 grapheme = Grapheme::fromRowSlice(m_textScratch, cellTextStart, clusterLen);
             } else if (!flags.contains(CellFlags::WideSpacerTail)) {
                 m_textScratch.push_back(' ');

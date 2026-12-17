@@ -18,6 +18,7 @@
 
 #include "GhosttyVt.h"
 #include "Types.h"
+#include "boundary/ffi.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -81,7 +82,7 @@ public:
     void feed(const uint8_t *data, size_t len);
     void feed(const std::string &bytes)
     {
-        feed(reinterpret_cast<const uint8_t *>(bytes.data()), bytes.size());
+        feed(steer::boundary::ffi::bytesOf(bytes.data()), bytes.size());
     }
     void resize(uint16_t cols, uint16_t rows, uint32_t cellWPx = 0, uint32_t cellHPx = 0);
     void scrollViewport(intptr_t delta);

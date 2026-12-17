@@ -1,4 +1,5 @@
 #include "NativeFolderPicker.h"
+#include "boundary/ffi.h"
 
 #include <QFileInfo>
 #include <QPointer>
@@ -81,17 +82,18 @@ bool gtkPickFolders(const QString &title, QStringList *paths)
     if (!gtk)
         return false;
     auto dlsymOr = [gtk](const char *name) { return dlsym(gtk, name); };
-    auto *initCheck = reinterpret_cast<gtk_init_check_t>(dlsymOr("gtk_init_check"));
-    auto *newDialog =
-        reinterpret_cast<gtk_file_chooser_dialog_new_t>(dlsymOr("gtk_file_chooser_dialog_new"));
-    auto *setMultiple = reinterpret_cast<gtk_file_chooser_set_select_multiple_t>(
+    auto *initCheck = steer::boundary::ffi::symbolAs<gtk_init_check_t>(dlsymOr("gtk_init_check"));
+    auto *newDialog = steer::boundary::ffi::symbolAs<gtk_file_chooser_dialog_new_t>(
+        dlsymOr("gtk_file_chooser_dialog_new"));
+    auto *setMultiple = steer::boundary::ffi::symbolAs<gtk_file_chooser_set_select_multiple_t>(
         dlsymOr("gtk_file_chooser_set_select_multiple"));
-    auto *run = reinterpret_cast<gtk_dialog_run_t>(dlsymOr("gtk_dialog_run"));
-    auto *getUris =
-        reinterpret_cast<gtk_file_chooser_get_uris_t>(dlsymOr("gtk_file_chooser_get_uris"));
-    auto *destroy = reinterpret_cast<gtk_widget_destroy_t>(dlsymOr("gtk_widget_destroy"));
-    auto *memFree = reinterpret_cast<g_free_t>(dlsymOr("g_free"));
-    auto *listFree = reinterpret_cast<g_slist_free_t>(dlsymOr("g_slist_free"));
+    auto *run = steer::boundary::ffi::symbolAs<gtk_dialog_run_t>(dlsymOr("gtk_dialog_run"));
+    auto *getUris = steer::boundary::ffi::symbolAs<gtk_file_chooser_get_uris_t>(
+        dlsymOr("gtk_file_chooser_get_uris"));
+    auto *destroy =
+        steer::boundary::ffi::symbolAs<gtk_widget_destroy_t>(dlsymOr("gtk_widget_destroy"));
+    auto *memFree = steer::boundary::ffi::symbolAs<g_free_t>(dlsymOr("g_free"));
+    auto *listFree = steer::boundary::ffi::symbolAs<g_slist_free_t>(dlsymOr("g_slist_free"));
     if (!initCheck || !newDialog || !setMultiple || !run || !getUris || !destroy || !memFree
         || !listFree)
         return false;
@@ -176,7 +178,7 @@ void NativeFolderPicker::pickFolders(const QString &title)
         if (SUCCEEDED(dialog->GetOptions(&options)))
             dialog->SetOptions(options | FOS_PICKFOLDERS | FOS_ALLOWMULTISELECT);
         if (!title.isEmpty())
-            dialog->SetTitle(reinterpret_cast<LPCWSTR>(title.utf16()));
+            dialog->SetTitle(steer::boundary::ffi::wideString(title.utf16()));
         // Show 自带模态循环：Windows 的原生约定就是主线程同步弹（同 QFileDialog）
         if (SUCCEEDED(dialog->Show(nullptr))) {
             IShellItemArray *rawItems = nullptr;

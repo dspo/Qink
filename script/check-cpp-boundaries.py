@@ -24,7 +24,7 @@ EXCLUDE_PARTS = {".git", "build", "node_modules", "third_party"}
 _RAW_PREFIX_RE = re.compile(r'(?:u8|u|U|L)?R"([^()\\\s]{0,16})\(')
 _KEYWORD_RE = re.compile(r"\b(try|catch|throw)\b")
 _DIRECT_FFI_RE = re.compile(
-    r"\bJS_(?:Get|Set)(?:Runtime|Context)?Opaque\b"
+    r"\bJS_(?:Get|Set)(?:Runtime|Context)?Opaque\b|\breinterpret_cast\b"
 )
 
 
@@ -139,15 +139,14 @@ def main() -> int:
                 violations.append(f"{rel.as_posix()}:{line}: forbidden C++ keyword '{keyword}'")
     if violations:
         print(
-            "C++ 边界守卫失败：业务代码禁止 try/catch/throw，"
-            "QuickJS opaque 访问必须经 BND-FFI 边界"
-            "（src/thinking/src/harness/boundary/）",
+            "C++ 边界守卫失败：业务代码禁止 try/catch/throw、直接 JS_*Opaque 访问"
+            "与 reinterpret_cast（BND-FFI 边界目录/测试除外）",
             file=sys.stderr,
         )
         for v in violations:
             print(f"  {v}", file=sys.stderr)
         return 1
-    print("C++ 边界守卫通过：系统异常与 QuickJS opaque 访问均收口于隔离边界")
+    print("C++ 边界守卫通过：系统异常、QuickJS opaque 与 reinterpret_cast 均收口于隔离边界")
     return 0
 
 

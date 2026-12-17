@@ -14,6 +14,7 @@
 // 仅可信第一方：JS_ReadObject 不校验恶意字节码（见 quickjs.h 警告）。
 #include "harness/bytecode.h"
 #include "harness/module_path.h"
+#include "harness/boundary/ffi.h"
 
 #include "quickjs.h"
 
@@ -40,7 +41,7 @@ bool ReadAll(const std::string& path, std::string* out) {
 bool WriteAll(const std::string& path, std::span<const std::uint8_t> data) {
     std::ofstream f(path, std::ios::binary | std::ios::trunc);
     if (!f) return false;
-    f.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
+    f.write(harness::boundary::ffi::charsOf(data.data()), static_cast<std::streamsize>(data.size()));
     return static_cast<bool>(f);
 }
 

@@ -1,4 +1,5 @@
 #include "TerminalSession.h"
+#include "boundary/ffi.h"
 
 #include "../Compress.h"
 #include "../Theme.h"
@@ -120,7 +121,7 @@ public:
     explicit Worker(TerminalSession *owner)
         : m_owner(owner)
         , m_attachmentId(QStringLiteral("view-%1")
-              .arg(reinterpret_cast<quintptr>(owner), 0, 16).toStdString())
+              .arg(steer::boundary::ffi::pointerValue(owner), 0, 16).toStdString())
     {
         m_cellWPx = kDefaultCellWidthPx;
         m_cellHPx = kDefaultCellHeightPx;
@@ -259,7 +260,7 @@ public:
     {
         Command c;
         c.kind = Kind::InputRaw;
-        c.bytes = QByteArray(reinterpret_cast<const char *>(bytes.data()), qsizetype(bytes.size()));
+        c.bytes = QByteArray(steer::boundary::ffi::charsOf(bytes.data()), qsizetype(bytes.size()));
         push(std::move(c));
     }
 
@@ -1040,7 +1041,7 @@ private:
         case Kind::FeedStream: {
             if (m_stream) {
                 const QByteArray b = cmd.bytes;
-                m_core->feed(reinterpret_cast<const uint8_t *>(b.constData()), size_t(b.size()));
+                m_core->feed(steer::boundary::ffi::bytesOf(b.constData()), size_t(b.size()));
                 drainVtEvents();
                 markDirty(session::Urgency::Replaceable);
             }
@@ -1294,7 +1295,7 @@ private:
                 bytesBudget += ev.bytes.size();
                 if (m_owner && !ev.bytes.empty()
                         && m_owner->m_rawOutputTap.load(std::memory_order_relaxed)) {
-                    const QByteArray tapBytes(reinterpret_cast<const char *>(ev.bytes.data()),
+                    const QByteArray tapBytes(steer::boundary::ffi::charsOf(ev.bytes.data()),
                         qsizetype(ev.bytes.size()));
                     post([owner = m_owner, tapBytes] { emit owner->rawOutput(tapBytes); });
                 }
@@ -1864,7 +1865,7 @@ void TerminalSession::start(const QString &shellPath, const QString &cwd,
     }
     if (m_ownerKey.isEmpty()) {
         m_ownerKey = QStringLiteral("session-%1")
-            .arg(reinterpret_cast<quintptr>(this), 0, 16);
+            .arg(steer::boundary::ffi::pointerValue(this), 0, 16);
     }
     QString program = shellPath;
     if (program.isEmpty()) {
@@ -1914,7 +1915,7 @@ void TerminalSession::attachToAuthority(std::shared_ptr<TerminalAuthority> autho
         return;
     if (m_ownerKey.isEmpty()) {
         m_ownerKey = QStringLiteral("session-%1")
-            .arg(reinterpret_cast<quintptr>(this), 0, 16);
+            .arg(steer::boundary::ffi::pointerValue(this), 0, 16);
     }
     TerminalConfig cfg = config;
     if (m_pendingTheme)

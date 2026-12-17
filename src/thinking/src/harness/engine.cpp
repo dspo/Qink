@@ -6,6 +6,7 @@
 //    create_context/eval/定时器/微任务/teardown 全部在目标 worker 线程执行；调用方仅
 //    提交任务并等待 future，JSValue 绝不跨线程（share-nothing，§2.1 / §15.2）。
 #include "harness/harness.h"
+#include "harness/boundary/ffi.h"
 
 #include "harness/boundary/qjs.h"
 #include "harness/boundary/system.h"
@@ -34,7 +35,7 @@ void Session::DecPending() {
 // 失败一律以可捕获 SyntaxError 形式挂到 ctx（调用方按普通异常收尾）。
 static JSValue ReadEntryBytecode(JSContext* ctx, std::string_view bytes) {
     auto payload = qbc::Unwrap(std::span<const std::uint8_t>(
-        reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size()));
+        boundary::ffi::bytesOf(bytes.data()), bytes.size()));
     if (!payload) return JS_ThrowSyntaxError(ctx, "%s", payload.error().c_str());
     return JS_ReadObject(ctx, payload->data(), payload->size(), JS_READ_OBJ_BYTECODE);
 }

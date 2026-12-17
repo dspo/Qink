@@ -9,6 +9,7 @@
 // （subarray）经 GetTypedArrayBuffer 的 byte_offset/byte_length 正确切片。
 // 两后端的 JS 可见契约逐字段一致（算法五档、小写 hex、Uint8Array 拷贝语义）。
 #include "harness/harness.h"
+#include "harness/boundary/ffi.h"
 
 #if defined(__APPLE__)
 #include <CommonCrypto/CommonCrypto.h>
@@ -54,7 +55,7 @@ public:
             size_t len = 0;
             const char* s = JS_ToCStringLen(ctx_, &len, v);
             if (!s) return false;  // 转换异常透传
-            ptr_ = reinterpret_cast<const uint8_t*>(s);
+            ptr_ = boundary::ffi::bytesOf(s);
             len_ = len;
             cstr_ = s;
             return true;

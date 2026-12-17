@@ -107,7 +107,9 @@ BND-SYS 的落地载体是 `src/thinking/src/harness/boundary/system.{h,cpp}`：
 
 BND-FFI 当前落地载体：`src/thinking/src/harness/boundary/qjs.h`（QuickJS opaque / runtime opaque / context opaque 仅经此访问，unique_ptr/shared_ptr 所有权在边界内移交与回收）与 `src/thinking/src/harness/boundary/uv.h`（libuv handle userdata 的 unique_ptr 移交/回收、JS 整数句柄编解码与 `uv_handle_t` 转换）。pthread trampoline 等 C ABI 所有权路径同样用 `unique_ptr::release()` 配对档案回收，不在业务函数散落裸 `new/delete`。
 
-`script/check-cpp-boundaries.py` 会扫描业务 C++ 代码，阻止 `try/catch/throw` 与直接 `JS_*Opaque` 访问在边界/测试之外重新出现（由 `make lint` 与 CI 执行）。
+后端与 Qt / ghostty-vt / Scintilla / OS ABI 的跨界转换收口在 `src/backend/boundary/ffi.h`（字节/字符视图、布局兼容转换、C 回调/符号函数指针、Qt/JS 句柄与指针值），harness 侧 C 字节/指针令牌转换收口在 `src/thinking/src/harness/boundary/ffi.h`；业务文件不得再出现 `reinterpret_cast`。
+
+`script/check-cpp-boundaries.py` 会扫描业务 C++ 代码，阻止 `try/catch/throw`、直接 `JS_*Opaque` 访问与 `reinterpret_cast` 在边界/测试之外重新出现（由 `make lint` 与 CI 执行）。
 
 ---
 

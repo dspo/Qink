@@ -9,6 +9,7 @@
 #include "RenderExtract.h"
 #include "Theme.h"
 #include "Types.h"
+#include "boundary/ffi.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -38,7 +39,7 @@ public:
 
     // ---- VT feed / resize / scroll ----
     void feed(const uint8_t *bytes, size_t len);
-    void feed(const std::string &bytes) { feed(reinterpret_cast<const uint8_t *>(bytes.data()), bytes.size()); }
+    void feed(const std::string &bytes) { feed(steer::boundary::ffi::bytesOf(bytes.data()), bytes.size()); }
     void resetTerminal(); // hard reset（保留尺寸）+ 清空视图侧缓存/标记
     void resize(uint16_t cols, uint16_t rows, uint32_t cellWPx, uint32_t cellHPx);
     void setCellPixelSize(uint32_t cellWPx, uint32_t cellHPx);

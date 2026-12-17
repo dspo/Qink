@@ -1,4 +1,5 @@
 #include "TerminalItem.h"
+#include "boundary/ffi.h"
 
 #include "TerminalFont.h"
 #include "TerminalRenderer.h"
@@ -577,7 +578,7 @@ TerminalItem::TerminalItem(QQuickItem *parent)
         if (qEnvironmentVariableIsSet("STEER_TERMINAL_TRACE")) {
             qDebug().noquote() << QStringLiteral("[term] debounce resize -> %1x%2 obj=%3 vis=%4 sheet=%5")
                 .arg(m_cols).arg(m_rows)
-                .arg(reinterpret_cast<quintptr>(this), 0, 16).arg(isVisible())
+                .arg(steer::boundary::ffi::pointerValue(this), 0, 16).arg(isVisible())
             .arg(traceSheetId(this));
         }
         m_session->resize(m_cols, m_rows);
@@ -704,7 +705,7 @@ void TerminalItem::rebuildFrame()
             qDebug().noquote() << QStringLiteral("[term] frame grid %1x%2 -> %3x%4 dpr=%5 obj=%6 vis=%7 sheet=%8")
                 .arg(m_frame.cols).arg(m_frame.rows).arg(frame.cols).arg(frame.rows)
                 .arg(devicePixelRatio())
-                .arg(reinterpret_cast<quintptr>(this), 0, 16).arg(isVisible())
+                .arg(steer::boundary::ffi::pointerValue(this), 0, 16).arg(isVisible())
             .arg(traceSheetId(this));
         }
         consumeFrame(frame);
@@ -888,7 +889,7 @@ void TerminalItem::syncGridSize()
             .arg(width()).arg(height()).arg(dpr)
             .arg(m_atlas.cellWidth()).arg(m_atlas.cellHeight())
             .arg(cols).arg(rows).arg(m_cols).arg(m_rows)
-            .arg(reinterpret_cast<quintptr>(this), 0, 16).arg(isVisible())
+            .arg(steer::boundary::ffi::pointerValue(this), 0, 16).arg(isVisible())
             .arg(traceSheetId(this));
     }
     if (cols != m_cols || rows != m_rows) {

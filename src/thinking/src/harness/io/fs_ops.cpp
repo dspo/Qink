@@ -1,6 +1,7 @@
 // 通用文件系统操作原语实现。接口见 fs_ops.h；错误一律 std::string（std::format 拼装）。
 // std::filesystem 全部走 error_code 重载（无异常路径）；fstream RAII 关闭。
 #include "harness/io/fs_ops.h"
+#include "harness/boundary/ffi.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -112,7 +113,7 @@ std::expected<std::vector<std::uint8_t>, std::string> ReadBytes(const std::strin
     }
     std::vector<std::uint8_t> buf(static_cast<std::size_t>(size));
     if (!buf.empty()) {
-        f.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(buf.size()));
+        f.read(boundary::ffi::mutableCharsOf(buf.data()), static_cast<std::streamsize>(buf.size()));
         if (static_cast<std::size_t>(f.gcount()) != buf.size()) {
             return std::unexpected(std::format("read {}: unexpected end of file", path));
         }

@@ -1,4 +1,5 @@
 #include "MermaidService.h"
+#include "../boundary/ffi.h"
 
 #include <QCryptographicHash>
 #include <QDir>
@@ -282,7 +283,7 @@ public slots:
         const std::u16string sourceUtf16 = source.toStdU16String();
         JSValue args[3] = {
             JS_NewInt32(m_ctx, id),
-            JS_NewStringUTF16(m_ctx, reinterpret_cast<const uint16_t *>(sourceUtf16.data()),
+            JS_NewStringUTF16(m_ctx, steer::boundary::ffi::utf16Units(sourceUtf16.data()),
                               sourceUtf16.size()),
             JS_NewBool(m_ctx, dark)};
         JSValue ret = JS_Call(m_ctx, fn, JS_UNDEFINED, 3, args);

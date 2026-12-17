@@ -1,5 +1,6 @@
 // Worker / 沙箱 / 模块加载 / Promise 桥接实现。architecture.md §2 §3 §5。
 #include "harness/harness.h"
+#include "harness/boundary/ffi.h"
 
 #include "harness/boundary/qjs.h"
 #include "harness/boundary/uv.h"
@@ -65,7 +66,7 @@ static std::string DeliveryPathFor(const std::string& name) {
 static JSModuleDef* LoadBytecodeModule(JSContext* ctx, const char* name,
                                        std::string_view bytes) {
     auto payload = qbc::Unwrap(std::span<const std::uint8_t>(
-        reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size()));
+        boundary::ffi::bytesOf(bytes.data()), bytes.size()));
     if (!payload) {  // 版本/格式/checksum 不符：可捕获 SyntaxError，不崩进程
         JS_ThrowSyntaxError(ctx, "%s", payload.error().c_str());
         return nullptr;

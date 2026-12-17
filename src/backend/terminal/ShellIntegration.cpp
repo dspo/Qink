@@ -1,4 +1,5 @@
 #include "ShellIntegration.h"
+#include "boundary/ffi.h"
 
 #include <QDir>
 #include <QFile>
@@ -46,7 +47,7 @@ QString utf16leBase64(const QString &s)
         bytes.push_back(uint8_t(u & 0xFF));
         bytes.push_back(uint8_t((u >> 8) & 0xFF));
     }
-    return base64(QByteArray(reinterpret_cast<const char *>(bytes.data()), qsizetype(bytes.size())));
+    return base64(QByteArray(steer::boundary::ffi::charsOf(bytes.data()), qsizetype(bytes.size())));
 }
 
 QString settingsPath()

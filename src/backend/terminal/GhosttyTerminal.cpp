@@ -1,5 +1,6 @@
 #include "GhosttyTerminal.h"
 #include "Theme.h"
+#include "boundary/ffi.h"
 
 
 #include <algorithm>
@@ -20,7 +21,7 @@ std::string ghosttyStringToStd(const GhosttyString &s)
 {
     if (!s.ptr || s.len == 0)
         return {};
-    return std::string(reinterpret_cast<const char *>(s.ptr), s.len);
+    return std::string(steer::boundary::ffi::charsOf(s.ptr), s.len);
 }
 
 std::string formatTerminalInternal(GhosttyTerminalRaw term, GhosttyFormatterFormat fmt, bool unwrap, bool trim)
@@ -38,7 +39,7 @@ std::string formatTerminalInternal(GhosttyTerminalRaw term, GhosttyFormatterForm
     size_t len = 0;
     std::string out;
     if (ghostty_formatter_format_alloc(formatter, nullptr, &buf, &len) == GHOSTTY_SUCCESS && buf) {
-        out.assign(reinterpret_cast<const char *>(buf), len);
+        out.assign(steer::boundary::ffi::charsOf(buf), len);
         ghostty_free(nullptr, buf, len);
     }
     ghostty_formatter_free(formatter);
@@ -89,59 +90,59 @@ bool GhosttyTerminal::init(uint16_t cols, uint16_t rows, GhosttyCallbacks callba
     ghostty_terminal_set(m_terminal, GHOSTTY_TERMINAL_OPT_USERDATA, m_state.get());
     if (m_state->callbacks.writePty) {
         ghostty_terminal_set(m_terminal, GHOSTTY_TERMINAL_OPT_WRITE_PTY,
-            reinterpret_cast<const void *>(&GhosttyTerminal::onWritePty));
+            steer::boundary::ffi::callbackPointer(&GhosttyTerminal::onWritePty));
     }
     if (m_state->callbacks.bell) {
         ghostty_terminal_set(m_terminal, GHOSTTY_TERMINAL_OPT_BELL,
-            reinterpret_cast<const void *>(&GhosttyTerminal::onBell));
+            steer::boundary::ffi::callbackPointer(&GhosttyTerminal::onBell));
     }
     if (m_state->callbacks.titleChanged) {
         ghostty_terminal_set(m_terminal, GHOSTTY_TERMINAL_OPT_TITLE_CHANGED,
-            reinterpret_cast<const void *>(&GhosttyTerminal::onTitleChanged));
+            steer::boundary::ffi::callbackPointer(&GhosttyTerminal::onTitleChanged));
     }
     if (m_state->callbacks.pwdChanged) {
         ghostty_terminal_set(m_terminal, GHOSTTY_TERMINAL_OPT_PWD_CHANGED,
-            reinterpret_cast<const void *>(&GhosttyTerminal::onPwdChanged));
+            steer::boundary::ffi::callbackPointer(&GhosttyTerminal::onPwdChanged));
     }
     if (m_state->callbacks.colorScheme) {
         ghostty_terminal_set(m_terminal, GHOSTTY_TERMINAL_OPT_COLOR_SCHEME,
-            reinterpret_cast<const void *>(&GhosttyTerminal::onColorScheme));
+            steer::boundary::ffi::callbackPointer(&GhosttyTerminal::onColorScheme));
     }
     if (m_state->callbacks.size) {
         ghostty_terminal_set(m_terminal, GHOSTTY_TERMINAL_OPT_SIZE,
-            reinterpret_cast<const void *>(&GhosttyTerminal::onSize));
+            steer::boundary::ffi::callbackPointer(&GhosttyTerminal::onSize));
     }
     if (m_state->callbacks.deviceAttributes) {
         ghostty_terminal_set(m_terminal, GHOSTTY_TERMINAL_OPT_DEVICE_ATTRIBUTES,
-            reinterpret_cast<const void *>(&GhosttyTerminal::onDeviceAttributes));
+            steer::boundary::ffi::callbackPointer(&GhosttyTerminal::onDeviceAttributes));
     }
     if (m_state->callbacks.renderHold) {
         ghostty_terminal_set(m_terminal, GHOSTTY_TERMINAL_OPT_RENDER_HOLD,
-            reinterpret_cast<const void *>(&GhosttyTerminal::onRenderHold));
+            steer::boundary::ffi::callbackPointer(&GhosttyTerminal::onRenderHold));
     }
     if (m_state->callbacks.resizeWindow) {
         ghostty_terminal_set(m_terminal, GHOSTTY_TERMINAL_OPT_RESIZE_WINDOW,
-            reinterpret_cast<const void *>(&GhosttyTerminal::onResizeWindow));
+            steer::boundary::ffi::callbackPointer(&GhosttyTerminal::onResizeWindow));
     }
     if (m_state->callbacks.reset) {
         ghostty_terminal_set(m_terminal, GHOSTTY_TERMINAL_OPT_RESET,
-            reinterpret_cast<const void *>(&GhosttyTerminal::onReset));
+            steer::boundary::ffi::callbackPointer(&GhosttyTerminal::onReset));
     }
     if (m_state->callbacks.notification) {
         ghostty_terminal_set(m_terminal, GHOSTTY_TERMINAL_OPT_DESKTOP_NOTIFICATION,
-            reinterpret_cast<const void *>(&GhosttyTerminal::onDesktopNotification));
+            steer::boundary::ffi::callbackPointer(&GhosttyTerminal::onDesktopNotification));
     }
     if (m_state->callbacks.progress) {
         ghostty_terminal_set(m_terminal, GHOSTTY_TERMINAL_OPT_PROGRESS_REPORT,
-            reinterpret_cast<const void *>(&GhosttyTerminal::onProgressReport));
+            steer::boundary::ffi::callbackPointer(&GhosttyTerminal::onProgressReport));
     }
     if (m_state->callbacks.clipboardWrite) {
         ghostty_terminal_set(m_terminal, GHOSTTY_TERMINAL_OPT_CLIPBOARD_WRITE,
-            reinterpret_cast<const void *>(&GhosttyTerminal::onClipboardWrite));
+            steer::boundary::ffi::callbackPointer(&GhosttyTerminal::onClipboardWrite));
     }
     if (m_state->callbacks.clipboardRead) {
         ghostty_terminal_set(m_terminal, GHOSTTY_TERMINAL_OPT_CLIPBOARD_READ,
-            reinterpret_cast<const void *>(&GhosttyTerminal::onClipboardRead));
+            steer::boundary::ffi::callbackPointer(&GhosttyTerminal::onClipboardRead));
     }
     return true;
 }
@@ -235,7 +236,7 @@ void GhosttyTerminal::setScrollbackMaxLines(size_t lines)
 
 void GhosttyTerminal::setTerminfoName(const std::string &name)
 {
-    GhosttyString s { reinterpret_cast<const uint8_t *>(name.data()), name.size() };
+    GhosttyString s { steer::boundary::ffi::bytesOf(name.data()), name.size() };
     setOption(GHOSTTY_TERMINAL_OPT_TERMINFO_NAME, &s);
 }
 
@@ -446,7 +447,7 @@ std::optional<std::string> GhosttyTerminal::hyperlinkAt(uint16_t col, uint32_t r
     if (rc != GHOSTTY_OUT_OF_SPACE || len == 0)
         return std::nullopt;
     std::string out(len, '\0');
-    rc = ghostty_grid_ref_hyperlink_uri(&ref, reinterpret_cast<uint8_t *>(out.data()), out.size(), &len);
+    rc = ghostty_grid_ref_hyperlink_uri(&ref, steer::boundary::ffi::mutableBytesOf(out.data()), out.size(), &len);
     if (rc != GHOSTTY_SUCCESS || len == 0)
         return std::nullopt;
     out.resize(len);
@@ -480,9 +481,9 @@ void GhosttyTerminal::onWritePty(GhosttyTerminalRaw, void *userdata, const uint8
     // reply_to_pty 回写）；其余 VT 查询应答走通用 write_pty 队列（视图
     // 侧丢弃，权威侧写回 PTY）。
     if (st->inClipboardReply)
-        st->replyWrites.emplace_back(reinterpret_cast<const char *>(data), len);
+        st->replyWrites.emplace_back(steer::boundary::ffi::charsOf(data), len);
     else
-        st->ptyWrites.emplace_back(reinterpret_cast<const char *>(data), len);
+        st->ptyWrites.emplace_back(steer::boundary::ffi::charsOf(data), len);
 }
 
 void GhosttyTerminal::onBell(GhosttyTerminalRaw, void *userdata)
@@ -614,8 +615,8 @@ void GhosttyTerminal::onClipboardRead(GhosttyTerminalRaw, void *userdata, const 
         reply.result = GHOSTTY_CLIPBOARD_READ_RESULT_SUCCESS;
         const char *mime = "text/plain";
         GhosttyClipboardContent content {};
-        content.mime = { reinterpret_cast<const uint8_t *>(mime), std::strlen(mime) };
-        content.data = { reinterpret_cast<const uint8_t *>(text.data()), text.size() };
+        content.mime = { steer::boundary::ffi::bytesOf(mime), std::strlen(mime) };
+        content.data = { steer::boundary::ffi::bytesOf(text.data()), text.size() };
         reply.contents = &content;
         reply.contents_len = 1;
     }

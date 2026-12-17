@@ -2,6 +2,7 @@
 #include "Find.h"
 #include "InputEncode.h"
 #include "Selection.h"
+#include "boundary/ffi.h"
 
 #include <ghostty/vt/paste.h>
 #include <ghostty/vt/size_report.h>
@@ -189,7 +190,7 @@ bool VtCore::init(uint16_t cols, uint16_t rows, size_t scrollbackLines, Terminal
     m_term.setDefaultCursor(true);
     // DECSCUSR 0 让初始屏立即取 Bar+blink；再设默认/当前模式 12/2027。
     const char decscusr[] = "\x1b[0 q";
-    m_term.feed(reinterpret_cast<const uint8_t *>(decscusr), sizeof(decscusr) - 1);
+    m_term.feed(steer::boundary::ffi::bytesOf(decscusr), sizeof(decscusr) - 1);
     // 清掉这次内部 feed 可能产生的 pty 写（不应有）。
     m_term.takePtyWrites();
     for (GhosttyMode mode : { GHOSTTY_MODE_CURSOR_BLINKING, GHOSTTY_MODE_GRAPHEME_CLUSTER }) {
@@ -401,7 +402,7 @@ void VtCore::clearScrollback()
         return;
     // ED 3：清 scrollback、保留屏幕。
     const char seq[] = "\x1b[3J";
-    feed(reinterpret_cast<const uint8_t *>(seq), sizeof(seq) - 1);
+    feed(steer::boundary::ffi::bytesOf(seq), sizeof(seq) - 1);
     // 清 scrollback 后高水位回落至当前尺寸；marks 仅保留 viewport 行与活动 prompt。
     m_scrollbackMaxBytes = scrollbackMaxBytesFor(m_cols, m_rows);
     m_term.setScrollbackMaxBytes(m_scrollbackMaxBytes);
@@ -636,7 +637,7 @@ std::optional<std::string> VtCore::selectionAs(GhosttyFormatterFormat fmt) const
     }
     std::string out;
     if (buf && len > 0)
-        out.assign(reinterpret_cast<const char *>(buf), len);
+        out.assign(steer::boundary::ffi::charsOf(buf), len);
     if (buf)
         ghostty_free(nullptr, buf, len);
     if (out.empty())
@@ -668,7 +669,7 @@ void VtCore::find(std::optional<std::string> needle)
         m_findActive = false;
         return;
     }
-    GhosttyString s { reinterpret_cast<const uint8_t *>(needle->data()), needle->size() };
+    GhosttyString s { steer::boundary::ffi::bytesOf(needle->data()), needle->size() };
     ghostty_search_set(m_search, GHOSTTY_SEARCH_OPT_NEEDLE, &s);
     m_findActive = true;
     // 最新命中先显示（对齐 opencode find() -> find_step(true)）。

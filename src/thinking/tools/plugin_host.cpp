@@ -36,6 +36,7 @@
 #include "harness/plugin/json_wire.h"
 #include "harness/plugin/sandbox.h"
 #include "quickjs.h"
+#include "harness/boundary/ffi.h"
 
 namespace {
 
@@ -180,7 +181,7 @@ JSValue AwaitResolve(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv,
                      JSValueConst* func_data) {
     std::int64_t raw = 0;
     JS_ToInt64(ctx, &raw, func_data[0]);  // 指针经 JS_NewInt64 存（<2^53 精确），用 ToInt64 取回
-    auto* state = reinterpret_cast<AwaitState*>(static_cast<std::intptr_t>(raw));
+    auto* state = harness::boundary::ffi::fromToken<AwaitState>(raw);
     if (!state->done) {
         state->done = true;
         state->value = argc > 0 ? JS_DupValue(ctx, argv[0]) : JS_UNDEFINED;
@@ -192,7 +193,7 @@ JSValue AwaitReject(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv, 
                     JSValueConst* func_data) {
     std::int64_t raw = 0;
     JS_ToInt64(ctx, &raw, func_data[0]);  // 指针经 JS_NewInt64 存（<2^53 精确），用 ToInt64 取回
-    auto* state = reinterpret_cast<AwaitState*>(static_cast<std::intptr_t>(raw));
+    auto* state = harness::boundary::ffi::fromToken<AwaitState>(raw);
     if (!state->done) {
         state->done = true;
         state->failed = true;
@@ -222,8 +223,7 @@ bool AwaitSettled(JSContext* ctx, HostState& host, JSValueConst value, JSValue* 
 
     auto holder = std::make_unique<AwaitState>();
     AwaitState* state = holder.get();
-    JSValue data = JS_NewInt64(ctx, static_cast<std::int64_t>(
-                                       reinterpret_cast<std::intptr_t>(state)));
+    JSValue data = JS_NewInt64(ctx, harness::boundary::ffi::toToken(state));
     JSValue resolve = JS_NewCFunctionData(ctx, AwaitResolve, 1, 0, 1, &data);
     JSValue reject = JS_NewCFunctionData(ctx, AwaitReject, 1, 0, 1, &data);
     JS_FreeValue(ctx, data);
