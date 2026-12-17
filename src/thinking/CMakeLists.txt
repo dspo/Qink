@@ -32,10 +32,12 @@ endif()
 
 include(GNUInstallDirs)
 
-# ---- 工具链对齐 Steer.app（见 architecture.md §16.1；Steer 升级 C++20，本工程同步）----
-set(CMAKE_CXX_STANDARD 20)
+# ---- 工具链对齐 Steer.app（见 architecture.md §16.1；C++23，本工程与宿主同步）----
+set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_C_STANDARD 11)
+include("${CMAKE_CURRENT_SOURCE_DIR}/../../cmake/SteerStrictWarnings.cmake")
 # 部署目标与默认构建类型只在顶层设置：子项目不得改写宿主工具链缓存
 # （Debug 静态库链进 Release 宿主会造成配置漂移）。
 if(APPLE AND PROJECT_IS_TOP_LEVEL)
@@ -112,6 +114,7 @@ endif()
 function(harness_target_build_flags target)
     target_compile_options(${target} PRIVATE
         ${HARNESS_HARDENING_FLAGS} ${HARNESS_SANITIZER_FLAGS})
+    steer_enable_strict_warnings(${target})
     get_target_property(_harness_target_type ${target} TYPE)
     if(_harness_target_type STREQUAL "EXECUTABLE" AND HARNESS_SANITIZER_FLAGS)
         target_link_options(${target} PRIVATE ${HARNESS_SANITIZER_FLAGS})
@@ -147,6 +150,15 @@ FetchContent_Declare(quickjs
     GIT_TAG        v0.18.0
     GIT_SHALLOW    TRUE)
 FetchContent_MakeAvailable(quickjs)
+# qjs 的 PUBLIC include 对消费方按 SYSTEM（第三方头文件不污染严格警告门禁）。
+if(TARGET qjs)
+    get_target_property(_harness_qjs_inc qjs INTERFACE_INCLUDE_DIRECTORIES)
+    if(_harness_qjs_inc)
+        set_target_properties(qjs PROPERTIES
+            INTERFACE_SYSTEM_INCLUDE_DIRECTORIES "${_harness_qjs_inc}")
+    endif()
+    unset(_harness_qjs_inc)
+endif()
 
 # ---- libuv/simdjson/xxhash：vcpkg 清单包（与 curl 同流程）----
 find_package(libuv CONFIG REQUIRED)
@@ -178,7 +190,6 @@ add_library(harness_plugin_common STATIC
 target_include_directories(harness_plugin_common PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>)
 target_compile_features(harness_plugin_common PUBLIC cxx_std_23)
-target_compile_options(harness_plugin_common PRIVATE -Wall -Wextra -Wpedantic)
 harness_target_build_flags(harness_plugin_common)
 
 add_library(harness STATIC
@@ -213,7 +224,9 @@ add_library(harness STATIC
     src/harness/plugin/plugin_manager.cpp
     src/harness/plugin/plugin_module.cpp)
 target_include_directories(harness PUBLIC
-    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>)
+# quickjs 是第三方：其头目录对消费方按 SYSTEM，避免其 C 风格转换等噪声进入严格警告门禁。
+target_include_directories(harness SYSTEM PUBLIC
     $<BUILD_INTERFACE:${quickjs_SOURCE_DIR}>)
 # 安装态 include 由 install(TARGETS ... INCLUDES DESTINATION) 统一给出。
 # 链接口径：
@@ -242,7 +255,6 @@ if(UNIX AND NOT APPLE)
 endif()
 # std::expected（jsonl.h 接口）需 C++23；harness 及其消费者统一升级
 target_compile_features(harness PUBLIC cxx_std_23)
-target_compile_options(harness PRIVATE -Wall -Wextra -Wpedantic)
 harness_target_build_flags(harness)
 
 # 统一消费名：add_subdirectory 与 find_package 两种形态都链 thinkingjs::harness。
@@ -374,22 +386,22 @@ endif()
 if(HARNESS_BUILD_TOOLS)
     add_executable(harness_qbc_compile tools/qbc_compile.cpp)
     target_include_directories(harness_qbc_compile PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_include_directories(harness_qbc_compile SYSTEM PRIVATE
         ${quickjs_SOURCE_DIR})
     target_link_libraries(harness_qbc_compile PRIVATE qjs)
     target_compile_features(harness_qbc_compile PRIVATE cxx_std_23)
-    target_compile_options(harness_qbc_compile PRIVATE -Wall -Wextra -Wpedantic)
     set_target_properties(harness_qbc_compile PROPERTIES OUTPUT_NAME harness-qbc)
     harness_target_build_flags(harness_qbc_compile)
 
     # ---- M7-a 插件宿主（不可信 JS 子进程）：只链 qjs + IPC 公共层，无 harness 原生能力 ----
     add_executable(harness_plugin_host tools/plugin_host.cpp)
     target_include_directories(harness_plugin_host PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_include_directories(harness_plugin_host SYSTEM PRIVATE
         ${quickjs_SOURCE_DIR})
     target_link_libraries(harness_plugin_host PRIVATE qjs harness_plugin_common)
     target_compile_features(harness_plugin_host PRIVATE cxx_std_23)
-    target_compile_options(harness_plugin_host PRIVATE -Wall -Wextra -Wpedantic)
     set_target_properties(harness_plugin_host PROPERTIES OUTPUT_NAME harness-plugin-host)
     harness_target_build_flags(harness_plugin_host)
 endif()
@@ -861,7 +873,7 @@ if(HARNESS_BUILD_TESTS)
 
     # ---- 工具链 smoke ----
     add_executable(harness_smoke tests/smoke.cpp)
-    target_include_directories(harness_smoke PRIVATE ${quickjs_SOURCE_DIR})
+    target_include_directories(harness_smoke SYSTEM PRIVATE ${quickjs_SOURCE_DIR})
     target_link_libraries(harness_smoke PRIVATE qjs ${HARNESS_LIBUV_TARGET})
     harness_target_build_flags(harness_smoke)
 endif()

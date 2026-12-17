@@ -22,6 +22,7 @@
 | [subapp-framework.md](subapp-framework.md) | sub-app 框架详设（已落地：PR1–PR3 + 监视器切片 + qink-plugin-shell 插件 + Pi 原生对接）：Surface/Runtime/Capability/Manifest 四概念、宿主 C++ 底座、SDK 边界、设置写者（topLevel 规则）、指标面随消费方交付、插件与两级句柄、迁移序列；评审证据见 [reviews/](reviews/) |
 | [design-language.md](design-language.md) | 全端视觉统一规范：Zu 设计性格、token 三层与单源生成、图标正典裁决、spinner taxonomy、阅读语域与可达性裁决、护栏门禁 |
 | [linux-dev-env.md](linux-dev-env.md) | Linux 开发环境怎么搭：工具链清单与来源、Qt 6.12 WebEngine 的坑、glibc 断层为什么决定打包必须在沙箱内、宿主 dev 构建的 cmake 形态 |
+| [cpp-qml-engineering-spec.md](cpp-qml-engineering-spec.md) | C++23 子集 / QML 工程规约：工具链（CMake / clang-format / clang-tidy / qmllint）、禁止项与 Qt/FFI 隔离边界 |
 
 ## 落地位置
 

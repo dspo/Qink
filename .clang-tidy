@@ -1,0 +1,39 @@
+# 见 docs/cpp-qml-engineering-spec.md §1.3。
+# 与原始规约模板的差异：
+# - HeaderFilterRegex / ExcludeHeaderFilterRegex 对齐仓库路径，排除第三方与构建产物；
+# - 常量 kCamelCase 用 ConstantCase: CamelCase + ConstantPrefix: k 表达
+#   （clang-tidy 的枚举不接受 kCamelCase 字面值）。
+Checks: >
+  -*,
+  bugprone-*,
+  -bugprone-easily-swappable-parameters,
+  cppcoreguidelines-*,
+  -cppcoreguidelines-owning-memory,
+  -cppcoreguidelines-pro-type-reinterpret-cast,
+  -cppcoreguidelines-avoid-magic-numbers,
+  google-*,
+  -google-readability-todo,
+  modernize-*,
+  -modernize-use-trailing-return-type,
+  performance-*,
+  readability-*,
+  -readability-magic-numbers,
+  -readability-identifier-length
+WarningsAsErrors: ''
+HeaderFilterRegex: '.*/(src/(backend|thinking/src|thinking/tools)|Steer/thinking/hl)/.*'
+ExcludeHeaderFilterRegex: '.*/(build|third_party|node_modules|_deps|vcpkg_installed)/.*'
+CheckOptions:
+  - key: readability-identifier-naming.ClassCase
+    value: CamelCase
+  - key: readability-identifier-naming.StructCase
+    value: CamelCase
+  - key: readability-identifier-naming.FunctionCase
+    value: camelBack
+  - key: readability-identifier-naming.VariableCase
+    value: camelBack
+  - key: readability-identifier-naming.MemberPrefix
+    value: m_
+  - key: readability-identifier-naming.ConstantCase
+    value: CamelCase
+  - key: readability-identifier-naming.ConstantPrefix
+    value: k

@@ -67,8 +67,10 @@ set_target_properties(steer_scintilla PROPERTIES
     POSITION_INDEPENDENT_CODE ON
 )
 
+# SYSTEM：scintilla 是第三方源码，其头文件不得污染消费方的严格警告门禁
+#（docs/cpp-qml-engineering-spec.md §1.1）。
 target_include_directories(steer_scintilla
-    PUBLIC
+    SYSTEM PUBLIC
         "${SCINTILLA_SRC}/include"
         "${SCINTILLA_SRC}/src"
         "${SCINTILLA_SRC}/qt/ScintillaEditBase"

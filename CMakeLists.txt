@@ -43,9 +43,14 @@ endif()
 project(Steer VERSION 0.1.7 LANGUAGES C CXX)
 
 # C++23：engine/harness 公开头用 std::expected，其 PUBLIC cxx_std_23 会传播给
-# 消费者；三平台工具链（Apple Clang / GCC 13+ / MSVC 2022）完整支持
+# 消费者；三平台工具链（Apple Clang / GCC 13+ / MSVC 2022）完整支持。
+# -X extensions OFF：统一 -std=c++23，不落到 GNU 扩展模式；
+# -X export compile commands：clang-tidy / IDE 的编译数据库入口
+#（docs/cpp-qml-engineering-spec.md §1.1）。
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 # ---- 依赖工具链门禁（四层取料第 2 层，docs/dependency-management.md）----
 # libuv/simdjson/xxhash/curl 来自 vcpkg 清单模式（vcpkg.json）：工具链文件
@@ -236,6 +241,17 @@ FetchContent_Declare(ts_typescript
 FetchContent_MakeAvailable(tree_sitter
     ts_javascript ts_python ts_cpp ts_c ts_bash ts_json ts_rust ts_go ts_markdown ts_typescript)
 
+# 第三方（上游 CMake 定义的非 IMPORTED 目标）include 目录对消费方按 SYSTEM 处理，
+# 避免严格警告（-Wconversion/-Wold-style-cast 等）被上游头文件噪声污染门禁。
+if(TARGET tree-sitter)
+    get_target_property(_steer_ts_inc tree-sitter INTERFACE_INCLUDE_DIRECTORIES)
+    if(_steer_ts_inc)
+        set_target_properties(tree-sitter PROPERTIES
+            INTERFACE_SYSTEM_INCLUDE_DIRECTORIES "${_steer_ts_inc}")
+    endif()
+    unset(_steer_ts_inc)
+endif()
+
 set(BUILD_SHARED_LIBS "${STEER_BUILD_SHARED_LIBS_SAVED}")
 set(BUILD_TESTING "${STEER_BUILD_TESTING_SAVED}")
 
@@ -328,6 +344,12 @@ set(HARNESS_BUILD_CLI ON CACHE BOOL "thinking CLI（构建期测试 runner，不
 # CTestTestfile.cmake，`ctest` 在 build/ 下找不到 thinking 的测试
 enable_testing()
 add_subdirectory(src/thinking)
+
+# ---- 项目 C++ 严格警告（docs/cpp-qml-engineering-spec.md §1.1）----
+# 第三方 add_subdirectory（ghostty-vt / scintilla / src/thinking 内的 FetchContent）
+# 均已在此前处理完毕；目录级选项只作用于此后创建的本仓根目标。
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/SteerStrictWarnings.cmake")
+steer_enable_strict_warnings_directory()
 
 set_source_files_properties(Steer/Theme.qml Steer/ShellStore.qml Steer/SheetRegistry.qml Steer/WebAppProfile.qml
     Steer/BrowserUa.qml Steer/BrowserProfile.qml
@@ -2481,4 +2503,15 @@ target_link_libraries(integrate_shots PRIVATE
 target_include_directories(integrate_shots PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/backend/editor")
 set_target_properties(integrate_shots PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+)
+
+# ---- qmllint 专属目标（docs/cpp-qml-engineering-spec.md §1.4）----
+# 既有 .qmllint.ini + script/lint.sh 是唯一入口（含 qmldir/qmltypes 产物与台架
+# QML 全量扩面、host 边界与 surface dispatch 守卫）；此处只暴露为构建目标，
+# 不复制流程、不覆盖 .qmllint.ini。需先完成一次构建产出 build/Steer/qmldir。
+add_custom_target(lint-qml
+    COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/script/lint.sh"
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    USES_TERMINAL
+    COMMENT "qmllint（script/lint.sh：QML 全量 + 台架扩面 + 边界守卫）"
 )

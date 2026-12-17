@@ -1,0 +1,151 @@
+# C++ & QML 工程规约（Strict C++23 Subset）
+
+> 适用范围：本仓 One 级 C++ 目标（`src/backend/`、`src/thinking/`、根级测试/台架目标）与 `Steer/`、`script/` 下的 QML 源。`third_party/`、FetchContent/vcpkg 依赖、Scintilla 等第三方源码不受本规约约束（通过 CMake SYSTEM include 隔离警告）。Web 子应用（`pi-app/`、`framework/`、`subapps/` 等 TypeScript/JS 工程）按各自工程规范执行，不适用第 3.4 条 QML 约束。
+
+本规约是目标状态；存量债务按模块迁移。凡本规约允许的例外，**必须收口在本文列出的隔离边界内**，业务代码中不得散落 `// NOLINT`、全局宏开关或个人风格豁免。
+
+---
+
+## 1. 自动化工具链
+
+### 1.1 CMake 编译配置
+
+仓库根 `CMakeLists.txt` 与 `src/thinking/CMakeLists.txt` 统一：
+
+- 标准：**C++23**，`CMAKE_CXX_STANDARD 23`、`CMAKE_CXX_STANDARD_REQUIRED ON`、`CMAKE_CXX_EXTENSIONS OFF`。
+- 导出 `CMAKE_EXPORT_COMPILE_COMMANDS ON`，供 `clang-tidy` 与编辑器使用。
+- 严格警告（仅项目目标，经 `cmake/SteerStrictWarnings.cmake` 统一施加，第三方/依赖目标不施加）：
+  - GCC/Clang：`-Wall -Wextra -Wpedantic -Wshadow -Wnon-virtual-dtor -Wold-style-cast -Wcast-align -Woverloaded-virtual -Wconversion -Wsign-conversion`
+  - MSVC：`/W4 /permissive-`
+- 所有第三方头文件目录（FetchContent、vcpkg、Scintilla、quickjs、tree-sitter、ghostty-vt）对消费方必须标记为 `SYSTEM`，不得让第三方头文件警告污染项目门禁。
+- 门禁目标：项目自身源码在 `-std=c++23` 下零警告。
+
+**异常与 RTTI**：不关闭例外、不关闭 RTTI（Qt MOC/QML、vcpkg 依赖需要）。项目业务逻辑不得用 C++ 异常做控制流；优先 `qobject_cast`（Qt MOC 元数据）而非 `dynamic_cast`；`dynamic_cast` 仅允许出现在测试或第三方边界。
+
+### 1.2 `.clang-format`
+
+根目录 `.clang-format` 以 Google 风格为基线，结合本仓既有 Qt 风格做如下固定项：
+
+- `IndentWidth: 4`、`ColumnLimit: 100`
+- `PointerAlignment: Right`、`ReferenceAlignment: Right`（Qt 惯例：`QObject *parent`、`const QString &text`）
+- `AccessModifierOffset: -4`（类成员 4 空格缩进、`public:`/`private:` 顶格，与现有头文件一致）
+- `ReflowComments: false`（保留中文注释既有换行）
+- `SortIncludes: CaseSensitive`
+- `Standard: Latest`：当前 clang-format（21/22）不接受 `Standard: c++23` 枚举，用 `Latest` 代表最新 C++ 标准；升级工具后若支持 `c++23` 再改回。
+
+只对本次改动行执行格式化；全仓一次性格式化必须单独提交，不混入功能 MR。
+
+### 1.3 `.clang-tidy`
+
+根目录 `.clang-tidy` 落实“C++23 Minus”静态检查：启用 `bugprone-*`、`cppcoreguidelines-*`、`google-*`、`modernize-*`、`performance-*`、`readability-*`，排除 `easily-swappable-parameters`、`owning-memory`、`reinterpret-cast`、`magic-numbers`、`identifier-length`、`use-trailing-return-type`、`google-readability-todo`。
+
+相对原始规约的配置修正（属于工具正确性修正，不改变规则意图）：
+
+- `HeaderFilterRegex` 改为匹配项目仓内绝对路径：`.*/(src/(backend|thinking/src|thinking/tools)|Steer/thinking/hl)/.*`
+- 增加 `ExcludeHeaderFilterRegex: .*/(build|third_party|node_modules|_deps|vcpkg_installed)/.*`
+- 常量命名：clang-tidy 的枚举值不接受 `kCamelCase`，用组合配置实现同一语义：`ConstantCase: CamelCase` + `ConstantPrefix: k`。
+- 命名规则目标状态为类/结构体 `CamelCase`、函数/变量 `camelBack`、成员 `m_` 前缀、常量 `kCamelCase`；`src/thinking/src/harness` 的存量命名迁移单独作为机械提交，迁移前不以全仓命名诊断作为门禁。
+
+### 1.4 `qmllint`
+
+- `.qmllint.ini` 是既有确定性门禁配置（Qt 6.12.1 定档、`MaxWarnings=0`、`OnlyExplicitCategories=true`），**不得覆盖或放宽**；新增 QML 告警类别需显式评审后加入。
+- `script/lint.sh` 是唯一 qmllint 入口（包含 `qmldir` 生成副本、台架 QML 扩面、host 边界守卫、surface dispatch 守卫）；CMake 暴露 `lint-qml` 自定义目标包装该脚本，不另造重复流程。
+
+### 1.5 C++ 工具链检查入口
+
+`script/lint-cpp.sh` 面向**变更文件**执行：
+- `clang-format --dry-run --Werror` 校验格式；
+- `clang-tidy -p build` 校验静态分析（需要已配置的 `build/compile_commands.json`）。
+
+本地未将 `clang-tidy` 放入 PATH 时可通过环境变量 `CLANG_TIDY` / `CLANG_FORMAT` 指定；CI 安装对应工具后直接运行。
+
+---
+
+## 2. “C++23 Minus” 语言子集
+
+把 C++23 当作 **“带命名空间、RAII、强类型、`std::expected` 和轻量泛型的 C”**。隐式、晦涩、危险的 C++ 特性禁止使用。
+
+### 2.1 允许并鼓励
+
+- **`std::expected<T, E>` / `std::optional<T>`**：可恢复错误与可空返回的标准表达，取代异常和输出参数错误码。
+- **`std::span<T>` / `std::string_view` / `QStringView`**：非拥有、零拷贝的连续数据与字符串视图。
+- **`std::format`**：类型安全的字符串格式化。`std::print` / `std::println` 仅在工具链提供 `<print>` 的纯 C++ 目标中使用（当前 Linux CI 为 GCC 13，libstdc++ 无 `<print>`；Qt 应用侧统一用 `qCDebug` / `qCWarning` 等分类日志）。
+- **`std::unreachable()`**：穷尽 `enum class` 的 `switch` 默认分支使用。
+- **指定初始化器**：`{ .field = value }`。
+
+### 2.2 严格禁止（隔离边界例外见 2.4）
+
+1. **禁止用 C++ 异常做业务控制流**：禁止 `throw`；禁止在业务逻辑内 `try/catch`。系统/标准库/第三方 API 可能抛出的边界调用统一经隔离的系统调用适配层转换为 `std::expected` 或错误返回值（见 2.4）。
+2. **禁止协程**：`co_await` / `co_yield` / `co_return`。异步用 Qt 信号槽状态机、`QFuture`/线程池或既有 worker 事件循环。
+3. **禁止复杂模板元编程与 `deducing this` 技巧**：禁止 SFINAE、复杂 `std::enable_if`、递归可变参数模板、CRTP 形式的 C++23 explicit object parameter、复杂 `concept` 层级。模板保持简单直接。
+4. **禁止 C++20/23 Modules**：不用 `import` / `.ixx`；统一 `#include` + `#pragma once`。
+5. **禁止多重实现继承**：最多继承一个具体基类（如 `QObject`）；多重继承仅允许纯抽象接口（全纯虚、零数据成员）。
+6. **禁止自定义运算符重载**：除值类型比较 `==` / `<=>`、`QDebug` 日志流、以及标准库辨识的 RAII deleter/functor 外，不重载运算符。
+7. **禁止 C 风格转换与 `reinterpret_cast`**：使用 `static_cast` 或 `qobject_cast`；仅允许在隔离的 FFI/字节缓冲边界使用 `reinterpret_cast`。
+8. **禁止非 const 引用参数 `T&`**：输出/输入输出参数显式传指针 `T*`；只读输入按值（基本类型/视图）或 `const T&` 传递。仅 Qt 虚函数 override、第三方回调签名以及运算符等强制签名例外。
+9. **禁止用预处理宏表达逻辑/常量**：用 `constexpr`、`consteval`、`enum class`、inline 函数代替 `#define`。Qt 强制宏（`Q_OBJECT`、`Q_PROPERTY`、`Q_SIGNAL`、`Q_SLOT`、`QML_ELEMENT` 等）除外。
+
+### 2.3 内存与所有权
+
+1. **显式所有权**：
+   - 非 `QObject` 堆对象必须用 `std::unique_ptr<T>`；`std::shared_ptr` 仅在确有跨线程/异步共享生命周期且无法以所有权转移表达时使用（集中说明并收口在生命周期管理边界）。
+   - `QObject` 派生类遵循 Qt 父子对象树，或无 parent 时由 `std::unique_ptr` 管理；禁止把 `std::shared_ptr` 与 `QObject` parent 所有权混用。
+2. **RAII 一切**：业务逻辑禁止裸 `new` / `delete`；`new ChildObject(this)` 立即挂 parent 的 QObject 场景、以及 FFI/JS opaque 所有权移交是仅有的隔离例外（见 2.4）。
+
+### 2.4 隔离边界（唯一允许例外的地方）
+
+所有例外必须满足：**在边界单元内集中实现、对外暴露符合规约的安全接口、业务层调用时看不出例外**。禁止在调用点用注释/NOLINT 逐个打补丁。
+
+| 边界 ID | 隔离位置 | 允许项 | 对外形态 |
+| --- | --- | --- | --- |
+| BND-SYS | `src/thinking/src/harness/boundary/`（及未来 `src/backend/boundary/`）下的 `*_system.{h,cpp}` | `try/catch` 包裹标准库/第三方可能抛异常构造（`std::thread`、`std::jthread`、`std::future::get`、simdjson 等）；`std::system_error` / `std::future_error` 转换 | 返回 `std::expected<T, E>` 或 `bool` + 错误枚举；头文件不暴露异常细节 |
+| BND-FFI | 与 C/QuickJS/OS ABI 直接交接的适配器文件（如 QuickJS opaque/finalizer 封装、`reinterpret_cast` 到 C 缓冲/ghostty-vt 适配） | `reinterpret_cast`、与 FFI 生命周期绑定的裸 `new`/`delete`、`JS_SetOpaque`/finalizer 释放 | 对上层只暴露 RAII 句柄/回调/`std::expected`；文件或函数标注 `BND-FFI` 注释 |
+| BND-QT-OVERRIDE | `src/backend/terminal/TerminalRenderer.cpp` 等实现 Qt 虚函数的适配类 | 非 const 引用参数（必须带 `override` 且签名由 Qt 决定） | 仅 override 签名本身；内部 helper 不用 `T&` 输出参数 |
+| BND-LOG | Qt 日志适配处 | `std::print` 不在 Qt 应用代码直接使用；工具链支持 `<print>` 的纯 C++ CLI 目标可用 | Qt 层用 `qCDebug`/`qCWarning`；纯 C++ 层用 `std::format` |
+
+---
+
+## 3. Qt Quick / QML 与 C++ 边界
+
+QML 保持声明式；业务逻辑、状态机、I/O 与重计算在 C++。
+
+### 3.1 暴露 C++ 给 QML
+
+- **禁止**：`main.cpp` 中 `qmlRegisterType`、`context->setContextProperty(...)`（生产代码）；它们破坏 `qmllint` 静态分析并引入不可追踪全局依赖。
+- **要求**：声明式注册宏 `QML_ELEMENT`、`QML_SINGLETON`、`QML_NAMED_ELEMENT`，配合 CMake `qt_add_qml_module(...)`。
+- 独立测试/台架进程若确实需要测试注册路径，必须限制在 `tests/`、`script/` 的独立引擎入口，并在该文件顶部注明原因与范围，不得进入生产 `Steer` 目标。
+
+### 3.2 `Q_PROPERTY` 与响应式
+
+- 所有暴露给 QML 的 `Q_PROPERTY` 必须有 `NOTIFY` 信号，除非标记 `CONSTANT`。
+- setter 必须做等值守卫：
+  ```cpp
+  void setCount(int value) {
+      if (m_count == value) return;
+      m_count = value;
+      emit countChanged();
+  }
+  ```
+- 内部 C++ 响应状态可用 `Q_PROPERTY(... BINDABLE ...)`（`QProperty<T>`）；QML 边界用标准 getter/setter/notify 模式。
+
+### 3.3 线程与异步边界
+
+- **UI 线程纯净**：不在 GUI 线程执行阻塞 I/O、网络请求或重 CPU 计算。
+- **跨线程通信**：worker 线程不得直接触碰 `QQuickItem` 或 QML 绑定的 `QObject` 属性；必须通过 `Qt::QueuedConnection` 信号或 `QMetaObject::invokeMethod(target, ..., Qt::QueuedConnection)` 回主线程。
+
+### 3.4 QML 代码卫生
+
+- **QML 内不放复杂 JS**：QML 只放 UI 布局、动画与简单属性绑定。单个 QML 内 JS 函数超过约 10 行或包含业务逻辑时，迁移到 C++ `Q_INVOKABLE` 方法或后端 controller；独立 `.js` 模块按模块逐步迁移（见迁移计划）。
+- **QML 严格类型**：显式类型属性（`property int count: 0`、`required property MyBackendController controller`），不用 `property var`，以便 `qmllint` 与 `qmlsc`（QML Script Compiler）做静态校验和 AOT 编译。仅 Qt model delegate 的 `required property var modelData`、动态 JSON 契约边界可按 `.qmllint.ini` 例外评审保留。
+
+---
+
+## 4. Agent 执行清单
+
+生成或重构 C++23 / QML 代码时逐条自检：
+
+1. 代码能否在 `-std=c++23` 下零警告编译？
+2. 可恢复错误是否用 `std::expected` / `std::optional`（或 Qt 错误信号）处理，而不是业务层 `try/catch`？
+3. 是否避免协程、`deducing this` 技巧、C++ modules、多重继承、非 const 引用参数（除 BND 表所列隔离例外）？
+4. 暴露给 QML 的 C++ 类型是否都经 `QML_ELEMENT` / `QML_SINGLETON` 在 `qt_add_qml_module` 内注册（生产代码无 `setContextProperty`）？
+5. 修改的文件是否已通过 `script/lint-cpp.sh`（clang-format 与 clang-tidy）？QML 改动是否通过 `script/lint.sh`？
