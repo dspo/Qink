@@ -47,6 +47,8 @@ struct CachedRow {
     bool ascii1to1 = false;
     // P0-1 分流：背景/装饰与字形分两份；缓存命中时分别追加到对应趟，
     // 默认底色格不再进入背景趟。
+    // 实例坐标约定：x 为绝对设备像素（列×字宽 + padX）；y 以本行格顶为
+    // 原点（调用方复用跨槽位时按目标行 rowTop 平移，禁止存绝对 y）。
     QVector<TerminalCellInstance> bgInstances;
     QVector<TerminalCellInstance> glyphInstances;
 };

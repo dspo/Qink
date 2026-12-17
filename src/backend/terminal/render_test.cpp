@@ -2237,6 +2237,65 @@ void runRowCacheFrameTest(GlyphAtlas *atlas, const QString &cwd) {
         check(st3.rebuilds == st2.rebuilds + 1 && st3.tier1 >= 15,
               "RowCache 帧：hash 变只重建改动行，其余 Tier1 复用");
     }
+
+    // 滚动复用回归（Pi TUI 退出/输出触底滚动即踩此路径）：缓存行实例的 y
+    // 是行内相对坐标，跨槽位复用时必须按目标 rowTop 平移；漏平移会把旧行
+    // 画在原 y，与新行叠字。
+    QByteArray fill;
+    for (int i = 0; i < 40; ++i) {
+        if (i > 0) fill += "\r\n";
+        fill += "fill-" + QByteArray::number(i);
+    }
+    stream->feedStream(fill);
+    bool filled = false;
+    QElapsedTimer t3;
+    t3.start();
+    while (t3.elapsed() < 2000) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        auto s = stream->snapshot();
+        if (s && !s->screen_rows.empty() && s->screen_rows.back() &&
+            s->screen_rows.back()->trimmedText().contains("fill-39")) {
+            filled = true;
+            break;
+        }
+        QThread::msleep(5);
+    }
+    check(filled, "RowCache 帧：滚动前游标抵底夹具就绪");
+    if (filled) {
+        auto snapFull = stream->snapshot();
+        TerminalFrameData beforeScroll;
+        check(buildTerminalFrame(*snapFull, atlas, &beforeScroll, {}, &cache, 79),
+              "RowCache 帧：滚动前基线帧构建");
+        const auto stBefore = cache.stats();
+        stream->feedStream(QByteArrayLiteral("\r\nshift-1"));
+        bool shifted = false;
+        QElapsedTimer t4;
+        t4.start();
+        while (t4.elapsed() < 2000) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+            auto s = stream->snapshot();
+            if (s && !s->screen_rows.empty() && s->screen_rows.back() &&
+                s->screen_rows.back()->trimmedText().contains("shift-1")) {
+                shifted = true;
+                break;
+            }
+            QThread::msleep(5);
+        }
+        check(shifted, "RowCache 帧：触发一行滚动夹具就绪");
+        if (shifted) {
+            auto snapShift = stream->snapshot();
+            TerminalFrameData cachedShift;
+            check(buildTerminalFrame(*snapShift, atlas, &cachedShift, {}, &cache, 80),
+                  "RowCache 帧：滚动后缓存帧构建");
+            const auto stAfter = cache.stats();
+            check(stAfter.tier2 > stBefore.tier2, "RowCache 帧：滚动复用命中 Tier2 位移缓存");
+            TerminalFrameData freshShift;
+            check(buildTerminalFrame(*snapShift, atlas, &freshShift, {}),
+                  "RowCache 帧：滚动后无缓存全量重建");
+            check(frameEqual(cachedShift, freshShift),
+                  "RowCache 帧：滚动复用帧与全量重建逐实例一致（y 随目标行平移）");
+        }
+    }
     delete stream;
 }
 

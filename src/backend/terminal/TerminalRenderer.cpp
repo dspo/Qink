@@ -316,6 +316,17 @@ void appendRect(QVector<TerminalCellInstance> *instances, qreal x, qreal y, qrea
     instances->append(inst);
 }
 
+// 行内实例的 y 以本行格顶为基准；复用到目标槽位时按目标行原点平移。
+void appendRowShifted(QVector<TerminalCellInstance> *dst, const QVector<TerminalCellInstance> &src,
+                      float rowTop) {
+    if (src.isEmpty()) return;
+    const qsizetype start = dst->size();
+    *dst += src;
+    if (rowTop == 0.0f) return;
+    TerminalCellInstance *data = dst->data();
+    for (qsizetype i = start; i < dst->size(); ++i) data[i].y += rowTop;
+}
+
 // 盒绘制/块元素矢量图元（U+2500–257F / U+2580–259F）：不走字体字形。
 bool drawCellArt(uint32_t cp, qreal x, qreal y, qreal w, qreal h, const QColor &color,
                  QVector<TerminalCellInstance> *instances) {
@@ -688,18 +699,18 @@ static bool buildTerminalFrameImpl(const TerminalSnapshot &snap, GlyphAtlas *atl
             !snap.screen_rows[static_cast<size_t>(row)])
             continue;
         const TerminalRow &trow = *snap.screen_rows[static_cast<size_t>(row)];
+        const float rowTop = padY + static_cast<float>(row) * ch;
         if (cacheActive) {
             auto hit = rowCache->lookup(static_cast<size_t>(row), trow);
             if (hit.row) {
-                // 默认底色行 bg 为空：跳过空追加（稳态热路径）
-                if (!hit.row->bgInstances.isEmpty()) out->bgInstances += hit.row->bgInstances;
-                if (!hit.row->glyphInstances.isEmpty())
-                    out->glyphInstances += hit.row->glyphInstances;
+                // 缓存行实例以行顶为基准存 y；默认底色行 bg 为空（稳态热路径）
+                appendRowShifted(&out->bgInstances, hit.row->bgInstances, rowTop);
+                appendRowShifted(&out->glyphInstances, hit.row->glyphInstances, rowTop);
                 continue;
             }
         }
-        const qsizetype rowBgStart = out->bgInstances.size();
-        const qsizetype rowGlyphStart = out->glyphInstances.size();
+        QVector<TerminalCellInstance> rowBg;
+        QVector<TerminalCellInstance> rowGlyph;
         size_t spanIdx = 0;
         // 行尾默认空白格在快照里被裁剪（cells.size() <= cols）：拖尾默认
         // 空白格不产实例（整幅背景已铺底）。
@@ -717,7 +728,7 @@ static bool buildTerminalFrameImpl(const TerminalSnapshot &snap, GlyphAtlas *atl
                 span = &trow.bg_spans[spanIdx];
 
             const float px = padX + static_cast<float>(col) * cw;
-            const float py = padY + static_cast<float>(row) * ch;
+            const float py = 0.0f;  // 行内实例以本行格顶为 y 原点，出块时统一加 rowTop
             const bool isWide = cell.width >= 2 || cell.flags.contains(CellFlags::Wide);
             const bool selected = cell.selected || (span && span->selected);
 
@@ -758,7 +769,7 @@ static bool buildTerminalFrameImpl(const TerminalSnapshot &snap, GlyphAtlas *atl
                     bgInst.bg[1] = bgColor.greenF();
                     bgInst.bg[2] = bgColor.blueF();
                     bgInst.bg[3] = 1.0f;
-                    out->bgInstances.append(bgInst);
+                    rowBg.append(bgInst);
                 }
                 if (!noGlyph) {
                     const GlyphAtlas::Rect slot = atlas->glyph(text, bold, italic, isWide);
@@ -779,10 +790,9 @@ static bool buildTerminalFrameImpl(const TerminalSnapshot &snap, GlyphAtlas *atl
                     inst.bg[1] = bgColor.greenF();
                     inst.bg[2] = bgColor.blueF();
                     inst.bg[3] = 1.0f;
-                    out->glyphInstances.append(inst);
+                    rowGlyph.append(inst);
                 } else if (cp >= 0x2500 && cp <= 0x259F) {
-                    drawCellArt(cp, px, py, (isWide ? 2.0 : 1.0) * cw, ch, fgColor,
-                                &out->bgInstances);
+                    drawCellArt(cp, px, py, (isWide ? 2.0 : 1.0) * cw, ch, fgColor, &rowBg);
                 }
                 // 下划线 / 删除线 / 上划线（背景趟实体）
                 const QColor lineColor =
@@ -791,19 +801,17 @@ static bool buildTerminalFrameImpl(const TerminalSnapshot &snap, GlyphAtlas *atl
                 const qreal cellW = (isWide ? 2.0 : 1.0) * cw;
                 switch (cell.underline) {
                     case UnderlineKind::Single:
-                        appendRect(&out->bgInstances, px, py + ch - lineH * 1.5, cellW, lineH,
-                                   lineColor);
+                        appendRect(&rowBg, px, py + ch - lineH * 1.5, cellW, lineH, lineColor);
                         break;
                     case UnderlineKind::Double:
-                        appendRect(&out->bgInstances, px, py + ch - lineH * 3.0, cellW, lineH,
-                                   lineColor);
-                        appendRect(&out->bgInstances, px, py + ch - lineH, cellW, lineH, lineColor);
+                        appendRect(&rowBg, px, py + ch - lineH * 3.0, cellW, lineH, lineColor);
+                        appendRect(&rowBg, px, py + ch - lineH, cellW, lineH, lineColor);
                         break;
                     case UnderlineKind::Dotted:
                         for (int i = 0;; ++i) {
                             const qreal dx = i * lineH * 2.0;
                             if (dx >= cellW) break;
-                            appendRect(&out->bgInstances, px + dx, py + ch - lineH * 1.5,
+                            appendRect(&rowBg, px + dx, py + ch - lineH * 1.5,
                                        qMin(lineH, cellW - dx), lineH, lineColor);
                         }
                         break;
@@ -811,7 +819,7 @@ static bool buildTerminalFrameImpl(const TerminalSnapshot &snap, GlyphAtlas *atl
                         for (int i = 0;; ++i) {
                             const qreal dx = i * lineH * 4.0;
                             if (dx >= cellW) break;
-                            appendRect(&out->bgInstances, px + dx, py + ch - lineH * 1.5,
+                            appendRect(&rowBg, px + dx, py + ch - lineH * 1.5,
                                        qMin(lineH * 2.0, cellW - dx), lineH, lineColor);
                         }
                         break;
@@ -820,7 +828,7 @@ static bool buildTerminalFrameImpl(const TerminalSnapshot &snap, GlyphAtlas *atl
                         const qreal sw = cellW / segs;
                         for (int i = 0; i < segs; ++i) {
                             const qreal yy = py + ch - lineH * 2.0 + ((i % 2) ? lineH : 0);
-                            appendRect(&out->bgInstances, px + i * sw, yy, sw, lineH, lineColor);
+                            appendRect(&rowBg, px + i * sw, yy, sw, lineH, lineColor);
                         }
                         break;
                     }
@@ -828,23 +836,15 @@ static bool buildTerminalFrameImpl(const TerminalSnapshot &snap, GlyphAtlas *atl
                         break;
                 }
                 if (cell.flags.contains(CellFlags::Strikethrough))
-                    appendRect(&out->bgInstances, px, py + ch * 0.5 - lineH / 2, cellW, lineH,
-                               fgColor);
+                    appendRect(&rowBg, px, py + ch * 0.5 - lineH / 2, cellW, lineH, fgColor);
                 if (cell.flags.contains(CellFlags::Overline))
-                    appendRect(&out->bgInstances, px, py, cellW, lineH, fgColor);
+                    appendRect(&rowBg, px, py, cellW, lineH, fgColor);
             }
         }
-        if (cacheActive) {
-            QVector<TerminalCellInstance> rowBg;
-            rowBg.reserve(out->bgInstances.size() - rowBgStart);
-            for (qsizetype instIdx = rowBgStart; instIdx < out->bgInstances.size(); ++instIdx)
-                rowBg.append(out->bgInstances[instIdx]);
-            QVector<TerminalCellInstance> rowGlyph;
-            rowGlyph.reserve(out->glyphInstances.size() - rowGlyphStart);
-            for (qsizetype instIdx = rowGlyphStart; instIdx < out->glyphInstances.size(); ++instIdx)
-                rowGlyph.append(out->glyphInstances[instIdx]);
+        appendRowShifted(&out->bgInstances, rowBg, rowTop);
+        appendRowShifted(&out->glyphInstances, rowGlyph, rowTop);
+        if (cacheActive)
             rowCache->store(static_cast<size_t>(row), trow, std::move(rowBg), std::move(rowGlyph));
-        }
     }
     if (cacheActive) rowCache->endFrame();
 
