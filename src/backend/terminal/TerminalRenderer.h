@@ -56,7 +56,25 @@ struct TerminalFrameData {
     };
     Cursor cursor;
     QColor cursorColor;  // 光标填充色（无显式光标色时 = fgColor）
-    QVector<TerminalCellInstance> instances;
+    // 主网格几何（背景/字形分流，P0-1）：
+    //   * bgInstances：只含非默认背景格、选区/背景段、装饰线、find 高亮
+    //     （默认底色由整幅背景 quad 承担，默认格不再进背景趟）；
+    //   * glyphInstances：只含字形；纯背景 quad 不再进字形趟。
+    QVector<TerminalCellInstance> bgInstances;
+    QVector<TerminalCellInstance> glyphInstances;
+    // overlay 几何（P0-2，独立小节点，不随主网格全量重建/上传）：
+    //   * cursorTintInstances：block 光标 42% 混色（背景之上、字形之下，
+    //     半透明材质）；
+    //   * overlayBgInstances：实体叠加层（bar/underline/hollow 光标、
+    //     marks 圆点、hover 下划线、preedit 擦除底/下划线/caret）；
+    //   * overlayGlyphInstances：preedit 字形（在实体叠加层与主字形之上）。
+    QVector<TerminalCellInstance> cursorTintInstances;
+    QVector<TerminalCellInstance> overlayBgInstances;
+    QVector<TerminalCellInstance> overlayGlyphInstances;
+    // 内容指纹：主网格与 overlay 各自独立。渲染线程只在对应指纹变化时
+    // 重建/重传该组几何（光标闪烁/hover/marks/preedit 不触碰主网格）。
+    quint64 gridSignature = 0;
+    quint64 overlaySignature = 0;
 };
 
 // IME preedit overlay 描述（PR4b，§6.4）：组合中文本在光标处叠画，不进
@@ -106,7 +124,8 @@ bool buildTerminalFrame(const TerminalSnapshot &snapshot, GlyphAtlas *atlas, Ter
 bool buildTerminalFrame(const std::shared_ptr<const TerminalSnapshot> &snapshot, GlyphAtlas *atlas,
                         TerminalFrameData *out, const TerminalFrameOptions &options = {});
 // 带 4 级行缓存（TerminalItem 路径）：按 RowStyleSig/槽位/滚动位移复用行实例，
-// 仅重建变化行（光标块所在行旁路缓存以保证 0.42 混色语义）。
+// 仅重建变化行（P0：背景/字形分流；block 光标 42% 混色已移到 overlay 混色层，
+// 光标所在行不再旁路缓存）。
 class TerminalRowCache;
 bool buildTerminalFrame(const TerminalSnapshot &snapshot, GlyphAtlas *atlas, TerminalFrameData *out,
                         const TerminalFrameOptions &options, TerminalRowCache *rowCache,
@@ -115,7 +134,7 @@ bool buildTerminalFrame(const TerminalSnapshot &snapshot, GlyphAtlas *atlas, Ter
 // 光标样式 → 相对光标块原点的 quad 矩形列表（设备像素、格原点坐标系
 // ——不含 padding 偏移，调用方按 TerminalFrameOptions::paddingPx 平移；
 // 宽字符头尾合并成块）。
-// BLOCK 走「整格背景反色」路径（复用格子实例，无独立 quad），返回空表；
+// BLOCK 返回空表——聚焦 block 的 42% 整格混色走独立 cursorTint 半透明层；
 // BAR = 左缘竖条、UNDERLINE = 底缘横条、BLOCK_HOLLOW = 四边描边（4 条）。
 // 纯函数，headless 测试直接断言几何。
 QVector<QRectF> terminalCursorQuads(const TerminalFrameData::Cursor &cursor, const QSize &cellPx);
@@ -135,13 +154,17 @@ Q_QUICK_EXPORT QSGMaterial *terminalCreateBgMaterial();
 
 // 渲染器（渲染核心迁移公共 Scene Graph API，docs/terminal-architecture.md
 // §6.1/§6.3——GuiPrivate 归零）：
-//   * TerminalFrameNode（QSGNode 根）挂三个 QSGGeometryNode：整幅背景 +
-//     背景趟（不透明材质）+ 字形趟（Blending 材质），提交顺序保证背景在下、
-//     字形在上。
-//   * QSG 公共 API 无 instancing：CPU 把每个 cell 实例展开为 6 个三角列表
-//     顶点（pos2/uv2/fg4/bg4，48B）。dirty 策略 = FULL：每帧全量重建顶点
-//     数据（网格 ≤ 数万顶点，两趟两个批，代价可控）。节点不携带跨帧差分
-//     状态——屏幕恒等于最近一帧的函数，漏一次同步也不会粘住旧内容。
+//   * TerminalFrameNode（QSGNode 根）挂六个 QSGGeometryNode：整幅背景 +
+//     主背景趟（不透明）+ block 光标混色趟（半透明）+ 主字形趟（Blending）+
+//     overlay 实体趟（不透明）+ overlay 字形趟（Blending），提交顺序保证
+//     背景在下、字形在光标混色之上、overlay 在最上。
+//   * QSG 公共 API 无 instancing：CPU 把每个实例展开为 6 个三角列表顶点
+//     （pos2/uv2/fg4/bg4，48B）。背景/字形分流后默认底色格只产字形实例、
+//     纯背景/装饰只产背景实例（默认底不再整屏 overdraw，不再同一实例双趟
+//     上传）。主网格与 overlay 各自带内容指纹：overlay 变化（光标闪烁、
+//     hover、marks、preedit）只重建 overlay 小几何，主网格不重建不重传。
+//     节点不携带跨帧状态——屏幕恒等于最近一帧的函数，漏一次同步也不会粘住
+//     旧内容。
 //   * 线程契约（纯函数化的核心）：帧与 atlas 快照由 GUI 线程在 updatePolish
 //     产出（TerminalItem::rebuildFrame），setFrame 只在 updatePaintNode
 //     （渲染线程、GUI 阻塞期）收值——不碰 vt 快照、不碰 GlyphAtlas、不启停
@@ -157,11 +180,22 @@ Q_QUICK_EXPORT QSGMaterial *terminalCreateBgMaterial();
 //     路径的 clear color（视觉等价：原 clear 覆盖的目标区即 item 全区）。
 //     dpr 由调用方传入（建帧折算用的那一个），不在渲染线程回读窗口属性。
 //   * blending：字形趟按场景图约定输出 premultiplied alpha（着色器内 rgb×a），
-//     视觉与 QRhi 路径的 SrcAlpha 混合一致。
+//     视觉与 QRhi 路径的 SrcAlpha 混合一致；block 光标混色走独立半透明趟。
 //   * v1 范围同前：光标 block/bar/underline/hollow + 闪烁相位、选区反色
 //     高亮、preedit overlay；无下划线/删除线样式、无 kitty 图片。
 class TerminalFrameNode final : public QSGNode {
 public:
+    struct Stats {
+        quint64 backdropBuilds = 0;  // 整幅背景 quad 重建次数
+        quint64 gridBuilds = 0;      // 主网格（背景/字形）几何重建次数
+        quint64 overlayBuilds = 0;   // overlay（混色/实体/字形）几何重建次数
+        quint64 bgVertices = 0;      // 以下为最近一次构建后的顶点数
+        quint64 glyphVertices = 0;
+        quint64 cursorTintVertices = 0;
+        quint64 overlayBgVertices = 0;
+        quint64 overlayGlyphVertices = 0;
+    };
+
     TerminalFrameNode();
     ~TerminalFrameNode() override;
 
@@ -171,27 +205,47 @@ public:
     //   itemPx：item 逻辑尺寸（整幅背景 quad 的尺寸输入）
     //   dpr：帧的设备像素 ÷ dpr = item 逻辑坐标（QSG 顶点坐标系）
     //   atlasImage / atlasVersion：atlas 快照与其代数（null = 尚无内容）
+    //   frame 的 gridSignature/overlaySignature 与上次相同则跳过对应几何
+    //   重建（overlay-only 更新不触碰主网格几何与 GPU 顶点缓冲）。
     void setFrame(const TerminalFrameData &frame, QQuickWindow *window, const QSizeF &itemPx,
                   qreal dpr, const QImage &atlasImage, quint64 atlasVersion);
+    Stats stats() const { return m_stats; }
 
 private:
     void ensureNodes();
     void syncAtlasTexture(QQuickWindow *window, const QImage &atlasImage, quint64 atlasVersion);
-    static void buildCellGeometry(QSGGeometryNode *node,
-                                  const QVector<TerminalCellInstance> &instances, float invDpr);
+    static qsizetype buildCellGeometry(QSGGeometryNode *node,
+                                       const QVector<TerminalCellInstance> &instances,
+                                       float invDpr);
 
-    // 三子节点：整幅背景（取代 clear color）→ 背景趟 → 字形趟。
+    // 六子节点（按提交顺序）：整幅背景（取代 clear color）→ 主背景趟 →
+    // block 光标混色趟 → 主字形趟 → overlay 实体趟 → overlay 字形趟。
     // 背景必须独立成节点：与 cells 同批时，「首 quad 覆盖全 item」会触发
     // 合批渲染器的边界优化分支，吞掉后续所有 quad（本机 GL 实证）
     QSGGeometryNode *m_backdropNode = nullptr;
     QSGGeometryNode *m_bgNode = nullptr;
+    QSGGeometryNode *m_cursorTintNode = nullptr;
     QSGGeometryNode *m_glyphNode = nullptr;
+    QSGGeometryNode *m_overlayBgNode = nullptr;
+    QSGGeometryNode *m_overlayGlyphNode = nullptr;
     // 材质不被节点持有（OwnsMaterial 默认关）：由本类析构释放
     std::unique_ptr<QSGMaterial> m_backdropMaterial;
     std::unique_ptr<QSGMaterial> m_bgMaterial;
+    std::unique_ptr<QSGMaterial> m_cursorTintMaterial;
     std::unique_ptr<QSGMaterial> m_glyphMaterial;
+    std::unique_ptr<QSGMaterial> m_overlayBgMaterial;
+    std::unique_ptr<QSGMaterial> m_overlayGlyphMaterial;
     // atlas 纹理归本节点：代数变化即整幅重建，旧纹理 deleteLater（场景图
     // 线程删除语义）
     QSGTexture *m_atlasTexture = nullptr;
     quint64 m_atlasVersion = 0;  // 上次见到的 atlas 代数
+    // 变更判定输入（句柄/指纹，不持有帧实例缓冲）
+    bool m_hasFrame = false;
+    bool m_hasBackdrop = false;
+    quint64 m_gridSignature = 0;
+    quint64 m_overlaySignature = 0;
+    qreal m_lastDpr = 1.0;
+    QSizeF m_lastItemPx;
+    QColor m_lastBgColor;
+    Stats m_stats;
 };

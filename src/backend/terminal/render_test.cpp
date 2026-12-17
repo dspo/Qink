@@ -544,7 +544,8 @@ void runCursorQuadsTests() {
     TerminalFrameData::Cursor block;
     block.visible = true;
     block.inViewport = true;
-    check(terminalCursorQuads(block, cell).isEmpty(), "光标 quad：block 无独立 quad（整格反色）");
+    check(terminalCursorQuads(block, cell).isEmpty(),
+          "光标 quad：block 无独立 quad（42% 混色走 cursorTint 层）");
 
     TerminalFrameData::Cursor bar = block;
     bar.style = GHOSTTY_TERMINAL_CURSOR_STYLE_BAR;
@@ -620,15 +621,22 @@ void runFrameLogicTests(GlyphAtlas *atlas, const QString &cwd) {
     const float cw = static_cast<float>(frame.cellPx.width());
     const float ch = static_cast<float>(frame.cellPx.height());
 
-    // 空白格整格跳过：5 个字形 + 光标块（cursor 默认可见，落 (5,0)）
-    check(frame.instances.size() == 6, "实例数 = 5 字形 + 1 光标块",
-          QString::number(frame.instances.size()));
+    // P0-1 分流：默认底色格不产背景实例；5 个字形；光标（默认 bar）在
+    // overlay 实体trip。
+    check(frame.bgInstances.isEmpty(), "P0-1：默认底色格零背景实例",
+          QString::number(frame.bgInstances.size()));
+    check(frame.glyphInstances.size() == 5, "字形实例数 = 5",
+          QString::number(frame.glyphInstances.size()));
+    check(frame.cursorTintInstances.isEmpty(), "bar 光标不产 block 混色实例");
+    check(frame.overlayBgInstances.size() == 1, "P0-2：bar 光标在 overlay 实体层",
+          QString::number(frame.overlayBgInstances.size()));
     const bool cursorInstanceFound = std::any_of(
-        frame.instances.cbegin(), frame.instances.cend(), [&](const TerminalCellInstance &i) {
+        frame.overlayBgInstances.cbegin(), frame.overlayBgInstances.cend(),
+        [&](const TerminalCellInstance &i) {
             return i.x == 5 * cw && i.y == 0 &&
                    colorNear(QColor::fromRgbF(i.bg[0], i.bg[1], i.bg[2]), frame.fgColor, 16);
         });
-    check(cursorInstanceFound, "光标块实例（bg = 默认前景色）");
+    check(cursorInstanceFound, "光标 bar 实例（bg = 默认前景色）");
 
     check(frame.cursor.visible && frame.cursor.inViewport && frame.cursor.x == 5 &&
               frame.cursor.y == 0,
@@ -691,11 +699,15 @@ void runFrameLogicTests(GlyphAtlas *atlas, const QString &cwd) {
     TerminalFrameData cjkFrame;
     check(buildFrameForSession(cjk.session.get(), atlas, &cjkFrame), "buildTerminalFrame CJK");
     int wideCount = 0;
-    for (const TerminalCellInstance &i : std::as_const(cjkFrame.instances))
+    for (const TerminalCellInstance &i : std::as_const(cjkFrame.glyphInstances))
         wideCount += qFuzzyCompare(i.w, 2 * cw) ? 1 : 0;
-    check(cjkFrame.instances.size() == 3 && wideCount == 2,
-          "CJK 实例 = 2 双格头 + 1 光标（spacer 跳过）",
-          QStringLiteral("size=%1 wide=%2").arg(cjkFrame.instances.size()).arg(wideCount));
+    check(cjkFrame.glyphInstances.size() == 2 && wideCount == 2 &&
+              cjkFrame.overlayBgInstances.size() == 1,
+          "CJK 实例 = 2 双格头（spacer 跳过）+ 1 overlay 光标",
+          QStringLiteral("glyph=%1 wide=%2 overlay=%3")
+              .arg(cjkFrame.glyphInstances.size())
+              .arg(wideCount)
+              .arg(cjkFrame.overlayBgInstances.size()));
 
     // ---- PR4b：选区实例反转（session 级）----
     session->setCellPixelSize(atlas->cellWidth(), atlas->cellHeight());
@@ -716,7 +728,7 @@ void runFrameLogicTests(GlyphAtlas *atlas, const QString &cwd) {
                 static_cast<float>(dst.blueF() * (1.0 - alpha) + src.blueF() * alpha));
         };
         const QColor expect = mix(selFrame.bgColor, selFrame.fgColor);
-        for (const TerminalCellInstance &inst : std::as_const(selFrame.instances)) {
+        for (const TerminalCellInstance &inst : std::as_const(selFrame.bgInstances)) {
             if (inst.x == 0 && inst.y == 0 &&
                 colorNear(QColor::fromRgbF(inst.bg[0], inst.bg[1], inst.bg[2]), expect, 16))
                 selectionSwapFound = true;
@@ -863,11 +875,8 @@ void runFrameLogicTests(GlyphAtlas *atlas, const QString &cwd) {
 
     // ---- PR4b：preedit 实例级（overlay 三实例结构）----
     {
-        const int baseCount = [&] {
-            TerminalFrameData f;
-            buildFrameForSession(session, atlas, &f);
-            return static_cast<int>(f.instances.size());
-        }();
+        TerminalFrameData baseFrame;
+        check(buildFrameForSession(session, atlas, &baseFrame), "PR4b：preedit 基线帧构建");
         TerminalFrameOptions options;
         options.preedit.visible = true;
         options.preedit.cursorX = 8;
@@ -875,9 +884,16 @@ void runFrameLogicTests(GlyphAtlas *atlas, const QString &cwd) {
         options.preedit.text = QStringLiteral("中a");
         TerminalFrameData preeditFrame;
         check(buildFrameForSession(session, atlas, &preeditFrame, options), "PR4b：preedit 帧构建");
-        check(preeditFrame.instances.size() >= baseCount + 6,
+        check(preeditFrame.gridSignature == baseFrame.gridSignature &&
+                  preeditFrame.bgInstances.size() == baseFrame.bgInstances.size() &&
+                  preeditFrame.glyphInstances.size() == baseFrame.glyphInstances.size(),
+              "PR4b：preedit 不改变主网格（P0-2）");
+        check(preeditFrame.overlayGlyphInstances.size() == 2 &&
+                  preeditFrame.overlayBgInstances.size() >= 6,
               "PR4b：preedit 每簇三实例（中=2格簇 + a=1格簇）",
-              QStringLiteral("%1 → %2").arg(baseCount).arg(preeditFrame.instances.size()));
+              QStringLiteral("overlayGlyph=%1 overlayBg=%2")
+                  .arg(preeditFrame.overlayGlyphInstances.size())
+                  .arg(preeditFrame.overlayBgInstances.size()));
     }
 
     // ---- PR4b：光标样式 vt → 帧（DECSCUSR）+ 闪烁相位 ----
@@ -913,12 +929,19 @@ void runFrameLogicTests(GlyphAtlas *atlas, const QString &cwd) {
             TerminalFrameData offFrame;
             check(buildFrameForSession(blink.session.get(), atlas, &offFrame, offPhase),
                   "PR4b：blink off 相位帧构建");
-            check(offFrame.instances.isEmpty(), "PR4b：blink off 相位无光标实例");
+            check(offFrame.bgInstances.isEmpty() && offFrame.glyphInstances.isEmpty() &&
+                      offFrame.cursorTintInstances.isEmpty() &&
+                      offFrame.overlayBgInstances.isEmpty() &&
+                      offFrame.overlayGlyphInstances.isEmpty(),
+                  "PR4b：blink off 相位无光标实例");
             TerminalFrameData onFrame;
             check(buildFrameForSession(blink.session.get(), atlas, &onFrame),
                   "PR4b：blink on 相位帧构建");
-            check(onFrame.instances.size() == 1, "PR4b：blink on 相位 1 条 bar 实例",
-                  QString::number(onFrame.instances.size()));
+            check(onFrame.overlayBgInstances.size() == 1 && onFrame.bgInstances.isEmpty() &&
+                      onFrame.glyphInstances.isEmpty() &&
+                      onFrame.gridSignature == offFrame.gridSignature,
+                  "PR4b：blink on 相位 1 条 bar overlay 实例且主网格不变",
+                  QString::number(onFrame.overlayBgInstances.size()));
         }
     }
     {
@@ -1317,24 +1340,35 @@ bool instanceEqual(const TerminalCellInstance &a, const TerminalCellInstance &b)
 // 帧快照相等：TerminalFrameData 无 operator==，逐字段比（隐藏期任何偷跑的
 // 重建都会在这里现形）
 bool frameEqual(const TerminalFrameData &a, const TerminalFrameData &b) {
+    auto vecEqual = [](const QVector<TerminalCellInstance> &x,
+                       const QVector<TerminalCellInstance> &y) {
+        return x.size() == y.size() && std::equal(x.cbegin(), x.cend(), y.cbegin(), instanceEqual);
+    };
     return a.cols == b.cols && a.rows == b.rows && a.cellPx == b.cellPx && a.bgColor == b.bgColor &&
            a.fgColor == b.fgColor && a.cursorColor == b.cursorColor &&
            a.cursor.visible == b.cursor.visible && a.cursor.inViewport == b.cursor.inViewport &&
            a.cursor.x == b.cursor.x && a.cursor.y == b.cursor.y &&
            a.cursor.wideTail == b.cursor.wideTail && a.cursor.blinking == b.cursor.blinking &&
-           a.cursor.style == b.cursor.style && a.instances.size() == b.instances.size() &&
-           std::equal(a.instances.cbegin(), a.instances.cend(), b.instances.cbegin(),
-                      instanceEqual);
+           a.cursor.style == b.cursor.style && a.gridSignature == b.gridSignature &&
+           a.overlaySignature == b.overlaySignature && vecEqual(a.bgInstances, b.bgInstances) &&
+           vecEqual(a.glyphInstances, b.glyphInstances) &&
+           vecEqual(a.cursorTintInstances, b.cursorTintInstances) &&
+           vecEqual(a.overlayBgInstances, b.overlayBgInstances) &&
+           vecEqual(a.overlayGlyphInstances, b.overlayGlyphInstances);
 }
 
 // 帧摘要（失败消息用：一行读出网格/光标/实例数/atlas 代数）
 QString describeFrame(const TerminalFrameData &frame, quint64 atlasVersion) {
-    return QStringLiteral("grid %1x%2 cursor(%3,%4) inst %5 atlas v%6")
+    return QStringLiteral("grid %1x%2 cursor(%3,%4) bg %5 glyph %6 tint %7 ov %8/%9 atlas v%10")
         .arg(frame.cols)
         .arg(frame.rows)
         .arg(frame.cursor.x)
         .arg(frame.cursor.y)
-        .arg(frame.instances.size())
+        .arg(frame.bgInstances.size())
+        .arg(frame.glyphInstances.size())
+        .arg(frame.cursorTintInstances.size())
+        .arg(frame.overlayBgInstances.size())
+        .arg(frame.overlayGlyphInstances.size())
         .arg(atlasVersion);
 }
 
@@ -1682,10 +1716,10 @@ void runPixelTests(GlyphAtlas *atlas, const QString &cwd, int requestedDpr) {
     // ---- Stage H：纯文本 URL hover 下划线（跨色段 / DPR 逻辑 1px）----
     {
         bool ok = true;
-        TerminalItem *item = spawnStageItem(harness,
-            "printf '  \\033[33mhttp://127.0.0.1\\033[0m\\033[32m:8080\\033[0m\\n'; cat", cwd, &ok);
-        if (!ok || !item)
-            return;
+        TerminalItem *item = spawnStageItem(
+            harness, "printf '  \\033[33mhttp://127.0.0.1\\033[0m\\033[32m:8080\\033[0m\\n'; cat",
+            cwd, &ok);
+        if (!ok || !item) return;
         check(waitForRowText(item->session(), QStringLiteral("http://127.0.0.1:8080")),
               "像素：hover URL 文本落屏");
         {
@@ -1696,7 +1730,7 @@ void runPixelTests(GlyphAtlas *atlas, const QString &cwd, int requestedDpr) {
                 QThread::msleep(5);
             }
         }
-        harness.renderFrame(); // polishItems：让 item 持有当前快照（hover 依赖 m_snap）
+        harness.renderFrame();  // polishItems：让 item 持有当前快照（hover 依赖 m_snap）
         TerminalFrameData hFrame;
         check(buildFrameForSession(item->session(), item->glyphAtlas(), &hFrame),
               "像素：hover 帧构建");
@@ -1704,8 +1738,7 @@ void runPixelTests(GlyphAtlas *atlas, const QString &cwd, int requestedDpr) {
         const float ch = cellH(hFrame);
         const qreal dpr = harness.window->effectiveDevicePixelRatio();
         const qreal pad = item->padding() * dpr;
-        const QPointF pos(item->padding() + 8.5 * cw / dpr,
-                          item->padding() + 0.5 * ch / dpr);
+        const QPointF pos(item->padding() + 8.5 * cw / dpr, item->padding() + 0.5 * ch / dpr);
         QHoverEvent hover(QEvent::HoverMove, pos, pos, pos, Qt::NoModifier);
         QCoreApplication::sendEvent(item, &hover);
         {
@@ -1717,9 +1750,8 @@ void runPixelTests(GlyphAtlas *atlas, const QString &cwd, int requestedDpr) {
             }
         }
         const TerminalFrameOptions fo = item->frameOptions();
-        check(fo.hoverLinks.size() == 1
-                  && fo.hoverLinks[0].row == 0 && fo.hoverLinks[0].startCol == 2
-                  && fo.hoverLinks[0].endCol == 23,
+        check(fo.hoverLinks.size() == 1 && fo.hoverLinks[0].row == 0 &&
+                  fo.hoverLinks[0].startCol == 2 && fo.hoverLinks[0].endCol == 23,
               "像素：hoverLinks 生成（row0 col2..23）",
               QStringLiteral("n=%1").arg(fo.hoverLinks.size()));
         const QImage hGrab = snap("hover");
@@ -1738,25 +1770,27 @@ void runPixelTests(GlyphAtlas *atlas, const QString &cwd, int requestedDpr) {
             int aboveColored = 0;
             int belowColored = 0;
             for (int xx = x0; xx < x1; ++xx) {
-                if (colorNear(hGrab.pixelColor(xx, yTop), hl.color, 24))
-                    ++topColored;
-                if (colorNear(hGrab.pixelColor(xx, yLast), hl.color, 24))
-                    ++lastColored;
-                if (colorNear(hGrab.pixelColor(xx, yAbove), hl.color, 24))
-                    ++aboveColored;
-                if (colorNear(hGrab.pixelColor(xx, yBelow), hl.color, 24))
-                    ++belowColored;
+                if (colorNear(hGrab.pixelColor(xx, yTop), hl.color, 24)) ++topColored;
+                if (colorNear(hGrab.pixelColor(xx, yLast), hl.color, 24)) ++lastColored;
+                if (colorNear(hGrab.pixelColor(xx, yAbove), hl.color, 24)) ++aboveColored;
+                if (colorNear(hGrab.pixelColor(xx, yBelow), hl.color, 24)) ++belowColored;
             }
             const int span = x1 - x0;
             check(topColored > span / 2 && lastColored > span / 2,
                   "像素：hover 下划线按逻辑 1px 着色（DPR 厚度）",
                   QStringLiteral("dpr=%1 lineH=%2 top=%3 last=%4 span=%5 color=%6")
-                      .arg(dpr).arg(lineH).arg(topColored).arg(lastColored).arg(span)
+                      .arg(dpr)
+                      .arg(lineH)
+                      .arg(topColored)
+                      .arg(lastColored)
+                      .arg(span)
                       .arg(hl.color.name()));
             check(aboveColored < span / 4 && belowColored < span / 4,
                   "像素：hover 下划线仅占底缘 1 逻辑 px",
                   QStringLiteral("above=%1 below=%2 span=%3")
-                      .arg(aboveColored).arg(belowColored).arg(span));
+                      .arg(aboveColored)
+                      .arg(belowColored)
+                      .arg(span));
         }
     }
 
@@ -1764,10 +1798,9 @@ void runPixelTests(GlyphAtlas *atlas, const QString &cwd, int requestedDpr) {
     // ---- Stage H2：TUI 开启 mouse tracking 时 hover 下划线/手型仍可用 ----
     {
         bool ok = true;
-        TerminalItem *item = spawnStageItem(harness,
-            "printf '\\033[?1000h\\033[?1003h  http://127.0.0.1:8080\\n'; cat", cwd, &ok);
-        if (!ok || !item)
-            return;
+        TerminalItem *item = spawnStageItem(
+            harness, "printf '\\033[?1000h\\033[?1003h  http://127.0.0.1:8080\\n'; cat", cwd, &ok);
+        if (!ok || !item) return;
         check(waitForRowText(item->session(), QStringLiteral("http://127.0.0.1:8080")),
               "像素：tracking URL 文本落屏");
         bool trackingSeen = false;
@@ -1789,8 +1822,7 @@ void runPixelTests(GlyphAtlas *atlas, const QString &cwd, int requestedDpr) {
         const float cw = cellW(tFrame);
         const float ch = cellH(tFrame);
         const qreal dpr = harness.window->effectiveDevicePixelRatio();
-        const QPointF pos(item->padding() + 8.5 * cw / dpr,
-                          item->padding() + 0.5 * ch / dpr);
+        const QPointF pos(item->padding() + 8.5 * cw / dpr, item->padding() + 0.5 * ch / dpr);
         QHoverEvent hover(QEvent::HoverMove, pos, pos, pos, Qt::NoModifier);
         QCoreApplication::sendEvent(item, &hover);
         {
@@ -1815,25 +1847,24 @@ void runPixelTests(GlyphAtlas *atlas, const QString &cwd, int requestedDpr) {
     // ---- Stage I：光标停在已有字形格（echo '' + BS；关联真窗叠加层可见性）----
     {
         bool ok = true;
-        TerminalItem *item = spawnStageItem(harness,
-            "printf 'echo \\047\\047\\b'; cat", cwd, &ok);
-        if (!ok || !item)
-            return;
+        TerminalItem *item = spawnStageItem(harness, "printf 'echo \\047\\047\\b'; cat", cwd, &ok);
+        if (!ok || !item) return;
         TerminalFrameData curFrame;
-        const bool settled = waitForFrameCondition(item->session(), item->glyphAtlas(),
+        const bool settled = waitForFrameCondition(
+            item->session(), item->glyphAtlas(),
             [](const TerminalFrameData &f) {
-                return f.cursor.visible && f.cursor.inViewport
-                    && f.cursor.style == GHOSTTY_TERMINAL_CURSOR_STYLE_BAR
-                    && f.cursor.x == 6 && f.cursor.y == 0;
-            }, &curFrame);
+                return f.cursor.visible && f.cursor.inViewport &&
+                       f.cursor.style == GHOSTTY_TERMINAL_CURSOR_STYLE_BAR && f.cursor.x == 6 &&
+                       f.cursor.y == 0;
+            },
+            &curFrame);
         check(settled, "像素：光标左移到 col6 已有字形格（vt → 帧）");
         if (settled) {
             const QImage grab = snap("cursor-left");
             if (!grab.isNull()) {
                 const float cw = cellW(curFrame);
                 const float ch = cellH(curFrame);
-                const int pad =
-                    int(item->padding() * harness.window->effectiveDevicePixelRatio());
+                const int pad = int(item->padding() * harness.window->effectiveDevicePixelRatio());
                 const QColor bar = grab.pixelColor(pad + int(6 * cw) + 1, pad + int(ch / 2));
                 check(colorNear(bar, curFrame.cursorColor), "像素：左移后光标竖条仍可见",
                       QStringLiteral("读回 %1 vs 光标 %2 (style %3)")
@@ -2180,7 +2211,10 @@ void runRowCacheFrameTest(GlyphAtlas *atlas, const QString &cwd) {
     check(buildTerminalFrame(*snap1, atlas, &f2, {}, &cache, 77), "RowCache 帧：同帧再建");
     const auto st2 = cache.stats();
     check(st2.tier0 >= 20 && st2.rebuilds == st1.rebuilds, "RowCache 帧：Tier0 同快照零重建");
-    check(f1.instances.size() == f2.instances.size(), "RowCache 帧：同帧实例一致");
+    check(f1.bgInstances.size() == f2.bgInstances.size() &&
+              f1.glyphInstances.size() == f2.glyphInstances.size() &&
+              f1.gridSignature == f2.gridSignature,
+          "RowCache 帧：同帧实例一致");
     stream->feedStream(QByteArrayLiteral("Z"));
     bool changed = false;
     QElapsedTimer t2;

@@ -112,15 +112,17 @@ TerminalRowCache::Lookup TerminalRowCache::lookup(size_t slot, const TerminalRow
     return out;
 }
 
-std::shared_ptr<const CachedRow> TerminalRowCache::store(size_t slot, const TerminalRow &row,
-                                                         QVector<TerminalCellInstance> instances) {
+std::shared_ptr<const CachedRow> TerminalRowCache::store(
+    size_t slot, const TerminalRow &row, QVector<TerminalCellInstance> bgInstances,
+    QVector<TerminalCellInstance> glyphInstances) {
     if (slot >= m_slots.size()) m_slots.resize(slot + 1);
     auto cached = std::make_shared<CachedRow>();
     cached->id = row.id;
     cached->contentHash = row.content_hash;
     cached->wrapped = row.wrapped;
     cached->ascii1to1 = row.ascii_1to1;
-    cached->instances = std::move(instances);
+    cached->bgInstances = std::move(bgInstances);
+    cached->glyphInstances = std::move(glyphInstances);
     m_slots[slot] = cached;
     cacheInMap(*cached);
     ++m_stats.rebuilds;
@@ -211,7 +213,8 @@ size_t TerminalRowCache::estimatedBytes() const {
     for (const auto &[key, row] : m_map) {
         if (row)
             bytes += sizeof(CachedRow) +
-                     static_cast<size_t>(row->instances.size()) * sizeof(TerminalCellInstance);
+                     static_cast<size_t>(row->bgInstances.size() + row->glyphInstances.size()) *
+                         sizeof(TerminalCellInstance);
     }
     return bytes;
 }

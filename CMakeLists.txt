@@ -841,6 +841,7 @@ qt_add_shaders(Steer "terminal-render-shaders"
     FILES
         src/backend/terminal/shaders/terminal.vert
         src/backend/terminal/shaders/terminal_bg.frag
+        src/backend/terminal/shaders/terminal_tint.frag
         src/backend/terminal/shaders/terminal_glyph.frag
 )
 
@@ -1425,6 +1426,25 @@ set_target_properties(terminal_ui_test PROPERTIES
 )
 add_test(NAME terminal_ui_test COMMAND terminal_ui_test)
 
+# ---- terminal_bench：终端渲染 CPU/结构基准（headless）----
+# 确定性结构门禁（terminal_bench_gate）进 ctest；计时为 report-only（跨机
+# 器毫秒阈值易抖）。用法：./build/terminal_bench [--gate] [--json path]
+qt_add_executable(terminal_bench
+    src/backend/terminal/terminal_bench.cpp
+)
+qt_add_resources(terminal_bench "terminal-bench-fonts"
+    PREFIX "/steer/fonts/jetbrains-mono"
+    BASE "${STEER_TERMINAL_FONT_DIR}"
+    FILES ${STEER_TERMINAL_FONT_FILES}
+)
+target_link_libraries(terminal_bench PRIVATE
+    steer-terminal
+    Qt6::Gui
+)
+set_target_properties(terminal_bench PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+)
+
 # ---- session_test：TerminalSession vt 编排 headless 回归（PR3）----
 # 纯控制台 QCoreApplication，绝不打开 GUI；经 steer-terminal 共用与 Steer
 # 同一份 Pty/TerminalSession 源码 + vendored 静态库。验证命令：
@@ -1883,6 +1903,7 @@ qt_add_shaders(render_test "terminal-render-shaders"
     FILES
         src/backend/terminal/shaders/terminal.vert
         src/backend/terminal/shaders/terminal_bg.frag
+        src/backend/terminal/shaders/terminal_tint.frag
         src/backend/terminal/shaders/terminal_glyph.frag
 )
 target_link_libraries(render_test PRIVATE
@@ -1942,6 +1963,11 @@ if(TARGET pty_test)
     add_test(NAME render_test COMMAND render_test)
     set_tests_properties(render_test PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;STEER_RENDER_TEST_SKIP_PIXELS=1")
+    if(TARGET terminal_bench)
+        add_test(NAME terminal_bench_gate COMMAND terminal_bench --gate)
+        set_tests_properties(terminal_bench_gate PROPERTIES
+            ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    endif()
 endif()
 
 # ---- execworld_test：SteerExecutionWorld 围栏 headless 回归（P0b-1）----

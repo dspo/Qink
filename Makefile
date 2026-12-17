@@ -1,7 +1,7 @@
 BUILD_DIR := build
 APP_BIN   := $(BUILD_DIR)/Steer.app/Contents/MacOS/Steer
 
-.PHONY: dev selftest selftest-all terminal-tests lint lint-cpp conformance conformance-gate clean
+.PHONY: dev selftest selftest-all terminal-tests perf-terminal lint lint-cpp conformance conformance-gate clean
 
 dev:
 	@[ -f $(BUILD_DIR)/CMakeCache.txt ] || cmake --preset macos
@@ -127,13 +127,19 @@ terminal-tests:
 	@[ -f $(BUILD_DIR)/CMakeCache.txt ] || cmake --preset macos
 	cmake --build $(BUILD_DIR)
 	@echo "== [1/4] ctest 终端注册组（offscreen）"
-	ctest --test-dir $(BUILD_DIR) --output-on-failure -R '^(pty|ptysize|session|env|experience|title|osc_wiring|input|item|render|terminal_core|terminal_ui)_test$$'
+	ctest --test-dir $(BUILD_DIR) --output-on-failure -R '^(pty|ptysize|session|env|experience|title|osc_wiring|input|item|render|terminal_core|terminal_ui)_test$$|^terminal_bench_gate$$'
 	@echo "== [2/4] render_test --dpr 1（cocoa 隐藏窗，DPR 1 腿）"
 	QT_QPA_PLATFORM=cocoa $(BUILD_DIR)/render_test --dpr 1
 	@echo "== [3/4] render_test --dpr 2（cocoa 隐藏窗，DPR 2 腿）"
 	QT_QPA_PLATFORM=cocoa $(BUILD_DIR)/render_test --dpr 2
 	@echo "== [4/4] 真窗终端 sheet 自检（短暂弹窗）"
 	QT_QPA_PLATFORM=cocoa STEER_SELFTEST=1 STEER_SELFTEST_TERMINAL_SHEET=1 ./$(APP_BIN)
+
+# 终端渲染 CPU/结构基准（report-only 计时；--gate 结构门禁，同时已注册 ctest）
+perf-terminal:
+	@[ -f $(BUILD_DIR)/CMakeCache.txt ] || cmake --preset macos
+	cmake --build $(BUILD_DIR) --target terminal_bench
+	./$(BUILD_DIR)/terminal_bench --gate
 
 lint:
 	sh script/check-thinking-boundary.sh

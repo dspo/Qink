@@ -641,7 +641,7 @@ void testRowCache() {
     for (size_t i = 0; i < 4; ++i) {
         auto lk = cache.lookup(i, *snap.screen_rows[i]);
         if (lk.tier == TerminalRowCache::Tier::Miss)
-            cache.store(i, *snap.screen_rows[i],
+            cache.store(i, *snap.screen_rows[i], {},
                         QVector<TerminalCellInstance>(tiny.begin(), tiny.end()));
     }
     cache.endFrame();
@@ -677,7 +677,7 @@ void testRowCache() {
         if (i == 2) {
             row2Miss = lk.tier == TerminalRowCache::Tier::Miss;
             if (lk.tier == TerminalRowCache::Tier::Miss)
-                cache.store(i, *changed.screen_rows[i],
+                cache.store(i, *changed.screen_rows[i], {},
                             QVector<TerminalCellInstance>{TerminalCellInstance{}});
         } else if (lk.tier == TerminalRowCache::Tier::Tier1) {
             ++tier1Hits;
@@ -691,7 +691,7 @@ void testRowCache() {
         TerminalRowCache scrollCache;
         scrollCache.beginFrame(snap, 1, sig);
         for (size_t i = 0; i < 4; ++i)
-            scrollCache.store(i, *snap.screen_rows[i],
+            scrollCache.store(i, *snap.screen_rows[i], {},
                               QVector<TerminalCellInstance>{TerminalCellInstance{}});
         scrollCache.endFrame();
         TerminalSnapshot scrolled;
@@ -707,7 +707,7 @@ void testRowCache() {
         // 新行 miss 后 store
         auto h3 = scrollCache.lookup(3, *scrolled.screen_rows[3]);
         check(h3.tier == TerminalRowCache::Tier::Miss, "RowCache 新行 miss");
-        scrollCache.store(3, *scrolled.screen_rows[3],
+        scrollCache.store(3, *scrolled.screen_rows[3], {},
                           QVector<TerminalCellInstance>{TerminalCellInstance{}});
         scrollCache.endFrame();
     }
@@ -717,7 +717,7 @@ void testRowCache() {
         TerminalRowCache styleCache;
         styleCache.beginFrame(snap, 1, sig);
         for (size_t i = 0; i < 4; ++i)
-            styleCache.store(i, *snap.screen_rows[i],
+            styleCache.store(i, *snap.screen_rows[i], {},
                              QVector<TerminalCellInstance>{TerminalCellInstance{}});
         styleCache.endFrame();
         RowStyleSig sig2 = sig;
@@ -734,7 +734,7 @@ void testRowCache() {
         TerminalRowCache dimCache;
         dimCache.beginFrame(snap, 1, sig);
         for (size_t i = 0; i < 4; ++i)
-            dimCache.store(i, *snap.screen_rows[i],
+            dimCache.store(i, *snap.screen_rows[i], {},
                            QVector<TerminalCellInstance>{TerminalCellInstance{}});
         dimCache.endFrame();
         TerminalSnapshot resized = snap;
@@ -751,7 +751,7 @@ void testRowCache() {
         TerminalRowCache trimCache;
         trimCache.beginFrame(snap, 1, sig);
         for (size_t i = 0; i < 4; ++i)
-            trimCache.store(i, *snap.screen_rows[i],
+            trimCache.store(i, *snap.screen_rows[i], {},
                             QVector<TerminalCellInstance>{TerminalCellInstance{}});
         trimCache.endFrame();
         TerminalSnapshot small = snap;
@@ -774,7 +774,7 @@ void testRowCache() {
         capCache.beginFrame(big, 1, sig);
         for (int i = 0; i < 1100; ++i) {
             auto r = asciiRow(static_cast<uint64_t>(i) + 1000, "x" + std::to_string(i));
-            capCache.store(0, *r, QVector<TerminalCellInstance>{TerminalCellInstance{}});
+            capCache.store(0, *r, {}, QVector<TerminalCellInstance>{TerminalCellInstance{}});
         }
         capCache.endFrame();
         check(capCache.stats().entries <= TerminalRowCache::kMaxEntries,

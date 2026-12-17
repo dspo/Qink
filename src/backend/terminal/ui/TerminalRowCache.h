@@ -45,7 +45,10 @@ struct CachedRow {
     uint64_t contentHash = 0;
     bool wrapped = false;
     bool ascii1to1 = false;
-    QVector<TerminalCellInstance> instances;
+    // P0-1 分流：背景/装饰与字形分两份；缓存命中时分别追加到对应趟，
+    // 默认底色格不再进入背景趟。
+    QVector<TerminalCellInstance> bgInstances;
+    QVector<TerminalCellInstance> glyphInstances;
 };
 
 class TerminalRowCache {
@@ -70,7 +73,8 @@ public:
     void beginFrame(const TerminalSnapshot &snap, uint64_t snapGeneration, const RowStyleSig &sig);
     Lookup lookup(size_t slot, const TerminalRow &row);
     std::shared_ptr<const CachedRow> store(size_t slot, const TerminalRow &row,
-                                           QVector<TerminalCellInstance> instances);
+                                           QVector<TerminalCellInstance> bgInstances,
+                                           QVector<TerminalCellInstance> glyphInstances);
     void endFrame();
 
     void trimHiddenRows();  // 丢弃不在本帧槽位的 entries（切页/隐藏时释放）

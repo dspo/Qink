@@ -2,7 +2,7 @@
 
 // 终端顶点着色器（Scene Graph 公共 API 版，自 QRhi 实例化迁来）：
 // CPU 侧已把 cell 实例展开为逐顶点数据（TerminalFrameNode::buildCellGeometry），
-// 着色器不再做实例化拼装。背景趟与字形趟共用本顶点着色器。
+// 着色器不再做实例化拼装。背景趟、block 光标混色趟与字形趟共用本顶点着色器。
 
 layout(location = 0) in vec2 aPos;   // 顶点位置（item 逻辑坐标，y 向下）
 layout(location = 1) in vec2 aUv;    // atlas UV（归一化）

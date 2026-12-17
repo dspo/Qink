@@ -9,6 +9,7 @@
 #include <QtQuick/QSGMaterialShader>
 #include <QtQuick/QSGTexture>
 #include <algorithm>
+#include <cstring>
 #include <utility>
 
 #include "boundary/qt_ownership.h"
@@ -40,6 +41,7 @@ const QSGGeometry::AttributeSet &cellAttributeSet() {
 
 // 材质类型单例（批处理器按 type 聚合同材质节点；静态存储期）
 QSGMaterialType terminalBgType;
+QSGMaterialType terminalTintType;
 QSGMaterialType terminalGlyphType;
 
 // 建帧的线程护栏（Debug 断言）：vt 快照读取与 atlas 光栅化
@@ -74,6 +76,17 @@ public:
     int compare(const QSGMaterial *) const override { return 0; }
 };
 
+// block 光标 42% 混色材质（背景之上、字形之下）：普通 alpha 混合，
+// 顶点属性复用同一布局，仅背景分量当作非预乘 RGBA 使用。
+class TerminalTintMaterial final : public QSGMaterial {
+public:
+    TerminalTintMaterial() { setFlag(Blending, true); }
+
+    QSGMaterialType *type() const override { return &terminalTintType; }
+    QSGMaterialShader *createShader(QSGRendererInterface::RenderMode mode) const override;
+    int compare(const QSGMaterial *) const override { return 0; }
+};
+
 class TerminalGlyphMaterial final : public QSGMaterial {
 public:
     TerminalGlyphMaterial() { setFlag(Blending, true); }
@@ -93,6 +106,20 @@ public:
     TerminalBgShader() {
         setShaderFileName(VertexStage, QStringLiteral(":/terminal-render/terminal.vert.qsb"));
         setShaderFileName(FragmentStage, QStringLiteral(":/terminal-render/terminal_bg.frag.qsb"));
+    }
+
+    // BND-QT-OVERRIDE：Qt 虚函数签名要求非 const 引用参数。
+    bool updateUniformData(RenderState &state, QSGMaterial *, QSGMaterial *) override {
+        return updateCombinedMatrix(&state);
+    }
+};
+
+class TerminalTintShader final : public QSGMaterialShader {
+public:
+    TerminalTintShader() {
+        setShaderFileName(VertexStage, QStringLiteral(":/terminal-render/terminal.vert.qsb"));
+        setShaderFileName(FragmentStage,
+                          QStringLiteral(":/terminal-render/terminal_tint.frag.qsb"));
     }
 
     // BND-QT-OVERRIDE：Qt 虚函数签名要求非 const 引用参数。
@@ -132,9 +159,41 @@ inline QSGMaterialShader *TerminalBgMaterial::createShader(QSGRendererInterface:
     return steer::boundary::qt::createQt<TerminalBgShader>();
 }
 
+inline QSGMaterialShader *TerminalTintMaterial::createShader(
+    QSGRendererInterface::RenderMode) const {
+    return steer::boundary::qt::createQt<TerminalTintShader>();
+}
+
 inline QSGMaterialShader *TerminalGlyphMaterial::createShader(
     QSGRendererInterface::RenderMode) const {
     return steer::boundary::qt::createQt<TerminalGlyphShader>();
+}
+
+// 内容指纹混洗（64-bit，非加密；用于渲染线程跳过未变化几何组）
+uint64_t mixSig(uint64_t h, uint64_t v) {
+    h ^= v;
+    h *= 1099511628211ull;
+    return h;
+}
+
+uint64_t mixFloat(uint64_t h, float f) {
+    uint32_t bits = 0;
+    std::memcpy(&bits, &f, sizeof(bits));
+    return mixSig(h, bits);
+}
+
+uint64_t mixDouble(uint64_t h, double d) {
+    uint64_t bits = 0;
+    std::memcpy(&bits, &d, sizeof(bits));
+    return mixSig(h, bits);
+}
+
+uint64_t finalizeSig(uint64_t h) {
+    h += 0x9e3779b97f4a7c15ull;
+    h = (h ^ (h >> 30)) * 0xbf58476d1ce4e5b9ull;
+    h = (h ^ (h >> 27)) * 0x94d049bb133111ebull;
+    h ^= h >> 31;
+    return h == 0 ? 1 : h;
 }
 
 }  // namespace
@@ -179,7 +238,7 @@ QVector<QRectF> terminalCursorQuads(const TerminalFrameData::Cursor &cursor, con
         }
         case GHOSTTY_TERMINAL_CURSOR_STYLE_BLOCK:
         case GHOSTTY_TERMINAL_CURSOR_STYLE_MAX_VALUE:
-            break;  // block 整格反色在格子实例里就地完成，无独立 quad
+            break;  // 聚焦 block 的 42% 混色走独立 cursorTint 层，无独立 quad
     }
     return quads;
 }
@@ -510,65 +569,143 @@ static bool buildTerminalFrameImpl(const TerminalSnapshot &snap, GlyphAtlas *atl
     const int cursorHeadX = out->cursor.wideTail ? out->cursor.x - 1 : out->cursor.x;
     const QColor selectionTint = out->fgColor;
     const qreal selectionAlpha = snap.selection_alpha;
+    const qreal uiDpr = options.devicePixelRatio > 0 ? options.devicePixelRatio : 1.0;
+
+    // 样式签名（行缓存键 + 主网格指纹共同输入）
+    RowStyleSig sig;
+    uint64_t sk = 1469598103934665603ull;
+    auto mix = [&sk](uint64_t v) {
+        sk ^= v;
+        sk *= 1099511628211ull;
+    };
+    mix(static_cast<uint64_t>(atlas->cellWidth()));
+    mix(static_cast<uint64_t>(atlas->cellHeight()));
+    mix(static_cast<uint64_t>(qRound(atlas->devicePixelRatio() * 1000.0)));
+    mix(snap.cols);
+    mix(snap.rows);
+    mix(static_cast<uint64_t>(qRound(options.paddingPx * 1000.0)));
+    mix(static_cast<uint64_t>(out->bgColor.rgba()));
+    mix(static_cast<uint64_t>(out->fgColor.rgba()));
+    mix(static_cast<uint64_t>(out->cursorColor.rgba()));
+    sig.styleKey = sk;
+    sig.familyTag = 0;
+    sig.fontEpoch = atlas->epoch();
+    sig.dark = qGray(out->bgColor.rgb()) < 128;
+    sig.selectionRgba[0] = selectionTint.redF();
+    sig.selectionRgba[1] = selectionTint.greenF();
+    sig.selectionRgba[2] = selectionTint.blueF();
+    sig.selectionRgba[3] = static_cast<float>(selectionAlpha);
+    sig.paletteGeneration = 0;
 
     const bool cacheActive = rowCache != nullptr;
-    if (cacheActive) {
-        RowStyleSig sig;
-        uint64_t sk = 1469598103934665603ull;
-        auto mix = [&sk](uint64_t v) {
-            sk ^= v;
-            sk *= 1099511628211ull;
-        };
-        mix(static_cast<uint64_t>(atlas->cellWidth()));
-        mix(static_cast<uint64_t>(atlas->cellHeight()));
-        mix(static_cast<uint64_t>(qRound(atlas->devicePixelRatio() * 1000.0)));
-        mix(snap.cols);
-        mix(snap.rows);
-        mix(static_cast<uint64_t>(qRound(options.paddingPx * 1000.0)));
-        mix(static_cast<uint64_t>(out->bgColor.rgba()));
-        mix(static_cast<uint64_t>(out->fgColor.rgba()));
-        mix(static_cast<uint64_t>(out->cursorColor.rgba()));
-        sig.styleKey = sk;
-        sig.familyTag = 0;
-        sig.fontEpoch = atlas->epoch();
-        sig.dark = qGray(out->bgColor.rgb()) < 128;
-        sig.selectionRgba[0] = selectionTint.redF();
-        sig.selectionRgba[1] = selectionTint.greenF();
-        sig.selectionRgba[2] = selectionTint.blueF();
-        sig.selectionRgba[3] = static_cast<float>(selectionAlpha);
-        sig.paletteGeneration = 0;
-        rowCache->beginFrame(snap, snapshotGeneration, sig);
+    if (cacheActive) rowCache->beginFrame(snap, snapshotGeneration, sig);
+
+    // 主网格内容指纹：只含决定 bg/glyph 实例的输入（样式、行身份/哈希、
+    // find 高亮）；光标/悬停/marks/preedit 不进，故 overlay 变化时渲染线程
+    // 跳过主网格几何重建。
+    uint64_t gridHash = 1469598103934665603ull;
+    gridHash = mixSig(gridHash, sig.styleKey);
+    gridHash = mixSig(gridHash, sig.familyTag);
+    gridHash = mixSig(gridHash, sig.fontEpoch);
+    gridHash = mixSig(gridHash, sig.dark ? 1 : 0);
+    for (float v : sig.selectionRgba) gridHash = mixFloat(gridHash, v);
+    gridHash = mixSig(gridHash, sig.paletteGeneration);
+    gridHash = mixDouble(gridHash, options.paddingPx);
+    gridHash = mixDouble(gridHash, uiDpr);
+    // find 高亮颜色随主题（dark/light）变化，但可能不以快照颜色变化体现
+    gridHash = mixSig(gridHash, static_cast<uint64_t>(options.findAccent.rgba()));
+    for (int row = 0; row < out->rows; ++row) {
+        const bool hasRow = static_cast<size_t>(row) < snap.screen_rows.size() &&
+                            snap.screen_rows[static_cast<size_t>(row)] != nullptr;
+        gridHash = mixSig(gridHash, hasRow ? 1 : 0);
+        if (!hasRow) continue;
+        const TerminalRow &r = *snap.screen_rows[static_cast<size_t>(row)];
+        gridHash = mixSig(gridHash, r.id.lo);
+        gridHash = mixSig(gridHash, r.id.hi);
+        gridHash = mixSig(gridHash, r.content_hash);
     }
+    gridHash = mixSig(gridHash, snap.find.has_value() ? 1 : 0);
+    if (snap.find) {
+        gridHash = mixSig(gridHash, static_cast<uint64_t>(snap.find->total));
+        gridHash = mixSig(gridHash, snap.find->selected.has_value() ? 1 : 0);
+        if (snap.find->selected)
+            gridHash = mixSig(gridHash, static_cast<uint64_t>(*snap.find->selected));
+        gridHash = mixSig(gridHash, static_cast<uint64_t>(snap.find->hits.size()));
+        for (const FindHit &hit : snap.find->hits) {
+            gridHash = mixSig(gridHash, hit.row);
+            gridHash = mixSig(gridHash, hit.start);
+            gridHash = mixSig(gridHash, hit.end);
+            gridHash = mixSig(gridHash, hit.selected ? 1 : 0);
+        }
+    }
+    out->gridSignature = finalizeSig(gridHash);
+
+    // overlay 内容指纹：决定光标混色/实体/字形实例的全部输入（与主网格
+    // 输入解耦；atlas epoch 影响 preedit 字形 UV）。
+    uint64_t overlayHash = 1469598103934665603ull;
+    auto oMix = [&overlayHash](uint64_t v) { overlayHash = mixSig(overlayHash, v); };
+    oMix(static_cast<uint64_t>(atlas->cellWidth()));
+    oMix(static_cast<uint64_t>(atlas->cellHeight()));
+    oMix(static_cast<uint64_t>(atlas->epoch()));
+    oMix(static_cast<uint64_t>(snap.cols));
+    oMix(static_cast<uint64_t>(snap.rows));
+    overlayHash = mixDouble(overlayHash, options.paddingPx);
+    overlayHash = mixDouble(overlayHash, uiDpr);
+    oMix(static_cast<uint64_t>(out->bgColor.rgba()));
+    oMix(static_cast<uint64_t>(out->fgColor.rgba()));
+    oMix(static_cast<uint64_t>(out->cursorColor.rgba()));
+    oMix(drawCursor ? 1 : 0);
+    oMix(options.cursorFocused ? 1 : 0);
+    oMix(out->cursor.visible ? 1 : 0);
+    oMix(out->cursor.inViewport ? 1 : 0);
+    oMix(static_cast<uint64_t>(out->cursor.x));
+    oMix(static_cast<uint64_t>(out->cursor.y));
+    oMix(out->cursor.wideTail ? 1 : 0);
+    oMix(static_cast<uint64_t>(out->cursor.style));
+    oMix(static_cast<uint64_t>(snap.marks.size()));
+    for (const auto &[row, mark] : snap.marks) {
+        oMix(row);
+        oMix(mark.exit.has_value() ? 1 : 0);
+        if (mark.exit) oMix(static_cast<uint64_t>(static_cast<uint32_t>(*mark.exit)));
+    }
+    oMix(static_cast<uint64_t>(options.hoverLinks.size()));
+    for (const TerminalFrameOptions::HoverLink &link : options.hoverLinks) {
+        oMix(static_cast<uint64_t>(link.row));
+        oMix(static_cast<uint64_t>(link.startCol));
+        oMix(static_cast<uint64_t>(link.endCol));
+        oMix(static_cast<uint64_t>(link.color.isValid() ? link.color.rgba() : 0u));
+    }
+    oMix(options.preedit.visible ? 1 : 0);
+    oMix(static_cast<uint64_t>(options.preedit.cursorX));
+    oMix(static_cast<uint64_t>(options.preedit.cursorY));
+    oMix(static_cast<uint64_t>(options.preedit.cursorPos));
+    oMix(static_cast<uint64_t>(options.preedit.text.size()));
+    for (QChar u : options.preedit.text) oMix(static_cast<uint64_t>(u.unicode()));
+    out->overlaySignature = finalizeSig(overlayHash);
 
     for (int row = 0; row < out->rows; ++row) {
         if (static_cast<size_t>(row) >= snap.screen_rows.size() ||
             !snap.screen_rows[static_cast<size_t>(row)])
             continue;
         const TerminalRow &trow = *snap.screen_rows[static_cast<size_t>(row)];
-        const bool cursorBlockRow = drawCursor && options.cursorFocused &&
-                                    out->cursor.style == GHOSTTY_TERMINAL_CURSOR_STYLE_BLOCK &&
-                                    row == out->cursor.y;
-        if (cacheActive && !cursorBlockRow) {
+        if (cacheActive) {
             auto hit = rowCache->lookup(static_cast<size_t>(row), trow);
             if (hit.row) {
-                out->instances += hit.row->instances;
+                // 默认底色行 bg 为空：跳过空追加（稳态热路径）
+                if (!hit.row->bgInstances.isEmpty()) out->bgInstances += hit.row->bgInstances;
+                if (!hit.row->glyphInstances.isEmpty())
+                    out->glyphInstances += hit.row->glyphInstances;
                 continue;
             }
         }
-        const qsizetype rowInstanceStart = out->instances.size();
+        const qsizetype rowBgStart = out->bgInstances.size();
+        const qsizetype rowGlyphStart = out->glyphInstances.size();
         size_t spanIdx = 0;
-        // 行尾默认空白格在快照里被裁剪（cells.size() <= cols）；光标 block
-        // 落在被裁剪的空白格（如行尾）时按默认空格合成该格，否则整格光标
-        // 根本不进实例循环（旧渲染路径读全网格无此问题）。
-        const RenderedCell blankCell{};
+        // 行尾默认空白格在快照里被裁剪（cells.size() <= cols）：拖尾默认
+        // 空白格不产实例（整幅背景已铺底）。
         for (int col = 0; col < out->cols; ++col) {
-            const bool inCells = static_cast<size_t>(col) < trow.cells.size();
-            const bool cursorCellCol =
-                drawCursor && out->cursor.style == GHOSTTY_TERMINAL_CURSOR_STYLE_BLOCK &&
-                options.cursorFocused && row == out->cursor.y &&
-                (col == cursorHeadX || (col == cursorHeadX + 1 && snap.cursor.wide_tail));
-            if (!inCells && !cursorCellCol) break;  // 拖尾默认空白格不产实例（整幅背景已铺底）
-            const RenderedCell &cell = inCells ? trow.cells[static_cast<size_t>(col)] : blankCell;
+            if (static_cast<size_t>(col) >= trow.cells.size()) break;
+            const RenderedCell &cell = trow.cells[static_cast<size_t>(col)];
             if (cell.flags.contains(CellFlags::WideSpacerTail)) continue;
             while (spanIdx < trow.bg_spans.size() &&
                    trow.bg_spans[spanIdx].end_col <= static_cast<uint16_t>(col))
@@ -582,13 +719,11 @@ static bool buildTerminalFrameImpl(const TerminalSnapshot &snap, GlyphAtlas *atl
             const float px = padX + static_cast<float>(col) * cw;
             const float py = padY + static_cast<float>(row) * ch;
             const bool isWide = cell.width >= 2 || cell.flags.contains(CellFlags::Wide);
-            const bool cursorBlockCovered = cursorCellCol;
             const bool selected = cell.selected || (span && span->selected);
 
             QColor fgColor = rgbColor(cell.fg);
             QColor bgColor = (span && span->color) ? rgbColor(*span->color) : out->bgColor;
             if (selected) bgColor = blendColor(bgColor, selectionTint, selectionAlpha);
-            if (cursorBlockCovered) bgColor = blendColor(bgColor, out->cursorColor, 0.42);
 
             const bool bold = cell.flags.contains(CellFlags::Bold);
             const bool italic = cell.flags.contains(CellFlags::Italic);
@@ -605,27 +740,25 @@ static bool buildTerminalFrameImpl(const TerminalSnapshot &snap, GlyphAtlas *atl
             else if (faint)
                 fgAlpha = 0.45f;
 
-            const bool hasVisibleBg =
-                bgColor != out->bgColor || selected || cursorBlockCovered || span != nullptr;
+            const bool hasVisibleBg = bgColor != out->bgColor || selected || span != nullptr;
             const bool hasDecoration = cell.underline != UnderlineKind::None ||
                                        cell.flags.contains(CellFlags::Strikethrough) ||
                                        cell.flags.contains(CellFlags::Overline);
             if (!noGlyph || hasVisibleBg || hasDecoration) {
                 if (hasVisibleBg) {
-                    // 背景铺底（独立 bg 实例；fg alpha 0 不画字形）
-                    if (noGlyph) {
-                        TerminalCellInstance bgInst;
-                        bgInst.x = px;
-                        bgInst.y = py;
-                        bgInst.w = (isWide ? 2.0f : 1.0f) * cw;
-                        bgInst.h = ch;
-                        bgInst.fg[3] = 0.0f;
-                        bgInst.bg[0] = bgColor.redF();
-                        bgInst.bg[1] = bgColor.greenF();
-                        bgInst.bg[2] = bgColor.blueF();
-                        bgInst.bg[3] = 1.0f;
-                        out->instances.append(bgInst);
-                    }
+                    // 背景趟实心 quad（fg alpha 0）：默认底色格不进此趟，
+                    // 由整幅背景铺底（P0-1：消除整屏背景 overdraw）。
+                    TerminalCellInstance bgInst;
+                    bgInst.x = px;
+                    bgInst.y = py;
+                    bgInst.w = (isWide ? 2.0f : 1.0f) * cw;
+                    bgInst.h = ch;
+                    bgInst.fg[3] = 0.0f;
+                    bgInst.bg[0] = bgColor.redF();
+                    bgInst.bg[1] = bgColor.greenF();
+                    bgInst.bg[2] = bgColor.blueF();
+                    bgInst.bg[3] = 1.0f;
+                    out->bgInstances.append(bgInst);
                 }
                 if (!noGlyph) {
                     const GlyphAtlas::Rect slot = atlas->glyph(text, bold, italic, isWide);
@@ -646,31 +779,31 @@ static bool buildTerminalFrameImpl(const TerminalSnapshot &snap, GlyphAtlas *atl
                     inst.bg[1] = bgColor.greenF();
                     inst.bg[2] = bgColor.blueF();
                     inst.bg[3] = 1.0f;
-                    out->instances.append(inst);
+                    out->glyphInstances.append(inst);
                 } else if (cp >= 0x2500 && cp <= 0x259F) {
                     drawCellArt(cp, px, py, (isWide ? 2.0 : 1.0) * cw, ch, fgColor,
-                                &out->instances);
+                                &out->bgInstances);
                 }
-                // 下划线 / 删除线 / 上划线
+                // 下划线 / 删除线 / 上划线（背景趟实体）
                 const QColor lineColor =
                     cell.underline_color ? rgbColor(*cell.underline_color) : fgColor;
                 const qreal lineH = qMax<qreal>(1.0, ch / 14.0);
                 const qreal cellW = (isWide ? 2.0 : 1.0) * cw;
                 switch (cell.underline) {
                     case UnderlineKind::Single:
-                        appendRect(&out->instances, px, py + ch - lineH * 1.5, cellW, lineH,
+                        appendRect(&out->bgInstances, px, py + ch - lineH * 1.5, cellW, lineH,
                                    lineColor);
                         break;
                     case UnderlineKind::Double:
-                        appendRect(&out->instances, px, py + ch - lineH * 3.0, cellW, lineH,
+                        appendRect(&out->bgInstances, px, py + ch - lineH * 3.0, cellW, lineH,
                                    lineColor);
-                        appendRect(&out->instances, px, py + ch - lineH, cellW, lineH, lineColor);
+                        appendRect(&out->bgInstances, px, py + ch - lineH, cellW, lineH, lineColor);
                         break;
                     case UnderlineKind::Dotted:
                         for (int i = 0;; ++i) {
                             const qreal dx = i * lineH * 2.0;
                             if (dx >= cellW) break;
-                            appendRect(&out->instances, px + dx, py + ch - lineH * 1.5,
+                            appendRect(&out->bgInstances, px + dx, py + ch - lineH * 1.5,
                                        qMin(lineH, cellW - dx), lineH, lineColor);
                         }
                         break;
@@ -678,7 +811,7 @@ static bool buildTerminalFrameImpl(const TerminalSnapshot &snap, GlyphAtlas *atl
                         for (int i = 0;; ++i) {
                             const qreal dx = i * lineH * 4.0;
                             if (dx >= cellW) break;
-                            appendRect(&out->instances, px + dx, py + ch - lineH * 1.5,
+                            appendRect(&out->bgInstances, px + dx, py + ch - lineH * 1.5,
                                        qMin(lineH * 2.0, cellW - dx), lineH, lineColor);
                         }
                         break;
@@ -687,7 +820,7 @@ static bool buildTerminalFrameImpl(const TerminalSnapshot &snap, GlyphAtlas *atl
                         const qreal sw = cellW / segs;
                         for (int i = 0; i < segs; ++i) {
                             const qreal yy = py + ch - lineH * 2.0 + ((i % 2) ? lineH : 0);
-                            appendRect(&out->instances, px + i * sw, yy, sw, lineH, lineColor);
+                            appendRect(&out->bgInstances, px + i * sw, yy, sw, lineH, lineColor);
                         }
                         break;
                     }
@@ -695,23 +828,27 @@ static bool buildTerminalFrameImpl(const TerminalSnapshot &snap, GlyphAtlas *atl
                         break;
                 }
                 if (cell.flags.contains(CellFlags::Strikethrough))
-                    appendRect(&out->instances, px, py + ch * 0.5 - lineH / 2, cellW, lineH,
+                    appendRect(&out->bgInstances, px, py + ch * 0.5 - lineH / 2, cellW, lineH,
                                fgColor);
                 if (cell.flags.contains(CellFlags::Overline))
-                    appendRect(&out->instances, px, py, cellW, lineH, fgColor);
+                    appendRect(&out->bgInstances, px, py, cellW, lineH, fgColor);
             }
         }
-        if (cacheActive && !cursorBlockRow) {
-            QVector<TerminalCellInstance> rowInstances;
-            rowInstances.reserve(out->instances.size() - rowInstanceStart);
-            for (qsizetype instIdx = rowInstanceStart; instIdx < out->instances.size(); ++instIdx)
-                rowInstances.append(out->instances[instIdx]);
-            rowCache->store(static_cast<size_t>(row), trow, std::move(rowInstances));
+        if (cacheActive) {
+            QVector<TerminalCellInstance> rowBg;
+            rowBg.reserve(out->bgInstances.size() - rowBgStart);
+            for (qsizetype instIdx = rowBgStart; instIdx < out->bgInstances.size(); ++instIdx)
+                rowBg.append(out->bgInstances[instIdx]);
+            QVector<TerminalCellInstance> rowGlyph;
+            rowGlyph.reserve(out->glyphInstances.size() - rowGlyphStart);
+            for (qsizetype instIdx = rowGlyphStart; instIdx < out->glyphInstances.size(); ++instIdx)
+                rowGlyph.append(out->glyphInstances[instIdx]);
+            rowCache->store(static_cast<size_t>(row), trow, std::move(rowBg), std::move(rowGlyph));
         }
     }
     if (cacheActive) rowCache->endFrame();
 
-    // Find 高亮（背景之上、字形之下）：非选中 accent 0.28 / 选中 0.5
+    // Find 高亮（主背景层：字形之下）：非选中 accent 0.28 / 选中 0.5
     if (snap.find) {
         const QColor accent = options.findAccent;
         for (const FindHit &hit : snap.find->hits) {
@@ -724,31 +861,53 @@ static bool buildTerminalFrameImpl(const TerminalSnapshot &snap, GlyphAtlas *atl
                                    static_cast<int>(hit.start)) *
                 cw;
             if (w > 0)
-                appendRect(&out->instances, x, padY + static_cast<qreal>(hit.row) * ch, w, ch,
+                appendRect(&out->bgInstances, x, padY + static_cast<qreal>(hit.row) * ch, w, ch,
                            fill);
         }
     }
 
-    // 光标叠加层
+    // ---- overlay：光标叠加层（独立节点，不触碰主网格）----
     if (drawCursor) {
-        if (!options.cursorFocused ||
-            out->cursor.style == GHOSTTY_TERMINAL_CURSOR_STYLE_BLOCK_HOLLOW) {
+        const bool blockFocused =
+            options.cursorFocused && out->cursor.style == GHOSTTY_TERMINAL_CURSOR_STYLE_BLOCK;
+        if (blockFocused) {
+            // block 光标：整格 42% 光标色混色（背景之上、字形之下；旧路径
+            // 逐 cell blend 进主网格底色，现改独立半透明小 quad）。
+            const qreal x = padX + static_cast<qreal>(cursorHeadX) * cw;
+            const qreal y = padY + static_cast<qreal>(out->cursor.y) * ch;
+            const qreal w = (out->cursor.wideTail ? 2.0 : 1.0) * cw;
+            TerminalCellInstance tint;
+            tint.x = static_cast<float>(x);
+            tint.y = static_cast<float>(y);
+            tint.w = static_cast<float>(w);
+            tint.h = ch;
+            tint.fg[3] = 0.0f;
+            tint.bg[0] = out->cursorColor.redF();
+            tint.bg[1] = out->cursorColor.greenF();
+            tint.bg[2] = out->cursorColor.blueF();
+            tint.bg[3] = 0.42f;
+            out->cursorTintInstances.append(tint);
+        } else if (!options.cursorFocused ||
+                   out->cursor.style == GHOSTTY_TERMINAL_CURSOR_STYLE_BLOCK_HOLLOW) {
+            // 失焦 / hollow：1px 四边描边（实体 overlay）
             const QColor outline = blendColor(out->bgColor, out->cursorColor, 0.75);
             const qreal x = padX + static_cast<qreal>(cursorHeadX) * cw;
             const qreal y = padY + static_cast<qreal>(out->cursor.y) * ch;
             const qreal w = (out->cursor.wideTail ? 2.0 : 1.0) * cw;
             const qreal th = 1.0;
-            appendRect(&out->instances, x + 0.5, y + 0.5, w - 1.0, th, outline);
-            appendRect(&out->instances, x + 0.5, y + ch - 1.5, w - 1.0, th, outline);
-            appendRect(&out->instances, x + 0.5, y + 0.5, th, ch - 1.0, outline);
-            appendRect(&out->instances, x + w - 1.5, y + 0.5, th, ch - 1.0, outline);
+            appendRect(&out->overlayBgInstances, x + 0.5, y + 0.5, w - 1.0, th, outline);
+            appendRect(&out->overlayBgInstances, x + 0.5, y + ch - 1.5, w - 1.0, th, outline);
+            appendRect(&out->overlayBgInstances, x + 0.5, y + 0.5, th, ch - 1.0, outline);
+            appendRect(&out->overlayBgInstances, x + w - 1.5, y + 0.5, th, ch - 1.0, outline);
         } else if (out->cursor.style != GHOSTTY_TERMINAL_CURSOR_STYLE_BLOCK) {
-            appendSolidQuads(&out->instances, terminalCursorQuads(out->cursor, out->cellPx),
-                             out->cursorColor, padX, padY);
+            // bar / underline：实体 quad
+            appendSolidQuads(&out->overlayBgInstances,
+                             terminalCursorQuads(out->cursor, out->cellPx), out->cursorColor, padX,
+                             padY);
         }
     }
 
-    // Marks 边距圆点（成功/失败/未知）
+    // Marks 边距圆点（成功/失败/未知）→ overlay 实体层
     for (const auto &[row, mark] : snap.marks) {
         if (std::cmp_greater_equal(row, out->rows)) continue;
         QColor dot;
@@ -761,26 +920,25 @@ static bool buildTerminalFrameImpl(const TerminalSnapshot &snap, GlyphAtlas *atl
         const qreal dotSize = 6.0;
         const qreal dx = std::max<qreal>(0.0, (padX - dotSize) / 2.0);
         const qreal dy = padY + static_cast<qreal>(row) * ch + (ch - dotSize) / 2.0;
-        appendRect(&out->instances, dx + 1.0, dy, dotSize - 2.0, 2.0, dot);
-        appendRect(&out->instances, dx, dy + 2.0, dotSize, 2.0, dot);
-        appendRect(&out->instances, dx + 1.0, dy + 4.0, dotSize - 2.0, 2.0, dot);
+        appendRect(&out->overlayBgInstances, dx + 1.0, dy, dotSize - 2.0, 2.0, dot);
+        appendRect(&out->overlayBgInstances, dx, dy + 2.0, dotSize, 2.0, dot);
+        appendRect(&out->overlayBgInstances, dx + 1.0, dy + 4.0, dotSize - 2.0, 2.0, dot);
     }
 
     // Hover link 下划线：文档口径「底缘上方 2px、1px 线」按逻辑像素执行
     //（帧内坐标是设备像素，Retina DPR2 下厚 1 设备像素只有 0.5pt，肉眼与
     //  截图都近乎不可见；按 DPR 折成 dpr 设备像素 = 1 逻辑像素并保持同一
-    //  逻辑间距）。
-    const qreal uiDpr = options.devicePixelRatio > 0 ? options.devicePixelRatio : 1.0;
+    //  逻辑间距）。留在 overlay 实体层（主字形之上，竖向不遮挡文字）。
     const qreal linkLineH = qMax<qreal>(1.0, uiDpr);
     for (const auto &link : options.hoverLinks) {
         if (link.row < 0 || link.row >= out->rows) continue;
         const QColor color = link.color.isValid() ? link.color : out->fgColor;
-        appendRect(&out->instances, padX + static_cast<qreal>(link.startCol) * cw,
+        appendRect(&out->overlayBgInstances, padX + static_cast<qreal>(link.startCol) * cw,
                    padY + static_cast<qreal>(link.row + 1) * ch - 2.0 * linkLineH,
                    static_cast<qreal>(link.endCol - link.startCol) * cw, linkLineH, color);
     }
 
-    // IME preedit overlay（含 caret）
+    // IME preedit overlay（含 caret）→ overlay 实体层 + overlay 字形层
     if (options.preedit.visible && !options.preedit.text.isEmpty() &&
         options.preedit.cursorY >= 0 && options.preedit.cursorY < out->rows) {
         const QColor &eraseBg = out->bgColor;
@@ -811,7 +969,7 @@ static bool buildTerminalFrameImpl(const TerminalSnapshot &snap, GlyphAtlas *atl
             const float qx = padX + static_cast<float>(px) * cw;
             const float qy = padY + static_cast<float>(py) * ch;
             const float qCellsW = static_cast<float>(cells) * cw;
-            appendRect(&out->instances, qx, qy, qCellsW, ch, eraseBg);
+            appendRect(&out->overlayBgInstances, qx, qy, qCellsW, ch, eraseBg);
             const GlyphAtlas::Rect slot = atlas->glyph(cluster, false, false, wide);
             TerminalCellInstance glyphInst;
             glyphInst.x = qx;
@@ -830,9 +988,9 @@ static bool buildTerminalFrameImpl(const TerminalSnapshot &snap, GlyphAtlas *atl
             glyphInst.bg[1] = eraseBg.greenF();
             glyphInst.bg[2] = eraseBg.blueF();
             glyphInst.bg[3] = 1.0f;
-            out->instances.append(glyphInst);
-            appendRect(&out->instances, qx, qy + ch - underlineHeight, qCellsW, underlineHeight,
-                       inkFg);
+            out->overlayGlyphInstances.append(glyphInst);
+            appendRect(&out->overlayBgInstances, qx, qy + ch - underlineHeight, qCellsW,
+                       underlineHeight, inkFg);
             px += cells;
             i += charLen;
         }
@@ -844,7 +1002,8 @@ static bool buildTerminalFrameImpl(const TerminalSnapshot &snap, GlyphAtlas *atl
             caretX = padX + static_cast<qreal>(px) * cw;
             caretY = padY + static_cast<qreal>(py) * ch;
         }
-        if (py < out->rows) appendRect(&out->instances, caretX, caretY, 1.0, ch, out->cursorColor);
+        if (py < out->rows)
+            appendRect(&out->overlayBgInstances, caretX, caretY, 1.0, ch, out->cursorColor);
     }
     return true;
 }
@@ -882,26 +1041,27 @@ void TerminalFrameNode::ensureNodes() {
     // （渲染器按材质实例维护激活状态）；同类型多实例可正常合批
     m_backdropMaterial = std::make_unique<TerminalBgMaterial>();
     m_bgMaterial = std::make_unique<TerminalBgMaterial>();
+    m_cursorTintMaterial = std::make_unique<TerminalTintMaterial>();
     m_glyphMaterial = std::make_unique<TerminalGlyphMaterial>();
+    m_overlayBgMaterial = std::make_unique<TerminalBgMaterial>();
+    m_overlayGlyphMaterial = std::make_unique<TerminalGlyphMaterial>();
 
     // geometry 由节点持有（OwnsGeometry 显式开）；材质由本类持有
-    auto backdropNode = std::make_unique<QSGGeometryNode>();
-    backdropNode->setMaterial(m_backdropMaterial.get());
-    backdropNode->setFlag(QSGNode::OwnsGeometry, true);
-    m_backdropNode = backdropNode.release();
-    appendChildNode(m_backdropNode);
-
-    auto bgNode = std::make_unique<QSGGeometryNode>();
-    bgNode->setMaterial(m_bgMaterial.get());
-    bgNode->setFlag(QSGNode::OwnsGeometry, true);
-    m_bgNode = bgNode.release();
-    appendChildNode(m_bgNode);
-
-    auto glyphNode = std::make_unique<QSGGeometryNode>();
-    glyphNode->setMaterial(m_glyphMaterial.get());
-    glyphNode->setFlag(QSGNode::OwnsGeometry, true);
-    m_glyphNode = glyphNode.release();
-    appendChildNode(m_glyphNode);  // 后挂者后画：字形叠在背景上
+    auto appendNode = [this](std::unique_ptr<QSGMaterial> &material) -> QSGGeometryNode * {
+        auto node = std::make_unique<QSGGeometryNode>();
+        node->setMaterial(material.get());
+        node->setFlag(QSGNode::OwnsGeometry, true);
+        QSGGeometryNode *raw = node.release();
+        appendChildNode(raw);
+        return raw;
+    };
+    m_backdropNode = appendNode(m_backdropMaterial);
+    m_bgNode = appendNode(m_bgMaterial);
+    m_cursorTintNode = appendNode(m_cursorTintMaterial);
+    m_glyphNode = appendNode(m_glyphMaterial);
+    m_overlayBgNode = appendNode(m_overlayBgMaterial);
+    // 后挂者后画：主字形叠在 block 光标混色上；overlay 实体与字形在最上
+    m_overlayGlyphNode = appendNode(m_overlayGlyphMaterial);
 }
 
 void TerminalFrameNode::syncAtlasTexture(QQuickWindow *window, const QImage &atlasImage,
@@ -918,12 +1078,14 @@ void TerminalFrameNode::syncAtlasTexture(QQuickWindow *window, const QImage &atl
     if (m_atlasTexture) m_atlasTexture->deleteLater();
     m_atlasTexture = fresh;
     static_cast<TerminalGlyphMaterial *>(m_glyphMaterial.get())->texture = m_atlasTexture;
+    static_cast<TerminalGlyphMaterial *>(m_overlayGlyphMaterial.get())->texture = m_atlasTexture;
     m_glyphNode->markDirty(QSGNode::DirtyMaterial);  // 材质状态变化 → 重新批排序
+    m_overlayGlyphNode->markDirty(QSGNode::DirtyMaterial);
 }
 
-void TerminalFrameNode::buildCellGeometry(QSGGeometryNode *node,
-                                          const QVector<TerminalCellInstance> &instances,
-                                          float invDpr) {
+qsizetype TerminalFrameNode::buildCellGeometry(QSGGeometryNode *node,
+                                               const QVector<TerminalCellInstance> &instances,
+                                               float invDpr) {
     const qsizetype instanceCount = instances.size();
     const int vertexCount = static_cast<int>(instanceCount) * 6;
     QSGGeometry *geometry = node->geometry();
@@ -965,6 +1127,7 @@ void TerminalFrameNode::buildCellGeometry(QSGGeometryNode *node,
         v[5] = {x1, y1, u1, v1, {fgr[0], fgr[1], fgr[2], fgr[3]}, {bgr[0], bgr[1], bgr[2], bgr[3]}};
     }
     node->markDirty(QSGNode::DirtyGeometry);
+    return instanceCount * 6;
 }
 
 void TerminalFrameNode::setFrame(const TerminalFrameData &frame, QQuickWindow *window,
@@ -975,21 +1138,56 @@ void TerminalFrameNode::setFrame(const TerminalFrameData &frame, QQuickWindow *w
 
     if (dpr <= 0.0) dpr = 1.0;
     const float invDpr = static_cast<float>(1.0 / dpr);
+    const QColor bgColor = frame.bgColor.isValid() ? frame.bgColor : QColor(0, 0, 0);
+    const bool layoutChanged = !m_hasFrame || dpr != m_lastDpr;
+    const bool gridDirty = layoutChanged || frame.gridSignature != m_gridSignature;
+    const bool overlayDirty = layoutChanged || frame.overlaySignature != m_overlaySignature;
 
     // 整幅背景 quad（取代 QRhi 路径的 clear color，覆盖 item 全区含网格
-    // 折算的零头）独立成节点；cells 进背景/字形两趟节点。背景必须独立成
-    // 节点：与 cells 同批时，「首 quad 覆盖全 item」在深度启用路径上会吞掉
-    // 后续 quad（合批渲染器的边界优化分支，本机 GL 实证）
-    const QColor bgColor = frame.bgColor.isValid() ? frame.bgColor : QColor(0, 0, 0);
-    TerminalCellInstance backdrop;
-    backdrop.w = static_cast<float>(itemPx.width() * dpr);
-    backdrop.h = static_cast<float>(itemPx.height() * dpr);
-    backdrop.bg[0] = bgColor.redF();
-    backdrop.bg[1] = bgColor.greenF();
-    backdrop.bg[2] = bgColor.blueF();
-    backdrop.bg[3] = 1.0f;
-    const QVector<TerminalCellInstance> backdropCells{backdrop};
-    buildCellGeometry(m_backdropNode, backdropCells, invDpr);
-    buildCellGeometry(m_bgNode, frame.instances, invDpr);
-    buildCellGeometry(m_glyphNode, frame.instances, invDpr);
+    // 折算的零头）独立成节点；背景必须独立成节点：与 cells 同批时，
+    //「首 quad 覆盖全 item」在深度启用路径上会吞掉后续 quad（合批渲染器
+    // 的边界优化分支，本机 GL 实证）
+    if (!m_hasBackdrop || layoutChanged || itemPx != m_lastItemPx || bgColor != m_lastBgColor) {
+        TerminalCellInstance backdrop;
+        backdrop.w = static_cast<float>(itemPx.width() * dpr);
+        backdrop.h = static_cast<float>(itemPx.height() * dpr);
+        backdrop.bg[0] = bgColor.redF();
+        backdrop.bg[1] = bgColor.greenF();
+        backdrop.bg[2] = bgColor.blueF();
+        backdrop.bg[3] = 1.0f;
+        const QVector<TerminalCellInstance> backdropCells{backdrop};
+        buildCellGeometry(m_backdropNode, backdropCells, invDpr);
+        ++m_stats.backdropBuilds;
+    }
+
+    // 主网格：指纹不变（如仅光标闪烁/hover/preedit）则不重建不重传
+    if (gridDirty) {
+        const qsizetype bgVerts = buildCellGeometry(m_bgNode, frame.bgInstances, invDpr);
+        const qsizetype glyphVerts = buildCellGeometry(m_glyphNode, frame.glyphInstances, invDpr);
+        m_stats.bgVertices = static_cast<quint64>(bgVerts);
+        m_stats.glyphVertices = static_cast<quint64>(glyphVerts);
+        ++m_stats.gridBuilds;
+        m_gridSignature = frame.gridSignature;
+    }
+
+    // overlay：独立小几何（光标混色/实体/字形），主网格不动
+    if (overlayDirty) {
+        const qsizetype tintVerts =
+            buildCellGeometry(m_cursorTintNode, frame.cursorTintInstances, invDpr);
+        const qsizetype overlayBgVerts =
+            buildCellGeometry(m_overlayBgNode, frame.overlayBgInstances, invDpr);
+        const qsizetype overlayGlyphVerts =
+            buildCellGeometry(m_overlayGlyphNode, frame.overlayGlyphInstances, invDpr);
+        m_stats.cursorTintVertices = static_cast<quint64>(tintVerts);
+        m_stats.overlayBgVertices = static_cast<quint64>(overlayBgVerts);
+        m_stats.overlayGlyphVertices = static_cast<quint64>(overlayGlyphVerts);
+        ++m_stats.overlayBuilds;
+        m_overlaySignature = frame.overlaySignature;
+    }
+
+    m_hasFrame = true;
+    m_hasBackdrop = true;
+    m_lastDpr = dpr;
+    m_lastItemPx = itemPx;
+    m_lastBgColor = bgColor;
 }

@@ -1,6 +1,6 @@
 # Terminal reference：Qt 表现层渲染详设（QSG 渲染器 / 快照消费 / overlay）
 
-> 保留现有件：`TerminalItem`（QQuickItem，ItemHasContents/IME/焦点/DPR/padding/启动防线）、`TerminalRenderer`（QSGGeometryNode×3 + 自定义材质 + qsb shader）、`GlyphAtlas`（QTextLayout/QRawFont/HarfBuzz + QImage + LRU）、`TerminalFont`（内嵌 JetBrains Mono）。
+> 保留现有件：`TerminalItem`（QQuickItem，ItemHasContents/IME/焦点/DPR/padding/启动防线）、`TerminalRenderer`（QSGGeometryNode×6 + 自定义材质 3 类/6 实例 + qsb shader：backdrop / 主背景 / block 光标混色 / 主字形 / overlay 实体 / overlay 字形）、`GlyphAtlas`（QTextLayout/QRawFont/HarfBuzz + QImage + LRU）、`TerminalFont`（内嵌 JetBrains Mono）。
 > 改动核心：**帧数据源从现有 `TerminalSession`(ghostty render state) 改为新的 `TerminalSession`(开放快照 `TerminalSnapshot`)**；按 opencode `features/terminal-surface/src/grid/*` 的语义补齐行缓存、矢量绘制、overlay、光标与滚动条等（UI 差距清单 P0/P1）。
 
 ## 1. 两相帧管线（保持现有纪律）
@@ -11,13 +11,18 @@ wake（worker 线程 → Qt queued）/ 闪烁定时器 / resize / DPR / theme / 
   → polish()/updatePolish() [GUI]
        · 取 session->snapshot()（generation 变化才取；读走即允许 worker 发布下一张）
        · RowCache：按 (snap_gen, RowStyleSig, slot_rows) 命中；未命中已 shaping 的行 → 建行
-       · 组装不可变帧：所有行的实例（终端格/背景/字形/光标 quad/overlay）→ TerminalFrameData
+       · 组装不可变帧：主网格 bg/glyph 实例（默认底色格只进字形趟）+ overlay 实例
+         （block 光标混色层 / 实体叠加层 / preedit 字形层）+ 两组内容指纹 → TerminalFrameData
        · 同步光标闪烁计时器（blinking 且可见才跑）、updateInputMethod()
        · update()
   → updatePaintNode() [渲染线程，GUI 阻塞期]
-       · setFrame(不可变帧, atlas 快照)：atlas 代数变了整幅重建纹理；全量展开顶点/绘制
+       · setFrame(不可变帧, atlas 快照)：atlas 代数变了整幅重建纹理；
+         gridSignature 变才重建/重传主网格 bg/glyph；overlaySignature 变只重建
+         overlay 小节点（光标闪烁、hover 下划线、marks、preedit 不触碰主网格）
        · 不读快照、不碰 GlyphAtlas、不启停 QTimer
 ```
+
+- P0 分流（`TerminalFrameData`）：`bgInstances` 只含非默认背景格/选区/背景段/装饰线/find 高亮；`glyphInstances` 只含字形。默认底色格不再产背景 quad（整幅 backdrop 已铺底，消除整屏背景 overdraw），同一实例也不再被背景/字形两节点双份展开上传。
 
 - 线程纪律不变：`rebuildFrame`/`buildTerminalFrame` 入口 Debug 线程断言；atlas 快照走 `QImage` COW。
 - 隐藏不建帧（`!isVisible()` 早退，含祖先不可见）；`RenderHold` 期间不建帧（`?2026`，超时 1s 由 session 解除）。
@@ -50,10 +55,10 @@ wake（worker 线程 → Qt queued）/ 闪烁定时器 / resize / DPR / theme / 
 - **内存裁剪**：`trimHiddenRows`/`clearIdleRows`/`evictTabRows`（隐藏/空闲/页面切走时裁行缓存）；行缓存上限与 `memory.rs` 常量对齐；`RowStyleSig` 的 `font_epoch` 由 `GlyphAtlas` 代数驱动。
 - **构建行**（`buildRow`）：
   - `row.cells` → 逐 cell：`grapheme` 文本（`row.text` 切片/内联）、fg、flags、underline、width（宽字符 2 格、spacer tail 跳过）、selected（选区底色按 `selection_alpha` 与 fg 混色——复用现有 `TerminalBgMaterial` 的 bg 色空间计算）；
-  - `row.bg_spans` 游程 → 背景段（先画 bg）；
-  - 缺失字素通过 `GlyphAtlas::glyph(cluster,bold,italic,wide)` shaping+光栅化（GUI 线程）；生成 `TerminalCellInstance`（背景/字形两趟，现有 48B/顶点布局保持）；
-  - 输出 `CachedRow { id, hash, cells 引用/实例数组, height/宽, ascii_1to1 快速路径 }`；
-  - **全帧组装**：`updatePaintNode` 前把可见槽位的行实例 `memcpy` 拼成整帧实例缓冲（O(rows×cells) 拷贝，远小于 shaping；Qt 公共 SG 无 instancing 的既定代价）。
+  - `row.bg_spans` 游程 → 背景段（先画 bg）；默认底色格不产背景实例；
+  - 缺失字素通过 `GlyphAtlas::glyph(cluster,bold,italic,wide)` shaping+光栅化（GUI 线程）；生成 `TerminalCellInstance`（P0-1 背景/字形分流到 `bgInstances` / `glyphInstances`，48B/顶点布局保持）；
+  - 输出 `CachedRow { id, hash, bgInstances, glyphInstances, wrapped, ascii1to1 }`；block 光标 42% 混色已移到 overlay 混色层，光标所在行不再旁路缓存；
+  - **全帧组装**：`updatePaintNode` 前把可见槽位的行实例拼成整帧缓冲（O(rows×cells) 拷贝，远小于 shaping；Qt 公共 SG 无 instancing 的既定代价），并计算 `gridSignature`/`overlaySignature`。
 - `ascii_1to1` 快路径：每 cell 单字节 ASCII 时跳过 grapheme 解析/簇切片。
 
 ## 4. 矢量图元（移植 `grid/draw.rs` + `grid/paint.rs`）
@@ -64,13 +69,16 @@ wake（worker 线程 → Qt queued）/ 闪烁定时器 / resize / DPR / theme / 
 
 ## 5. Overlay（按 z 序从底到顶）
 
-1. **选区**：来自 `cell.selected` / `bg_span.selected`（已有渲染路径；颜色用 `selection_alpha`，dark 0.25 / light 0.20 对齐 opencode）。
-2. **Find 高亮**（`snapshot.find.hits`）：非选中命中 `accent` alpha 0.28，选中命中 0.5；矩形按 `hit.start..=end` 列宽（宽字符按 cell width）；在字形之下（背景之上）。
-3. **Hovered link 下划线**：`links.rs` 的 span（run: row, firstCol, colPastLast）→ 每 run 一条 1 逻辑像素线（设备像素 = DPR；Retina 下半物理像素线会淡到不可见），颜色 = 该 run 起始 cell 的前景色，y = 行底 − 2 逻辑像素；跨软换行每行分段；`mouse_tracking` 期间仍显示（见 input-ui ref）。
-4. **Marks 圆点**（`snapshot.marks`）：左侧边距（`PAD_X` 外）6px 直径圆点（`(PAD_X-6)/2` 居中），颜色 `success`(exit 0) / `danger`(exit≠0) / `muted`(未知)。v1 只画圆点；tooltip / `Accessible.name/help` 文案（耗时 `340 ms` / `2.4 s` / `3 min 5 s`）helper 已实现并有单测，交互接线列为后续增强。
-5. **光标**：见 §6。
-6. **IME preedit**：背景擦除 + 字形 + 下划线 + **caret**（输入法 `preeditCursor` 位置，1px 竖线，颜色 cursor_color）；preedit 不进 VT 状态；现有 compositing guard 保持。
-7. **光标/滚动条**（QML/QSG 叠加层）：滚动条见 §7。
+主网格与 overlay 分成独立 QSGGeometryNode（P0-2）：`backdrop → bg → cursorTint → glyph → overlayBg → overlayGlyph`。
+主网格与 overlay 各带内容指纹（`gridSignature` / `overlaySignature`）：overlay 变化只重建 overlay 小几何，主网格顶点缓冲不重建不重传。
+
+1. **选区 / 背景段 / 装饰线 / Find 高亮**（主背景趟，`bgInstances`）：选区来自 `cell.selected`/`bg_span.selected`（`selection_alpha`，dark 0.25 / light 0.20）；Find 命中非选中 alpha 0.28 / 选中 0.5；都在字形之下、背景之上，属于主网格指纹。
+2. **Block 光标 42% 混色**（`cursorTintInstances`，独立半透明节点）：背景之上、字形之下，见 §6。
+3. **Hovered link 下划线**（`overlayBgInstances`）：`links.rs` 的 span（run: row, firstCol, colPastLast）→ 每 run 一条 1 逻辑像素线（设备像素 = DPR；Retina 下半物理像素线会淡到不可见），颜色 = 该 run 起始 cell 的前景色，y = 行底 − 2 逻辑像素；跨软换行每行分段；`mouse_tracking` 期间仍显示（见 input-ui ref）。只改 overlay 指纹。
+4. **Marks 圆点**（`overlayBgInstances`）：左侧边距（`PAD_X` 外）6px 直径圆点（`(PAD_X-6)/2` 居中），颜色 `success`(exit 0) / `danger`(exit≠0) / `muted`(未知)。v1 只画圆点；tooltip / `Accessible.name/help` 文案（耗时 `340 ms` / `2.4 s` / `3 min 5 s`）helper 已实现并有单测，交互接线列为后续增强。
+5. **Bar / Underline / Hollow 光标、失焦描边**（`overlayBgInstances` 实体叠加层）：见 §6。
+6. **IME preedit**（`overlayBgInstances` + `overlayGlyphInstances`）：背景擦除 + 下划线 + caret 在实体层，字形在 overlay 字形节点（最上）；caret 1px 竖线颜色 cursor_color；preedit 不进 VT 状态；现有 compositing guard 保持。
+7. **滚动条**（QML 叠加层）：见 §7。
 
 > 真窗 2D 深度：`TerminalFrameNode` 自绘几何的顶点 z 恒为 0；Qt Quick 默认开启的 2D 深度缓冲会让先提交的格子背景盖住后提交的光标 / hover 下划线 / marks 等叠加层。正式主窗必须在建场景图前经 `QQuickGraphicsConfiguration::setDepthBufferFor2D(false)` 关闭（`main.cpp` 装载 Main 后逐 QQuickWindow root 设置，与 `render_test` harness 同口径）；关闭后按提交顺序画家算法合成。
 
@@ -78,7 +86,7 @@ wake（worker 线程 → Qt queued）/ 闪烁定时器 / resize / DPR / theme / 
 
 ## 6. 光标（移植 `grid/paint.rs::render_cursor` + `machines.rs::CursorBlink`）
 
-- 形状（`CursorShape`）：`Bar`（左缘 2px 竖条）、`Block`（整格填充，`alpha 0.42`，在 cell 实例里反色/覆盖）、`Underline`（底缘 2px 横条）、`HollowBlock`（四边描边）。
+- 形状（`CursorShape`）：`Bar`（左缘 2px 竖条）、`Block`（整格填充，`alpha 0.42`，独立 `cursorTint` 半透明层画在背景与字形之间——旧路径逐 cell 混色进主网格底色，现光标闪烁/移动不改变主网格指纹）、`Underline`（底缘 2px 横条）、`HollowBlock`（四边描边）。
 - **未聚焦或 HollowBlock**：描边（`alpha 0.75`，1px 线，四边），无论形状；聚焦时按形状画（lit 相位画，off 相位不画）。
 - **相位锁定闪烁状态机**（移植 `CursorBlink`）：
   - 默认半周期 500ms（Steer 现有）；opencode 使用 phase-locked 相位（`epoch`、`is_lit(clock)`、`next_edge`、`flips_at`、`BLINK_IDLE_SECS=60.0` 后 resting solid）；
@@ -126,6 +134,7 @@ wake（worker 线程 → Qt queued）/ 闪烁定时器 / resize / DPR / theme / 
   - 隐藏不建帧（自身/祖先隐藏两条路径；回场补一帧）；
   - fullscreen TUI 夹具经 authority+PTY 回放（新链路）。
 - **帧逻辑单测**（offscreen）：overlay 坐标换算、preedit 折行、光标 quad、滚动条几何、mark tooltip 文案。
+- **性能/结构基准**（`terminal_bench`，报告见 `docs/terminal-perf.md`）：确定性计时 report-only；`--gate`（ctest `terminal_bench_gate`）硬门禁默认底色零背景实例、背景/字形分流、overlay 不进主网格、overlay-only 更新（光标闪烁/hover/marks/preedit）不重建主网格几何、row/hover 缓存命中。
 - **a11y 探针**（可选）：Accessible.name/描述。
 
 ## 12. 落地顺序建议（Phase 3）

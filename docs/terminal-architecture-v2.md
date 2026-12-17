@@ -186,6 +186,7 @@ subapps/terminal.ts              manifest 保持 terminal surface / runtime nati
 |---|---|
 | 移植语义偏差（Rust 侧无单测可借） | 逐文件对照 + §5 常量/行为断言 + 保留并扩展现有 conformance/像素/输入/PTY 测试 |
 | 双 VT 解析开销（权威 + 视图各解析一遍） | 与 opencode 同量级；视图用 RowId 行缓存/仅变更行抽取；压测后再评估共享优化（不改语义） |
+| 终端渲染几何/overlay 性能 | 已落 `terminal_bench` 确定性 CPU/结构门禁（默认底色零背景实例、overlay 独立节点不触发主网格重建）；P0 前后与报告见 `docs/terminal-perf.md`；GPU/e2e 仅 nightly 趋势 |
 | 状态机/生命周期错误（attach、Held、发布 handoff、退出顺序） | 显式状态机 + 单元测试（不依赖 Qt）；RAII 析构序；线程契约注释 + Debug 断言 |
 | ghostty 1.0.2→1.4.0 行为变化 | spike 先升级封装 + 重生成 esctest 基线 + 差异 triage；`ui-parity-gaps` 测试并行 |
 | PTY 修复迁移回归 | `ptysize_test`/`pty_test` 保留为新 authority 驱动；macOS ctty/SIGWINCH 仍为门禁 |
@@ -203,6 +204,7 @@ subapps/terminal.ts              manifest 保持 terminal surface / runtime nati
 | `terminal-ref-authority.md` | 进程内权威层（等价 daemon + server 语义）：API、actor、replay/checkpoint、角色/observer、查询应答、canonical size、生命周期、未来 harness |
 | `terminal-ref-vt-session.md` | 视图层：GhosttyTerminal 1.4 封装、VtCore、render 抽取/行缓存、状态机、发布/合并/压缩、快照契约、selection/find/marks、编码、事件、D4 去持久化 |
 | `terminal-ref-qt-rendering.md` | Qt Quick Scene Graph 渲染与 UI：帧管线、RowCache、矢量、光标、overlay、主题、preedit、a11y、隐藏不建帧、测试 |
+| `terminal-perf.md` | 终端渲染性能基准两层口径、`terminal_bench --gate` 结构门禁、P0（bg/glyph 分流 + overlay 独立节点）前后数据与复跑命令 |
 | `terminal-ref-input-ui.md` | 键盘/鼠标映射、快捷键、IME、剪贴板、粘贴保护、链接（OSC8/URL/文件引用/确认弹窗）、右键菜单、滚动与选区交互 |
 | `terminal-ref-shell-integration.md` | Shell integration 脚本/argv、OSC133 marks、提示符跳转、设置项、TERM/terminfo 身份 |
 | `terminal-ref-build-test.md` | libghostty-vt 1.4 vendoring、CMake、测试与 conformance、打包 |

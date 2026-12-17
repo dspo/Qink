@@ -634,7 +634,7 @@ void TerminalItem::rebuildFrame() {
                        .arg(traceSheetId(this));
         }
         consumeFrame(frame);
-        m_frame = frame;
+        m_frame = std::move(frame);
     }
     // 帧为空（session 未就绪）时保留上一帧（或初始空帧 = 只画整幅背景）。
     // atlas 快照无论建帧成败都重新取：configure 重置后旧 UV 整体作废，
