@@ -22,6 +22,7 @@
 // 生命周期：shared_ptr<LlmStream>，引用方 = JS opaque + CurlLoop 在飞 Transfer + 已投递任务
 // lambda。线程归属：传输结果（error / http_status / finished）只在 loop 线程落地（curl 线程
 // 经 ApplyFinish 任务回传）；raw / paused / 投递门 / 响应头快照受 mu 保护。
+#include "harness/boundary/system.h"
 #include "harness/harness.h"
 #include "harness/llm/anthropic.h"
 #include "harness/llm/curl_loop.h"
@@ -765,7 +766,7 @@ JSValue LlmChat(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     JS_FreeValue(ctx, asyncIter);
     JS_FreeValue(ctx, Symbol);
     s->worker->StreamBegin();  // 撑住事件循环直到流结束
-    try {
+    const auto transferStarted = boundary::invokeCatching([&] {
         // 交给进程级 curl 线程（连接复用）；transfer_id 同步赋值（curl 线程的回包经 loop 投递，
         // 必在本函数返回后才执行）。
         s->transfer_id = llm::CurlLoop::Submit(std::make_shared<LlmTransfer>(s));
@@ -777,10 +778,12 @@ JSValue LlmChat(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
                                            .error = "llm transport unavailable",
                                            .error_type = "network"});
         }
-    } catch (const std::exception& e) {
+    });
+    if (!transferStarted) {
         // finalizer：RequestAbort（transfer_id 为 0 则跳过）/ StreamEnd / span 收尾，释放 JS 侧持有
         JS_FreeValue(ctx, obj);
-        return JS_ThrowInternalError(ctx, "failed to start llm transfer: %s", e.what());
+        return JS_ThrowInternalError(ctx, "failed to start llm transfer: %s",
+                                     transferStarted.error().message.c_str());
     }
     return obj;
 }

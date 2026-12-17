@@ -10,6 +10,7 @@
 // 导出：exec(command, options?) → Promise<{stdout, stderr, exitCode, timedOut}>。
 // M13-a 取消：options.signal（AbortSignal）→ 提取共享 AbortState 作 ExecOptions::abort_flag；
 // abort() 后进程组整组 SIGKILL，Promise reject 可捕获 AbortError（message="aborted"）。
+#include "harness/boundary/system.h"
 #include "harness/exec_world.h"
 #include "harness/harness.h"
 #include "harness/process/process.h"
@@ -488,9 +489,9 @@ JSValue ProcSpawn(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
                               JS_PROP_ENUMERABLE | JS_PROP_CONFIGURABLE);
 
     state->worker->StreamBegin();  // 撑住事件循环直到进程退出/句柄回收
-    try {
-        state->reader = std::jthread([state] { SpawnReaderMain(state); });
-    } catch (const std::system_error&) {
+    const auto readerStarted = boundary::startThread(
+        state->reader, [state](std::stop_token) { SpawnReaderMain(state); });
+    if (!readerStarted) {
         state->Shutdown();  // 起线程失败：kill+reap、释放 promise 引用、StreamEnd
         return JS_Throw(ctx, PlainError(ctx, "spawn: cannot start reader thread"));
     }
@@ -631,11 +632,8 @@ JSValue ProcExec(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     return BridgeAsync(ctx, [job](PendingPromise* pp) {
         job->pp = pp;
         job->worker->StreamBegin();  // 撑住事件循环直到 exec 落定（std::thread 非 uv 句柄）
-        try {
-            job->thread = std::thread([job] { job->Run(); });
-        } catch (const std::system_error&) {
-            job->Fail("cannot start worker thread");  // 起线程失败也要收尾
-        }
+        const auto started = boundary::startThread(job->thread, [job] { job->Run(); });
+        if (!started) job->Fail("cannot start worker thread");  // 起线程失败也要收尾
     });
 }
 

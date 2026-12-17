@@ -14,6 +14,7 @@
 //   pluginEvents(id) -> [{type, payload}]
 //   pluginExports(id) -> string[]                        ready 帧上报的可调用导出
 // 错误面一律可捕获 PlainError（quickjs-ng v0.18 InternalError 不可捕获，保留给 OOM/中断）。
+#include "harness/boundary/system.h"
 #include "harness/harness.h"
 #include "harness/plugin/plugin_manager.h"
 
@@ -187,11 +188,8 @@ JSValue PluginCall(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     return BridgeAsync(ctx, [job](PendingPromise* pp) {
         job->pp = pp;
         job->worker->StreamBegin();  // 撑住事件循环直到 RPC 落定（std::thread 非 uv 句柄）
-        try {
-            job->thread = std::thread([job] { job->Run(); });
-        } catch (const std::system_error&) {
-            job->Fail("cannot start worker thread");
-        }
+        const auto started = boundary::startThread(job->thread, [job] { job->Run(); });
+        if (!started) job->Fail("cannot start worker thread");
     });
 }
 

@@ -193,6 +193,7 @@ target_compile_features(harness_plugin_common PUBLIC cxx_std_23)
 harness_target_build_flags(harness_plugin_common)
 
 add_library(harness STATIC
+    src/harness/boundary/system.cpp
     src/harness/worker.cpp
     src/harness/worker_pool.cpp
     src/harness/capabilities.cpp

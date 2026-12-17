@@ -1,6 +1,8 @@
 // 进程级单 curl multi 线程运行器实现。契约与不变量见 curl_loop.h。
 #include "harness/llm/curl_loop.h"
 
+#include "harness/boundary/system.h"
+
 #include <chrono>
 #include <cstdint>
 #include <utility>
@@ -29,15 +31,25 @@ CurlLoop* CurlLoop::Alive() {
 
 CurlLoop::CurlLoop() : multi_(curl_multi_init()) {
     g_loop.store(this, std::memory_order_release);
+    const auto started =
+        boundary::startThread(thread_, [this](std::stop_token stop) { Run(stop); });
+    if (!started) {
+        // 线程创建失败（资源耗尽）：不发布半初始化实例，Submit 走「不可用」错误收束。
+        if (multi_ != nullptr) {
+            curl_multi_cleanup(multi_);
+            multi_ = nullptr;
+        }
+        g_loop.store(kDead, std::memory_order_release);
+        return;
+    }
     // multi_ 为 nullptr（仅 OOM）：Run 走空转路径，Submit 的传输一律以 CURLE_FAILED_INIT 完成。
-    thread_ = std::jthread([this](std::stop_token stop) { Run(stop); });
 }
 
 CurlLoop::~CurlLoop() {
     g_loop.store(kDead, std::memory_order_release);  // 先立墓碑：此后外部调用一律 no-op、永不重建
     thread_.request_stop();
     if (multi_ != nullptr) curl_multi_wakeup(multi_);  // 线程安全：打断 poll 以感知 stop
-    thread_.join();
+    if (thread_.joinable()) thread_.join();
     // 残留传输已由 Run 退出前摘除；此处只剩 multi 自身。
     if (multi_ != nullptr) curl_multi_cleanup(multi_);
 }

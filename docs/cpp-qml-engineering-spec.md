@@ -103,6 +103,8 @@
 | BND-QT-OVERRIDE | `src/backend/terminal/TerminalRenderer.cpp` 等实现 Qt 虚函数的适配类 | 非 const 引用参数（必须带 `override` 且签名由 Qt 决定） | 仅 override 签名本身；内部 helper 不用 `T&` 输出参数 |
 | BND-LOG | Qt 日志适配处 | `std::print` 不在 Qt 应用代码直接使用；工具链支持 `<print>` 的纯 C++ CLI 目标可用 | Qt 层用 `qCDebug`/`qCWarning`；纯 C++ 层用 `std::format` |
 
+BND-SYS 的落地载体是 `src/thinking/src/harness/boundary/system.{h,cpp}`：`invokeCatching` 把异常转换为 `std::expected`，`invokeNoThrow` 用于 C/JS/Qt 回调边界，`startThread` 包装 `std::thread`/`std::jthread` 创建失败。`script/check-cpp-boundaries.py` 会扫描业务 C++ 代码，阻止 `try/catch/throw` 在边界/测试之外重新出现（由 `make lint` 与 CI 执行）。
+
 ---
 
 ## 3. Qt Quick / QML 与 C++ 边界

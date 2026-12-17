@@ -95,7 +95,8 @@ enum class SessionState { ACTIVE, DRAINING, DESTROYED };
 // CLI/测试兼容不变）。宿主实现契约：
 //  ① **不得回入 JS**：回调内禁止调用 Engine / SessionHandle / Worker 的任何方法，
 //     不得直接或间接再入本会话事件循环——只做入队 + 唤醒宿主线程，立即返回；
-//  ② **不得让异常穿越 C 边界**：引擎侧已 try/catch 兜底（吞掉并继续），宿主不得依赖此行为；
+//  ② **不得让异常穿越 C 边界**：引擎侧经 BND-SYS 边界（boundary/system.h）吞掉并继续，
+//     宿主不得依赖此行为；
 //  ③ **尽快返回**：同步回调跑在 worker 线程，阻塞会拖住整个会话（含命令注入）。
 using EventSink = std::function<void(std::string_view type, std::string_view payload)>;
 

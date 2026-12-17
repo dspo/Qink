@@ -7,6 +7,7 @@
 //    提交任务并等待 future，JSValue 绝不跨线程（share-nothing，§2.1 / §15.2）。
 #include "harness/harness.h"
 
+#include "harness/boundary/system.h"
 #include "harness/bytecode.h"
 #include "harness/exec_world_local.h"
 #include "harness/worker_pool.h"
@@ -361,15 +362,13 @@ RunResult Engine::RunSessionPooled(const std::string& src, const std::string& na
         EvaluateEntry(*w, *session, src, name);
     });
 
-    try {
-        return future.get();
-    } catch (const std::future_error& e) {
-        // 仅当 worker 在任务完成前停机（引擎被并发析构）时发生；正常契约不可达。
-        RunResult r;
-        r.ok = false;
-        r.error = std::string("worker session aborted: ") + e.what();
-        return r;
-    }
+    const auto completed = boundary::invokeCatching([&future] { return future.get(); });
+    if (completed) return std::move(*completed);
+    // 仅当 worker 在任务完成前停机（引擎被并发析构）时发生；正常契约不可达。
+    RunResult r;
+    r.ok = false;
+    r.error = std::string("worker session aborted: ") + completed.error().message;
+    return r;
 }
 
 // ---- 交互式会话（P0a，方案 §3.2 SessionHandle / StartSession）----

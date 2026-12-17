@@ -10,6 +10,8 @@
 //    核心线程绝不 join 在途 RPC，因此插件崩溃不会传染核心。
 #include "harness/plugin/plugin_manager.h"
 
+#include "harness/boundary/system.h"
+
 #include <fcntl.h>
 #include <signal.h>
 #include <spawn.h>
@@ -278,11 +280,9 @@ public:
     PluginInstance& operator=(const PluginInstance&) = delete;
 
     [[nodiscard]] bool StartReader() {
-        try {
-            reader_ = std::jthread([this](std::stop_token) { ReaderLoop(); });
-        } catch (...) {
-            return false;
-        }
+        const auto started =
+            boundary::startThread(reader_, [this](std::stop_token) { ReaderLoop(); });
+        if (!started) return false;
         reader_started_.store(true, std::memory_order_relaxed);
         return true;
     }

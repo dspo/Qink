@@ -137,6 +137,7 @@ terminal-tests:
 
 lint:
 	sh script/check-thinking-boundary.sh
+	python3 script/check-cpp-boundaries.py
 	sh script/lint.sh
 
 # C++ 规约门禁（clang-format + clang-tidy，变更文件；见 docs/cpp-qml-engineering-spec.md）

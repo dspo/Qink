@@ -11,6 +11,7 @@
 //     低速熔断识别死链。
 // 生命周期：shared_ptr<NetSse>，投递任务与后台线程各持引用，finalizer 取消并 join，
 // 与 LlmStream 同构，杜绝悬垂。
+#include "harness/boundary/system.h"
 #include "harness/harness.h"
 #include "harness/llm/sse_parser.h"
 
@@ -551,9 +552,8 @@ JSValue NetFetchFn(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     return BridgeAsync(ctx, [job](PendingPromise* pp) {
         job->pp = pp;
         job->worker->StreamBegin();  // 撑住事件循环直到落定（std::thread 非 uv 句柄）
-        try {
-            job->thread = std::thread([job] { job->Run(); });
-        } catch (const std::system_error&) {
+        const auto started = boundary::startThread(job->thread, [job] { job->Run(); });
+        if (!started) {
             job->error = "cannot start worker thread";
             auto sp = job;  // 起线程失败也要收尾落定
             job->worker->post([sp] { sp->Deliver(); });
@@ -595,9 +595,8 @@ JSValue NetSseFn(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     JS_FreeValue(ctx, sym);
 
     s->worker->StreamBegin();  // 撑住事件循环直到流结束
-    try {
-        s->thread = std::thread(SseCurlRun, s);
-    } catch (const std::system_error&) {
+    const auto started = boundary::startThread(s->thread, [s] { SseCurlRun(s); });
+    if (!started) {
         s->error = "cannot start worker thread";
         s->finished.store(true);
         s->worker->post([s] { s->PullAndDeliver(); });

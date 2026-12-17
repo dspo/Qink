@@ -1,5 +1,7 @@
 #include "harness/llm/openai.h"
 
+#include "harness/boundary/system.h"
+
 #include "harness/llm/json_get.h"
 
 #include "simdjson.h"
@@ -406,11 +408,10 @@ void OpenAIResponsesAdapter::OnFrame(const SseFrame& frame, std::vector<StreamEv
             simdjson::dom::element output;
             if (GetChild(response, "output", output) && output.is_array()) {
                 std::string state_json;
-                try {
-                    state_json = simdjson::minify(output);
-                } catch (...) {
-                    state_json.clear();
-                }
+                const auto minified = boundary::invokeCatching([&output] {
+                    return simdjson::minify(output);
+                });
+                if (minified) state_json = *minified;
                 if (!state_json.empty()) {
                     StreamEvent state;
                     state.type = StreamEventType::ProviderState;

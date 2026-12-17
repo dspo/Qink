@@ -3,6 +3,8 @@
 // M13-a：createAbortController() 提供取消原语（AbortSignal/AbortController，web 标准形状）。
 #include "harness/harness.h"
 
+#include "harness/boundary/system.h"
+
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -173,15 +175,12 @@ static JSValue RtEmit(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv
 }
 
 // 统一 emit 通道（P0a）：先入批式缓冲（CLI/测试兼容不变），有 sink 再同步回调
-// （worker 线程；契约①②见 harness.h EventSink——回入/抛异常由宿主与 try/catch 兜底）。
+// （worker 线程；契约①②见 harness.h EventSink——回入/异常由 BND-SYS 边界兜底）。
 void SessionEmit(Session* s, const std::string& type, const std::string& payload) {
     s->events.emplace_back(type, payload);
     if (s->sink) {
-        try {
-            s->sink(type, payload);
-        } catch (...) {
-            // 契约②：异常不得穿越 C 边界——吞掉并继续（业务/会话不受影响）。
-        }
+        // 契约②：异常不得穿越 C 边界——由 BND-SYS 吞掉并继续（业务/会话不受影响）。
+        static_cast<void>(boundary::invokeNoThrow([&] { s->sink(type, payload); }));
     }
 }
 
