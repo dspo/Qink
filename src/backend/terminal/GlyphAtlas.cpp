@@ -146,7 +146,7 @@ GlyphAtlas::Rect GlyphAtlas::rasterize(const GlyphKey &key) {
         }
         const int neededHeight = (m_nextRow + 1) * slotH;
         if (neededHeight > m_image.height() && !growToFit(neededHeight)) {
-            quint64 oldest = (std::numeric_limits<quint64>::max)();
+            quint64 oldest = std::numeric_limits<quint64>::max();
             int fallback = -1;
             for (int i = 0; i < m_slots.size(); ++i) {
                 if (m_slots[i].key.text.isEmpty()) continue;

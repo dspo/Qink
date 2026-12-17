@@ -22,6 +22,7 @@
 #include <QScreen>
 #include <QWheelEvent>
 #include <QWindow>
+#include <algorithm>
 
 #include "../boundary/ffi.h"
 #include "../boundary/qt_ownership.h"
@@ -689,8 +690,8 @@ void SteerScintillaEdit::renderRaster() {
                   QImage::Format_ARGB32_Premultiplied};
     {
         QPainter painter(&target);
-        painter.scale(target.width() / qreal(logical.width()),
-                      target.height() / qreal(logical.height()));
+        painter.scale(target.width() / static_cast<qreal>(logical.width()),
+                      target.height() / static_cast<qreal>(logical.height()));
         m_editor->render(&painter, QPoint(0, 0));
     }
     // 换手互斥（评审三轮）：threaded loop sync 后 GUI 即放行，本 move 与
@@ -793,14 +794,13 @@ bool SteerScintillaEdit::applyEditShortcut(QKeyEvent *event) {
         {QKeySequence::Paste, SCI_PASTE},
         {QKeySequence::SelectAll, SCI_SELECTALL},
     };
-    for (const EditShortcut &shortcut : kEditShortcuts) {
-        if (event->matches(shortcut.standard)) {
-            send(shortcut.message, 0, 0);
-            refreshTransient();
-            return true;
-        }
-    }
-    return false;
+    const auto *const matched = std::ranges::find_if(
+        kEditShortcuts,
+        [&](const EditShortcut &shortcut) { return event->matches(shortcut.standard); });
+    if (matched == std::ranges::end(kEditShortcuts)) return false;
+    send(matched->message, 0, 0);
+    refreshTransient();
+    return true;
 }
 
 bool SteerScintillaEdit::matchesStandardKey(const QString &standardKey, int key,

@@ -20,9 +20,9 @@
 
 namespace {
 // 文本预览上限：超过即 tooLarge，页面改用 readRange 看头部（对齐上游 fs_probe 语义）
-constexpr qint64 kTextLimit = 2 * 1024 * 1024;
+constexpr qint64 kTextLimit = qint64{2} * 1024 * 1024;
 // 图片预览上限：base64 经 QWebChannel 投回，过大撑爆 IPC
-constexpr qint64 kImageLimit = 32 * 1024 * 1024;
+constexpr qint64 kImageLimit = qint64{32} * 1024 * 1024;
 // 二进制启发式：前 8KB 含 NUL 即视为二进制（与上游 text loading 同启发式）
 constexpr qint64 kBinarySniff = 8192;
 
@@ -96,7 +96,7 @@ QString CodespaceBridge::resolveInside(const QString &path) const {
     abs = QDir::cleanPath(abs);
     // 存在的路径取 canonical（解析符号链接），防 symlink 逃逸；不存在取 clean 绝对路径
     const QFileInfo fi(abs);
-    const QString real = fi.exists() ? fi.canonicalFilePath() : abs;
+    QString real = fi.exists() ? fi.canonicalFilePath() : abs;
     if (real == m_root) return real;
     if (!real.startsWith(m_root + QLatin1Char('/'))) return {};
     return real;
@@ -404,8 +404,9 @@ void CodespaceBridge::doReadRange(int id, const QString &abs, qint64 offset, qin
                 result = {{"ok", false}, {"error", "cannot open"}};
             } else {
                 QByteArray bytes;
-                if (f.seek(std::clamp(offset, qint64(0), total)))
-                    bytes = f.read(std::clamp(length, qint64(0), qint64(1024 * 1024)));
+                if (f.seek(std::clamp(offset, static_cast<qint64>(0), total)))
+                    bytes = f.read(std::clamp(length, static_cast<qint64>(0),
+                                              static_cast<qint64>(1024 * 1024)));
                 result = {{"ok", true},
                           {"data", QString::fromLatin1(bytes.toBase64())},
                           {"total", total}};

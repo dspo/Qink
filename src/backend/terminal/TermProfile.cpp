@@ -30,13 +30,6 @@ namespace {
 // 超时即杀并按该步失败处理
 constexpr int kProbeTimeoutMs = 5 * 1000;
 
-// vendored terminfo 源的 qrc 路径（主应用资源；测试目标没有——见文件头注）
-const QString kTerminfoSourcePath = QStringLiteral(":/terminfo/xterm-ghostty.src");
-
-// 身份名（TERM 与 TERM_PROGRAM 同源；TERM_PROGRAM_VERSION 在 Pty.cpp 注入，
-// 版本随构建定义走）
-const QString kTermName = QStringLiteral("xterm-ghostty");
-
 enum class Phase {
     Idle,     // 未解析（cold）
     Running,  // 探针链在跑（单飞闸）
@@ -69,7 +62,10 @@ public:
     void run() {
         // 步 1：infocmp -x xterm-ghostty —— 成功即本机已装
         probeOnce([this](bool ok) {
-            if (ok) return finish(kTermName);
+            if (ok) {
+                finish(QStringLiteral("xterm-ghostty"));
+                return;
+            }
             // 步 2：安装 vendored 源再探。tic 不在（QProcess FailedToStart）
             // 或编译失败/超时都直接回退——不赌宿主工具链
             installAndProbe();
@@ -91,13 +87,14 @@ private:
         QTimer::singleShot(kProbeTimeoutMs, p, [p] {
             if (p->state() != QProcess::NotRunning) p->kill();
         });
-        p->start(QStringLiteral("infocmp"), {QStringLiteral("-x"), kTermName});
+        p->start(QStringLiteral("infocmp"),
+                 {QStringLiteral("-x"), QStringLiteral("xterm-ghostty")});
     }
 
     void installAndProbe() {
         // vendored 源从 qrc 落临时文件（tic 只吃路径）。读不到（测试目标/
         // 资源缺失）直接回退
-        QFile source(kTerminfoSourcePath);
+        QFile source(QStringLiteral(":/terminfo/xterm-ghostty.src"));
         if (!source.open(QIODevice::ReadOnly)) {
             finish(fallbackTerm());
             return;
@@ -125,9 +122,13 @@ private:
         auto *p = steer::boundary::qt::createQt<QProcess>(this);
         connect(p, &QProcess::finished, this, [this, p](int exitCode, QProcess::ExitStatus st) {
             p->deleteLater();
-            if (!(st == QProcess::NormalExit && exitCode == 0)) return finish(fallbackTerm());
+            if (st != QProcess::NormalExit || exitCode != 0) {
+                finish(fallbackTerm());
+                return;
+            }
             // 步 3：装完再探（同一查询语义，成功才升级 TERM）
-            probeOnce([this](bool ok) { finish(ok ? kTermName : fallbackTerm()); });
+            probeOnce(
+                [this](bool ok) { finish(ok ? QStringLiteral("xterm-ghostty") : fallbackTerm()); });
         });
         QTimer::singleShot(kProbeTimeoutMs, p, [p] {
             if (p->state() != QProcess::NotRunning) p->kill();
@@ -148,7 +149,7 @@ private:
 void onProbeFinished(const QString &result) {
     std::vector<std::function<void()>> drained;
     {
-        std::lock_guard<std::mutex> lock(stateMutex());
+        std::scoped_lock lock(stateMutex());
         auto &s = state();
         s.term = result;
         s.phase = Phase::Done;
@@ -175,7 +176,7 @@ void startProbe() {
 QString fallbackTerm() { return QStringLiteral("xterm-256color"); }
 
 QString term() {
-    std::lock_guard<std::mutex> lock(stateMutex());
+    std::scoped_lock lock(stateMutex());
     const State &s = state();
     return s.phase == Phase::Done ? s.term : fallbackTerm();
 }
@@ -189,13 +190,13 @@ void ensureResolved(QObject *receiver, const std::function<void()> &onDone) {
     bool alreadyDone = false;
     bool needStart = false;
     {
-        std::lock_guard<std::mutex> lock(stateMutex());
+        std::scoped_lock lock(stateMutex());
         auto &s = state();
         if (s.phase == Phase::Done) {
             alreadyDone = true;
         } else {
             QPointer<QObject> guard(receiver);
-            s.waiters.push_back([guard, onDone] {
+            s.waiters.emplace_back([guard, onDone] {
                 // receiver 销毁即不回调（QTimer 带上下文的单拍）
                 if (guard) QTimer::singleShot(0, guard, onDone);
             });
@@ -217,7 +218,7 @@ void warmUp() {
 #ifdef Q_OS_UNIX
     bool needStart = false;
     {
-        std::lock_guard<std::mutex> lock(stateMutex());
+        std::scoped_lock lock(stateMutex());
         if (state().phase == Phase::Idle) {
             state().phase = Phase::Running;
             needStart = true;

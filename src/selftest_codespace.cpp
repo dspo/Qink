@@ -46,7 +46,7 @@ int runCodespace(QQuickWindow *window, QQuickItem *selfTest) {
         const QJsonArray arr =
             QJsonDocument::fromJson(call(csBody, "registeredChannelIds").toString().toUtf8())
                 .array();
-        for (const QJsonValue &v : arr) csChannelIds << v.toString();
+        for (const auto &v : arr) csChannelIds << v.toString();
     }
     check(csChannelIds.contains(QLatin1String("codespace")), "WebChannel 登记 codespace");
 
@@ -222,11 +222,11 @@ int runCodespace(QQuickWindow *window, QQuickItem *selfTest) {
 
         const QVariantMap lg =
             csRpc(12, "gitLog", QString("{\"path\":\"%1/hello.txt\"}").arg(csRoot));
-        check(lg["ok"].toBool() && lg["commits"].toList().size() >= 1, "gitLog：文件历史真跑");
+        check(lg["ok"].toBool() && !lg["commits"].toList().empty(), "gitLog：文件历史真跑");
 
         const QVariantMap bl =
             csRpc(13, "gitBlame", QString("{\"path\":\"%1/hello.txt\"}").arg(csRoot));
-        check(bl["ok"].toBool() && bl["lines"].toList().size() >= 1, "gitBlame：逐行提交信息真跑");
+        check(bl["ok"].toBool() && !bl["lines"].toList().empty(), "gitBlame：逐行提交信息真跑");
 
         const QString initHash = lg["commits"].toList().first().toMap()["hash"].toString();
         const QVariantMap sh =
@@ -254,7 +254,7 @@ int runCodespace(QQuickWindow *window, QQuickItem *selfTest) {
         bool hasParentLink = false, hasRefs = false;
         for (const QVariant &c : gc) {
             const QVariantMap m = c.toMap();
-            if (m["parents"].toList().size() >= 1) hasParentLink = true;
+            if (!m["parents"].toList().empty()) hasParentLink = true;
             if (!m["refs"].toString().isEmpty()) hasRefs = true;
         }
         check(hasParentLink && hasRefs, "gitLog 图：parents 边 + refs 标签就位");

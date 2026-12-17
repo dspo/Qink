@@ -32,7 +32,7 @@ int main() {
         fb.Push("agent_end", "", "{}");
         auto out = fb.DrainCoalesced();
         bool ok = out.size() == 2 && out[0].type == "message_update" && out[0].text == "Hello" &&
-                  out[0].payload.find("Hello") != std::string::npos && out[1].type == "agent_end";
+                  out[0].payload.contains("Hello") && out[1].type == "agent_end";
         Check(ok, "coalesce.consecutive_deltas_merge");
         Check(fb.empty(), "coalesce.buffer_drained");
     }
@@ -55,8 +55,7 @@ int main() {
         fb.Push("message_update", "He said \"hi\"\n\ttab", "{}");
         auto out = fb.DrainCoalesced();
         const std::string &p = out.empty() ? std::string() : out[0].payload;
-        Check(p.find("\\\"hi\\\"") != std::string::npos && p.find("\\n\\t") != std::string::npos,
-              "coalesce.json_escape");
+        Check(p.contains("\\\"hi\\\"") && p.contains("\\n\\t"), "coalesce.json_escape");
     }
     // ④ 背压：溢出丢 delta 保状态事件 + 计数
     {
@@ -87,6 +86,7 @@ int main() {
         constexpr int kThreads = 2, kPer = 100;
         {
             std::vector<std::thread> ts;
+            ts.reserve(kThreads);
             for (int t = 0; t < kThreads; ++t)
                 ts.emplace_back([&fb] {
                     for (int i = 0; i < kPer; ++i) fb.Push("message_update", "x", "{}");
@@ -96,7 +96,7 @@ int main() {
         auto out = fb.DrainCoalesced();
         std::size_t text = 0;
         for (const auto &e : out) text += e.text.size();
-        Check(text == static_cast<std::size_t>(kThreads * kPer) && fb.dropped() == 0,
+        Check(text == static_cast<std::size_t>(kThreads) * kPer && fb.dropped() == 0,
               "mpsc.total_conserved");
     }
     // ⑦ snapshot：行序确定、空行剔除、rowSeq 连续、\r 容错
@@ -109,9 +109,8 @@ int main() {
             "\n";
         auto out = SnapshotEntriesOf(jsonl);
         bool ok = out.size() == 3 && out[0].row_seq == 0 && out[1].row_seq == 1 &&
-                  out[2].row_seq == 2 && out[0].line.find("s1") != std::string::npos &&
-                  out[1].line.find("m1") != std::string::npos &&
-                  out[1].line.find('\r') == std::string::npos;
+                  out[2].row_seq == 2 && out[0].line.contains("s1") && out[1].line.contains("m1") &&
+                  !out[1].line.contains('\r');
         Check(ok, "snapshot.rows_deterministic");
     }
     // ⑧ snapshot：空输入与无尾换行

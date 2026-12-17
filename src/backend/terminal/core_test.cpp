@@ -3,10 +3,12 @@
 #include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QThread>
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <iostream>
 #include <string>
+#include <utility>
 
 #include "Compress.h"
 #include "Marks.h"
@@ -71,10 +73,9 @@ void testVtCore() {
     check(core.buildSnapshot(&snap), "VtCore buildSnapshot");
     check(snap.cols == 40 && snap.rows == 10, "snapshot cols/rows");
     check(snap.screen_rows.size() == 10, "snapshot 10 rows");
-    check(snap.screen_rows[0] && snap.screen_rows[0]->text.rfind("hello red", 0) == 0,
+    check(snap.screen_rows[0] && snap.screen_rows[0]->text.starts_with("hello red"),
           "row0 text hello red");
-    check(snap.screen_rows[1] && snap.screen_rows[1]->text.rfind("world", 0) == 0,
-          "row1 text world");
+    check(snap.screen_rows[1] && snap.screen_rows[1]->text.starts_with("world"), "row1 text world");
     const auto &row0 = snap.screen_rows[0];
     bool redFound = false;
     for (size_t i = 6; i < 9 && i < row0->cells.size(); ++i) {
@@ -102,11 +103,9 @@ void testVtCore() {
 
     core.select(SelectionOp::all());
     auto txt = core.selectedText();
-    check(txt && txt->find("hello red") != std::string::npos &&
-              txt->find("world") != std::string::npos,
-          "select all text");
+    check(txt && txt->contains("hello red") && txt->contains("world"), "select all text");
     auto html = core.selectedHtml();
-    check(html && html->find("<") != std::string::npos, "selected html");
+    check(html && html->contains("<"), "selected html");
     core.select(SelectionOp::clear());
     check(!core.hasSelection(), "clear selection");
 
@@ -134,8 +133,6 @@ void testVtCore() {
     // OSC 133 marks + timing
     Marks marks;
     const std::string oscA = "\x1b]133;A\x07";
-    const std::string oscC = "\x1b]133;C\x07";
-    const std::string oscD = "\x1b]133;D;0\x07";
     marks.next(reinterpret_cast<const uint8_t *>(oscA.data()), oscA.size());
     // 用已解析 body 直接 step
     marks.step("A", RowId{1, 0}, 1000);
@@ -150,13 +147,13 @@ void testVtCore() {
     std::optional<Marks::ScanHit> hit;
     size_t consumed = 0;
     std::string body;
-    for (int i = 0; i < int(stream.size()); ++i) {
-        const uint8_t b = uint8_t(stream[size_t(i)]);
+    for (int i = 0; std::cmp_less(i, stream.size()); ++i) {
+        const uint8_t b = static_cast<uint8_t>(stream[static_cast<size_t>(i)]);
         auto h = scan.next(&b, 1);
         if (h) {
             hit = h;
             body = h->body;
-            consumed = size_t(i) + 1;
+            consumed = static_cast<size_t>(i) + 1;
             break;
         }
     }
@@ -169,7 +166,7 @@ void testVtCore() {
     TerminalSnapshot ms;
     mcore.buildSnapshot(&ms);
     check(!ms.marks.empty() && ms.marks.front().second.exit.has_value() &&
-              *ms.marks.front().second.exit == 0,
+              ms.marks.front().second.exit.value_or(-1) == 0,
           "VtCore OSC133 mark in snapshot");
 }
 
@@ -187,7 +184,17 @@ void testReplayAndState() {
     check(!recent.truncated && std::string(recent.bytes.begin(), recent.bytes.end()) == "cdef",
           "replay readFrom recent");
 
-    using namespace session;
+    using session::Connection;
+    using session::ConnectionEffect;
+    using session::ConnectionEvent;
+    using session::ConnectionKind;
+    using session::Failure;
+    using session::Handoff;
+    using session::paceWindowUs;
+    using session::PaneSizing;
+    using session::PressureMode;
+    using session::Size;
+    using session::updatePressureMode;
     Connection c = Connection::initial();
     auto eff = c.step(ConnectionEvent::attached(true, Size{80, 24}));
     check(c.kind == ConnectionKind::Replaying && eff.size() == 1 &&
@@ -200,17 +207,18 @@ void testReplayAndState() {
     eff = c.step(ConnectionEvent::replayComplete());
     check(c.kind == ConnectionKind::Live && c.pane.sized && eff.size() == 1 &&
               eff[0].kind == ConnectionEffect::Kind::Send && eff[0].input &&
-              *eff[0].input == std::vector<uint8_t>{'a'} && eff[0].size == (Size{100, 30}),
+              eff[0].input.value_or(std::vector<uint8_t>{}) == std::vector<uint8_t>{'a'} &&
+              eff[0].size == (Size{100, 30}),
           "ReplayComplete flushes held input at desired size");
     eff = c.step(ConnectionEvent::sizeChanged(Size{120, 40}));
     check(eff.size() == 1 && eff[0].kind == ConnectionEffect::Kind::Send && !eff[0].input,
           "live SizeChanged -> control Send");
     eff = c.step(ConnectionEvent::resized(Size{90, 20}, {1, 2, 3}, true));
     check(eff.size() == 1 && eff[0].kind == ConnectionEffect::Kind::Resize && eff[0].reset &&
-              eff[0].checkpoint && eff[0].checkpoint->size() == 3,
+              eff[0].checkpoint && eff[0].checkpoint.value_or(std::vector<uint8_t>{}).size() == 3,
           "Resized -> Resize(reset=true, checkpoint)");
     eff = c.step(ConnectionEvent::controllerChanged(false));
-    check(c.controller == false, "ControllerChanged observer");
+    check(!c.controller, "ControllerChanged observer");
     eff = c.step(ConnectionEvent::attached(false, Size{80, 24}, 2));
     // 对终态无效；重新测 Outdated
     Connection c2 = Connection::initial();
@@ -285,15 +293,13 @@ void testAuthorityAndSession() {
         pump(5);
     }
     check(gotAttached && gotOutput && gotReplay, "attach emits Attached/Output/ReplayComplete");
-    check(output.find("hello") != std::string::npos && output.find("world") != std::string::npos,
-          "authority output collected");
+    check(output.contains("hello") && output.contains("world"), "authority output collected");
     check(gotExit && exitCode == 0, "authority exits with code 0");
     auto snap = auth->snapshot();
-    check(snap.text.find("hello") != std::string::npos && !snap.checkpoint.empty(),
+    check(snap.text.contains("hello") && !snap.checkpoint.empty(),
           "authority snapshot text + checkpoint");
     auto rows = auth->readRows(1);
-    check(rows.size() == 1 && rows.back().find("world") != std::string::npos,
-          "authority readRows tail");
+    check(rows.size() == 1 && rows.back().contains("world"), "authority readRows tail");
     check(TerminalService::instance().remove(handle.id, 0), "service remove idempotent first");
     check(!TerminalService::instance().remove(handle.id, 0), "service remove idempotent second");
 
@@ -314,7 +320,7 @@ void testAuthorityAndSession() {
     pump(50);
     auto ss = session->snapshot();
     check(ss && ss->cols == 50 && ss->rows == 12, "session snapshot dimensions");
-    check(ss && rowText(*ss, 0).rfind("abc", 0) == 0 && rowText(*ss, 1).rfind("def", 0) == 0,
+    check(ss && rowText(*ss, 0).starts_with("abc") && rowText(*ss, 1).starts_with("def"),
           "session snapshot screen content");
     check(session->status().kind == SessionStatusKind::Exited, "session status Exited");
     delete session;
@@ -337,9 +343,8 @@ void testInteractiveSession() {
         [&] {
             auto s = session->snapshot();
             if (!s) return false;
-            for (const auto &row : s->screen_rows)
-                if (row && row->text.find("hi") != std::string::npos) return true;
-            return false;
+            return std::ranges::any_of(
+                s->screen_rows, [](const auto &row) { return row && row->text.contains("hi"); });
         },
         4000);
     check(got, "session input reaches PTY and output feeds view VT");
@@ -360,18 +365,17 @@ void testVtOpsAndCompress() {
     check(wt && *wt == "beta", "selection word beta");
     core.select(SelectionOp::line(GridPoint::viewport(2, 1)));
     wt = core.selectedText();
-    check(wt && wt->find("second line") != std::string::npos, "selection line second");
+    check(wt && wt->contains("second line"), "selection line second");
     core.select(SelectionOp::range(GridPoint::viewport(0, 0), GridPoint::viewport(4, 0)));
     wt = core.selectedText();
     check(wt && *wt == "alpha", "selection range alpha");
     core.select(SelectionOp::range(GridPoint::viewport(0, 0), GridPoint::viewport(2, 1), true));
     wt = core.selectedText();
-    check(wt && wt->find("alp") != std::string::npos && wt->find("sec") != std::string::npos,
-          "selection rectangular spans rows");
+    check(wt && wt->contains("alp") && wt->contains("sec"), "selection rectangular spans rows");
     core.select(SelectionOp::word(GridPoint::viewport(0, 0)));
     core.select(SelectionOp::extend(GridPoint::viewport(10, 0)));
     wt = core.selectedText();
-    check(wt && wt->find("alpha beta") != std::string::npos, "selection extend");
+    check(wt && wt->contains("alpha beta"), "selection extend");
     core.select(SelectionOp::all());
     check(core.hasSelection() && core.selectedText() && core.selectedHtml(),
           "selection all text/html");
@@ -382,19 +386,19 @@ void testVtOpsAndCompress() {
     core.select(SelectionOp::range(GridPoint::viewport(0, 0), GridPoint::viewport(4, 0)));
     core.select(SelectionOp::nudge(1, 0));
     auto nt = core.selectedText();
-    check(nt && nt->find("lpha") != std::string::npos, "selection nudge extends end by 1");
+    check(nt && nt->contains("lpha"), "selection nudge extends end by 1");
     core.select(SelectionOp::clear());
 
     // find 命中/步进/清空
     core.find("a");
     TerminalSnapshot fs;
     core.buildSnapshot(&fs);
-    check(fs.find && fs.find->total >= 4, "find total matches >=4");
-    const auto firstHits = fs.find->hits.size();
+    check(fs.find.has_value() && fs.find.value().total >= 4, "find total matches >=4");
+    const auto firstHits = fs.find.value_or(FindView{}).hits.size();
     check(firstHits >= 1, "find viewport hits nonempty");
     core.findStep(false);
     core.buildSnapshot(&fs);
-    check(fs.find && fs.find->hits.size() >= 1, "find step newer keeps view");
+    check(fs.find && !fs.find->hits.empty(), "find step newer keeps view");
     core.find(std::nullopt);
     core.buildSnapshot(&fs);
     check(!fs.find, "find cleared");
@@ -413,7 +417,7 @@ void testVtOpsAndCompress() {
         stale.buildSnapshot(&s2);
         bool latest = false;
         for (const auto &row : s2.screen_rows)
-            if (row && row->trimmedText().find("LATEST-LINE") != std::string::npos) latest = true;
+            if (row && row->trimmedText().contains("LATEST-LINE")) latest = true;
         check(latest, "feed + scroll keeps Dirty (does not reuse stale rows)");
     }
 
@@ -464,7 +468,7 @@ void testStreamSessionAndAuthorityRoles() {
               [&] {
                   auto s = stream->snapshot();
                   return s && s->screen_rows.size() >= 2 && s->screen_rows[0] &&
-                         s->screen_rows[0]->trimmedText().find("hello stream") == 0;
+                         s->screen_rows[0]->trimmedText().starts_with("hello stream");
               },
               3000),
           "spawnStream/feedStream snapshot");
@@ -516,7 +520,7 @@ void testStreamSessionAndAuthorityRoles() {
           "observer control ignored (canonical size unchanged)");
     // 先让终端有内容（echo 回显，checkpoint 非空），再测 canonical resize
     auth->input("ctrl", 40, 10, {'h', 'i', '\r'}, 8, 18);
-    check(waitUntil([&] { return auth->snapshot().text.find("hi") != std::string::npos; }, 3000),
+    check(waitUntil([&] { return auth->snapshot().text.contains("hi"); }, 3000),
           "pre-resize input reaches PTY and snapshot");
     // controller control → canonical size + Resized(checkpoint) 广播
     auth->control("ctrl", 70, 20);
@@ -539,7 +543,7 @@ void testStreamSessionAndAuthorityRoles() {
     check(waitUntil(
               [&] {
                   auto snap2 = auth->snapshot();
-                  return snap2.text.find("hi") != std::string::npos;
+                  return snap2.text.contains("hi");
               },
               3000),
           "controller input reaches PTY and authority snapshot");
@@ -556,7 +560,7 @@ void testStreamSessionAndAuthorityRoles() {
     check(oldDemoted, "old controller notified ControllerChanged(ours=false)");
     // observer snapshot/readRows 可用
     check(!auth->readRows(5).empty(), "observer/any readRows works");
-    check(auth->snapshot().checkpoint.size() > 0, "authority checkpoint available");
+    check(!auth->snapshot().checkpoint.empty(), "authority checkpoint available");
     // service list/remove/shutdown
     bool listed = false;
     for (const auto &h : TerminalService::instance().list()) {
@@ -594,8 +598,7 @@ void testAuthorityViewSnapshotParity() {
     check(waitUntil([&] { return auth->info().status == ProcessStatusKind::Exited; }, 4000),
           "parity authority process exits");
     const auto a = auth->snapshot();
-    check(a.text.find("alpha") != std::string::npos && a.text.find("beta") != std::string::npos &&
-              a.checkpoint.size() > 0,
+    check(a.text.contains("alpha") && a.text.contains("beta") && !a.checkpoint.empty(),
           "authority snapshot text/checkpoint");
     check(a.cursor_x == 3 && a.cursor_y == 2, "authority snapshot cursor (3,2)");
 
@@ -607,17 +610,20 @@ void testAuthorityViewSnapshotParity() {
             v = view->snapshot();
             return v && v->cols == 20 && v->rows == 6 && v->cursor.col == 3 && v->cursor.row == 2 &&
                    v->screen_rows.size() >= 2 && v->screen_rows[0] && v->screen_rows[1] &&
-                   v->screen_rows[0]->trimmedText().find("alpha") == 0 &&
-                   v->screen_rows[1]->trimmedText().find("beta") == 0;
+                   v->screen_rows[0]->trimmedText().starts_with("alpha") &&
+                   v->screen_rows[1]->trimmedText().starts_with("beta");
         },
         3000);
     check(viewReady, "view snapshot matches authority rows/cursor");
     if (viewReady && v) {
-        check(v->cols == int(a.info.size.cols) && v->rows == int(a.info.size.rows),
+        check(v->cols == static_cast<int>(a.info.size.cols) &&
+                  v->rows == static_cast<int>(a.info.size.rows),
               "authority/view canonical size parity");
-        check(v->cursor.col == int(a.cursor_x) && v->cursor.row == int(a.cursor_y),
+        check(v->cursor.col == static_cast<int>(a.cursor_x) &&
+                  v->cursor.row == static_cast<int>(a.cursor_y),
               "authority/view cursor parity");
-        check(v->scrollbar.total >= uint64_t(v->rows), "view scrollbar reflects history");
+        check(v->scrollbar.total >= static_cast<uint64_t>(v->rows),
+              "view scrollbar reflects history");
     }
     delete view;
     TerminalService::instance().resetForTests();
@@ -636,7 +642,7 @@ void testLateAttachExited() {
     check(waitUntil([&] { return auth->info().status == ProcessStatusKind::Exited; }, 4000),
           "authority process exits");
     const auto snap = auth->snapshot();
-    check(snap.text.find("late data") != std::string::npos, "exited snapshot text retained");
+    check(snap.text.contains("late data"), "exited snapshot text retained");
     check(!snap.checkpoint.empty(), "exited checkpoint retained");
     auto late = auth->attach("late-view", auth->replayTail(), Role::Observer, false);
     check(late.role == Role::Observer, "late observer attach to exited authority");
@@ -659,8 +665,8 @@ void testLateAttachExited() {
     check(waitUntil(
               [&] {
                   auto vs = view->snapshot();
-                  return vs && vs->screen_rows.size() >= 1 && vs->screen_rows[0] &&
-                         vs->screen_rows[0]->trimmedText().find("late data") == 0;
+                  return vs && !vs->screen_rows.empty() && vs->screen_rows[0] &&
+                         vs->screen_rows[0]->trimmedText().starts_with("late data");
               },
               3000),
           "view attachToAuthority gets exited snapshot");

@@ -56,7 +56,7 @@ public:
 
     // 发布/合并常量（对齐 OpenCode；测试直接断言同一份）
     static constexpr int kCoalesceBudgetMs = 2;
-    static constexpr size_t kCoalesceMaxBytes = 256 * 1024;
+    static constexpr size_t kCoalesceMaxBytes = size_t{256} * 1024;
     static constexpr int64_t kRenderHoldTimeoutMs = 1000;
     static constexpr int64_t kForegroundEchoWindowMs = 150;
     static constexpr int64_t kShownAgainMs = 50;

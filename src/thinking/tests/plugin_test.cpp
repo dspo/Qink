@@ -14,9 +14,18 @@
 #include <thread>
 
 #include "harness/plugin/plugin_manager.h"
+#include "harness/process/process.h"
 
 namespace fs = std::filesystem;
-using namespace harness::plugin;
+using harness::plugin::CapabilityAllowed;
+using harness::plugin::DomainAllowed;
+using harness::plugin::FsPathAllowed;
+using harness::plugin::ParseManifest;
+using harness::plugin::PluginError;
+using harness::plugin::PluginEvent;
+using harness::plugin::PluginManager;
+using harness::plugin::PluginManagerOptions;
+using harness::plugin::PluginManifest;
 using namespace std::chrono_literals;
 
 static int g_fail = 0;
@@ -133,7 +142,8 @@ int main(int argc, char **argv) {
                           report->nofile.target >= 16,
                       "sandbox.rlimit_nofile");
                 Check(report->cpu.applied && report->cpu.target >= 9, "sandbox.rlimit_cpu");
-                Check(report->file_size.applied && report->file_size.target <= 1024 * 1024,
+                Check(report->file_size.applied &&
+                          report->file_size.target <= std::uint64_t{1024} * 1024,
                       "sandbox.rlimit_fsize");
                 Check(report->processes.applied && report->processes.target >= 1,
                       "sandbox.rlimit_nproc");
@@ -151,7 +161,7 @@ int main(int argc, char **argv) {
                     static_cast<unsigned long long>(report->processes.target));
 #ifdef __linux__
                 Check(report->address_space.applied, "sandbox.rlimit_as_applied");
-                Check(report->address_space.target >= 32ull * 1024 * 1024,
+                Check(report->address_space.target >= 32ull * std::uint64_t{1024} * 1024,
                       "sandbox.rlimit_as_target");
                 Check(report->platform == "linux-seccomp+landlock" ||
                           report->platform == "linux-seccomp" ||
@@ -230,14 +240,12 @@ int main(int argc, char **argv) {
         if (id) {
             auto ok =
                 mgr.CallPlugin(*id, "readOk", "[\"" + (data / "allowed.txt").string() + "\"]");
-            Check(ok.has_value() && ok->find("secret-content-42") != std::string::npos,
-                  "plugin.fs_allowed_read");
+            Check(ok.has_value() && ok->contains("secret-content-42"), "plugin.fs_allowed_read");
             auto denied = mgr.CallPlugin(*id, "readDenied", "[]");
             Check(!denied.has_value(), "plugin.fs_denied_rejected");
             if (!denied)
-                Check(denied.error().code == "EPERM" ||
-                          denied.error().message.find("allow") != std::string::npos ||
-                          denied.error().message.find("permission") != std::string::npos,
+                Check(denied.error().code == "EPERM" || denied.error().message.contains("allow") ||
+                          denied.error().message.contains("permission"),
                       "plugin.fs_denied_eperm");
         }
     }
@@ -292,8 +300,8 @@ int main(int argc, char **argv) {
         std::string qbc = (bcdir / "index.qbc").string();
         std::string cmd =
             qbc_compile + " -o " + qbc + " -n index.js -m " + (bcdir / "src.js").string();
-        int rc = std::system(cmd.c_str());
-        (void)rc;
+        const auto compiled = harness::process::Exec(cmd);
+        Check(compiled && compiled->exit_code == 0, "plugin.bytecode_compile");
         WriteFile(
             bcdir / "plugin.json",
             R"({"id":"bcplug","entry":"index.qbc","permissions":{"capabilities":["engine:runtime.*"]}})");

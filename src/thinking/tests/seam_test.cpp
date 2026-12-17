@@ -9,6 +9,7 @@
 //  - 恢复 Local provider 后真实 fs 绑定行为正常（写/读/删回环）。
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
@@ -42,9 +43,9 @@ static void Check(bool cond, const char *name) {
 
 static bool HasEvent(const harness::RunResult &r, const std::string &type,
                      const std::string &substr) {
-    for (const auto &[t, p] : r.events)
-        if (t == type && p.find(substr) != std::string::npos) return true;
-    return false;
+    return std::ranges::any_of(r.events, [&](const auto &event) {
+        return event.first == type && event.second.contains(substr);
+    });
 }
 
 // 记录型假 Provider：所有操作返回带 tag 的 sentinel 并计数，不做任何真实 IO；
@@ -271,6 +272,7 @@ int main() {
         std::atomic<bool> stable{true};
         {
             std::vector<std::jthread> readers;
+            readers.reserve(8);
             for (int i = 0; i < 8; ++i) {
                 readers.emplace_back([&] {
                     for (int n = 0; n < 1000; ++n) {

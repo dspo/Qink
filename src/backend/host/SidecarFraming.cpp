@@ -2,6 +2,7 @@
 
 #include <QDebug>
 #include <QtEndian>
+#include <utility>
 
 namespace steer::host {
 
@@ -88,7 +89,7 @@ public:
             }
             if (m_buf.size() < kHeaderBytes) return;  // 帧头未到齐
             const quint32 bodyBytes = qFromBigEndian<quint32>(m_buf.constData());
-            if (bodyBytes > quint32(m_maxFrameBytes)) {
+            if (std::cmp_greater(bodyBytes, m_maxFrameBytes)) {
                 qWarning().noquote() << "SidecarRuntime: 帧头声明长度超过上限（" << m_maxFrameBytes
                                      << "B，声明" << bodyBytes << "B），整帧丢弃";
                 m_buf.remove(0, kHeaderBytes);
@@ -107,7 +108,7 @@ public:
         // 帧体字节数以 4 字节大端无符号写入帧头（上限 4 GiB，远在 maxFrameBytes 之上）
         QByteArray out;
         out.resize(kHeaderBytes);
-        qToBigEndian<quint32>(quint32(frameBody.size()), out.data());
+        qToBigEndian<quint32>(static_cast<quint32>(frameBody.size()), out.data());
         out += frameBody;
         return out;
     }
@@ -139,7 +140,8 @@ std::unique_ptr<SidecarFramer> SidecarFramer::create(SidecarFraming framing, int
         case SidecarFraming::Newline:
             return std::make_unique<NewlineFramer>(maxFrameBytes);
     }
-    qWarning() << "SidecarFramer: 未知的分帧方式，按换行分帧兜底，值 =" << int(framing);
+    qWarning() << "SidecarFramer: 未知的分帧方式，按换行分帧兜底，值 ="
+               << static_cast<int>(framing);
     return std::make_unique<NewlineFramer>(maxFrameBytes);
 }
 

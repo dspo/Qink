@@ -125,7 +125,7 @@ int main() {
         }
     }
     Check(append_failures.load() == 0, "jsonl.concurrent.no_append_errors");
-    Check(clines.has_value() && clines->size() == kThreads * kPerThread,
+    Check(clines.has_value() && clines->size() == std::size_t{kThreads} * kPerThread,
           "jsonl.concurrent.count_1600");
     Check(all_tagged, "jsonl.concurrent.intact_lines");
     Check(got == expect, "jsonl.concurrent.unique_tags");

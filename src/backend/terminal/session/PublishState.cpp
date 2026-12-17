@@ -46,15 +46,17 @@ bool Handoff::read(uint64_t nowNs) {
         const uint64_t pub = m_publishedNs.load(std::memory_order_acquire);
         if (pub != 0 && nowNs >= pub) {
             const uint64_t lag = (nowNs - pub) / 1000;
-            const uint32_t lagUs = uint32_t(std::min<uint64_t>(lag, UINT32_MAX));
+            const uint32_t lagUs = static_cast<uint32_t>(std::min<uint64_t>(lag, UINT32_MAX));
             if (lagUs <= kMaxActiveLagUs) {
                 const uint32_t prevEma = m_lagEmaUs.load(std::memory_order_acquire);
                 uint32_t next = 0;
                 if (prev == WANTED) {
-                    next = prevEma == 0 ? lagUs : uint32_t((uint64_t(prevEma) * 3 + lagUs) / 4);
+                    next = prevEma == 0 ? lagUs
+                                        : static_cast<uint32_t>(
+                                              (static_cast<uint64_t>(prevEma) * 3 + lagUs) / 4);
                 } else if (prevEma > 0) {
                     const uint32_t sample = std::min(lagUs, prevEma);
-                    next = uint32_t((uint64_t(prevEma) * 3 + sample) / 4);
+                    next = static_cast<uint32_t>((static_cast<uint64_t>(prevEma) * 3 + sample) / 4);
                 }
                 m_lagEmaUs.store(next, std::memory_order_release);
             }
@@ -80,7 +82,7 @@ PressureMode updatePressureMode(PressureMode mode, uint32_t lagEmaUs) {
 
 uint64_t paceWindowUs(PressureMode mode, uint32_t lagEmaUs) {
     if (mode == PressureMode::Normal) return 0;
-    const uint64_t target = (uint64_t(lagEmaUs) * 3) / 4;
+    const uint64_t target = (static_cast<uint64_t>(lagEmaUs) * 3) / 4;
     return std::clamp(target, kMinCoalesceWindowUs, kMaxCoalesceWindowUs);
 }
 

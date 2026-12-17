@@ -4,6 +4,7 @@
 #include <QClipboard>
 #include <QKeyEvent>
 #include <QMouseEvent>
+#include <algorithm>
 
 #include "TerminalItem.h"
 #include "TerminalSession.h"
@@ -391,10 +392,14 @@ int runTerminalSheet(QQuickWindow *window, QQuickItem *selfTest) {
             const QColor &tint = m.tint;
             const QColor bg = placeholder->property("color").value<QColor>();
             const qreal scale =
-                window->width() > 0 ? qreal(window->grabWindow().width()) / window->width() : 1.0;
+                window->width() > 0
+                    ? static_cast<qreal>(window->grabWindow().width()) / window->width()
+                    : 1.0;
             const QRectF sceneRect = mascot->mapRectToScene(mascot->boundingRect());
-            const QRect area(int(sceneRect.left() * scale), int(sceneRect.top() * scale),
-                             int(sceneRect.width() * scale), int(sceneRect.height() * scale));
+            const QRect area(static_cast<int>(sceneRect.left() * scale),
+                             static_cast<int>(sceneRect.top() * scale),
+                             static_cast<int>(sceneRect.width() * scale),
+                             static_cast<int>(sceneRect.height() * scale));
             auto measure = [&](const QImage &grab) {
                 MascotPixels out;
                 out.tint = tint;
@@ -501,14 +506,11 @@ int runTerminalSheet(QQuickWindow *window, QQuickItem *selfTest) {
             QStringLiteral("fixture%1x%2").arg(rzItem->rows()).arg(rzItem->cols());
         const auto snap = rzItem->session()->snapshot();
         if (!snap) return false;
-        for (const auto &row : snap->screen_rows) {
-            if (!row) continue;
-            if (QString::fromStdString(row->trimmedText())
-                    .remove(QLatin1Char(' '))
-                    .contains(needle))
-                return true;
-        }
-        return false;
+        return std::ranges::any_of(snap->screen_rows, [&](const auto &row) {
+            return row && QString::fromStdString(row->trimmedText())
+                              .remove(QLatin1Char(' '))
+                              .contains(needle);
+        });
     };
     check(rzItem && waitUntil(watermarkOk, 8000), "resize 夹具：首尺寸水印 == item 网格");
     const QSize rzStart = window->size();
@@ -538,7 +540,8 @@ int runTerminalSheet(QQuickWindow *window, QQuickItem *selfTest) {
                 vr = snap->rows;
             }
         }
-        check(rzItem && int(vc) == rzItem->cols() && int(vr) == rzItem->rows(),
+        check(rzItem && static_cast<int>(vc) == rzItem->cols() &&
+                  static_cast<int>(vr) == rzItem->rows(),
               QStringLiteral("resize%1：vt 网格 == item 网格（vt %2x%3 / item %4x%5）")
                   .arg(tag)
                   .arg(vc)
@@ -702,7 +705,7 @@ int runTerminalSheet(QQuickWindow *window, QQuickItem *selfTest) {
                     if (!row) continue;
                     const QString txt = QString::fromStdString(row->trimmedText());
                     const qsizetype col = txt.indexOf(QStringLiteral("link"));
-                    if (col >= 0) return QPoint(int(col), int(r));
+                    if (col >= 0) return QPoint(static_cast<int>(col), static_cast<int>(r));
                 }
                 return std::nullopt;
             };
@@ -719,8 +722,8 @@ int runTerminalSheet(QQuickWindow *window, QQuickItem *selfTest) {
                 const qreal dpr = window->effectiveDevicePixelRatio() > 0
                                       ? window->effectiveDevicePixelRatio()
                                       : 1.0;
-                const qreal cw = qreal(featItem->cellWidth()) / dpr;
-                const qreal ch = qreal(featItem->cellHeight()) / dpr;
+                const qreal cw = static_cast<qreal>(featItem->cellWidth()) / dpr;
+                const qreal ch = static_cast<qreal>(featItem->cellHeight()) / dpr;
                 const QPointF pos(featItem->padding() + (linkCell->x() + 0.5) * cw,
                                   featItem->padding() + (linkCell->y() + 0.5) * ch);
                 QMouseEvent press(QEvent::MouseButtonPress, pos, pos, Qt::LeftButton,

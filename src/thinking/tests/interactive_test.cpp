@@ -7,6 +7,7 @@
 #include <atomic>
 #include <cstdio>
 #include <mutex>
+#include <ranges>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -43,8 +44,8 @@ struct SinkLog {
     }
     std::string LastPayloadOf(std::string_view type) {
         std::scoped_lock lk(mu);
-        for (auto it = items.rbegin(); it != items.rend(); ++it)
-            if (it->first == type) return it->second;
+        for (auto &item : std::views::reverse(items))
+            if (item.first == type) return item.second;
         return {};
     }
     // 等待某类型事件数达到 n（带超时，避免卡死测试）。
@@ -147,12 +148,13 @@ int main() {
 
     // ② 多会话并发 sink（线程池 + 多宿主线程同时 Run*）：逐会话计数一致、总量一致
     {
-        Engine e{harness::EngineOptions{.worker_count = 2}};
+        Engine e{harness::EngineOptions{.worker_count = 2, .entry_path = {}}};
         constexpr int kThreads = 4, kPerThread = 6;
         std::atomic<int> total{0};
         std::atomic<int> ok_sessions{0};
         {
             std::vector<std::thread> ts;
+            ts.reserve(kThreads);
             for (int i = 0; i < kThreads; ++i) {
                 ts.emplace_back([&] {
                     for (int j = 0; j < kPerThread; ++j) {
@@ -182,7 +184,7 @@ int main() {
                            {[&](std::string_view t, std::string_view p) { log.Append(t, p); }});
         Check(h != nullptr, "interactive.start_session");
         if (h != nullptr) {
-            Check(h->id().rfind("session-", 0) == 0, "interactive.id_prefix");
+            Check(h->id().starts_with("session-"), "interactive.id_prefix");
             Check(h->state() == SessionState::ACTIVE, "interactive.state_active");
             Check(!h->entry_settled(), "interactive.entry_alive");
             // 空闲态 user_message → 开新 turn（turn_start 经 sink 实时到达）
@@ -200,7 +202,7 @@ int main() {
             }
             Check(h->RequestAbort("user_cancel"), "interactive.request_abort");
             Check(log.WaitFor("aborted", 1, std::chrono::seconds(5)), "interactive.aborted_event");
-            Check(log.LastPayloadOf("aborted").find("user_cancel") != std::string::npos,
+            Check(log.LastPayloadOf("aborted").contains("user_cancel"),
                   "interactive.abort_reason_passthrough");
             Check(h->Wait(std::chrono::seconds(5)), "interactive.entry_settled_on_abort");
             Check(h->entry_settled(), "interactive.settled_flag");
@@ -225,19 +227,23 @@ int main() {
                 const char *cmd = (i % 3 == 0) ? "steer" : (i % 3 == 1 ? "follow_up" : "abort");
                 std::string detail =
                     (cmd[0] == 'a') ? std::to_string(i) : ("c" + std::to_string(i));
-                h->PostCommand(std::string(R"({"cmd":")") + cmd + R"(","text":")" + detail +
-                               R"(","reason":")" + detail + R"("})");
+                std::string message = R"({"cmd":")";
+                message += cmd;
+                message += R"(","text":")";
+                message += detail;
+                message += R"(","reason":")";
+                message += detail;
+                message += R"("})";
+                h->PostCommand(std::move(message));
                 if (!digest_expect.empty()) digest_expect += "|";
                 digest_expect += std::string(cmd) + ":" + detail;
             }
             h->PostCommand(R"({"cmd":"close"})");
             Check(h->Wait(std::chrono::seconds(5)), "close.wait_returns");
             Check(log.WaitFor("digest", 1, std::chrono::seconds(5)), "close.digest_emitted");
-            Check(log.LastPayloadOf("digest").find(digest_expect) != std::string::npos,
-                  "close.command_fifo_order");
+            Check(log.LastPayloadOf("digest").contains(digest_expect), "close.command_fifo_order");
             Check(log.CountOf("session_close") == 1, "close.session_close_once");
-            Check(log.LastPayloadOf("digest").find("abort:") != std::string::npos,
-                  "close.abort_details_recorded");
+            Check(log.LastPayloadOf("digest").contains("abort:"), "close.abort_details_recorded");
         }
     }
 
@@ -281,6 +287,7 @@ int main() {
         }
         {
             std::vector<std::thread> ts;
+            ts.reserve(static_cast<std::size_t>(kSessions));
             for (std::size_t i = 0; i < static_cast<std::size_t>(kSessions); ++i) {
                 ts.emplace_back([&, i] {
                     for (int j = 0; j < kCommands; ++j) {

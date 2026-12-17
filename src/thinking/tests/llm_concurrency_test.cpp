@@ -10,7 +10,14 @@
 #include "harness/llm/openai.h"
 #include "harness/llm/sse_parser.h"
 
-using namespace harness::llm;
+using harness::llm::AnthropicAdapter;
+using harness::llm::OpenAIChatAdapter;
+using harness::llm::OpenAIResponsesAdapter;
+using harness::llm::SseFrame;
+using harness::llm::SseParser;
+using harness::llm::StreamEvent;
+using harness::llm::StreamEventType;
+using harness::llm::StreamEventTypeName;
 
 namespace {
 

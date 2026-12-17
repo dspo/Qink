@@ -66,7 +66,9 @@ struct ExecJob : std::enable_shared_from_this<ExecJob> {
     // 起线程失败等同步收尾：也要落定 Promise，不悬死会话 drain 计数。
     void Fail(std::string message) {
         auto sp = shared_from_this();
-        worker->post([sp, message]() { sp->Deliver(std::unexpected(std::move(message))); });
+        worker->post([sp, message = std::move(message)]() mutable {
+            sp->Deliver(std::unexpected(std::move(message)));
+        });
     }
 
     // ---- loop 线程：join 后台 → StreamEnd → 落定 Promise ----

@@ -10,7 +10,13 @@
 #include "harness/llm/sse_parser.h"
 #include "simdjson.h"
 
-using namespace harness::llm;
+using harness::llm::OpenAIChatAdapter;
+using harness::llm::OpenAIResponsesAdapter;
+using harness::llm::SseFrame;
+using harness::llm::SseParser;
+using harness::llm::StreamEvent;
+using harness::llm::StreamEventType;
+using harness::llm::StreamEventTypeName;
 
 static int g_fail = 0;
 static void Check(bool cond, const char *name) {
@@ -607,9 +613,9 @@ int main() {
         std::vector<StreamEvent> nr;
         noraw.OnFrame(
             {"message", "{\"error\":{\"code\":\"rate_limit_exceeded\",\"message\":\"x\"}}"}, &nr);
-        Check(nr.size() == 1 && nr[0].errorBody.find("rate_limit_exceeded") != std::string::npos &&
-                  nr[0].raw.empty(),
-              "openai_chat.error_body_not_gated_by_include_raw");
+        Check(
+            nr.size() == 1 && nr[0].errorBody.contains("rate_limit_exceeded") && nr[0].raw.empty(),
+            "openai_chat.error_body_not_gated_by_include_raw");
         OpenAIChatAdapter b;
         std::vector<StreamEvent> devs;
         b.OnFrame({"message", "{bad"}, &devs);

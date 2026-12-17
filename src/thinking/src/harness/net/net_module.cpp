@@ -194,7 +194,7 @@ JSValue HeadersToJS(JSContext *ctx, const std::string &raw) {
             raw.substr(pos, (nl == std::string::npos) ? std::string::npos : nl - pos);
         pos = (nl == std::string::npos) ? raw.size() : nl + 1;
         if (!line.empty() && line.back() == '\r') line.pop_back();
-        if (line.empty() || line.rfind("HTTP/", 0) == 0) continue;  // 状态行（含 1xx 中间响应）
+        if (line.empty() || line.starts_with("HTTP/")) continue;  // 状态行（含 1xx 中间响应）
         auto colon = line.find(':');
         if (colon == std::string::npos) continue;
         std::string k = line.substr(0, colon);
@@ -259,7 +259,7 @@ struct NetSse : std::enable_shared_from_this<NetSse> {
 void NetSse::PullAndDeliver() {
     std::deque<std::string> chunks;
     {
-        std::lock_guard<std::mutex> lk(mu);
+        std::scoped_lock lk(mu);
         while (!raw.empty() && frames.size() < kMaxFrames) {
             chunks.push_back(std::move(raw.front()));
             raw.pop_front();
@@ -560,7 +560,7 @@ JSValue NetFetchFn(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
             job->thread = std::move(*started);
         } else {
             job->error = "cannot start worker thread";
-            auto sp = job;  // 起线程失败也要收尾落定
+            const auto &sp = job;  // 起线程失败也要收尾落定
             job->worker->post([sp] { sp->Deliver(); });
         }
     });

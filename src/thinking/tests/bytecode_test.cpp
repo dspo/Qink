@@ -4,6 +4,7 @@
 // architecture.md §7.3 / §8.2。Debug 下 JS_FreeRuntime 的 gc_obj_list 断言是泄漏硬验收。
 #include <unistd.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -16,6 +17,7 @@
 #include <vector>
 
 #include "harness/harness.h"
+#include "harness/process/process.h"
 
 namespace fs = std::filesystem;
 
@@ -27,9 +29,9 @@ static void Check(bool cond, const char *name) {
 
 static bool HasEvent(const harness::RunResult &r, const std::string &type,
                      const std::string &substr) {
-    for (const auto &[t, p] : r.events)
-        if (t == type && p.find(substr) != std::string::npos) return true;
-    return false;
+    return std::ranges::any_of(r.events, [&](const auto &event) {
+        return event.first == type && event.second.contains(substr);
+    });
 }
 
 static bool WriteFile(const fs::path &path, std::string_view text) {
@@ -49,7 +51,10 @@ static bool WriteBytes(const fs::path &path, std::span<const std::uint8_t> data)
     return static_cast<bool>(f);
 }
 
-static bool Run(const std::string &command) { return std::system(command.c_str()) == 0; }
+static bool Run(const std::string &command) {
+    const auto result = harness::process::Exec(command);
+    return result && result->exit_code == 0;
+}
 
 // 路径来自 temp_directory_path()/harness_bc_<pid>，不含空格/引号，单引号即可。
 static std::string Quote(const fs::path &p) { return "'" + p.string() + "'"; }
@@ -175,8 +180,7 @@ int main(int argc, char **argv) {
     {
         Engine e;
         auto r = e.RunFile(script_qbc.string());
-        Check(!r.ok && r.error.find("script-boom") != std::string::npos,
-              "script.bytecode_runs_and_reports_error");
+        Check(!r.ok && r.error.contains("script-boom"), "script.bytecode_runs_and_reports_error");
     }
 
     // ④ 版本/完整性拒绝：ABI 不符、payload 损坏、截断——可捕获、不崩、引擎随后可用
@@ -201,14 +205,11 @@ int main(int argc, char **argv) {
 
         Engine e;
         auto r_abi = e.RunFile(bad_abi_path.string());
-        Check(!r_abi.ok && r_abi.error.find("ABI mismatch") != std::string::npos,
-              "reject.abi_mismatch");
+        Check(!r_abi.ok && r_abi.error.contains("ABI mismatch"), "reject.abi_mismatch");
         auto r_sum = e.RunFile(bad_sum_path.string());
-        Check(!r_sum.ok && r_sum.error.find("checksum mismatch") != std::string::npos,
-              "reject.checksum_mismatch");
+        Check(!r_sum.ok && r_sum.error.contains("checksum mismatch"), "reject.checksum_mismatch");
         auto r_trunc = e.RunFile(truncated_path.string());
-        Check(!r_trunc.ok && r_trunc.error.find("truncated header") != std::string::npos,
-              "reject.truncated_header");
+        Check(!r_trunc.ok && r_trunc.error.contains("truncated header"), "reject.truncated_header");
 
         // 损坏字节码失败后引擎仍健康（无残留模块/泄漏，Debug 下 runtime 释放断言把关）
         fs::path catch_js = dir / "catch.js";

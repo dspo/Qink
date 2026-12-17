@@ -35,14 +35,14 @@
 namespace harness::codemode {
 
 // ---- 预算与护栏 ----
-inline constexpr std::size_t kDefaultMaxOutputTokens = 10000;        // @options 缺省软预算
-inline constexpr std::size_t kCharsPerToken = 4;                     // token 估算：chars/4
-inline constexpr std::size_t kMaxOutputChars = 16 * 1024 * 1024;     // 硬上限：输出字符
-inline constexpr std::size_t kMaxOutputItems = 100000;               // 硬上限：输出项数
-inline constexpr std::size_t kMaxStoreValueChars = 256 * 1024;       // store 单值 256 Ki
-inline constexpr std::size_t kMaxStoreTotalChars = 1024 * 1024;      // store 总量 1 Mi
-inline constexpr std::size_t kMemoryLimitBytes = 256 * 1024 * 1024;  // VM 堆上限
-inline constexpr std::size_t kStackLimitBytes = 1024 * 1024;         // VM 栈上限
+inline constexpr std::size_t kDefaultMaxOutputTokens = 10000;  // @options 缺省软预算
+inline constexpr std::size_t kCharsPerToken = 4;               // token 估算：chars/4
+inline constexpr std::size_t kMaxOutputChars = std::size_t{16} * 1024 * 1024;  // 硬上限：输出字符
+inline constexpr std::size_t kMaxOutputItems = 100000;                         // 硬上限：输出项数
+inline constexpr std::size_t kMaxStoreValueChars = std::size_t{256} * 1024;    // store 单值 256 Ki
+inline constexpr std::size_t kMaxStoreTotalChars = std::size_t{1024} * 1024;   // store 总量 1 Mi
+inline constexpr std::size_t kMemoryLimitBytes = std::size_t{256} * 1024 * 1024;  // VM 堆上限
+inline constexpr std::size_t kStackLimitBytes = std::size_t{1024} * 1024;         // VM 栈上限
 // 单次连续 VM 活动（drain 相位）上限：无 @options deadline 时的兜底熔断——
 // while(true){} 与 while(true) await null 都必须死（与 Worker::interrupt_sla_ms
 // 同 posture）。设了 deadline 时熔断只看 deadline（显式预算即契约）。
@@ -176,13 +176,13 @@ public:
 
     void PushCall(ToolCallItem call) {
         {
-            std::lock_guard<std::mutex> lk(mu_);
+            std::scoped_lock lk(mu_);
             calls_.push_back(std::move(call));
         }
         if (on_call_enqueued) on_call_enqueued();
     }
     [[nodiscard]] std::optional<ToolCallItem> PopCall() {
-        std::lock_guard<std::mutex> lk(mu_);
+        std::scoped_lock lk(mu_);
         if (calls_.empty()) return std::nullopt;
         ToolCallItem c = std::move(calls_.front());
         calls_.pop_front();
@@ -190,14 +190,14 @@ public:
     }
     void PushResult(ToolResultItem r) {
         {
-            std::lock_guard<std::mutex> lk(mu_);
+            std::scoped_lock lk(mu_);
             results_.push_back(std::move(r));
         }
         cv_.notify_all();
     }
     // 取走全部已到达结果（非阻塞；泵循环每轮 poll）。
     [[nodiscard]] std::vector<ToolResultItem> DrainResults() {
-        std::lock_guard<std::mutex> lk(mu_);
+        std::scoped_lock lk(mu_);
         std::vector<ToolResultItem> out(std::make_move_iterator(results_.begin()),
                                         std::make_move_iterator(results_.end()));
         results_.clear();

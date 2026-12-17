@@ -5,6 +5,8 @@
 #pragma once
 
 #include <cstdint>
+#include <span>
+#include <string_view>
 #include <utility>
 
 namespace harness::boundary::ffi {
@@ -24,6 +26,10 @@ void destroyCallbackState(T *state) noexcept {
 template <typename T>
 [[nodiscard]] const std::uint8_t *bytesOf(const T *data) noexcept {
     return reinterpret_cast<const std::uint8_t *>(data);
+}
+
+[[nodiscard]] inline std::span<const std::uint8_t> bytesOf(std::string_view data) noexcept {
+    return {reinterpret_cast<const std::uint8_t *>(data.begin()), data.size()};
 }
 
 template <typename T>

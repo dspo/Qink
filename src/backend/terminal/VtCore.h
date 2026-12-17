@@ -23,7 +23,7 @@ class VtCore {
 public:
     static constexpr size_t kDefaultScrollbackLines = 10000;
     static constexpr size_t kMaxPersistScrollback = 2000;
-    static constexpr size_t kGhosttyStdPageBytes = 392 * 1024;
+    static constexpr size_t kGhosttyStdPageBytes = size_t{392} * 1024;
 
     VtCore();
     ~VtCore();
@@ -76,8 +76,8 @@ public:
                              const std::string &text, uint32_t unshiftedCodepoint,
                              bool optionAsAlt = true);
     std::string encodeMouse(const MouseInput &input);
-    std::string encodeMouseAt(const MouseInput &input, uint16_t cols, uint16_t rows,
-                              uint32_t cellWPx, uint32_t cellHPx);
+    std::string encodeMouseAt(const MouseInput &input, uint16_t colsIn, uint16_t rowsIn,
+                              uint32_t cellWin, uint32_t cellHin);
     std::string encodePaste(const std::string &text) const;
     std::string encodeFocus(bool gained) const;
     static bool isPasteSafe(const std::string &text);

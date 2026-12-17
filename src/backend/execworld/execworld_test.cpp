@@ -66,7 +66,7 @@ static bool WriteRaw(const std::string &path, const std::string &content) {
 // 断言 Confine 拒绝且错误文案含 "outside workspace"。
 static bool Denied(const SteerExecutionWorld &world, const std::string &path) {
     const std::expected<fs::path, std::string> r = world.Confine(path);
-    return !r && r.error().find("outside workspace") != std::string::npos;
+    return !r && r.error().contains("outside workspace");
 }
 
 int main() {
@@ -97,8 +97,7 @@ int main() {
     Check(Denied(world, root + "/escape"), "fence.deny_symlink_root_escape");
     {
         const std::expected<std::string, std::string> r = world.ReadFile("/etc/hosts");
-        Check(!r && r.error().find("outside workspace") != std::string::npos,
-              "fence.deny_readfile_end_to_end");
+        Check(!r && r.error().contains("outside workspace"), "fence.deny_readfile_end_to_end");
     }
     {
         // workspace 内 a/../b：归一后落在围栏内 → 放行，且返回 canonical 路径
@@ -137,6 +136,7 @@ int main() {
         std::error_code ec;
         const fs::path canon = fs::weakly_canonical(fs::path(root) / "hammer.txt", ec);
         std::vector<std::jthread> threads;
+        threads.reserve(kWorkers);
         for (int i = 0; i < kWorkers; ++i) {
             threads.emplace_back([&, i] {
                 const std::string tid = std::to_string(i);
@@ -147,7 +147,9 @@ int main() {
                     if (auto r = world.AbsolutePath(root + "/hammer.txt");
                         !r || *r != canon.string())
                         ++bad;
-                    (void)world.WriteFile(root + "/w" + tid + ".txt", "x");
+                    std::string path(root);
+                    path.append("/w").append(tid).append(".txt");
+                    if (!world.WriteFile(path, "x")) ++bad;
                 }
             });
         }
@@ -167,31 +169,32 @@ int main() {
     {
         const std::expected<ExecResult, std::string> r = world.Exec("echo steer-execworld-ok");
         Check(r && r->exit_code == 0 && !r->timed_out && !r->aborted &&
-                  r->out.find("steer-execworld-ok") != std::string::npos,
+                  r->out.contains("steer-execworld-ok"),
               "exec.echo_roundtrip");
     }
     {
-        const std::expected<ExecResult, std::string> r = world.Exec("pwd", {.cwd = "/etc"});
-        Check(!r && r.error().find("outside workspace") != std::string::npos,
-              "exec.cwd_outside_deny");
+        const std::expected<ExecResult, std::string> r =
+            world.Exec("pwd", {.cwd = "/etc", .writable_roots = {}, .abort_flag = {}});
+        Check(!r && r.error().contains("outside workspace"), "exec.cwd_outside_deny");
     }
     {
         // cwd 委派前替换为 canonical（macOS /tmp → /private/tmp），pwd 应打出围栏内目录
         const std::string leaf = fs::path(root).filename().string();
-        const std::expected<ExecResult, std::string> r = world.Exec("pwd", {.cwd = root});
-        Check(r && r->exit_code == 0 && r->out.find(leaf) != std::string::npos,
-              "exec.cwd_inside_canonical");
+        const std::expected<ExecResult, std::string> r =
+            world.Exec("pwd", {.cwd = root, .writable_roots = {}, .abort_flag = {}});
+        Check(r && r->exit_code == 0 && r->out.contains(leaf), "exec.cwd_inside_canonical");
     }
     {
         // writable_roots 越界：fail-closed 拒绝（围栏原语会按 root 放写权限）
-        const std::expected<ExecResult, std::string> r =
-            world.Exec("echo x", {.writable_roots = std::vector<std::string>{"/etc"}});
-        Check(!r && r.error().find("outside workspace") != std::string::npos,
-              "exec.writable_roots_outside_deny");
+        const std::expected<ExecResult, std::string> r = world.Exec(
+            "echo x",
+            {.cwd = {}, .writable_roots = std::vector<std::string>{"/etc"}, .abort_flag = {}});
+        Check(!r && r.error().contains("outside workspace"), "exec.writable_roots_outside_deny");
         if (harness::process::SandboxConfinementAvailable()) {
-            const std::expected<ExecResult, std::string> ok =
-                world.Exec("echo fenced-ok", {.writable_roots = std::vector<std::string>{root}});
-            Check(ok && ok->exit_code == 0 && ok->out.find("fenced-ok") != std::string::npos,
+            const std::expected<ExecResult, std::string> ok = world.Exec(
+                "echo fenced-ok",
+                {.cwd = {}, .writable_roots = std::vector<std::string>{root}, .abort_flag = {}});
+            Check(ok && ok->exit_code == 0 && ok->out.contains("fenced-ok"),
                   "exec.writable_roots_inside_passthrough");
         }
     }
@@ -213,8 +216,7 @@ int main() {
     {
         const std::expected<std::shared_ptr<SpawnedProcess>, std::string> outside =
             world.Spawn("cat", {.cwd = "/etc"});
-        Check(!outside && outside.error().find("outside workspace") != std::string::npos,
-              "spawn.cwd_outside_deny");
+        Check(!outside && outside.error().contains("outside workspace"), "spawn.cwd_outside_deny");
     }
     {
         // cat 无缓冲回环（tr 对管道输出块缓冲，不保证及时可读）
@@ -227,7 +229,7 @@ int main() {
                 char buf[32] = {};
                 const std::expected<std::size_t, std::string> n =
                     s->get()->Read(std::span<char>(buf));
-                ok = n && *n >= 5 && std::string(buf, *n).find("ping") != std::string::npos;
+                ok = n && *n >= 5 && std::string(buf, *n).contains("ping");
             }
             s->get()->Kill();
             (void)s->get()->WaitForExit();
@@ -349,8 +351,7 @@ int main() {
 
             // 读族放行：RO 根内 ReadFile/ReadBytes/ListDir/FileInfoOf/AbsolutePath。
             const auto read = roWorld.ReadFile(ro + "/models.json");
-            Check(read.has_value() && read.value().find("providers") != std::string::npos,
-                  "ro.read_file_allowed");
+            Check(read.has_value() && read.value().contains("providers"), "ro.read_file_allowed");
             const auto bytes = roWorld.ReadBytes(ro + "/models.json");
             Check(bytes.has_value() && !bytes.value().empty(), "ro.read_bytes_allowed");
             const auto list = roWorld.ListDir(ro);

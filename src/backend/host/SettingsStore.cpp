@@ -10,8 +10,10 @@
 #include <QQmlEngine>
 #include <QSaveFile>
 #include <QStandardPaths>
+#include <algorithm>
 #include <cmath>
 #include <optional>
+#include <utility>
 
 #include "boundary/qt_ownership.h"
 #include "host/AppRegistry.h"
@@ -134,12 +136,11 @@ bool validFieldValue(const QVariantMap &field, const QVariant &value,
                 if (e.typeId() == QMetaType::QString) existing.append(e.toString());
         }
         const QVariantList list = value.toList();
-        for (const auto &e : list) {
+        return std::ranges::all_of(list, [&](const auto &e) {
             if (e.typeId() != QMetaType::QString) return false;
             const QString s = e.toString();
-            if (!domain.contains(s) && !existing.contains(s)) return false;
-        }
-        return true;
+            return domain.contains(s) || existing.contains(s);
+        });
     }
     // 未知 type（configure 期校验后不应出现）：兜底拒绝
     return false;
@@ -157,9 +158,11 @@ QObject *SettingsStore::create(QQmlEngine *qmlEngine, QJSEngine *jsEngine) {
 
 SettingsStore::SettingsStore(QObject *parent) : QObject(parent), m_root(stateRoot()) {}
 
-SettingsStore::SettingsStore(const QVariantList &sections, const QString &stateRoot,
-                             QObject *parent)
-    : QObject(parent), m_sections(sections), m_explicitSchema(true), m_root(stateRoot) {}
+SettingsStore::SettingsStore(QVariantList sections, QString stateRoot, QObject *parent)
+    : QObject(parent),
+      m_sections(std::move(sections)),
+      m_explicitSchema(true),
+      m_root(std::move(stateRoot)) {}
 
 QVariantList SettingsStore::sections() const {
     if (m_explicitSchema) return m_sections;

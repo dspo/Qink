@@ -75,7 +75,7 @@ QString cacheDir() {
 }
 
 QString kindOfToken(const QString &token) {
-    const QString t = token.toLower();
+    QString t = token.toLower();
     if (t == QLatin1String("flowchart") || t == QLatin1String("graph"))
         return QStringLiteral("flowchart");
     if (t == QLatin1String("sequencediagram")) return QStringLiteral("sequence");
@@ -122,8 +122,8 @@ class MermaidWorker : public QObject {
     Q_OBJECT
 
 public:
-    explicit MermaidWorker(QObject *parent = nullptr) : QObject(parent) {
-        m_runtime = JS_NewRuntime();
+    explicit MermaidWorker(QObject *parent = nullptr)
+        : QObject(parent), m_runtime(JS_NewRuntime()) {
         if (!m_runtime) return;
         m_ctx = JS_NewContext(m_runtime);
         if (!m_ctx) return;
@@ -133,7 +133,8 @@ public:
             const char *path = argc > 0 ? JS_ToCString(c, argv[0]) : nullptr;
             const QString text = path ? readQrcText(QString::fromUtf8(path)) : QString();
             if (path) JS_FreeCString(c, path);
-            return JS_NewStringLen(c, text.toUtf8().constData(), size_t(text.toUtf8().size()));
+            return JS_NewStringLen(c, text.toUtf8().constData(),
+                                   static_cast<size_t>(text.toUtf8().size()));
         };
         auto hostLog = [](JSContext *c, JSValueConst, int argc, JSValueConst *argv) -> JSValue {
             QStringList parts;
@@ -153,7 +154,7 @@ public:
                 t.start();
                 return t;
             }();
-            return JS_NewFloat64(nullptr, double(timer.nsecsElapsed()) / 1e6);
+            return JS_NewFloat64(nullptr, static_cast<double>(timer.nsecsElapsed()) / 1e6);
         };
         auto hostMeasure = [](JSContext *c, JSValueConst, int argc, JSValueConst *argv) -> JSValue {
             const char *text = argc > 0 ? JS_ToCString(c, argv[0]) : nullptr;
@@ -176,8 +177,9 @@ public:
             if (family) JS_FreeCString(c, family);
 
             JSValue obj = JS_NewObject(c);
-            JS_SetPropertyStr(c, obj, "width", JS_NewFloat64(c, double(fm.horizontalAdvance(t))));
-            JS_SetPropertyStr(c, obj, "height", JS_NewFloat64(c, double(fm.height())));
+            JS_SetPropertyStr(c, obj, "width",
+                              JS_NewFloat64(c, static_cast<double>(fm.horizontalAdvance(t))));
+            JS_SetPropertyStr(c, obj, "height", JS_NewFloat64(c, static_cast<double>(fm.height())));
             return obj;
         };
 
@@ -214,7 +216,7 @@ public:
             return false;
         }
         const QByteArray utf8 = script.toUtf8();
-        JSValue ret = JS_Eval(m_ctx, utf8.constData(), size_t(utf8.size()),
+        JSValue ret = JS_Eval(m_ctx, utf8.constData(), static_cast<size_t>(utf8.size()),
                               ":/mermaid/host/host.js", JS_EVAL_TYPE_GLOBAL);
         if (JS_IsException(ret)) {
             *error = QStringLiteral("宿主装载失败: %1").arg(exceptionText(m_ctx));
@@ -223,7 +225,7 @@ public:
         JS_FreeValue(m_ctx, ret);
         drainJobs();
         m_hostReady = true;
-        *initMs = double(timer.nsecsElapsed()) / 1e6;
+        *initMs = static_cast<double>(timer.nsecsElapsed()) / 1e6;
         return true;
     }
 
@@ -269,7 +271,7 @@ public slots:
         const QString poll = invokePoll();
         const QJsonDocument doc = QJsonDocument::fromJson(poll.toUtf8());
         const auto results = doc.array();
-        for (const QJsonValue &value : results) {
+        for (const auto &value : results) {
             const QJsonObject o = value.toObject();
             const int rid = o[QLatin1String("id")].toInt();
             const QString err = o[QLatin1String("error")].toString();
@@ -322,7 +324,7 @@ private:
         if (!JS_IsException(ret)) {
             size_t size = 0;
             const char *s = JS_ToCStringLen(m_ctx, &size, ret);
-            if (s) out = QString::fromUtf8(s, int(size));
+            if (s) out = QString::fromUtf8(s, static_cast<int>(size));
             if (s) JS_FreeCString(m_ctx, s);
         } else {
             qWarning("MermaidService: poll exception %s", qPrintable(exceptionText(m_ctx)));

@@ -229,7 +229,7 @@ public:
     int cellWidth() const { return m_atlas.cellWidth(); }
     int cellHeight() const { return m_atlas.cellHeight(); }
     qreal fontSize() const { return m_fontSize; }
-    void setFontSize(qreal pointSize);
+    void setFontSize(qreal logicalPixelSize);
     qreal padding() const { return m_padding; }
     void setPadding(qreal logicalPx);
     QString title() const { return m_title; }

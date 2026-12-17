@@ -73,7 +73,10 @@ int main() {
     // 超时：整组 SIGKILL，timedOut=true，快速返回（不等 30s）
     {
         const auto t0 = std::chrono::steady_clock::now();
-        auto r = Exec("sleep 30", ExecOptions{.timeout = std::chrono::milliseconds(200)});
+        auto r = Exec("sleep 30", ExecOptions{.cwd = {},
+                                              .timeout = std::chrono::milliseconds(200),
+                                              .writable_roots = {},
+                                              .abort_flag = {}});
         const int64_t ms = ElapsedMs(t0);
         Check(r && r->timed_out && ms < 5000, "exec.timeout_kill_fast");
     }
@@ -82,7 +85,10 @@ int main() {
         const std::string dir = MakeTempDir("tjs-process-tree");
         const std::string marker = dir + "/grandchild-survived";
         const std::string cmd = "sh -c 'sleep 2; touch " + marker + "' & sleep 30";
-        auto r = Exec(cmd, ExecOptions{.timeout = std::chrono::milliseconds(400)});
+        auto r = Exec(cmd, ExecOptions{.cwd = {},
+                                       .timeout = std::chrono::milliseconds(400),
+                                       .writable_roots = {},
+                                       .abort_flag = {}});
         std::this_thread::sleep_for(std::chrono::milliseconds(2500));  // 等过孙进程计划写点
         std::error_code ec;
         Check(r && r->timed_out && !fs::exists(marker, ec), "exec.tree_kill_covers_grandchildren");
@@ -103,15 +109,17 @@ int main() {
     {
         const std::string dir = MakeTempDir("tjs-process-cwd");
         std::error_code ec;
-        auto r = Exec("pwd", ExecOptions{.cwd = dir});
+        auto r = Exec("pwd", ExecOptions{.cwd = dir, .writable_roots = {}, .abort_flag = {}});
         const std::string canon = fs::weakly_canonical(dir, ec).string();
         Check(r && r->out == canon + "\n", "exec.cwd_respected");
         fs::remove_all(dir, ec);
     }
     // cwd 不是目录 → spawn 错误面（expected 错误，不产子进程）
     {
-        auto r = Exec("echo hi", ExecOptions{.cwd = "/no/such/dir-tjs"});
-        Check(!r && r.error().find("not a directory") != std::string::npos, "exec.cwd_error");
+        auto r =
+            Exec("echo hi",
+                 ExecOptions{.cwd = "/no/such/dir-tjs", .writable_roots = {}, .abort_flag = {}});
+        Check(!r && r.error().contains("not a directory"), "exec.cwd_error");
     }
     // 大输出（2MB ≫ 64KiB 管道缓冲）：并发排空不死锁、完整
     {
@@ -146,8 +154,10 @@ int main() {
             flag->aborted.store(true);
         });
         const auto t0 = std::chrono::steady_clock::now();
-        auto r = Exec("sleep 30",
-                      ExecOptions{.timeout = std::chrono::milliseconds(30000), .abort_flag = flag});
+        auto r = Exec("sleep 30", ExecOptions{.cwd = {},
+                                              .timeout = std::chrono::milliseconds(30000),
+                                              .writable_roots = {},
+                                              .abort_flag = flag});
         const int64_t ms = ElapsedMs(t0);
         // 128+SIGKILL 证明子进程确被 SIGKILL 且已被 waitpid reap（无僵尸）；
         // 快速返回证明短路了 30s timeout。
@@ -161,8 +171,11 @@ int main() {
         const std::string dir = MakeTempDir("tjs-process-abort-preset");
         const std::string marker = dir + "/ran";
         const auto t0 = std::chrono::steady_clock::now();
-        auto r = Exec("touch '" + marker + "'",
-                      ExecOptions{.timeout = std::chrono::milliseconds(30000), .abort_flag = flag});
+        auto r =
+            Exec("touch '" + marker + "'", ExecOptions{.cwd = {},
+                                                       .timeout = std::chrono::milliseconds(30000),
+                                                       .writable_roots = {},
+                                                       .abort_flag = flag});
         std::error_code ec;
         Check(r && r->aborted && ElapsedMs(t0) < 1000 && !fs::exists(marker, ec),
               "exec.abort_preset_flag_no_spawn");
@@ -178,8 +191,10 @@ int main() {
             flag->aborted.store(true);
         });
         const std::string cmd = "sh -c 'sleep 2; touch " + marker + "' & sleep 30";
-        auto r =
-            Exec(cmd, ExecOptions{.timeout = std::chrono::milliseconds(30000), .abort_flag = flag});
+        auto r = Exec(cmd, ExecOptions{.cwd = {},
+                                       .timeout = std::chrono::milliseconds(30000),
+                                       .writable_roots = {},
+                                       .abort_flag = flag});
         std::this_thread::sleep_for(std::chrono::milliseconds(2500));  // 等过计划写点
         std::error_code ec;
         Check(r && r->aborted && !fs::exists(marker, ec),
@@ -188,7 +203,10 @@ int main() {
     }
     // 无 abort_flag：既有行为不变（超时语义仍是 timedOut 而非 aborted）
     {
-        auto r = Exec("sleep 30", ExecOptions{.timeout = std::chrono::milliseconds(200)});
+        auto r = Exec("sleep 30", ExecOptions{.cwd = {},
+                                              .timeout = std::chrono::milliseconds(200),
+                                              .writable_roots = {},
+                                              .abort_flag = {}});
         Check(r && r->timed_out && !r->aborted, "exec.no_flag_keeps_timeout_semantics");
     }
 
@@ -203,8 +221,8 @@ int main() {
             fs::create_directories(root, ec);
             const std::string inside = root + "/inside.txt";
             const std::string outside = dir + "/outside.txt";
-            const ExecOptions conf =
-                ExecOptions{.cwd = dir, .writable_roots = std::vector<std::string>{root}};
+            const ExecOptions conf = ExecOptions{
+                .cwd = dir, .writable_roots = std::vector<std::string>{root}, .abort_flag = {}};
 
             // in-root 写放行（且 stdout 照常捕获）
             auto rin = Exec("printf sandbox-ok > '" + inside + "'; cat '" + inside + "'", conf);
@@ -217,7 +235,8 @@ int main() {
                   "exec.sandbox_write_outside_denied");
 
             // Full Access（无 writable_roots）同命令成功（缺省行为不变）
-            auto rfull = Exec("printf allowed > '" + outside + "'", ExecOptions{.cwd = dir});
+            auto rfull = Exec("printf allowed > '" + outside + "'",
+                              ExecOptions{.cwd = dir, .writable_roots = {}, .abort_flag = {}});
             Check(rfull && rfull->exit_code == 0 && fs::exists(outside, ec),
                   "exec.full_access_write_outside_allowed");
 
@@ -227,9 +246,10 @@ int main() {
                   "exec.sandbox_read_outside_allowed");
 
             // 空 roots = 全盘禁写（fail-closed，不因空表退化为不约束）
-            auto rempty =
-                Exec("printf nope > '" + inside + "'",
-                     ExecOptions{.cwd = dir, .writable_roots = std::vector<std::string>{}});
+            auto rempty = Exec(
+                "printf nope > '" + inside + "'",
+                ExecOptions{
+                    .cwd = dir, .writable_roots = std::vector<std::string>{}, .abort_flag = {}});
             std::ifstream preserved(inside);
             const std::string kept((std::istreambuf_iterator<char>(preserved)),
                                    std::istreambuf_iterator<char>());

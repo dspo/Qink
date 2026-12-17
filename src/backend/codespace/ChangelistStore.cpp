@@ -10,6 +10,7 @@
 #include <QSaveFile>
 #include <QStandardPaths>
 #include <QUuid>
+#include <algorithm>
 
 #include "host/StateRoot.h"
 
@@ -21,9 +22,6 @@ QString storePath(const QString &root) {
         .filePath(QStringLiteral("codespace/") + hash + QStringLiteral("/changelists.json"));
 }
 
-const QString kDefaultId = QStringLiteral("default");
-const QString kDefaultName = QStringLiteral("Changes");
-
 QJsonObject readModel(const QString &root) {
     QFile f(storePath(root));
     QJsonObject model;
@@ -31,11 +29,12 @@ QJsonObject readModel(const QString &root) {
     QJsonArray cls = model.value(QStringLiteral("changelists")).toArray();
     bool hasDefault = false;
     for (const auto &v : cls) {
-        if (v.toObject().value(QStringLiteral("id")).toString() == kDefaultId) hasDefault = true;
+        if (v.toObject().value(QStringLiteral("id")).toString() == QStringLiteral("default"))
+            hasDefault = true;
     }
     if (!hasDefault)
-        cls.prepend(QJsonObject{{QStringLiteral("id"), kDefaultId},
-                                {QStringLiteral("name"), kDefaultName}});
+        cls.prepend(QJsonObject{{QStringLiteral("id"), QStringLiteral("default")},
+                                {QStringLiteral("name"), QStringLiteral("Changes")}});
     model[QStringLiteral("changelists")] = cls;
     if (!model.value(QStringLiteral("assignments")).isObject())
         model[QStringLiteral("assignments")] = QJsonObject{};
@@ -52,10 +51,9 @@ bool writeModel(const QString &root, const QJsonObject &model) {
 }
 
 bool hasChangelist(const QJsonObject &model, const QString &id) {
-    for (const auto &v : model.value(QStringLiteral("changelists")).toArray()) {
-        if (v.toObject().value(QStringLiteral("id")).toString() == id) return true;
-    }
-    return false;
+    return std::ranges::any_of(
+        model.value(QStringLiteral("changelists")).toArray(),
+        [&](const auto &v) { return v.toObject().value(QStringLiteral("id")).toString() == id; });
 }
 
 QVariantMap err(const QString &message) { return {{"ok", false}, {"error", message}}; }
@@ -86,11 +84,11 @@ QVariantMap ChangelistStore::rename(const QString &root, const QString &id, cons
     QJsonObject model = readModel(root);
     QJsonArray cls = model.value(QStringLiteral("changelists")).toArray();
     bool found = false;
-    for (int i = 0; i < cls.size(); ++i) {
-        QJsonObject cl = cls[i].toObject();
+    for (auto &&i : cls) {
+        QJsonObject cl = i.toObject();
         if (cl.value(QStringLiteral("id")).toString() == id) {
             cl[QStringLiteral("name")] = trimmed;
-            cls[i] = cl;
+            i = cl;
             found = true;
         }
     }
@@ -101,7 +99,8 @@ QVariantMap ChangelistStore::rename(const QString &root, const QString &id, cons
 }
 
 QVariantMap ChangelistStore::remove(const QString &root, const QString &id) {
-    if (id == kDefaultId) return err(QStringLiteral("cannot remove default changelist"));
+    if (id == QStringLiteral("default"))
+        return err(QStringLiteral("cannot remove default changelist"));
     QJsonObject model = readModel(root);
     QJsonArray cls = model.value(QStringLiteral("changelists")).toArray();
     QJsonArray kept;
@@ -133,7 +132,7 @@ QVariantMap ChangelistStore::assign(const QString &root, const QString &path,
     QJsonObject model = readModel(root);
     if (!hasChangelist(model, changelistId)) return err(QStringLiteral("changelist not found"));
     QJsonObject assignments = model.value(QStringLiteral("assignments")).toObject();
-    if (changelistId == kDefaultId)
+    if (changelistId == QStringLiteral("default"))
         assignments.remove(path);
     else
         assignments[path] = changelistId;

@@ -158,7 +158,7 @@ SelectionRowView findSelectionRow(TerminalSession *session) {
             text += QString::fromStdString(row->cellString(cell));
         }
         if (anySelected) {
-            found.row = int(r);
+            found.row = static_cast<int>(r);
             found.text = text;
             break;
         }
@@ -208,7 +208,7 @@ int main(int argc, char *argv[]) {
         // 兜底表是粗粒度计时（QTimer 缺省 5% 容差，最早约提前到 95%）：
         // 「settle 路径」与「兜底路径」的分界取兜底期下沿再留余量
         constexpr qint64 kFallbackEarliestMs =
-            qint64(TerminalItem::kStartupFallbackMs) * 95 / 100 - 50;
+            static_cast<qint64>(TerminalItem::kStartupFallbackMs) * 95 / 100 - 50;
 
         // item.start 的真实终端形态（shell 走 $SHELL、env/args 全空）。登录
         // shell 探针已在 main 关掉（STEER_PI_NO_LOGIN_ENV=1，见头注）：这四条
@@ -526,19 +526,19 @@ int main(int argc, char *argv[]) {
         auto utf8Of = [](uint32_t cp) {
             std::string s;
             if (cp < 0x80) {
-                s += char(cp);
+                s += static_cast<char>(cp);
             } else if (cp < 0x800) {
-                s += char(0xC0 | (cp >> 6));
-                s += char(0x80 | (cp & 0x3F));
+                s += static_cast<char>(0xC0 | (cp >> 6));
+                s += static_cast<char>(0x80 | (cp & 0x3F));
             } else if (cp < 0x10000) {
-                s += char(0xE0 | (cp >> 12));
-                s += char(0x80 | ((cp >> 6) & 0x3F));
-                s += char(0x80 | (cp & 0x3F));
+                s += static_cast<char>(0xE0 | (cp >> 12));
+                s += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+                s += static_cast<char>(0x80 | (cp & 0x3F));
             } else {
-                s += char(0xF0 | (cp >> 18));
-                s += char(0x80 | ((cp >> 12) & 0x3F));
-                s += char(0x80 | ((cp >> 6) & 0x3F));
-                s += char(0x80 | (cp & 0x3F));
+                s += static_cast<char>(0xF0 | (cp >> 18));
+                s += static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
+                s += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+                s += static_cast<char>(0x80 | (cp & 0x3F));
             }
             return s;
         };

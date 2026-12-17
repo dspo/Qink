@@ -111,9 +111,10 @@ public:
     // 同上并删除选区（Cut 钩子）
     Q_INVOKABLE void cutSelection(QQuickTextDocument *textDocument, int start, int end);
     // 选区 → Markdown 纯函数（copy/cut 的重建内核；测试与校验用）
-    Q_INVOKABLE QString selectionMarkdown(QQuickTextDocument *textDocument, int start, int end);
+    Q_INVOKABLE QString selectionMarkdown(QQuickTextDocument *textDocument, int start,
+                                          int end) const;
     // 文档内对象 fragment 计数（测试用）
-    Q_INVOKABLE int objectCount(QQuickTextDocument *textDocument);
+    Q_INVOKABLE int objectCount(QQuickTextDocument *textDocument) const;
 
     // 渲染条目（缓存登记/占位共用值对象；公开供 headless 测试与直接面引用）
     struct Entry {
@@ -134,7 +135,7 @@ public:
     int setHtmlDoc(QTextDocument *doc, const QString &html, bool dark);
     // markdown 源 + {tex, display} 段清单（QVariantMap 列表，与 QML 面同形）；
     // 令牌化 markdown 由调用方产出（QML 侧 inlineSegments）
-    int setMarkdownDoc(QTextDocument *doc, const QString &markdown, const QVariantList &spans,
+    int setMarkdownDoc(QTextDocument *doc, const QString &markdown, const QVariantList &spanList,
                        bool dark);
     // 私有区令牌 → 数学对象（setHtml/setMarkdown 两路共用的放置内核）
     int placeTokens(QTextDocument *doc, const QVector<Entry> &spans);

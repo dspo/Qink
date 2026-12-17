@@ -10,7 +10,7 @@
 namespace harness::plugin {
 
 // 单帧上限（64MiB）：应覆盖插件包源码/文本读写，又给核心一个硬内存上界。
-inline constexpr std::size_t kMaxFrameBytes = 64 * 1024 * 1024;
+inline constexpr std::size_t kMaxFrameBytes = std::size_t{64} * 1024 * 1024;
 
 enum class FrameStatus { Ok, Closed, Error };
 

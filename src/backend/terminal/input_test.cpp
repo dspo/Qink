@@ -162,7 +162,7 @@ QByteArray encodeDirect(uint8_t kittyFlags, GhosttyKeyAction action, GhosttyKey 
     QByteArray out;
     if (ghostty_key_encoder_encode(encoder, event, buf, sizeof(buf), &written) == GHOSTTY_SUCCESS &&
         written > 0)
-        out = QByteArray(buf, int(written));
+        out = QByteArray(buf, static_cast<int>(written));
     ghostty_key_event_free(event);
     ghostty_key_encoder_free(encoder);
     return out;
@@ -171,7 +171,8 @@ QByteArray encodeDirect(uint8_t kittyFlags, GhosttyKeyAction action, GhosttyKey 
 // 十六进制形态（断言失败时的观察值展示）
 QString hexOf(const QByteArray &bytes) {
     QString out;
-    for (char c : bytes) out += QStringLiteral("%1 ").arg(uint8_t(c), 2, 16, QLatin1Char('0'));
+    for (char c : bytes)
+        out += QStringLiteral("%1 ").arg(static_cast<uint8_t>(c), 2, 16, QLatin1Char('0'));
     return out.trimmed().toUpper();
 }
 
@@ -210,7 +211,8 @@ int main(int argc, char *argv[]) {
         // KeypadModifier 在场 → NUMPAD_* 物理键位 + 小键盘字面
         const QKeyEvent kp1 = keyPress(Qt::Key_1, Qt::KeypadModifier, "1");
         const auto mapped1 = TerminalItem::mapKeyEvent(GHOSTTY_KEY_ACTION_PRESS, kp1);
-        check(mapped1.key == GHOSTTY_KEY_NUMPAD_1 && mapped1.unshiftedCodepoint == uint32_t('1'),
+        check(mapped1.key == GHOSTTY_KEY_NUMPAD_1 &&
+                  mapped1.unshiftedCodepoint == static_cast<uint32_t>('1'),
               "keypad 1（KeypadModifier）→ NUMPAD_1 + 字面 '1'");
         const QKeyEvent kpEnter = keyPress(Qt::Key_Enter, Qt::KeypadModifier, "\r");
         const auto mappedEnter = TerminalItem::mapKeyEvent(GHOSTTY_KEY_ACTION_PRESS, kpEnter);
@@ -222,7 +224,7 @@ int main(int argc, char *argv[]) {
         const QKeyEvent kpPlus = keyPress(Qt::Key_Plus, Qt::KeypadModifier, "+");
         const auto mappedPlus = TerminalItem::mapKeyEvent(GHOSTTY_KEY_ACTION_PRESS, kpPlus);
         check(mappedPlus.key == GHOSTTY_KEY_NUMPAD_ADD &&
-                  mappedPlus.unshiftedCodepoint == uint32_t('+'),
+                  mappedPlus.unshiftedCodepoint == static_cast<uint32_t>('+'),
               "keypad + → NUMPAD_ADD + 字面 '+'");
         // macOS 事实（Qt 文档）：方向键也带 KeypadModifier——不得被 keypad
         // 分流劫走
@@ -248,7 +250,7 @@ int main(int argc, char *argv[]) {
         for (int n = 13; n <= 25; ++n) {
             const Qt::Key qtKey = static_cast<Qt::Key>(Qt::Key_F1 + (n - 1));
             if (TerminalItem::mapKey(qtKey) !=
-                static_cast<GhosttyKey>(int(GHOSTTY_KEY_F13) + (n - 13)))
+                static_cast<GhosttyKey>(static_cast<int>(GHOSTTY_KEY_F13) + (n - 13)))
                 f13to25Ok = false;
         }
         check(f13to25Ok, "F13..F25 全表连续无漂移");
@@ -281,7 +283,7 @@ int main(int argc, char *argv[]) {
         const auto shiftA = TerminalItem::mapKeyEvent(GHOSTTY_KEY_ACTION_PRESS,
                                                       keyPress(Qt::Key_A, Qt::ShiftModifier, "A"));
         check(shiftA.mods == GHOSTTY_MODS_SHIFT && shiftA.consumedMods == GHOSTTY_MODS_SHIFT &&
-                  shiftA.unshiftedCodepoint == uint32_t('a') && shiftA.utf8 == "A",
+                  shiftA.unshiftedCodepoint == static_cast<uint32_t>('a') && shiftA.utf8 == "A",
               "Shift+A：Shift 记入 consumedMods，字面 'a'、文本 \"A\"");
         // 上档符号同理（US 布局 Shift+1 → "!"）
         const auto shift1 = TerminalItem::mapKeyEvent(GHOSTTY_KEY_ACTION_PRESS,
@@ -358,7 +360,7 @@ int main(int argc, char *argv[]) {
         const auto ctrlC = TerminalItem::mapKeyEvent(
             GHOSTTY_KEY_ACTION_PRESS, keyPress(Qt::Key_C, qtPhysicalCtrl(), QString(QChar(0x03))));
         check(ctrlC.utf8.isEmpty() && ctrlC.mods == GHOSTTY_MODS_CTRL &&
-                  ctrlC.unshiftedCodepoint == uint32_t('c'),
+                  ctrlC.unshiftedCodepoint == static_cast<uint32_t>('c'),
               "物理 ⌃C（macOS 文本为 \\x03）：C0 文本剥除，mods=CTRL、字面 'c'");
         // composing 标（IME 守卫数据面）
         const auto composingKey = TerminalItem::mapKeyEvent(
@@ -429,7 +431,7 @@ int main(int argc, char *argv[]) {
         // ⌃⇧A：Shift 是组合的一部分，未消费 → 两位修饰都上报
         checkBytes("kitty1 ⌃⇧A（Shift 未消费）→ CSI 97;6u",
                    encodeDirect(kitty1, GHOSTTY_KEY_ACTION_PRESS, GHOSTTY_KEY_A,
-                                GhosttyMods(shift | ctrl), 0, "A", 'a'),
+                                static_cast<GhosttyMods>(shift | ctrl), 0, "A", 'a'),
                    "\x1b[97;6u");
 
         // Option 产文本的 consumed 通道

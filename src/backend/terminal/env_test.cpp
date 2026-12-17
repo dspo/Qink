@@ -25,6 +25,7 @@
 #include <QTimer>
 #include <cstdio>
 #include <functional>
+#include <utility>
 
 #include "LoginShellEnv.h"
 #include "Pty.h"
@@ -69,7 +70,7 @@ bool writeFile(const QString &path, const QByteArray &content) {
 // finish →（0ms 定时器）→ runNext，事件循环全程保持运转
 class Runner : public QObject {
 public:
-    explicit Runner(const QString &cwd) : m_cwd(cwd) {
+    explicit Runner(QString cwd) : m_cwd(std::move(cwd)) {
         m_phases = {
             std::function<void()>([this] { phaseParse(); }),
             [this] { phaseRealTerminal(); },
@@ -130,8 +131,9 @@ private:
 
     void runNext() {
         if (m_index >= m_phases.size()) {
-            std::fprintf(stdout, "RESULT: %d/%d PASS\n", int(m_phases.size()) - failures,
-                         int(m_phases.size()));
+            std::fprintf(stdout, "RESULT: %d/%d PASS\n",
+                         static_cast<int>(m_phases.size()) - failures,
+                         static_cast<int>(m_phases.size()));
             std::fflush(stdout);
             QCoreApplication::exit(failures == 0 ? 0 : 1);
             return;
@@ -369,6 +371,6 @@ int main(int argc, char *argv[]) {
         QCoreApplication::exit(1);
     });
 
-    return app.exec();
+    return QCoreApplication::exec();
 #endif
 }

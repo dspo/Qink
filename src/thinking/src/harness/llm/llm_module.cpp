@@ -105,9 +105,9 @@ struct LlmStream : std::enable_shared_from_this<LlmStream> {
     std::deque<std::string> raw;  // curl 线程 → loop（有界：块数 + 字节数）
     size_t raw_bytes = 0;
     static constexpr size_t kMaxRawChunks = 64;  // 高水位：达到即暂停生产者
-    static constexpr size_t kMaxRawBytes = 1024 * 1024;
+    static constexpr size_t kMaxRawBytes = size_t{1024} * 1024;
     static constexpr size_t kResumeRawChunks = 32;  // 低水位：双低于才 Resume
-    static constexpr size_t kResumeRawBytes = 512 * 1024;
+    static constexpr size_t kResumeRawBytes = size_t{512} * 1024;
     bool paused = false;          // WriteCb 已返回 PAUSE，等待 loop 侧低水位 Resume
     bool deliver_posted = false;  // 边沿触发投递门：true = 已有 PullAndDeliver 待执行/在飞
     std::string raw_body;         // 响应体片段（诊断非 2xx / 非 SSE 响应）
@@ -121,7 +121,7 @@ struct LlmStream : std::enable_shared_from_this<LlmStream> {
     // deque / string / atomic 成员销毁。成员声明即全部默认销毁，无需自定义。
 
     void PullAndDeliver();                             // loop 线程
-    void ApplyFinish(TransportResult &&r);             // loop 线程
+    void ApplyFinish(TransportResult r);               // loop 线程
     void Cancel();                                     // loop 线程
     void RequestAbort();                               // loop 线程（Cancel / finalizer）
     [[nodiscard]] CURL *SetupCurl(curl_slist *hdrs);   // curl 线程（Transfer::Setup）
@@ -404,7 +404,7 @@ void LlmStream::Cancel() {
 
 // loop 线程：传输结果落地（curl 线程经 FinishOnCurl 回传）。finished 置位后无条件拉取一次，
 // 把 EOF flush / 错误事件交付给 JS。
-void LlmStream::ApplyFinish(TransportResult &&r) {
+void LlmStream::ApplyFinish(TransportResult r) {
     if (finished) return;  // 传输只完成一次；防御
     http_status = r.http_status;
     error = std::move(r.error);
@@ -800,7 +800,8 @@ JSValue LlmChat(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
             s->ApplyFinish(TransportResult{.code = CURLE_FAILED_INIT,
                                            .http_status = 0,
                                            .error = "llm transport unavailable",
-                                           .error_type = "network"});
+                                           .error_type = "network",
+                                           .body = {}});
         }
     });
     if (!transferStarted) {

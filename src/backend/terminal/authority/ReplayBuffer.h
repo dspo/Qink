@@ -13,7 +13,7 @@
 
 class ReplayBuffer {
 public:
-    static constexpr size_t kCapacity = 2 * 1024 * 1024;
+    static constexpr size_t kCapacity = size_t{2} * 1024 * 1024;
 
     explicit ReplayBuffer(size_t capacity = kCapacity);
 

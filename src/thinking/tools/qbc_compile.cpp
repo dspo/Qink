@@ -117,14 +117,11 @@ bool ParseArgs(int argc, char **argv, Options *opt) {
             opt->mode = ModuleMode::kModule;
         } else if (a == "-C") {
             opt->mode = ModuleMode::kScript;
-        } else if (a == "-h" || a == "--help") {
+        } else if (a == "-h" || a == "--help" || (!a.empty() && a.front() == '-') ||
+                   !opt->input.empty()) {
             return false;
-        } else if (!a.empty() && a.front() == '-') {
-            return false;
-        } else if (opt->input.empty()) {
-            opt->input = a;
         } else {
-            return false;
+            opt->input = a;
         }
     }
     return !opt->input.empty() && !opt->output.empty();

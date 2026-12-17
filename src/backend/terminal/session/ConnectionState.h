@@ -10,7 +10,7 @@
 namespace session {
 
 inline constexpr int64_t kSizeDebounceMs = 100;
-inline constexpr size_t kMaxDeferredInputBytes = 64 * 1024;
+inline constexpr size_t kMaxDeferredInputBytes = size_t{64} * 1024;
 inline constexpr size_t kMaxDeferredInputItems = 256;
 inline constexpr uint64_t kProtocolVersion = 1;
 

@@ -29,6 +29,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "harness/boundary/ffi.h"
@@ -43,7 +44,7 @@ namespace {
 using harness::plugin::FrameStatus;
 using harness::plugin::JsonValue;
 
-constexpr std::size_t kMaxSourceBytes = 8 * 1024 * 1024;
+constexpr std::size_t kMaxSourceBytes = std::size_t{8} * 1024 * 1024;
 constexpr std::size_t kMaxMicrotaskPumps = 1000000;
 
 // 被 await 的 Promise 的落定状态。回调经 JS_NewCFunctionData 的 int64 func_data
@@ -336,8 +337,7 @@ RpcStatus RpcCall(HostState *hostPtr, std::string_view method, JsonValue params,
             *error = "protocol error: response without id";
             return RpcStatus::Disconnected;
         }
-        if (static_cast<std::uint64_t>(id_field->as_int64()) != request_id)
-            continue;  // 迟到/无关回包
+        if (std::cmp_not_equal(id_field->as_int64(), request_id)) continue;  // 迟到/无关回包
         if (const JsonValue *failure = frame.Find("error")) {
             *error = failure->is_string() ? *failure->as_string() : failure->Dump();
             return RpcStatus::Error;
@@ -636,7 +636,7 @@ void SendReady(JSContext *ctx, HostState *hostPtr) {
                 if (JS_IsException(value)) {
                     JS_FreeValue(ctx, JS_GetException(ctx));  // 清异常：导出表降级
                 } else if (JS_IsFunction(ctx, value)) {
-                    exports.push_back(JsonValue(std::string(name)));
+                    exports.emplace_back(std::string(name));
                 }
                 JS_FreeValue(ctx, value);
                 JS_FreeCString(ctx, name);
@@ -844,7 +844,7 @@ int main(int argc, char **argv) {
         return 1;
     }
     JS_SetMemoryLimit(rt, static_cast<std::size_t>(memory_mb) * 1024 * 1024);
-    JS_SetMaxStackSize(rt, 1024 * 1024);
+    JS_SetMaxStackSize(rt, std::size_t{1024} * 1024);
     JS_SetInterruptHandler(rt, OnInterrupt, &host);
 
     JSContext *ctx = JS_NewContextRaw(rt);

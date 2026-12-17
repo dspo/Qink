@@ -31,7 +31,9 @@
 namespace {
 
 int64_t nowMs() {
-    using namespace std::chrono;
+    using std::chrono::duration_cast;
+    using std::chrono::milliseconds;
+    using std::chrono::system_clock;
     return duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
 }
 
@@ -41,7 +43,7 @@ size_t scrollbackMaxBytes(size_t lines, uint16_t cols, uint16_t rows) {
     const size_t rowBytes = 8 + 8 * c;
     const size_t total = lines + std::max<size_t>(rows, 1);
     const size_t grid = total * rowBytes;
-    return grid + grid / 24 + (392 * 1024) * 2;
+    return grid + grid / 24 + (size_t{392} * 1024) * 2;
 }
 
 std::string cwdTitleFromPath(const QString &path) {
@@ -84,7 +86,7 @@ bool AuthoritySubscription::wait(AuthorityEvent *out, int timeoutMs) {
 }
 
 bool AuthoritySubscription::tryPop(AuthorityEvent *out) {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::scoped_lock lock(m_mutex);
     if (m_queue.empty()) return false;
     *out = std::move(m_queue.front());
     m_queue.pop_front();
@@ -94,7 +96,7 @@ bool AuthoritySubscription::tryPop(AuthorityEvent *out) {
 void AuthoritySubscription::close() {
     std::function<void()> wake;
     {
-        std::lock_guard<std::mutex> lock(m_mutex);
+        std::scoped_lock lock(m_mutex);
         m_closed = true;
         wake = m_wake;
     }
@@ -103,29 +105,29 @@ void AuthoritySubscription::close() {
 }
 
 void AuthoritySubscription::setWakeCallback(std::function<void()> cb) {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::scoped_lock lock(m_mutex);
     m_wake = std::move(cb);
 }
 
 bool AuthoritySubscription::hasPending() const {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::scoped_lock lock(m_mutex);
     return !m_queue.empty() || m_closed;
 }
 
 bool AuthoritySubscription::closed() const {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::scoped_lock lock(m_mutex);
     return m_closed;
 }
 
 size_t AuthoritySubscription::pending() const {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::scoped_lock lock(m_mutex);
     return m_queue.size();
 }
 
 void AuthoritySubscription::push(AuthorityEvent event) {
     std::function<void()> wake;
     {
-        std::lock_guard<std::mutex> lock(m_mutex);
+        std::scoped_lock lock(m_mutex);
         if (m_closed) return;
         wake = m_wake;
         // 背压：慢观察者不拖慢 controller/PTY。输出事件可在队尾合并/丢弃，
@@ -133,7 +135,7 @@ void AuthoritySubscription::push(AuthorityEvent event) {
         if (event.kind == AuthorityEvent::Kind::Output && !m_queue.empty()) {
             AuthorityEvent &last = m_queue.back();
             if (last.kind == AuthorityEvent::Kind::Output && last.end == event.start &&
-                last.bytes.size() + event.bytes.size() <= 256 * 1024) {
+                last.bytes.size() + event.bytes.size() <= size_t{256} * 1024) {
                 last.bytes.insert(last.bytes.end(), event.bytes.begin(), event.bytes.end());
                 last.end = event.end;
                 m_cv.notify_one();
@@ -230,8 +232,8 @@ public:
         cb.resizeWindow = [this](const GhosttyTerminalResizeWindow *request) {
             if (!request || request->tag != GHOSTTY_TERMINAL_RESIZE_WINDOW_GRID) return;
             m_hasPendingResize = true;
-            m_pendingCols = int(request->value.grid.columns);
-            m_pendingRows = int(request->value.grid.rows);
+            m_pendingCols = static_cast<int>(request->value.grid.columns);
+            m_pendingRows = static_cast<int>(request->value.grid.rows);
         };
         cb.reset = [this]() {
             m_oscTitle.clear();
@@ -379,8 +381,8 @@ public:
             out.kind = AuthorityEvent::Kind::Output;
             out.start = off;
             out.end = off + chunk;
-            out.bytes.assign(replay.bytes.begin() + ptrdiff_t(pos),
-                             replay.bytes.begin() + ptrdiff_t(pos + chunk));
+            out.bytes.assign(replay.bytes.begin() + static_cast<ptrdiff_t>(pos),
+                             replay.bytes.begin() + static_cast<ptrdiff_t>(pos + chunk));
             sub->push(std::move(out));
             off += chunk;
             pos += chunk;
@@ -437,8 +439,8 @@ public:
         if (cols > 0 && rows > 0) applyCanonicalResize(cols, rows);
         if (bytes.empty() || bytes.size() > kMaxInputBytes) return;
         if (m_pty)
-            m_pty->write(
-                QByteArray(steer::boundary::ffi::charsOf(bytes.data()), qsizetype(bytes.size())));
+            m_pty->write(QByteArray(steer::boundary::ffi::charsOf(bytes.data()),
+                                    static_cast<qsizetype>(bytes.size())));
     }
 
     void control(const std::string &attachmentId, uint16_t cols, uint16_t rows, uint32_t cellWPx,
@@ -477,8 +479,8 @@ public:
         if (m_info.status != ProcessStatusKind::Running) return;
         if (bytes.empty() || bytes.size() > kMaxInputBytes) return;
         if (m_pty)
-            m_pty->write(
-                QByteArray(steer::boundary::ffi::charsOf(bytes.data()), qsizetype(bytes.size())));
+            m_pty->write(QByteArray(steer::boundary::ffi::charsOf(bytes.data()),
+                                    static_cast<qsizetype>(bytes.size())));
     }
 
     void rename(std::optional<std::string> title) {
@@ -531,7 +533,8 @@ public:
         while (!lines.empty() && lines.back().empty()) lines.pop_back();
         if (rows) {
             const size_t want = *rows;
-            if (lines.size() > want) lines.erase(lines.begin(), lines.end() - ptrdiff_t(want));
+            if (lines.size() > want)
+                lines.erase(lines.begin(), lines.end() - static_cast<ptrdiff_t>(want));
         }
         size_t total = 0;
         for (const auto &l : lines) total += l.size() + 1;
@@ -631,13 +634,13 @@ private:
         if (data.isEmpty()) return;
         const uint64_t startOffset = m_replay.tail();
         const auto *raw = steer::boundary::ffi::bytesOf(data.constData());
-        const size_t len = size_t(data.size());
+        const size_t len = static_cast<size_t>(data.size());
         m_replay.append(raw, len);
 
         // 权威 VT feed（块序：每块 vt_write 后应用暂存 resize）
         size_t pos = 0;
         while (pos < len) {
-            const size_t chunk = std::min<size_t>(64 * 1024, len - pos);
+            const size_t chunk = std::min<size_t>(size_t{64} * 1024, len - pos);
             m_term.feed(raw + pos, chunk);
             drainAuthorityWrites();
             if (m_hasPendingResize) applyPendingProgramResize();
@@ -735,7 +738,8 @@ private:
     void drainAuthorityWrites() {
         auto writes = m_term.takePtyWrites();
         if (!m_pty || !m_pty->running()) return;
-        for (const auto &w : writes) m_pty->write(QByteArray(w.data(), qsizetype(w.size())));
+        for (const auto &w : writes)
+            m_pty->write(QByteArray(w.data(), static_cast<qsizetype>(w.size())));
     }
 
     void reconcileTerminalSize() {
@@ -761,8 +765,8 @@ private:
 
     void applyPendingProgramResize() {
         m_hasPendingResize = false;
-        uint16_t cols = m_pendingCols > 0 ? uint16_t(m_pendingCols) : m_info.size.cols;
-        uint16_t rows = m_pendingRows > 0 ? uint16_t(m_pendingRows) : m_info.size.rows;
+        uint16_t cols = m_pendingCols > 0 ? static_cast<uint16_t>(m_pendingCols) : m_info.size.cols;
+        uint16_t rows = m_pendingRows > 0 ? static_cast<uint16_t>(m_pendingRows) : m_info.size.rows;
         applyCanonicalResize(cols, rows);
     }
 
@@ -845,7 +849,8 @@ private:
         for (auto it = merged.cbegin(); it != merged.cend(); ++it) env.insert(it.key(), it.value());
 
         if (m_cancelLaunch) return;
-        m_pty->start(program, cwd, env, int(m_info.size.cols), int(m_info.size.rows), args);
+        m_pty->start(program, cwd, env, static_cast<int>(m_info.size.cols),
+                     static_cast<int>(m_info.size.rows), args);
         (void)syncExplicit;
     }
 
@@ -936,7 +941,7 @@ TerminalAuthority::~TerminalAuthority() {
 }
 
 template <typename Fn>
-void TerminalAuthority::runOnActor(Fn &&fn, bool blocking) {
+void TerminalAuthority::runOnActor(Fn &&fn, bool blocking) const {
     Actor *actor = m_actor;
     if (!actor) return;
     if (QThread::currentThread() == &m_thread) {
@@ -950,13 +955,13 @@ void TerminalAuthority::runOnActor(Fn &&fn, bool blocking) {
 
 void TerminalAuthority::setMirror(const ProcessInfo &info) {
     {
-        std::lock_guard<std::mutex> lock(m_infoMutex);
+        std::scoped_lock lock(m_infoMutex);
         m_infoMirror = info;
     }
 }
 
 ProcessInfo TerminalAuthority::info() const {
-    std::lock_guard<std::mutex> lock(m_infoMutex);
+    std::scoped_lock lock(m_infoMutex);
     return m_infoMirror;
 }
 
@@ -1015,16 +1020,14 @@ void TerminalAuthority::replyToPty(const std::string &attachmentId,
 TerminalSnapshotInfo TerminalAuthority::snapshot() const {
     std::promise<TerminalSnapshotInfo> promise;
     auto future = promise.get_future();
-    auto *self = const_cast<TerminalAuthority *>(this);
-    self->runOnActor([&](Actor *actor) { promise.set_value(actor->snapshot()); });
+    runOnActor([&](Actor *actor) { promise.set_value(actor->snapshot()); });
     return future.get();
 }
 
 std::vector<std::string> TerminalAuthority::readRows(std::optional<uint16_t> rows) const {
     std::promise<std::vector<std::string>> promise;
     auto future = promise.get_future();
-    auto *self = const_cast<TerminalAuthority *>(this);
-    self->runOnActor([&](Actor *actor) { promise.set_value(actor->readRows(rows)); });
+    runOnActor([&](Actor *actor) { promise.set_value(actor->readRows(rows)); });
     return future.get();
 }
 
@@ -1060,7 +1063,7 @@ TerminalService &TerminalService::instance() {
 }
 
 TerminalHandle TerminalService::ensure(const std::string &owner, const TerminalCreate &create) {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::scoped_lock lock(m_mutex);
     auto it = m_byOwner.find(owner);
     if (it != m_byOwner.end()) {
         auto idIt = m_byId.find(it->second);
@@ -1076,13 +1079,13 @@ TerminalHandle TerminalService::ensure(const std::string &owner, const TerminalC
 }
 
 std::shared_ptr<TerminalAuthority> TerminalService::get(TerminalId id) const {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::scoped_lock lock(m_mutex);
     auto it = m_byId.find(id);
     return it == m_byId.end() ? nullptr : it->second;
 }
 
 std::shared_ptr<TerminalAuthority> TerminalService::getByOwner(const std::string &owner) const {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::scoped_lock lock(m_mutex);
     auto it = m_byOwner.find(owner);
     if (it == m_byOwner.end()) return nullptr;
     auto idIt = m_byId.find(it->second);
@@ -1090,7 +1093,7 @@ std::shared_ptr<TerminalAuthority> TerminalService::getByOwner(const std::string
 }
 
 std::optional<TerminalId> TerminalService::idForOwner(const std::string &owner) const {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::scoped_lock lock(m_mutex);
     auto it = m_byOwner.find(owner);
     if (it == m_byOwner.end()) return std::nullopt;
     return it->second;
@@ -1099,7 +1102,7 @@ std::optional<TerminalId> TerminalService::idForOwner(const std::string &owner) 
 std::vector<ProcessInfo> TerminalService::list() const {
     std::vector<std::shared_ptr<TerminalAuthority>> auths;
     {
-        std::lock_guard<std::mutex> lock(m_mutex);
+        std::scoped_lock lock(m_mutex);
         for (const auto &[id, auth] : m_byId)
             if (auth) auths.push_back(auth);
     }
@@ -1134,14 +1137,14 @@ std::vector<std::string> TerminalService::readRows(TerminalId id,
     return auth->readRows(rows);
 }
 
-void TerminalService::rename(TerminalId id, std::optional<std::string> title) {
+void TerminalService::rename(TerminalId id, std::optional<std::string> title) const {
     if (auto auth = get(id)) auth->rename(std::move(title));
 }
 
 bool TerminalService::remove(TerminalId id, int graceMs) {
     std::shared_ptr<TerminalAuthority> auth;
     {
-        std::lock_guard<std::mutex> lock(m_mutex);
+        std::scoped_lock lock(m_mutex);
         auto it = m_byId.find(id);
         if (it == m_byId.end()) return false;
         auth = it->second;
@@ -1155,7 +1158,7 @@ bool TerminalService::remove(TerminalId id, int graceMs) {
 bool TerminalService::removeOwner(const std::string &owner, int graceMs) {
     std::optional<TerminalId> id;
     {
-        std::lock_guard<std::mutex> lock(m_mutex);
+        std::scoped_lock lock(m_mutex);
         auto it = m_byOwner.find(owner);
         if (it == m_byOwner.end()) return false;
         id = it->second;
@@ -1166,7 +1169,7 @@ bool TerminalService::removeOwner(const std::string &owner, int graceMs) {
 void TerminalService::shutdown() {
     std::vector<std::shared_ptr<TerminalAuthority>> auths;
     {
-        std::lock_guard<std::mutex> lock(m_mutex);
+        std::scoped_lock lock(m_mutex);
         for (const auto &[id, auth] : m_byId)
             if (auth) auths.push_back(auth);
         m_byOwner.clear();
@@ -1194,6 +1197,6 @@ TerminalHandle TerminalService::createForOwner(
 }
 
 size_t TerminalService::activeCount() const {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::scoped_lock lock(m_mutex);
     return m_byId.size();
 }

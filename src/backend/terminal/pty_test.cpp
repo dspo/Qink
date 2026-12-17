@@ -23,6 +23,7 @@
 #include <csignal>
 #include <cstdio>
 #include <functional>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -35,9 +36,10 @@ constexpr int kGlobalWatchdogMs = 180 * 1000;
 // 相位串行推进：finish →（0ms 定时器）→ runNext，事件循环全程保持运转。
 class Runner : public QObject {
 public:
-    explicit Runner(const QVariantMap &env, const QString &cwd) : m_env(env), m_cwd(cwd) {
+    explicit Runner(QVariantMap env, QString cwd)
+        : m_heart(new QTimer(this)), m_env(std::move(env)), m_cwd(std::move(cwd)) {
         // 全局心跳：洪泛相位用它证明事件循环没被输出洪泛饿死
-        m_heart = new QTimer(this);
+
         connect(m_heart, &QTimer::timeout, this, [this] { ++m_ticks; });
         m_heart->start(50);
 
@@ -92,8 +94,9 @@ private:
 
     void runNext() {
         if (m_index >= m_phases.size()) {
-            std::fprintf(stdout, "RESULT: %d/%d PASS\n", int(m_phases.size()) - failures,
-                         int(m_phases.size()));
+            std::fprintf(stdout, "RESULT: %d/%d PASS\n",
+                         static_cast<int>(m_phases.size()) - failures,
+                         static_cast<int>(m_phases.size()));
             std::fflush(stdout);
             QCoreApplication::exit(failures == 0 ? 0 : 1);
             return;
@@ -319,6 +322,6 @@ int main(int argc, char *argv[]) {
         QCoreApplication::exit(1);
     });
 
-    return app.exec();
+    return QCoreApplication::exec();
 #endif
 }

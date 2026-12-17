@@ -24,6 +24,8 @@
 //     夹具）；页面探针 piSessionSheet / piSessionWebView → webAppSheet / webAppWebView，
 //     按 sheetId 定位 body 再找视图（本组中途有子代理只读页签、浏览器页同在）
 // kComposerHelpersJs 仅 SC 组用，随迁本文件
+#include <algorithm>
+
 #include "selftest_util.h"
 
 namespace SteerSelfTest {
@@ -108,7 +110,7 @@ int runTerminate(QQuickItem *selfTest) {
                         .toString()
                         .toUtf8())
                     .object();
-            return st["busy"].toBool() && st["failed"].toBool() == false;
+            return st["busy"].toBool() && !st["failed"].toBool();
         },
         5000);
     check(t2busy, "TERMINATE/activity：后端 running=true 经频道状态写到 handle.busy");
@@ -154,9 +156,9 @@ int runTerminate(QQuickItem *selfTest) {
     ChannelRecorder crashRec(crashChannel, selfTest);
     // 在跑是录制器钉的事实（exited 会把 handle.busy 收口，轮询 handle 必错过那一瞬）
     const auto sawRunning = [&] {
-        for (const QJsonObject &st : crashRec.states())
-            if (st.value("state").toString() == QLatin1String("running")) return true;
-        return false;
+        return std::ranges::any_of(crashRec.states(), [](const QJsonObject &st) {
+            return st.value("state").toString() == QLatin1String("running");
+        });
     };
     const bool t5ran = !crashChannel.isNull() && waitUntil(sawRunning, 10000);
     const bool t5crashed = waitUntil([&] { return crashRec.exitedCount() > 0; }, 8000);
@@ -306,13 +308,13 @@ int runSubsession(QQuickWindow *window, QQuickItem *selfTest) {
             if (!found.isEmpty()) return;
             if (node.value(QLatin1String("type")).toString() == QLatin1String("tabs")) {
                 const QJsonArray sheets = node.value(QLatin1String("sheets")).toArray();
-                for (const QJsonValue &v : sheets)
+                for (const auto &v : sheets)
                     if (v.toString() == sid) {
                         found = node;
                         return;
                     }
             }
-            for (const QJsonValue &k : node.value(QLatin1String("children")).toArray())
+            for (const auto &k : node.value(QLatin1String("children")).toArray())
                 walk(k.toObject());
         };
         walk(layout(selfTest));
@@ -366,7 +368,7 @@ int runSubsession(QQuickWindow *window, QQuickItem *selfTest) {
           "注册：web-app 承载 / restore never / graceful(2000)");
     // 只读旗标只有一个来源：manifest 的 surface readOnly（SheetRegistry.spec 就是
     // AppRegistry.surfaceSpec 的转发）——通用 sheet 的三条只读规则全由它派生
-    check(spec.value(QLatin1String("readOnly")).toBool() == true,
+    check(spec.value(QLatin1String("readOnly")).toBool(),
           "注册：subsession 的 surface 声明 readOnly: true（只读三条规则的唯一来源）");
 
     // SUB1b. kindSpecs 裸直取守卫：web/subsession 恒有 base/glyph（评审 th_PVERGC——
@@ -478,7 +480,7 @@ int runSubsession(QQuickWindow *window, QQuickItem *selfTest) {
         const QJsonArray ids =
             QJsonDocument::fromJson(call(subBody, "registeredChannelIds").toString().toUtf8())
                 .array();
-        for (const QJsonValue &v : ids) subChannels << v.toString();
+        for (const auto &v : ids) subChannels << v.toString();
     }
     QQuickItem *subWebView = subBody ? findItem(subBody, QStringLiteral("webAppWebView")) : nullptr;
     const QString entry = subBody ? subBody->property("entry").toString() : QString();
@@ -548,7 +550,7 @@ int runSubsession(QQuickWindow *window, QQuickItem *selfTest) {
           "活态只读：镜像 running=true 亮 busy，未读与红点都不亮");
     const QVariantMap busyLive = liveOf(busyChannel);
     check(runningSeen && busyLive.value(QLatin1String("pendingAskCount")).toInt() == 0 &&
-              busyLive.value(QLatin1String("subagentRunning")).toBool() == false && busyChannel &&
+              !busyLive.value(QLatin1String("subagentRunning")).toBool() && busyChannel &&
               !busyChannel->stateData().contains(QLatin1String("boot")),
           "活态只读：pendingAskCount 恒 0、subagentRunning 恒 false、不发 progress");
 
@@ -573,10 +575,7 @@ int runSubsession(QQuickWindow *window, QQuickItem *selfTest) {
         return o.value(QLatin1String("id")).toString() == QLatin1String("selftest-7009") &&
                o.value(QLatin1String("command")).toString() == QLatin1String("get_state") &&
                o.value(QLatin1String("success")).toBool() &&
-               o.value(QLatin1String("data"))
-                       .toObject()
-                       .value(QLatin1String("readOnly"))
-                       .toBool() == true;
+               o.value(QLatin1String("data")).toObject().value(QLatin1String("readOnly")).toBool();
     });
     check(
         readOnlyStamped,
@@ -586,7 +585,7 @@ int runSubsession(QQuickWindow *window, QQuickItem *selfTest) {
                                 QStringLiteral(",\"message\":\"改一下\"")));
     const bool writeRejected = busyRec.waitPaper([](const QJsonObject &o) {
         return o.value(QLatin1String("id")).toString() == QLatin1String("selftest-7003") &&
-               o.value(QLatin1String("success")).toBool() == false;
+               !o.value(QLatin1String("success")).toBool();
     });
     QString writeError;
     for (const QJsonObject &o : busyRec.papers())
@@ -619,8 +618,8 @@ int runSubsession(QQuickWindow *window, QQuickItem *selfTest) {
         [&] {
             const QVariantMap live = liveOf(busyChannel);
             return busyChannel && busyChannel->state() != QLatin1String("running") &&
-                   live.value(QLatin1String("running")).toBool() == false &&
-                   live.value(QLatin1String("turnRunning")).toBool() == false;
+                   !live.value(QLatin1String("running")).toBool() &&
+                   !live.value(QLatin1String("turnRunning")).toBool();
         },
         10000);
     const QJsonObject settledStatus = statusOf(busyId);
@@ -661,7 +660,7 @@ int runSubsession(QQuickWindow *window, QQuickItem *selfTest) {
                                 return failChannel &&
                                        failChannel->state() == QLatin1String("error") &&
                                        live.value(QLatin1String("lastTurnFailed")).toBool() &&
-                                       live.value(QLatin1String("running")).toBool() == false;
+                                       !live.value(QLatin1String("running")).toBool();
                             },
                             10000);
     const QJsonObject failStatus = statusOf(failedId);
@@ -962,7 +961,7 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest) {
         QStringList openIds;
         const QJsonArray openArr =
             QJsonDocument::fromJson(call(selfTest, "openSheetIdsJson").toString().toUtf8()).array();
-        for (const QJsonValue &v : openArr) openIds << v.toString();
+        for (const auto &v : openArr) openIds << v.toString();
         check(!channel.isNull() && openIds.contains(sheetId),
               "SheetHost 常驻层出现会话 sheet，频道已登记进程句柄的路由表");
 
@@ -974,7 +973,7 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest) {
             const QJsonArray ids =
                 QJsonDocument::fromJson(call(sheetBody, "registeredChannelIds").toString().toUtf8())
                     .array();
-            for (const QJsonValue &id : ids) channelIds << id.toString();
+            for (const auto &id : ids) channelIds << id.toString();
         }
         qDebug().noquote() << "  [V] channelReady=" << (sheetBody != nullptr)
                            << "ids=" << channelIds;
@@ -1014,12 +1013,10 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest) {
             };
             // 菜单里能按 label 找到一项（text 是 MenuItem、label 是 ActionButton）
             auto offersLabel = [&](QObject *menu, const QString &label) {
-                for (QObject *item : menu->children()) {
-                    if (item->property("text").toString() == label ||
-                        item->property("label").toString() == label)
-                        return true;
-                }
-                return false;
+                return std::ranges::any_of(menu->children(), [&](QObject *item) {
+                    return item->property("text").toString() == label ||
+                           item->property("label").toString() == label;
+                });
             };
             // 每处至少要有一个实例；页签条那处每个页签组各有一份，都要有。
             // 逐 kind 覆盖：Pi harness 与 thinking 一样三处缺一不可
@@ -1077,9 +1074,8 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest) {
         const bool loginEnvApplied =
             [&stubEnvLines, &zdir] {
                 const QString prefix = QStringLiteral("[stub-env] PATH=%1/fixture-bin:").arg(zdir);
-                for (const QString &line : stubEnvLines)
-                    if (line.startsWith(prefix)) return true;
-                return false;
+                return std::ranges::any_of(
+                    stubEnvLines, [&](const QString &line) { return line.startsWith(prefix); });
             }() &&
             envLine(QStringLiteral("http_proxy=http://fixture-proxy:3128")) &&
             envLine(QStringLiteral("ALL_PROXY=socks5://fixture-all-proxy:1080")) &&
@@ -1318,7 +1314,7 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest) {
         } else {
             // 关闭 sheet：宿主向后端发 channel.close（此时进程在跑），桩应答 ok →
             // 频道 closed（ack 的回执）并从进程句柄注销
-            const QString sidBeforeClose = piSid;
+            const QString &sidBeforeClose = piSid;
             call(selfTest, "closeOnlySheet");
             const bool closedOk = waitUntil(
                 [&] { return rec.closed() && process->findChannel(sidBeforeClose) == nullptr; });
@@ -1663,13 +1659,13 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest) {
             // Pi 1.5.0 的常规消息落盘不发 entry_appended（只对特殊条目发出）：
             // 一轮里不得出现任何 entry_appended
             bool noEntryAppended = true;
-            for (int i = 0; i < run.size(); i++) {
-                const QString t = run.at(i).value("type").toString();
+            for (const auto &i : run) {
+                const QString t = i.value("type").toString();
                 if (t == QLatin1String("response")) continue;
                 types.append(t);
                 if (t == QLatin1String("entry_appended")) noEntryAppended = false;
                 if (t == QLatin1String("message_update")) {
-                    const QJsonObject ev = run.at(i).value("assistantMessageEvent").toObject();
+                    const QJsonObject ev = i.value("assistantMessageEvent").toObject();
                     if (ev.value("type").toString() == QLatin1String("text_delta"))
                         deltas += ev.value("delta").toString();
                 }
@@ -2471,7 +2467,7 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest) {
                         const QJsonObject message = o.value("message").toObject();
                         if (message.value("role").toString() != QLatin1String("user")) continue;
                         const QJsonArray blocks = message.value("content").toArray();
-                        for (const QJsonValue &block : blocks) {
+                        for (const auto &block : blocks) {
                             const QJsonObject b = block.toObject();
                             if (b.value("type").toString() != QLatin1String("image")) continue;
                             echoedImages += 1;
@@ -2970,13 +2966,11 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest) {
                                                  .toObject()
                                                  .value("todos")
                                                  .toArray();
-                    for (const QJsonValue &item : todos) {
-                        if (item.toObject().value("title").toString() ==
-                                QString::fromUtf8("面板加的一步") &&
-                            item.toObject().value("origin").toString() == QLatin1String("user"))
-                            return true;
-                    }
-                    return false;
+                    return std::ranges::any_of(todos, [](const auto &item) {
+                        const QJsonObject obj = item.toObject();
+                        return obj.value("title").toString() == QString::fromUtf8("面板加的一步") &&
+                               obj.value("origin").toString() == QLatin1String("user");
+                    });
                 },
                 0, 10000);
             const bool addItemShown = waitUntil(
@@ -3010,12 +3004,11 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest) {
                                                  .toObject()
                                                  .value("todos")
                                                  .toArray();
-                    for (const QJsonValue &item : todos) {
-                        if (item.toObject().value("id").toString() == QLatin1String("t-2") &&
-                            item.toObject().value("status").toString() == QLatin1String("done"))
-                            return true;
-                    }
-                    return false;
+                    return std::ranges::any_of(todos, [](const auto &item) {
+                        const QJsonObject obj = item.toObject();
+                        return obj.value("id").toString() == QLatin1String("t-2") &&
+                               obj.value("status").toString() == QLatin1String("done");
+                    });
                 },
                 0, 10000);
             const bool toggleRepainted = waitUntil(
@@ -3139,14 +3132,13 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest) {
                         return false;
                     const QJsonArray entries =
                         o.value("data").toObject().value("entries").toArray();
-                    for (const QJsonValue &v : entries) {
+                    return std::ranges::any_of(entries, [](const auto &v) {
                         const QJsonObject e = v.toObject();
-                        if (e.value("customType").toString() == QLatin1String("zu.session_title") &&
-                            e.value("data").toObject().value("source").toString() ==
-                                QLatin1String("custom"))
-                            return true;
-                    }
-                    return false;
+                        return e.value("customType").toString() ==
+                                   QLatin1String("zu.session_title") &&
+                               e.value("data").toObject().value("source").toString() ==
+                                   QLatin1String("custom");
+                    });
                 },
                 0, 15000);
             const bool titleSurvived = waitUntil(
@@ -4223,20 +4215,20 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest) {
                         int okCount = 0;
                         bool hasFirst = false;
                         bool hasSecond = false;
-                        for (int i = beforeRunAdd; i < rec.papers().size(); i++) {
+                        for (int i = beforeRunAdd; i < rec.papers().size(); i += 1) {
                             const QJsonObject o = rec.papers().at(i);
                             if (o.value("type").toString() != QLatin1String("response") ||
                                 o.value("command").toString() != QLatin1String("_zu/todos/write") ||
                                 !o.value("success").toBool())
                                 continue;
-                            okCount++;
+                            okCount += 1;
                             const QJsonArray todos = o.value("data")
                                                          .toObject()
                                                          .value("plan")
                                                          .toObject()
                                                          .value("todos")
                                                          .toArray();
-                            for (const QJsonValue &item : todos) {
+                            for (const auto &item : todos) {
                                 const QString title = item.toObject().value("title").toString();
                                 if (title == QString::fromUtf8("面板给子代理加的一步"))
                                     hasFirst = true;

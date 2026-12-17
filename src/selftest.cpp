@@ -267,7 +267,8 @@ int run(QQmlApplicationEngine *engine) {
     // 持有到进程退出（issues-1209 issue_5；锁不在此处，免得建窗后才串行化）。
     QQuickWindow *window = nullptr;
     for (QObject *root : engine->rootObjects()) {
-        if ((window = qobject_cast<QQuickWindow *>(root))) break;
+        window = qobject_cast<QQuickWindow *>(root);
+        if (window) break;
     }
     QQuickItem *selfTest = findRootItem(engine, "selfTest");
     if (!window || !selfTest) {
@@ -292,9 +293,8 @@ int run(QQmlApplicationEngine *engine) {
                                   "（threaded render loop 才有被测面）；真实屏下"
                                   " STEER_SELFTEST_SCINTILLA_SPLIT_FUZZ=1 直跑本组";
             return 0;  // 五轮评审 minor1：SKIP 即早退，不落穿跑全量默认组
-        } else {
-            return runScintillaFuzz(window, selfTest, canvas);
         }
+        return runScintillaFuzz(window, selfTest, canvas);
     }
     if (qEnvironmentVariableIsSet("STEER_SELFTEST_THINKING_APPROVAL"))
         return runThinkingApproval(window, selfTest);

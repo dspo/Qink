@@ -47,11 +47,12 @@ public:
     static void Resume(
         std::uint64_t id);  // 任意线程；在飞则 curl_easy_pause(CONT)；已完成/已析构忽略
 
+    CurlLoop(const CurlLoop &) = delete;
+    CurlLoop &operator=(const CurlLoop &) = delete;
+
 private:
     CurlLoop();
     ~CurlLoop();
-    CurlLoop(const CurlLoop &) = delete;
-    CurlLoop &operator=(const CurlLoop &) = delete;
     [[nodiscard]] static CurlLoop *Alive();  // 存活实例指针；未构造则构造；已析构返回 nullptr
 
     struct Command {

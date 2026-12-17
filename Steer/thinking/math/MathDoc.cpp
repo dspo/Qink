@@ -115,11 +115,10 @@ void MathDoc::setFontPixels(double pixels) {
 QUrl MathDoc::renderItemUrl() const {
     // 主应用模块落在 /qt/qml/Steer/thinking/...；bench 副本模块（同 URI
     // 双目标）的 QML_FILES 保留源相对路径，多一层 Steer/——两种布局探测兼容
-    const QUrl mainLayout(QStringLiteral("qrc:///qt/qml/Steer/thinking/math/MathRenderItem.qml"));
+    QUrl mainLayout(QStringLiteral("qrc:///qt/qml/Steer/thinking/math/MathRenderItem.qml"));
     if (QFile::exists(QStringLiteral(":/qt/qml/Steer/thinking/math/MathRenderItem.qml")))
         return mainLayout;
-    const QUrl benchLayout(
-        QStringLiteral("qrc:///qt/qml/Steer/Steer/thinking/math/MathRenderItem.qml"));
+    QUrl benchLayout(QStringLiteral("qrc:///qt/qml/Steer/Steer/thinking/math/MathRenderItem.qml"));
     if (QFile::exists(QStringLiteral(":/qt/qml/Steer/Steer/thinking/math/MathRenderItem.qml")))
         return benchLayout;
     return mainLayout;
@@ -400,7 +399,7 @@ void MathDoc::buildProbe(QQuickTextDocument *textDocument) {
     if (textDocument) buildProbeDoc(textDocument->textDocument());
 }
 
-QString MathDoc::selectionMarkdown(QQuickTextDocument *textDocument, int start, int end) {
+QString MathDoc::selectionMarkdown(QQuickTextDocument *textDocument, int start, int end) const {
     if (!textDocument) return {};
     return selectionMarkdownDoc(textDocument->textDocument(), start, end);
 }
@@ -413,7 +412,7 @@ void MathDoc::cutSelection(QQuickTextDocument *textDocument, int start, int end)
     if (textDocument) cutSelectionDoc(textDocument->textDocument(), start, end);
 }
 
-int MathDoc::objectCount(QQuickTextDocument *textDocument) {
+int MathDoc::objectCount(QQuickTextDocument *textDocument) const {
     if (!textDocument) return -1;
     return objectCountDoc(textDocument->textDocument());
 }

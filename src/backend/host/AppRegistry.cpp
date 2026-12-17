@@ -5,6 +5,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSet>
+#include <algorithm>
 #include <cmath>
 
 #include "boundary/qt_ownership.h"
@@ -35,10 +36,7 @@ bool optionalString(const QJsonValue &v) { return v.isUndefined() || v.isString(
 bool optionalStringArray(const QJsonValue &v) {
     if (v.isUndefined()) return true;
     if (!v.isArray()) return false;
-    for (const auto &e : v.toArray()) {
-        if (!e.isString()) return false;
-    }
-    return true;
+    return std::ranges::all_of(v.toArray(), [](const auto &e) { return e.isString(); });
 }
 
 // sidecar 旁件声明（随包 wasm / 技能目录，相对 distDir）：缺省合法；present 必须是对象，
@@ -325,10 +323,11 @@ QObject *AppRegistry::create(QQmlEngine *qmlEngine, QJSEngine *jsEngine) {
     return steer::boundary::qt::createQt<AppRegistry>();
 }
 
-AppRegistry::AppRegistry(QObject *parent) : QObject(parent) {
+AppRegistry::AppRegistry(QObject *parent)
+    : QObject(parent), m_devMenu(qEnvironmentVariableIntValue("STEER_DEV_MENU") == 1) {
     // 开发态入口的门：只在 STEER_DEV_MENU=1 时开（与 STEER_PI_NO_LOGIN_ENV=1 同款
     // 「=1 才算」语义，误设为空串/其他值不生效）。release 用户不会设它，菜单不现
-    m_devMenu = qEnvironmentVariableIntValue("STEER_DEV_MENU") == 1;
+
     // 「:/前缀/路径」形态最稳（qrc:/// 在个别线程/时机探测失败过，
     // MermaidService::readQrcText 同款纪律）：同一份 qrc 资源
     QFile f(QStringLiteral(":/steer/apps/manifests.json"));
@@ -424,7 +423,7 @@ QVariantList devSurfaces(const ManifestData &data) {
     for (const QVariant &entry : data.apps) {
         const QVariantMap app = entry.toMap();
         const QVariantMap runtime = app.value(QStringLiteral("runtime")).toMap();
-        if (runtime.value(QStringLiteral("devOnly")).toBool() != true) continue;
+        if (!runtime.value(QStringLiteral("devOnly")).toBool()) continue;
         const QString appId = app.value(QStringLiteral("id")).toString();
         for (const QVariant &s : app.value(QStringLiteral("surfaces")).toList()) {
             const QVariantMap surface = s.toMap();

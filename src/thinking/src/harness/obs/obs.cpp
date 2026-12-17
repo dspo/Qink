@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <format>
 #include <random>
+#include <ranges>
 #include <utility>
 
 namespace harness::obs {
@@ -195,11 +196,11 @@ bool Tracer::end_span(std::string_view span_id, Attributes attributes, std::stri
 
 void Tracer::end_open_spans(std::string status) {
     const int64_t now = UnixMillis();
-    for (auto it = spans_.rbegin(); it != spans_.rend(); ++it) {
-        if (it->ended) continue;
-        it->ended = true;
-        it->end_ms = std::max(now, it->start_ms);
-        it->status = status.empty() ? "unset" : status;
+    for (auto &span : std::views::reverse(spans_)) {
+        if (span.ended) continue;
+        span.ended = true;
+        span.end_ms = std::max(now, span.start_ms);
+        span.status = status.empty() ? "unset" : status;
     }
     stack_.clear();
 }

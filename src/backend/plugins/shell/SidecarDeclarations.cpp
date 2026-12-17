@@ -4,6 +4,7 @@
 #include <QMetaType>
 #include <QSet>
 #include <QVariantMap>
+#include <algorithm>
 #include <cmath>
 
 namespace steer::plugin {
@@ -24,10 +25,7 @@ bool isStringList(const QVariant &v) {
     if (!v.isValid()) return false;
     if (v.metaType().id() == QMetaType::QStringList) return true;
     if (v.metaType().id() != QMetaType::QVariantList) return false;
-    for (const QVariant &e : v.toList()) {
-        if (!isString(e)) return false;
-    }
-    return true;
+    return std::ranges::all_of(v.toList(), [](const QVariant &e) { return isString(e); });
 }
 
 // 整数值：JSON 数字一律 double，整数值才合法（schema 的 Type.Integer）；C++

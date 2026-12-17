@@ -35,13 +35,14 @@ QString base64(const QByteArray &bytes) { return QString::fromLatin1(bytes.toBas
 
 QString utf16leBase64(const QString &s) {
     std::vector<uint8_t> bytes;
-    bytes.reserve(size_t(s.size()) * 2);
+    bytes.reserve(static_cast<size_t>(s.size()) * 2);
     for (const QChar &c : s) {
         const ushort u = c.unicode();
-        bytes.push_back(uint8_t(u & 0xFF));
-        bytes.push_back(uint8_t((u >> 8) & 0xFF));
+        bytes.push_back(static_cast<uint8_t>(u & 0xFF));
+        bytes.push_back(static_cast<uint8_t>((u >> 8) & 0xFF));
     }
-    return base64(QByteArray(steer::boundary::ffi::charsOf(bytes.data()), qsizetype(bytes.size())));
+    return base64(QByteArray(steer::boundary::ffi::charsOf(bytes.data()),
+                             static_cast<qsizetype>(bytes.size())));
 }
 
 QString settingsPath() {
@@ -115,7 +116,7 @@ const std::vector<Shell> &allShells() {
 
 std::optional<QString> scriptFile(const QString &dir) {
     if (dir.isEmpty()) return std::nullopt;
-    const QString filePath = QDir(dir).filePath(QStringLiteral("bash.sh"));
+    QString filePath = QDir(dir).filePath(QStringLiteral("bash.sh"));
     QString body = QString::fromUtf8(kBashScript);
     body.remove(QLatin1Char('\r'));
     QFile existing(filePath);
@@ -215,10 +216,8 @@ bool isConfigured(const QString &marksJsonPath, Shell shell) {
     if (!terminal.isObject()) return false;
     const QJsonValue marks = terminal.toObject().value(QStringLiteral("marks"));
     if (!marks.isArray()) return false;
-    for (const QJsonValue &v : marks.toArray()) {
-        if (v.isString() && v.toString() == id(shell)) return true;
-    }
-    return false;
+    return std::ranges::any_of(
+        marks.toArray(), [&](const auto &v) { return v.isString() && v.toString() == id(shell); });
 }
 
 std::vector<Shell> configuredMarks() {

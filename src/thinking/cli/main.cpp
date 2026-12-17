@@ -3,6 +3,7 @@
 // pi 格式会话的落盘/恢复/枚举由 business/session*.js 在 JS 层实现；CLI 只装配 __config
 // 并运行脚本，业务脚本经 engine:runtime.print 写 raw JSON 到 stdout（CLI 直接转发）。
 // LLM 配置经环境变量：ANTHROPIC_BASE_URL / ANTHROPIC_API_KEY / ANTHROPIC_MODEL。
+#include <charconv>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -35,10 +36,13 @@ static bool HasFlag(int argc, char **argv, const std::string &name) {
 // 缺省/0 保持单 Worker 内联（默认路径）。
 static std::unique_ptr<Engine> MakeEngine(int argc, char **argv) {
     const std::string v = Option(argc, argv, "--workers", Env("HARNESS_WORKERS", "0"));
-    const int n = std::atoi(v.c_str());
-    if (n <= 0) return std::make_unique<Engine>();
+    int n = 0;
+    const auto *begin = v.data();
+    const auto *end = begin + v.size();
+    const auto [ptr, ec] = std::from_chars(begin, end, n);
+    if (ec != std::errc{} || ptr != end || n <= 0) return std::make_unique<Engine>();
     return std::make_unique<Engine>(
-        harness::EngineOptions{.worker_count = static_cast<unsigned>(n)});
+        harness::EngineOptions{.worker_count = static_cast<unsigned>(n), .entry_path = {}});
 }
 
 static void PrintEvents(const harness::RunResult &r) {
@@ -179,10 +183,10 @@ int main(int argc, char **argv) {
             }
         }
         // 访问模式 flags（M8-b）：--config 显式给的键优先，其次 flag/env，缺省 Full Access。
-        if (config.find("accessMode") == config.end())
+        if (!config.contains("accessMode"))
             config["accessMode"] =
                 Option(argc, argv, "--access-mode", Env("HARNESS_ACCESS_MODE", ""));
-        if (config.find("writableRoots") == config.end())
+        if (!config.contains("writableRoots"))
             config["writableRoots"] =
                 Option(argc, argv, "--writable-roots", Env("HARNESS_WRITABLE_ROOTS", ""));
         auto e = MakeEngine(argc, argv);

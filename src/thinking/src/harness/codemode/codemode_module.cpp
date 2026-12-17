@@ -41,7 +41,7 @@ namespace {
 // StackOverflow —— 前提是物理栈装得下整个预算。默认 std::thread 栈太小（macOS
 // 512KiB）：JS 深递归会在护栏触发前耗尽物理栈（进程崩溃，ASan 下必现）。
 // 此处显式 4MiB，物理栈装得下整个预算。
-inline constexpr std::size_t kVmThreadStackBytes = 4 * 1024 * 1024;
+inline constexpr std::size_t kVmThreadStackBytes = std::size_t{4} * 1024 * 1024;
 
 // RAII pthread（可指定栈大小的 std::thread 替身）：析构兜底 join，杜绝泄漏/悬垂。
 // F 一次性任务经堆上 trampoline 接管（unique_ptr 持有，跑完即释）。
@@ -192,10 +192,12 @@ JSValue BuildResult(JSContext *ctx, const codemode::ExecResult &r) {
         JS_SetPropertyStr(ctx, c, "status",
                           JS_NewString(ctx, codemode::CallStatusName(r.calls[i].status)));
         JS_SetPropertyStr(ctx, c, "durationMs", JS_NewFloat64(ctx, r.calls[i].duration_ms));
-        JS_SetPropertyStr(ctx, c, "error",
-                          r.calls[i].error ? JS_NewStringLen(ctx, r.calls[i].error->data(),
-                                                             r.calls[i].error->size())
-                                           : JS_NULL);
+        JSValue errorValue = JS_NULL;
+        const auto &call = r.calls[i];
+        if (call.error.has_value()) {
+            errorValue = JS_NewStringLen(ctx, call.error->data(), call.error->size());
+        }
+        JS_SetPropertyStr(ctx, c, "error", errorValue);
         JS_SetPropertyUint32(ctx, calls, static_cast<uint32_t>(i), c);
     }
     JS_SetPropertyStr(ctx, o, "calls", calls);

@@ -68,14 +68,15 @@ TerminalRowCache::Lookup TerminalRowCache::lookup(size_t slot, const TerminalRow
     }
 
     // Tier2：滚动位移命中（懒锁存 scrollDelta）
-    if (m_prevSlots.empty() == false) {
+    if (!m_prevSlots.empty()) {
         if (m_scrollDelta) {
-            const ptrdiff_t idx = ptrdiff_t(slot) + *m_scrollDelta;
-            if (idx >= 0 && size_t(idx) < m_prevSlots.size() && m_prevSlots[size_t(idx)] &&
-                m_prevSlots[size_t(idx)]->id == row.id &&
-                m_prevSlots[size_t(idx)]->contentHash == row.content_hash) {
+            const ptrdiff_t idx = static_cast<ptrdiff_t>(slot) + *m_scrollDelta;
+            if (idx >= 0 && static_cast<size_t>(idx) < m_prevSlots.size() &&
+                m_prevSlots[static_cast<size_t>(idx)] &&
+                m_prevSlots[static_cast<size_t>(idx)]->id == row.id &&
+                m_prevSlots[static_cast<size_t>(idx)]->contentHash == row.content_hash) {
                 out.tier = Tier::Tier2;
-                out.row = m_prevSlots[size_t(idx)];
+                out.row = m_prevSlots[static_cast<size_t>(idx)];
                 m_slots[slot] = out.row;
                 ++m_stats.tier2;
                 return out;
@@ -84,7 +85,7 @@ TerminalRowCache::Lookup TerminalRowCache::lookup(size_t slot, const TerminalRow
             for (size_t i = 0; i < m_prevSlots.size(); ++i) {
                 if (m_prevSlots[i] && m_prevSlots[i]->id == row.id &&
                     m_prevSlots[i]->contentHash == row.content_hash) {
-                    m_scrollDelta = ptrdiff_t(i) - ptrdiff_t(slot);
+                    m_scrollDelta = static_cast<ptrdiff_t>(i) - static_cast<ptrdiff_t>(slot);
                     out.tier = Tier::Tier2;
                     out.row = m_prevSlots[i];
                     m_slots[slot] = out.row;
@@ -209,8 +210,8 @@ size_t TerminalRowCache::estimatedBytes() const {
     size_t bytes = sizeof(*this);
     for (const auto &[key, row] : m_map) {
         if (row)
-            bytes +=
-                sizeof(CachedRow) + size_t(row->instances.size()) * sizeof(TerminalCellInstance);
+            bytes += sizeof(CachedRow) +
+                     static_cast<size_t>(row->instances.size()) * sizeof(TerminalCellInstance);
     }
     return bytes;
 }

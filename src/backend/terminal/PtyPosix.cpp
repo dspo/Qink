@@ -17,8 +17,10 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QStringList>
+#include <algorithm>
 #include <cerrno>
 #include <cstring>
+#include <utility>
 #include <vector>
 
 #if defined(__APPLE__)
@@ -103,7 +105,7 @@ QString procArgsCommandLine(pid_t pid) {
 // 拿不到（组长刚退出等竞态）返回空串，调用方按空闲上报
 QString foregroundCommandLine(pid_t pgid) {
 #if defined(__APPLE__)
-    const QString fromArgs = procArgsCommandLine(pgid);
+    QString fromArgs = procArgsCommandLine(pgid);
     if (!fromArgs.isEmpty()) return fromArgs;
     return {};
 #else
@@ -181,13 +183,13 @@ QString Pty::spawnProcess(const QString &shellPath, const QStringList &args, con
         ::close(master);
         return QStringLiteral("open slave 失败：%1").arg(QString::fromLocal8Bit(std::strerror(e)));
     }
-    struct termios tio;
+    struct termios tio{};
     if (::tcgetattr(slave, &tio) == 0) {
         tio.c_iflag |= IUTF8;     // 退格按 UTF-8 字素边界擦除（中文退格不半个字）
         tio.c_cc[VERASE] = 0x7f;  // 现代终端发 DEL，不是 0x08
         ::tcsetattr(slave, TCSANOW, &tio);
     }
-    struct winsize ws;
+    struct winsize ws{};
     std::memset(&ws, 0, sizeof(ws));
     ws.ws_col = static_cast<unsigned short>(cols);
     ws.ws_row = static_cast<unsigned short>(rows);
@@ -200,7 +202,7 @@ QString Pty::spawnProcess(const QString &shellPath, const QStringList &args, con
     for (const QString &a : args) argvStorage.push_back(a.toUtf8());
     std::vector<char *> argv;
     argv.reserve(argvStorage.size() + 1);
-    for (const QByteArray &b : argvStorage) argv.push_back(const_cast<char *>(b.constData()));
+    for (QByteArray &b : argvStorage) argv.push_back(b.data());
     argv.push_back(nullptr);
 
     QList<QByteArray> envStorage;
@@ -208,8 +210,8 @@ QString Pty::spawnProcess(const QString &shellPath, const QStringList &args, con
     for (auto it = env.cbegin(); it != env.cend(); ++it)
         envStorage.append(it.key().toUtf8() + '=' + it.value().toString().toUtf8());
     std::vector<char *> envp;
-    envp.reserve(size_t(envStorage.size()) + 1);
-    for (const QByteArray &b : envStorage) envp.push_back(const_cast<char *>(b.constData()));
+    envp.reserve(static_cast<size_t>(envStorage.size()) + 1);
+    for (QByteArray &b : envStorage) envp.push_back(b.data());
     envp.push_back(nullptr);
 
     const QByteArray cwdUtf8 = cwd.toUtf8();
@@ -245,7 +247,7 @@ QString Pty::spawnProcess(const QString &shellPath, const QStringList &args, con
         ::close(ready[0]);
         ::close(execOk[0]);
         ::close(master);
-        sigset_t noSignals;
+        sigset_t noSignals{};
         sigemptyset(&noSignals);
         ::sigprocmask(SIG_SETMASK, &noSignals, nullptr);
         // SIG_IGN 穿越 execve 存活：全量恢复默认处置（对齐 posix_spawn
@@ -260,7 +262,7 @@ QString Pty::spawnProcess(const QString &shellPath, const QStringList &args, con
                 if (n < 0 && errno == EINTR) continue;
                 if (n <= 0) return;
                 buf += n;
-                left -= size_t(n);
+                left -= static_cast<size_t>(n);
             }
         };
         // 失败经 pipe 回传 errno：父进程据此发 failed（spawn 失败可见回归），
@@ -310,16 +312,16 @@ QString Pty::spawnProcess(const QString &shellPath, const QStringList &args, con
     // 子进程失败（setsid/open/execve）回传 errno → 走 failed 透传
     int status = 0;
     ssize_t got = 0;
-    while (got < ssize_t(sizeof(status))) {
+    while (std::cmp_less(got, sizeof(status))) {
         const ssize_t n = ::read(ready[0], steer::boundary::ffi::mutableCharsOf(&status) + got,
-                                 sizeof(status) - size_t(got));
+                                 sizeof(status) - static_cast<size_t>(got));
         if (n < 0 && errno == EINTR) continue;
         if (n <= 0) break;  // 子进程早夭：按 exited 收尸路径处理
         got += n;
     }
     ::close(ready[0]);
     ::close(slave);
-    if (got == ssize_t(sizeof(status)) && status != 0) {
+    if (std::cmp_equal(got, sizeof(status)) && status != 0) {
         ::close(execOk[0]);
         ::close(master);
         ::waitpid(pid, nullptr, 0);  // 子进程已 _exit：收尸，不留僵尸
@@ -329,15 +331,15 @@ QString Pty::spawnProcess(const QString &shellPath, const QStringList &args, con
     // exec 结局：EOF=成功；读到 errno=execve 失败（壳路径不存在等）→ failed 透传
     int execErr = 0;
     got = 0;
-    while (got < ssize_t(sizeof(execErr))) {
+    while (std::cmp_less(got, sizeof(execErr))) {
         const ssize_t n = ::read(execOk[0], steer::boundary::ffi::mutableCharsOf(&execErr) + got,
-                                 sizeof(execErr) - size_t(got));
+                                 sizeof(execErr) - static_cast<size_t>(got));
         if (n < 0 && errno == EINTR) continue;
         if (n <= 0) break;
         got += n;
     }
     ::close(execOk[0]);
-    if (got == ssize_t(sizeof(execErr)) && execErr != 0) {
+    if (std::cmp_equal(got, sizeof(execErr)) && execErr != 0) {
         ::close(master);
         ::waitpid(pid, nullptr, 0);  // 子进程已 _exit：收尸，不留僵尸
         return QStringLiteral("spawn 失败（exec=\"%1\"）：%2")
@@ -407,11 +409,11 @@ QString Pty::spawnProcess(const QString &shellPath, const QStringList &args, con
     return {};
 }
 
-bool Pty::writePlatform(const QByteArray &data) {
+bool Pty::writePlatform(const QByteArray &data) const {
     const char *p = data.constData();
     qint64 left = data.size();
     while (left > 0) {
-        const ssize_t n = ::write(m_masterFd, p, size_t(qMin<qint64>(left, 1 << 20)));
+        const ssize_t n = ::write(m_masterFd, p, static_cast<size_t>(qMin<qint64>(left, 1 << 20)));
         if (n < 0) {
             if (errno == EINTR) continue;
             return false;  // EIO 等：对端已关，丢就丢了
@@ -422,8 +424,8 @@ bool Pty::writePlatform(const QByteArray &data) {
     return true;
 }
 
-void Pty::resizePlatform(int cols, int rows) {
-    struct winsize ws;
+void Pty::resizePlatform(int cols, int rows) const {
+    struct winsize ws{};
     std::memset(&ws, 0, sizeof(ws));
     ws.ws_col = static_cast<unsigned short>(cols);
     ws.ws_row = static_cast<unsigned short>(rows);
@@ -446,7 +448,7 @@ void Pty::readerLoop() {
     char buf[65536];
     for (;;) {
         if (m_stop.load(std::memory_order_relaxed)) break;
-        struct pollfd pfd;
+        struct pollfd pfd{};
         pfd.fd = m_masterFd;
         pfd.events = POLLIN;
         pfd.revents = 0;
@@ -459,7 +461,7 @@ void Pty::readerLoop() {
         if (!(pfd.revents & (POLLIN | POLLHUP | POLLERR))) continue;
         const ssize_t n = ::read(m_masterFd, buf, sizeof(buf));
         if (n > 0) {
-            appendOutput(buf, qint64(n));
+            appendOutput(buf, static_cast<qint64>(n));
             continue;
         }
         if (n == 0) break;  // EOF
@@ -482,7 +484,7 @@ void Pty::reapAndPostExit() {
         }
         if (r < 0 && errno == ECHILD) break;  // 已被收走（防御；正常只有一份收尸者）
         if (m_stop.load(std::memory_order_relaxed)) break;
-        struct timespec ts = {0, 10 * 1000 * 1000};  // 10ms
+        struct timespec ts = {0, 10L * 1000 * 1000};  // 10ms
         ::nanosleep(&ts, nullptr);
     }
     if (!reaped) return;
@@ -499,7 +501,7 @@ void Pty::reapAndPostExit() {
 // 终止升级链（§4.4 Unix）：0=SIGHUP 会话首进程；1=组 SIGTERM；
 // 2=组 SIGKILL。setsid 后子进程自成进程组，-pid 一并覆盖孙进程；
 // 脱离进程组的 daemon 化孙进程杀不到——§4.5 平台不对称显式决策，接受。
-void Pty::escalate(int stage) {
+void Pty::escalate(int stage) const {
     if (m_pid <= 0) return;
     const pid_t pid = static_cast<pid_t>(m_pid);
     if (stage <= 0) {
@@ -531,7 +533,7 @@ void Pty::closeMaster() {
 void Pty::pollForegroundCommand() {
     if (!m_running || m_masterFd < 0) return;
     pid_t fg = ::tcgetpgrp(m_masterFd);
-    if (fg < 0) fg = 0;  // 对端已关等：按空闲
+    fg = std::max(fg, 0);  // 对端已关等：按空闲
     QString name;
     if (fg > 0 && fg != static_cast<pid_t>(m_pid)) name = foregroundCommandLine(fg);
     if (name == m_foregroundCommand) return;
@@ -545,7 +547,7 @@ void Pty::shutdownSync() {
     {
         // 停旗要在锁内置位再唤醒：读线程可能正睡在「缓冲超软上限」的条件
         // 变量上（appendOutput），锁内握手避免唤醒丢失，join 不能等睡着的人
-        std::lock_guard<std::mutex> lock(m_mutex);
+        std::scoped_lock lock(m_mutex);
         m_stop.store(true);
     }
     m_spaceCondition.notify_all();
@@ -559,7 +561,7 @@ void Pty::shutdownSync() {
             const pid_t r = ::waitpid(pid, &status, WNOHANG);
             reaped = (r == pid) || (r < 0 && errno == ECHILD);
             if (!reaped) {
-                struct timespec ts = {0, 10 * 1000 * 1000};
+                struct timespec ts = {0, 10L * 1000 * 1000};
                 ::nanosleep(&ts, nullptr);
             }
         }
@@ -569,7 +571,7 @@ void Pty::shutdownSync() {
                 const pid_t r = ::waitpid(pid, &status, WNOHANG);
                 reaped = (r == pid) || (r < 0 && errno == ECHILD);
                 if (!reaped) {
-                    struct timespec ts = {0, 10 * 1000 * 1000};
+                    struct timespec ts = {0, 10L * 1000 * 1000};
                     ::nanosleep(&ts, nullptr);
                 }
             }

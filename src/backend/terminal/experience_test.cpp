@@ -18,6 +18,7 @@
 #include <QVariantMap>
 #include <cstdio>
 #include <functional>
+#include <utility>
 #include <vector>
 
 #include "TerminalSession.h"
@@ -54,7 +55,7 @@ bool waitUntil(Pred pred, int timeoutMs = 3000) {
 
 class Runner : public QObject {
 public:
-    explicit Runner(const QVariantMap &env, const QString &cwd) : m_env(env), m_cwd(cwd) {
+    explicit Runner(QVariantMap env, QString cwd) : m_env(std::move(env)), m_cwd(std::move(cwd)) {
         m_phases = {
             std::function<void()>([this] { phaseThemeFollow(); }),
             [this] { phaseCopyOnSelect(); },
@@ -96,8 +97,9 @@ private:
 
     void runNext() {
         if (m_index >= m_phases.size()) {
-            std::fprintf(stdout, "RESULT: %d/%d PASS\n", int(m_phases.size()) - failures,
-                         int(m_phases.size()));
+            std::fprintf(stdout, "RESULT: %d/%d PASS\n",
+                         static_cast<int>(m_phases.size()) - failures,
+                         static_cast<int>(m_phases.size()));
             std::fflush(stdout);
             QCoreApplication::exit(failures == 0 ? 0 : 1);
             return;
@@ -197,8 +199,8 @@ private:
             QClipboard *clipboard = QGuiApplication::clipboard();
             clipboard->setText(QString());
 
-            s->selectionPress(0, 0, qint64(1000), QPointF(0, 0));
-            s->selectionDrag(5, 0, qint64(1100), QPointF(55, 5), 800, 240);
+            s->selectionPress(0, 0, static_cast<qint64>(1000), QPointF(0, 0));
+            s->selectionDrag(5, 0, static_cast<qint64>(1100), QPointF(55, 5), 800, 240);
             s->selectionRelease(5, 0);
             waitUntil([&] { return clipboard->text() == QStringLiteral("hello"); }, 1500);
             const QString dragged = clipboard->text();
@@ -284,6 +286,6 @@ int main(int argc, char *argv[]) {
         std::fflush(stdout);
         QCoreApplication::exit(1);
     });
-    return app.exec();
+    return QGuiApplication::exec();
 #endif
 }

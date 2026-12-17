@@ -73,9 +73,9 @@ std::optional<FindView> buildFindView(GhosttyTerminalRaw term, GhosttySearch sea
                 const uint32_t lastRow = std::min<uint32_t>(br, rows > 0 ? rows - 1 : 0);
                 for (uint32_t y = ar; y <= lastRow; ++y) {
                     FindHit hit;
-                    hit.row = uint16_t(y);
+                    hit.row = static_cast<uint16_t>(y);
                     hit.start = (y == ar) ? ac : 0;
-                    hit.end = (y == br) ? bc : uint16_t(cols > 0 ? cols - 1 : 0);
+                    hit.end = (y == br) ? bc : static_cast<uint16_t>(cols > 0 ? cols - 1 : 0);
                     hit.selected = isSelected;
                     view.hits.push_back(hit);
                 }

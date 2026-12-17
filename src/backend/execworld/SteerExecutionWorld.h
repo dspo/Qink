@@ -57,8 +57,8 @@ class SteerExecutionWorld final : public harness::ExecutionWorld {
 public:
     // root 与白名单根在入口处 canonicalize（weakly_canonical：不存在后缀也合法）。
     // root 不可为空路径——空 root 会放行一切。
-    SteerExecutionWorld(std::filesystem::path workspace_root,
-                        std::vector<std::filesystem::path> whitelist = {});
+    explicit SteerExecutionWorld(std::filesystem::path workspace_root,
+                                 std::vector<std::filesystem::path> whitelist = {});
 
     // 配置面（mutex 保护）：default root（路由策略第 3 条的兜底；单会话场景即会话
     // root）。传入路径在入口 canonicalize 后整体替换。

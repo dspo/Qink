@@ -6,7 +6,12 @@
 #include "harness/llm/anthropic.h"
 #include "harness/llm/sse_parser.h"
 
-using namespace harness::llm;
+using harness::llm::AnthropicAdapter;
+using harness::llm::SseFrame;
+using harness::llm::SseParser;
+using harness::llm::StreamEvent;
+using harness::llm::StreamEventType;
+using harness::llm::StreamEventTypeName;
 
 static int g_fail = 0;
 static void Check(bool cond, const char *name) {
@@ -240,15 +245,14 @@ int main() {
                    "\"Overloaded\"}}"},
                   &evs);
         Check(evs.size() == 1 && evs[0].errorType == "provider" &&
-                  evs[0].errorBody.find("overloaded_error") != std::string::npos,
+                  evs[0].errorBody.contains("overloaded_error"),
               "anthropic.error_type_provider");
         // errorBody 不受 includeRaw 门控：include_raw=false 时 raw 为空但 errorBody 仍在
         AnthropicAdapter a_noraw(false);
         std::vector<StreamEvent> nrevs;
         a_noraw.OnFrame({"error", "{\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\"}}"},
                         &nrevs);
-        Check(nrevs.size() == 1 &&
-                  nrevs[0].errorBody.find("rate_limit_error") != std::string::npos &&
+        Check(nrevs.size() == 1 && nrevs[0].errorBody.contains("rate_limit_error") &&
                   nrevs[0].raw.empty(),
               "anthropic.error_body_not_gated_by_include_raw");
         AnthropicAdapter b;

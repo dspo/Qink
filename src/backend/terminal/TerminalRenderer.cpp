@@ -9,6 +9,7 @@
 #include <QtQuick/QSGMaterialShader>
 #include <QtQuick/QSGTexture>
 #include <algorithm>
+#include <utility>
 
 #include "boundary/qt_ownership.h"
 #include "ui/TerminalRowCache.h"
@@ -33,7 +34,7 @@ const QSGGeometry::AttributeSet &cellAttributeSet() {
         QSGGeometry::Attribute::create(2, 4, QSGGeometry::FloatType, false),
         QSGGeometry::Attribute::create(3, 4, QSGGeometry::FloatType, false),
     };
-    static const QSGGeometry::AttributeSet kSet = {4, int(sizeof(CellVertex)), kAttrs};
+    static const QSGGeometry::AttributeSet kSet = {4, static_cast<int>(sizeof(CellVertex)), kAttrs};
     return kSet;
 }
 
@@ -216,13 +217,13 @@ void appendSolidQuads(QVector<TerminalCellInstance> *instances, const QVector<QR
                       const QColor &color, float padX = 0, float padY = 0) {
     for (const QRectF &quad : quads) {
         TerminalCellInstance inst;
-        inst.x = padX + float(quad.x());
-        inst.y = padY + float(quad.y());
-        inst.w = float(quad.width());
-        inst.h = float(quad.height());
-        inst.bg[0] = float(color.redF());
-        inst.bg[1] = float(color.greenF());
-        inst.bg[2] = float(color.blueF());
+        inst.x = padX + static_cast<float>(quad.x());
+        inst.y = padY + static_cast<float>(quad.y());
+        inst.w = static_cast<float>(quad.width());
+        inst.h = static_cast<float>(quad.height());
+        inst.bg[0] = color.redF();
+        inst.bg[1] = color.greenF();
+        inst.bg[2] = color.blueF();
         inst.bg[3] = 1.0f;
         instances->append(inst);
     }
@@ -243,14 +244,14 @@ QColor blendColor(const QColor &dst, const QColor &src, qreal alpha) {
 void appendRect(QVector<TerminalCellInstance> *instances, qreal x, qreal y, qreal w, qreal h,
                 const QColor &color) {
     TerminalCellInstance inst;
-    inst.x = float(x);
-    inst.y = float(y);
-    inst.w = float(w);
-    inst.h = float(h);
+    inst.x = static_cast<float>(x);
+    inst.y = static_cast<float>(y);
+    inst.w = static_cast<float>(w);
+    inst.h = static_cast<float>(h);
     inst.fg[3] = 0.0f;
-    inst.bg[0] = float(color.redF());
-    inst.bg[1] = float(color.greenF());
-    inst.bg[2] = float(color.blueF());
+    inst.bg[0] = color.redF();
+    inst.bg[1] = color.greenF();
+    inst.bg[2] = color.blueF();
     inst.bg[3] = 1.0f;
     instances->append(inst);
 }
@@ -470,8 +471,8 @@ static bool buildTerminalFrameImpl(const TerminalSnapshot &snap, GlyphAtlas *atl
     if (!atlas || !out || atlas->cellWidth() <= 0 || atlas->cellHeight() <= 0) return false;
 
     *out = TerminalFrameData();
-    out->cols = int(snap.cols);
-    out->rows = int(snap.rows);
+    out->cols = static_cast<int>(snap.cols);
+    out->rows = static_cast<int>(snap.rows);
     out->cellPx = QSize(atlas->cellWidth(), atlas->cellHeight());
     out->bgColor = rgbColor(snap.bg);
     out->fgColor = rgbColor(snap.fg);
@@ -499,12 +500,12 @@ static bool buildTerminalFrameImpl(const TerminalSnapshot &snap, GlyphAtlas *atl
     const bool drawCursor = out->cursor.visible && out->cursor.inViewport &&
                             options.cursorBlinkOn && !snap.cursor.password_input;
 
-    const float cw = float(atlas->cellWidth());
-    const float ch = float(atlas->cellHeight());
-    const float padX = float(options.paddingPx);
+    const float cw = static_cast<float>(atlas->cellWidth());
+    const float ch = static_cast<float>(atlas->cellHeight());
+    const float padX = static_cast<float>(options.paddingPx);
     const float padY = padX;
-    const float atlasW = float(atlas->atlasSize().width());
-    const float atlasH = float(atlas->atlasSize().height());
+    const float atlasW = static_cast<float>(atlas->atlasSize().width());
+    const float atlasH = static_cast<float>(atlas->atlasSize().height());
     const int cursorHeadX = out->cursor.wideTail ? out->cursor.x - 1 : out->cursor.x;
     const QColor selectionTint = out->fgColor;
     const qreal selectionAlpha = snap.selection_alpha;
@@ -517,35 +518,37 @@ static bool buildTerminalFrameImpl(const TerminalSnapshot &snap, GlyphAtlas *atl
             sk ^= v;
             sk *= 1099511628211ull;
         };
-        mix(uint64_t(atlas->cellWidth()));
-        mix(uint64_t(atlas->cellHeight()));
-        mix(uint64_t(qRound(atlas->devicePixelRatio() * 1000.0)));
+        mix(static_cast<uint64_t>(atlas->cellWidth()));
+        mix(static_cast<uint64_t>(atlas->cellHeight()));
+        mix(static_cast<uint64_t>(qRound(atlas->devicePixelRatio() * 1000.0)));
         mix(snap.cols);
         mix(snap.rows);
-        mix(uint64_t(qRound(options.paddingPx * 1000.0)));
-        mix(uint64_t(out->bgColor.rgba()));
-        mix(uint64_t(out->fgColor.rgba()));
-        mix(uint64_t(out->cursorColor.rgba()));
+        mix(static_cast<uint64_t>(qRound(options.paddingPx * 1000.0)));
+        mix(static_cast<uint64_t>(out->bgColor.rgba()));
+        mix(static_cast<uint64_t>(out->fgColor.rgba()));
+        mix(static_cast<uint64_t>(out->cursorColor.rgba()));
         sig.styleKey = sk;
         sig.familyTag = 0;
         sig.fontEpoch = atlas->epoch();
         sig.dark = qGray(out->bgColor.rgb()) < 128;
-        sig.selectionRgba[0] = float(selectionTint.redF());
-        sig.selectionRgba[1] = float(selectionTint.greenF());
-        sig.selectionRgba[2] = float(selectionTint.blueF());
-        sig.selectionRgba[3] = float(selectionAlpha);
+        sig.selectionRgba[0] = selectionTint.redF();
+        sig.selectionRgba[1] = selectionTint.greenF();
+        sig.selectionRgba[2] = selectionTint.blueF();
+        sig.selectionRgba[3] = static_cast<float>(selectionAlpha);
         sig.paletteGeneration = 0;
         rowCache->beginFrame(snap, snapshotGeneration, sig);
     }
 
     for (int row = 0; row < out->rows; ++row) {
-        if (size_t(row) >= snap.screen_rows.size() || !snap.screen_rows[size_t(row)]) continue;
-        const TerminalRow &trow = *snap.screen_rows[size_t(row)];
+        if (static_cast<size_t>(row) >= snap.screen_rows.size() ||
+            !snap.screen_rows[static_cast<size_t>(row)])
+            continue;
+        const TerminalRow &trow = *snap.screen_rows[static_cast<size_t>(row)];
         const bool cursorBlockRow = drawCursor && options.cursorFocused &&
                                     out->cursor.style == GHOSTTY_TERMINAL_CURSOR_STYLE_BLOCK &&
                                     row == out->cursor.y;
         if (cacheActive && !cursorBlockRow) {
-            auto hit = rowCache->lookup(size_t(row), trow);
+            auto hit = rowCache->lookup(static_cast<size_t>(row), trow);
             if (hit.row) {
                 out->instances += hit.row->instances;
                 continue;
@@ -558,25 +561,25 @@ static bool buildTerminalFrameImpl(const TerminalSnapshot &snap, GlyphAtlas *atl
         // 根本不进实例循环（旧渲染路径读全网格无此问题）。
         const RenderedCell blankCell{};
         for (int col = 0; col < out->cols; ++col) {
-            const bool inCells = size_t(col) < trow.cells.size();
+            const bool inCells = static_cast<size_t>(col) < trow.cells.size();
             const bool cursorCellCol =
                 drawCursor && out->cursor.style == GHOSTTY_TERMINAL_CURSOR_STYLE_BLOCK &&
                 options.cursorFocused && row == out->cursor.y &&
                 (col == cursorHeadX || (col == cursorHeadX + 1 && snap.cursor.wide_tail));
             if (!inCells && !cursorCellCol) break;  // 拖尾默认空白格不产实例（整幅背景已铺底）
-            const RenderedCell &cell = inCells ? trow.cells[size_t(col)] : blankCell;
+            const RenderedCell &cell = inCells ? trow.cells[static_cast<size_t>(col)] : blankCell;
             if (cell.flags.contains(CellFlags::WideSpacerTail)) continue;
             while (spanIdx < trow.bg_spans.size() &&
-                   trow.bg_spans[spanIdx].end_col <= uint16_t(col))
+                   trow.bg_spans[spanIdx].end_col <= static_cast<uint16_t>(col))
                 ++spanIdx;
             const BgSpan *span = nullptr;
             if (spanIdx < trow.bg_spans.size() &&
-                trow.bg_spans[spanIdx].start_col <= uint16_t(col) &&
-                trow.bg_spans[spanIdx].end_col > uint16_t(col))
+                trow.bg_spans[spanIdx].start_col <= static_cast<uint16_t>(col) &&
+                trow.bg_spans[spanIdx].end_col > static_cast<uint16_t>(col))
                 span = &trow.bg_spans[spanIdx];
 
-            const float px = padX + float(col) * cw;
-            const float py = padY + float(row) * ch;
+            const float px = padX + static_cast<float>(col) * cw;
+            const float py = padY + static_cast<float>(row) * ch;
             const bool isWide = cell.width >= 2 || cell.flags.contains(CellFlags::Wide);
             const bool cursorBlockCovered = cursorCellCol;
             const bool selected = cell.selected || (span && span->selected);
@@ -616,9 +619,9 @@ static bool buildTerminalFrameImpl(const TerminalSnapshot &snap, GlyphAtlas *atl
                         bgInst.w = (isWide ? 2.0f : 1.0f) * cw;
                         bgInst.h = ch;
                         bgInst.fg[3] = 0.0f;
-                        bgInst.bg[0] = float(bgColor.redF());
-                        bgInst.bg[1] = float(bgColor.greenF());
-                        bgInst.bg[2] = float(bgColor.blueF());
+                        bgInst.bg[0] = bgColor.redF();
+                        bgInst.bg[1] = bgColor.greenF();
+                        bgInst.bg[2] = bgColor.blueF();
                         bgInst.bg[3] = 1.0f;
                         out->instances.append(bgInst);
                     }
@@ -628,19 +631,19 @@ static bool buildTerminalFrameImpl(const TerminalSnapshot &snap, GlyphAtlas *atl
                     TerminalCellInstance inst;
                     inst.x = px;
                     inst.y = py;
-                    inst.w = float(slot.w);
+                    inst.w = static_cast<float>(slot.w);
                     inst.h = ch;
-                    inst.u0 = float(slot.x) / atlasW;
-                    inst.v0 = float(slot.y) / atlasH;
-                    inst.u1 = float(slot.x + slot.w) / atlasW;
-                    inst.v1 = float(slot.y + slot.h) / atlasH;
-                    inst.fg[0] = float(fgColor.redF());
-                    inst.fg[1] = float(fgColor.greenF());
-                    inst.fg[2] = float(fgColor.blueF());
+                    inst.u0 = static_cast<float>(slot.x) / atlasW;
+                    inst.v0 = static_cast<float>(slot.y) / atlasH;
+                    inst.u1 = static_cast<float>(slot.x + slot.w) / atlasW;
+                    inst.v1 = static_cast<float>(slot.y + slot.h) / atlasH;
+                    inst.fg[0] = fgColor.redF();
+                    inst.fg[1] = fgColor.greenF();
+                    inst.fg[2] = fgColor.blueF();
                     inst.fg[3] = fgAlpha;
-                    inst.bg[0] = float(bgColor.redF());
-                    inst.bg[1] = float(bgColor.greenF());
-                    inst.bg[2] = float(bgColor.blueF());
+                    inst.bg[0] = bgColor.redF();
+                    inst.bg[1] = bgColor.greenF();
+                    inst.bg[2] = bgColor.blueF();
                     inst.bg[3] = 1.0f;
                     out->instances.append(inst);
                 } else if (cp >= 0x2500 && cp <= 0x259F) {
@@ -663,14 +666,20 @@ static bool buildTerminalFrameImpl(const TerminalSnapshot &snap, GlyphAtlas *atl
                         appendRect(&out->instances, px, py + ch - lineH, cellW, lineH, lineColor);
                         break;
                     case UnderlineKind::Dotted:
-                        for (qreal dx = 0; dx < cellW; dx += lineH * 2.0)
+                        for (int i = 0;; ++i) {
+                            const qreal dx = i * lineH * 2.0;
+                            if (dx >= cellW) break;
                             appendRect(&out->instances, px + dx, py + ch - lineH * 1.5,
                                        qMin(lineH, cellW - dx), lineH, lineColor);
+                        }
                         break;
                     case UnderlineKind::Dashed:
-                        for (qreal dx = 0; dx < cellW; dx += lineH * 4.0)
+                        for (int i = 0;; ++i) {
+                            const qreal dx = i * lineH * 4.0;
+                            if (dx >= cellW) break;
                             appendRect(&out->instances, px + dx, py + ch - lineH * 1.5,
                                        qMin(lineH * 2.0, cellW - dx), lineH, lineColor);
+                        }
                         break;
                     case UnderlineKind::Curly: {
                         const int segs = 4;
@@ -696,7 +705,7 @@ static bool buildTerminalFrameImpl(const TerminalSnapshot &snap, GlyphAtlas *atl
             rowInstances.reserve(out->instances.size() - rowInstanceStart);
             for (qsizetype instIdx = rowInstanceStart; instIdx < out->instances.size(); ++instIdx)
                 rowInstances.append(out->instances[instIdx]);
-            rowCache->store(size_t(row), trow, std::move(rowInstances));
+            rowCache->store(static_cast<size_t>(row), trow, std::move(rowInstances));
         }
     }
     if (cacheActive) rowCache->endFrame();
@@ -705,12 +714,17 @@ static bool buildTerminalFrameImpl(const TerminalSnapshot &snap, GlyphAtlas *atl
     if (snap.find) {
         const QColor accent = options.findAccent;
         for (const FindHit &hit : snap.find->hits) {
-            if (hit.row >= out->rows) continue;
+            if (std::cmp_greater_equal(hit.row, out->rows)) continue;
             const qreal alpha = hit.selected ? 0.5 : 0.28;
             const QColor fill = blendColor(out->bgColor, accent, alpha);
-            const qreal x = padX + qreal(hit.start) * cw;
-            const qreal w = qreal(std::min<int>(int(hit.end) + 1, out->cols) - int(hit.start)) * cw;
-            if (w > 0) appendRect(&out->instances, x, padY + qreal(hit.row) * ch, w, ch, fill);
+            const qreal x = padX + static_cast<qreal>(hit.start) * cw;
+            const qreal w =
+                static_cast<qreal>(std::min<int>(static_cast<int>(hit.end) + 1, out->cols) -
+                                   static_cast<int>(hit.start)) *
+                cw;
+            if (w > 0)
+                appendRect(&out->instances, x, padY + static_cast<qreal>(hit.row) * ch, w, ch,
+                           fill);
         }
     }
 
@@ -719,8 +733,8 @@ static bool buildTerminalFrameImpl(const TerminalSnapshot &snap, GlyphAtlas *atl
         if (!options.cursorFocused ||
             out->cursor.style == GHOSTTY_TERMINAL_CURSOR_STYLE_BLOCK_HOLLOW) {
             const QColor outline = blendColor(out->bgColor, out->cursorColor, 0.75);
-            const qreal x = padX + qreal(cursorHeadX) * cw;
-            const qreal y = padY + qreal(out->cursor.y) * ch;
+            const qreal x = padX + static_cast<qreal>(cursorHeadX) * cw;
+            const qreal y = padY + static_cast<qreal>(out->cursor.y) * ch;
             const qreal w = (out->cursor.wideTail ? 2.0 : 1.0) * cw;
             const qreal th = 1.0;
             appendRect(&out->instances, x + 0.5, y + 0.5, w - 1.0, th, outline);
@@ -735,7 +749,7 @@ static bool buildTerminalFrameImpl(const TerminalSnapshot &snap, GlyphAtlas *atl
 
     // Marks 边距圆点（成功/失败/未知）
     for (const auto &[row, mark] : snap.marks) {
-        if (row >= out->rows) continue;
+        if (std::cmp_greater_equal(row, out->rows)) continue;
         QColor dot;
         if (mark.exit && *mark.exit == 0)
             dot = QColor(0x2e, 0x9e, 0x5b);
@@ -745,7 +759,7 @@ static bool buildTerminalFrameImpl(const TerminalSnapshot &snap, GlyphAtlas *atl
             dot = QColor(0x8b, 0x8b, 0x91);
         const qreal dotSize = 6.0;
         const qreal dx = std::max<qreal>(0.0, (padX - dotSize) / 2.0);
-        const qreal dy = padY + qreal(row) * ch + (ch - dotSize) / 2.0;
+        const qreal dy = padY + static_cast<qreal>(row) * ch + (ch - dotSize) / 2.0;
         appendRect(&out->instances, dx + 1.0, dy, dotSize - 2.0, 2.0, dot);
         appendRect(&out->instances, dx, dy + 2.0, dotSize, 2.0, dot);
         appendRect(&out->instances, dx + 1.0, dy + 4.0, dotSize - 2.0, 2.0, dot);
@@ -755,9 +769,9 @@ static bool buildTerminalFrameImpl(const TerminalSnapshot &snap, GlyphAtlas *atl
     for (const auto &link : options.hoverLinks) {
         if (link.row < 0 || link.row >= out->rows) continue;
         const QColor color = link.color.isValid() ? link.color : out->fgColor;
-        appendRect(&out->instances, padX + qreal(link.startCol) * cw,
-                   padY + qreal(link.row + 1) * ch - 2.0, qreal(link.endCol - link.startCol) * cw,
-                   1.0, color);
+        appendRect(&out->instances, padX + static_cast<qreal>(link.startCol) * cw,
+                   padY + static_cast<qreal>(link.row + 1) * ch - 2.0,
+                   static_cast<qreal>(link.endCol - link.startCol) * cw, 1.0, color);
     }
 
     // IME preedit overlay（含 caret）
@@ -770,13 +784,13 @@ static bool buildTerminalFrameImpl(const TerminalSnapshot &snap, GlyphAtlas *atl
         int py = options.preedit.cursorY;
         qsizetype i = 0;
         const QString &text = options.preedit.text;
-        qreal caretX = padX + qreal(px) * cw;
-        qreal caretY = padY + qreal(py) * ch;
+        qreal caretX = padX + static_cast<qreal>(px) * cw;
+        qreal caretY = padY + static_cast<qreal>(py) * ch;
         bool caretSet = false;
         while (i < text.size() && py < out->rows) {
             if (!caretSet && i >= options.preedit.cursorPos) {
-                caretX = padX + qreal(px) * cw;
-                caretY = padY + qreal(py) * ch;
+                caretX = padX + static_cast<qreal>(px) * cw;
+                caretY = padY + static_cast<qreal>(py) * ch;
                 caretSet = true;
             }
             bool wide = false;
@@ -788,27 +802,27 @@ static bool buildTerminalFrameImpl(const TerminalSnapshot &snap, GlyphAtlas *atl
                 ++py;
                 if (py >= out->rows) break;
             }
-            const float qx = padX + float(px) * cw;
-            const float qy = padY + float(py) * ch;
-            const float qCellsW = float(cells) * cw;
+            const float qx = padX + static_cast<float>(px) * cw;
+            const float qy = padY + static_cast<float>(py) * ch;
+            const float qCellsW = static_cast<float>(cells) * cw;
             appendRect(&out->instances, qx, qy, qCellsW, ch, eraseBg);
             const GlyphAtlas::Rect slot = atlas->glyph(cluster, false, false, wide);
             TerminalCellInstance glyphInst;
             glyphInst.x = qx;
             glyphInst.y = qy;
-            glyphInst.w = float(slot.w);
+            glyphInst.w = static_cast<float>(slot.w);
             glyphInst.h = ch;
-            glyphInst.u0 = float(slot.x) / atlasW;
-            glyphInst.v0 = float(slot.y) / atlasH;
-            glyphInst.u1 = float(slot.x + slot.w) / atlasW;
-            glyphInst.v1 = float(slot.y + slot.h) / atlasH;
-            glyphInst.fg[0] = float(inkFg.redF());
-            glyphInst.fg[1] = float(inkFg.greenF());
-            glyphInst.fg[2] = float(inkFg.blueF());
+            glyphInst.u0 = static_cast<float>(slot.x) / atlasW;
+            glyphInst.v0 = static_cast<float>(slot.y) / atlasH;
+            glyphInst.u1 = static_cast<float>(slot.x + slot.w) / atlasW;
+            glyphInst.v1 = static_cast<float>(slot.y + slot.h) / atlasH;
+            glyphInst.fg[0] = inkFg.redF();
+            glyphInst.fg[1] = inkFg.greenF();
+            glyphInst.fg[2] = inkFg.blueF();
             glyphInst.fg[3] = 1.0f;
-            glyphInst.bg[0] = float(eraseBg.redF());
-            glyphInst.bg[1] = float(eraseBg.greenF());
-            glyphInst.bg[2] = float(eraseBg.blueF());
+            glyphInst.bg[0] = eraseBg.redF();
+            glyphInst.bg[1] = eraseBg.greenF();
+            glyphInst.bg[2] = eraseBg.blueF();
             glyphInst.bg[3] = 1.0f;
             out->instances.append(glyphInst);
             appendRect(&out->instances, qx, qy + ch - underlineHeight, qCellsW, underlineHeight,
@@ -821,8 +835,8 @@ static bool buildTerminalFrameImpl(const TerminalSnapshot &snap, GlyphAtlas *atl
                 px = 0;
                 ++py;
             }
-            caretX = padX + qreal(px) * cw;
-            caretY = padY + qreal(py) * ch;
+            caretX = padX + static_cast<qreal>(px) * cw;
+            caretY = padY + static_cast<qreal>(py) * ch;
         }
         if (py < out->rows) appendRect(&out->instances, caretX, caretY, 1.0, ch, out->cursorColor);
     }
@@ -905,7 +919,7 @@ void TerminalFrameNode::buildCellGeometry(QSGGeometryNode *node,
                                           const QVector<TerminalCellInstance> &instances,
                                           float invDpr) {
     const qsizetype instanceCount = instances.size();
-    const int vertexCount = int(instanceCount) * 6;
+    const int vertexCount = static_cast<int>(instanceCount) * 6;
     QSGGeometry *geometry = node->geometry();
     if (!geometry || geometry->vertexCount() != vertexCount) {
         // 网格规模变化才重建（同一会话内实例数稳定，稳态零分配；QSGGeometry
@@ -954,7 +968,7 @@ void TerminalFrameNode::setFrame(const TerminalFrameData &frame, QQuickWindow *w
     syncAtlasTexture(window, atlasImage, atlasVersion);
 
     if (dpr <= 0.0) dpr = 1.0;
-    const float invDpr = float(1.0 / dpr);
+    const float invDpr = static_cast<float>(1.0 / dpr);
 
     // 整幅背景 quad（取代 QRhi 路径的 clear color，覆盖 item 全区含网格
     // 折算的零头）独立成节点；cells 进背景/字形两趟节点。背景必须独立成
@@ -962,11 +976,11 @@ void TerminalFrameNode::setFrame(const TerminalFrameData &frame, QQuickWindow *w
     // 后续 quad（合批渲染器的边界优化分支，本机 GL 实证）
     const QColor bgColor = frame.bgColor.isValid() ? frame.bgColor : QColor(0, 0, 0);
     TerminalCellInstance backdrop;
-    backdrop.w = float(itemPx.width() * dpr);
-    backdrop.h = float(itemPx.height() * dpr);
-    backdrop.bg[0] = float(bgColor.redF());
-    backdrop.bg[1] = float(bgColor.greenF());
-    backdrop.bg[2] = float(bgColor.blueF());
+    backdrop.w = static_cast<float>(itemPx.width() * dpr);
+    backdrop.h = static_cast<float>(itemPx.height() * dpr);
+    backdrop.bg[0] = bgColor.redF();
+    backdrop.bg[1] = bgColor.greenF();
+    backdrop.bg[2] = bgColor.blueF();
     backdrop.bg[3] = 1.0f;
     const QVector<TerminalCellInstance> backdropCells{backdrop};
     buildCellGeometry(m_backdropNode, backdropCells, invDpr);

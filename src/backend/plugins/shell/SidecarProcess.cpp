@@ -133,9 +133,9 @@ void SidecarProcess::setFilter(const QJSValue &filter) {
 QList<SidecarChannel *> SidecarProcess::liveChannels() {
     QList<SidecarChannel *> out;
     for (auto it = m_channels.begin(); it != m_channels.end();) {
-        if (it.value().isNull())
+        if (it.value().isNull()) {
             it = m_channels.erase(it);
-        else {
+        } else {
             out.append(it.value().data());
             ++it;
         }

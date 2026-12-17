@@ -60,16 +60,18 @@ int main() {
     Check(!world.Confine(outside + "/out.txt").has_value(), "sandbox.deny_confine_outside");
     {
         const auto r = world.ReadFile(outside + "/out.txt");
-        Check(!r && r.error().find("outside workspace") != std::string::npos,
-              "sandbox.deny_read_outside");
+        Check(!r && r.error().contains("outside workspace"), "sandbox.deny_read_outside");
     }
     Check(!world.WriteFile(outside + "/breach.txt", "x").has_value(), "sandbox.deny_write_outside");
     {
-        const auto r = world.Exec("pwd", {.cwd = outside});
-        Check(!r && r.error().find("outside workspace") != std::string::npos,
-              "sandbox.deny_exec_cwd_outside");
+        const auto r = world.Exec("pwd", {.cwd = outside, .writable_roots = {}, .abort_flag = {}});
+        Check(!r && r.error().contains("outside workspace"), "sandbox.deny_exec_cwd_outside");
     }
-    Check(!world.Exec("echo x", {.writable_roots = std::vector<std::string>{outside}}).has_value(),
+    Check(!world
+               .Exec("echo x", {.cwd = {},
+                                .writable_roots = std::vector<std::string>{outside},
+                                .abort_flag = {}})
+               .has_value(),
           "sandbox.deny_writable_roots_outside");
     {
         // 只读根：读族放行、写族拒绝（现状语义，full 档的对照基线）。
@@ -93,14 +95,16 @@ int main() {
     Check(world.CreateDir(outside + "/full-dir").has_value(), "full.allow_create_dir_outside");
     Check(world.AbsolutePath(outside + "/out.txt").has_value(), "full.allow_absolute_path_outside");
     {
-        const auto r = world.Exec("pwd", {.cwd = outside});
-        Check(r && r->exit_code == 0 &&
-                  r->out.find(fs::path(outside).filename().string()) != std::string::npos,
+        const auto r = world.Exec("pwd", {.cwd = outside, .writable_roots = {}, .abort_flag = {}});
+        Check(r && r->exit_code == 0 && r->out.contains(fs::path(outside).filename().string()),
               "full.allow_exec_cwd_outside");
     }
     // full：writable_roots 越界校验豁免（本层不再拒绝；OS 层 seatbelt 若可用照常
     // 应用——OS 权限仍为界。合法临时目录作 writable root，两种环境下 exec 均成功）。
-    Check(world.Exec("echo full-ok", {.writable_roots = std::vector<std::string>{outside}})
+    Check(world
+              .Exec("echo full-ok", {.cwd = {},
+                                     .writable_roots = std::vector<std::string>{outside},
+                                     .abort_flag = {}})
               .has_value(),
           "full.allow_writable_roots_outside");
     {
@@ -114,16 +118,19 @@ int main() {
     // ---- 3. full 模式只读根恒守（Pi 配置永不写；key/凭据面不受 accessMode 影响）----
     {
         const auto r = world.Confine(ro + "/auth.json");
-        Check(!r && r.error().find("read-only") != std::string::npos, "full.ro_confine_denied");
+        Check(!r && r.error().contains("read-only"), "full.ro_confine_denied");
     }
     Check(!world.WriteFile(ro + "/auth.json", "{}").has_value(), "full.ro_write_denied");
     Check(!world.CreateDir(ro + "/newdir").has_value(), "full.ro_create_dir_denied");
     Check(!world.Remove(ro + "/models.json").has_value(), "full.ro_remove_denied");
     {
-        const auto r = world.Exec("true", {.cwd = ro});
-        Check(!r && r.error().find("read-only") != std::string::npos, "full.ro_exec_cwd_denied");
+        const auto r = world.Exec("true", {.cwd = ro, .writable_roots = {}, .abort_flag = {}});
+        Check(!r && r.error().contains("read-only"), "full.ro_exec_cwd_denied");
     }
-    Check(!world.Exec("echo x", {.writable_roots = std::vector<std::string>{ro}}).has_value(),
+    Check(!world
+               .Exec("echo x",
+                     {.cwd = {}, .writable_roots = std::vector<std::string>{ro}, .abort_flag = {}})
+               .has_value(),
           "full.ro_writable_roots_denied");
     {
         auto spawned = world.Spawn("true", {.cwd = ro});

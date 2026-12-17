@@ -38,11 +38,10 @@ static uint8_t modsFromMouse(const MouseInput &input) {
 }
 
 static bool hasControlChar(const std::string &s) {
-    for (char raw : s) {
+    return std::ranges::any_of(s, [](char raw) {
         const auto c = static_cast<unsigned char>(raw);
-        if (c < 0x20 || c == 0x7f) return true;
-    }
-    return false;
+        return c < 0x20 || c == 0x7f;
+    });
 }
 
 VtCore::VtCore() = default;
@@ -136,7 +135,7 @@ bool VtCore::init(uint16_t cols, uint16_t rows, size_t scrollbackLines, Terminal
         -> GhosttyClipboardWriteResult {
         VtEvent e;
         e.kind = VtEventKind::ClipboardWrite;
-        e.value = int(location);
+        e.value = static_cast<int>(location);
         e.flag = clear;
         for (const auto &[mime, data] : contents) {
             if (mime == "text/plain" || e.aux.empty()) {
@@ -263,7 +262,8 @@ void VtCore::feed(const uint8_t *bytes, size_t len) {
                             it) {
                             GhosttyRenderStateRowIterator itPtr = it;
                             if (ghostty_render_state_get(rs, GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR,
-                                                         &itPtr) == GHOSTTY_SUCCESS) {
+                                                         static_cast<void *>(&itPtr)) ==
+                                GHOSTTY_SUCCESS) {
                                 uint32_t idx = 0;
                                 while (ghostty_render_state_row_iterator_next(it)) {
                                     if (idx == cursor.viewport_y) {
@@ -387,7 +387,7 @@ void VtCore::scroll(ScrollOp op) {
             m_term.scrollToBottom();
             break;
         case ScrollOp::Kind::Row:
-            m_term.scrollToRow(size_t(op.arg));
+            m_term.scrollToRow(static_cast<size_t>(op.arg));
             break;
         case ScrollOp::Kind::Prompt:
             m_term.scrollByPrompt(op.arg);
@@ -545,12 +545,13 @@ void VtCore::select(SelectionOp op) {
             if (!selectionScreenPoints(*cur, &sc, &sr, &ec, &er, &rect)) break;
             const int64_t cols = std::max<int64_t>(m_cols, 1);
             const auto sb = scrollbar();
-            const int64_t total = std::max<int64_t>(int64_t(sb.total), 1);
-            const int64_t cell = std::clamp<int64_t>(
-                int64_t(er) * cols + int64_t(ec) + op.dx + int64_t(op.dy) * cols, 0,
-                total * cols - 1);
-            const uint16_t newC = uint16_t(cell % cols);
-            const uint32_t newR = uint32_t(cell / cols);
+            const int64_t total = std::max<int64_t>(static_cast<int64_t>(sb.total), 1);
+            const int64_t cell =
+                std::clamp<int64_t>(static_cast<int64_t>(er) * cols + static_cast<int64_t>(ec) +
+                                        op.dx + static_cast<int64_t>(op.dy) * cols,
+                                    0, total * cols - 1);
+            const uint16_t newC = static_cast<uint16_t>(cell % cols);
+            const uint32_t newR = static_cast<uint32_t>(cell / cols);
             select(
                 SelectionOp::range(GridPoint::screen(sc, sr), GridPoint::screen(newC, newR), rect));
             break;
@@ -631,13 +632,13 @@ std::string VtCore::encodeKey(const KeyInput &input) {
     const std::string text = input.text.value_or(std::string());
     if (input.shift && !text.empty() && !hasControlChar(text)) consumed |= GHOSTTY_MODS_SHIFT;
     uint32_t unshifted = 0;
-    if (input.unshifted_codepoint)
+    if (input.unshifted_codepoint) {
         unshifted = *input.unshifted_codepoint;
-    else if (!text.empty()) {
+    } else if (!text.empty()) {
         unsigned char c = static_cast<unsigned char>(text[0]);
-        if (c < 0x80)
-            unshifted = uint32_t(std::tolower(c));
-        else {
+        if (c < 0x80) {
+            unshifted = static_cast<uint32_t>(std::tolower(c));
+        } else {
             uint32_t cp = c;
             int extra = 0;
             if ((c & 0xE0) == 0xC0) {
@@ -650,8 +651,8 @@ std::string VtCore::encodeKey(const KeyInput &input) {
                 cp = c & 0x07;
                 extra = 3;
             }
-            for (int i = 1; i <= extra && size_t(i) < text.size(); ++i)
-                cp = (cp << 6) | (static_cast<unsigned char>(text[size_t(i)]) & 0x3F);
+            for (int i = 1; i <= extra && static_cast<size_t>(i) < text.size(); ++i)
+                cp = (cp << 6) | (static_cast<unsigned char>(text[static_cast<size_t>(i)]) & 0x3F);
             unshifted = cp;
         }
     }
@@ -729,7 +730,7 @@ static uint8_t mouseModeMaskFor(const GhosttyTerminal &term) {
     };
     uint8_t mask = 0;
     for (int i = 0; i < 8; ++i) {
-        if (term.modeEnabled(kModes[i])) mask |= uint8_t(1u << i);
+        if (term.modeEnabled(kModes[i])) mask |= static_cast<uint8_t>(1u << i);
     }
     return mask;
 }
@@ -799,7 +800,7 @@ std::string VtCore::encodeMouseAt(const MouseInput &input, uint16_t colsIn, uint
                             (input.button == MouseBtn::Left || input.button == MouseBtn::Right ||
                              input.button == MouseBtn::Middle);
     const uint8_t mods = modsFromMouse(input);
-    const int buttonCode = button == GHOSTTY_MOUSE_BUTTON_UNKNOWN ? -1 : int(button);
+    const int buttonCode = button == GHOSTTY_MOUSE_BUTTON_UNKNOWN ? -1 : static_cast<int>(button);
     const bool resetLastCell = input.kind == MouseKind::Move && m_mouseMoveStateValid &&
                                (m_mouseLastMoveButton != buttonCode || m_mouseLastMoveMods != mods);
     auto sanitize = [](float v) {
@@ -812,8 +813,8 @@ std::string VtCore::encodeMouseAt(const MouseInput &input, uint16_t colsIn, uint
     size_t written = 0;
     if (cfgChanged) {
         GhosttyMouseEncoderSize size = GHOSTTY_INIT_SIZED(GhosttyMouseEncoderSize);
-        size.screen_width = uint32_t(cols) * cellW;
-        size.screen_height = uint32_t(rows) * cellH;
+        size.screen_width = static_cast<uint32_t>(cols) * cellW;
+        size.screen_height = static_cast<uint32_t>(rows) * cellH;
         size.cell_width = cellW;
         size.cell_height = cellH;
         size.padding_left = 0;
@@ -865,7 +866,7 @@ std::string VtCore::encodePaste(const std::string &text) const {
     if (text.empty()) return {};
     const bool bracketed = modeEnabled(GHOSTTY_MODE_BRACKETED_PASTE);
     std::string normalized = text;
-    if (normalized.find("\r\n") != std::string::npos) {
+    if (normalized.contains("\r\n")) {
         std::string tmp;
         tmp.reserve(normalized.size());
         for (size_t i = 0; i < normalized.size(); ++i) {

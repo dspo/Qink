@@ -36,6 +36,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QTimer>
+#include <algorithm>
 
 #include "SidecarFraming.h"
 #include "SidecarRuntime.h"
@@ -86,7 +87,7 @@ QString fixturePath() {
 }
 
 // 信号录制面：每个相位挂一份新 runtime
-typedef QPair<QString, QByteArray> Frame;
+using Frame = QPair<QString, QByteArray>;
 struct Recorder {
     QList<QVariantMap> ready;
     QList<QPair<QString, QString>> lines;  // 文本面 lineReceived
@@ -132,17 +133,16 @@ SidecarSpec baseSpec() {
 }
 
 bool hasMarker(const Recorder &rec, const QString &marker) {
-    for (const auto &pair : rec.lines) {
+    return std::ranges::any_of(rec.lines, [&](const auto &pair) {
         const QJsonObject o = QJsonDocument::fromJson(pair.second.toUtf8()).object();
-        if (o.value(QLatin1String("marker")).toString() == marker) return true;
-    }
-    return false;
+        return o.value(QLatin1String("marker")).toString() == marker;
+    });
 }
 
 bool hasControlOp(const Recorder &rec, const QString &op) {
-    for (const QVariantMap &m : rec.control)
-        if (m.value(QLatin1String("op")).toString() == op) return true;
-    return false;
+    return std::ranges::any_of(rec.control, [&](const QVariantMap &m) {
+        return m.value(QLatin1String("op")).toString() == op;
+    });
 }
 
 int echoIndex(const Recorder &rec, int n) {
@@ -222,7 +222,7 @@ void checkFramerRoundTrip(SidecarFraming framing, const QString &name) {
     auto framer4 = SidecarFramer::create(framing, 512);
     const QByteArray half = framer4->wrap(QByteArrayLiteral("stale half"));
     framer4->feed(half.left(half.size() - 1), &out);
-    framer4->reset();
+    (*framer4).reset();
     framer4->feed(framer4->wrap(QByteArrayLiteral("after reset")), &out);
     check(out == QList<QByteArray>{QByteArrayLiteral("after reset")},
           name + QStringLiteral("：reset 丢掉缓冲中的半帧"));
@@ -280,20 +280,18 @@ int main(int argc, char **argv) {
 
         rt.sendLine(QStringLiteral("/ctl {\"op\":\"nospace\"}"));
         check(waitUntil([&] {
-                  for (const auto &pair : rec.lines)
-                      if (pair.first.isEmpty() && pair.second == QLatin1String("bareline"))
-                          return true;
-                  return false;
+                  return std::ranges::any_of(rec.lines, [](const auto &pair) {
+                      return pair.first.isEmpty() && pair.second == QLatin1String("bareline");
+                  });
               }),
               QStringLiteral("无空格行：route=\"\" letter=整行"));
 
         rt.sendLine(QStringLiteral("/ctl {\"op\":\"unknownroute\"}"));
         check(waitUntil([&] {
-                  for (const auto &pair : rec.lines)
-                      if (pair.first == QLatin1String("/other") &&
-                          pair.second.contains(QLatin1String("unknown-route")))
-                          return true;
-                  return false;
+                  return std::ranges::any_of(rec.lines, [](const auto &pair) {
+                      return pair.first == QLatin1String("/other") &&
+                             pair.second.contains(QLatin1String("unknown-route"));
+                  });
               }),
               QStringLiteral("未知路由：按第一个空格切 route/letter 盲转发"));
 

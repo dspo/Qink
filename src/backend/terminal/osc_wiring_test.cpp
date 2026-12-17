@@ -51,7 +51,7 @@ const char *kOsc52ReadReplyCore = "]52;c;";
 // finish →（0ms 定时器）→ runNext，事件循环全程保持运转
 class Runner : public QObject {
 public:
-    explicit Runner(const QVariantMap &env, const QString &cwd) : m_env(env), m_cwd(cwd) {
+    explicit Runner(QVariantMap env, QString cwd) : m_env(std::move(env)), m_cwd(std::move(cwd)) {
         m_phases = {
             std::function<void()>([this] { phaseBell(); }),
             [this] { phaseClipboardWrite(); },
@@ -109,8 +109,9 @@ private:
 
     void runNext() {
         if (m_index >= m_phases.size()) {
-            std::fprintf(stdout, "RESULT: %d/%d PASS\n", int(m_phases.size()) - failures,
-                         int(m_phases.size()));
+            std::fprintf(stdout, "RESULT: %d/%d PASS\n",
+                         static_cast<int>(m_phases.size()) - failures,
+                         static_cast<int>(m_phases.size()));
             std::fflush(stdout);
             QCoreApplication::exit(failures == 0 ? 0 : 1);
             return;
@@ -206,15 +207,16 @@ private:
         poll->start(50);
         connect(s, &TerminalSession::exited, this, [this, s](int code) {
             const bool ok = m_acc.contains(kOsc52ReadReplyCore);
-            if (ok)
+            if (ok) {
                 pass(QStringLiteral("exited=%1 bytes=%2 读请求获答（空剪贴板回显 %3）")
                          .arg(code)
                          .arg(m_acc.size())
                          .arg(kOsc52ReadReplyCore));
-            else {
+            } else {
                 QString hex;
                 for (char c : m_acc.left(96))
-                    hex += QStringLiteral("%1 ").arg(uint8_t(c), 2, 16, QLatin1Char('0'));
+                    hex +=
+                        QStringLiteral("%1 ").arg(static_cast<uint8_t>(c), 2, 16, QLatin1Char('0'));
                 fail(QStringLiteral("exited=%1 bytes=%2 未见到空剪贴板应答（hex：%3）")
                          .arg(code)
                          .arg(m_acc.size())
@@ -243,12 +245,12 @@ private:
                             m_notifications.at(1).second == QStringLiteral("777 body") &&
                             m_notifications.at(2).first.isEmpty() &&
                             m_notifications.at(2).second == QStringLiteral("line1line2");
-            if (ok)
+            if (ok) {
                 pass(QStringLiteral("exited=0 通知 3 条：OSC 9 正文 / OSC 777 标题正文 / "
                                     "控制符剥离（%1|%2|%3）")
                          .arg(m_notifications.at(0).second, m_notifications.at(1).first,
                               m_notifications.at(2).second));
-            else {
+            } else {
                 QString got;
                 for (const auto &n : m_notifications)
                     got += QStringLiteral("[%1|%2]").arg(n.first, n.second);
@@ -281,12 +283,12 @@ private:
                             same(m_progress.at(1), 0, -1) && same(m_progress.at(2), 2, -1) &&
                             same(m_progress.at(3), 3, -1) && s->progressState() == 3 &&
                             s->progressPercent() == -1;
-            if (ok)
+            if (ok) {
                 pass(QStringLiteral("exited=0 态机 set42→remove→error→indeterminate，"
                                     "末值 state=%1 percent=%2")
                          .arg(s->progressState())
                          .arg(s->progressPercent()));
-            else {
+            } else {
                 QString got;
                 for (const auto &p : m_progress)
                     got += QStringLiteral("(%1,%2)").arg(p.first).arg(p.second);
@@ -411,6 +413,6 @@ int main(int argc, char *argv[]) {
         QCoreApplication::exit(1);
     });
 
-    return app.exec();
+    return QGuiApplication::exec();
 #endif
 }

@@ -43,7 +43,7 @@ static std::string MakeTempDir(const char *tmpl_name) {
 // stdout 行读取器：跨多次 Read 保留残行（行边界可跨 pipe 读取块）。
 class LineReader {
 public:
-    explicit LineReader(SpawnedProcess &proc) : proc_(proc) {}
+    explicit LineReader(SpawnedProcess &proc) : proc_(&proc) {}
 
     // 外层 nullopt = IO 错误；内层 nullopt = EOF。
     std::optional<std::optional<std::string>> Next() {
@@ -53,11 +53,11 @@ public:
                 buffer_.erase(0, nl + 1);
                 return std::optional<std::string>(std::move(line));
             }
-            auto ready = proc_.WaitReadable(std::chrono::seconds(5));
+            auto ready = proc_->WaitReadable(std::chrono::seconds(5));
             if (!ready) return std::nullopt;
             if (!*ready) continue;  // 无数据：继续等（测试级超时由 ctest 兜底）
             std::array<char, 4096> buf{};
-            auto got = proc_.Read(buf);
+            auto got = proc_->Read(buf);
             if (!got) return std::nullopt;
             if (*got == 0) {
                 if (buffer_.empty()) return std::optional<std::string>(std::nullopt);
@@ -70,7 +70,7 @@ public:
     }
 
 private:
-    SpawnedProcess &proc_;
+    SpawnedProcess *proc_;
     std::string buffer_;
 };
 
@@ -104,7 +104,7 @@ int main() {
     // 超长行（跨多个 4KiB 读取块）
     {
         auto proc = SpawnedProcess::Spawn(kEchoLoop);
-        std::string long_line(100 * 1024, 'x');
+        std::string long_line(std::size_t{100} * 1024, 'x');
         const bool wrote = proc && (*proc)->WriteLine(long_line).has_value();
         const std::string echoed = proc ? ReadOne(**proc) : std::string();
         Check(wrote && echoed == long_line, "spawn.long_line_roundtrip");
@@ -182,7 +182,7 @@ int main() {
         const int code = proc ? (*proc)->WaitForExit() : -2;
         Check(out == canon && code == 0, "spawn.cwd_respected");
         auto bad = SpawnedProcess::Spawn("echo hi", SpawnOptions{.cwd = "/no/such/dir-tjs"});
-        Check(!bad && bad.error().find("not a directory") != std::string::npos, "spawn.cwd_error");
+        Check(!bad && bad.error().contains("not a directory"), "spawn.cwd_error");
         fs::remove_all(dir, ec);
     }
 

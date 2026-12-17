@@ -7,6 +7,7 @@
 #include <sstream>
 #include <string_view>
 #include <system_error>
+#include <utility>
 
 #include "harness/boundary/ffi.h"
 #include "harness/boundary/qjs.h"
@@ -63,8 +64,7 @@ static std::string DeliveryPathFor(const std::string &name) {
 // 仅可信第一方交付物：JS_ReadObject 不校验恶意字节码（quickjs.h 警告），
 // 加载不可信 .qbc 等同执行任意代码；第三方插件必须源码加载并走沙箱（§15）。
 static JSModuleDef *LoadBytecodeModule(JSContext *ctx, const char *name, std::string_view bytes) {
-    auto payload = qbc::Unwrap(
-        std::span<const std::uint8_t>(boundary::ffi::bytesOf(bytes.data()), bytes.size()));
+    auto payload = qbc::Unwrap(boundary::ffi::bytesOf(bytes));
     if (!payload) {  // 版本/格式/checksum 不符：可捕获 SyntaxError，不崩进程
         JS_ThrowSyntaxError(ctx, "%s", payload.error().c_str());
         return nullptr;
@@ -156,7 +156,7 @@ bool Worker::Init() {
     boundary::quickjs::attachRuntimeOpaque(rt_, std::make_unique<RuntimeClassIds>());
     g_runtime_creations.fetch_add(1, std::memory_order_relaxed);
     JS_SetMemoryLimit(rt_, memory_limit);
-    JS_SetMaxStackSize(rt_, 1024 * 1024);
+    JS_SetMaxStackSize(rt_, size_t{1024} * 1024);
     JS_SetInterruptHandler(rt_, OnInterrupt, this);
     JS_SetHostPromiseRejectionTracker(rt_, OnRejection, this);
     JS_SetModuleLoaderFunc(rt_, Normalize, Loader, this);
@@ -212,8 +212,9 @@ void Worker::StreamBegin() {
 }
 
 void Worker::StreamEnd() {
-    if (active_streams_ > 0 && --active_streams_ == 0)
-        uv_unref(boundary::uv::asHandle(&llm_keepalive_));
+    if (active_streams_ == 0) return;
+    --active_streams_;
+    if (active_streams_ == 0) uv_unref(boundary::uv::asHandle(&llm_keepalive_));
 }
 
 Worker::~Worker() { Stop(); }
@@ -221,7 +222,7 @@ Worker::~Worker() { Stop(); }
 // 常驻线程物理栈须显著大于 quickjs 的 JS 栈预算（1MiB，见构造函数 JS_SetMaxStackSize）：
 // macOS 默认 pthread 栈仅 512KiB，模块/eval 深递归会在 JS 护栏触发前耗尽物理栈而崩溃
 // （与 codemode VM 线程同一结论，见 codemode_module.cpp）。8MiB 对齐主线程默认栈。
-static constexpr std::size_t kWorkerThreadStackBytes = 8 * 1024 * 1024;
+static constexpr std::size_t kWorkerThreadStackBytes = std::size_t{8} * 1024 * 1024;
 
 void Worker::ThreadMain(void *arg) {
     Worker *w = static_cast<Worker *>(arg);
@@ -271,7 +272,7 @@ std::thread::id Worker::thread_id() const {
 
 void Worker::Stop() {
     if (rt_ == nullptr) return;  // 已停止
-    bool started;
+    bool started = false;
     {
         std::scoped_lock lk(thread_mu_);
         started = thread_started_;
@@ -542,7 +543,7 @@ void Worker::ProcessQueue() {
             finish_idle_sessions();  // 池模式：入队批次结束后判定会话完成（先标记再销毁）
             drain_teardown();
         }
-        bool more;
+        bool more = false;
         {
             std::scoped_lock lk(gate_->mu);
             more = !gate_->queue.empty();
@@ -602,7 +603,7 @@ void Worker::maybe_destroy(Session *s) {
     if (s->state.load() != SessionState::DRAINING) return;
     if (depth_ != 0 || s->pending.load() != 0) return;  // drain 点：栈空且在途归零
     s->destroy_scheduled = true;
-    teardown_.push_back([this, s]() { destroy_session_now(s); });
+    teardown_.emplace_back([this, s]() { destroy_session_now(s); });
     uv_async_send(&wake_);
 }
 
@@ -670,7 +671,7 @@ int Worker::OnInterrupt(JSContext *, void *opaque) {
     auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
                        std::chrono::steady_clock::now() - w->exec_start)
                        .count();
-    if (elapsed <= static_cast<int64_t>(w->interrupt_sla_ms)) return 0;
+    if (std::cmp_less_equal(elapsed, w->interrupt_sla_ms)) return 0;
     // 熔断触发次数（sandbox.interrupt_triggered）：同一次执行段只计一次（handler 高频回调）。
     if (!w->interrupt_flagged_.exchange(true, std::memory_order_relaxed))
         obs::Metrics::Instance().inc("sandbox.interrupt_triggered");

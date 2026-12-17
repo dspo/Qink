@@ -181,7 +181,7 @@ struct Timer {
     bool is_sleep = false;
     bool fired = false;
     // 计划触发时刻（steady clock）：fire 时计算 event loop lag（worker.event_loop_lag_ms）。
-    std::chrono::steady_clock::time_point deadline{};
+    std::chrono::steady_clock::time_point deadline;
 };
 
 struct RunResult {
@@ -273,7 +273,7 @@ public:
     plugin::PluginManager *plugin_manager();
 
     // 沙箱配置
-    size_t memory_limit = 256 * 1024 * 1024;
+    size_t memory_limit = size_t{256} * 1024 * 1024;
     uint64_t interrupt_sla_ms = 200;
     std::atomic<int> unhandled_rejections{0};
 
@@ -282,7 +282,7 @@ public:
 
     // 中断 guard（enter_js 最外层记录起点）；interrupt_flagged_ 保证一次执行段只计一次
     // sandbox.interrupt_triggered（OnInterrupt 在熔断后会被高频调用）。
-    std::chrono::steady_clock::time_point exec_start{};
+    std::chrono::steady_clock::time_point exec_start;
     std::atomic<bool> interrupt_flagged_{false};
 
 private:

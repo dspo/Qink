@@ -33,18 +33,25 @@
 - `SortIncludes: CaseSensitive`
 - `Standard: Latest`：当前 clang-format（21/22）不接受 `Standard: c++23` 枚举，用 `Latest` 代表最新 C++ 标准；升级工具后若支持 `c++23` 再改回。
 
-只对本次改动行执行格式化；全仓一次性格式化必须单独提交，不混入功能 MR。
+只对本次改动行执行格式化；全仓一次性格式化必须单独提交，不混入功能 MR。当前已完成一次性格式化基线（`src/`、`Steer/thinking/`、`script/`、`tests/` 共 248 个 C++/ObjC++ 文件，独立 style 提交），后续 MR 不得重排无关文件。
 
 ### 1.3 `.clang-tidy`
 
-根目录 `.clang-tidy` 落实“C++23 Minus”静态检查：启用 `bugprone-*`、`cppcoreguidelines-*`、`google-*`、`modernize-*`、`performance-*`、`readability-*`，排除 `easily-swappable-parameters`、`owning-memory`、`reinterpret-cast`、`magic-numbers`、`identifier-length`、`use-trailing-return-type`、`google-readability-todo`。
+根目录 `.clang-tidy` 落实“C++23 Minus”静态检查：启用 `bugprone-*`、`cppcoreguidelines-*`、`google-*`、`modernize-*`、`performance-*`、`readability-*`，保留关键正确性与安全诊断；按下文有依据地排除纯风格偏好、Qt/FFI 结构冲突与工具误报项（含原始规约的 `easily-swappable-parameters`、`owning-memory`、`reinterpret-cast`、`magic-numbers`、`identifier-length`、`use-trailing-return-type`、`google-readability-todo`）。
 
-相对原始规约的配置修正（属于工具正确性修正，不改变规则意图）：
+相对原始规约的配置修正（属于工具正确性修正与有依据的冲突排除，不改变规则意图）：
 
 - `HeaderFilterRegex` 改为匹配项目仓内绝对路径：`.*/(src/(backend|thinking/src|thinking/tools)|Steer/thinking/hl)/.*`
 - 增加 `ExcludeHeaderFilterRegex: .*/(build|third_party|node_modules|_deps|vcpkg_installed)/.*`
 - 常量命名：clang-tidy 的枚举值不接受 `kCamelCase`，用组合配置实现同一语义：`ConstantCase: CamelCase` + `ConstantPrefix: k`。
-- 命名规则目标状态为类/结构体 `CamelCase`、函数/变量 `camelBack`、成员 `m_` 前缀、常量 `kCamelCase`；`src/thinking/src/harness` 的存量命名迁移单独作为机械提交，迁移前不以全仓命名诊断作为门禁。
+- 命名规则目标状态为类/结构体 `CamelCase`、函数/变量 `camelBack`、成员 `m_` 前缀、常量 `kCamelCase`；`src/thinking/src/harness` 的存量命名迁移单独作为机械提交，迁移前不以命名诊断作为门禁（对应 `-readability-identifier-naming`，目标配置保留在 `CheckOptions`）。
+- 排除项均逐条写在 `.clang-tidy`，理由归组如下：
+  - 纯风格/噪声高且与既有风格冲突：`readability-braces-around-statements` / `google-readability-braces-around-statements`（单语句无括号既有风格）、`readability-implicit-bool-conversion`、`readability-uppercase-literal-suffix`、`readability-math-missing-parentheses`、`readability-named-parameter`、`readability-use-concise-preprocessor-directives`、`readability-isolate-declaration`、`readability-convert-member-functions-to-static`、`readability-avoid-nested-conditional-operator`、`modernize-use-nodiscard`、`modernize-use-designated-initializers`、`modernize-use-auto`、`modernize-use-ranges`、`modernize-return-braced-init-list`、`modernize-raw-string-literal`。
+  - Qt/QML/ObjC++/低层 C 与 FFI 结构性冲突：`cppcoreguidelines-pro-bounds-*`、`cppcoreguidelines-avoid-c-arrays` / `modernize-avoid-c-arrays`、`cppcoreguidelines-pro-type-vararg`（`qDebug`/Qt C API）、`cppcoreguidelines-pro-type-union-access`、`cppcoreguidelines-special-member-functions`、`cppcoreguidelines-pro-type-static-cast-downcast`（QSGNode/QSGMaterial/QSGMaterialShader 非 QObject 场景图热路径，契约保证派生类型；规约禁止业务层 `dynamic_cast`，按 Qt 场景图惯例 `static_cast`）、`cppcoreguidelines-non-private-member-variables-in-classes`、`cppcoreguidelines-avoid-non-const-global-variables`、`cppcoreguidelines-avoid-do-while`、`performance-enum-size`、`google-default-arguments`（Qt API 默认参数）、`readability-redundant-access-specifiers`（Qt MOC 的 `public slots:` / `private Q_SLOTS:` 虽与当前访问级相同，但宏语义决定元对象槽注册，不能删）、`google-runtime-int`、`performance-unnecessary-value-param`、`bugprone-exception-escape`（Qt 回调/析构契约；异常隔离见 BND-SYS）、`modernize-deprecated-headers`（C/FFI 头文件必需）、`performance-no-int-to-ptr`（BND-FFI 整数 opaque 令牌编解码所需的 `reinterpret_cast`）。
+  - 工具/测试结构冲突：`readability-inconsistent-declaration-parameter-name`（Qt MOC 为 `.cpp` 内 `Q_OBJECT` 自动生成的信号定义参数名为 `_t1`，必然误报）、`readability-function-size` / `google-readability-function-size`（selftest 分组入口按场景顺序聚合，超阈值不是正确性缺陷）、`readability-function-cognitive-complexity`（结构重构项而非清理项）。
+  - 已有等价机制：`cppcoreguidelines-owning-memory`、`cppcoreguidelines-pro-type-reinterpret-cast`（由 BND-QT-OWNERSHIP / BND-FFI 守卫与隔离边界约束）。
+- 现有排除的原始规约项（不做全仓机械改造）：`bugprone-easily-swappable-parameters`、`cppcoreguidelines-avoid-magic-numbers`、`modernize-use-trailing-return-type`、`google-readability-todo`、`readability-magic-numbers`、`readability-identifier-length`、`modernize-use-std-print`（Linux GCC 13 无 `<print>`，Qt 层用分类日志）。
+- 根 `script/lint-cpp.sh` 对 `main...HEAD` 与工作区变更文件执行上述 clang-format/clang-tidy 门禁；一次性格式化基线与存量诊断清理已落地，后续改动不得新增诊断。
 
 ### 1.4 `qmllint`
 

@@ -51,7 +51,7 @@ static JSValue RtSleep(JSContext *ctx, JSValueConst, int argc, JSValueConst *arg
     Worker *w = s->worker;
     int ms = 0;
     if (argc > 0) JS_ToInt32(ctx, &ms, argv[0]);
-    if (ms < 0) ms = 0;
+    ms = std::max(ms, 0);
     return BridgeAsync(ctx, [ctx, s, w, ms](PendingPromise *pp) {
         auto timer = std::make_unique<Timer>();
         Timer *t = timer.get();
@@ -104,7 +104,7 @@ static JSValue RtSetTimeout(JSContext *ctx, JSValueConst, int argc, JSValueConst
         return JS_ThrowTypeError(ctx, "setTimeout: function required");
     int ms = 0;
     if (argc > 1) JS_ToInt32(ctx, &ms, argv[1]);
-    if (ms < 0) ms = 0;
+    ms = std::max(ms, 0);
     auto timer = std::make_unique<Timer>();
     Timer *t = timer.get();
     t->fn = JS_DupValue(ctx, argv[0]);
@@ -315,7 +315,7 @@ void ReportListenerError(JSContext *ctx, JSValue error) {
     // 防御：数组在用户可见对象上，length 可能被篡改成巨值（稀疏遍历/巨量预分配 = 挂起）。
     // 正常注册路径远低于上限；超限的条目不再派发（不影响 first_kMaxListeners 个监听器）。
     constexpr uint32_t kMaxListeners = 1024;
-    if (len > kMaxListeners) len = kMaxListeners;
+    len = std::min(len, kMaxListeners);
     std::vector<JSValue> listeners;
     listeners.reserve(len);
     for (uint32_t i = 0; i < len; ++i) {

@@ -33,7 +33,7 @@ struct SgrState {
 // ghostty 默认 256 色调色板（惰性初始化；8/16/256 色索引统一走这里）
 const std::array<GhosttyColorRgb, 256> &defaultPalette() {
     static const std::array<GhosttyColorRgb, 256> palette = [] {
-        std::array<GhosttyColorRgb, 256> p;
+        std::array<GhosttyColorRgb, 256> p{};
         ghostty_color_palette_default(p.data());
         return p;
     }();
@@ -41,8 +41,8 @@ const std::array<GhosttyColorRgb, 256> &defaultPalette() {
 }
 
 QColor paletteColor(uint8_t index) {
-    const GhosttyColorRgb &c = defaultPalette()[size_t(index)];
-    return QColor(int(c.r), int(c.g), int(c.b));
+    const GhosttyColorRgb &c = defaultPalette()[static_cast<size_t>(index)];
+    return QColor(static_cast<int>(c.r), static_cast<int>(c.g), static_cast<int>(c.b));
 }
 
 bool isFinalByte(uint16_t ch) { return ch >= 0x40 && ch <= 0x7e; }
@@ -234,8 +234,9 @@ QString renderToHtml(const QString &text, SgrState &st, const QVariantMap &token
                 st.hasFg = true;
                 return;
             case GHOSTTY_SGR_ATTR_DIRECT_COLOR_FG:
-                st.fg = QColor(int(attr.value.direct_color_fg.r), int(attr.value.direct_color_fg.g),
-                               int(attr.value.direct_color_fg.b));
+                st.fg = QColor(static_cast<int>(attr.value.direct_color_fg.r),
+                               static_cast<int>(attr.value.direct_color_fg.g),
+                               static_cast<int>(attr.value.direct_color_fg.b));
                 st.hasFg = true;
                 return;
             case GHOSTTY_SGR_ATTR_BG_8:
@@ -251,8 +252,9 @@ QString renderToHtml(const QString &text, SgrState &st, const QVariantMap &token
                 st.hasBg = true;
                 return;
             case GHOSTTY_SGR_ATTR_DIRECT_COLOR_BG:
-                st.bg = QColor(int(attr.value.direct_color_bg.r), int(attr.value.direct_color_bg.g),
-                               int(attr.value.direct_color_bg.b));
+                st.bg = QColor(static_cast<int>(attr.value.direct_color_bg.r),
+                               static_cast<int>(attr.value.direct_color_bg.g),
+                               static_cast<int>(attr.value.direct_color_bg.b));
                 st.hasBg = true;
                 return;
             default:
@@ -299,7 +301,7 @@ QString renderToHtml(const QString &text, SgrState &st, const QVariantMap &token
                 const QStringView piece(params.constData() + start, k - start);
                 bool ok = false;
                 const uint v = piece.toUShort(&ok);
-                values.push_back(ok ? uint16_t(v) : uint16_t(0));
+                values.push_back(ok ? static_cast<uint16_t>(v) : static_cast<uint16_t>(0));
                 // 分隔符数组与参数等长（ghostty 契约）：末参数后无分隔符按 ';' 记
                 seps.push_back(k < params.size() && params.at(k) == u':' ? ':' : ';');
                 start = k + 1;

@@ -43,7 +43,7 @@ namespace {
 
 namespace fs = std::filesystem;
 
-constexpr std::size_t kMaxManifestBytes = 4 * 1024 * 1024;
+constexpr std::size_t kMaxManifestBytes = std::size_t{4} * 1024 * 1024;
 // 子进程 IPC fd：posix_spawn 时 dup2 到固定编号（宿主 argv 只传数字）。
 constexpr int kChildIpcFd = 3;
 
@@ -199,7 +199,7 @@ std::expected<SpawnedChild, PluginError> SpawnHost(const std::string &host_path,
         if (fl >= 0) ::fcntl(sv[0], F_SETFD, fl & ~FD_CLOEXEC);
     }
 
-    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_t actions{};
     if (posix_spawn_file_actions_init(&actions) != 0) {
         ::close(sv[0]);
         ::close(sv[1]);
@@ -221,7 +221,7 @@ std::expected<SpawnedChild, PluginError> SpawnHost(const std::string &host_path,
     if (rc == 0) rc = posix_spawn_file_actions_adddup2(&actions, STDERR_FILENO, STDERR_FILENO);
 #endif
 
-    posix_spawnattr_t attr;
+    posix_spawnattr_t attr{};
     posix_spawnattr_init(&attr);
     // 不用 POSIX_SPAWN_CLOEXEC_DEFAULT：它会把 dup2 出的 IPC fd(3) 标记 close-on-exec，
     // exec 后宿主 fd 3 失效 → IPC EOF → 宿主早退（ELOAD）。IPC fd 须跨 exec 存活。
@@ -230,11 +230,11 @@ std::expected<SpawnedChild, PluginError> SpawnHost(const std::string &host_path,
     args.push_back(host_path);
     args.push_back(std::to_string(kChildIpcFd));
     args.push_back(entry_path);
-    args.push_back("--memory-mb");
+    args.emplace_back("--memory-mb");
     args.push_back(std::to_string(manifest.memory_mb));
-    args.push_back("--wall-ms");
+    args.emplace_back("--wall-ms");
     args.push_back(std::to_string(manifest.wall_ms));
-    args.push_back("--plugin-id");
+    args.emplace_back("--plugin-id");
     args.push_back(manifest.id);
     std::vector<char *> argv;
     argv.reserve(args.size() + 1);
@@ -895,30 +895,25 @@ std::expected<PluginManifest, PluginError> ParseManifest(std::string_view json,
 }
 
 bool CapabilityAllowed(const PluginManifest &manifest, std::string_view method) {
-    for (const auto &capability : manifest.capabilities) {
+    return std::ranges::any_of(manifest.capabilities, [&](const auto &capability) {
         if (capability == method) return true;
         // 前缀通配：engine:fs.* 匹配 engine:fs. 下的所有方法。
         if (capability.size() > 2 && capability.ends_with(".*")) {
             const std::string_view prefix(capability.data(), capability.size() - 1);
             if (method.starts_with(prefix)) return true;
         }
-    }
-    return false;
+        return false;
+    });
 }
 
 bool FsPathAllowed(const PluginManifest &manifest, std::string_view canonical_path) {
-    for (const auto &prefix : manifest.fs_prefixes) {
-        if (prefix == "/") {
-            if (!canonical_path.empty() && canonical_path.front() == '/') return true;
-            continue;
-        }
+    return std::ranges::any_of(manifest.fs_prefixes, [&](const auto &prefix) {
+        if (prefix == "/") return !canonical_path.empty() && canonical_path.front() == '/';
         if (canonical_path == prefix) return true;
         // 边界必须是路径分隔符：/data2 不得被 /data 前缀放行。
-        if (canonical_path.size() > prefix.size() && canonical_path.starts_with(prefix) &&
-            canonical_path[prefix.size()] == '/')
-            return true;
-    }
-    return false;
+        return canonical_path.size() > prefix.size() && canonical_path.starts_with(prefix) &&
+               canonical_path[prefix.size()] == '/';
+    });
 }
 
 bool DomainAllowed(const PluginManifest &manifest, std::string_view host) {
@@ -1020,7 +1015,7 @@ std::expected<std::string, PluginError> PluginManager::LoadPlugin(const std::str
     auto spawned = SpawnHost(host_abs.string(), *manifest, entry_canonical.string());
     if (!spawned) return std::unexpected(spawned.error());
 
-    const std::string plugin_id = manifest->id;
+    std::string plugin_id = manifest->id;
     auto instance = std::make_shared<PluginInstance>(std::move(*manifest), spawned->pid,
                                                      spawned->fd, impl_->options.stop_grace);
     if (!instance->StartReader()) {

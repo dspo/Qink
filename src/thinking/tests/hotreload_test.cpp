@@ -13,6 +13,7 @@
 //  ⑦ 干净停机：Debug 下 JS_FreeRuntime 的 gc_obj_list 断言 = 无泄漏硬验收
 #include <unistd.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
@@ -27,7 +28,12 @@
 #include "harness/worker_pool.h"
 
 namespace fs = std::filesystem;
-using namespace harness;
+using harness::Engine;
+using harness::EngineOptions;
+using harness::RunResult;
+using harness::RuntimeClassIds;
+using harness::Worker;
+using harness::WorkerPool;
 
 static int g_fail = 0;
 static fs::path g_dir;
@@ -55,9 +61,9 @@ static bool WaitForFile(const fs::path &path, std::chrono::milliseconds timeout)
 }
 
 static bool HasEvent(const RunResult &r, const std::string &type, const std::string &substr) {
-    for (const auto &[t, p] : r.events)
-        if (t == type && p.find(substr) != std::string::npos) return true;
-    return false;
+    return std::ranges::any_of(r.events, [&](const auto &event) {
+        return event.first == type && event.second.contains(substr);
+    });
 }
 
 static std::string EventPayload(const RunResult &r, const std::string &type) {
@@ -87,7 +93,7 @@ static std::string PinTo(const WorkerPool &pool, std::size_t index, const std::s
 
 // ---- ① Worker 回收：fresh runtime + 模块级状态重置 ----
 static void TestWorkerRecycle() {
-    Engine engine(EngineOptions{.worker_count = 2});
+    Engine engine(EngineOptions{.worker_count = 2, .entry_path = {}});
     WorkerPool &pool = *engine.pool();
     constexpr std::size_t kIdx = 0;
     const std::string sid = PinTo(pool, kIdx, "recycle-pin");
@@ -136,7 +142,7 @@ static void TestWorkerRecycle() {
 
 // ---- ② 回收期间路由重平衡 ----
 static void TestRecycleRoutingRebalance() {
-    Engine engine(EngineOptions{.worker_count = 2});
+    Engine engine(EngineOptions{.worker_count = 2, .entry_path = {}});
     WorkerPool &pool = *engine.pool();
 
     // 每个 Worker 在自己的 loop 线程写入可观察索引（engine:state KV 是 per-worker 的）。
@@ -195,7 +201,8 @@ static void TestRecycleRoutingRebalance() {
 
 // ---- ③ 双缓冲热更新：旧会话 v1 drain，新会话 v2 ----
 static void TestHotReloadVersionIsolation() {
-    Engine engine(EngineOptions{.worker_count = 1});  // 单 Worker：旧 runtime 模块缓存必须清空
+    Engine engine(EngineOptions{.worker_count = 1,
+                                .entry_path = {}});  // 单 Worker：旧 runtime 模块缓存必须清空
     WorkerPool &pool = *engine.pool();
 
     const fs::path version = g_dir / "iso_version.js";
@@ -253,7 +260,7 @@ static void TestHotReloadVersionIsolation() {
 
 // ---- ④ drain 超时：stalled 会话强制取消 ----
 static void TestHotReloadDrainTimeout() {
-    Engine engine(EngineOptions{.worker_count = 1});
+    Engine engine(EngineOptions{.worker_count = 1, .entry_path = {}});
     WorkerPool &pool = *engine.pool();
 
     const fs::path version = g_dir / "timeout_version.js";
@@ -293,8 +300,7 @@ static void TestHotReloadDrainTimeout() {
     const RunResult stalled_result = stalled.get();
     Check(stalled_result.cancelled, "timeout.session_marked_cancelled");
     Check(!stalled_result.ok, "timeout.session_not_ok");
-    Check(stalled_result.error.find("cancel") != std::string::npos,
-          "timeout.error_mentions_cancel");
+    Check(stalled_result.error.contains("cancel"), "timeout.error_mentions_cancel");
     Check(pool.At(0).forced_cancels() > forced_before, "timeout.forced_cancel_counted");
     Check(!HasEvent(stalled_result, "version", "\"v\""), "timeout.stalled_no_completion_event");
 
@@ -306,7 +312,7 @@ static void TestHotReloadDrainTimeout() {
 // ---- ⑤ 重复稳定性：回收 5x + 热更新 5x ----
 static void TestRepeatStability() {
     {
-        Engine engine(EngineOptions{.worker_count = 2});
+        Engine engine(EngineOptions{.worker_count = 2, .entry_path = {}});
         WorkerPool &pool = *engine.pool();
         const std::string sid = PinTo(pool, 0, "repeat-pin");
         const fs::path counter = g_dir / "repeat_counter.js";
@@ -333,7 +339,7 @@ static void TestRepeatStability() {
         Check(ok, "repeat.recycle_5x");
     }
     {
-        Engine engine(EngineOptions{.worker_count = 1});
+        Engine engine(EngineOptions{.worker_count = 1, .entry_path = {}});
         const fs::path version = g_dir / "repeat_version.js";
         const fs::path entry = g_dir / "repeat_hot_entry.js";
         Check(WriteFile(entry,
@@ -388,7 +394,7 @@ static void TestInlineHotReload() {
 // ---- ⑦ 干净停机 / 无泄漏 ----
 static void TestCleanShutdown() {
     {
-        Engine engine(EngineOptions{.worker_count = 3});
+        Engine engine(EngineOptions{.worker_count = 3, .entry_path = {}});
         const fs::path version = g_dir / "shutdown_version.js";
         const fs::path entry = g_dir / "shutdown_entry.js";
         WriteFile(version, "export const VERSION = 1;\n");

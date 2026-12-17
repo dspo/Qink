@@ -19,6 +19,7 @@
 #include <QTimer>
 #include <cstdio>
 #include <functional>
+#include <utility>
 #include <vector>
 
 #include "Pty.h"
@@ -37,7 +38,7 @@ constexpr int kIterations = 20;
 // 20 次迭代串行推进：每次结束 →（0ms 定时器）→ 下一次，事件循环全程运转。
 class Runner : public QObject {
 public:
-    explicit Runner(const QVariantMap &env) : m_env(env) {
+    explicit Runner(QVariantMap env) : m_env(std::move(env)) {
         std::fprintf(stdout,
                      "ptysize_test: spawn 后子进程立即可读 winsize 回归开始"
                      "（Unix 路径，QCoreApplication 无 GUI）\n");
@@ -237,7 +238,7 @@ private:
         nextStep();
     }
 
-    void finish() {
+    void finish() const {
         const int total = kIterations + 3;  // 20 迭代 + 汇总 + ctty + resize
         std::fprintf(stdout, "RESULT: %d/%d PASS\n", total - failures, total);
         std::fflush(stdout);
@@ -279,6 +280,6 @@ int main(int argc, char *argv[]) {
         QCoreApplication::exit(1);
     });
 
-    return app.exec();
+    return QCoreApplication::exec();
 #endif
 }

@@ -584,7 +584,7 @@ int main(int argc, char **argv) {
         // 找不到程序是同步判定的：open 帧在 newChannel 返回前就已作废 + startFailed，
         // 频道的录制面挂上后只能看到之后的事件（进程级录制面先挂，看得到全部）
         ChanRecPtr cr = watch(ch);
-        check(waitUntil([&] { return rec->startFails.size() >= 1; }) && rec->dropped == 1 &&
+        check(waitUntil([&] { return !rec->startFails.empty(); }) && rec->dropped == 1 &&
                   rec->exits.isEmpty() && !p->running(),
               QStringLiteral("找不到程序：startFailed、作废的 open 落进程级 pendingDropped（/host "
                              "帧不是频道地址）、不发 exited"));
@@ -677,7 +677,7 @@ int main(int argc, char **argv) {
         ProcRecPtr mrec = watch(m.get());
         SidecarChannel *mc = m->newChannel();
         ChanRecPtr mcr = watch(mc);
-        check(waitUntil([&] { return mrec->startFails.size() >= 1; }) && mrec->dropped == 1 &&
+        check(waitUntil([&] { return !mrec->startFails.empty(); }) && mrec->dropped == 1 &&
                   mcr->dropped == 0,
               QStringLiteral("length-prefix：作废的 open 落进程级（unwrap 去帧头后地址=/host）"));
         mc->send(QStringLiteral("q"));
@@ -718,7 +718,7 @@ int main(int argc, char **argv) {
                   decls.at(1).appId == QLatin1String("minimal"),
               QStringLiteral("只收合法 sidecar 声明：缺 binary/缺 singleton/framing "
                              "非法/版本非整数/bundle 形状错/非 sidecar/重复 id 都跳过"));
-        const SidecarDeclaration g = decls.at(0);
+        const SidecarDeclaration &g = decls.at(0);
         check(g.binary == QLatin1String("zu") && g.distDir == QLatin1String("pi-harness/dist") &&
                   g.envOverride == QLatin1String("STEER_PI_HARNESS") &&
                   g.controlRoute == QLatin1String("/process") && g.protocolVersion == 2 &&
@@ -727,7 +727,7 @@ int main(int argc, char **argv) {
                   g.bundleFiles == QStringList{QStringLiteral("a.wasm")} &&
                   g.bundleDirs == QStringList{QStringLiteral("skills")},
               QStringLiteral("合法全字段逐字保留"));
-        const SidecarDeclaration m = decls.at(1);
+        const SidecarDeclaration &m = decls.at(1);
         check(m.controlRoute == QLatin1String("/process") && m.loginShellEnv && !m.singleton &&
                   !m.devOnly && m.framing == SidecarFraming::Newline && m.bundleFiles.isEmpty() &&
                   m.bundleDirs.isEmpty(),

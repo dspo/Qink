@@ -102,7 +102,7 @@ bool RenderExtract::evictRowCache(size_t cap) {
 }
 
 void RenderExtract::cacheRow(RowId id, std::shared_ptr<TerminalRow> row, size_t cap) {
-    const bool existed = m_rowCache.find(id) != m_rowCache.end();
+    const bool existed = m_rowCache.contains(id);
     m_rowCache[id] = std::move(row);
     if (!existed) m_rowLru.push_back(id);
     evictRowCache(cap);
@@ -119,8 +119,8 @@ std::shared_ptr<TerminalRow> RenderExtract::extractRow(
     m_textScratch.reserve(cols);
 
     GhosttyRenderStateRowCells cells = m_rowCells;
-    if (ghostty_render_state_row_get(iter, GHOSTTY_RENDER_STATE_ROW_DATA_CELLS, &cells) !=
-        GHOSTTY_SUCCESS)
+    if (ghostty_render_state_row_get(iter, GHOSTTY_RENDER_STATE_ROW_DATA_CELLS,
+                                     static_cast<void *>(&cells)) != GHOSTTY_SUCCESS)
         cells = nullptr;
 
     const Rgb defaultBg = fromFfi(colors.background);
@@ -265,20 +265,24 @@ std::shared_ptr<TerminalRow> RenderExtract::extractRow(
                 if (!ok) *ascii1to1 = false;
             }
 
-            const uint64_t cellMix = (uint64_t(fg.r) << 40) | (uint64_t(fg.g) << 32) |
-                                     (uint64_t(fg.b) << 24) | (uint64_t(flagBits(flags)) << 8) |
-                                     (uint64_t(static_cast<uint8_t>(underline)) << 2) |
-                                     uint64_t(selected ? 1 : 0);
+            const uint64_t cellMix = (static_cast<uint64_t>(fg.r) << 40) |
+                                     (static_cast<uint64_t>(fg.g) << 32) |
+                                     (static_cast<uint64_t>(fg.b) << 24) |
+                                     (static_cast<uint64_t>(flagBits(flags)) << 8) |
+                                     (static_cast<uint64_t>(static_cast<uint8_t>(underline)) << 2) |
+                                     static_cast<uint64_t>(selected ? 1 : 0);
             hash = hashMix(hash, cellMix);
             if (bg)
-                hash = hashMix(hash,
-                               (uint64_t(bg->r) << 16) | (uint64_t(bg->g) << 8) | uint64_t(bg->b));
+                hash = hashMix(hash, (static_cast<uint64_t>(bg->r) << 16) |
+                                         (static_cast<uint64_t>(bg->g) << 8) |
+                                         static_cast<uint64_t>(bg->b));
             if (underlineColor)
-                hash = hashMix(hash, 0x1000000ull | (uint64_t(underlineColor->r) << 16) |
-                                         (uint64_t(underlineColor->g) << 8) |
-                                         uint64_t(underlineColor->b));
+                hash =
+                    hashMix(hash, 0x1000000ull | (static_cast<uint64_t>(underlineColor->r) << 16) |
+                                      (static_cast<uint64_t>(underlineColor->g) << 8) |
+                                      static_cast<uint64_t>(underlineColor->b));
 
-            const uint16_t nextCol = uint16_t(col + 1);
+            const uint16_t nextCol = static_cast<uint16_t>(col + 1);
             if (bg.has_value() || selected) {
                 if (!m_bgScratch.empty()) {
                     BgSpan &last = m_bgScratch.back();
@@ -364,15 +368,16 @@ bool RenderExtract::buildSnapshot(VtCore *core, TerminalSnapshot *outPtr) {
             m_lastViewportRows[rowIdx]->id == id)
             return m_lastViewportRows[rowIdx];
         if (scrollDelta) {
-            const ptrdiff_t idx = ptrdiff_t(rowIdx) + *scrollDelta;
-            if (idx >= 0 && size_t(idx) < m_lastViewportRows.size() &&
-                m_lastViewportRows[size_t(idx)] && m_lastViewportRows[size_t(idx)]->id == id)
-                return m_lastViewportRows[size_t(idx)];
+            const ptrdiff_t idx = static_cast<ptrdiff_t>(rowIdx) + *scrollDelta;
+            if (idx >= 0 && static_cast<size_t>(idx) < m_lastViewportRows.size() &&
+                m_lastViewportRows[static_cast<size_t>(idx)] &&
+                m_lastViewportRows[static_cast<size_t>(idx)]->id == id)
+                return m_lastViewportRows[static_cast<size_t>(idx)];
         }
         if (!scrollDelta) {
             for (size_t i = 0; i < m_lastViewportRows.size(); ++i) {
                 if (m_lastViewportRows[i] && m_lastViewportRows[i]->id == id) {
-                    scrollDelta = ptrdiff_t(i) - ptrdiff_t(rowIdx);
+                    scrollDelta = static_cast<ptrdiff_t>(i) - static_cast<ptrdiff_t>(rowIdx);
                     return m_lastViewportRows[i];
                 }
             }
@@ -383,7 +388,7 @@ bool RenderExtract::buildSnapshot(VtCore *core, TerminalSnapshot *outPtr) {
     GhosttyRenderStateRowIterator iter = m_rowIter;
     GhosttyRenderStateRowIterator iterPtr = iter;
     bool rowsReady = ghostty_render_state_get(m_state, GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR,
-                                              &iterPtr) == GHOSTTY_SUCCESS &&
+                                              static_cast<void *>(&iterPtr)) == GHOSTTY_SUCCESS &&
                      iterPtr == iter;
     size_t rowIdx = 0;
     bool lruDirty = false;
@@ -433,7 +438,7 @@ bool RenderExtract::buildSnapshot(VtCore *core, TerminalSnapshot *outPtr) {
                 if (!hasSelection) {
                     if (!termMeta.viewportActive)
                         cacheRow(id, row, kRowCacheCap);
-                    else if (m_rowCache.find(id) != m_rowCache.end())
+                    else if (m_rowCache.contains(id))
                         m_rowCache[id] = row;
                 } else if (m_rowCache.erase(id) > 0) {
                     lruDirty = true;
@@ -473,9 +478,10 @@ bool RenderExtract::buildSnapshot(VtCore *core, TerminalSnapshot *outPtr) {
                 screenRows[prevIdx]->id == prev->id)
                 stillVisible = true;
             if (!stillVisible && scrollDelta) {
-                const ptrdiff_t j = ptrdiff_t(prevIdx) - *scrollDelta;
-                if (j >= 0 && size_t(j) < screenRows.size() && screenRows[size_t(j)] &&
-                    screenRows[size_t(j)]->id == prev->id)
+                const ptrdiff_t j = static_cast<ptrdiff_t>(prevIdx) - *scrollDelta;
+                if (j >= 0 && static_cast<size_t>(j) < screenRows.size() &&
+                    screenRows[static_cast<size_t>(j)] &&
+                    screenRows[static_cast<size_t>(j)]->id == prev->id)
                     stillVisible = true;
             }
             if (!stillVisible) {
@@ -504,8 +510,7 @@ bool RenderExtract::buildSnapshot(VtCore *core, TerminalSnapshot *outPtr) {
         }
     }
     if (lruDirty) {
-        std::erase_if(m_rowLru,
-                      [&](const RowId &id) { return m_rowCache.find(id) == m_rowCache.end(); });
+        std::erase_if(m_rowLru, [&](const RowId &id) { return !m_rowCache.contains(id); });
     }
     evictRowCache(cacheCap);
     m_lastViewportRows = screenRows;
@@ -562,17 +567,20 @@ bool RenderExtract::buildSnapshot(VtCore *core, TerminalSnapshot *outPtr) {
         for (size_t ci = 0; ci < r->cells.size(); ++ci) {
             const RenderedCell &cell = r->cells[ci];
             if (!cell.flags.contains(CellFlags::Hyperlink)) continue;
-            const auto url = core->hyperlinkAt(uint16_t(ci), uint16_t(ri));
+            const auto url =
+                core->hyperlinkAt(static_cast<uint16_t>(ci), static_cast<uint16_t>(ri));
             if (!url) continue;
             if (!out.hyperlinks.empty()) {
                 HyperlinkRun &last = out.hyperlinks.back();
-                if (last.row == uint16_t(ri) && last.endCol == uint16_t(ci) && last.url == *url) {
-                    last.endCol = uint16_t(ci + 1);
+                if (last.row == static_cast<uint16_t>(ri) &&
+                    last.endCol == static_cast<uint16_t>(ci) && last.url == *url) {
+                    last.endCol = static_cast<uint16_t>(ci + 1);
                     continue;
                 }
             }
-            out.hyperlinks.push_back(
-                HyperlinkRun{uint16_t(ri), uint16_t(ci), uint16_t(ci + 1), *url});
+            out.hyperlinks.push_back(HyperlinkRun{static_cast<uint16_t>(ri),
+                                                  static_cast<uint16_t>(ci),
+                                                  static_cast<uint16_t>(ci + 1), *url});
         }
     }
     out.marks.clear();
@@ -581,7 +589,7 @@ bool RenderExtract::buildSnapshot(VtCore *core, TerminalSnapshot *outPtr) {
             const auto &r = out.screen_rows[i];
             if (!r) continue;
             if (auto mark = core->m_marks.onRow(r->id, r->content_hash))
-                out.marks.emplace_back(uint16_t(i), *mark);
+                out.marks.emplace_back(static_cast<uint16_t>(i), *mark);
         }
     }
     out.written = core->m_written;

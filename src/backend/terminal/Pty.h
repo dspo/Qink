@@ -90,12 +90,12 @@ private:
     // spawnProcess 返回空串表示成功，否则是给 failed() 的原因文本。
     QString spawnProcess(const QString &shellPath, const QStringList &args, const QString &cwd,
                          const QVariantMap &env, int cols, int rows);
-    bool writePlatform(const QByteArray &data);
-    void resizePlatform(int cols, int rows);
-    void readerLoop();             // 读线程主体：阻塞读 → appendOutput
-    void reapAndPostExit();        // 读线程收尾：等进程退出 → deliverExit
-    void escalate(int stage);      // Unix 终止升级：0=SIGHUP 1=组TERM 2=组KILL
-    void pollForegroundCommand();  // Unix 前台追踪一拍（PtyPosix.cpp；Windows 分册空实现）
+    bool writePlatform(const QByteArray &data) const;
+    void resizePlatform(int cols, int rows) const;
+    void readerLoop();               // 读线程主体：阻塞读 → appendOutput
+    void reapAndPostExit();          // 读线程收尾：等进程退出 → deliverExit
+    void escalate(int stage) const;  // Unix 终止升级：0=SIGHUP 1=组TERM 2=组KILL
+    void pollForegroundCommand();    // Unix 前台追踪一拍（PtyPosix.cpp；Windows 分册空实现）
     void closeMaster();
     void shutdownSync();               // 析构兜底：join 读线程 + 有界强杀
     void teardownConPty(int graceMs);  // Windows 五步销毁（顺序即防死锁）

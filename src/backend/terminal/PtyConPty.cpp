@@ -266,7 +266,7 @@ void Pty::teardownConPty(int graceMs) {
         CloseHandle(static_cast<HANDLE>(m_outWrite));
         m_outWrite = nullptr;
     }
-    {   // ④（前半）前置：读线程可能睡在「缓冲超软上限」的条件变量上（appendOutput
+    {  // ④（前半）前置：读线程可能睡在「缓冲超软上限」的条件变量上（appendOutput
         // 的背压等待），锁内置停旗 + 唤醒后才能 join——否则 join 等一个睡着的人
         std::lock_guard<std::mutex> lock(m_mutex);
         m_stop.store(true);

@@ -68,7 +68,7 @@ QVariantList queuePayloadToList(const std::string &payload) {
     if (!doc.isObject()) return {};
     QVariantList list;
     const QJsonArray items = doc.object().value("items").toArray();
-    for (const QJsonValue &item : items) {
+    for (const auto &item : items) {
         const QJsonObject o = item.toObject();
         list.append(QVariantMap{
             {"id", o.value("id").toString()},
@@ -269,7 +269,7 @@ QString ThinkingLink::mintSessionId() const {
 }
 
 QString ThinkingLink::resolveEntryPath() const {
-    const QString env = qEnvironmentVariable("STEER_THINKING_ENTRY");
+    QString env = qEnvironmentVariable("STEER_THINKING_ENTRY");
     if (!env.isEmpty()) return env;
     return QLatin1String(STEER_THINKING_BUSINESS_ENTRY);
 }
@@ -277,7 +277,7 @@ QString ThinkingLink::resolveEntryPath() const {
 QString ThinkingLink::resolvePiAgentDir() {
     // Pi 配置目录（P3 泳道 K）：测试/特殊布局经 STEER_PI_AGENT_DIR 覆盖，缺省
     // ~/.pi/agent（Pi CLI 同款约定）。canonicalize 归围栏（SetReadOnlyRoots）。
-    const QString env = qEnvironmentVariable("STEER_PI_AGENT_DIR");
+    QString env = qEnvironmentVariable("STEER_PI_AGENT_DIR");
     if (!env.isEmpty()) return env;
     const QString home = qEnvironmentVariable("HOME");
     return home.isEmpty() ? QString() : home + QStringLiteral("/.pi/agent");
@@ -456,7 +456,7 @@ void ThinkingLink::startSession(SessionSlot *slotPtr) {
         const std::string p(payload);
         std::string text;
         if (t == "message_update" || t == "reasoning_update") text = extractDelta(p).toStdString();
-        sinkSlot->frame.Push(t, std::move(text), std::move(p));
+        sinkSlot->frame.Push(t, std::move(text), p);
         bool expected = false;
         if (m_kickPending.compare_exchange_strong(expected, true)) {
             QMetaObject::invokeMethod(this, &ThinkingLink::drainFrame, Qt::QueuedConnection);

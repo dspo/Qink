@@ -26,11 +26,11 @@
 #include "ReplayBuffer.h"
 
 // 常量（可写进 TerminalAuthority.h 便于测试断言，值与 OpenCode 对齐）
-inline constexpr size_t kReplayCapacity = 2 * 1024 * 1024;
-inline constexpr size_t kOutputBatchBytes = 8 * 1024;
+inline constexpr size_t kReplayCapacity = size_t{2} * 1024 * 1024;
+inline constexpr size_t kOutputBatchBytes = size_t{8} * 1024;
 inline constexpr int kOutputBatchDelayMs = 1;
-inline constexpr size_t kMaxInputBytes = 1 * 1024 * 1024;
-inline constexpr size_t kMaxRowsBytes = 1 * 1024 * 1024;
+inline constexpr size_t kMaxInputBytes = size_t{1} * 1024 * 1024;
+inline constexpr size_t kMaxRowsBytes = size_t{1} * 1024 * 1024;
 inline constexpr uint16_t kDefaultCols = 100;
 inline constexpr uint16_t kDefaultRows = 30;
 inline constexpr uint32_t kDefaultCellWidthPx = 8;
@@ -143,7 +143,7 @@ private:
     void setMirror(const ProcessInfo &info);
 
     template <typename Fn>
-    void runOnActor(Fn &&fn, bool blocking = true);
+    void runOnActor(Fn &&fn, bool blocking = true) const;
 
     TerminalId m_id = 0;
     QThread m_thread;
@@ -184,7 +184,7 @@ public:
     std::optional<TerminalSnapshotInfo> snapshot(TerminalId id) const;
     std::vector<std::string> readRows(TerminalId id,
                                       std::optional<uint16_t> rows = std::nullopt) const;
-    void rename(TerminalId id, std::optional<std::string> title);
+    void rename(TerminalId id, std::optional<std::string> title) const;
 
     // 生命周期：remove 幂等；按 owner 或 id 移除。shutdown 全部 remove(0)。
     bool remove(TerminalId id, int graceMs = 0);
@@ -196,7 +196,7 @@ public:
     // observer=true 为只读观察者（D6）。
     std::shared_ptr<TerminalSession> attachView(const std::string &owner,
                                                 const TerminalConfig &config = {},
-                                                bool observer = false, bool takeover = false);
+                                                bool observer = false, bool takeover = false) const;
 
     // 便捷构造（测试/未来 harness）：指定 command/args/env 创建终端。
     TerminalHandle createForOwner(const std::string &owner, const std::string &command,

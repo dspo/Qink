@@ -102,13 +102,14 @@ std::array<Rgb, 256> terminalFullPalette(const TerminalTheme &theme) {
 
 #include <algorithm>
 #include <unordered_map>
+#include <utility>
 
 Grapheme Grapheme::fromRowSlice(const std::string &text, size_t start, size_t len) {
     if (len == 0 || start > text.size()) return {};
     const size_t avail = std::min(len, text.size() - start);
     // 单码点（非 NUL）内联；多码点或多字节字素走切片引用。
     unsigned char c0 = static_cast<unsigned char>(text[start]);
-    if (avail == 1 && c0 != 0 && c0 < 0x80) return {uint32_t(c0)};
+    if (avail == 1 && c0 != 0 && c0 < 0x80) return {static_cast<uint32_t>(c0)};
     // UTF-8 单码点检查
     if (avail > 0) {
         int need = 0;
@@ -126,10 +127,10 @@ Grapheme Grapheme::fromRowSlice(const std::string &text, size_t start, size_t le
             need = 4;
             cp = c0 & 0x07;
         }
-        if (need > 0 && avail == size_t(need)) {
+        if (need > 0 && std::cmp_equal(avail, need)) {
             bool ok = true;
             for (int i = 1; i < need; ++i) {
-                const auto c = static_cast<unsigned char>(text[start + size_t(i)]);
+                const auto c = static_cast<unsigned char>(text[start + static_cast<size_t>(i)]);
                 if ((c & 0xC0) != 0x80) {
                     ok = false;
                     break;
@@ -140,7 +141,7 @@ Grapheme Grapheme::fromRowSlice(const std::string &text, size_t start, size_t le
         }
     }
     if (start <= 0xFFFFF && avail <= 0x7FF)
-        return {0x80000000u | (uint32_t(avail) << 20) | uint32_t(start)};
+        return {0x80000000u | (static_cast<uint32_t>(avail) << 20) | static_cast<uint32_t>(start)};
     return {};
 }
 
@@ -156,21 +157,21 @@ std::string TerminalRow::clusterStr(Grapheme g) const {
     if (const auto ch = g.singleChar()) {
         std::string out;
         if (*ch < 0x80) {
-            out.push_back(char(*ch));
+            out.push_back(static_cast<char>(*ch));
         } else {
             const uint32_t cp = *ch;
             if (cp < 0x800) {
-                out.push_back(char(0xC0 | (cp >> 6)));
-                out.push_back(char(0x80 | (cp & 0x3F)));
+                out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+                out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
             } else if (cp < 0x10000) {
-                out.push_back(char(0xE0 | (cp >> 12)));
-                out.push_back(char(0x80 | ((cp >> 6) & 0x3F)));
-                out.push_back(char(0x80 | (cp & 0x3F)));
+                out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+                out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+                out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
             } else {
-                out.push_back(char(0xF0 | (cp >> 18)));
-                out.push_back(char(0x80 | ((cp >> 12) & 0x3F)));
-                out.push_back(char(0x80 | ((cp >> 6) & 0x3F)));
-                out.push_back(char(0x80 | (cp & 0x3F)));
+                out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
+                out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+                out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+                out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
             }
         }
         return out;

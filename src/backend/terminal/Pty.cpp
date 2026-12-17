@@ -1,6 +1,7 @@
 #include "Pty.h"
 
 #include <QTimer>
+#include <algorithm>
 #include <utility>
 
 #include "TermProfile.h"
@@ -15,7 +16,7 @@ namespace {
 // 累积缓冲软上限（背压第二道闸，LCY-5）：GUI 线程被长时间阻塞时，读线程
 // append 到这个量就不再读、在条件变量上等 pumpOutput 腾空间——有界缓冲
 // 换有界时延，子进程往 PTY 写会在内核缓冲满后自然阻塞（这正是 PTY 流控）
-constexpr qint64 kPendingSoftCapBytes = 4 * 1024 * 1024;
+constexpr qint64 kPendingSoftCapBytes = qint64{4} * 1024 * 1024;
 
 // 前台命令追踪（#5）轮询周期：300ms 是「标题更新手感」（敲下命令半秒内
 // 页签换名）与常驻开销（一拍一次 tcgetpgrp ioctl + 偶发一次 /proc 或
@@ -138,7 +139,7 @@ void Pty::resize(int cols, int rows) {
 void Pty::terminate(int graceMs) {
     if (!m_running || m_terminating || m_pid <= 0) return;
     m_terminating = true;
-    if (graceMs < 0) graceMs = 0;
+    graceMs = std::max(graceMs, 0);
 #if defined(Q_OS_WIN)
     m_exitPoll->stop();
     // 五步销毁一次走完（①②③④⑤）；宽限在 ④ 里兑现为
@@ -170,7 +171,7 @@ void Pty::terminate(int graceMs) {
 void Pty::appendOutput(const char *data, qint64 len) {
     bool needInvoke = false;
     {
-        std::lock_guard<std::mutex> lock(m_mutex);
+        std::scoped_lock lock(m_mutex);
         m_pending.append(data, len);
         if (!m_notifyQueued) {
             m_notifyQueued = true;
@@ -192,7 +193,7 @@ void Pty::appendOutput(const char *data, qint64 len) {
 void Pty::pumpOutput() {
     QByteArray batch;
     {
-        std::lock_guard<std::mutex> lock(m_mutex);
+        std::scoped_lock lock(m_mutex);
         batch = std::exchange(m_pending, QByteArray{});
         m_notifyQueued = false;
     }

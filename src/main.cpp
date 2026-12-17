@@ -139,5 +139,5 @@ int main(int argc, char *argv[]) {
         return SteerSelfTest::run(&engine);
     }
 
-    return app.exec();
+    return QApplication::exec();
 }

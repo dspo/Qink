@@ -140,7 +140,7 @@ std::optional<QString> pollFile(const QString &path, Accept accept) {
     QElapsedTimer elapsed;
     elapsed.start();
     for (;;) {
-        const QString content = readFileBounded(path);
+        QString content = readFileBounded(path);
         if (accept(content)) return content;
         if (elapsed.elapsed() > kPollLimitMs) return std::nullopt;
         QCoreApplication::processEvents(QEventLoop::AllEvents, kPollIntervalMs);
@@ -163,9 +163,9 @@ QString tempPathFor(const char *stem) {
 // ucs-detect 定位（nsh-pi 同款顺序）：显式 env → PATH → 用户 pip 安装点
 QString locateUcsDetect() {
     const QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
-    const QString given = env.value(QStringLiteral("STEER_UCS_DETECT"));
+    QString given = env.value(QStringLiteral("STEER_UCS_DETECT"));
     if (!given.isEmpty() && QFileInfo::exists(given)) return given;
-    const QString fromPath = QStandardPaths::findExecutable(QStringLiteral("ucs-detect"));
+    QString fromPath = QStandardPaths::findExecutable(QStringLiteral("ucs-detect"));
     if (!fromPath.isEmpty()) return fromPath;
     const QString home = QDir::homePath();
     const QStringList candidates = {
@@ -185,7 +185,7 @@ QString locateUcsDetect() {
 
 QString findPython3() {
     const QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
-    const QString override_ = env.value(QStringLiteral("STEER_CONFORMANCE_PYTHON"));
+    QString override_ = env.value(QStringLiteral("STEER_CONFORMANCE_PYTHON"));
     if (!override_.isEmpty() && QFileInfo::exists(override_)) return override_;
     // posix_spawn 不做 PATH 搜索（PtyPosix 直接 exec 绝对路径），
     // 这里必须解析出绝对路径
@@ -287,9 +287,10 @@ int runEsctest() {
         out(QStringLiteral("conformance_test: esctest2 日志无 summary：%1").arg(logfile));
         return 2;
     }
-    const EsctestSummary summary = parseSummary(*log).value();
-    const QStringList names = failingNames(*log);
-    out(*log);
+    const QString logText = log.value_or(QString{});
+    const EsctestSummary summary = parseSummary(logText).value_or(EsctestSummary{});
+    const QStringList names = failingNames(logText);
+    out(logText);
     out(QStringLiteral("ESCTEST-SUMMARY passed=%1 known=%2 failed=%3 total=%4")
             .arg(summary.passed)
             .arg(summary.known)
@@ -343,7 +344,7 @@ int runUcs() {
             .arg(obj.value(QLatin1String("ambiguous_width")).toInt(0))
             .arg(obj.value(QLatin1String("width")).toInt(0))
             .arg(obj.value(QLatin1String("height")).toInt(0))
-            .arg(qint64(obj.value(QLatin1String("seconds_elapsed")).toDouble(0.0))));
+            .arg(static_cast<qint64>(obj.value(QLatin1String("seconds_elapsed")).toDouble(0.0))));
     out(QStringLiteral("UCS-DETECT-JSON"));
     out(*report);
     return 0;
@@ -359,7 +360,7 @@ int main(int argc, char *argv[]) {
         QCoreApplication::exit(3);
     });
 
-    const QStringList args = app.arguments();
+    const QStringList args = QCoreApplication::arguments();
     const QString mode = args.size() > 1 ? args.at(1) : QString();
 
 #if !defined(Q_OS_UNIX)

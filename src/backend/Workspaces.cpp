@@ -108,7 +108,7 @@ void walkV1Sheets(const QJsonObject &node, QStringList *sheets, QString *firstTi
                   const QJsonObject &descriptors) {
     if (node.value("type").toString() == QLatin1String("tabs")) {
         const QJsonArray arr = node.value("sheets").toArray();
-        for (const QJsonValue &sv : arr) {
+        for (const auto &sv : arr) {
             const QString id = sv.toString();
             if (id.isEmpty()) continue;
             sheets->append(id);
@@ -119,7 +119,7 @@ void walkV1Sheets(const QJsonObject &node, QStringList *sheets, QString *firstTi
         return;
     }
     const QJsonArray kids = node.value("children").toArray();
-    for (const QJsonValue &kv : kids) walkV1Sheets(kv.toObject(), sheets, firstTitle, descriptors);
+    for (const auto &kv : kids) walkV1Sheets(kv.toObject(), sheets, firstTitle, descriptors);
 }
 
 // 项目：projects.json 的 projects（按 position 排序）。roots 数组全量投影进
@@ -128,12 +128,12 @@ void walkV1Sheets(const QJsonObject &node, QStringList *sheets, QString *firstTi
 QVariantList loadProjects(const QJsonObject &projectsFile) {
     QVariantList rows;
     const QJsonArray projects = projectsFile.value("projects").toArray();
-    for (const QJsonValue &pv : projects) {
+    for (const auto &pv : projects) {
         const QJsonObject p = pv.toObject();
         QVariantList roots;
         QString primary;
         const QJsonArray rootObjs = p.value("roots").toArray();
-        for (const QJsonValue &rv : rootObjs) {
+        for (const auto &rv : rootObjs) {
             const QJsonObject r = rv.toObject();
             const QString path = r.value("path").toString();
             const bool primaryFlag = r.value("primary").toBool();
@@ -173,7 +173,7 @@ QVariantList loadContainers(const QString &root, const QJsonObject &registryFile
 
     QVariantList rows;
     const QJsonArray containers = registryFile.value("containers").toArray();
-    for (const QJsonValue &cv : containers) {
+    for (const auto &cv : containers) {
         const QJsonObject c = cv.toObject();
         const QString id = c.value("id").toString();
         if (id.isEmpty() || c.value("archived").toBool() != wantArchived) continue;
@@ -287,8 +287,8 @@ QVariantMap Workspaces::createProject(const QString &name, const QVariantList &r
     project["nameOverridden"] = !trimmed.isEmpty();
     project["roots"] = *roots;
     project["position"] = projects.size();
-    project["createdAt"] = double(now);
-    project["updatedAt"] = double(now);
+    project["createdAt"] = static_cast<double>(now);
+    project["updatedAt"] = static_cast<double>(now);
     projects.append(project);
 
     QJsonObject out;
@@ -331,7 +331,7 @@ QVariantMap Workspaces::deleteProject(const QString &projectId) {
         const QString cid = container.value("id").toString();
         if (cid.isEmpty() || membership.value(cid).toString() != projectId) continue;
         container["archived"] = true;
-        container["updatedAt"] = double(now);
+        container["updatedAt"] = static_cast<double>(now);
         containers.replace(i, container);
         archivedIds.append(cid);
         registryChanged = true;
@@ -347,8 +347,8 @@ QVariantMap Workspaces::deleteProject(const QString &projectId) {
     //    这里失败要把 registry 回滚，避免「容器已归档、项目仍在」的半截态。
     QJsonObject project = projectsBefore.at(projectAt).toObject();
     project["deleted"] = true;
-    project["deletedAt"] = double(now);
-    project["updatedAt"] = double(now);
+    project["deletedAt"] = static_cast<double>(now);
+    project["updatedAt"] = static_cast<double>(now);
     QJsonArray projects = projectsBefore;
     projects.replace(projectAt, project);
     QJsonObject projectsOut = projectsFile;
@@ -370,8 +370,8 @@ QVariantMap Workspaces::createContainer(const QString &projectId, const QString 
     QJsonObject container;
     container["id"] = mintId("c");
     container["cwd"] = cwd;
-    container["createdAt"] = double(now);
-    container["updatedAt"] = double(now);
+    container["createdAt"] = static_cast<double>(now);
+    container["updatedAt"] = static_cast<double>(now);
     container["archived"] = false;
     containers.append(container);
 
@@ -393,8 +393,11 @@ QVariantMap Workspaces::createContainer(const QString &projectId, const QString 
         return QVariantMap{{"error", QString("无法写入 registry.json")}};
 
     return QVariantMap{
-        {"id", container["id"].toString()}, {"projectId", projectId},   {"cwd", cwd},
-        {"createdAt", double(now)},         {"updatedAt", double(now)},
+        {"id", container["id"].toString()},
+        {"projectId", projectId},
+        {"cwd", cwd},
+        {"createdAt", static_cast<double>(now)},
+        {"updatedAt", static_cast<double>(now)},
     };
 }
 
@@ -407,7 +410,7 @@ QVariantMap Workspaces::archiveContainer(const QString &containerId) {
 
     QJsonObject container = containers.at(at).toObject();
     container["archived"] = true;
-    container["updatedAt"] = double(QDateTime::currentMSecsSinceEpoch());
+    container["updatedAt"] = static_cast<double>(QDateTime::currentMSecsSinceEpoch());
     containers.replace(at, container);
     registryFile["containers"] = containers;
     if (!writeJson(dir.filePath("registry.json"), registryFile))
@@ -426,7 +429,7 @@ QVariantMap Workspaces::unarchiveContainer(const QString &containerId) {
 
     QJsonObject container = containers.at(at).toObject();
     container["archived"] = false;
-    container["updatedAt"] = double(QDateTime::currentMSecsSinceEpoch());
+    container["updatedAt"] = static_cast<double>(QDateTime::currentMSecsSinceEpoch());
     containers.replace(at, container);
     registryFile["containers"] = containers;
     if (!writeJson(dir.filePath("registry.json"), registryFile))
@@ -443,7 +446,7 @@ void Workspaces::touchContainer(const QString &containerId) {
     const int at = indexOfContainer(containers, containerId);
     if (at >= 0) {
         QJsonObject container = containers.at(at).toObject();
-        container["updatedAt"] = double(QDateTime::currentMSecsSinceEpoch());
+        container["updatedAt"] = static_cast<double>(QDateTime::currentMSecsSinceEpoch());
         containers.replace(at, container);
         registryFile["containers"] = containers;
     }
@@ -459,7 +462,7 @@ void Workspaces::touchActivity(const QString &containerId) {
     const int at = indexOfContainer(containers, containerId);
     if (at < 0) return;
     QJsonObject container = containers.at(at).toObject();
-    container["updatedAt"] = double(QDateTime::currentMSecsSinceEpoch());
+    container["updatedAt"] = static_cast<double>(QDateTime::currentMSecsSinceEpoch());
     containers.replace(at, container);
     registryFile["containers"] = containers;
     // 只推进 updatedAt：activeContainerId 原样保留（不复用 touchContainer，
@@ -488,7 +491,7 @@ QVariantMap Workspaces::loadContainerLayout(const QString &containerId) {
 }
 
 QString Workspaces::expandPath(const QString &path) const {
-    const QString home = QDir::homePath();
+    QString home = QDir::homePath();
     if (path == QLatin1String("~")) return home;
     if (path.startsWith(QLatin1String("~/"))) return home + path.mid(1);
     return path;

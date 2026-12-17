@@ -258,13 +258,13 @@ private:
         }
         if (Peek() == '.') {
             ++pos_;
-            if (!(Peek() >= '0' && Peek() <= '9')) return std::unexpected(Error("bad number"));
+            if (Peek() < '0' || Peek() > '9') return std::unexpected(Error("bad number"));
             while (Peek() >= '0' && Peek() <= '9') ++pos_;
         }
         if (Peek() == 'e' || Peek() == 'E') {
             ++pos_;
             if (Peek() == '+' || Peek() == '-') ++pos_;
-            if (!(Peek() >= '0' && Peek() <= '9')) return std::unexpected(Error("bad number"));
+            if (Peek() < '0' || Peek() > '9') return std::unexpected(Error("bad number"));
             while (Peek() >= '0' && Peek() <= '9') ++pos_;
         }
         const std::size_t len = pos_ - start;

@@ -141,8 +141,9 @@ void NativeFolderPicker::pickFolders(const QString &title) {
     [panel beginWithCompletionHandler:^(NSInteger result) {
       QStringList picked;
       if (guard && result == NSModalResponseOK) {
-          for (NSURL *url in panel.URLs) {
-              NSString *path = url.path;
+          NSArray<NSURL *> *urls = panel.URLs;
+          for (NSUInteger i = 0; i < urls.count; ++i) {
+              NSString *path = urls[i].path;
               if (path) picked << QString::fromNSString(path);
           }
       }

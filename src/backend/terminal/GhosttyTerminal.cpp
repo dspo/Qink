@@ -70,7 +70,8 @@ bool GhosttyTerminal::init(uint16_t cols, uint16_t rows, GhosttyCallbacks callba
     GhosttyTerminalRaw term = nullptr;
     const GhosttyResult rc = ghostty_terminal_new(nullptr, &term, cols, rows);
     if (rc != GHOSTTY_SUCCESS || !term) {
-        if (error) *error = "ghostty_terminal_new failed (" + std::to_string(int(rc)) + ")";
+        if (error)
+            *error = "ghostty_terminal_new failed (" + std::to_string(static_cast<int>(rc)) + ")";
         return false;
     }
     m_terminal = term;
@@ -232,9 +233,9 @@ void GhosttyTerminal::setColors(const TerminalTheme &theme) {
     const GhosttyColorRgb cursor = toFfi(theme.cursor);
     GhosttyColorRgb ffiPalette[256];
     for (int i = 0; i < 256; ++i) {
-        ffiPalette[i].r = palette[size_t(i)].r;
-        ffiPalette[i].g = palette[size_t(i)].g;
-        ffiPalette[i].b = palette[size_t(i)].b;
+        ffiPalette[i].r = palette[static_cast<size_t>(i)].r;
+        ffiPalette[i].g = palette[static_cast<size_t>(i)].g;
+        ffiPalette[i].b = palette[static_cast<size_t>(i)].b;
     }
     setOption(GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND, &fg);
     setOption(GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND, &bg);
@@ -491,7 +492,7 @@ void GhosttyTerminal::onProgressReport(GhosttyTerminalRaw, void *userdata,
                                        const GhosttyTerminalProgressReport *report) {
     auto *st = stateOf(userdata);
     if (!st || !st->callbacks.progress || !report) return;
-    st->callbacks.progress(int(report->state), int(report->progress));
+    st->callbacks.progress(static_cast<int>(report->state), static_cast<int>(report->progress));
 }
 
 void GhosttyTerminal::onClipboardWrite(GhosttyTerminalRaw, void *userdata,

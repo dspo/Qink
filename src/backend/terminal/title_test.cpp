@@ -37,6 +37,7 @@
 #include <QVariantMap>
 #include <cstdio>
 #include <functional>
+#include <utility>
 
 #include "Pty.h"
 #include "TerminalSession.h"
@@ -55,7 +56,7 @@ QStringList rcAffectingKeys() { return {QStringLiteral("ENV"), QStringLiteral("B
 // 推进：pass/fail →（0ms 定时器）→ runNext，事件循环全程保持运转
 class Runner : public QObject {
 public:
-    explicit Runner(const QVariantMap &env, const QString &cwd) : m_env(env), m_cwd(cwd) {
+    explicit Runner(QVariantMap env, QString cwd) : m_env(std::move(env)), m_cwd(std::move(cwd)) {
 #if defined(Q_OS_WIN)
         m_phases = {
             std::function<void()>([this] { phaseConPtyFallback(); }),
@@ -127,8 +128,9 @@ private:
 
     void runNext() {
         if (m_index >= m_phases.size()) {
-            std::fprintf(stdout, "RESULT: %d/%d PASS\n", int(m_phases.size()) - failures,
-                         int(m_phases.size()));
+            std::fprintf(stdout, "RESULT: %d/%d PASS\n",
+                         static_cast<int>(m_phases.size()) - failures,
+                         static_cast<int>(m_phases.size()));
             std::fflush(stdout);
             QCoreApplication::exit(failures == 0 ? 0 : 1);
             return;
@@ -527,5 +529,5 @@ int main(int argc, char *argv[]) {
         QCoreApplication::exit(1);
     });
 
-    return app.exec();
+    return QCoreApplication::exec();
 }

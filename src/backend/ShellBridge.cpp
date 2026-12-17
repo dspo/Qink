@@ -4,6 +4,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QUrl>
+#include <algorithm>
 
 namespace {
 
@@ -58,10 +59,9 @@ constexpr int kMaxSubagentTitleChars = 400;
 bool isMirrorAddressSegment(const QString &segment) {
     const QString part = segment.trimmed();
     if (part.isEmpty() || part == QLatin1String(".") || part == QLatin1String("..")) return false;
-    for (const QChar c : part) {
-        if (c == QLatin1Char(':') || c == QLatin1Char('/') || c.isSpace()) return false;
-    }
-    return true;
+    return std::ranges::all_of(part, [](QChar c) {
+        return c != QLatin1Char(':') && c != QLatin1Char('/') && !c.isSpace();
+    });
 }
 
 }  // namespace

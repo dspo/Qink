@@ -559,7 +559,7 @@ public:
     }
     void Release() {
         {
-            std::lock_guard<std::mutex> lk(mu_);
+            std::scoped_lock lk(mu_);
             --active_;
         }
         cv_.notify_one();
@@ -582,9 +582,9 @@ struct Drive {
     std::atomic<bool> *abort = nullptr;
     ToolBridge *bridge = nullptr;  // M4-b：非空 = 工具桥接模式
     const SourceOptions *options = nullptr;
-    clock::time_point deadline{};     // options->timeout_ms 时有效
-    clock::time_point burst_start{};  // SLA 基准（每个 drain 相位重置）
-    bool done = false;                // prelude hostDone 已上报
+    clock::time_point deadline;     // options->timeout_ms 时有效
+    clock::time_point burst_start;  // SLA 基准（每个 drain 相位重置）
+    bool done = false;              // prelude hostDone 已上报
     bool ok = false;
     std::string payload;        // ok: value 的 JSON 文本；!ok: error 的 JSON 文本
     std::string writes = "[]";  // ok: store 写入 JSON
@@ -610,7 +610,7 @@ ExecError InterruptError(const Drive &d) {
     if (d.Aborted()) return {ErrorKind::Aborted, "Execution aborted", {}};
     if (d.DeadlineHit(clock::now()))
         return {ErrorKind::Timeout,
-                std::format("Execution timed out after {} ms", d.options->timeout_ms.value()),
+                std::format("Execution timed out after {} ms", d.options->timeout_ms.value_or(0)),
                 {}};
     return {ErrorKind::Sandbox,
             std::format("the script was interrupted after over {} ms of continuous VM activity "

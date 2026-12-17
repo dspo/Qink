@@ -7,7 +7,8 @@
 #include <string_view>
 #include <vector>
 
-using namespace harness::llm;
+using harness::llm::SseFrame;
+using harness::llm::SseParser;
 
 static int g_fail = 0;
 static void Check(bool cond, const char *name) {

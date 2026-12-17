@@ -53,8 +53,7 @@ public:
 
     // headless 直驱形态（settings_store_test）：显式 schema + 状态根，不依赖
     // 引擎/qrc，临时目录隔离（parseManifests 抽自由函数供测试直驱同款理由）
-    SettingsStore(const QVariantList &sections, const QString &stateRoot,
-                  QObject *parent = nullptr);
+    SettingsStore(QVariantList sections, QString stateRoot, QObject *parent = nullptr);
 
     // 该应用分区字段现值（扁平 key→value，跨该应用全部分区声明）；缺失/坏值
     // 取 schema default。无分区声明的 appId 返回空 map

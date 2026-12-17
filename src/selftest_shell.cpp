@@ -1,6 +1,8 @@
 // 自检 SHELL 组合：占位回归（PH）、持久化重启环（X/RESTORE）、
 // 鼠标/布局/外壳通道默认流（场景注入 + Z..S3 + W/V/V6 + STATUS/PJ/PJ-ROOTS）。
 // 从 selftest.cpp 纯移动；UrlHandlerProbe 的 Q_OBJECT 经文末 selftest_shell.moc。
+#include <algorithm>
+
 #include "ShellBridge.h"
 #include "selftest_util.h"
 
@@ -26,6 +28,7 @@ class UrlHandlerProbe : public QObject {
     Q_OBJECT
 public:
     QStringList received;
+
 public slots:
     void handle(const QUrl &url) { received.append(url.toString()); }
 };
@@ -108,7 +111,7 @@ int runRestore(QQuickWindow *window, QQuickItem *selfTest) {
             QJsonDocument::fromJson(call(selfTest, "projectsRowsJson").toString().toUtf8()).array();
         bool legacyOk = false;
         bool rootsOk = false;
-        for (const QJsonValue &rv : rows) {
+        for (const auto &rv : rows) {
             const QJsonObject r = rv.toObject();
             const QJsonArray roots = r["roots"].toArray();
             if (r["id"].toString() == QLatin1String("p-legacy-1")) {
@@ -831,7 +834,7 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
         const QJsonObject vLayout = layout(selfTest);
         const QJsonArray vSheets = vLayout["sheets"].toArray();
         bool vInTree = false;
-        for (const QJsonValue &value : vSheets)
+        for (const auto &value : vSheets)
             if (value.toString() == vSheet) vInTree = true;
         const QJsonObject vActive =
             QJsonDocument::fromJson(call(selfTest, "activeMapJson").toString().toUtf8()).object();
@@ -861,7 +864,7 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
                 vRegistry = QJsonDocument::fromJson(regFile.readAll()).object();
         }
         bool vAutoArchived = false;
-        for (const QJsonValue &cv : vRegistry["containers"].toArray())
+        for (const auto &cv : vRegistry["containers"].toArray())
             if (cv.toObject()["id"].toString() == vAutoCid)
                 vAutoArchived = cv.toObject()["archived"].toBool();
         check(vAutoArchived && call(selfTest, "activeContainerId").toString() != vAutoCid,
@@ -964,7 +967,8 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
         const QString persistedBefore =
             call(selfTest, "persistedLayoutJson", cid, {}, 1).toString();
         const qint64 stamp = QDateTime::currentMSecsSinceEpoch();
-        const QJsonObject active{{"busy", true}, {"unread", true}, {"lastActiveAt", double(stamp)}};
+        const QJsonObject active{
+            {"busy", true}, {"unread", true}, {"lastActiveAt", static_cast<double>(stamp)}};
         call(selfTest, "setSheetStatus", sid,
              QString::fromUtf8(QJsonDocument(active).toJson(QJsonDocument::Compact)), 2);
         pump(50);
@@ -974,7 +978,7 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
                 .object();
         check(counts["runningCount"].toInt() == 1 && counts["unreadCount"].toInt() == 1 &&
                   counts["errorCount"].toInt() == 0 &&
-                  qint64(counts["lastActiveAt"].toDouble()) == stamp,
+                  static_cast<qint64>(counts["lastActiveAt"].toDouble()) == stamp,
               "STATUS：容器行聚合 busy/unread/lastActiveAt");
         const QString persistedAfter = call(selfTest, "persistedLayoutJson", cid, {}, 1).toString();
         check(persistedBefore == persistedAfter, "STATUS：状态聚合不触发 layouts 落盘");
@@ -1254,8 +1258,8 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
             const QJsonArray items = toasts();
             const QJsonObject t = items.size() == 1 ? items.at(0).toObject() : QJsonObject{};
             check(items.size() == 1 && t["key"].toString() == QLatin1String("probe:1") &&
-                      t["severity"].toString() == QLatin1String("info") &&
-                      t["sticky"].toBool() == false && t["hasAction"].toBool(),
+                      t["severity"].toString() == QLatin1String("info") && !t["sticky"].toBool() &&
+                      t["hasAction"].toBool(),
                   "HOSTTOAST：通用 showHostToast 行为参数生效（severity/duration/回调）");
         }
         call(selfTest, "activateHostToast", "probe:1", {}, 1);
@@ -1277,7 +1281,7 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
         {
             const QJsonArray items = toasts();
             const QJsonObject t = items.size() == 1 ? items.at(0).toObject() : QJsonObject{};
-            check(items.size() == 1 && t["sticky"].toBool() && t["dismissible"].toBool() == false,
+            check(items.size() == 1 && t["sticky"].toBool() && !t["dismissible"].toBool(),
                   "HOSTTOAST：sticky 不自动消失、dismissible=false 透传");
         }
         call(selfTest, "showHostToast",
@@ -1379,7 +1383,7 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
                         .toString()
                         .toUtf8())
                     .array();
-            for (const QJsonValue &v : arr) ids << v.toString();
+            for (const auto &v : arr) ids << v.toString();
             return ids;
         };
         const auto sidebarRows = [&]() {
@@ -1387,13 +1391,11 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
             return sidebar ? callList(sidebar, QStringLiteral("buildRows")) : QVariantList{};
         };
         const auto hasProjectRow = [&](const QString &projectId) {
-            for (const QVariant &row : sidebarRows()) {
+            return std::ranges::any_of(sidebarRows(), [&](const QVariant &row) {
                 const QVariantMap m = row.toMap();
-                if (m.value("type").toString() == QLatin1String("project") &&
-                    m.value("path").toString() == projectId)
-                    return true;
-            }
-            return false;
+                return m.value("type").toString() == QLatin1String("project") &&
+                       m.value("path").toString() == projectId;
+            });
         };
 
         const QJsonObject created =
@@ -1446,7 +1448,7 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
         bool registryArchived = true;
         for (const QString &cid : cids) {
             bool found = false;
-            for (const QJsonValue &cv : registry["containers"].toArray()) {
+            for (const auto &cv : registry["containers"].toArray()) {
                 const QJsonObject c = cv.toObject();
                 if (c["id"].toString() == cid) {
                     found = true;
@@ -1464,7 +1466,7 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
         for (const QString &cid : cids)
             membershipKept = membershipKept && membership.value(cid).toString() == pid;
         bool projectDeleted = false;
-        for (const QJsonValue &pv : projectsFile["projects"].toArray()) {
+        for (const auto &pv : projectsFile["projects"].toArray()) {
             const QJsonObject p = pv.toObject();
             if (p["id"].toString() == pid) projectDeleted = p["deleted"].toBool();
         }
@@ -1558,11 +1560,11 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
                     .toArray();
             int primaryCount = 0;
             QString diskPrimaryPath;
-            for (const QJsonValue &pv : diskProjects) {
+            for (const auto &pv : diskProjects) {
                 const QJsonObject p = pv.toObject();
                 if (p["id"].toString() != pid) continue;
                 const QJsonArray roots = p["roots"].toArray();
-                for (const QJsonValue &rv : roots) {
+                for (const auto &rv : roots) {
                     const QJsonObject r = rv.toObject();
                     if (r["primary"].toBool()) {
                         primaryCount++;
@@ -1608,7 +1610,7 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
         check(!pid2.isEmpty() && deduped["error"].toString().isEmpty() && dedupRoots.size() == 2 &&
                   dedupRoots.at(0).toObject()["path"].toString() == rootA &&
                   dedupRoots.at(0).toObject()["primary"].toBool() &&
-                  dedupRoots.at(1).toObject()["primary"].toBool() == false &&
+                  !dedupRoots.at(1).toObject()["primary"].toBool() &&
                   deduped["path"].toString() == rootA,
               "PJROOTS6：重复路径先到先得去重、primary 多声明取先");
 

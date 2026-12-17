@@ -452,8 +452,8 @@ int main(int argc, char *argv[]) {
                       .toString() == QStringLiteral("qrc:///steer/x/index.html"),
           QStringLiteral("webApp 合法：应用正常注册、entry 原样保留、无告警"));
     check(webData.surfaceByKind.value(QStringLiteral("webkind"))
-                      .value(QStringLiteral("readOnly"))
-                      .toBool() == true &&
+                  .value(QStringLiteral("readOnly"))
+                  .toBool() &&
               webData.surfaceByKind.value(QStringLiteral("webkind"))
                       .value(QStringLiteral("hosting"))
                       .toString() == QStringLiteral("web-app"),
@@ -592,10 +592,10 @@ int main(int argc, char *argv[]) {
     check(declaredRuntime.value(QStringLiteral("binary")).toString() == QStringLiteral("demo") &&
               declaredRuntime.value(QStringLiteral("distDir")).toString() ==
                   QStringLiteral("demos/demo/dist") &&
-              declaredRuntime.value(QStringLiteral("singleton")).toBool() == false &&
+              !declaredRuntime.value(QStringLiteral("singleton")).toBool() &&
               declaredRuntime.value(QStringLiteral("framing")).toString() ==
                   QStringLiteral("length-prefix") &&
-              declaredRuntime.value(QStringLiteral("devOnly")).toBool() == true &&
+              declaredRuntime.value(QStringLiteral("devOnly")).toBool() &&
               declaredRuntime.contains(QStringLiteral("bundle")) &&
               declaredRuntime.value(QStringLiteral("bundle")).typeId() == QMetaType::QVariantMap,
           QStringLiteral(

@@ -32,7 +32,7 @@ QString bodyNameForKind(const QString &kind) {
 QString firstSessionSheet(QQuickItem *selfTest) {
     const QJsonArray ids =
         QJsonDocument::fromJson(call(selfTest, "openSheetIdsJson").toString().toUtf8()).array();
-    for (const QJsonValue &v : ids) {
+    for (const auto &v : ids) {
         const QString id = v.toString();
         if (id.startsWith(QLatin1String("session:"))) return id;
     }
@@ -126,7 +126,7 @@ int runCapabilities(QQuickWindow *window, QQuickItem *selfTest) {
         check(ready, QStringLiteral("CAP：%1 body 就位（channel 探针可读）").arg(label));
         QStringList ids;
         const QJsonArray arr = QJsonDocument::fromJson(idsJson.toUtf8()).array();
-        for (const QJsonValue &v : arr) ids << v.toString();
+        for (const auto &v : arr) ids << v.toString();
 
         // 声明==接线：shell.* 声明 ⇔ channel 登记 shell（双向，漂移即红）
         if (surf.shellDecl) {

@@ -137,7 +137,7 @@ SidecarProcess *SidecarPlugin::spawn(const QString &appId, const QVariantMap &op
 
     SidecarSpawnOptions parsed;
     for (auto it = options.cbegin(); it != options.cend(); ++it) {
-        const QString key = it.key();
+        const QString &key = it.key();
         if (key == QLatin1String("argv")) {
             const std::optional<QStringList> argv = asQStringList(it.value());
             if (!argv)

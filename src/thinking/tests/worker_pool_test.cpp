@@ -10,6 +10,7 @@
 //  ⑦ 干净停机（Debug 下 JS_FreeRuntime 的 gc_obj_list 断言 = 无泄漏硬验收；线程全回收）
 #include "harness/worker_pool.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -19,11 +20,17 @@
 #include <set>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "harness/harness.h"
 
-using namespace harness;
+using harness::Engine;
+using harness::EngineOptions;
+using harness::RunResult;
+using harness::RuntimeClassIds;
+using harness::Worker;
+using harness::WorkerPool;
 
 static int g_fail = 0;
 static void Check(bool cond, const char *name) {
@@ -32,9 +39,9 @@ static void Check(bool cond, const char *name) {
 }
 
 static bool HasEvent(const RunResult &r, const std::string &type, const std::string &substr) {
-    for (const auto &[t, p] : r.events)
-        if (t == type && p.find(substr) != std::string::npos) return true;
-    return false;
+    return std::ranges::any_of(r.events, [&](const auto &event) {
+        return event.first == type && event.second.contains(substr);
+    });
 }
 
 static std::string EventPayload(const RunResult &r, const std::string &type) {
@@ -68,7 +75,7 @@ static void TestThreadMode() {
     }
     Check(all_threaded, "thread_mode.all_workers_threaded");
     Check(ids.size() == pool.size(), "thread_mode.distinct_thread_ids");
-    Check(ids.count(std::this_thread::get_id()) == 0, "thread_mode.caller_not_worker");
+    Check(!ids.contains(std::this_thread::get_id()), "thread_mode.caller_not_worker");
 
     pool.Stop();
     bool cleaned = true;
@@ -105,12 +112,13 @@ static void TestCrossThreadPost() {
     int producers_done = 0;
     std::vector<std::thread> producers;
     producers.reserve(kProducers);
-    for (int pi = 0; pi < kProducers; ++pi) {
-        producers.emplace_back([&, pi] {
+    for (auto &pi : order) {
+        std::vector<int> *slot = &pi;
+        producers.emplace_back([&, slot] {
             for (int j = 0; j < kPerProducer; ++j) {
-                w.post([&, pi, j, expect] {
+                w.post([&, slot, j, expect] {
                     if (std::this_thread::get_id() != expect) wrong_thread.fetch_add(1);
-                    order[pi].push_back(j);
+                    slot->push_back(j);
                     executed.fetch_add(1);
                 });
             }
@@ -132,10 +140,10 @@ static void TestCrossThreadPost() {
     Check(executed.load() == kProducers * kPerProducer, "mpsc.all_tasks_executed");
     Check(wrong_thread.load() == 0, "mpsc.all_tasks_on_worker_thread");
     bool fifo = true;
-    for (int pi = 0; pi < kProducers; ++pi) {
-        if (static_cast<int>(order[pi].size()) != kPerProducer) fifo = false;
-        for (int j = 0; j < static_cast<int>(order[pi].size()); ++j)
-            if (order[pi][static_cast<std::size_t>(j)] != j) fifo = false;
+    for (auto &pi : order) {
+        if (static_cast<int>(pi.size()) != kPerProducer) fifo = false;
+        for (int j = 0; std::cmp_less(j, pi.size()); ++j)
+            if (pi[static_cast<std::size_t>(j)] != j) fifo = false;
     }
     Check(fifo, "mpsc.per_producer_fifo");
     pool.Stop();
@@ -161,7 +169,7 @@ static void TestAffinity() {
 }
 
 static void TestConcurrentSessions() {
-    Engine engine(EngineOptions{.worker_count = 4});
+    Engine engine(EngineOptions{.worker_count = 4, .entry_path = {}});
     Check(engine.pool() != nullptr && engine.pool()->size() == 4, "concurrent.pool_mode");
     Check(engine.worker() == nullptr, "concurrent.no_inline_worker");
 
@@ -192,7 +200,7 @@ static void TestConcurrentSessions() {
 }
 
 static void TestEngineAffinity() {
-    Engine engine(EngineOptions{.worker_count = 4});
+    Engine engine(EngineOptions{.worker_count = 4, .entry_path = {}});
     WorkerPool &pool = *engine.pool();
 
     // 在每个 worker 自己的 loop 线程写入可观察索引（engine:state KV 是 per-worker 的）。
@@ -232,7 +240,7 @@ static void TestEngineAffinity() {
 }
 
 static void TestDeferredDestroy() {
-    Engine engine(EngineOptions{.worker_count = 2});
+    Engine engine(EngineOptions{.worker_count = 2, .entry_path = {}});
     RunResult r = engine.EvalModule(
         "import { sleep, emit, exit } from \"engine:runtime\";\n"
         "let x = 0;\n"
@@ -251,7 +259,7 @@ static void TestDeferredDestroy() {
 // 该 runtime 注册了 class_def 时才生效。未按 runtime 注册会静默丢失 finalizer → ToolCallState
 // 引用链不释放 → 停机时 JS_FreeRuntime 的 gc_obj_list 断言失败。
 static void TestCodemodeBridgeOnEveryWorker() {
-    Engine engine(EngineOptions{.worker_count = 4});
+    Engine engine(EngineOptions{.worker_count = 4, .entry_path = {}});
     WorkerPool &pool = *engine.pool();
     bool all_ok = true;
     for (std::size_t idx = 0; idx < pool.size(); ++idx) {
@@ -295,7 +303,7 @@ static void TestInlineDefaultUnchanged() {
 
 static void TestCleanShutdown() {
     {
-        Engine engine(EngineOptions{.worker_count = 4});
+        Engine engine(EngineOptions{.worker_count = 4, .entry_path = {}});
         WorkerPool &pool = *engine.pool();
         Check(WorkerPool::DefaultSize() >= 1 && WorkerPool::DefaultSize() <= 8,
               "shutdown.default_size_bounded");

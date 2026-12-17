@@ -153,7 +153,7 @@ void startProbeForShell(const QString &shell, const QString &cacheKey) {
     auto complete = [probe, shell, cacheKey](QMap<QString, QString> env) {
         std::vector<Waiter> drained;
         {
-            std::lock_guard<std::mutex> lock(globalMutex());
+            std::scoped_lock lock(globalMutex());
             if (!env.isEmpty()) cache().insert(cacheKey, env);
             probesInFlight().remove(cacheKey);
             // 只洗本键的等待者；异键的请求继续排自己的探针
@@ -237,7 +237,7 @@ void requestEnvironment(QObject *receiver, const EnvCallback &onDone) {
     QMap<QString, QString> cachedEnv;
     bool startProbe = false;
     {
-        std::lock_guard<std::mutex> lock(globalMutex());
+        std::scoped_lock lock(globalMutex());
         // 缓存命中：下一拍直接回缓存值（保持异步语义——调用方按「回调必来」写）
         const auto hit = cache().constFind(key);
         if (hit != cache().cend()) {

@@ -14,13 +14,11 @@
 #if defined(__APPLE__)
 #include <CommonCrypto/CommonCrypto.h>
 #include <CommonCrypto/CommonRandom.h>
-#define THINKING_CRYPTO_COMMONCRYPTO 1
 #elif defined(__linux__)
 #include <openssl/core_names.h>
 #include <openssl/evp.h>
 #include <openssl/params.h>
 #include <openssl/rand.h>
-#define THINKING_CRYPTO_OPENSSL 1
 #else
 #error "engine:crypto: no backend for this platform (Darwin=CommonCrypto, Linux=OpenSSL EVP)"
 #endif
@@ -102,23 +100,23 @@ std::string ToHex(const uint8_t *md, size_t n) {
 struct HmacAlgSpec {
     const char *name;
     size_t md_len;
-#if THINKING_CRYPTO_COMMONCRYPTO
+#if defined(__APPLE__)
     CCHmacAlgorithm cc_alg;
 #endif
 };
 
 constexpr HmacAlgSpec kHmacAlgs[] = {
-#if THINKING_CRYPTO_COMMONCRYPTO
+#if defined(__APPLE__)
     {"sha1", 20, kCCHmacAlgSHA1},     {"sha224", 28, kCCHmacAlgSHA224},
     {"sha256", 32, kCCHmacAlgSHA256}, {"sha384", 48, kCCHmacAlgSHA384},
     {"sha512", 64, kCCHmacAlgSHA512},
-#elif THINKING_CRYPTO_OPENSSL
+#elif defined(__linux__)
     {"sha1", 20}, {"sha224", 28}, {"sha256", 32}, {"sha384", 48}, {"sha512", 64},
 #endif
 };
 
 // ---- 平台后端：返回 false = 实现/熵不可用（调用方转 JS Error）----
-#if THINKING_CRYPTO_COMMONCRYPTO
+#if defined(__APPLE__)
 
 bool BackendRandomBytes(uint8_t *out, size_t n) {
     return n == 0 || CCRandomGenerateBytes(out, n) == kCCSuccess;
@@ -135,7 +133,7 @@ bool BackendHmac(const HmacAlgSpec &spec, const uint8_t *key, size_t key_len, co
     return true;
 }
 
-#elif THINKING_CRYPTO_OPENSSL
+#elif defined(__linux__)
 
 bool BackendRandomBytes(uint8_t *out, size_t n) {
     // 上限 16MB 已在入口校验，int 转型无越界
@@ -244,12 +242,12 @@ JSValue CryptoHmac(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
     if (!data.Init(argv[1])) return JS_EXCEPTION;
     // 借用指针生命周期覆盖整个同步计算；析构统一释放 string 转换产物
     uint8_t md[64];  // 最长档缓冲（sha512）
-#if THINKING_CRYPTO_COMMONCRYPTO
+#if defined(__APPLE__)
     if (!BackendHmac(*spec, key.get().data(), key.get().size(), data.get().data(),
                      data.get().size(), md)) {
         return JS_EXCEPTION;
     }
-#elif THINKING_CRYPTO_OPENSSL
+#elif defined(__linux__)
     if (!BackendHmac(*spec, key.get().data(), key.get().size(), data.get().data(),
                      data.get().size(), md, spec->md_len)) {
         JSValue err = JS_NewError(ctx);

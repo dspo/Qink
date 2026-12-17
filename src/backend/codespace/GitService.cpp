@@ -32,7 +32,7 @@ QString badgeOf(const QString &xy) {
 }  // namespace
 
 QString GitService::gitExe() {
-    const QString found = QStandardPaths::findExecutable(QStringLiteral("git"));
+    QString found = QStandardPaths::findExecutable(QStringLiteral("git"));
     if (!found.isEmpty()) return found;
     // GUI 启动 PATH 可能不全：兜底常见安装位（macOS CLT / Homebrew / Linux）
     const QStringList candidates = {
@@ -102,7 +102,7 @@ QVariantMap GitService::status(const QString &root) {
     // -z：记录以 NUL 分隔；重命名（2）的 path 与 origPath 是两个 NUL 字段
     const QStringList parts = res["stdout"].toString().split(QChar('\0'), Qt::SkipEmptyParts);
     for (int i = 0; i < parts.size(); ++i) {
-        const QString rec = parts[i];
+        const QString &rec = parts[i];
         if (rec.startsWith(QLatin1String("# branch.head "))) {
             branch = rec.mid(14);
             if (branch == QLatin1String("(detached)")) branch.clear();

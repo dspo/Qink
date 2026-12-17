@@ -6,9 +6,7 @@
 
 namespace TerminalUx {
 
-bool PasteGuard::containsPasteEnd(const std::string &text) {
-    return text.find("\x1b[201~") != std::string::npos;
-}
+bool PasteGuard::containsPasteEnd(const std::string &text) { return text.contains("\x1b[201~"); }
 
 std::string PasteGuard::withoutLastBreak(const std::string &text) {
     if (text.size() >= 2 && text.ends_with("\r\n")) return text.substr(0, text.size() - 2);
@@ -57,19 +55,19 @@ namespace {
 
 void appendUtf8(std::string *out, uint32_t cp) {
     if (cp < 0x80) {
-        out->push_back(char(cp));
+        out->push_back(static_cast<char>(cp));
     } else if (cp < 0x800) {
-        out->push_back(char(0xC0 | (cp >> 6)));
-        out->push_back(char(0x80 | (cp & 0x3F)));
+        out->push_back(static_cast<char>(0xC0 | (cp >> 6)));
+        out->push_back(static_cast<char>(0x80 | (cp & 0x3F)));
     } else if (cp < 0x10000) {
-        out->push_back(char(0xE0 | (cp >> 12)));
-        out->push_back(char(0x80 | ((cp >> 6) & 0x3F)));
-        out->push_back(char(0x80 | (cp & 0x3F)));
+        out->push_back(static_cast<char>(0xE0 | (cp >> 12)));
+        out->push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+        out->push_back(static_cast<char>(0x80 | (cp & 0x3F)));
     } else {
-        out->push_back(char(0xF0 | (cp >> 18)));
-        out->push_back(char(0x80 | ((cp >> 12) & 0x3F)));
-        out->push_back(char(0x80 | ((cp >> 6) & 0x3F)));
-        out->push_back(char(0x80 | (cp & 0x3F)));
+        out->push_back(static_cast<char>(0xF0 | (cp >> 18)));
+        out->push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+        out->push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+        out->push_back(static_cast<char>(0x80 | (cp & 0x3F)));
     }
 }
 
@@ -141,8 +139,7 @@ PastePreview PasteGuard::preview(const std::string &text) {
 
 std::optional<std::string> FindBar::prefillQuery(const std::optional<std::string> &selected) {
     if (!selected || selected->empty()) return std::nullopt;
-    if (selected->find('\n') != std::string::npos || selected->find('\r') != std::string::npos)
-        return std::nullopt;
+    if (selected->contains('\n') || selected->contains('\r')) return std::nullopt;
     if (selected->size() > 200) return std::nullopt;
     return selected;
 }
@@ -182,13 +179,13 @@ ScrollbarGeometry scrollbarGeometry(const ScrollbarSnapshot &sb, double trackX, 
     const uint64_t len = std::min<uint64_t>(sb.len, total);
     g.visible = total > len;
     if (!g.visible) return g;
-    const double ratio = double(len) / double(total);
+    const double ratio = static_cast<double>(len) / static_cast<double>(total);
     g.thumbHeight = std::clamp(ratio * g.trackHeight, kScrollbarMinThumb, g.trackHeight);
-    const double maxOffset = double(std::max<uint64_t>(total - len, 1));
+    const double maxOffset = static_cast<double>(std::max<uint64_t>(total - len, 1));
     const double travel = std::max(g.trackHeight - g.thumbHeight, 0.0);
-    g.thumbY = std::clamp(double(sb.offset) / maxOffset * travel, 0.0, travel);
+    g.thumbY = std::clamp(static_cast<double>(sb.offset) / maxOffset * travel, 0.0, travel);
     g.thumbX = g.trackX + (g.trackWidth - g.thumbWidth) / 2.0;
-    g.maxRow = double(total - len);
+    g.maxRow = static_cast<double>(total - len);
     return g;
 }
 
@@ -235,7 +232,7 @@ std::string took(uint32_t ms) {
     if (ms < 1000) return std::to_string(ms) + " ms";
     if (ms < 60000) {
         char buf[32];
-        std::snprintf(buf, sizeof(buf), "%.1f s", double(ms) / 1000.0);
+        std::snprintf(buf, sizeof(buf), "%.1f s", static_cast<double>(ms) / 1000.0);
         return buf;
     }
     return std::to_string(ms / 60000) + " min " + std::to_string((ms / 1000) % 60) + " s";

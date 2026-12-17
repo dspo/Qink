@@ -376,12 +376,12 @@ int main(int argc, char *argv[]) {
             check(store.set(QStringLiteral("demo"), QVariantMap{{pair.first, pair.second}}),
                   QStringLiteral("校验放行：%1").arg(pair.first));
         }
-        check(changed == int(accepts.size()) && lastApp == QStringLiteral("demo"),
+        check(changed == static_cast<int>(accepts.size()) && lastApp == QStringLiteral("demo"),
               QStringLiteral("每次成功 set 恰发一次 settingsChanged(appId)"));
         const QByteArray before = fileBytes(dir);
         check(!store.set(QStringLiteral("demo"), QVariantMap{{QStringLiteral("count"), 99}}),
               QStringLiteral("越界拒绝（已有文件）"));
-        check(fileBytes(dir) == before && changed == int(accepts.size()),
+        check(fileBytes(dir) == before && changed == static_cast<int>(accepts.size()),
               QStringLiteral("失败 set 不改既有文件、不发信号"));
     }
 

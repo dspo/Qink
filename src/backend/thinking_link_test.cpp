@@ -14,6 +14,7 @@
 #include <QTimer>
 #include <QVariantList>
 #include <QVariantMap>
+#include <algorithm>
 #include <cstdio>
 #include <functional>
 #include <utility>
@@ -124,9 +125,7 @@ void Settle(int ms) {
 }
 
 bool HasStep(const LinkHarness &h, const QString &type) {
-    for (const Step &s : h.steps)
-        if (s.type == type) return true;
-    return false;
+    return std::ranges::any_of(h.steps, [&](const Step &s) { return s.type == type; });
 }
 
 QStringList JsonlLines(const QString &path) {
@@ -242,8 +241,7 @@ void ScenarioEchoAndRecovery(const QString &entry) {
         // 语义比较（快照经 QVariant 往返，键序与原始 JSONL 行可能重排）。
         QVariantMap withoutSeq = e;
         withoutSeq.remove(QStringLiteral("rowSeq"));
-        const QJsonDocument lineDoc =
-            QJsonDocument::fromJson(lines[static_cast<qsizetype>(i)].toUtf8());
+        const QJsonDocument lineDoc = QJsonDocument::fromJson(lines[i].toUtf8());
         if (lineDoc.object().toVariantMap() != withoutSeq) rowsMatch = false;
     }
     Check(rowsMatch, "recovery.snapshot_matches_jsonl");
@@ -386,7 +384,7 @@ void ScenarioHotReloadDrain(const QString &entryA, const QString &entryV2,
 
     h.link.reloadEntry(entryV2);
     Check(h.link.activeSessions() == 0, "reload.drained_before_switch");
-    Check(static_cast<qsizetype>(h.steps.size()) == preCount, "reload.no_events_after_drain");
+    Check(std::cmp_equal(h.steps.size(), preCount), "reload.no_events_after_drain");
 
     h.Reset();
     h.link.open(QString(), root);
@@ -467,7 +465,7 @@ void ScenarioFilesAsync(const QString &entry) {
     h.Reset();
     h.link.requestFiles(QStringLiteral("a"));
     h.link.requestFiles(QStringLiteral("b"));  // 同栈连发：旧 query 代际取消
-    Check(WaitFor([&] { return h.fileLists.size() >= 1; }, 10000), "files.async_reply");
+    Check(WaitFor([&] { return !h.fileLists.empty(); }, 10000), "files.async_reply");
     Settle(500);  // 给旧 query 的（应被取消的）回执留观测窗
     bool onlyB = true;
     bool hasB1 = false;
@@ -498,7 +496,7 @@ void ScenarioQueue(const QString &businessEntry) {
     Check(QFile::exists(businessEntry), "queue.business_entry_exists");
     h.link.open(QString(), root);
     h.link.requestQueue();
-    Check(WaitFor([&] { return queueLists.size() >= 1; }, 15000), "queue.idle_snapshot_reply");
+    Check(WaitFor([&] { return !queueLists.empty(); }, 15000), "queue.idle_snapshot_reply");
     if (!queueLists.isEmpty()) Check(queueLists.back().isEmpty(), "queue.idle_items_empty");
     h.link.queueEdit(QStringLiteral("q1"), QStringLiteral("x"));
     h.link.queueRemove(QStringLiteral("q1"));
@@ -544,13 +542,13 @@ void ScenarioSetEffort(const QString &businessEntry) {
     Check(h.link.effort() == QStringLiteral("high"), "effort.invalid_keeps_current");
     Check(effortSignals == 1, "effort.invalid_no_signal");
     Settle(800);  // 迟到回流观测窗：非法档不得产生任何新事件
-    Check(static_cast<qsizetype>(h.steps.size()) == stepsBefore, "effort.invalid_no_command");
+    Check(std::cmp_equal(h.steps.size(), stepsBefore), "effort.invalid_no_command");
 
     // 同值幂等：不重发命令（无信号、无新 effort_changed）。
     h.link.setEffort(QStringLiteral("high"));
     Check(effortSignals == 1, "effort.same_value_no_signal");
     Settle(800);
-    Check(static_cast<qsizetype>(h.steps.size()) == stepsBefore, "effort.same_value_no_resend");
+    Check(std::cmp_equal(h.steps.size(), stepsBefore), "effort.same_value_no_resend");
 
     // 翻回 off：合法档双向（off 是合法档位而非「未设」），命令再次发射。
     h.link.setEffort(QStringLiteral("off"));

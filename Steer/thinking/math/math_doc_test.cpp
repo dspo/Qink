@@ -105,9 +105,10 @@ int main(int argc, char **argv) {
     check(fmt.objectType() == MathObjectHandler::ObjectType, "对象类型正确");
     check(fmt.property(MathObjectHandler::PropTex).toString() == QStringLiteral("E=mc^2"),
           "PropTex 元数据在位");
-    check(fmt.property(MathObjectHandler::PropDisplay).toBool() == false, "行内态 display=false");
+    check(!fmt.property(MathObjectHandler::PropDisplay).toBool(), "行内态 display=false");
     check(fmt.property(MathObjectHandler::PropFontSize).toDouble() == 16.0, "对象记录量化字号");
-    check(int(fmt.property(MathObjectHandler::PropWidth).toDouble()) > 0, "占位宽度>0");
+    check(static_cast<int>(fmt.property(MathObjectHandler::PropWidth).toDouble()) > 0,
+          "占位宽度>0");
     check(fmt.verticalAlignment() == QTextCharFormat::AlignBaseline, "竖排对齐 AlignBaseline");
 
     // ---- 选区重建 $tex$ / $$tex$$ ----
@@ -202,8 +203,7 @@ int main(int argc, char **argv) {
     const QString htmlDark = QStringLiteral("<p>暗 <span data-tex=\"E=mc^2\">p</span></p>");
     doc->setHtmlDoc(&td, htmlDark, true);
     const QTextCharFormat fmtDark = firstObjectFormat(&td);
-    check(fmtDark.property(MathObjectHandler::PropDark).toBool() == true,
-          "dark 片段 PropDark 在位");
+    check(fmtDark.property(MathObjectHandler::PropDark).toBool(), "dark 片段 PropDark 在位");
     check(fmtDark.property(MathObjectHandler::PropPng).toString() ==
               QFileInfo(lightPng).absoluteFilePath(),
           "dark 片段引用 dark 档 PNG（与 light 档同 tex 不串键）");
@@ -215,8 +215,7 @@ int main(int argc, char **argv) {
     QTextDocument borrowTd;
     doc->setHtmlDoc(&borrowTd, html2, true);
     const QTextCharFormat fmtBorrow = firstObjectFormat(&borrowTd);
-    check(fmtBorrow.property(MathObjectHandler::PropDark).toBool() == true,
-          "借用片段 PropDark 记录请求档");
+    check(fmtBorrow.property(MathObjectHandler::PropDark).toBool(), "借用片段 PropDark 记录请求档");
     check(fmtBorrow.property(MathObjectHandler::PropPng).toString() ==
               QFileInfo(goodPng2).absoluteFilePath(),
           "未渲染新色档先跨色借用已渲染反色条目");

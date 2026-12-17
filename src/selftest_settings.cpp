@@ -259,7 +259,7 @@ int runSettings(QQuickWindow *window, QQuickItem *selfTest) {
     // 旧写法每个已勾选项各 commit 一次（settingsChanged 风暴 + 空转重写）；onClicked
     // 修法下重开零提交。计数 settingsChanged 实证副作用，而非只看内容。----
     int spuriousChanges = 0;
-    auto *settingsStore = static_cast<steer::host::SettingsStore *>(store);
+    auto *settingsStore = qobject_cast<steer::host::SettingsStore *>(store);
     QMetaObject::Connection conn =
         QObject::connect(settingsStore, &steer::host::SettingsStore::settingsChanged, store,
                          [&spuriousChanges](const QString &) { spuriousChanges++; });

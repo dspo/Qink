@@ -285,7 +285,7 @@ void SidecarRuntime::handleHello(const QVariantMap &reply) {
             if (m_proc->processId() > 0) {
                 qWarning().noquote()
                     << "SidecarRuntime: 终止握手失败的后端，pid =" << m_proc->processId();
-                ::kill(-m_proc->processId(), SIGKILL);
+                ::kill(-static_cast<pid_t>(m_proc->processId()), SIGKILL);
             }
 #endif
             m_proc->kill();
@@ -313,7 +313,7 @@ void SidecarRuntime::failStartup(const QString &reason) {
 void SidecarRuntime::finishProcess(int exitCode, bool notifyExited) {
     const bool wasRunning = m_running;
     m_running = false;
-    m_framer->reset();  // 半帧与超限丢弃状态不带到下一次
+    (*m_framer).reset();  // 半帧与超限丢弃状态不带到下一次
     if (!m_outQueue.isEmpty()) {
         const QList<QByteArray> dropped = m_outQueue;
         m_outQueue.clear();
@@ -355,7 +355,7 @@ void SidecarRuntime::stop() {
         // 信号避免与下面的收尾双跑
         QObject::disconnect(m_proc, nullptr, this, nullptr);
 #ifdef Q_OS_UNIX
-        if (m_proc->processId() > 0) ::kill(-m_proc->processId(), SIGKILL);
+        if (m_proc->processId() > 0) ::kill(-static_cast<pid_t>(m_proc->processId()), SIGKILL);
 #endif
         m_proc->kill();
         m_proc->waitForFinished(1000);
@@ -369,7 +369,7 @@ void SidecarRuntime::stop() {
         if (m_proc->processId() > 0) {
             qWarning().noquote() << "SidecarRuntime: 后端宽限内未退出，终止进程组，pid ="
                                  << m_proc->processId();
-            ::kill(-m_proc->processId(), SIGKILL);
+            ::kill(-static_cast<pid_t>(m_proc->processId()), SIGKILL);
         }
 #endif
         m_proc->kill();

@@ -35,30 +35,30 @@ constexpr int kDefaultSegmentLines = 120;
 // capture 名映射到槽位（styleForCaptureName）；槽位色相由 QML 侧 Theme token
 // 注入（tokens[slot]，形如 "#8b7cf6"），缺槽回退内置实验调色板；粗斜体是
 // 槽位固定排版语义，不属于主题轴。
-enum Style : int {
-    StyleDefault = 0,
-    StyleKeyword,
-    StyleString,
-    StyleComment,
-    StyleFunction,
-    StyleNumber,
-    StyleType,
-    StyleOperator,
-    StyleProperty,
-    StyleConstant,
-    StyleVariable,
-    StylePunctuation,
-    StyleEscape,
-    StylePreproc,
-    StyleKey,
-    StyleBuiltin,
-    StyleRegex,
-    StyleLabel,
-    StyleCount
+enum class Style : int {
+    Default = 0,
+    Keyword,
+    String,
+    Comment,
+    Function,
+    Number,
+    Type,
+    Operator,
+    Property,
+    Constant,
+    Variable,
+    Punctuation,
+    Escape,
+    Preproc,
+    Key,
+    Builtin,
+    Regex,
+    Label,
+    Count
 };
 
 constexpr Style StyleIgnore = static_cast<Style>(255);
-constexpr int kStyleCount = static_cast<int>(StyleCount);
+constexpr int kStyleCount = static_cast<int>(Style::Count);
 
 struct StyleDef {
     const char *slot;
@@ -93,104 +93,104 @@ constexpr std::array<StyleDef, kStyleCount> kStyleDefs = {{
 std::array<QString, kStyleCount> makeStyles(bool dark, const QVariantMap &tokens) {
     std::array<QString, kStyleCount> styles;
     for (int i = 0; i < kStyleCount; ++i) {
-        const StyleDef &def = kStyleDefs[size_t(i)];
+        const StyleDef &def = kStyleDefs[static_cast<size_t>(i)];
         QString color = tokens.value(QLatin1String(def.slot)).toString();
         if (!color.startsWith(QLatin1Char('#')))
             color = QLatin1Char('#') + QLatin1String(dark ? def.fallbackDark : def.fallbackLight);
         QString css = QStringLiteral("color:") + color;
         if (def.bold) css += QLatin1String(";font-weight:700");
         if (def.italic) css += QLatin1String(";font-style:italic");
-        styles[size_t(i)] = css;
+        styles[static_cast<size_t>(i)] = css;
     }
     return styles;
 }
 
 // 捕获名 → 主题槽位。未知/非着色语义捕获（@spell、@embedded 等）返回可忽略值。
 Style styleForCaptureName(const QString &name) {
-    if (name == QLatin1String("string.special.key")) return StyleKey;
-    if (name.startsWith(QLatin1String("comment"))) return StyleComment;
-    if (name.startsWith(QLatin1String("keyword"))) return StyleKeyword;
+    if (name == QLatin1String("string.special.key")) return Style::Key;
+    if (name.startsWith(QLatin1String("comment"))) return Style::Comment;
+    if (name.startsWith(QLatin1String("keyword"))) return Style::Keyword;
     if (name.startsWith(QLatin1String("string.escape")) || name == QLatin1String("escape"))
-        return StyleEscape;
-    if (name.startsWith(QLatin1String("string.regexp"))) return StyleRegex;
-    if (name.startsWith(QLatin1String("string"))) return StyleString;
+        return Style::Escape;
+    if (name.startsWith(QLatin1String("string.regexp"))) return Style::Regex;
+    if (name.startsWith(QLatin1String("string"))) return Style::String;
     if (name.startsWith(QLatin1String("number")) || name == QLatin1String("float") ||
         name == QLatin1String("integer")) {
-        return StyleNumber;
+        return Style::Number;
     }
     if (name.startsWith(QLatin1String("constant")) || name == QLatin1String("boolean") ||
         name == QLatin1String("builtin")) {
-        return StyleConstant;
+        return Style::Constant;
     }
     if (name.startsWith(QLatin1String("function")) || name == QLatin1String("method") ||
         name == QLatin1String("constructor")) {
-        return StyleFunction;
+        return Style::Function;
     }
     if (name.startsWith(QLatin1String("type")) || name == QLatin1String("class") ||
         name == QLatin1String("struct") || name == QLatin1String("enum") ||
         name == QLatin1String("interface") || name.startsWith(QLatin1String("namespace")) ||
         name.startsWith(QLatin1String("module"))) {
-        return StyleType;
+        return Style::Type;
     }
-    if (name.startsWith(QLatin1String("operator"))) return StyleOperator;
+    if (name.startsWith(QLatin1String("operator"))) return Style::Operator;
     if (name.startsWith(QLatin1String("property")) || name == QLatin1String("field"))
-        return StyleProperty;
+        return Style::Property;
     if (name.startsWith(QLatin1String("variable")) || name == QLatin1String("parameter"))
-        return StyleVariable;
+        return Style::Variable;
     if (name.startsWith(QLatin1String("punctuation")) || name == QLatin1String("delimiter") ||
         name == QLatin1String("bracket")) {
-        return StylePunctuation;
+        return Style::Punctuation;
     }
     if (name.startsWith(QLatin1String("preproc")) || name == QLatin1String("include") ||
         name == QLatin1String("define") || name == QLatin1String("macro")) {
-        return StylePreproc;
+        return Style::Preproc;
     }
-    if (name.startsWith(QLatin1String("label"))) return StyleLabel;
-    if (name.startsWith(QLatin1String("tag"))) return StyleKeyword;
-    if (name.startsWith(QLatin1String("attribute"))) return StyleProperty;
+    if (name.startsWith(QLatin1String("label"))) return Style::Label;
+    if (name.startsWith(QLatin1String("tag"))) return Style::Keyword;
+    if (name.startsWith(QLatin1String("attribute"))) return Style::Property;
     if (name == QLatin1String("spell") || name == QLatin1String("nospell") ||
         name == QLatin1String("conceal") || name == QLatin1String("embedded") ||
         name == QLatin1String("text") || name == QLatin1String("none") ||
         name.startsWith(QLatin1String("injection"))) {
         return StyleIgnore;
     }
-    return StyleDefault;
+    return Style::Default;
 }
 
 // 捕获重叠时的涂色优先级：高者后涂、覆盖低者。语义越具体优先级越高。
 int priorityForStyle(Style style) {
     switch (style) {
-        case StylePunctuation:
+        case Style::Punctuation:
             return 10;
-        case StyleVariable:
+        case Style::Variable:
             return 20;
-        case StyleOperator:
+        case Style::Operator:
             return 40;
-        case StyleProperty:
+        case Style::Property:
             return 50;
-        case StyleType:
+        case Style::Type:
             return 55;
-        case StyleFunction:
+        case Style::Function:
             return 60;
-        case StyleNumber:
-        case StyleConstant:
-        case StyleBuiltin:
+        case Style::Number:
+        case Style::Constant:
+        case Style::Builtin:
             return 65;
-        case StyleString:
+        case Style::String:
             return 70;
-        case StyleLabel:
+        case Style::Label:
             return 72;
-        case StyleKey:
+        case Style::Key:
             return 75;
-        case StyleKeyword:
+        case Style::Keyword:
             return 80;
-        case StyleRegex:
+        case Style::Regex:
             return 88;
-        case StyleEscape:
+        case Style::Escape:
             return 90;
-        case StylePreproc:
+        case Style::Preproc:
             return 96;
-        case StyleComment:
+        case Style::Comment:
             return 100;
         default:
             return 0;
@@ -212,9 +212,9 @@ QString captureText(const TSQueryMatch &match, uint16_t captureId, const QByteAr
         if (capture.index != captureId) continue;
         const uint32_t start = ts_node_start_byte(capture.node);
         uint32_t end = ts_node_end_byte(capture.node);
-        if (end > uint32_t(source.size())) end = uint32_t(source.size());
+        end = std::min(end, static_cast<uint32_t>(source.size()));
         if (end <= start) return {};
-        return QString::fromUtf8(source.constData() + start, int(end - start));
+        return QString::fromUtf8(source.constData() + start, static_cast<int>(end - start));
     }
     return {};
 }
@@ -260,17 +260,17 @@ bool predicatesSatisfied(TSQuery *query, const TSQueryMatch &match, const QByteA
         }
         uint32_t nameLength = 0;
         const char *nameBytes = ts_query_string_value_for_id(query, steps[i].value_id, &nameLength);
-        const QString name = QString::fromUtf8(nameBytes, int(nameLength));
+        const QString name = QString::fromUtf8(nameBytes, static_cast<int>(nameLength));
         ++i;
 
         QStringList args;
         while (i < stepCount && steps[i].type != TSQueryPredicateStepTypeDone) {
             if (steps[i].type == TSQueryPredicateStepTypeCapture) {
-                args.append(captureText(match, uint16_t(steps[i].value_id), source));
+                args.append(captureText(match, static_cast<uint16_t>(steps[i].value_id), source));
             } else {
                 uint32_t length = 0;
                 const char *value = ts_query_string_value_for_id(query, steps[i].value_id, &length);
-                args.append(QString::fromUtf8(value, int(length)));
+                args.append(QString::fromUtf8(value, static_cast<int>(length)));
             }
             ++i;
         }
@@ -326,14 +326,14 @@ QString emitRange(const QString &code, const std::vector<uint8_t> &styleAt,
                   const std::array<QString, kStyleCount> &styles, qsizetype from, qsizetype to) {
     QString html;
     html.reserve((to - from) * 3);
-    int current = int(StyleDefault);
+    int current = static_cast<int>(Style::Default);
     for (qsizetype i = from; i < to; ++i) {
-        const int style = int(styleAt[size_t(i)]);
+        const int style = static_cast<int>(styleAt[static_cast<size_t>(i)]);
         if (style != current) {
-            if (current != int(StyleDefault)) html += QLatin1String("</span>");
-            if (style != int(StyleDefault)) {
+            if (current != static_cast<int>(Style::Default)) html += QLatin1String("</span>");
+            if (style != static_cast<int>(Style::Default)) {
                 html += QLatin1String("<span style=\"");
-                html += styles[size_t(style)];
+                html += styles[static_cast<size_t>(style)];
                 html += QLatin1String("\">");
             }
             current = style;
@@ -365,7 +365,7 @@ QString emitRange(const QString &code, const std::vector<uint8_t> &styleAt,
                 break;
         }
     }
-    if (current != int(StyleDefault)) html += QLatin1String("</span>");
+    if (current != static_cast<int>(Style::Default)) html += QLatin1String("</span>");
     return html;
 }
 
@@ -463,11 +463,12 @@ TsHighlighter::LanguageEntry *TsHighlighter::entryFor(const QString &lang) {
             const QByteArray bytes = source.toUtf8();
             uint32_t offset = 0;
             TSQueryError type = TSQueryErrorNone;
-            entry->query = ts_query_new(entry->language, bytes.constData(), uint32_t(bytes.size()),
-                                        &offset, &type);
+            entry->query = ts_query_new(entry->language, bytes.constData(),
+                                        static_cast<uint32_t>(bytes.size()), &offset, &type);
             if (!entry->query) {
-                entry->error =
-                    QStringLiteral("query error type=%1 offset=%2").arg(int(type)).arg(offset);
+                entry->error = QStringLiteral("query error type=%1 offset=%2")
+                                   .arg(static_cast<int>(type))
+                                   .arg(offset);
             }
         }
     }
@@ -481,19 +482,19 @@ QStringList TsHighlighter::highlightSegmentsUncached(const QString &code, Langua
                                                      bool dark, const QVariantMap &tokens,
                                                      int segmentLines) {
     const QByteArray utf8 = code.toUtf8();
-    TSTree *tree =
-        ts_parser_parse_string(entry->parser, nullptr, utf8.constData(), uint32_t(utf8.size()));
+    TSTree *tree = ts_parser_parse_string(entry->parser, nullptr, utf8.constData(),
+                                          static_cast<uint32_t>(utf8.size()));
     if (!tree) return {};
 
     // UTF-16 下标 → UTF-8 字节偏移。QML 字符串含中文注释时必须精确映射。
     const qsizetype length = code.size();
-    std::vector<uint32_t> unitToByte(size_t(length) + 1);
+    std::vector<uint32_t> unitToByte(static_cast<size_t>(length) + 1);
     uint32_t byte = 0;
     for (qsizetype i = 0; i < length; ++i) {
-        unitToByte[size_t(i)] = byte;
+        unitToByte[static_cast<size_t>(i)] = byte;
         const QChar ch = code.at(i);
         if (ch.isHighSurrogate() && i + 1 < length && code.at(i + 1).isLowSurrogate()) {
-            unitToByte[size_t(++i)] = byte + 2;
+            unitToByte[static_cast<size_t>(++i)] = byte + 2;
             byte += 4;
         } else if (ch.unicode() < 0x80) {
             byte += 1;
@@ -503,7 +504,7 @@ QStringList TsHighlighter::highlightSegmentsUncached(const QString &code, Langua
             byte += 3;
         }
     }
-    unitToByte[size_t(length)] = byte;
+    unitToByte[static_cast<size_t>(length)] = byte;
 
     std::vector<CaptureSpan> spans;
     TSQueryCursor *cursor = ts_query_cursor_new();
@@ -518,30 +519,32 @@ QStringList TsHighlighter::highlightSegmentsUncached(const QString &code, Langua
             uint32_t nameLength = 0;
             const char *name =
                 ts_query_capture_name_for_id(entry->query, capture.index, &nameLength);
-            const Style style = styleForCaptureName(QString::fromLatin1(name, int(nameLength)));
-            if (style == StyleIgnore || style == StyleDefault) continue;
+            const Style style =
+                styleForCaptureName(QString::fromLatin1(name, static_cast<int>(nameLength)));
+            if (style == StyleIgnore || style == Style::Default) continue;
 
             const uint32_t startByte = ts_node_start_byte(capture.node);
             const uint32_t endByte = ts_node_end_byte(capture.node);
-            if (endByte <= startByte || endByte > uint32_t(utf8.size())) continue;
+            if (endByte <= startByte || std::cmp_greater(endByte, utf8.size())) continue;
 
             const auto begin = std::lower_bound(unitToByte.begin(), unitToByte.end(), startByte);
             const auto end = std::lower_bound(unitToByte.begin(), unitToByte.end(), endByte);
-            const uint32_t start = uint32_t(begin - unitToByte.begin());
-            const uint32_t stop = uint32_t(end - unitToByte.begin());
-            if (stop <= start || stop > uint32_t(length)) continue;
+            const uint32_t start = static_cast<uint32_t>(begin - unitToByte.begin());
+            const uint32_t stop = static_cast<uint32_t>(end - unitToByte.begin());
+            if (stop <= start || std::cmp_greater(stop, length)) continue;
             spans.push_back({start, stop, priorityForStyle(style), style});
         }
     }
     ts_query_cursor_delete(cursor);
     ts_tree_delete(tree);
 
-    std::vector<uint8_t> styleAt(static_cast<size_t>(length), uint8_t{StyleDefault});
+    std::vector<uint8_t> styleAt(static_cast<size_t>(length), static_cast<uint8_t>(Style::Default));
     std::stable_sort(spans.begin(), spans.end(), [](const CaptureSpan &a, const CaptureSpan &b) {
         return a.priority < b.priority;
     });
     for (const CaptureSpan &span : spans) {
-        std::fill(styleAt.begin() + span.start, styleAt.begin() + span.end, uint8_t(span.style));
+        std::fill(styleAt.begin() + span.start, styleAt.begin() + span.end,
+                  static_cast<uint8_t>(span.style));
     }
 
     const auto styles = makeStyles(dark, tokens);
@@ -587,7 +590,7 @@ QStringList TsHighlighter::highlightSegments(const QString &code, const QString 
         return hit.value();
     }
 
-    const QStringList segments = highlightSegmentsUncached(code, entry, dark, tokens, segLines);
+    QStringList segments = highlightSegmentsUncached(code, entry, dark, tokens, segLines);
     if (segments.isEmpty()) return {};
     if (m_cache.size() >= kCacheLimit) {
         m_cache.clear();
@@ -634,5 +637,5 @@ double TsHighlighter::benchmarkMs(const QString &code, const QString &lang, bool
         if (segments.isEmpty()) return -1.0;
     }
     const qint64 ns = timer.nsecsElapsed();
-    return double(ns) / 1'000'000.0 / count;
+    return static_cast<double>(ns) / 1'000'000.0 / count;
 }

@@ -94,7 +94,7 @@ bool TagMinted(const std::string_view tag) {
 
 bool HasBom(const std::string_view raw) { return raw.starts_with(kBom); }
 
-bool DetectCrlf(const std::string_view raw) { return raw.find("\r\n") != std::string_view::npos; }
+bool DetectCrlf(const std::string_view raw) { return raw.contains("\r\n"); }
 
 std::string NormalizeToLf(const std::string_view raw) {
     const std::string_view body = HasBom(raw) ? raw.substr(kBom.size()) : raw;
@@ -210,10 +210,8 @@ struct PendingBody {
 
 [[nodiscard]] bool IsValidTag(const std::string_view tag) {
     if (tag.size() != 6) return false;
-    for (const char c : tag) {
-        if (!((c >= '0' && c <= '9') || (c >= 'A' && c <= 'F'))) return false;
-    }
-    return true;
+    const auto isUpperHex = [](char c) { return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'F'); };
+    return std::ranges::all_of(tag, isUpperHex);
 }
 
 // 剥引号（"..." / '...'）——路径含空格时的显式形状。
@@ -251,8 +249,9 @@ struct PendingBody {
     size_t end = 0;
     while (end < t.size() && t[end] >= '0' && t[end] <= '9') ++end;
     size_t n = 0;
-    const auto r = std::from_chars(t.data(), t.data() + end, n);
-    if (r.ec != std::errc{} || static_cast<size_t>(r.ptr - t.data()) != end) {
+    const auto *begin = t.begin();
+    const auto r = std::from_chars(begin, begin + end, n);
+    if (r.ec != std::errc{} || std::cmp_not_equal(r.ptr - t.data(), end)) {
         return std::unexpected(std::format("line number overflow: \"{}\"", t));
     }
     return std::make_pair(n, t.substr(end));
@@ -335,6 +334,12 @@ struct OpHeader {
     std::string error;
 };
 
+[[nodiscard]] OpHeader OpHeaderError(std::string error) {
+    OpHeader h;
+    h.error = std::move(error);
+    return h;
+}
+
 // op 头解析（CORE：SWAP / DEL / INS.*）。
 [[nodiscard]] OpHeader ParseOpHeader(const std::string_view line) {
     if (line.starts_with("SWAP ")) {
@@ -395,12 +400,12 @@ struct OpHeader {
         };
         if (rest.starts_with("PRE ")) {
             auto lid = ParseLid(rest.substr(4));
-            if (!lid) return {.error = lid.error()};
+            if (!lid) return OpHeaderError(lid.error());
             return make_ins(InsPos::Pre, true, lid->first, ExpectColon(lid->second));
         }
         if (rest.starts_with("POST ")) {
             auto lid = ParseLid(rest.substr(5));
-            if (!lid) return {.error = lid.error()};
+            if (!lid) return OpHeaderError(lid.error());
             return make_ins(InsPos::Post, true, lid->first, ExpectColon(lid->second));
         }
         if (rest.starts_with("HEAD")) {
@@ -409,13 +414,13 @@ struct OpHeader {
         if (rest.starts_with("TAIL")) {
             return make_ins(InsPos::Tail, false, 0, ExpectColon(rest.substr(4)));
         }
-        return {.error = "unknown INS position (expected PRE/POST/HEAD/TAIL)"};
+        return OpHeaderError("unknown INS position (expected PRE/POST/HEAD/TAIL)");
     }
-    return {.error =
-                "unrecognized op header. Hint: body rows (the content to insert/replace) must "
-                "start with `+` (e.g. `+new content`); a lone `+` on a line denotes an empty "
-                "line, and `+-x`/`++x` escape literal `-`/`+`. Valid directives: `SWAP N.=M:` / "
-                "`DEL N.=M` / `INS.PRE N:` / `INS.POST N:` / `INS.HEAD:` / `INS.TAIL:`."};
+    return OpHeaderError(
+        "unrecognized op header. Hint: body rows (the content to insert/replace) must "
+        "start with `+` (e.g. `+new content`); a lone `+` on a line denotes an empty "
+        "line, and `+-x`/`++x` escape literal `-`/`+`. Valid directives: `SWAP N.=M:` / "
+        "`DEL N.=M` / `INS.PRE N:` / `INS.POST N:` / `INS.HEAD:` / `INS.TAIL:`.");
 }
 
 // Markdown bullet：可选缩进 + `-` + 恰一个空格 + 内容（统一 diff 删除行几乎不匹配）。

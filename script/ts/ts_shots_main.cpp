@@ -50,7 +50,7 @@ int main(int argc, char *argv[]) {
     QGuiApplication app(argc, argv);
 
     QString outDir = QStringLiteral("build/shots/ts");
-    const QStringList args = app.arguments();
+    const QStringList args = QGuiApplication::arguments();
     for (int i = 1; i < args.size(); ++i) {
         if (args.at(i) == QLatin1String("--out") && i + 1 < args.size()) outDir = args.at(i + 1);
     }
@@ -64,7 +64,7 @@ int main(int argc, char *argv[]) {
     view.resize(880, 1180);
     view.setSource(QUrl(QString::fromUtf8(TS_SHOTS_VIEW)));
     if (view.status() != QQuickView::Ready && view.status() != QQuickView::Loading) {
-        std::printf("FAIL ts_shots: view not ready (%d)\n", int(view.status()));
+        std::printf("FAIL ts_shots: view not ready (%d)\n", static_cast<int>(view.status()));
         return 1;
     }
     view.show();
@@ -83,7 +83,7 @@ int main(int argc, char *argv[]) {
         const qsizetype bytes =
             highlighter.highlight(code, QStringLiteral("javascript"), true, QVariantMap()).size();
         std::printf("PERF ts 1000-line(%d lines): %.2f ms/iter (%d iters), html %lld chars\n",
-                    int(code.count(QLatin1Char('\n'))), ms, iterations,
+                    static_cast<int>(code.count(QLatin1Char('\n'))), ms, iterations,
                     static_cast<long long>(bytes));
         std::fflush(stdout);
     };
@@ -95,8 +95,8 @@ int main(int argc, char *argv[]) {
             const QImage img = view.grabWindow();
             const QString path = outDir + QLatin1Char('/') + name;
             const bool ok = img.save(path);
-            std::printf("SHOT %s saved=%d (%dx%d)\n", qPrintable(path), int(ok), img.width(),
-                        img.height());
+            std::printf("SHOT %s saved=%d (%dx%d)\n", qPrintable(path), static_cast<int>(ok),
+                        img.width(), img.height());
             std::fflush(stdout);
             next();
         });

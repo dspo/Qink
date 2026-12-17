@@ -130,7 +130,7 @@ struct RowId {
 struct RowIdHash {
     size_t operator()(const RowId &id) const noexcept {
         uint64_t h = id.lo ^ (id.hi + 0x9e3779b97f4a7c15ull + (id.lo << 6) + (id.lo >> 2));
-        return size_t(h ^ (h >> 32));
+        return static_cast<size_t>(h ^ (h >> 32));
     }
 };
 
@@ -242,7 +242,7 @@ struct ScrollOp {
     static ScrollOp delta(intptr_t d) { return {Kind::Delta, d}; }
     static ScrollOp top() { return {Kind::Top, 0}; }
     static ScrollOp bottom() { return {Kind::Bottom, 0}; }
-    static ScrollOp row(size_t r) { return {Kind::Row, intptr_t(r)}; }
+    static ScrollOp row(size_t r) { return {Kind::Row, static_cast<intptr_t>(r)}; }
     static ScrollOp prompt(intptr_t d) { return {Kind::Prompt, d}; }
 };
 

@@ -19,7 +19,6 @@
 #include <vector>
 
 #if defined(__APPLE__) && __has_include(<sandbox.h>)
-#define HARNESS_PLUGIN_HAS_SEATBELT 1
 #include <sandbox.h>
 #endif
 
@@ -40,7 +39,7 @@ namespace harness::plugin {
 
 namespace {
 
-constexpr std::uint64_t kMebibyte = 1024 * 1024;
+constexpr std::uint64_t kMebibyte = std::uint64_t{1024} * 1024;
 // JS 内存上限之外，宿主自身的固定映射（可执行段、栈、libc/qjs 堆）也必须计入
 // RLIMIT_AS；否则小配额（manifest 最小 8MB）下宿主连运行时都建不起来。OS 上限
 // 仍是硬兜底：插件可控的 JS 堆到 memory_mb 即被 QuickJS 拒绝，原生侧失控分配由
@@ -94,7 +93,7 @@ struct PlatformOutcome {
     std::string error;
 };
 
-#if defined(HARNESS_PLUGIN_HAS_SEATBELT)
+#if defined(__APPLE__) && __has_include(<sandbox.h>)
 // macOS seatbelt：deny default 后无文件读写、无网络、无 fork/exec；内存/时钟/信号
 // 等未归类操作由 seatbelt 放行（实测 malloc/pthread_create/socketpair 均可用）。
 // 宿主在读入入口源码之后才调用，所以 profile 不需要任何 file-read 例外。
@@ -282,7 +281,7 @@ struct PlatformOutcome {
 #endif  // __linux__
 
 [[nodiscard]] PlatformOutcome ApplyPlatformSandbox() {
-#if defined(HARNESS_PLUGIN_HAS_SEATBELT)
+#if defined(__APPLE__) && __has_include(<sandbox.h>)
     return ApplyMacosSeatbelt();
 #elif defined(__linux__)
     return ApplyLinuxSandbox();

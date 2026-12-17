@@ -33,8 +33,7 @@ void Session::DecPending() {
 // 交付态入口：字节码容器校验（magic/ABI/长度/checksum）→ JS_ReadObject。
 // 失败一律以可捕获 SyntaxError 形式挂到 ctx（调用方按普通异常收尾）。
 static JSValue ReadEntryBytecode(JSContext *ctx, std::string_view bytes) {
-    auto payload = qbc::Unwrap(
-        std::span<const std::uint8_t>(boundary::ffi::bytesOf(bytes.data()), bytes.size()));
+    auto payload = qbc::Unwrap(boundary::ffi::bytesOf(bytes));
     if (!payload) return JS_ThrowSyntaxError(ctx, "%s", payload.error().c_str());
     return JS_ReadObject(ctx, payload->data(), payload->size(), JS_READ_OBJ_BYTECODE);
 }
@@ -147,11 +146,12 @@ static void EvaluateEntry(Worker *wPtr, Session *sPtr, const std::string &src,
 
 Engine::Engine() : Engine(EngineOptions{}) {}
 
-Engine::Engine(EngineOptions options) : options_(std::move(options)) {
+Engine::Engine(EngineOptions options)
+    : options_(std::move(options)), entry_path_(options_.entry_path) {
     // M17 boot：安装默认 ExecutionWorld provider（Local = 现行为）。InstallIfAbsent
     // 不覆盖宿主已装配的 provider——嵌入方可先 Install 远程执行世界再创建 Engine。
     EnsureLocalExecutionWorld();
-    entry_path_ = options_.entry_path;
+
     if (options_.worker_count == 0) {
         worker_ = std::make_unique<Worker>();  // 默认：单 Worker 内联
         return;
@@ -365,7 +365,7 @@ RunResult Engine::RunSessionPooled(const std::string &src, const std::string &na
     });
 
     const auto completed = boundary::invokeCatching([&future] { return future.get(); });
-    if (completed) return std::move(*completed);
+    if (completed) return *completed;
     // 仅当 worker 在任务完成前停机（引擎被并发析构）时发生；正常契约不可达。
     RunResult r;
     r.ok = false;
@@ -460,8 +460,7 @@ static void DispatchCommand(Worker *wPtr, Session *sPtr, const std::string &json
     if (JS_IsUndefined(s.host_on_command)) return;                     // 未注册：静默丢弃
     w.enter_js();
     JSValue arg = JS_NewStringLen(s.ctx, json.data(), json.size());
-    JSValue r =
-        JS_Call(s.ctx, s.host_on_command, JS_UNDEFINED, 1, const_cast<JSValueConst *>(&arg));
+    JSValue r = JS_Call(s.ctx, s.host_on_command, JS_UNDEFINED, 1, (&arg));
     if (JS_IsException(r)) {
         JSValue exc = JS_GetException(s.ctx);
         const char *m = JS_ToCString(s.ctx, exc);

@@ -23,7 +23,7 @@
 namespace harness::process {
 
 // 单流输出上限（bound memory：超限继续排空管道防子进程写阻塞，但不再积累）。
-inline constexpr std::size_t kMaxOutputBytes = 10 * 1024 * 1024;
+inline constexpr std::size_t kMaxOutputBytes = std::size_t{10} * 1024 * 1024;
 
 // 单次 shell 执行结果（含 timedOut 旗标）。
 // 字段名避开 stdout/stderr 宏（<cstdio>）；JS 绑定层映射为 stdout/stderr/exitCode/timedOut。

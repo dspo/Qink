@@ -55,7 +55,7 @@ std::shared_ptr<TerminalRow> asciiRow(uint64_t idLo, const std::string &text,
     for (char ch : text) {
         const auto c = static_cast<unsigned char>(ch);
         RenderedCell cell;
-        cell.grapheme = Grapheme{uint32_t(c)};
+        cell.grapheme = Grapheme{static_cast<uint32_t>(c)};
         cell.width = 1;
         cell.fg = {0xd4, 0xd4, 0xd4};
         r->cells.push_back(cell);
@@ -68,8 +68,8 @@ std::shared_ptr<TerminalRow> asciiRow(uint64_t idLo, const std::string &text,
 
 TerminalSnapshot makeSnap(int cols, std::vector<std::string> lines, const std::string &pwd = {}) {
     TerminalSnapshot s;
-    s.cols = uint16_t(cols);
-    s.rows = uint16_t(lines.size());
+    s.cols = static_cast<uint16_t>(cols);
+    s.rows = static_cast<uint16_t>(lines.size());
     s.fg = {0xd4, 0xd4, 0xd4};
     s.bg = {0x19, 0x15, 0x15};
     s.pwd = pwd;
@@ -80,7 +80,22 @@ TerminalSnapshot makeSnap(int cols, std::vector<std::string> lines, const std::s
 // ---- ShellIntegration ----
 
 void testShellIntegration() {
-    using namespace ShellIntegration;
+    using ShellIntegration::allShells;
+    using ShellIntegration::applyToLaunch;
+    using ShellIntegration::configuredMarks;
+    using ShellIntegration::defaultDataDir;
+    using ShellIntegration::id;
+    using ShellIntegration::isConfigured;
+    using ShellIntegration::label;
+    using ShellIntegration::Launch;
+    using ShellIntegration::launch;
+    using ShellIntegration::of;
+    using ShellIntegration::readsFile;
+    using ShellIntegration::scriptFile;
+    using ShellIntegration::settingKey;
+    using ShellIntegration::Shell;
+    using ShellIntegration::shellIntegrationDir;
+    using ShellIntegration::wslenv;
     check(of("/bin/bash") == Shell::GitBash, "Shell::of(/bin/bash) → GitBash");
     check(of("C:\\Windows\\System32\\bash.exe") == Shell::Wsl,
           "Shell::of(System32\\bash.exe) → Wsl");
@@ -140,7 +155,7 @@ void testShellIntegration() {
         f.close();
         auto again = scriptFile(dir);
         check(again.has_value() && QFile(*again).size() > 10, "scriptFile 漂移重写");
-        QFile f2(*again);
+        QFile f2(again.value_or(QString{}));
         check(f2.open(QIODevice::ReadOnly), "漂移后脚本可读");
         check(!f2.readAll().contains("junk"), "漂移后内容恢复");
     }
@@ -212,7 +227,23 @@ void testShellIntegration() {
 // ---- TerminalUx ----
 
 void testUx() {
-    using namespace TerminalUx;
+    using TerminalUx::buildContextMenu;
+    using TerminalUx::ContextAction;
+    using TerminalUx::ContextMenuItem;
+    using TerminalUx::CursorBlink;
+    using TerminalUx::FindBar;
+    using TerminalUx::markColor;
+    using TerminalUx::markLabel;
+    using TerminalUx::PasteGuard;
+    using TerminalUx::PasteJudge;
+    using TerminalUx::PastePreview;
+    using TerminalUx::RgbColor;
+    using TerminalUx::ScrollbarGeometry;
+    using TerminalUx::scrollbarGeometry;
+    using TerminalUx::scrollbarThumbY;
+    using TerminalUx::scrollRowForPointer;
+    using TerminalUx::shouldShowContextMenu;
+    using TerminalUx::took;
     using D = PasteJudge::Decision;
     auto judged = [](const std::string &t, bool b) { return PasteGuard::judge(t, b); };
 
@@ -251,12 +282,11 @@ void testUx() {
         std::string longLine(130, 'a');
         longLine += "\n";
         auto lp = PasteGuard::preview(longLine);
-        check(lp.lines.size() == 1 && lp.truncatedLine &&
-                  lp.lines[0].find("\xE2\x80\xA6") != std::string::npos,
+        check(lp.lines.size() == 1 && lp.truncatedLine && lp.lines[0].contains("\xE2\x80\xA6"),
               "粘贴预览：超 120 字符截断加省略号");
         auto cp = PasteGuard::preview(std::string("a\t\x01\n"));
-        check(cp.lines.size() == 1 && cp.lines[0].find("a ") == 0 &&
-                  cp.lines[0].find("\xE2\x90\x81") != std::string::npos,
+        check(cp.lines.size() == 1 && cp.lines[0].starts_with("a ") &&
+                  cp.lines[0].contains("\xE2\x90\x81"),
               "粘贴预览：tab 展空格、控制符可视化");
     }
 
@@ -340,7 +370,25 @@ void testUx() {
 // ---- TerminalLinks ----
 
 void testLinks() {
-    using namespace TerminalLinks;
+    using TerminalLinks::at;
+    using TerminalLinks::cellIsPlainStop;
+    using TerminalLinks::formatOsc8Target;
+    using TerminalLinks::HoverSpanCache;
+    using TerminalLinks::isHttpWithCredentials;
+    using TerminalLinks::isLocalOsc7Host;
+    using TerminalLinks::isRawUncHref;
+    using TerminalLinks::isTokenStop;
+    using TerminalLinks::isUrlAt;
+    using TerminalLinks::looksLikePath;
+    using TerminalLinks::osc8NeedsConfirm;
+    using TerminalLinks::osc8VisibleText;
+    using TerminalLinks::ParsedFile;
+    using TerminalLinks::parseFile;
+    using TerminalLinks::percentDecode;
+    using TerminalLinks::resolveFilePath;
+    using TerminalLinks::shellFolder;
+    using TerminalLinks::span;
+    using TerminalLinks::urlSlice;
     check(isTokenStop(' ') && isTokenStop('\t') && isTokenStop('"') && isTokenStop('|') &&
               !isTokenStop('a') && !isTokenStop('/') && !isTokenStop(':') && isTokenStop(0x3000),
           "isTokenStop");
@@ -430,15 +478,15 @@ void testLinks() {
             "https://example.com/a\x01"
             "b");
         check(ctrl.hadUnsafeChars, "formatOsc8Target 控制符标记");
-        check(osc8NeedsConfirm("https://example.com/x", "https://example.com/x") == false,
+        check(!osc8NeedsConfirm("https://example.com/x", "https://example.com/x"),
               "osc8NeedsConfirm：可见文本==URL 不确认");
-        check(osc8NeedsConfirm("click", "https://example.com/x") == true,
+        check(osc8NeedsConfirm("click", "https://example.com/x"),
               "osc8NeedsConfirm：文本与目标不一致需确认");
-        check(osc8NeedsConfirm("file:///etc/passwd", "file:///etc/passwd") == true,
+        check(osc8NeedsConfirm("file:///etc/passwd", "file:///etc/passwd"),
               "osc8NeedsConfirm：非 http(s) 需确认");
-        check(osc8NeedsConfirm("https://bücher.example/x", "https://bücher.example/x") == true,
+        check(osc8NeedsConfirm("https://bücher.example/x", "https://bücher.example/x"),
               "osc8NeedsConfirm：IDN 需确认");
-        check(osc8NeedsConfirm("https://example.com/x", "https://u:p@example.com/x") == true,
+        check(osc8NeedsConfirm("https://example.com/x", "https://u:p@example.com/x"),
               "osc8NeedsConfirm：凭据 URL 需确认");
     }
     {
@@ -646,7 +694,7 @@ void testRowCache() {
         big.rows = 1;
         capCache.beginFrame(big, 1, sig);
         for (int i = 0; i < 1100; ++i) {
-            auto r = asciiRow(uint64_t(1000 + i), "x" + std::to_string(i));
+            auto r = asciiRow(static_cast<uint64_t>(i) + 1000, "x" + std::to_string(i));
             capCache.store(0, *r, QVector<TerminalCellInstance>{TerminalCellInstance{}});
         }
         capCache.endFrame();
@@ -662,12 +710,11 @@ void testRowCache() {
 
 void testCoreAux() {
     const std::string plain = InputEncode::encodePaste(false, "hello\nworld");
-    check(!plain.empty() && plain.find("world") != std::string::npos,
-          "InputEncode 非 bracketed 编码");
+    check(!plain.empty() && plain.contains("world"), "InputEncode 非 bracketed 编码");
     const std::string br = InputEncode::encodePaste(true, "hello");
     check(br == "\x1b[200~hello\x1b[201~", "InputEncode bracketed 包裹");
     check(InputEncode::isPasteSafe("hello") && !InputEncode::isPasteSafe("a\nb") &&
-              InputEncode::isPasteSafe("a\x1b[201~b") == false,
+              !InputEncode::isPasteSafe("a\x1b[201~b"),
           "InputEncode isPasteSafe 严格检查");
 
     const Rgb fg{0x12, 0x34, 0x56};

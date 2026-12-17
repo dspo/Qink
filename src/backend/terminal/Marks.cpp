@@ -10,8 +10,11 @@ constexpr uint8_t kPrefix[] = {0x1b, ']', '1', '3', '3', ';'};
 constexpr size_t kPrefixLen = sizeof(kPrefix);
 
 uint64_t steadyMs() {
-    using namespace std::chrono;
-    return uint64_t(duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count());
+    using std::chrono::duration_cast;
+    using std::chrono::milliseconds;
+    using std::chrono::steady_clock;
+    return static_cast<uint64_t>(
+        duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count());
 }
 
 std::optional<int> parseExit(const std::string &body) {
@@ -131,8 +134,8 @@ bool Marks::step(const std::string &body, std::optional<RowId> promptRow, uint64
             CommandMark mark;
             mark.exit = parseExit(body);
             const uint64_t elapsed = now >= p.startedMs ? now - p.startedMs : 0;
-            mark.ms = uint32_t(std::min<uint64_t>(elapsed, uint32_t(-1)));
-            const bool inserted = m_byRow.find(p.row) == m_byRow.end();
+            mark.ms = static_cast<uint32_t>(std::min<uint64_t>(elapsed, static_cast<uint32_t>(-1)));
+            const bool inserted = !m_byRow.contains(p.row);
             m_byRow[p.row] = Entry{mark, std::nullopt};
             if (inserted) m_order.push_back(p.row);
             while (m_order.size() > kKept) {

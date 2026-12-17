@@ -7,6 +7,7 @@
 
 #include <unistd.h>  // mkdtemp
 
+#include <algorithm>
 #include <cstdio>
 #include <filesystem>
 #include <format>
@@ -18,7 +19,22 @@
 #include <vector>
 
 namespace fs = std::filesystem;
-using namespace harness::edit;
+using harness::edit::Apply;
+using harness::edit::ApplyResult;
+using harness::edit::EditFile;
+using harness::edit::EditResult;
+using harness::edit::FilePatch;
+using harness::edit::InsPos;
+using harness::edit::Op;
+using harness::edit::ParsedPatch;
+using harness::edit::ParseError;
+using harness::edit::ParsePatch;
+using harness::edit::Persist;
+using harness::edit::RecordMintedTag;
+using harness::edit::Tag;
+using harness::edit::TagMinted;
+using harness::edit::TagOfRawFile;
+using harness::edit::UnifiedDiff;
 
 static int g_fail = 0;
 static void Check(bool cond, const char *name) {
@@ -47,10 +63,8 @@ static void WriteRaw(const std::string &path, std::string_view content) {
 
 static bool IsSixUpperHex(const std::string &s) {
     if (s.size() != 6) return false;
-    for (const char c : s) {
-        if (!((c >= '0' && c <= '9') || (c >= 'A' && c <= 'F'))) return false;
-    }
-    return true;
+    const auto isUpperHex = [](char c) { return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'F'); };
+    return std::ranges::all_of(s, isUpperHex);
 }
 
 // patch 首个 section 的 tag 替换为给定 tag（构造 stale / fresh 用例）。
@@ -90,7 +104,7 @@ int main() {
     Check(Persist("a\nb", false, false, true) == "a\nb\n", "hashline.persist.lf_trailing");
     Check(Persist("a\nb", true, false, true) == "a\r\nb\r\n", "hashline.persist.clf_trailing");
     Check(Persist("a\nb", false, false, false) == "a\nb", "hashline.persist.no_trailing");
-    Check(Persist("", false, false, true) == "", "hashline.persist.empty");
+    Check(Persist("", false, false, true).empty(), "hashline.persist.empty");
     Check(Persist("x", false, true, false) == "\xEF\xBB\xBFx", "hashline.persist.bom");
     Check(Persist("a\nb\n", true, false, true) == "a\r\nb\r\n\r\n",
           "hashline.persist.trailing_blank_crlf");
@@ -183,17 +197,16 @@ int main() {
     {
         // 具名错误面。
         auto bad_tag = ParsePatch("[a.rs#bad]\nDEL 1");
-        Check(!bad_tag.has_value() &&
-                  bad_tag.error().message.find("snapshot tag") != std::string::npos,
+        Check(!bad_tag.has_value() && bad_tag.error().message.contains("snapshot tag"),
               "hashline.parse.bad_tag_error");
         Check(!ParsePatch("[a.rs#1A2B3C]\nDEL 0").has_value(), "hashline.parse.zero_line_error");
         auto unk = ParsePatch("[a.rs#1A2B3C]\nFROB 1");
-        Check(!unk.has_value() && unk.error().message.find("unrecognized") != std::string::npos,
+        Check(!unk.has_value() && unk.error().message.contains("unrecognized"),
               "hashline.parse.unrecognized_header");
         Check(!ParsePatch("[a.rs#1A2B3C]\nINS.PRE 2:").has_value(),
               "hashline.parse.empty_ins_error");
         auto ap = ParsePatch("[a.rs#1A2B3C]\n*** Update File: b.rs");
-        Check(!ap.has_value() && ap.error().message.find("apply_patch") != std::string::npos,
+        Check(!ap.has_value() && ap.error().message.contains("apply_patch"),
               "hashline.parse.apply_patch_rejected");
         Check(!ParsePatch("DEL 1").has_value(), "hashline.parse.no_section_error");
         Check(!ParsePatch("[a.rs#1A2B3C]\nSWAP 2.=2:\n-    old_code();").has_value(),
@@ -223,7 +236,7 @@ int main() {
         auto g = Apply("A\nB\nC",
                        {Op{.kind = Op::Kind::Swap, .start = 2, .end = 2, .body = {"X", "Y", "Z"}}});
         Check(g.has_value() && g->text == "A\nX\nY\nZ\nC", "hashline.apply.swap_range_grows");
-        auto d = Apply("A\nB\nC\nD", {Op{.kind = Op::Kind::Del, .start = 2, .end = 3}});
+        auto d = Apply("A\nB\nC\nD", {Op{.kind = Op::Kind::Del, .start = 2, .end = 3, .body = {}}});
         Check(d.has_value() && d->text == "A\nD", "hashline.apply.del_range");
     }
     {
@@ -315,9 +328,9 @@ int main() {
         applied.text = "a\nB\nc\nd\ne\nx\ny\ng\nh";
         const std::string diff = UnifiedDiff(old_lf, applied, "f.txt");
         Check(diff.starts_with("--- f.txt\n+++ f.txt\n"), "hashline.diff.header");
-        Check(diff.find("@@ -1,8 +1,9 @@") != std::string::npos, "hashline.diff.hunk_header");
-        Check(diff.find("-b") != std::string::npos && diff.find("+B") != std::string::npos &&
-                  diff.find("-f") != std::string::npos && diff.find("+x") != std::string::npos,
+        Check(diff.contains("@@ -1,8 +1,9 @@"), "hashline.diff.hunk_header");
+        Check(diff.contains("-b") && diff.contains("+B") && diff.contains("-f") &&
+                  diff.contains("+x"),
               "hashline.diff.rows");
         // 无变化 → 空 diff。
         ApplyResult same;
@@ -343,34 +356,31 @@ int main() {
         Check(IsSixUpperHex(r->new_tag), "hashline.edit.new_tag_shape");
         Check(r->new_tag == TagOfRawFile(ReadRaw(path)), "hashline.edit.new_tag_matches_disk");
         Check(ReadRaw(path) == "hello world\nfound you\nbye\n", "hashline.edit.disk_content");
-        Check(r->diff.find("@@") != std::string::npos &&
-                  r->diff.find("-find me here") != std::string::npos &&
-                  r->diff.find("+found you") != std::string::npos,
+        Check(r->diff.contains("@@") && r->diff.contains("-find me here") &&
+                  r->diff.contains("+found you"),
               "hashline.edit.diff_rows");
         Check(r->warnings.empty(), "hashline.edit.no_warnings");
     }
 
     // stale：引用旧 tag → 拒绝且不动盘（「漂移」措辞，tag 已在册）。
     auto stale = EditFile(path, Retag(patch, live_tag));
-    Check(!stale.has_value() &&
-              stale.error().find("stale tag, re-read the file") != std::string::npos &&
-              stale.error().find("changed between read and edit") != std::string::npos,
+    Check(!stale.has_value() && stale.error().contains("stale tag, re-read the file") &&
+              stale.error().contains("changed between read and edit"),
           "hashline.edit.stale_drifted");
     Check(ReadRaw(path) == "hello world\nfound you\nbye\n", "hashline.edit.stale_no_write");
 
     // stale：从未铸造（本会话外）→ 区分措辞。
     auto forged = EditFile(path, Retag(patch, "F00BAA"));
-    Check(!forged.has_value() && forged.error().find("not from this session") != std::string::npos,
+    Check(!forged.has_value() && forged.error().contains("not from this session"),
           "hashline.edit.stale_never_minted");
 
     // 解析错误面。
     auto bad = EditFile(path, "DEL 1");
-    Check(!bad.has_value() && bad.error().find("no [PATH#TAG] section") != std::string::npos,
+    Check(!bad.has_value() && bad.error().contains("no [PATH#TAG] section"),
           "hashline.edit.no_section");
     auto oob =
         EditFile(path, std::format("[{}#{}]\nSWAP 9.=9:\n+x", path, TagOfRawFile(ReadRaw(path))));
-    Check(!oob.has_value() && oob.error().find("out of bounds") != std::string::npos,
-          "hashline.edit.range_oob");
+    Check(!oob.has_value() && oob.error().contains("out of bounds"), "hashline.edit.range_oob");
 
     // CRLF + BOM + 结尾换行保持：最小内容增量。
     const std::string crlf_path = (fs::path(dir) / "crlf.txt").string();

@@ -132,14 +132,15 @@ JSValue FsListDir(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
     auto r = world->ListDir(path);
     JS_FreeCString(ctx, path);
     if (!r) return JS_ThrowPlainError(ctx, "fs.list_dir: %s", r.error().c_str());
-    JSValue arr = JS_NewArray(ctx);
+    JSValue array = JS_NewArray(ctx);
     uint32_t i = 0;
     for (const auto &e : *r) {
-        JSValue obj = MakeInfoObj(ctx, e.info);
-        JS_SetPropertyStr(ctx, obj, "name", JS_NewStringLen(ctx, e.name.data(), e.name.size()));
-        JS_SetPropertyUint32(ctx, arr, i++, obj);
+        JSValue entry = MakeInfoObj(ctx, e.info);
+        JS_SetPropertyStr(ctx, entry, "name", JS_NewStringLen(ctx, e.name.data(), e.name.size()));
+        JS_SetPropertyUint32(ctx, array, i, entry);
+        ++i;
     }
-    return arr;
+    return array;
 }
 
 // create_dir(path)：逐级创建；返回是否新建（已存在目录 → false = 成功）。

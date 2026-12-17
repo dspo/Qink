@@ -92,7 +92,7 @@ private:
     struct KeyHash {
         size_t operator()(const Key &k) const noexcept {
             const size_t a = RowIdHash{}(k.id);
-            return a ^ (size_t(k.hash) + 0x9e3779b97f4a7c15ull + (a << 6) + (a >> 2));
+            return a ^ (static_cast<size_t>(k.hash) + 0x9e3779b97f4a7c15ull + (a << 6) + (a >> 2));
         }
     };
 

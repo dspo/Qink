@@ -44,7 +44,7 @@ int runThinkingSheet(QQuickWindow *window, QQuickItem *selfTest) {
         if (content.isString()) return content.toString();
         QStringList texts;
         const QJsonArray blocks = content.toArray();
-        for (const QJsonValue &b : blocks) {
+        for (const auto &b : blocks) {
             const QJsonObject o = b.toObject();
             if (o.value(QStringLiteral("type")).toString() == QLatin1String("text"))
                 texts << o.value(QStringLiteral("text")).toString();
@@ -66,7 +66,7 @@ int runThinkingSheet(QQuickWindow *window, QQuickItem *selfTest) {
           "夹具：thinking 页入常驻 body 层");
 
     // TH2. 总装互换：app 里（ShellStore onCompleted 已跑）必须已是 real 委派
-    check(port->property("mockMode").toBool() == false,
+    check(!port->property("mockMode").toBool(),
           "总装互换：ThinkingPort.mockMode=false（real 委派 ThinkingLink）");
     // body 指针用 QPointer：关闭→重开演练中旧 body 随 openSheetsModel 销毁，
     // 探针必须跟上新实例（悬垂 Item 指针是 UB）
@@ -172,10 +172,10 @@ int runThinkingSheet(QQuickWindow *window, QQuickItem *selfTest) {
     {
         const QString shotDir = qEnvironmentVariable("STEER_SELFTEST_SHOT_DIR");
         if (!shotDir.isEmpty()) {
-            const QObject *composerObj = body->property("composerItem").value<QObject *>();
+            QObject *composerObj = body->property("composerItem").value<QObject *>();
             check(composerObj != nullptr, "夹具：Composer 句柄可达（composerItem）");
             if (composerObj != nullptr) {
-                QMetaObject::invokeMethod(const_cast<QObject *>(composerObj), "openModelPicker");
+                QMetaObject::invokeMethod(composerObj, "openModelPicker");
                 check(waitUntil([&] { return composerObj->property("modelPickerOpen").toBool(); },
                                 2000),
                       "夹具：模型面板开态（modelPickerOpen=true）");
@@ -188,14 +188,14 @@ int runThinkingSheet(QQuickWindow *window, QQuickItem *selfTest) {
                 check(window->grabWindow().save(shotDir + QLatin1Char('/') +
                                                 QStringLiteral("fix5_model_panel.png")),
                       "截图：fix5_model_panel.png 落盘（面板开态真模型清单）");
-                QMetaObject::invokeMethod(const_cast<QObject *>(composerObj), "closeModelPicker");
+                QMetaObject::invokeMethod(composerObj, "closeModelPicker");
                 check(waitUntil([&] { return !composerObj->property("modelPickerOpen").toBool(); },
                                 2000),
                       "夹具：模型面板收起复位");
 
                 // TH5.6 外点收起对照（fix5 验收）：面板重开 → 对转录区（面板外）
                 // 发真实鼠标按压 → 外点事件面收面板 → 抓「收起后」帧
-                QMetaObject::invokeMethod(const_cast<QObject *>(composerObj), "openModelPicker");
+                QMetaObject::invokeMethod(composerObj, "openModelPicker");
                 check(waitUntil([&] { return composerObj->property("modelPickerOpen").toBool(); },
                                 2000),
                       "夹具：模型面板重开（外点收起前置）");
@@ -268,7 +268,7 @@ int runThinkingSheet(QQuickWindow *window, QQuickItem *selfTest) {
                     QTimer::singleShot(300, &loop, &QEventLoop::quit);
                     loop.exec();
                 }  // 清空文本后等布局 polish（弹层锚定几何取稳态）
-                QMetaObject::invokeMethod(const_cast<QObject *>(composerObj), "openAccessMenu");
+                QMetaObject::invokeMethod(composerObj, "openAccessMenu");
                 {
                     QEventLoop loop;
                     QTimer::singleShot(400, &loop, &QEventLoop::quit);
@@ -293,7 +293,7 @@ int runThinkingSheet(QQuickWindow *window, QQuickItem *selfTest) {
                     loop.exec();
                 }
 
-                QMetaObject::invokeMethod(const_cast<QObject *>(composerObj), "openEffortMenu");
+                QMetaObject::invokeMethod(composerObj, "openEffortMenu");
                 {
                     QEventLoop loop;
                     QTimer::singleShot(400, &loop, &QEventLoop::quit);
@@ -493,7 +493,7 @@ int runThinkingApproval(QQuickWindow *window, QQuickItem *selfTest) {
 
     QObject *port = call(selfTest, "thinkingPort").value<QObject *>();
     check(port != nullptr, "探针：拿到 ThinkingPort 单例");
-    check(port->property("mockMode").toBool() == false,
+    check(!port->property("mockMode").toBool(),
           "总装互换：ThinkingPort.mockMode=false（real 委派 ThinkingLink）");
 
     // 夹具：真目录项目 + thinking 页（与 THINKING_SHEET 组同构）

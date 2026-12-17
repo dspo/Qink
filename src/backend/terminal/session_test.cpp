@@ -71,8 +71,8 @@ void testVtSnapshotAndTheme() {
     check(core.buildSnapshot(&s), "VtCore snapshot");
     check(s.cols == 40 && s.rows == 10, "snapshot dims");
     check(s.screen_rows.size() == 10, "10 rows");
-    check(s.screen_rows[0] && s.screen_rows[0]->text.rfind("hello red", 0) == 0, "row0 text");
-    check(s.screen_rows[1] && s.screen_rows[1]->text.rfind("world", 0) == 0, "row1 text");
+    check(s.screen_rows[0] && s.screen_rows[0]->text.starts_with("hello red"), "row0 text");
+    check(s.screen_rows[1] && s.screen_rows[1]->text.starts_with("world"), "row1 text");
     check(s.title == "MyTitle", "title callback");
     check(s.pwd == "file:///tmp/steer-test", "pwd callback");
     bool red = false;
@@ -91,14 +91,14 @@ void testVtSnapshotAndTheme() {
     core.buildSnapshot(&ls);
     check(ls.bg.r == 0xfc && ls.fg.r == 0x21 && ls.selection_alpha == 0.20f,
           "light theme snapshot");
-    check(ls.screen_rows[0] && ls.screen_rows[0]->text.find("hello") == 0, "theme keeps content");
+    check(ls.screen_rows[0] && ls.screen_rows[0]->text.starts_with("hello"), "theme keeps content");
 
     // 选区 / find / hyperlink / marks
     core.select(SelectionOp::range(GridPoint::viewport(0, 0), GridPoint::viewport(4, 0)));
     auto sel = core.selectedText();
     check(sel && *sel == "hello", "range selection");
     auto html = core.selectedHtml();
-    check(html && html->find("<") != std::string::npos, "selected html");
+    check(html && html->contains("<"), "selected html");
     core.find("WORLD");
     core.buildSnapshot(&s);
     check(s.find && s.find->total == 1 && s.find->hits.size() == 1 && s.find->hits[0].row == 1,
@@ -178,12 +178,11 @@ void testAuthorityLifecycleAndRoles() {
     auto snap = auth->snapshot();
     check(snap.info.status == ProcessStatusKind::Exited && snap.info.exit_code == 0,
           "process info retained Exited(0)");
-    check(snap.text.find("hello") != std::string::npos &&
-              snap.text.find("world") != std::string::npos,
+    check(snap.text.contains("hello") && snap.text.contains("world"),
           "snapshot plain text retained");
     check(!snap.checkpoint.empty(), "checkpoint VT bytes present");
     auto rows = auth->readRows(1);
-    check(!rows.empty() && rows.back().find("world") != std::string::npos, "readRows tail");
+    check(!rows.empty() && rows.back().contains("world"), "readRows tail");
     check(auth->replayHead() == 0 && auth->replayTail() != 0, "replay offsets head/tail");
     check(gotAttached || late.info.status == ProcessStatusKind::Exited, "attach emits events");
 
@@ -216,8 +215,8 @@ void testSessionViewFlow() {
     check(waitUntil(
               [&] {
                   auto snap = s->snapshot();
-                  return snap && snapshotText(*snap).find("abc") != std::string::npos &&
-                         snapshotText(*snap).find("def") != std::string::npos;
+                  return snap && snapshotText(*snap).contains("abc") &&
+                         snapshotText(*snap).contains("def");
               },
               4000),
           "view snapshot receives replay output");
@@ -239,7 +238,7 @@ void testSessionViewFlow() {
     check(code == 0, "exit code 0");
     check(s->status().kind == SessionStatusKind::Exited, "session status Exited");
     auto finalSnap = s->snapshot();
-    check(finalSnap && snapshotText(*finalSnap).find("abc") != std::string::npos,
+    check(finalSnap && snapshotText(*finalSnap).contains("abc"),
           "final snapshot available after exited");
     delete s;
 }
@@ -259,7 +258,7 @@ void testSessionInteractiveAndResize() {
     check(waitUntil(
               [&] {
                   auto snap = s->snapshot();
-                  return snap && snapshotText(*snap).find("color") != std::string::npos;
+                  return snap && snapshotText(*snap).contains("color");
               },
               4000),
           "interactive input/output");
@@ -283,7 +282,7 @@ void testSessionInteractiveAndResize() {
         dt.start();
         while (dt.elapsed() < 2500) {
             if (auto snap = s->snapshot()) {
-                if (snapshotText(*snap).find("?65;22c") != std::string::npos) {
+                if (snapshotText(*snap).contains("?65;22c")) {
                     daOk = true;
                     break;
                 }

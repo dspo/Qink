@@ -1,5 +1,6 @@
 // P0 验收测试（headless，逐条 PASS/FAIL，退出码非 0 即失败）。architecture.md §12 P0。
 // 四项核心验收：①await sleep 微任务排空无泄漏 ②intrinsic 冒烟 ③Rejection Tracker ④延迟销毁。
+#include <algorithm>
 #include <cstdio>
 #include <string>
 
@@ -13,9 +14,9 @@ static void Check(bool cond, const char *name) {
 
 static bool HasEvent(const harness::RunResult &r, const std::string &type,
                      const std::string &substr) {
-    for (const auto &[t, p] : r.events)
-        if (t == type && p.find(substr) != std::string::npos) return true;
-    return false;
+    return std::ranges::any_of(r.events, [&](const auto &event) {
+        return event.first == type && event.second.contains(substr);
+    });
 }
 
 int main() {
@@ -118,7 +119,7 @@ int main() {
         e.worker()->interrupt_sla_ms = 50;
         auto r = e.EvalModule("while (true) {}", "deadloop");
         Check(!r.ok, "interrupt.failed_as_expected");
-        Check(r.error.find("interrupt") != std::string::npos, "interrupt.error_message");
+        Check(r.error.contains("interrupt"), "interrupt.error_message");
     }
 
     // engine:state KV
