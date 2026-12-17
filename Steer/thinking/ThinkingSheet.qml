@@ -5,7 +5,7 @@ import "annotate"
 
 // 「thinking」sheet 的 body（kind=thinking, hosting=qml；登记归总装，本文件只交 body）。
 // 注入签名与 PiSessionSheet/TerminalSheet 同款（SheetHost 注入 sheetId/shown/handle/
-// lifecycle），总装时 ShellStore/SheetRegistry 按注册表装配即可，body 零改动。
+// lifecycle），总装时 ShellStore/AppRegistry.surfaceSpec 按注册表装配即可，body 零改动。
 //
 // 数据面：冻结契约单例 ThinkingPort（P1 mock，总装后 C++ ThinkingLink 同 API 互换）。
 // 转录行模型在 TranscriptView（QML ListModel，P1 决策）；实时事件与回放快照

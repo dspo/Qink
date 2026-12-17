@@ -1,0 +1,41 @@
+# QML JS / `property var` 模块迁移计划
+
+本计划落实 [cpp-qml-engineering-spec.md](cpp-qml-engineering-spec.md) §3.4：
+
+- QML 只保留布局、动画、简单属性绑定；业务逻辑进 C++ `Q_INVOKABLE` / 后端 controller 或独立 JS 模块（独立 JS 仅作迁移过渡）。
+- QML 属性使用显式类型；`property var` 仅允许 Qt model delegate 的 `required property var modelData` 与动态 JSON 契约边界，且须在 `.qmllint.ini` / [qml-lint-exemptions.md](qml-lint-exemptions.md) 有据可查。
+- 按模块逐个迁移，每个模块同时迁移其回归测试；不把新逻辑继续写进 QML JS。
+
+## 基线盘点（2026-12-17）
+
+- `Steer/**/*.qml`、`script/**/*.qml` 中 `property var` 约 230 处：除 29 处 `required property var modelData` 外，其余集中在 JSON 快照/注入契约（thinking 行模型、math/parse 树、动态菜单映射）与宿主 QML 控制器状态（`ShellStore`、`CanvasView`、`SelectionController` 等）。
+- 约 200 个 QML 内嵌 JS 函数超过约 10 行，集中在宿主外壳、thinking 转录/选区、math/mermaid 解析。
+- 独立 `.js` 模块 12 个：`GlyphTable.js`（生成数据）、`Highlight.js`、`MarkdownSplit.js`、`TranscriptStore.js`、`MockAgent.js`、`SuggestSources.js`、`mathml-parse.js`、`mermaid-parse.js`、`mermaid-layout.js`、`math/vendor/*`（KaTeX 包装/font metrics）。
+
+## 分阶段推进
+
+| 阶段 | 模块 / 文件 | 目标落点 | 验收 |
+| --- | --- | --- | --- |
+| Phase 1（已完成） | `Steer/BrowserUa.qml`、`Steer/Omnibox.qml`、`Steer/AttentionRegistry.qml`、`Steer/SheetRegistry.qml` | `src/backend/browser/BrowserUa.{h,cpp}`、`Omnibox.{h,cpp}`，`src/backend/host/AttentionRegistry.{h,cpp}`；`SheetRegistry.spec` 全部直连已有 C++ `AppRegistry.surfaceSpec` | ctest `browser` / `attention_registry`；原 `tests/qml/tst_BrowserUa.qml` / `tst_Omnibox.qml` 断言等义迁 C++；`selftest` EVENTS/STATUS 路径 |
+| Phase 2（独立 JS 纯逻辑） | `Steer/thinking/MarkdownSplit.js`、`SuggestSources.js`、`Highlight.js` | C++ QML 单例/controller（`MarkdownSplit`、`SuggestIndex`、`TsHighlighter` fallback 词法器）；逐模块删 QML_FILES 中的 JS 入口 | 对应 C++ 单测 + `qmllint` + 相关 bench；qmltestrunner 需 C++ 类型或测试级 shim（不得复制生产逻辑） |
+| Phase 2（浏览器壳收尾） | `Steer/WebSheet.qml`、`BrowserProfile.qml` | 纯逻辑（导航归一、UA/chrome shim 注入参数）进 C++；WebEngine 对象装配留薄 QML | `browser` 测试 + `STEER_SELFTEST` |
+| Phase 3（thinking 控制器） | `TranscriptStore.js`、`ThinkingPort.qml`（mock）、`SelectionController.qml`、`annotate/*`、`ModelPicker.qml` | C++ 行模型/选区/补全 controller；动态行快照收敛为 Q_GADGET 或明确 JSON 契约边界 | `tst_TranscriptView`、`tst_AnnotateSelection`、`tst_Wave3H`、`tst_TurnNavigator` + 新增 C++ 单测 |
+| Phase 4（宿主外壳） | `ShellStore.qml`、`Sidebar.qml`、`CanvasView.qml`、`ContainerDrain.qml`、`SheetLifecycle.qml`、`HostNotifier.qml`、`AttentionRegistry.qml` | `src/backend/host/` C++ 状态机/模型；QML 只留视图与简单绑定；动态字典改 `Q_PROPERTY` typed 类型 | `selftest` 全组 + `qmllint` + `tests/qml` |
+| Phase 5（math / mermaid） | `Steer/thinking/math/*`、`mermaid/*`、`mathml-parse.js`、`mermaid-*.js`、vendor JS | 第三方 KaTeX vendor 保持 qrc/vendor 边界；自研 parser/layout 迁 C++ 或收口独立模块；math 节点与布局模型 typed | `math_doc`、`hl_test`、`mathvisual`/`render2` 台架、`qmllint` |
+
+## 每个模块的交付清单
+
+1. 删除对应 QML 内 JS 函数 / 独立 `.js` 引用（生产 QML 不再 `import "*.js"` 或内嵌业务函数）。
+2. C++ 类型遵循 `QML_ELEMENT`/`QML_SINGLETON` 与 `boundary/qt_ownership.h`（`createQt`）纪律；仅暴露 typed `Q_PROPERTY` 与 `Q_INVOKABLE`。
+3. 更新 `CMakeLists.txt` 的 `SOURCES` / `QML_FILES` / 相关 bench 目标；同步 `tests/qml` 或迁为 C++ ctest 用例。
+4. `qmllint`（`script/lint.sh` / `.qmllint.ini` 不放松）、`make lint`、C++ `-Werror` 构建、相关 ctest/台架通过。
+5. 若仍需保留动态 JSON 契约边界 `property var`，更新 `docs/qml-lint-exemptions.md` 的逐条理由与计数。
+
+## 验证命令
+
+```sh
+cmake --build build -j 8
+ctest --test-dir build --output-on-failure -j 4
+make lint
+# 相关台架（按模块）：script/ts-shots.sh / script/thinking-shots.sh / script/render2-shots.sh 等
+```

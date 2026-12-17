@@ -63,7 +63,7 @@ QtObject {
     // options: { summary?, data? }（不透明附带数据，宿主不解释）。
     // 事件语义见 @steer/protocol events.ts（封闭框架词汇以 steer. 为保留前缀）。
     function publishEvent(name, options) {
-        const spec = SheetRegistry.spec(kind)
+        const spec = AppRegistry.surfaceSpec(kind)
         const appId = spec.appId !== undefined ? String(spec.appId) : ""
         EventBus.publish(appId, String(name), Object.assign({}, options || {}, { sheetId: sheetId }))
     }

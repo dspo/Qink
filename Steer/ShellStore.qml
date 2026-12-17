@@ -394,7 +394,7 @@ QtObject {
         let sheets = Object.assign({}, entry.sheets || {})
         sheets[id] = {
             kind: kind,
-            restore: SheetRegistry.spec(kind).restore,
+            restore: AppRegistry.surfaceSpec(kind).restore,
             titleCache: title,
             params: params || {}
         }
@@ -404,14 +404,14 @@ QtObject {
     }
 
     // 描述符补齐字段：实例 restore 缺失/非法时落 kind 默认（未登记 kind 的
-    // 兜底 manual 来自 SheetRegistry——不认识的内容物不做 auto 决定）
+    // 兜底 manual 来自 AppRegistry.surfaceSpec——不认识的内容物不做 auto 决定）
     function normalizeDescriptor(d, id) {
         let kind = d.kind || String(id).split(":")[0]
         let legal = ["auto", "manual", "never"]
         let base = kindSpecs[kind] ? kindSpecs[kind].base : String(id).split(":")[0]
         return {
             kind: kind,
-            restore: legal.indexOf(d.restore) >= 0 ? d.restore : SheetRegistry.spec(kind).restore,
+            restore: legal.indexOf(d.restore) >= 0 ? d.restore : AppRegistry.surfaceSpec(kind).restore,
             titleCache: d.titleCache || qsTr("%1 · %2").arg(base, String(id).slice(-8)),
             params: d.params || {}
         }
@@ -423,7 +423,7 @@ QtObject {
         let base = kindSpecs[kind] ? kindSpecs[kind].base : String(id).split(":")[0]
         return {
             kind: kind,
-            restore: SheetRegistry.spec(kind).restore,
+            restore: AppRegistry.surfaceSpec(kind).restore,
             titleCache: fallbackTitle || qsTr("%1 · %2").arg(base, String(id).slice(-8)),
             params: {}
         }
@@ -439,7 +439,7 @@ QtObject {
             node.sheets.forEach(function(id) {
                 let d = (entry && entry.sheets && entry.sheets[id])
                     || synthesizeDescriptor(id, "")
-                let spec = SheetRegistry.spec(d.kind)
+                let spec = AppRegistry.surfaceSpec(d.kind)
                 let gl = kindSpecs[d.kind] ? kindSpecs[d.kind].glyph : "file"
                 ensureSheet(id, d.kind, d.titleCache, gl, cid)
                 if (d.restore === "manual" && spec.hosting !== "qml")
@@ -1961,7 +1961,7 @@ QtObject {
         let l = Object.assign({}, layouts)
         let entry = { zoom: "", root: { type: "tabs", nid: newNid(), sheets: [sid], active: 0 }, sheets: {} }
         entry.sheets[sid] = {
-            kind: kind, restore: SheetRegistry.spec(kind).restore,
+            kind: kind, restore: AppRegistry.surfaceSpec(kind).restore,
             titleCache: spec.base,
             // thinking：workspaceRoot（容器 cwd）；会话身份由 body 按 sheetId 后缀
             // 派生（restore auto 载入同 id 即走快照续跑），此处不再种 sessionId

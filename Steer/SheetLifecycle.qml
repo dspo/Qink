@@ -9,7 +9,7 @@ import QtQuick
 //   sheet → 宿主：ready() / needsTime() / askUser(reason) / done()
 //   sheet 登记：forceHook（宽限到点宿主调用，立即释放）
 //
-// 实现者义务：持有运行时资源的 kind（SheetRegistry.spec 的 termination:"graceful"）
+// 实现者义务：持有运行时资源的 kind（AppRegistry.surfaceSpec 的 termination:"graceful"）
 // 必须响应 requested 并登记 forceHook；无资源的 kind（"immediate"）可不实现处理器，
 // 宿主按 ready 处理。纪律：收到 requested 先表态后动手；要问用户必须在任何不可逆
 // 清理之前 askUser；proceed 后才开始后事，办完 done()；aborted 则原样（尚未动手）。

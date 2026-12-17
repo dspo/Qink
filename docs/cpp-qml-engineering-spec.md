@@ -155,7 +155,7 @@ QML 保持声明式；业务逻辑、状态机、I/O 与重计算在 C++。
 
 ### 3.4 QML 代码卫生
 
-- **QML 内不放复杂 JS**：QML 只放 UI 布局、动画与简单属性绑定。单个 QML 内 JS 函数超过约 10 行或包含业务逻辑时，迁移到 C++ `Q_INVOKABLE` 方法或后端 controller；独立 `.js` 模块按模块逐步迁移（见迁移计划）。
+- **QML 内不放复杂 JS**：QML 只放 UI 布局、动画与简单属性绑定。单个 QML 内 JS 函数超过约 10 行或包含业务逻辑时，迁移到 C++ `Q_INVOKABLE` 方法或后端 controller；独立 `.js` 模块按模块逐步迁移（见 [qml-migration-plan.md](qml-migration-plan.md)）。
 - **QML 严格类型**：显式类型属性（`property int count: 0`、`required property MyBackendController controller`），不用 `property var`，以便 `qmllint` 与 `qmlsc`（QML Script Compiler）做静态校验和 AOT 编译。仅 Qt model delegate 的 `required property var modelData`、动态 JSON 契约边界可按 `.qmllint.ini` 例外评审保留。
 
 ---

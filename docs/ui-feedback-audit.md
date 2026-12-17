@@ -151,13 +151,13 @@ A=active/pressed 响应；「修复」列为本 PR 处置。
 | 红绿灯 hover 符号揭示 | Steer/TitleBar.qml:64 | Canvas visible 切换，anchors.centerIn 绝对居中不占布局，灯尺寸恒等 | 合规（契约） |
 | 对话框遮罩/阻断层 | ConfirmDialog/ProjectDialog/TerminationDialog | scrim 点击取消/阻断透传 | 非按钮面 |
 | 侧栏搜索行 | Steer/SidebarSearchRow.qml | TextInput＋IconButton（复用合规件） | 合规 |
-| Omnibox | Steer/Omnibox.qml | 纯输入面 | 不适用 |
+| Omnibox | src/backend/browser/Omnibox.cpp | 纯输入面 | 不适用 |
 | SheetHandle | Steer/SheetHandle.qml | QtObject 元数据句柄，非交互面 | 不适用 |
 | RestoreGateSheet/AboutContent | Steer/*.qml | 复用 ActionButton | 随共享件 |
 | WebAppSheet/TerminalSheet/PlaceholderSheet | Steer/*.qml | 无独立 MouseArea，复用共享控件（CodespaceSheet/PiSessionSheet 已并入 WebAppSheet） | 随共享件 |
 | SheetsIcon/CountBadge/Glyph/ContentCard/PixelGrid/PixelSpinner/Spinner | Steer/*.qml | 展示件 | 不适用 |
 | CanvasDragOverlay | Steer/CanvasDragOverlay.qml | 拖拽幽灵展示 | 不适用 |
-| ShellStore/SheetHost/SheetRegistry/SheetLifecycle/ContainerDrain/BrowserProfile/BrowserUa/WebAppProfile/Theme | Steer/*.qml | 逻辑/组合/配置面 | 不适用 |
+| ShellStore/SheetHost/SheetLifecycle/ContainerDrain/BrowserProfile/WebAppProfile/Theme | Steer/*.qml | 逻辑/组合/配置面 | 不适用 |
 
 ### 3.2 病症面（本 PR 修复）
 

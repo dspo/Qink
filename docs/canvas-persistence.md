@@ -27,7 +27,7 @@
 - **nid 撞号**：不同容器的落盘 nid 可能撞号（nidCounter 每轮重置），装载时重铸 nid + 旧→新映射，active/zoom 跟着映射走。
 - **事务性**：经 QSaveFile 临时文件写全后原子换名（`Workspaces::writeJson`），崩溃不留半截文件。
 
-## 3. restore 策略（SheetRegistry.spec 的 kind 注册元数据）
+## 3. restore 策略（AppRegistry.surfaceSpec 的 kind 注册元数据）
 
 | restore | 语义 | 例 | 保存侧 | 装载侧 |
 |---|---|---|---|---|

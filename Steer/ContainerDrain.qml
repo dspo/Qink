@@ -2,7 +2,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 
 // ContainerDrain：容器/sheet 终止的两相编排（docs/sheet-termination-protocol.md）。
-// kind-blind：只认 SheetLifecycle 契约信号与 SheetRegistry 的 termination 元数据，
+// kind-blind：只认 SheetLifecycle 契约信号与 AppRegistry.surfaceSpec 的 termination 元数据，
 // 不按 kind 特判。策略（要不要问、怎么处理后事）归各 sheet 实现者。
 //
 // 四相：
@@ -75,7 +75,7 @@ QtObject {
         let map = {}
         let graceful = []
         ids.forEach(function(id) {
-            let spec = SheetRegistry.spec(ShellStore.handleFor(id).kind)
+            let spec = AppRegistry.surfaceSpec(ShellStore.handleFor(id).kind)
             if (spec.termination !== "graceful") {
                 map[id] = { state: "settled" }   // immediate：无资源，立即完成
                 return

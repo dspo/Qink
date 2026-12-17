@@ -343,9 +343,9 @@ add_subdirectory(src/thinking)
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/SteerStrictWarnings.cmake")
 steer_enable_strict_warnings_directory()
 
-set_source_files_properties(Steer/Theme.qml Steer/ShellStore.qml Steer/SheetRegistry.qml Steer/WebAppProfile.qml
-    Steer/BrowserUa.qml Steer/BrowserProfile.qml
-    Steer/Omnibox.qml Steer/PixelGrid.qml Steer/AttentionRegistry.qml Steer/HostNotifier.qml Steer/thinking/ThinkingPort.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE
+set_source_files_properties(Steer/Theme.qml Steer/ShellStore.qml Steer/WebAppProfile.qml
+    Steer/BrowserProfile.qml
+    Steer/PixelGrid.qml Steer/HostNotifier.qml Steer/thinking/ThinkingPort.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE
 )
 
 # NativeFolderPicker 的 macOS 分册是 Obj-C++（NSOpenPanel）：.cpp 以
@@ -529,6 +529,16 @@ qt_add_qml_module(Steer
     VERSION 1.0
     OUTPUT_DIRECTORY "${STEER_QML_MODULE_DIR}"
     SOURCES
+        # 浏览器纯逻辑 C++ 单例（QML JS 迁入，docs/qml-migration-plan.md Phase 1）：
+        # BrowserUa = Chrome 兼容 UA derive；Omnibox = 地址栏启发式 + SettingsStore 消费
+        src/backend/browser/BrowserUa.h
+        src/backend/browser/BrowserUa.cpp
+        src/backend/browser/Omnibox.h
+        src/backend/browser/Omnibox.cpp
+        # 宿主注意力投影（原 Steer/AttentionRegistry.qml 迁入 C++）：EventBus
+        # attention 事实的单一登记，toast/系统通知/dock badge 只读消费
+        src/backend/host/AttentionRegistry.h
+        src/backend/host/AttentionRegistry.cpp
         src/backend/Workspaces.h
         src/backend/Workspaces.cpp
         # 原生多选目录面板（PR multi-root，进程内 API）：macOS Obj-C++
@@ -670,11 +680,8 @@ qt_add_qml_module(Steer
         Steer/Theme.qml
         Steer/PixelGrid.qml
         Steer/ShellStore.qml
-        Steer/SheetRegistry.qml
-        # 宿主注意力投影（issues-1208 issue_7，docs/subapp-framework.md §5.8）：
-        # EventBus 的 steer.attention / attentionCleared 事件 → 宿主唯一注意力登记
-        #（toast / badge / 系统通知只读它）
-        Steer/AttentionRegistry.qml
+        # 宿主注意力投影（issues-1208 issue_7）已迁 C++（SOURCES 段；
+        # docs/qml-migration-plan.md Phase 1）
         # 宿主系统通知策略（issues-1208 issue_6，docs/subapp-framework.md §5.9）：
         # EventBus/AttentionRegistry → 前台 toast / 后台系统通知 / 终端 OSC；
         # 点击定位 + 内联回复（steer.notificationReply）
@@ -724,14 +731,9 @@ qt_add_qml_module(Steer
         Steer/TabGroup.qml
         Steer/SheetHost.qml
         Steer/WebSheet.qml
-        # 浏览器 sheet 身份边界（issue_13）：Chrome 兼容别名 derive（纯字符串
-        # 逻辑，零 WebEngine 依赖）+ 浏览器专用持久 profile（UA 别名 +
-        # window.chrome 存在性 shim + Chromium 引导前置）
-        Steer/BrowserUa.qml
+        # 浏览器 sheet 专用持久 profile（UA 别名 + window.chrome 存在性 shim +
+        # Chromium 引导前置）；UA derive / Omnibox 已迁 C++（SOURCES 段）
         Steer/BrowserProfile.qml
-        # 地址栏 omnibox（1207 issue_1）：Chrome 启发式判定 + Google search /
-        # AI Mode（udm=50）拼接纯单例（照 BrowserUa 先例，零 WebEngine 依赖）
-        Steer/Omnibox.qml
         # WebEngine 承载的子应用 sheet 通用 body + 其共用 profile（Pi 迁移
         # qink-plugin-shell：hosting "web-app" 的 kind 一律 WebAppSheet，差异全在
         # manifest；off-the-record，与浏览器 sheet 的 BrowserProfile 隔离）
@@ -1176,8 +1178,9 @@ set_target_properties(Steer PROPERTIES
 # <Pty.h> 角括号找头文件（与其余 backend 头同等待遇）；hl/ 同理
 # （<TsHighlighter.h>/<AnsiHighlighter.h>）；host/ 同理（任务 2b 起
 # <AppRegistry.h>/<SheetBridge.h> 进 QML 注册面）
-target_include_directories(Steer PRIVATE src/backend src/backend/terminal src/backend/codespace
-    src/backend/mermaid src/backend/host src/backend/plugins/shell Steer/thinking/math Steer/thinking/hl)
+target_include_directories(Steer PRIVATE src/backend src/backend/browser src/backend/terminal
+    src/backend/codespace src/backend/mermaid src/backend/host src/backend/plugins/shell
+    Steer/thinking/math Steer/thinking/hl)
 # src/backend/plugins/shell：qmltyperegistrar 生成的 steer_qmltyperegistrations.cpp 按基名
 # include（<SidecarChannel.h> 等，受 __has_include 保护）——目录不在包含路径里，插件
 # 三个 QML 类型就会被静默跳过、命名空间解析失败（与 host/ 同目录同款纪律）
@@ -1684,6 +1687,52 @@ set_target_properties(settings_store_test PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
 )
 add_test(NAME settings_store COMMAND settings_store_test)
+
+# ---- browser_test：浏览器纯逻辑 C++ 单例回归（QML JS 迁入 C++）----
+# 原 tests/qml/tst_BrowserUa.qml / tst_Omnibox.qml 的断言等义迁移：BrowserUa
+# Chrome UA 别名 derive（跨平台/版本无关/幂等）+ Omnibox 地址栏启发式与
+# encodeURIComponent / AI Mode 常量；headless 控制台，不依赖 QML 引擎。
+qt_add_executable(browser_test
+    src/backend/browser/browser_test.cpp
+    src/backend/browser/BrowserUa.h
+    src/backend/browser/BrowserUa.cpp
+    src/backend/browser/Omnibox.h
+    src/backend/browser/Omnibox.cpp
+    src/backend/host/SettingsStore.h
+    src/backend/host/SettingsStore.cpp
+    src/backend/host/AppRegistry.h
+    src/backend/host/AppRegistry.cpp
+    src/backend/host/StateRoot.h
+    src/backend/host/StateRoot.cpp
+)
+target_include_directories(browser_test PRIVATE src/backend src/backend/host)
+target_link_libraries(browser_test PRIVATE
+    Qt6::Core
+    # QML_ELEMENT/QML_SINGLETON 注解 + QQmlEngine::singletonInstance 需要 QtQml
+    Qt6::Qml
+)
+set_target_properties(browser_test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+)
+add_test(NAME browser COMMAND browser_test)
+
+# ---- attention_registry_test：宿主注意力投影 C++ 单例回归 ----
+# 原 Steer/AttentionRegistry.qml 迁入 C++ 后的语义锁定（raise/去重/clear/
+# dropSheet/dropAddress/entriesList/entriesOfApp + 信号）；纯控制台。
+qt_add_executable(attention_registry_test
+    src/backend/host/attention_registry_test.cpp
+    src/backend/host/AttentionRegistry.h
+    src/backend/host/AttentionRegistry.cpp
+)
+target_include_directories(attention_registry_test PRIVATE src/backend src/backend/host)
+target_link_libraries(attention_registry_test PRIVATE
+    Qt6::Core
+    Qt6::Qml
+)
+set_target_properties(attention_registry_test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+)
+add_test(NAME attention_registry COMMAND attention_registry_test)
 
 # ---- sheet_bridge_base_qmltest：sheet 桥（SheetBridge）+ 插件句柄的 WebChannel
 # 发布面回归（sub-app 框架 PR1 任务 2b 起，Pi 迁移 qink-plugin-shell 后 sheet 桥

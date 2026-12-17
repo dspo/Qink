@@ -32,6 +32,7 @@
 | [design-language.md](design-language.md) | 全端视觉统一规范：Zu 设计性格、token 三层与单源生成、图标正典裁决、spinner taxonomy、阅读语域与可达性裁决、护栏门禁 |
 | [linux-dev-env.md](linux-dev-env.md) | Linux 开发环境怎么搭：工具链清单与来源、Qt 6.12 WebEngine 的坑、glibc 断层为什么决定打包必须在沙箱内、宿主 dev 构建的 cmake 形态 |
 | [cpp-qml-engineering-spec.md](cpp-qml-engineering-spec.md) | C++23 子集 / QML 工程规约：工具链（CMake / clang-format / clang-tidy / qmllint）、禁止项与 Qt/FFI 隔离边界 |
+| [qml-migration-plan.md](qml-migration-plan.md) | QML 内嵌 JS / 独立 `.js` / `property var` 的模块化迁移阶段、Phase 1 落地与验收口径 |
 
 ## 落地位置
 
@@ -48,10 +49,10 @@
 | 会话页前端（React 应用）与它的构建接线 | `pi-app/`、`CMakeLists.txt`（前端产物打进 qrc） |
 | 测试桩、脚本化测试后端与自检 | `script/stub-pi-harness.mjs`、`script/scripted-pi-harness.mjs`、`src/selftest.cpp` |
 | SheetHandle 与首个上报方（web 浏览器） | `Steer/SheetHandle.qml`、`Steer/ShellStore.qml`、`Steer/WebSheet.qml` |
-| 终止契约与编排（SheetLifecycle、drain、确认对话框） | `Steer/SheetLifecycle.qml`、`Steer/ContainerDrain.qml`、`Steer/TerminationDialog.qml`、`Steer/SheetRegistry.qml` |
+| 终止契约与编排（SheetLifecycle、drain、确认对话框） | `Steer/SheetLifecycle.qml`、`Steer/ContainerDrain.qml`、`Steer/TerminationDialog.qml` |
 | 自检标题夹具（W 组的离线页面） | `src/web/selftest-title/` |
 | 画布布局持久化与恢复（v1 格式、restore 策略） | `src/backend/Workspaces.{h,cpp}`、`Steer/ShellStore.qml`、`Steer/RestoreGateSheet.qml` |
-| 集成终端（PTY / VT 仿真 / GPU 渲染 / sheet 集成） | `src/backend/terminal/`、`Steer/TerminalSheet.qml`、`Steer/SheetHost.qml`、`Steer/SheetRegistry.qml` |
+| 集成终端（PTY / VT 仿真 / GPU 渲染 / sheet 集成） | `src/backend/terminal/`、`Steer/TerminalSheet.qml`、`Steer/SheetHost.qml` |
 | 设计语言单源（token / 图标 / 共享组件）与生成产物 | `theme/`、`icons/`、`ui/`；`Steer/Theme.qml`、`Steer/Glyph.qml`、`theme/theme.css`（生成，`bun run gen:design`） |
 | pi-app v2 的设计样板页（仅开发可见；可交互的会话页跑在页面进程内的脚本化后端上） | `pi-app/dev/gallery.html`、`pi-app/dev/live.html`、`pi-app/src/dev/` |
 | 外观设置与视觉门禁 | `Steer/AppearanceController.qml`、`src/backend/host/AppRegistry.cpp`（host 分区）、`script/design-lint.sh`、`script/theme-token-sync.test.mjs` |

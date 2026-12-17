@@ -9,7 +9,7 @@
 
 ## 1. 一句话
 
-集成终端 = 自持薄 PTY 层（clean-room）+ libghostty-vt（VT 仿真）+ Qt Quick 公共 Scene Graph 自定义材质 GPU 渲染（QSGGeometryNode + QSGMaterial，无私有依赖），三层解耦、三线程分工；以 kind `terminal` 注册进 SheetRegistry（qml 承载、restore never、termination graceful），复用 SheetHost 常驻、属性上报与终止契约，不另起炉灶。
+集成终端 = 自持薄 PTY 层（clean-room）+ libghostty-vt（VT 仿真）+ Qt Quick 公共 Scene Graph 自定义材质 GPU 渲染（QSGGeometryNode + QSGMaterial，无私有依赖），三层解耦、三线程分工；以 kind `terminal` 经 `AppRegistry.surfaceSpec` 注册（qml 承载、restore never、termination graceful），复用 SheetHost 常驻、属性上报与终止契约，不另起炉灶。
 
 ## 2. 选型结论
 
@@ -330,7 +330,7 @@ CJK 是核心用户群，IME 是 v1 必做项，不是 v2：
 
 ## 7. Sheet 集成
 
-### 7.1 注册表（SheetRegistry.spec 加 case）
+### 7.1 注册表（AppRegistry.surfaceSpec / manifest 声明）
 
 ```qml
 case "terminal":

@@ -43,7 +43,7 @@ QtObject {
             return qsTr("Steer")
         if (h.title !== "")
             return h.title
-        const spec = SheetRegistry.spec(h.kind)
+        const spec = AppRegistry.surfaceSpec(h.kind)
         if (spec.title !== undefined && String(spec.title) !== "")
             return String(spec.title)
         return qsTr("Steer")

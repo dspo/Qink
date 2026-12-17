@@ -25,7 +25,7 @@ flowchart LR
     Drain --> Fin
 ```
 
-- 依赖单向：body → lifecycle → 编排 → 消费方。编排侧（`Steer/ContainerDrain.qml`）只认 SheetLifecycle 的契约信号与 SheetRegistry 的 termination 元数据，不按 kind 特判；连 sheet 的承载方式都不影响终止协议。
+- 依赖单向：body → lifecycle → 编排 → 消费方。编排侧（`Steer/ContainerDrain.qml`）只认 SheetLifecycle 的契约信号与 AppRegistry.surfaceSpec 的 termination 元数据，不按 kind 特判；连 sheet 的承载方式都不影响终止协议。
 - 与 [sheet-handle-protocol.md](sheet-handle-protocol.md) 的关系：**handle 管表现，lifecycle 管控制**。所有权/注入/销毁同款惯例（ShellStore 铸、SheetHost 注入、随 `openSheetsModel` 移除销毁——移除即真关闭，容器切换不销毁、未登记 id 落共享兜底对象），但独立成对象——两个协议各自身份干净，表现读侧不掺控制语义，控制通道也不借道 title 之类的人话字段。
 - 「什么算忙」的裁决数据在 sheet 的运行时里，宿主不知道也不该知道。宿主只提供两样公共品：契约对象与编排骨架（宽限、封顶、对话框、强释兜底）。
 
@@ -48,7 +48,7 @@ flowchart LR
 
 1. **先表态后动手**：收到 requested 先在 ready / needsTime / askUser 三选一表态，再做事。要问用户就必须在任何不可逆动作之前 askUser——proceed 之后没有反悔通道。
 2. **proceed 后才开始后事**，办完发 `done()`；收到 `aborted()` 则什么都不做（尚未动手）。
-3. **graceful kind 必须实现处理器并登记 forceHook**（SheetRegistry.spec 的 `termination:"graceful"`）。forceHook 是强释兜底：宽限到点宿主直接调它，不等协议走完。自检 T 组用「close 不应答」的桩验证这条兜底（§9）。
+3. **graceful kind 必须实现处理器并登记 forceHook**（AppRegistry.surfaceSpec 的 `termination:"graceful"`）。forceHook 是强释兜底：宽限到点宿主直接调它，不等协议走完。自检 T 组用「close 不应答」的桩验证这条兜底（§9）。
 4. **immediate kind 可不实现任何处理器**：宿主按 ready 处理，立即 settled。兜底契约对象（`missingLifecycle`）信号无人接，未登记 id 因此天然按 immediate 走。
 5. reason 可以进策略：session 对每个 reason 都查状态再裁决（§5）；终止只由用户发起的路径触发，视图管理（容器切换）永不终止工作。
 
@@ -72,7 +72,7 @@ flowchart LR
 
 ## 5. 各 kind 的终止策略
 
-策略是 kind 的注册元数据（`Steer/SheetRegistry.qml`），与 restore 同款做法——描述符/实例不另设终止字段：
+策略是 kind 的注册元数据（`src/backend/host/AppRegistry`），与 restore 同款做法——描述符/实例不另设终止字段：
 
 | kind | termination | graceMs | 裁决与后事 |
 |---|---|---|---|

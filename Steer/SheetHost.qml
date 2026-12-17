@@ -23,7 +23,7 @@ Item {
             readonly property SheetHandle handle: ShellStore.handleFor(frame.sheetId)
             // 终止契约对象（控制通道），注入给 body——docs/sheet-termination-protocol.md
             readonly property SheetLifecycle lifecycle: ShellStore.lifecycleFor(frame.sheetId)
-            readonly property string hosting: SheetRegistry.spec(handle.kind).hosting
+            readonly property string hosting: AppRegistry.surfaceSpec(handle.kind).hosting
             readonly property bool heavy: hosting === "web" || hosting === "web-app"
             // 恢复门控（docs/canvas-persistence.md）：装载恢复的 manual 策略 sheet
             // 先落 RestoreGateSheet，liftGate 解除后 Loader 换真 body；qml 承载

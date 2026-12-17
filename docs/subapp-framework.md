@@ -35,7 +35,7 @@
 
 | 概念 | 是什么 | 现状对应 |
 |---|---|---|
-| **Surface** | 呈现面：sheet kind（将来还有配置分区、侧栏入口、overlay）。声明 hosting / restore / termination / graceMs / 静态标题字形 | `SheetRegistry.spec` + `ShellStore.kindSpecs` |
+| **Surface** | 呈现面：sheet kind（将来还有配置分区、侧栏入口、overlay）。声明 hosting / restore / termination / graceMs / 静态标题字形 | `AppRegistry.surfaceSpec` + `ShellStore.kindSpecs` |
 | **Runtime** | 执行体：sidecar / in-process-engine / native / webengine。声明启动方式、生命周期归属、指标来源 | qink-plugin-shell 的 `SidecarProcess`（Pi）/ ThinkingLink / TerminalSession / WebEngineInit |
 | **Capability** | 宿主提供给子应用的 host API：外壳动作、沙箱 fs、ExecutionWorld、主题、持久化、指标、清单、设置 | ShellBridge 白名单、CodespaceBridge 沙箱、SteerExecutionWorld |
 | **Manifest** | 把以上三者绑在一起 + 身份 / 版本 / 能力声明 | 无（散在硬编码表里）——本方案新增 |
@@ -259,7 +259,7 @@ flowchart TB
     G -->|"非法 → configure 失败定位文件"| J["manifests.json（二进制目录，不入库）"]
     J -->|"qt_add_resources PREFIX /steer/apps"| QRC["qrc 资源"]
     QRC --> AR["C++ AppRegistry（启动读取 + fail-safe 兜底）"]
-    AR --> SR["SheetRegistry.qml（薄 facade）"]
+    AR --> SR["AppRegistry::surfaceSpec"]
     AR --> SS["ShellStore（kindSpecs 改读注册表）"]
     AR --> SH["SheetHost（元数据读 spec；web-app 类 kind 一律 WebAppSheet，§6.2）"]
     GUARD["CI / selftest 守卫：manifest kinds ≡ SheetHost 分派表 kinds"] --> SH
@@ -630,7 +630,7 @@ signals:
 - 进程内：QML 子应用用 sheet 级 facade `SheetHandle.publishEvent(name, { summary?, data? })`（宿主按 kind 反查 manifest 填 `appId`、自动填 `sheetId`——子应用不自报身份）；C++/框架/测试直接 `EventBus.publish`。
 - sidecar：`/host` 的 `event` op（sidecar-sdk `emitEvent(name, opts?)`）：插件补 `appId`（manifest 声明）、校验 `address` 属于本进程活频道（`hasChannel`；省略为进程级事件）、过 `permit("event")` 闸门后交 EventBus；`event` op 不进 `hostReceived`。
 
-**宿主注意力投影 `AttentionRegistry`**（`Steer/AttentionRegistry.qml` 单例）：事实（EventBus）→ 宿主投影（AttentionRegistry）→ 呈现（toast / badge / 系统通知）。ShellStore 是唯一写入方（它持来源解析：`channelSourceMap` 频道地址→sheetId 与存活对账）；消费者只读 `AttentionRegistry` 的 entries/raised/cleared，不各自维护映射与对账。句柄销毁 / failed / 真关闭 → `dropSheet` 兜底（`updateStatusCounts` 的 reconcile）。
+**宿主注意力投影 `AttentionRegistry`**（`src/backend/host/AttentionRegistry.{h,cpp}` 单例）：事实（EventBus）→ 宿主投影（AttentionRegistry）→ 呈现（toast / badge / 系统通知）。ShellStore 是唯一写入方（它持来源解析：`channelSourceMap` 频道地址→sheetId 与存活对账）；消费者只读 `AttentionRegistry` 的 entries/raised/cleared，不各自维护映射与对账。句柄销毁 / failed / 真关闭 → `dropSheet` 兜底（`updateStatusCounts` 的 reconcile）。
 
 **Pi 发射（pi-harness）**：attention 边沿来自 mux 折叠状态机（`waiting` 上升沿，含首份快照即 waiting——恢复的 parked ask；回落发 cleared）；`workCompleted` / `workFailed` 来自 runtime 领域事实（`agent_settled`：aborted 不发；`lastTurnFailed` → failed 带 `lastErrorMessage` 人话；落定时仍在等用户则不发完成）。同一观察窗顺序：先 `channel.state` 快照、后事件（`waiting→error` 时先 `attentionCleared` 后 `workFailed`）。只读镜像不发事件。
 
@@ -694,7 +694,7 @@ WebAppSheet 注册进页面 WebChannel 的对象按声明来（`registeredObject
 
 ### 6.3 注册表 facade 与 kindSpecs
 
-- `SheetRegistry.qml` 变薄 facade：`function spec(kind) { return AppRegistry.surfaceSpec(kind) }`——全部现有调用方（ShellStore / SheetHost / 自检）零改动。
+- `SheetRegistry.qml` 变薄 facade：`function spec(kind) { return AppRegistry.surfaceSpec(kind) }`；QML 迁移 Phase 1 已把全部调用方直连 `AppRegistry.surfaceSpec` 并删除该 facade。
 - `ShellStore.kindSpecs`（静态标题字形表【源码】`Steer/ShellStore.qml` kindSpecs）改读注册表；title/glyph 各自可选、按字段独立兜底（base 缺省回落 kind、glyph 缺省 "file"；两项都未声明的 wasm 不入表 → 调用方 id 前缀 base + "file" glyph 兜底）。
 - 未登记 kind 兜底语义不变（qml / manual / immediate）。
 
@@ -960,7 +960,7 @@ SettingsWindow 按 AppRegistry.settingsSections() 列分区；字段变更 → S
 新增：
 
 - `framework/protocol/`（根入口纯类型纯函数 + `/manifest` TypeBox 子路径，钉 1.3.27）；frame.ts 自 contracts 迁入（re-export 垫片，测试随迁）。
-- `subapps/{pi,codespace,terminal,thinking,browser,mermaid}.ts`：逐字转录现 SheetRegistry.spec + kindSpecs，**决策理由注释随迁**。
+- `subapps/{pi,codespace,terminal,thinking,browser,mermaid}.ts`：逐字转录现 AppRegistry.surfaceSpec + kindSpecs，**决策理由注释随迁**。
 - `script/gen-app-registry.ts` + CMake configure 期 execute_process + qt_add_resources（二进制目录产物，不入库）。
 - `src/backend/host/{AppRegistry,SidecarRuntime,SheetBridgeBase}.{h,cpp}`（基类收窄 dark/title，QML_UNCREATABLE）。
 
@@ -968,7 +968,7 @@ SettingsWindow 按 AppRegistry.settingsSections() 列分区；字段变更 → S
 
 - PiSessionLink 组合 SidecarRuntime（QML API 冻结；路由/控制面语义留原类）。
 - PiSessionBridge / CodespaceBridge 继承 SheetBridgeBase（仅 dark/title 上移，其余原样）。
-- SheetRegistry 薄 facade；ShellStore.kindSpecs 改读注册表（兜底语义逐字保持）。
+- SheetRegistry 薄 facade（QML 迁移 Phase 1 已并入 AppRegistry.surfaceSpec）；ShellStore.kindSpecs 改读注册表（兜底语义逐字保持）。
 - **各 body 零改动；SheetHost 三元链改显式 kind→Component 表**（行为保持小重构，§6.2）+「manifest kinds ≡ 分派表 keys」守卫。
 - 根 package.json test/typecheck 链加新包。
 
