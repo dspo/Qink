@@ -167,6 +167,33 @@ describe("引导道：steer RPC 与 queue_update 对账", () => {
     expect(stagingFor(SESSION).entries).toHaveLength(1);
     expect(stagingFor(SESSION).entries[0].steerAck).toBe(false);
   });
+
+  test("非打断态：message_start 不另行退休同文多条（退休归 queue_update 一处对账）", async () => {
+    const bridge = await mountStreaming();
+    steerMessage("同一段话");
+    steerMessage("同一段话");
+    bridge.pushLine(JSON.stringify({ type: "queue_update", steering: ["同一段话", "同一段话"], followUp: [] }));
+    // 注入一条：queue_update 对账退休一条（留下另一条）
+    bridge.pushLine(JSON.stringify({ type: "queue_update", steering: ["同一段话"], followUp: [] }));
+    expect(stagingFor(SESSION).entries).toHaveLength(1);
+    // 同一注入的 message_start 不能把仍在队列里的那条也退休掉
+    bridge.pushLine(
+      JSON.stringify({ type: "message_start", message: { role: "user", content: [{ type: "text", text: "同一段话" }], timestamp: 1 } }),
+    );
+    expect(stagingFor(SESSION).entries).toHaveLength(1);
+  });
+
+  test("steer RPC 的 queued 应答即确认收录：确认 queue_update 丢失也能注入退休", async () => {
+    const bridge = await mountStreaming();
+    steerMessage("引导一句");
+    expect(stagingFor(SESSION).entries[0].steerAck).toBe(false);
+    respond(bridge, "steer", { disposition: "queued" });
+    await tick();
+    expect(stagingFor(SESSION).entries[0]).toMatchObject({ steer: true, steerAck: true });
+    // 注入落地：退休（不依赖此前是否收到 confirmation queue_update）
+    bridge.pushLine(JSON.stringify({ type: "queue_update", steering: [], followUp: [] }));
+    expect(stagingFor(SESSION).entries).toHaveLength(0);
+  });
 });
 
 describe("停靠区动作：转换/删除/编辑/立即发送/fast-track", () => {
@@ -611,13 +638,92 @@ describe("打断语义（issue_8）", () => {
     steerMessage("引导乙");
     bridge.pushLine(JSON.stringify({ type: "queue_update", steering: ["引导乙"], followUp: [] }));
     expect(stagingFor(SESSION).entries.map((e) => e.steerAck)).toEqual([true, true]);
-    // 乙被中断轮注入（空表）：在途期间不退休
+    // 乙被中断轮注入（空表）：在途期间 queue_update 不退休
     bridge.pushLine(JSON.stringify({ type: "queue_update", steering: [], followUp: [] }));
     expect(stagingFor(SESSION).entries.map((e) => e.text)).toEqual(["引导甲", "引导乙"]);
     // 应答终表只有甲（restore 放回）：乙据此退休，甲保留
     respond(bridge, "_zu/interrupt", { disposition: "started", steering: ["引导甲"] });
     await tick();
     expect(stagingFor(SESSION).entries.map((e) => e.text)).toEqual(["引导甲"]);
+  });
+
+  test("打断在途：打断轮内新引导上屏（message_start）即退休，不再滞留到打断应答", async () => {
+    const bridge = await mountStreaming();
+    const quotes = [quote("被选原文", "点评")];
+    interruptMessage("停下听我的");
+    steerMessage("打断轮里的引导", [], quotes);
+    const entry = stagingFor(SESSION).entries[0]!;
+    const wire = entry.wire!;
+    // 后端确认收录（打断期间照常补确认）
+    bridge.pushLine(JSON.stringify({ type: "queue_update", steering: [wire], followUp: [] }));
+    expect(stagingFor(SESSION).entries[0]).toMatchObject({ steer: true, steerAck: true });
+    // 注入：queue_update 空表被 interrupting 压住（既有纪律）
+    bridge.pushLine(JSON.stringify({ type: "queue_update", steering: [], followUp: [] }));
+    expect(stagingFor(SESSION).entries).toHaveLength(1);
+    // 上屏（user message_start）＝注入落地：退休，冻结批注记已发送
+    bridge.pushLine(
+      JSON.stringify({ type: "message_start", message: { role: "user", content: [{ type: "text", text: wire }], timestamp: 1 } }),
+    );
+    expect(stagingFor(SESSION).entries).toHaveLength(0);
+    expect(sentSelectionCommentsFor(SESSION).map((item) => item.id)).toEqual([quotes[0]!.id]);
+    // 迟到的打断应答（终表空）：不重复、无副作用
+    respond(bridge, "_zu/interrupt", { disposition: "started", steering: [] });
+    await tick();
+    expect(stagingFor(SESSION).entries).toHaveLength(0);
+  });
+
+  test("打断消息自身的 message_start 不顶替同文停靠引导：认领跳过，不误退休", async () => {
+    const bridge = await mountStreaming();
+    steerMessage("同一句");
+    bridge.pushLine(JSON.stringify({ type: "queue_update", steering: ["同一句"], followUp: [] }));
+    interruptMessage("同一句");
+    bridge.pushLine(JSON.stringify({ type: "queue_update", steering: [], followUp: [] }));
+    // 打断消息上屏：同文也不退休停靠的那条
+    bridge.pushLine(
+      JSON.stringify({ type: "message_start", message: { role: "user", content: [{ type: "text", text: "同一句" }], timestamp: 1 } }),
+    );
+    expect(stagingFor(SESSION).entries.map((e) => e.text)).toEqual(["同一句"]);
+    // 应答终表把停靠条目放回：保留
+    respond(bridge, "_zu/interrupt", { disposition: "started", steering: ["同一句"] });
+    await tick();
+    expect(stagingFor(SESSION).entries.map((e) => e.text)).toEqual(["同一句"]);
+    expect(stagingFor(SESSION).entries[0]).toMatchObject({ steer: true, steerAck: true });
+  });
+
+  test("打断消息的认领是一次性的：同文后续 message_start（真正注入）照常退休引导", async () => {
+    const bridge = await mountStreaming();
+    steerMessage("同一句");
+    bridge.pushLine(JSON.stringify({ type: "queue_update", steering: ["同一句"], followUp: [] }));
+    interruptMessage("同一句");
+    bridge.pushLine(JSON.stringify({ type: "queue_update", steering: [], followUp: [] }));
+    const userStart = JSON.stringify({
+      type: "message_start",
+      message: { role: "user", content: [{ type: "text", text: "同一句" }], timestamp: 1 },
+    });
+    // 第一条是打断消息自身：认领消耗，不退休停靠条目
+    bridge.pushLine(userStart);
+    expect(stagingFor(SESSION).entries.map((e) => e.text)).toEqual(["同一句"]);
+    // 第二条是同文引导真正注入上屏：claim 已消耗，这次退休一条
+    bridge.pushLine(userStart);
+    expect(stagingFor(SESSION).entries).toHaveLength(0);
+  });
+
+  test("嵌套打断：两条打断消息各自认领自己的一条 message_start，之后注入照常退休", async () => {
+    const bridge = await mountStreaming();
+    steerMessage("引导一句");
+    bridge.pushLine(JSON.stringify({ type: "queue_update", steering: ["引导一句"], followUp: [] }));
+    interruptMessage("打断甲");
+    interruptMessage("打断乙");
+    bridge.pushLine(JSON.stringify({ type: "queue_update", steering: [], followUp: [] }));
+    const userStart = (text: string) =>
+      JSON.stringify({ type: "message_start", message: { role: "user", content: [{ type: "text", text }], timestamp: 1 } });
+    // 两条打断消息上屏（顺序可换）：都认领跳过，没有误退休
+    bridge.pushLine(userStart("打断乙"));
+    bridge.pushLine(userStart("打断甲"));
+    expect(stagingFor(SESSION).entries.map((e) => e.text)).toEqual(["引导一句"]);
+    // 同文引导随后注入上屏：退休
+    bridge.pushLine(userStart("引导一句"));
+    expect(stagingFor(SESSION).entries).toHaveLength(0);
   });
 
   test("打断应答失败：计数归零、条目保留、错误挂视图；此后对账恢复", async () => {

@@ -1498,7 +1498,7 @@ describe("发送三道引擎裁决（空闲岔的陈旧分叉免疫）", () => {
     expect(viewFor(SESSION)!.error).toBeUndefined();
   });
 
-  test("⌘Enter 空闲岔陈旧（引擎忙）：ACK queued 后才落暂存待引导，queue_update 对账退休", async () => {
+  test("⌘Enter 空闲岔陈旧（引擎忙）：queued 应答即确认收录，注入后退休（确认 queue_update 先于应答也不漏）", async () => {
     const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     await loadSnapshot(bridge, [], null);
@@ -1511,17 +1511,18 @@ describe("发送三道引擎裁决（空闲岔的陈旧分叉免疫）", () => {
     expect(command.streamingBehavior).toBe("steer");
     expect(command.message).toBe("换个做法");
 
+    // 真实后端时序（真 SDK 实测）：入队确认 queue_update 先于 queued 应答发出，
+    // 此时条目还没落——确认事件被错过，不能靠它再认领；应答本身就是收录证明
+    bridge.pushLine(JSON.stringify({ type: "queue_update", steering: ["换个做法"], followUp: [] }));
     respond(bridge, "prompt", { disposition: "queued" });
     await tick();
-    // 引擎忙：此刻才落暂存待引导；视图对齐引擎真相
-    expect(stagingFor(SESSION).entries[0]).toMatchObject({ text: "换个做法", steer: true, steerAck: false });
+    // 引擎忙：此刻才落暂存待引导，直接带 steerAck: true；视图对齐引擎真相
+    expect(stagingFor(SESSION).entries[0]).toMatchObject({ text: "换个做法", steer: true, steerAck: true });
     expect(lastPendingUserRow(bridge)).toBeUndefined();
     expect(viewFor(SESSION)!.streaming).toBe(true);
     expect(viewFor(SESSION)!.error).toBeUndefined();
 
-    // 后端注入后 queue_update 按全文对账：认领（steerAck）→ 退休
-    bridge.pushLine(JSON.stringify({ type: "queue_update", steering: ["换个做法"], followUp: [] }));
-    expect(stagingFor(SESSION).entries[0]).toMatchObject({ steerAck: true });
+    // 后端注入后 queue_update 按全文对账：退休
     bridge.pushLine(JSON.stringify({ type: "queue_update", steering: [], followUp: [] }));
     expect(stagingFor(SESSION).entries).toHaveLength(0);
   });

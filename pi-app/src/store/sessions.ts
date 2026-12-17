@@ -65,6 +65,7 @@ import {
   mergeSnapshot,
   reduceEntry,
   reduceEvent,
+  textOfContent,
   visibleBranch,
   type PiUsage,
   type SessionEntry,
@@ -178,7 +179,9 @@ export interface PendingAsk {
 /**
  * 暂存停靠的一条消息（运行中发送三态的客户端队列）。排队道纯客户端暂存，
  * turn 落定后自动投递；引导道入队即发 steer RPC 进后端注入道，steerAck 标记
- * 「后端队列已确认收录」，注入退休经 queue_update 对账（见 reconcileSteer）。
+ * 「后端队列已确认收录」，注入退休经 queue_update 对账（见 reconcileSteer）；
+ * 打断在途时 queue_update 的退休被压制，改由用户消息 message_start 退休
+ * （见 retireInjectedSteerMessage）。
  */
 export interface StagingEntry {
   id: string;
@@ -186,7 +189,8 @@ export interface StagingEntry {
   images: RpcImageContent[];
   /** true＝引导（下一安全点注入本轮）；false＝排队（本轮结束后投递） */
   steer: boolean;
-  /** 引导条目是否已被后端队列确认收录（对账用，防误判已投递） */
+  /** 引导条目是否已被后端队列确认收录（对账用，防误判已投递）；
+   *  steer RPC 的 queued 应答即收录证明，queue_update 确认事件也可置位 */
   steerAck: boolean;
   /**
    * 随条目发出的对话批注（可见正文之外的引用，入列时冻结）。整条作用域条目
@@ -1002,14 +1006,17 @@ const rebuilding = new Map<string, number>();
 /**
  * 打断在途计数（按会话，与 rebuilding 同款纪律）：`_zu/interrupt` 发出前置位，
  * 应答（后端 restore 完成后才回）/失败后归零。在途期间：
- * - reconcileSteer 只补确认、不退休——park 的 clearQueue 会发 queue_update{[],[]}，
- *   照常对账会把 steerAck 条目误判已注入退休、quotes 误记已发送（静默丢暂存）；
- *   应答带 restore 后的引导终表，归零时一次性对账（打断期间注入的条目据此退休）。
+ * - reconcileSteer 对 queue_update 只补确认、不退休——park 的 clearQueue 会发
+ *   queue_update{[],[]}，照常对账会把 steerAck 条目误判已注入退休、quotes 误记
+ *   已发送（静默丢暂存）；打断轮里真正注入的引导由用户消息 message_start 退休
+ *   （retireInjectedSteerMessage），其余由应答带的 restore 后终表一次性对账。
  * - agent_settled（打断轮自己的落定）不立即 autoDeliver，只记投递意向——批量投递
  *   必须等 restore 完成（应答到达），否则投递的 follow_up 会被 restore 的
  *   clearQueue 清掉。用计数而非布尔：嵌套打断（打断中再打断）任一在途都要守住。
+ * - prompts 记打断消息自身的线上文本：它的 user message_start 要认领跳过，不能
+ *   顶替同文的停靠引导退休。
  */
-const interrupting = new Map<string, { count: number; deliver: boolean }>();
+const interrupting = new Map<string, { count: number; deliver: boolean; prompts: string[] }>();
 
 /** 叠发 rebuild 链的累积态：失败 rollback 并集（按 id）＋末次结果（成功 steering/失败标记）。 */
 const rebuildChain = new Map<
@@ -1667,6 +1674,9 @@ function handleEvent(id: string, event: ZuJsonAgentSessionEvent): void {
         if (inflight) inflight.deliver = true;
         else autoDeliverStaging(id);
       }
+      break;
+    case "message_start":
+      retireInjectedSteerMessage(id, event.message);
       break;
     case "message_update": {
       // Zu 扩展字段：harness 单一测量源的同口径读数（relay 有 ≤250ms 节流，
@@ -2388,8 +2398,10 @@ export function steerMessage(text: string, images: RpcImageContent[] = [], quote
 /**
  * 引导道的空闲岔（视图说闲，可能陈旧）：交引擎裁决——prompt 恒带 steer 行为：
  * 引擎闲时 SDK 忽略该字段照常开轮（ACK started，落乐观行直发）；引擎忙时注入
- * 引导道（ACK queued，那时才落暂存待引导条目，由 queue_update 按全文对账认领
- * 退休）——条目等裁决再落，空闲直发的正常路径不闪停靠区（review P3-3）。
+ * 引导道（ACK queued，那时才落暂存待引导条目；queued 应答本身即后端已收录，
+ * 落条即带 steerAck: true——确认用的 queue_update 可能先于应答到达，不能靠它
+ * 再认领；注入退休归 queue_update / message_start 对账）——条目等裁决再落，
+ * 空闲直发的正常路径不闪停靠区（review P3-3）。
  * 页面投影无论对错都收敛到正确归置，不再有裸 prompt 被引擎硬拒
  * （already processing）的岔。RPC 失败不丢话：落排队条目可重发/改道。
  */
@@ -2411,7 +2423,9 @@ function steerIdleSend(id: string, trimmed: string, images: RpcImageContent[], q
           text: trimmed,
           images,
           steer: true,
-          steerAck: false,
+          // ACK queued 即后端已受理入队：直接确认收录（确认 queue_update 先于
+          // 应答发出，落条时已错过）
+          steerAck: true,
           ...(quotes.length > 0 ? { quotes: [...quotes], wire } : {}),
         };
         batch(() => {
@@ -2489,13 +2503,21 @@ function interruptBusy(id: string, trimmed: string, images: RpcImageContent[], q
     patchView(id, { streaming: true, interrupted: false, error: undefined, sessionState: "streaming" });
   });
   // 在途计数先于 RPC 置位：park 的 queue_update{[],[]} 可能先于应答到达
-  const inflight = interrupting.get(id) ?? { count: 0, deliver: false };
+  const wire = quotes.length > 0 ? appendUserSelectTail(trimmed, quotes) : trimmed;
+  const inflight = interrupting.get(id) ?? { count: 0, deliver: false, prompts: [] };
   inflight.count += 1;
+  // 打断消息自身的 user message_start 记下来，对账时认领跳过（不顶替同文引导）；
+  // 后端当前拒绝空文本打断（message is required），空 wire 不起轮；守卫仍保留：
+  // 即便将来接受空文本，无文本的 message_start 也会被 retireInjectedSteerMessage
+  // 的 !text 早退，无从认领。失败/嵌套打断的残留 claim 保守留到计数归零（map
+  // 删除）：期间同文注入被吞一条的 message_start 只会把退休推迟到终表对账，
+  // 不会永久滞留或误删
+  if (wire !== "") inflight.prompts.push(wire);
   interrupting.set(id, inflight);
   client
     .request({
       type: "_zu/interrupt",
-      message: quotes.length > 0 ? appendUserSelectTail(trimmed, quotes) : trimmed,
+      message: wire,
       ...(images.length > 0 ? { images } : {}),
     })
     .then((reply) => {
@@ -2513,8 +2535,9 @@ function interruptBusy(id: string, trimmed: string, images: RpcImageContent[], q
 
 /**
  * 打断应答/失败的结算：计数归零时用应答带的引导终表一次性对账（打断期间
- * 注入的条目退休、quotes 记已发送），再补投递（打断轮正常落定记下的意向）。
- * 失败路径无终表：条目原样保留（后端状态未知，不臆断退休）。
+ * 注入的条目通常已经由 message_start 退休，这里兜底并记 quotes 已发送），再补
+ * 投递（打断轮正常落定记下的意向）。失败路径无终表：条目原样保留（后端状态
+ * 未知，不臆断退休）。
  */
 function settleInterrupt(id: string, steering: readonly string[] | undefined): void {
   const inflight = interrupting.get(id);
@@ -2538,6 +2561,21 @@ function steerRpc(id: string, entryId: string, text: string, images: RpcImageCon
   retireAsksForUserTurn(id, "steer");
   client
     .request({ type: "steer", message: text, ...(images.length > 0 ? { images } : {}) })
+    .then((response) => {
+      // queued 应答即后端已收录（SDK _queueSteer 在应答前已入队）：queue_update
+      // 确认若被错过（或与应答交错），这里补确认，避免条目停在未确认态永不退休
+      const disposition = dataOf<{ disposition?: string }>(response)?.disposition;
+      if (disposition !== "queued") return;
+      const entries = stagingFor(id).entries;
+      const index = entries.findIndex((entry) => entry.id === entryId);
+      if (index === -1) return;
+      const entry = entries[index]!;
+      if (!entry.steer || entry.steerAck) return;
+      setStagingEntries(
+        id,
+        entries.map((candidate) => (candidate.id === entryId && candidate.steer ? { ...candidate, steerAck: true } : candidate)),
+      );
+    })
     .catch((failure: unknown) => {
       setStagingEntries(
         id,
@@ -2744,6 +2782,42 @@ export function clearStaging(): void {
 }
 
 /**
+ * 打断在途的引导注入退休：queue_update 的退休被刻意压住（park 的空表与
+ * restore 的中间表不是注入信号），改以「用户消息真正 message_start 上屏」为
+ * 注入权威——文本按线上全文（wire）比对，命中即退休并记批注已发送。不要求
+ * steerAck：message_start 是注入事实本身，也兜底确认事件丢失的情况。打断
+ * 消息自身的 user message_start 经 inflight.prompts 认领跳过（同文的停靠引导
+ * 不误退休）。只在打断在途时启用：常态注入退休归 queue_update 对账，避免同一
+ * 注入被两路各退休一条（同文多条）。
+ *
+ * 已知边界（同 reconcileSteer 的文本认领）：/skill 命令经 SDK 展开后，message_start
+ * 的 content 是 <skill …> 展开全文、与客户端手里的命令 wire 不同，命中不了——
+ * 这类条目（若能绕过 composer 的斜杠道进入引导）不会即时退休，留待终表对账
+ * 兜底（本项非本次修复范围，不新增处理）。
+ */
+function retireInjectedSteerMessage(id: string, message: unknown): void {
+  const inflight = interrupting.get(id);
+  if (!inflight || inflight.count === 0) return;
+  const typed = message as { role?: unknown; content?: unknown } | null | undefined;
+  if (!typed || typeof typed !== "object" || typed.role !== "user") return;
+  const text = textOfContent(typed.content);
+  if (!text) return;
+  const promptIndex = inflight.prompts.indexOf(text);
+  if (promptIndex !== -1) {
+    inflight.prompts.splice(promptIndex, 1);
+    return;
+  }
+  const state = staging.value[id];
+  if (!state || state.entries.length === 0) return;
+  // 不要求 steerAck：message_start 即注入事实（也兜底确认事件丢失）
+  const index = state.entries.findIndex((entry) => entry.steer && (entry.wire ?? entry.text) === text);
+  if (index === -1) return;
+  const entry = state.entries[index]!;
+  setStagingEntries(id, state.entries.filter((_, candidate) => candidate !== index));
+  if (entry.quotes?.length) recordSentSelectionComments(id, entry.quotes);
+}
+
+/**
  * 引导对账（queue_update）：后端引导文本是权威。已确认收录（steerAck）的条目
  * 若不再在后端队列里＝已注入退休；未确认的若出现在后端队列里＝补确认。
  * 先补确认再退休，避免「刚发 steer 还没收录」被误判成已投递。
@@ -2763,8 +2837,9 @@ export function clearStaging(): void {
 function reconcileSteer(id: string, steeringTexts: readonly string[]): void {
   // 重建在途：中间 queue_update 不是权威，放行（应答后 alignSteerAfterRebuild 对齐）
   if ((rebuilding.get(id) ?? 0) > 0) return;
-  // 打断在途：park 的空表/restore 的中间表都不是注入信号——只补确认、不退休；
-  // 退休由打断应答带的终表一次性结算（settleInterrupt）。
+  // 打断在途：park 的空表/restore 的中间表都不是注入信号——queue_update 只补
+  // 确认、不退休；真正注入的条目由用户消息 message_start 退休（见
+  // retireInjectedSteerMessage），其余由打断应答带的终表一次性结算（settleInterrupt）。
   const interruptInFlight = (interrupting.get(id)?.count ?? 0) > 0;
   const state = staging.value[id];
   if (!state || state.entries.length === 0) return;
