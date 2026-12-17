@@ -305,6 +305,61 @@ void testSessionInteractiveAndResize() {
     delete s;
 }
 
+void testThemeColorQueries() {
+    TerminalService::instance().resetForTests();
+    {
+        auto *s = new TerminalSession();
+        QByteArray raw;
+        QObject::connect(s, &TerminalSession::rawOutput,
+                         [&raw](const QByteArray &bytes) { raw.append(bytes); });
+        s->setRawOutputTap(true);
+        bool exited = false;
+        QObject::connect(s, &TerminalSession::exited, [&exited](int) { exited = true; });
+        // 初始亮色主题：start 前 setTheme 进入 pendingTheme，应同步到新 authority。
+        s->setTheme(TerminalTheme::opencodeLight());
+        QStringList args;
+        args << "-c"
+             << "sleep 0.2; printf '\\033]11;?\\007\\033]10;?\\007\\033[?996n'; sleep 0.4";
+        s->start("/bin/sh", "/tmp", {}, 60, 12, args);
+        const bool themed = waitUntil(
+            [&] {
+                return raw.contains("]11;rgb:fcfc/fcfc/fcfc") &&
+                       raw.contains("]10;rgb:2121/1e1e/1e1e") && raw.contains("[?997;2n");
+            },
+            4000);
+        check(themed, "authority answers OSC 10/11 + CSI ?996n with initial host theme");
+        check(waitUntil([&] { return exited; }, 4000), "initial theme query session exited");
+        delete s;
+    }
+    {
+        TerminalService::instance().resetForTests();
+        auto *s = new TerminalSession();
+        QByteArray raw;
+        QObject::connect(s, &TerminalSession::rawOutput,
+                         [&raw](const QByteArray &bytes) { raw.append(bytes); });
+        s->setRawOutputTap(true);
+        bool exited = false;
+        QObject::connect(s, &TerminalSession::exited, [&exited](int) { exited = true; });
+        QStringList args;
+        args << "-c"
+             << "printf '\\033[?2031hREADY'; sleep 0.5; "
+                "printf '\\033]11;?\\007'; sleep 0.4";
+        s->start("/bin/sh", "/tmp", {}, 60, 12, args);
+        check(waitUntil([&] { return raw.contains("READY"); }, 4000),
+              "theme switch session started");
+        // 运行中切亮色：authority 主动补发 mode 2031 报告，后续查询回亮色背景。
+        raw.clear();
+        s->setTheme(TerminalTheme::opencodeLight());
+        check(
+            waitUntil(
+                [&] { return raw.contains("[?997;2n") && raw.contains("]11;rgb:fcfc/fcfc/fcfc"); },
+                4000),
+            "authority pushes mode 2031 update + answers OSC 11 light after runtime switch");
+        check(waitUntil([&] { return exited; }, 5000), "theme session terminated");
+        delete s;
+    }
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -313,6 +368,7 @@ int main(int argc, char **argv) {
     testAuthorityLifecycleAndRoles();
     testSessionViewFlow();
     testSessionInteractiveAndResize();
+    testThemeColorQueries();
     std::printf("\n%d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

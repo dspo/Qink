@@ -665,6 +665,9 @@ private:
             markFailed(QStringLiteral("缺少 authority"));
             return false;
         }
+        // 视图/权威共用宿主主题事实源（attach 既有 authority 或复用时也校正一次）：
+        // 权威 VT 的 OSC 10/11/12 与 CSI ?996n 应答依赖它。
+        m_authority->setTheme(m_config.theme);
 
         // 初始快照：head==0 整段 replay；否则 checkpoint + cursor 之后 replay。
         TerminalSnapshotInfo snap = m_authority->snapshot();
@@ -965,6 +968,7 @@ private:
             }
             case Kind::SetTheme: {
                 m_core->setTheme(cmd.theme);
+                if (m_authority) m_authority->setTheme(cmd.theme);
                 markDirty(session::Urgency::Immediate);
                 break;
             }
@@ -1741,6 +1745,7 @@ void TerminalSession::start(const QString &shellPath, const QString &cwd, const 
         if (program.isEmpty()) program = QStringLiteral("/bin/sh");
 #endif
     }
+    const TerminalTheme initialTheme = m_pendingTheme.value_or(TerminalTheme::opencodeDark());
     TerminalCreate create;
     create.owner = m_ownerKey.toStdString();
     create.command = program.toStdString();
@@ -1748,6 +1753,7 @@ void TerminalSession::start(const QString &shellPath, const QString &cwd, const 
     create.cols = static_cast<uint16_t>(cols);
     create.rows = static_cast<uint16_t>(rows);
     create.loginShell = env.isEmpty() && args.isEmpty();
+    create.theme = initialTheme;
     for (auto it = env.cbegin(); it != env.cend(); ++it)
         create.env.emplace_back(it.key().toStdString(), it.value().toString().toStdString());
     for (const QString &a : args) create.args.push_back(a.toStdString());
@@ -1761,7 +1767,7 @@ void TerminalSession::start(const QString &shellPath, const QString &cwd, const 
     config.cols = static_cast<uint16_t>(cols);
     config.rows = static_cast<uint16_t>(rows);
     config.scrollback_lines = 10000;
-    config.theme = m_pendingTheme.value_or(TerminalTheme::opencodeDark());
+    config.theme = initialTheme;
 
     m_worker = std::make_unique<Worker>(this);
     m_worker->startAuthority(handle.authority, handle.id, config, false, false, true, QString(),

@@ -479,6 +479,9 @@ struct TerminalCreate {
     uint32_t cell_w_px = 8;
     uint32_t cell_h_px = 18;
     bool loginShell = true;  // 真实终端路径：登录 shell + 登录 env 探针
+    // 权威 VT 的默认前景/背景/调色板与颜色方案（OSC 10/11/12、CSI ?996n
+    // 等查询应答的事实源）；由视图把宿主主题同步进来。
+    TerminalTheme theme = TerminalTheme::opencodeDark();
 };
 
 struct TerminalSnapshotInfo {

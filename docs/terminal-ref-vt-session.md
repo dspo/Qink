@@ -34,7 +34,7 @@
   - 光标：`OPT_DEFAULT_CURSOR_STYLE = BAR`、`OPT_DEFAULT_CURSOR_BLINK = true`，并喂 `\x1b[0 q`（DECSCUSR 0）让初始屏幕立即取 Bar+blink；
   - 模式默认 + 当前：`CURSOR_BLINKING`、`GRAPHEME_CLUSTER`（mode 2027）；
   - `scrollback_max_bytes = scrollback_max_bytes(lines, cols, rows)`：行字节 `8 + 8*clamp(cols,80..240)` × `(lines + rows)` + 2 个标准页（`GHOSTTY_STD_PAGE_BYTES=392KiB`）余量；`lines==0 → 0`；`lines` 缺省 10000（`DEFAULT_SCROLLBACK_LINES`，native）。
-- 主题：`applyThemeColors(fg,bg,cursor,palette[256])`（`OPT_COLOR_FOREGROUND/BACKGROUND/CURSOR/COLOR_PALETTE`）；`OPT_COLOR_SCHEME` 回调产生 `color_scheme_report`（CSI ?996n 应答，视图侧 `write_pty` 丢弃？—— 注意：color scheme report 是「查询应答」，双 VT 下也应由权威应答；视图侧可只用于渲染判断；实现：权威也接 `OPT_COLOR_SCHEME` 并回写，视图不接或丢弃。详见 authority ref）。
+- 主题：`applyThemeColors(fg,bg,cursor,palette[256])`（`OPT_COLOR_FOREGROUND/BACKGROUND/CURSOR/COLOR_PALETTE`）；`OPT_COLOR_SCHEME` 回调产生 `color_scheme_report`（CSI ?996n 应答，视图侧 `write_pty` 丢弃，由权威侧 `OPT_COLOR_SCHEME` 回写；权威同时应用宿主色板应答 OSC 10/11/12）。
 
 ### 2.2 VT 操作
 - `feed(bytes)`：`ghostty_terminal_vt_write`；drain 控制字节（见 §4.3 背压）。

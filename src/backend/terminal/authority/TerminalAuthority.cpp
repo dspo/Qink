@@ -172,6 +172,7 @@ public:
 
     void start() {
         m_startedAt = nowMs();
+        m_theme = m_create.theme;
         m_info.id = m_id;
         m_info.command = m_create.command;
         m_info.args = m_create.args;
@@ -241,8 +242,13 @@ public:
             publishTitleIfChanged();
             publishInfo();
         };
-        // 权威侧不接：BELL / 剪贴板 / 桌面通知 / 进度 / 颜色方案查询
-        // （颜色方案属视图渲染判断；视图侧应答被丢弃，权威也不需要）。
+        cb.colorScheme = [this](GhosttyColorScheme *out) {
+            if (!out) return false;
+            *out = m_theme.dark ? GHOSTTY_COLOR_SCHEME_DARK : GHOSTTY_COLOR_SCHEME_LIGHT;
+            return true;
+        };
+        // 权威侧不接：BELL / 剪贴板 / 桌面通知 / 进度
+        // （颜色方案查询归权威：与 OSC 10/11/12 一样依赖宿主主题配色）。
 
         std::string error;
         if (!m_term.init(m_info.size.cols, m_info.size.rows, std::move(cb), &error)) {
@@ -251,6 +257,7 @@ public:
             return;
         }
         m_term.setScrollbackMaxBytes(scrollbackMaxBytes(10000, m_info.size.cols, m_info.size.rows));
+        m_term.setColors(m_theme);
         m_term.setDefaultCursor(true);
         const char decscusr[] = "\x1b[0 q";
         m_term.feed(steer::boundary::ffi::bytesOf(decscusr), sizeof(decscusr) - 1);
@@ -486,6 +493,24 @@ public:
     void rename(std::optional<std::string> title) {
         m_userTitle = title && !title->empty() ? title : std::nullopt;
         publishTitleIfChanged();
+    }
+
+    void applyTheme(const TerminalTheme &theme) {
+        m_theme = theme;
+        if (!m_term.valid()) return;
+        m_term.setColors(m_theme);
+        drainAuthorityWrites();
+        // mode 2031（颜色方案报告）：应用切换主题时主动告知已请求订阅的程序。
+        if (!m_term.modeEnabled(GHOSTTY_MODE_COLOR_SCHEME_REPORT) || !m_pty || !m_pty->running())
+            return;
+        char buf[32];
+        size_t written = 0;
+        const GhosttyColorScheme scheme =
+            m_theme.dark ? GHOSTTY_COLOR_SCHEME_DARK : GHOSTTY_COLOR_SCHEME_LIGHT;
+        if (ghostty_color_scheme_report_encode(scheme, buf, sizeof(buf), &written) ==
+                GHOSTTY_SUCCESS &&
+            written > 0)
+            m_pty->write(QByteArray(buf, static_cast<qsizetype>(written)));
     }
 
     void terminate(int graceMs) {
@@ -857,6 +882,7 @@ private:
     TerminalAuthority *m_owner = nullptr;
     TerminalId m_id = 0;
     TerminalCreate m_create;
+    TerminalTheme m_theme = TerminalTheme::opencodeDark();
     ProcessInfo m_info;
     GhosttyTerminal m_term;
     ReplayBuffer m_replay;
@@ -1033,6 +1059,10 @@ std::vector<std::string> TerminalAuthority::readRows(std::optional<uint16_t> row
 
 void TerminalAuthority::rename(std::optional<std::string> title) {
     runOnActor([&](Actor *actor) { actor->rename(std::move(title)); });
+}
+
+void TerminalAuthority::setTheme(const TerminalTheme &theme) {
+    runOnActor([theme](Actor *actor) { actor->applyTheme(theme); });
 }
 
 void TerminalAuthority::terminate(int graceMs) {

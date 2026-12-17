@@ -82,9 +82,10 @@ void replyToPty(TerminalId, attachment_id, bytes);         // Steer 超集：视
   - `OPT_XT_CHECKSUM_REPORT`（默认关，与 xterm 默认一致）+ `OPT_XT_CHECKSUM_EXTENSION = 23`；
   - `OPT_RESIZE_WINDOW`（CSI 8t / DECSET_DECCOLM）：回调**只暂存**，喂食块结束后应用：更新 canonical size → PTY resize → 向附件发 `Resized`(+checkpoint)；
   - `OPT_PWD`/`OPT_TITLE`/`OPT_BELL` 等：权威 VT 用于 `title/pwd` 状态（`TitleChanged`/`Info`），bell 不在权威侧发（视图侧 `OPT_BELL` 处理）。
+  - `OPT_COLOR_SCHEME` 与默认色板：权威侧接入 `OPT_COLOR_SCHEME` 并应用宿主主题色（`OPT_COLOR_*`），负责 `CSI ?996n`、OSC 10/11/12 应答及 mode 2031 方案更新。
   - `OPT_CLIPBOARD_*`、`OPT_DESKTOP_NOTIFICATION`、`OPT_PROGRESS_REPORT`：**不接**（属视图超集，见主文档 §6）。
 - 关键细节：feed 是**块序**语义：`vt_write` 逐块；`OPT_RESIZE_WINDOW` 的暂存值在块末应用，避免 `vt_write` 未文档化的重入（沿用 Steer 现有注释/做法）。权威 VT resize 后自己的 render/report 状态与 PTY 尺寸同步（`ghostty_terminal_resize`）。
-- 主题/调色板无关（权威只做状态与格式化；不需要设置色板）。
+- 主题与调色板随宿主主题同步：`TerminalCreate.theme` 初始化权威 VT，`TerminalAuthority::setTheme` 更新默认前景/背景/光标/256 色板（`OPT_COLOR_*`）并应答 `OSC 10/11/12`、`CSI ?996n`；开启 mode 2031 时应用切换主题补发 `CSI ?997;{1,2}n` 方案报告。权威 VT 是颜色查询应答的唯一事实源。
 
 ### 3.3 PTY 与进程
 - 直接复用现有 `Pty`（`PtyPosix`/`PtyConPty`）与现有启动前准备：登录 shell env（`LoginShellEnv`）、`TermProfile`（`xterm-ghostty`+terminfo 自装回退、`TERM_PROGRAM=ghostty`、`COLORTERM=truecolor`）、`IUTF8`/`VERASE`、winsize 首开归零修复、ConPTY 销毁五步、Job Object、SIGHUP + kill(-pgid) 兜底。

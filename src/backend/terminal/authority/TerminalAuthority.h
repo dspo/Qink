@@ -129,6 +129,9 @@ public:
     std::vector<std::string> readRows(std::optional<uint16_t> rows = std::nullopt) const;
     ProcessInfo info() const;
     void rename(std::optional<std::string> title);
+    // 同步宿主主题到权威 VT：更新默认前景/背景/光标/调色板，使 OSC 10/11/12
+    // 与 CSI ?996n 查询应答反映当前明暗主题；mode 2031 报告开启时补发方案更新。
+    void setTheme(const TerminalTheme &theme);
     void terminate(int graceMs);
     uint64_t generation() const { return m_generation.load(std::memory_order_acquire); }
 
