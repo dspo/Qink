@@ -10,9 +10,10 @@
 ## 开发环境（macOS）
 
 ```sh
-brew install cmake ninja pkg-config
+brew install cmake ninja pkg-config llvm@22
 sh script/setup-qt.sh      # Qt 官方二进制 6.12.1 到 ~/Qt（首次约 2GB 下载）
 sh script/setup-vcpkg.sh   # vcpkg 清单依赖（libuv/simdjson/xxhash/curl + openssl；curl 端口用 pkg-config 探测系统库）
+sh script/install-hooks.sh # 安装 pre-commit / pre-merge-commit 规约门禁钩子（所有 worktree 共享）
 ```
 
 随后按两脚本末尾打印的指引设 `QT_ROOT_DIR` 与 `VCPKG_ROOT`（政策与台账见
@@ -142,7 +143,7 @@ Steer/StartPage.qml   起始页（tile 实例化 sheet）
 script/stub-pi-harness.mjs  pi-harness 测试桩（纯 Node 内置模块，自检与联调用）
 script/scripted-pi-harness.mjs  脚本化 Pi 测试后端（按真实线协议说话，端到端自检与
                     浏览器开发夹具用）
-script/lint.sh       qmllint 全量检查（make lint）
+script/lint.sh       qmllint 全量检查；script/lint-cpp.sh clang-format/tidy；script/check-qml-js-hygiene.py QML/JS 卫生门禁（统一入口 make lint）
 script/conformance.mjs  终端一致性编排（pin 下载/基线切分/P0 门禁/evidence，
                     make conformance 入口；驱动为 conformance_test）
 

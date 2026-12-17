@@ -35,6 +35,27 @@
 
 我们希望通过集成更多 subapps 的过程，逐渐收敛、抽象出灵活、可拓展、可插拔的 subapps 集成机制。
 
+## C++ / QML 规约与门禁（必读）
+
+- 规约事实源是 [docs/cpp-qml-engineering-spec.md](docs/cpp-qml-engineering-spec.md) 与
+  [docs/qml-migration-plan.md](docs/qml-migration-plan.md)：新增/重构代码必须遵守
+  C++23 Minus 子集、§2.4 隔离边界（例外只能收口在边界，禁止业务层散落 NOLINT）、
+  §3 QML 卫生（无新增 `property var` / `var` / 超长内嵌 JS 函数；独立 `.js` 按
+  migration plan 迁移，白名单外禁止新增）。每次编码前先读文档与 `.agents/skills/`。
+- 本地首次进入仓库执行 `sh script/install-hooks.sh`（clang-format/clang-tidy 由
+  `script/lint-cpp.sh` 自动发现 Homebrew `llvm@22`；Qt/QML 门禁需先构建
+  `build/compile_commands.json` 与 `build/Steer/qmldir`）。钩子落在公共 `.git/hooks`，
+  所有 linked worktree 共享；**禁止用 `git commit --no-verify` 绕过**。
+- 合并 main 前（在独立 worktree 内）必须通过：`cmake --build build -j 8`、
+  `make lint`（边界守卫 + `script/lint.sh` qmllint + QML/JS 卫生守卫 +
+  `script/lint-cpp.sh` clang-format/tidy）、相关 ctest/台架；不合规不得合入。
+- main 一直有其他 agent 合并：合并前后用 `make audit-main` 或
+  `sh script/audit-main.sh <base>` 审计新增区间；发现任何人引入不合规代码要立即
+  重构修复合规，不留 follow-up、不把债推给后续 MR。
+- 门禁脚本：`script/check-cpp-boundaries.py`（含 `Steer/` 生产 C++）、
+  `script/check-qml-js-hygiene.py`、`script/lint-cpp.sh`、`script/pre-commit.sh`、
+  `script/audit-main.sh`；CI 在 Linux/macOS 两腿对推送区间同样执行。
+
 ## Agent 工作约定
 
 - **编码前必须先读 `.agents/skills/`**, 理解 Qt 官方 Skills 推荐做法。交付代码必须完全符合 Skills 最佳实践。如已读了，则不必重复读（有些 harness 会自动加载有些不会）。

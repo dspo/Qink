@@ -1,7 +1,7 @@
 BUILD_DIR := build
 APP_BIN   := $(BUILD_DIR)/Steer.app/Contents/MacOS/Steer
 
-.PHONY: dev selftest selftest-all terminal-tests perf-terminal lint lint-cpp conformance conformance-gate clean
+.PHONY: dev selftest selftest-all terminal-tests perf-terminal lint lint-cpp hooks audit-main conformance conformance-gate clean
 
 dev:
 	@[ -f $(BUILD_DIR)/CMakeCache.txt ] || cmake --preset macos
@@ -135,10 +135,20 @@ lint:
 	sh script/check-thinking-boundary.sh
 	python3 script/check-cpp-boundaries.py
 	sh script/lint.sh
+	python3 script/check-qml-js-hygiene.py
+	sh script/lint-cpp.sh
 
 # C++ 规约门禁（clang-format + clang-tidy，变更文件；见 docs/cpp-qml-engineering-spec.md）
 lint-cpp:
 	sh script/lint-cpp.sh
+
+# 安装本地提交门禁钩子（pre-commit / pre-merge-commit，所有 worktree 共享）
+hooks:
+	sh script/install-hooks.sh
+
+# 审计 main 递进（默认 origin/main..HEAD，可传 base-ref；只检查不改文件）
+audit-main:
+	sh script/audit-main.sh $(BASE)
 
 # 终端一致性（esctest2 黑盒行为套件跑在产品同款 Pty+TerminalSession 上，
 # conformance/README.md 口径）：默认 report-only；conformance-gate 加

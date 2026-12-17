@@ -22,6 +22,8 @@
 #include <QVariant>
 #include <cmath>
 
+#include "boundary/qt_ownership.h"
+
 namespace {
 constexpr qreal kPlaceholderBoxShrink = 0;  // 占位矩形不留内缩
 }
@@ -63,16 +65,21 @@ QSizeF MathObjectHandler::intrinsicSize(QTextDocument *doc, int posInDocument,
     // 文本基线，PNG 内部基线与文本基线精确重合（行内短对象 高≈基线，行为
     // 与 wave2 一致）；下伸墨（根号/和式下限）由 drawObject 全图绘出，
     // 落入行 descent 区。
-    const double height = format.property(MathObjectHandler::PropHeight).toDouble();
-    const double baseline = format.property(MathObjectHandler::PropBaseline).toDouble();
-    return QSizeF(format.property(MathObjectHandler::PropWidth).toDouble(), qMin(height, baseline));
+    const double height =
+        format.property(static_cast<int>(MathObjectHandler::Property::PropHeight)).toDouble();
+    const double baseline =
+        format.property(static_cast<int>(MathObjectHandler::Property::PropBaseline)).toDouble();
+    return QSizeF(
+        format.property(static_cast<int>(MathObjectHandler::Property::PropWidth)).toDouble(),
+        qMin(height, baseline));
 }
 
 void MathObjectHandler::drawObject(QPainter *painter, const QRectF &rect, QTextDocument *doc,
                                    int posInDocument, const QTextFormat &format) {
     Q_UNUSED(doc);
     Q_UNUSED(posInDocument);
-    const QImage image = imageFor(format.property(MathObjectHandler::PropPng).toString());
+    const QImage image = imageFor(
+        format.property(static_cast<int>(MathObjectHandler::Property::PropPng)).toString());
     painter->save();
     if (!image.isNull()) {
         painter->setRenderHint(QPainter::SmoothPixmapTransform, true);
@@ -98,7 +105,7 @@ MathDoc::MathDoc(QObject *parent)
     : QObject(parent),
       m_cacheRoot(QStandardPaths::writableLocation(QStandardPaths::CacheLocation) +
                   QStringLiteral("/math")),
-      m_handler(new MathObjectHandler(this)) {
+      m_handler(steer::boundary::qt::createQt<MathObjectHandler>(this)) {
     QDir().mkpath(m_cacheRoot);
     pruneStalePngs();
 }
@@ -258,15 +265,18 @@ int MathDoc::placeTokens(QTextDocument *doc, const QVector<Entry> &spans) {
         QTextCharFormat format;
         format.setObjectType(MathObjectHandler::ObjectType);
         format.setVerticalAlignment(QTextCharFormat::AlignBaseline);
-        format.setProperty(MathObjectHandler::PropTex, entry.tex);
-        format.setProperty(MathObjectHandler::PropPng, entry.pngPath);
-        format.setProperty(MathObjectHandler::PropBaseline, entry.baseline);
-        format.setProperty(MathObjectHandler::PropAxis, entry.axis);
-        format.setProperty(MathObjectHandler::PropWidth, entry.width);
-        format.setProperty(MathObjectHandler::PropHeight, entry.height);
-        format.setProperty(MathObjectHandler::PropDisplay, entry.display);
-        format.setProperty(MathObjectHandler::PropFontSize, entry.fontSize);
-        format.setProperty(MathObjectHandler::PropDark, entry.dark);
+        format.setProperty(static_cast<int>(MathObjectHandler::Property::PropTex), entry.tex);
+        format.setProperty(static_cast<int>(MathObjectHandler::Property::PropPng), entry.pngPath);
+        format.setProperty(static_cast<int>(MathObjectHandler::Property::PropBaseline),
+                           entry.baseline);
+        format.setProperty(static_cast<int>(MathObjectHandler::Property::PropAxis), entry.axis);
+        format.setProperty(static_cast<int>(MathObjectHandler::Property::PropWidth), entry.width);
+        format.setProperty(static_cast<int>(MathObjectHandler::Property::PropHeight), entry.height);
+        format.setProperty(static_cast<int>(MathObjectHandler::Property::PropDisplay),
+                           entry.display);
+        format.setProperty(static_cast<int>(MathObjectHandler::Property::PropFontSize),
+                           entry.fontSize);
+        format.setProperty(static_cast<int>(MathObjectHandler::Property::PropDark), entry.dark);
         cursor.insertText(QString(QChar::ObjectReplacementCharacter), format);
         ++placed;
     }
@@ -291,15 +301,18 @@ void MathDoc::buildProbeDoc(QTextDocument *doc) {
         QTextCharFormat format;
         format.setObjectType(MathObjectHandler::ObjectType);
         format.setVerticalAlignment(QTextCharFormat::AlignBaseline);
-        format.setProperty(MathObjectHandler::PropTex, entry.tex);
-        format.setProperty(MathObjectHandler::PropPng, entry.pngPath);
-        format.setProperty(MathObjectHandler::PropBaseline, entry.baseline);
-        format.setProperty(MathObjectHandler::PropAxis, entry.axis);
-        format.setProperty(MathObjectHandler::PropWidth, entry.width);
-        format.setProperty(MathObjectHandler::PropHeight, entry.height);
-        format.setProperty(MathObjectHandler::PropDisplay, entry.display);
-        format.setProperty(MathObjectHandler::PropFontSize, entry.fontSize);
-        format.setProperty(MathObjectHandler::PropDark, entry.dark);
+        format.setProperty(static_cast<int>(MathObjectHandler::Property::PropTex), entry.tex);
+        format.setProperty(static_cast<int>(MathObjectHandler::Property::PropPng), entry.pngPath);
+        format.setProperty(static_cast<int>(MathObjectHandler::Property::PropBaseline),
+                           entry.baseline);
+        format.setProperty(static_cast<int>(MathObjectHandler::Property::PropAxis), entry.axis);
+        format.setProperty(static_cast<int>(MathObjectHandler::Property::PropWidth), entry.width);
+        format.setProperty(static_cast<int>(MathObjectHandler::Property::PropHeight), entry.height);
+        format.setProperty(static_cast<int>(MathObjectHandler::Property::PropDisplay),
+                           entry.display);
+        format.setProperty(static_cast<int>(MathObjectHandler::Property::PropFontSize),
+                           entry.fontSize);
+        format.setProperty(static_cast<int>(MathObjectHandler::Property::PropDark), entry.dark);
         cursor.insertText(QString(QChar::ObjectReplacementCharacter), format);
         cursor.insertText(QStringLiteral(" "));
     }
@@ -323,8 +336,12 @@ QString MathDoc::selectionMarkdownDoc(QTextDocument *doc, int start, int end) co
             if (s >= e) continue;
             const QTextCharFormat format = fragment.charFormat();
             if (format.objectType() == MathObjectHandler::ObjectType) {
-                const QString tex = format.property(MathObjectHandler::PropTex).toString();
-                const bool display = format.property(MathObjectHandler::PropDisplay).toBool();
+                const QString tex =
+                    format.property(static_cast<int>(MathObjectHandler::Property::PropTex))
+                        .toString();
+                const bool display =
+                    format.property(static_cast<int>(MathObjectHandler::Property::PropDisplay))
+                        .toBool();
                 for (int i = s; i < e; ++i)
                     out += display ? QStringLiteral("$$") + tex + QStringLiteral("$$")
                                    : QStringLiteral("$") + tex + QStringLiteral("$");
@@ -667,10 +684,18 @@ void MathDoc::relayoutPlaceholders() {
                 if (!fragment.isValid()) continue;
                 const QTextCharFormat format = fragment.charFormat();
                 if (format.objectType() != MathObjectHandler::ObjectType) continue;
-                const QString tex = format.property(MathObjectHandler::PropTex).toString();
-                const double size = format.property(MathObjectHandler::PropFontSize).toDouble();
-                const bool display = format.property(MathObjectHandler::PropDisplay).toBool();
-                const bool dark = format.property(MathObjectHandler::PropDark).toBool();
+                const QString tex =
+                    format.property(static_cast<int>(MathObjectHandler::Property::PropTex))
+                        .toString();
+                const double size =
+                    format.property(static_cast<int>(MathObjectHandler::Property::PropFontSize))
+                        .toDouble();
+                const bool display =
+                    format.property(static_cast<int>(MathObjectHandler::Property::PropDisplay))
+                        .toBool();
+                const bool dark =
+                    format.property(static_cast<int>(MathObjectHandler::Property::PropDark))
+                        .toBool();
                 auto entry = m_entries.constFind(entryKey(tex, size, display, dark));
                 if (entry == m_entries.constEnd()) {
                     // 主题切换后新色键尚未渲染：片段保持现图（旧色或占位）
@@ -683,7 +708,8 @@ void MathDoc::relayoutPlaceholders() {
                     }
                     continue;
                 }
-                if (format.property(MathObjectHandler::PropPng).toString() == entry->pngPath)
+                if (format.property(static_cast<int>(MathObjectHandler::Property::PropPng))
+                        .toString() == entry->pngPath)
                     continue;
                 updates.append({fragment.position(), fragment.length(), format});
             }
@@ -693,17 +719,28 @@ void MathDoc::relayoutPlaceholders() {
         if (docRef.isNull()) continue;
         for (const auto &update : updates) {
             QTextCharFormat format = update.format;
-            const QString tex = format.property(MathObjectHandler::PropTex).toString();
-            const double size = format.property(MathObjectHandler::PropFontSize).toDouble();
-            const bool display = format.property(MathObjectHandler::PropDisplay).toBool();
-            const bool dark = format.property(MathObjectHandler::PropDark).toBool();
+            const QString tex =
+                format.property(static_cast<int>(MathObjectHandler::Property::PropTex)).toString();
+            const double size =
+                format.property(static_cast<int>(MathObjectHandler::Property::PropFontSize))
+                    .toDouble();
+            const bool display =
+                format.property(static_cast<int>(MathObjectHandler::Property::PropDisplay))
+                    .toBool();
+            const bool dark =
+                format.property(static_cast<int>(MathObjectHandler::Property::PropDark)).toBool();
             auto entry = m_entries.constFind(entryKey(tex, size, display, dark));
             if (entry == m_entries.constEnd()) continue;
-            format.setProperty(MathObjectHandler::PropPng, entry->pngPath);
-            format.setProperty(MathObjectHandler::PropWidth, entry->width);
-            format.setProperty(MathObjectHandler::PropHeight, entry->height);
-            format.setProperty(MathObjectHandler::PropBaseline, entry->baseline);
-            format.setProperty(MathObjectHandler::PropAxis, entry->axis);
+            format.setProperty(static_cast<int>(MathObjectHandler::Property::PropPng),
+                               entry->pngPath);
+            format.setProperty(static_cast<int>(MathObjectHandler::Property::PropWidth),
+                               entry->width);
+            format.setProperty(static_cast<int>(MathObjectHandler::Property::PropHeight),
+                               entry->height);
+            format.setProperty(static_cast<int>(MathObjectHandler::Property::PropBaseline),
+                               entry->baseline);
+            format.setProperty(static_cast<int>(MathObjectHandler::Property::PropAxis),
+                               entry->axis);
             // 换 ORC 本体（insertText 带 format）而非 setCharFormat：
             // setCharFormat 对对象替换字符片段不落盘（P3 泳道 G 实证——
             // 回灌后 drawObject 仍拿到空 pngPath）；ORC 等长替换不扰动布局

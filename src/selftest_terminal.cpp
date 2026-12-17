@@ -776,10 +776,9 @@ int runTerminalSheet(QQuickWindow *window, QQuickItem *selfTest) {
                 check(urlReady, "交互探针：URL 文本落屏");
                 pump(200);
                 if (urlCell) {
-                    const qreal dpr =
-                        window->effectiveDevicePixelRatio() > 0
-                            ? window->effectiveDevicePixelRatio()
-                            : 1.0;
+                    const qreal dpr = window->effectiveDevicePixelRatio() > 0
+                                          ? window->effectiveDevicePixelRatio()
+                                          : 1.0;
                     const qreal cw = static_cast<qreal>(featItem->cellWidth()) / dpr;
                     const qreal ch = static_cast<qreal>(featItem->cellHeight()) / dpr;
                     const QPointF pos(featItem->padding() + (urlCell->x() + 0.5) * cw,

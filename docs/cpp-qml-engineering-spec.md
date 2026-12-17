@@ -41,8 +41,8 @@
 
 相对原始规约的配置修正（属于工具正确性修正与有依据的冲突排除，不改变规则意图）：
 
-- `HeaderFilterRegex` 改为匹配项目仓内绝对路径：`.*/(src/(backend|thinking/src|thinking/tools)|Steer/thinking/hl)/.*`
-- 增加 `ExcludeHeaderFilterRegex: .*/(build|third_party|node_modules|_deps|vcpkg_installed)/.*`
+- `HeaderFilterRegex` 改为匹配项目仓内绝对路径：`.*/(src/(backend|thinking/src|thinking/tools)|Steer/thinking|tests/support)/.*`
+- 增加 `ExcludeHeaderFilterRegex: .*/(build|third_party|libs/quickmirror|node_modules|_deps|vcpkg_installed)/.*`
 - 常量命名：clang-tidy 的枚举值不接受 `kCamelCase`，用组合配置实现同一语义：`ConstantCase: CamelCase` + `ConstantPrefix: k`。
 - 命名规则目标状态为类/结构体 `CamelCase`、函数/变量 `camelBack`、成员 `m_` 前缀、常量 `kCamelCase`；`src/thinking/src/harness` 的存量命名迁移单独作为机械提交，迁移前不以命名诊断作为门禁（对应 `-readability-identifier-naming`，目标配置保留在 `CheckOptions`）。
 - 排除项均逐条写在 `.clang-tidy`，理由归组如下：
@@ -57,6 +57,7 @@
 
 - `.qmllint.ini` 是既有确定性门禁配置（Qt 6.12.1 定档、`MaxWarnings=0`、`OnlyExplicitCategories=true`），**不得覆盖或放宽**；新增 QML 告警类别需显式评审后加入。
 - `script/lint.sh` 是唯一 qmllint 入口（包含 `qmldir` 生成副本、台架 QML 扩面、host 边界守卫、surface dispatch 守卫）；CMake 暴露 `lint-qml` 自定义目标包装该脚本，不另造重复流程。
+- `script/check-qml-js-hygiene.py` 是 QML/JS 卫生守卫：禁止 `Steer/` 下新增白名单外独立 `.js`，禁止改动中新增 `property var`（仅 `required property var modelData` 与注释标注 `BND-1` / `qml-var-exempt` 的已评审边界例外）、`var` 声明或超过约 10 行的内嵌 JS 函数；`make lint`、pre-commit 钩子与 CI 均执行。
 
 ### 1.5 C++ 工具链检查入口
 
@@ -64,7 +65,12 @@
 - `clang-format --dry-run --Werror` 校验格式；
 - `clang-tidy -p build` 校验静态分析（需要已配置的 `build/compile_commands.json`）。
 
-本地未将 `clang-tidy` 放入 PATH 时可通过环境变量 `CLANG_TIDY` / `CLANG_FORMAT` 指定；CI 安装对应工具后直接运行。
+工具路径自动发现 LLVM 22（Homebrew `llvm@22`、PATH、`/usr/lib/llvm-22`，`clang-format` 最后以 `xcrun` 兜底）；也可用环境变量 `CLANG_TIDY` / `CLANG_FORMAT` 覆盖。默认比较基线为 `main`（加工作区/未跟踪改动）；`LINT_CPP_BASE=<rev>` 用于 CI 推送区间或 `script/audit-main.sh <base>` 审计 main 递进。
+
+门禁入口统一收口：
+- `make lint` 依次运行边界守卫、`script/lint.sh`（qmllint）、`script/check-qml-js-hygiene.py`、`script/lint-cpp.sh`；
+- `sh script/install-hooks.sh` 安装 pre-commit / pre-merge-commit 钩子（共享 `.git/hooks`），提交时对暂存 C++/QML 变更自动跑对应门禁；禁止 `--no-verify` 绕过；
+- CI Linux/macOS 两腿对推送区间（`event.before` 或 PR base）运行 `script/lint-cpp.sh` 与 QML/JS 卫生守卫；`make audit-main` 用于本地复核其他 agent 合入 main 的增量，发现违规立即修复。
 
 ---
 
@@ -121,7 +127,7 @@ BND-QT-OWNERSHIP 收口 Qt/QML 裸所有权交接口（`src/backend/boundary/qt_
 
 后端与 Qt / ghostty-vt / QuickMirror / OS ABI 的跨界转换收口在 `src/backend/boundary/ffi.h`（字节/字符视图、布局兼容转换、C 回调/符号函数指针、Qt/JS 句柄与指针值），harness 侧 C 字节/指针令牌转换收口在 `src/thinking/src/harness/boundary/ffi.h`；业务文件不得再出现 `reinterpret_cast`。
 
-`script/check-cpp-boundaries.py` 会扫描业务 C++ 代码，阻止 `try/catch/throw`、直接 `JS_*Opaque` 访问与 `reinterpret_cast` 在边界/测试之外重新出现（由 `make lint` 与 CI 执行）。
+`script/check-cpp-boundaries.py` 会扫描 `src/`、`framework/`、`script/` 与 `Steer/` 下业务 C++ 代码，阻止 `try/catch/throw`、直接 `JS_*Opaque` 访问、裸 `new/delete` 与 `reinterpret_cast` 在边界/测试之外重新出现（由 `make lint`、pre-commit 钩子与 CI 执行）。Steer 侧 C++ QML 单例（`Steer/thinking/**`）同样纳入 `.clang-tidy` 的 `HeaderFilterRegex` 与边界扫描。
 
 ---
 
@@ -156,7 +162,7 @@ QML 保持声明式；业务逻辑、状态机、I/O 与重计算在 C++。
 ### 3.4 QML 代码卫生
 
 - **QML 内不放复杂 JS**：QML 只放 UI 布局、动画与简单属性绑定。单个 QML 内 JS 函数超过约 10 行或包含业务逻辑时，迁移到 C++ `Q_INVOKABLE` 方法或后端 controller；独立 `.js` 模块按模块逐步迁移（见 [qml-migration-plan.md](qml-migration-plan.md)）。
-- **QML 严格类型**：显式类型属性（`property int count: 0`、`required property MyBackendController controller`），不用 `property var`，以便 `qmllint` 与 `qmlsc`（QML Script Compiler）做静态校验和 AOT 编译。仅 Qt model delegate 的 `required property var modelData`、动态 JSON 契约边界可按 `.qmllint.ini` 例外评审保留。
+- **QML 严格类型**：显式类型属性（`property int count: 0`、`required property MyBackendController controller`），不用 `property var`，以便 `qmllint` 与 `qmlsc`（QML Script Compiler）做静态校验和 AOT 编译。仅 Qt model delegate 的 `required property var modelData`、动态 JSON 契约边界可按 `.qmllint.ini` / [qml-lint-exemptions.md](qml-lint-exemptions.md) 例外评审保留（`property var` 行须带 `BND-1` / `qml-var-exempt` 注记）；其余新增 `property var` / `var` / 超长内嵌 JS / 白名单外 `.js` 由 `script/check-qml-js-hygiene.py` 在改动上直接阻断。
 
 ---
 
@@ -168,4 +174,5 @@ QML 保持声明式；业务逻辑、状态机、I/O 与重计算在 C++。
 2. 可恢复错误是否用 `std::expected` / `std::optional`（或 Qt 错误信号）处理，而不是业务层 `try/catch`？
 3. 是否避免协程、`deducing this` 技巧、C++ modules、多重继承、非 const 引用参数（除 BND 表所列隔离例外）？
 4. 暴露给 QML 的 C++ 类型是否都经 `QML_ELEMENT` / `QML_SINGLETON` 在 `qt_add_qml_module` 内注册（生产代码无 `setContextProperty`）？
-5. 修改的文件是否已通过 `script/lint-cpp.sh`（clang-format 与 clang-tidy）？QML 改动是否通过 `script/lint.sh`？
+5. 修改的文件是否已通过 `make lint`（含 `script/lint-cpp.sh` clang-format/clang-tidy、`script/lint.sh` qmllint、`script/check-qml-js-hygiene.py`）？相关 ctest/台架是否通过？
+6. 是否已安装 `script/install-hooks.sh` 钩子且未用 `--no-verify` 绕过？`main` 有新合并时是否用 `make audit-main` 审计并及时修复不合规增量？

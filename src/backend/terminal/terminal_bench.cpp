@@ -394,7 +394,7 @@ FrameBenchResult benchFullRedraw(const char *name, uint16_t cols, uint16_t rows,
     for (int i = 0; i < count; ++i) {
         const auto t0 = std::chrono::steady_clock::now();
         buildTerminalFrame(*snaps[static_cast<size_t>(i)], atlas, &frame, options, &rowCache,
-                           static_cast<uint64_t>(100 + i));
+                           100ull + static_cast<uint64_t>(i));
         const auto t1 = std::chrono::steady_clock::now();
         samples.push_back(static_cast<double>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count()));

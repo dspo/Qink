@@ -2222,6 +2222,7 @@ qt_add_executable(math_doc_test
     Steer/thinking/math/MathDoc.cpp
     Steer/thinking/math/MathDoc.h
 )
+target_include_directories(math_doc_test PRIVATE src/backend)
 target_link_libraries(math_doc_test PRIVATE
     Qt6::Core
     Qt6::Gui

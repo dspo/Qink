@@ -3,9 +3,10 @@
 # 对变更的 C++ 文件跑 clang-format 校验 + clang-tidy（需 build/compile_commands.json）。
 # 用法：
 #   script/lint-cpp.sh [--fix] [文件...]
-# 无文件参数时取 main...HEAD 的改动（含工作区/暂存区相对 HEAD 的改动）。
-# 工具路径：默认从 PATH 找 clang-format / clang-tidy；可用环境变量
-#   CLANG_FORMAT / CLANG_TIDY 覆写（例如 Homebrew 的 llvm@22 未链接到 PATH）。
+# 无文件参数时取 diff（默认 main...HEAD 相对变更 + 工作区/未跟踪改动）；
+#   LINT_CPP_BASE=<rev> 可指定比较基线（CI push 的上一提交 / 审计 main 区间）。
+# 工具路径：优先环境变量 CLANG_FORMAT / CLANG_TIDY；否则自动发现 LLVM 22
+#   （Homebrew llvm@22、PATH、/usr/lib/llvm-22、xcrun clang-format 兜底）。
 set -e
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
@@ -22,8 +23,8 @@ FILES=""
 if [ "$#" -gt 0 ]; then
     FILES=$(printf '%s\n' "$@")
 else
-    BASE=main
-    if ! git rev-parse --verify --quiet "$BASE" >/dev/null 2>&1; then
+    BASE=${LINT_CPP_BASE:-main}
+    if ! git rev-parse --verify --quiet "$BASE^{commit}" >/dev/null 2>&1; then
         BASE=HEAD
     fi
     {
@@ -49,29 +50,72 @@ if [ -z "$FILES" ]; then
     exit 0
 fi
 
-CLANG_FORMAT=${CLANG_FORMAT:-clang-format}
-CLANG_TIDY=${CLANG_TIDY:-clang-tidy}
-if ! command -v "$CLANG_FORMAT" >/dev/null 2>&1; then
-    if command -v xcrun >/dev/null 2>&1 && xcrun --find clang-format >/dev/null 2>&1; then
-        CLANG_FORMAT="xcrun clang-format"
-    else
-        echo "lint-cpp: 找不到 clang-format（brew install clang-format 或设 CLANG_FORMAT）" >&2
-        exit 2
+resolve_tool() {
+    name=$1
+    envvar=$2
+    eval "override=\${$envvar:-}"
+    if [ -n "$override" ]; then
+        if command -v "$override" >/dev/null 2>&1; then
+            command -v "$override"
+            return 0
+        fi
+        if [ -x "$override" ]; then
+            printf '%s\n' "$override"
+            return 0
+        fi
     fi
+    # 本仓基准工具链 LLVM 22（Homebrew keg-only / Linux llvm-22）优先于 PATH 旧版
+    for d in /opt/homebrew/opt/llvm@22/bin /usr/local/opt/llvm@22/bin /usr/lib/llvm-22/bin; do
+        if [ -x "$d/$name" ]; then
+            printf '%s\n' "$d/$name"
+            return 0
+        fi
+    done
+    if command -v "$name" >/dev/null 2>&1; then
+        command -v "$name"
+        return 0
+    fi
+    for v in 22 21 20 19 18; do
+        if command -v "$name-$v" >/dev/null 2>&1; then
+            command -v "$name-$v"
+            return 0
+        fi
+    done
+    for d in /opt/homebrew/opt/llvm*/bin /usr/local/opt/llvm*/bin /usr/lib/llvm-*/bin; do
+        if [ -x "$d/$name" ]; then
+            printf '%s\n' "$d/$name"
+            return 0
+        fi
+    done
+    if [ "$name" = "clang-format" ] && command -v xcrun >/dev/null 2>&1; then
+        p=$(xcrun --find clang-format 2>/dev/null || true)
+        if [ -n "$p" ] && [ -x "$p" ]; then
+            printf '%s\n' "$p"
+            return 0
+        fi
+    fi
+    return 1
+}
+
+CLANG_FORMAT=${CLANG_FORMAT:-$(resolve_tool clang-format CLANG_FORMAT || true)}
+if [ -z "$CLANG_FORMAT" ] || [ ! -x "$CLANG_FORMAT" ]; then
+    echo "lint-cpp: 找不到 clang-format（安装 llvm@22 或设 CLANG_FORMAT）" >&2
+    exit 2
 fi
-if ! command -v "$CLANG_TIDY" >/dev/null 2>&1; then
-    echo "lint-cpp: 找不到 clang-tidy（brew install llvm 并设 CLANG_TIDY，或加入 PATH）" >&2
+CLANG_TIDY=${CLANG_TIDY:-$(resolve_tool clang-tidy CLANG_TIDY || true)}
+if [ -z "$CLANG_TIDY" ] || [ ! -x "$CLANG_TIDY" ]; then
+    echo "lint-cpp: 找不到 clang-tidy（安装 llvm@22 或设 CLANG_TIDY）" >&2
     exit 2
 fi
 
 RC=0
-echo "lint-cpp: clang-format"
+echo "lint-cpp: clang-format ($("$CLANG_FORMAT" --version 2>/dev/null | head -1))"
 if [ "$FIX" -eq 1 ]; then
     # shellcheck disable=SC2086
-    $CLANG_FORMAT -i -style=file:"$ROOT/.clang-format" $FILES
+    "$CLANG_FORMAT" -i -style=file:"$ROOT/.clang-format" $FILES
 else
     for f in $FILES; do
-        $CLANG_FORMAT --dry-run --Werror -style=file:"$ROOT/.clang-format" "$f" || RC=1
+        "$CLANG_FORMAT" --dry-run --Werror -style=file:"$ROOT/.clang-format" "$f" || RC=1
     done
 fi
 [ "$RC" -eq 0 ] || exit "$RC"
@@ -81,17 +125,17 @@ if [ ! -f "$ROOT/build/compile_commands.json" ]; then
     exit 2
 fi
 
-echo "lint-cpp: clang-tidy"
+echo "lint-cpp: clang-tidy ($("$CLANG_TIDY" --version 2>/dev/null | head -1))"
 if [ "$(uname -s)" = "Darwin" ] && SDK=$(xcrun --show-sdk-path 2>/dev/null); then
     for f in $FILES; do
-        $CLANG_TIDY -p "$ROOT/build" --config-file="$ROOT/.clang-tidy" \
+        "$CLANG_TIDY" -p "$ROOT/build" --config-file="$ROOT/.clang-tidy" \
             --warnings-as-errors='*' \
             --extra-arg=-isysroot --extra-arg="$SDK" \
             --quiet "$f" || RC=1
     done
 else
     for f in $FILES; do
-        $CLANG_TIDY -p "$ROOT/build" --config-file="$ROOT/.clang-tidy" \
+        "$CLANG_TIDY" -p "$ROOT/build" --config-file="$ROOT/.clang-tidy" \
             --warnings-as-errors='*' \
             --quiet "$f" || RC=1
     done

@@ -1758,13 +1758,13 @@ void runPixelTests(GlyphAtlas *atlas, const QString &cwd, int requestedDpr) {
         if (!hGrab.isNull() && !fo.hoverLinks.isEmpty()) {
             const TerminalFrameOptions::HoverLink &hl = fo.hoverLinks[0];
             const qreal lineH = qMax<qreal>(1.0, dpr);
-            const qreal lineTop = pad + qreal(hl.row + 1) * ch - 2.0 * lineH;
-            const int yTop = int(lineTop + 0.01);
-            const int yLast = int(lineTop + lineH - 0.01);
-            const int yAbove = int(lineTop - 2.0);
-            const int yBelow = int(lineTop + lineH + 1.0);
-            const int x0 = int(pad + qreal(hl.startCol) * cw);
-            const int x1 = int(pad + qreal(hl.endCol) * cw);
+            const qreal lineTop = pad + static_cast<qreal>(hl.row + 1) * ch - 2.0 * lineH;
+            const int yTop = static_cast<int>(lineTop + 0.01);
+            const int yLast = static_cast<int>(lineTop + lineH - 0.01);
+            const int yAbove = static_cast<int>(lineTop - 2.0);
+            const int yBelow = static_cast<int>(lineTop + lineH + 1.0);
+            const int x0 = static_cast<int>(pad + static_cast<qreal>(hl.startCol) * cw);
+            const int x1 = static_cast<int>(pad + static_cast<qreal>(hl.endCol) * cw);
             int topColored = 0;
             int lastColored = 0;
             int aboveColored = 0;
@@ -1864,12 +1864,14 @@ void runPixelTests(GlyphAtlas *atlas, const QString &cwd, int requestedDpr) {
             if (!grab.isNull()) {
                 const float cw = cellW(curFrame);
                 const float ch = cellH(curFrame);
-                const int pad = int(item->padding() * harness.window->effectiveDevicePixelRatio());
-                const QColor bar = grab.pixelColor(pad + int(6 * cw) + 1, pad + int(ch / 2));
+                const int pad =
+                    static_cast<int>(item->padding() * harness.window->effectiveDevicePixelRatio());
+                const QColor bar = grab.pixelColor(pad + static_cast<int>(6 * cw) + 1,
+                                                   pad + static_cast<int>(ch / 2));
                 check(colorNear(bar, curFrame.cursorColor), "像素：左移后光标竖条仍可见",
                       QStringLiteral("读回 %1 vs 光标 %2 (style %3)")
                           .arg(bar.name(), curFrame.cursorColor.name())
-                          .arg(int(curFrame.cursor.style)));
+                          .arg(static_cast<int>(curFrame.cursor.style)));
             }
         }
     }

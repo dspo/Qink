@@ -103,12 +103,18 @@ int main(int argc, char **argv) {
     // 占位对象属性（tex/display 元数据在位）
     const QTextCharFormat fmt = firstObjectFormat(&td);
     check(fmt.objectType() == MathObjectHandler::ObjectType, "对象类型正确");
-    check(fmt.property(MathObjectHandler::PropTex).toString() == QStringLiteral("E=mc^2"),
+    check(fmt.property(static_cast<int>(MathObjectHandler::Property::PropTex)).toString() ==
+              QStringLiteral("E=mc^2"),
           "PropTex 元数据在位");
-    check(!fmt.property(MathObjectHandler::PropDisplay).toBool(), "行内态 display=false");
-    check(fmt.property(MathObjectHandler::PropFontSize).toDouble() == 16.0, "对象记录量化字号");
-    check(static_cast<int>(fmt.property(MathObjectHandler::PropWidth).toDouble()) > 0,
-          "占位宽度>0");
+    check(!fmt.property(static_cast<int>(MathObjectHandler::Property::PropDisplay)).toBool(),
+          "行内态 display=false");
+    check(fmt.property(static_cast<int>(MathObjectHandler::Property::PropFontSize)).toDouble() ==
+              16.0,
+          "对象记录量化字号");
+    check(
+        static_cast<int>(
+            fmt.property(static_cast<int>(MathObjectHandler::Property::PropWidth)).toDouble()) > 0,
+        "占位宽度>0");
     check(fmt.verticalAlignment() == QTextCharFormat::AlignBaseline, "竖排对齐 AlignBaseline");
 
     // ---- 选区重建 $tex$ / $$tex$$ ----
@@ -161,12 +167,14 @@ int main(int argc, char **argv) {
     doc->setHtmlDoc(&td, html2, false);
     const QTextCharFormat fmt2 = firstObjectFormat(&td);
     const double scale = 20.5 / 16.0;
-    check(fmt2.property(MathObjectHandler::PropPng).toString() ==
+    check(fmt2.property(static_cast<int>(MathObjectHandler::Property::PropPng)).toString() ==
               QFileInfo(goodPng).absoluteFilePath(),
           "黑图回退引用小档 PNG");
-    check(qAbs(fmt2.property(MathObjectHandler::PropWidth).toDouble() - 42 * scale) < 0.01,
+    check(qAbs(fmt2.property(static_cast<int>(MathObjectHandler::Property::PropWidth)).toDouble() -
+               42 * scale) < 0.01,
           "回退宽度等比缩放");
-    check(qAbs(fmt2.property(MathObjectHandler::PropHeight).toDouble() - 14 * scale) < 0.01,
+    check(qAbs(fmt2.property(static_cast<int>(MathObjectHandler::Property::PropHeight)).toDouble() -
+               14 * scale) < 0.01,
           "回退高度等比缩放");
 
     // 正常登记（透明图）@20.5：第三次 setHtml 用真档
@@ -174,7 +182,7 @@ int main(int argc, char **argv) {
     doc->registerRendered(QStringLiteral("E=mc^2"), 20.5, false, false, goodPng2, 54, 18, 14, 5);
     doc->setHtmlDoc(&td, html2, false);
     const QTextCharFormat fmt3 = firstObjectFormat(&td);
-    check(fmt3.property(MathObjectHandler::PropPng).toString() ==
+    check(fmt3.property(static_cast<int>(MathObjectHandler::Property::PropPng)).toString() ==
               QFileInfo(goodPng2).absoluteFilePath(),
           "同档正常图覆盖回退");
 
@@ -203,8 +211,9 @@ int main(int argc, char **argv) {
     const QString htmlDark = QStringLiteral("<p>暗 <span data-tex=\"E=mc^2\">p</span></p>");
     doc->setHtmlDoc(&td, htmlDark, true);
     const QTextCharFormat fmtDark = firstObjectFormat(&td);
-    check(fmtDark.property(MathObjectHandler::PropDark).toBool(), "dark 片段 PropDark 在位");
-    check(fmtDark.property(MathObjectHandler::PropPng).toString() ==
+    check(fmtDark.property(static_cast<int>(MathObjectHandler::Property::PropDark)).toBool(),
+          "dark 片段 PropDark 在位");
+    check(fmtDark.property(static_cast<int>(MathObjectHandler::Property::PropPng)).toString() ==
               QFileInfo(lightPng).absoluteFilePath(),
           "dark 片段引用 dark 档 PNG（与 light 档同 tex 不串键）");
 
@@ -215,11 +224,14 @@ int main(int argc, char **argv) {
     QTextDocument borrowTd;
     doc->setHtmlDoc(&borrowTd, html2, true);
     const QTextCharFormat fmtBorrow = firstObjectFormat(&borrowTd);
-    check(fmtBorrow.property(MathObjectHandler::PropDark).toBool(), "借用片段 PropDark 记录请求档");
-    check(fmtBorrow.property(MathObjectHandler::PropPng).toString() ==
+    check(fmtBorrow.property(static_cast<int>(MathObjectHandler::Property::PropDark)).toBool(),
+          "借用片段 PropDark 记录请求档");
+    check(fmtBorrow.property(static_cast<int>(MathObjectHandler::Property::PropPng)).toString() ==
               QFileInfo(goodPng2).absoluteFilePath(),
           "未渲染新色档先跨色借用已渲染反色条目");
-    check(qAbs(fmtBorrow.property(MathObjectHandler::PropWidth).toDouble() - 54.0) < 0.01,
+    check(qAbs(fmtBorrow.property(static_cast<int>(MathObjectHandler::Property::PropWidth))
+                   .toDouble() -
+               54.0) < 0.01,
           "借用条目几何与反色档一致");
     check(doc->pendingCount() > 0, "跨色借用的目标新键已进渲染队列");
 
@@ -238,7 +250,9 @@ int main(int argc, char **argv) {
     const QString htmlLruOld = QStringLiteral("<p><span data-tex=\"lrutex0\">p</span></p>");
     lruDoc->setHtmlDoc(&lruTdOld, htmlLruOld, false);
     const QTextCharFormat fmtLruOld = firstObjectFormat(&lruTdOld);
-    check(fmtLruOld.property(MathObjectHandler::PropPng).toString().isEmpty(),
+    check(fmtLruOld.property(static_cast<int>(MathObjectHandler::Property::PropPng))
+              .toString()
+              .isEmpty(),
           "被淘汰最老键回占位（无 png 路径）");
     check(lruDoc->pendingCount() > 0, "被淘汰键重发渲染请求（可回注重建）");
     const int pendingAfterOld = lruDoc->pendingCount();
@@ -246,7 +260,7 @@ int main(int argc, char **argv) {
     const QString htmlLruNew = QStringLiteral("<p><span data-tex=\"lrutex263\">p</span></p>");
     lruDoc->setHtmlDoc(&lruTdNew, htmlLruNew, false);
     const QTextCharFormat fmtLruNew = firstObjectFormat(&lruTdNew);
-    check(fmtLruNew.property(MathObjectHandler::PropPng).toString() ==
+    check(fmtLruNew.property(static_cast<int>(MathObjectHandler::Property::PropPng)).toString() ==
               QFileInfo(lruPng).absoluteFilePath(),
           "最新键在驻直接命中（真图路径）");
     check(lruDoc->pendingCount() == pendingAfterOld, "命中键不再进渲染队列");
@@ -403,7 +417,9 @@ int main(int argc, char **argv) {
         QTextDocument atd;
         adoc.setHtmlDoc(&atd, QStringLiteral("<p><span data-tex=\"\\gamma\">p</span></p>"), false);
         const QTextCharFormat afmt = firstObjectFormat(&atd);
-        check(afmt.property(MathObjectHandler::PropPng).toString().isEmpty(),
+        check(afmt.property(static_cast<int>(MathObjectHandler::Property::PropPng))
+                  .toString()
+                  .isEmpty(),
               "残缺耗尽降级占位（无 png 路径，不引用坏文件）");
     }
 

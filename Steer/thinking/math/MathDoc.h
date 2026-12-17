@@ -34,7 +34,7 @@ class MathObjectHandler : public QObject, public QTextObjectInterface {
     Q_INTERFACES(QTextObjectInterface)
 
 public:
-    enum Property {
+    enum class Property : int {
         PropTex = QTextFormat::UserProperty + 1,
         PropPng,
         PropBaseline,

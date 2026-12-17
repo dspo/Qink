@@ -74,6 +74,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          # lint-cpp / 卫生守卫按推送区间比较 base（event.before / PR base），需要完整引用。
+          fetch-depth: 0
 
       - name: Thinking boundary guard
         # 防腐化：thinking 引擎零 Qt/Steer 依赖，Steer 只经 harness/ 公开头引用。
@@ -88,6 +91,18 @@ jobs:
         # 防腐化：host/metrics 不得 include 应用头（依赖方向 app → host，永不反向）。
         # 纯源码 grep，先走失败得最快（同源 make lint）；LoginShellEnv.h 共享机制白名单。
         run: sh script/check-host-boundary.sh
+
+      - name: QML/JS hygiene guard (changed files)
+        # 新增独立 JS / property var / var / 超长内嵌 JS 直接阻断（make lint 同源）。
+        env:
+          LINT_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          base="${LINT_BASE:-}"
+          if [ -z "$base" ] || ! git rev-parse --verify --quiet "$base^{commit}" >/dev/null; then
+            base=$(git rev-parse HEAD~1 2>/dev/null || git rev-parse HEAD)
+          fi
+          LINT_CPP_BASE="$base" python3 script/check-qml-js-hygiene.py --base "$base"
 
       - name: Install bun
         uses: oven-sh/setup-bun@v2
@@ -123,6 +138,15 @@ jobs:
             sudo apt-get update -qq
             sudo apt-get -o Acquire::Retries=3 install -y -qq --no-install-recommends "${pkgs[@]}"
           fi
+
+      - name: Install LLVM 22 tooling (clang-format / clang-tidy)
+        # 与本地 llvm@22 同版本钉死（.clang-format/.clang-tidy 由 22 校验）。
+        run: |
+          set -euo pipefail
+          echo "deb [trusted=yes] http://apt.llvm.org/noble/ llvm-toolchain-noble-22 main" \
+            | sudo tee /etc/apt/sources.list.d/llvm-22.list >/dev/null
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang-format-22 clang-tidy-22
 
       - name: vcpkg toolchain (pinned baseline)
         # checkout 的 ref 与 vcpkg.json 的 builtin-baseline 同值（同源双锚），
@@ -162,6 +186,18 @@ jobs:
       - name: Build
         run: cmake --build build
 
+      - name: C++ lint (changed files)
+        # clang-format + clang-tidy（script/lint-cpp.sh，需 build/compile_commands.json）。
+        env:
+          LINT_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          base="${LINT_BASE:-}"
+          if [ -z "$base" ] || ! git rev-parse --verify --quiet "$base^{commit}" >/dev/null; then
+            base=$(git rev-parse HEAD~1 2>/dev/null || git rev-parse HEAD)
+          fi
+          LINT_CPP_BASE="$base" sh script/lint-cpp.sh
+
       - name: ctest (Steer + thinking 回归)
         # thinking 以 HARNESS_BUILD_TESTS=ON 并入根 ctest（51 套，CLI 直驱）；
         # Steer 自身暂无 add_test，自检走下面的 Selftest 步骤。
@@ -198,6 +234,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          # lint-cpp / 卫生守卫按推送区间比较 base（event.before / PR base），需要完整引用。
+          fetch-depth: 0
 
       - name: Thinking boundary guard
         # 同 Linux 腿（make lint 同源）；纯 grep，先走
@@ -211,10 +250,22 @@ jobs:
         # 同 Linux 腿（make lint 同源）；host/metrics 无应用头依赖，纯 grep，先走
         run: sh script/check-host-boundary.sh
 
-      - name: Install build tools (ninja / cmake)
+      - name: QML/JS hygiene guard (changed files)
+        # 同 Linux 腿：新增独立 JS / property var / var / 超长内嵌 JS 直接阻断。
+        env:
+          LINT_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          base="${LINT_BASE:-}"
+          if [ -z "$base" ] || ! git rev-parse --verify --quiet "$base^{commit}" >/dev/null; then
+            base=$(git rev-parse HEAD~1 2>/dev/null || git rev-parse HEAD)
+          fi
+          LINT_CPP_BASE="$base" python3 script/check-qml-js-hygiene.py --base "$base"
+
+      - name: Install build tools (ninja / cmake / llvm@22)
         # README 开发环境同款；Qt 不再来自 brew（漂浮来源已淘汰），走下方
         # install-qt-action 官方二进制。镜像可能已带其中若干，brew 幂等。
-        run: brew install ninja cmake
+        run: brew install ninja cmake llvm@22
 
       - name: Install bun
         uses: oven-sh/setup-bun@v2
@@ -271,6 +322,18 @@ jobs:
       # OS 级共享资源互扰而产生假失败，issues-1209 issue_5）；勿拆成并行 step。
       - name: Selftest (all six combinations)
         run: make selftest-all
+
+      - name: C++ lint (changed files)
+        # 同 Linux 腿：make selftest-all 已生成 build/compile_commands.json。
+        env:
+          LINT_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          base="${LINT_BASE:-}"
+          if [ -z "$base" ] || ! git rev-parse --verify --quiet "$base^{commit}" >/dev/null; then
+            base=$(git rev-parse HEAD~1 2>/dev/null || git rev-parse HEAD)
+          fi
+          LINT_CPP_BASE="$base" sh script/lint-cpp.sh
 
       - name: ctest (Steer + thinking 回归)
         # 同 Linux 腿：thinking 以 HARNESS_BUILD_TESTS=ON 并入根 ctest（51 套）。
