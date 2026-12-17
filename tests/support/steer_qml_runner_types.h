@@ -4,6 +4,7 @@
 
 #include "Highlight.h"
 #include "MarkdownSplit.h"
+#include "ModelPickerLogic.h"
 #include "SuggestSources.h"
 
 // qml CLI / qmltestrunner 无 C++ 类型注册入口：把迁入 C++ 的 QML 单例以 URI
@@ -21,5 +22,10 @@ inline void registerSteerQmlRunnerTypes() {
     qmlRegisterSingletonType<SuggestSources>(
         "Steer", 1, 0, "SuggestSources", [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {
             return SuggestSources::create(engine, jsEngine);
+        });
+    qmlRegisterSingletonType<ModelPickerLogic>(
+        "Steer", 1, 0, "ModelPickerLogic",
+        [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {
+            return ModelPickerLogic::create(engine, jsEngine);
         });
 }

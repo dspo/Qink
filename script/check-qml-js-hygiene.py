@@ -37,6 +37,7 @@ ALLOWED_STEER_JS = {
 }
 
 PROP_VAR_RE = re.compile(r"\bproperty\s+var\b")
+PROP_VAR_DECL_RE = re.compile(r"\bproperty\s+var\s+([A-Za-z_$][\w$]*)")
 ALLOWED_PROP_VAR_RE = re.compile(r"^\s*required\s+property\s+var\s+modelData\b")
 EXEMPT_MARKER_RE = re.compile(r"\b(?:BND-1|qml-var-exempt)\b")
 VAR_DECL_RE = re.compile(r"(?<![\w$.])var\s+[A-Za-z_$]")
@@ -148,8 +149,11 @@ def line_counter(text: str, predicate) -> collections.Counter[str]:
     return counter
 
 
-def property_var_lines(text: str) -> collections.Counter[str]:
-    """统计非豁免 property var 行：modelData 或 BND-1/qml-var-exempt 注记豁免。"""
+def property_var_names(text: str) -> collections.Counter[str]:
+    """统计非豁免 property var 声明名：按声明名比较，改绑定表达式不算新增。
+
+    modelData 或带 BND-1/qml-var-exempt 注记的边界例外豁免。
+    """
     counter: collections.Counter[str] = collections.Counter()
     raw_lines = split_lines(text)
     stripped_lines = split_lines(strip_js_comments_strings(text))
@@ -161,7 +165,9 @@ def property_var_lines(text: str) -> collections.Counter[str]:
         window = "\n".join(raw_lines[max(0, idx - 2) : idx + 1])
         if EXEMPT_MARKER_RE.search(window):
             continue
-        counter[raw.strip()] += 1
+        match = PROP_VAR_DECL_RE.search(code)
+        name = match.group(1) if match else raw.strip()
+        counter[name] += 1
     return counter
 
 
@@ -234,11 +240,11 @@ def main() -> int:
 
         # 2) 不得新增 property var（仅允许 required property var modelData）
         if rel.endswith(".qml"):
-            old_props = property_var_lines(old)
-            new_props = property_var_lines(new)
-            for line in added_lines(old_props, new_props):
+            old_props = property_var_names(old)
+            new_props = property_var_names(new)
+            for name in added_lines(old_props, new_props):
                 violations.append(
-                    f"{rel}: 新增 property var（须显式类型；例外仅 modelData 或 BND-1/qml-var-exempt 注记）: {line}"
+                    f"{rel}: 新增 property var {name}（须显式类型；例外仅 modelData 或 BND-1/qml-var-exempt 注记）"
                 )
 
         # 3) 不得新增 var 声明（const 优先 / let 次之）

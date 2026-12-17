@@ -21,30 +21,8 @@ Item {
 
     signal select(string provider, string modelId)
 
-    // 千分位格式化（QuickJS toLocaleString 会出 "1e+06"，手工分组）。
-    function formatTokens(n): string {
-        const raw = String(Math.max(0, Math.floor(n)));
-        return raw.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
-    }
-
-    // 过滤后的分组清单（provider 保序分组；readonly 计算属性，不写绑定）。
-    readonly property var groups: {
-        const needle = filter.toLowerCase();
-        const byProvider = [];
-        let currentProvider = null;
-        for (const m of models) {
-            const providerId = String(m.provider ?? "");
-            const haystack = (String(m.providerName ?? providerId) + " " + providerId + " "
-                              + String(m.id ?? "") + " " + String(m.name ?? "")).toLowerCase();
-            if (needle !== "" && !haystack.includes(needle)) continue;
-            if (providerId !== currentProvider) {
-                currentProvider = providerId;
-                byProvider.push({ provider: providerId, label: String(m.providerName ?? providerId), items: [] });
-            }
-            byProvider[byProvider.length - 1].items.push(m);
-        }
-        return byProvider;
-    }
+    // 过滤后的分组清单（provider 保序分组；纯逻辑在 C++ ModelPickerLogic）。
+    readonly property var groups: ModelPickerLogic.groups(models, filter)
 
     implicitWidth: 280
     implicitHeight: 360
@@ -175,7 +153,7 @@ Item {
                                     Label {
                                         // 元信息：reasoning / 上下文窗口 / 无凭据标注。
                                         text: (row.modelData.reasoning === true ? qsTr("reasoning") + " · " : "")
-                                              + qsTr("%1 tokens 上下文").arg(root.formatTokens(Number(row.modelData.contextWindow ?? 0)))
+                                              + qsTr("%1 tokens 上下文").arg(ModelPickerLogic.formatTokens(Number(row.modelData.contextWindow ?? 0)))
                                               + (row.modelData.hasKey === false ? " · " + qsTr("未配置凭据") : "")
                                         font.pixelSize: Theme.uiSm // 原型 .pd fs-sm
                                         color: Theme.mutedForeground

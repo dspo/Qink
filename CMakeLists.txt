@@ -559,6 +559,9 @@ qt_add_qml_module(Steer
         # suggest 触发形状/模糊排序/参数与文件源（原 SuggestSources.js 迁入 C++）
         Steer/thinking/suggest/SuggestSources.h
         Steer/thinking/suggest/SuggestSources.cpp
+        # ModelPicker 纯逻辑（原 ModelPicker.qml 内嵌 JS 迁入 C++）
+        Steer/thinking/ModelPickerLogic.h
+        Steer/thinking/ModelPickerLogic.cpp
         src/backend/Workspaces.h
         src/backend/Workspaces.cpp
         # 原生多选目录面板（PR multi-root，进程内 API）：macOS Obj-C++
@@ -1816,6 +1819,24 @@ set_target_properties(suggest_sources_test PROPERTIES
 )
 add_test(NAME suggest_sources COMMAND suggest_sources_test)
 
+# ---- model_picker_logic_test：ModelPicker 内嵌 JS 迁入 C++ 后的语义锁定 ----
+# 覆盖千分位格式化、provider 保序分组、大小写不敏感过滤四字段并集与 nullish
+# 回退。纯控制台。
+qt_add_executable(model_picker_logic_test
+    Steer/thinking/model_picker_logic_test.cpp
+    Steer/thinking/ModelPickerLogic.h
+    Steer/thinking/ModelPickerLogic.cpp
+)
+target_include_directories(model_picker_logic_test PRIVATE src/backend Steer/thinking)
+target_link_libraries(model_picker_logic_test PRIVATE
+    Qt6::Core
+    Qt6::Qml
+)
+set_target_properties(model_picker_logic_test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+)
+add_test(NAME model_picker_logic COMMAND model_picker_logic_test)
+
 # ---- qml 直跑台架运行器（qml CLI 无 C++ 类型注册；替换 $QML_BIN 默认）----
 # 显式注册迁入 C++ 的 QML 单例（MarkdownSplit / Highlight / SuggestSources）
 # 后加载 QML 文件；与 build/Steer/qmldir 公共 QML 类型并存（Phase 2 迁移基础设施）。
@@ -1828,6 +1849,8 @@ qt_add_executable(steer_qml_runner
     Steer/thinking/hl/Highlight.cpp
     Steer/thinking/suggest/SuggestSources.h
     Steer/thinking/suggest/SuggestSources.cpp
+    Steer/thinking/ModelPickerLogic.h
+    Steer/thinking/ModelPickerLogic.cpp
 )
 target_include_directories(steer_qml_runner PRIVATE
     src/backend Steer/thinking Steer/thinking/hl Steer/thinking/suggest tests/support)
@@ -2602,6 +2625,8 @@ if(TARGET Qt6::QuickTest)
         Steer/thinking/hl/Highlight.cpp
         Steer/thinking/suggest/SuggestSources.h
         Steer/thinking/suggest/SuggestSources.cpp
+        Steer/thinking/ModelPickerLogic.h
+        Steer/thinking/ModelPickerLogic.cpp
     )
     target_include_directories(steer_qmltest_runner PRIVATE
         src/backend Steer/thinking Steer/thinking/hl Steer/thinking/suggest tests/support)
@@ -2629,6 +2654,8 @@ if(TARGET Qt6::QuickTest)
         Steer/thinking/hl/Highlight.cpp
         Steer/thinking/suggest/SuggestSources.h
         Steer/thinking/suggest/SuggestSources.cpp
+        Steer/thinking/ModelPickerLogic.h
+        Steer/thinking/ModelPickerLogic.cpp
     )
     target_link_libraries(ime_guards_runner PRIVATE Qt6::QuickTest Qt6::Qml Qt6::Gui)
     target_include_directories(ime_guards_runner PRIVATE
@@ -2741,6 +2768,8 @@ qt_add_qml_module(integrate_shots
     SOURCES
         Steer/thinking/suggest/SuggestSources.h
         Steer/thinking/suggest/SuggestSources.cpp
+        Steer/thinking/ModelPickerLogic.h
+        Steer/thinking/ModelPickerLogic.cpp
     QML_FILES
         script/integrate/IntegrateShots.qml
         Steer/Theme.qml
@@ -2764,6 +2793,7 @@ target_link_libraries(integrate_shots PRIVATE
 )
 target_include_directories(integrate_shots PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src/backend"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking"
     "${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking/suggest")
 set_target_properties(integrate_shots PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
