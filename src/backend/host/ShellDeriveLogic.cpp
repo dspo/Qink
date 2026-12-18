@@ -759,3 +759,46 @@ QVariantMap ShellDeriveLogic::setSplitSizes(const QVariant &treeValue, const QSt
     node.insert(QStringLiteral("sizes"), cloneDeep(sizes));
     return replaceTreeAt(tree, path, node);
 }
+
+QString ShellDeriveLogic::firstTabNid(const QVariant &tree) const {
+    const auto visit = [](const auto &self, const QVariantMap &node) -> QString {
+        if (node.isEmpty()) return {};
+        if (node.value(QStringLiteral("type")).toString() == QLatin1String("tabs"))
+            return node.value(QStringLiteral("nid")).toString();
+        for (const QVariant &child : listOf(node.value(QStringLiteral("children")))) {
+            const QString hit = self(self, mapOf(child));
+            if (!hit.isEmpty()) return hit;
+        }
+        return {};
+    };
+    return visit(visit, mapOf(tree));
+}
+
+QVariantList ShellDeriveLogic::parkedWithOrder(const QVariant &order, const QString &cid) const {
+    QVariantList out;
+    for (const QVariant &item : listOf(order)) {
+        if (item.toString() != cid) out.append(item);
+    }
+    out.append(cid);
+    return out;
+}
+
+QVariantList ShellDeriveLogic::projectContainerIds(const QVariantList &containers,
+                                                   const QString &pid) const {
+    QVariantList ids;
+    for (const QVariant &cv : containers) {
+        const QVariantMap c = mapOf(cv);
+        if (c.value(QStringLiteral("projectId")).toString() == pid)
+            ids.append(c.value(QStringLiteral("id")));
+    }
+    return ids;
+}
+
+bool ShellDeriveLogic::subsessionSegmentOk(const QVariant &segment) const {
+    if (!segment.isValid() || segment.isNull()) return false;
+    const QString s = normalized(segment).toString();
+    if (s.isEmpty() || s == QLatin1String(".") || s == QLatin1String("..")) return false;
+    return std::ranges::none_of(s, [](QChar ch) {
+        return ch == QLatin1Char(':') || ch == QLatin1Char('/') || ch.isSpace();
+    });
+}

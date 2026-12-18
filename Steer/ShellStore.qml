@@ -625,20 +625,13 @@ QtObject {
     function syncActiveNodeNid() {
         if (activeNodeNid && nodeByNid(activeNodeNid))
             return
-        let first = null
-        walkTree(layout, function(n) {
-            if (!first)
-                first = n.nid
-        })
-        activeNodeNid = first || ""
+        activeNodeNid = ShellDeriveLogic.firstTabNid(layout)
     }
 
     function markParked(cid) {
         if (cid === "")
             return
-        let arr = parkedOrder.filter(function(x) { return x !== cid })
-        arr.push(cid)
-        parkedOrder = arr
+        parkedOrder = ShellDeriveLogic.parkedWithOrder(parkedOrder, cid)
     }
 
     function openContainer(cid) {
@@ -735,13 +728,12 @@ QtObject {
     // 归档数据进 archivedModel 供未来设置页。确认框在 drain 之前——用户没确认
     // 不动任何资源；drain 已忙时忽略请求（一次只有一个终止在跑）。
     function projectContainerIds(pid) {
-        let ids = []
+        const rows = []
         for (let i = 0; i < containersModel.count; i++) {
-            let c = containersModel.get(i)
-            if (c.projectId === pid)
-                ids.push(c.id)
+            const c = containersModel.get(i)
+            rows.push({ id: c.id, projectId: c.projectId })
         }
-        return ids
+        return ShellDeriveLogic.projectContainerIds(rows, pid)
     }
 
     function removeProject(pid) {
@@ -1559,12 +1551,7 @@ QtObject {
     // （前两者是地址分隔符，空白破「按第一个空格切路由」，后两者会让数据源把
     // 别处的目录当成某个 captain 的子代理根）。地址由宿主自己拼，分隔符不进页面
     function subsessionSegmentOk(seg) {
-        if (seg === undefined || seg === null)
-            return false
-        const s = String(seg)
-        if (s === "" || s === "." || s === "..")
-            return false
-        return !/[:/\s]/.test(s)
+        return ShellDeriveLogic.subsessionSegmentOk(seg)
     }
 
     // 打开（或聚焦）一个子代理的只读页签。sheetId 就是镜像地址

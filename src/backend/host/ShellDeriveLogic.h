@@ -76,6 +76,12 @@ public:
     Q_INVOKABLE QVariantMap setSplitSizes(const QVariant &tree, const QString &nid,
                                           const QVariant &sizes) const;
 
+    Q_INVOKABLE QString firstTabNid(const QVariant &tree) const;
+    Q_INVOKABLE QVariantList parkedWithOrder(const QVariant &order, const QString &cid) const;
+    Q_INVOKABLE QVariantList projectContainerIds(const QVariantList &containers,
+                                                 const QString &pid) const;
+    Q_INVOKABLE bool subsessionSegmentOk(const QVariant &segment) const;
+
 private:
     QJSEngine *engine() const;
     QVariantMap treeFor(const QString &cid, const QString &activeContainerId,

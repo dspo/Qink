@@ -40,13 +40,6 @@ Item {
     Binding { target: PixelGrid; property: "dpr"; value: Screen.devicePixelRatio }
     readonly property real dpr: PixelGrid.dpr
     readonly property real snapUnit: PixelGrid.snapUnit
-    function snap(v) {
-        const _deps = [sepDragging, dpr, snapUnit]
-        if (_deps.length < 0)
-            return v
-        return CanvasGeometry.snap(canvasView, v)
-    }
-
     // ---- 几何（按 nid 求矩形；CanvasGeometry 读取 sizeOverrides/layout/尺寸）----
     function nodeGeom(nid) {
         const _deps = [root, sizeOverrides, width, height, sepDragging, dpr, snapUnit,
@@ -56,10 +49,6 @@ Item {
         return CanvasGeometry.nodeGeom(canvasView, nid)
     }
 
-    function nodeX(nid) { return nodeGeom(nid).x }
-    function nodeY(nid) { return nodeGeom(nid).y }
-    function nodeW(nid) { return nodeGeom(nid).w }
-    function nodeH(nid) { return nodeGeom(nid).h }
 
     function childGeom(node, index, nx, ny, nw, nh, sizes) {
         const _deps = [sepDragging, dpr, snapUnit]
@@ -146,10 +135,10 @@ Item {
 
             canvas: canvasView
             node: modelData.node
-            x: canvasView.nodeX(modelData.nid)
-            y: canvasView.nodeY(modelData.nid)
-            width: canvasView.nodeW(modelData.nid)
-            height: canvasView.nodeH(modelData.nid)
+            x: canvasView.nodeGeom(modelData.nid).x
+            y: canvasView.nodeGeom(modelData.nid).y
+            width: canvasView.nodeGeom(modelData.nid).w
+            height: canvasView.nodeGeom(modelData.nid).h
         }
     }
 
