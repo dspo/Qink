@@ -645,6 +645,8 @@ qt_add_qml_module(Steer
         src/backend/host/SidebarLogic.cpp
         src/backend/host/CanvasGeometry.h
         src/backend/host/CanvasGeometry.cpp
+        src/backend/host/LayoutLogic.h
+        src/backend/host/LayoutLogic.cpp
         src/backend/host/CanvasGeometry.h
         src/backend/host/CanvasGeometry.cpp
         # dock 未读 badge 平台落地层（issues-1207 issue_2，docs/subapp-framework.md §5.10）：
@@ -1970,6 +1972,8 @@ qt_add_executable(steer_qml_runner
     src/backend/host/SidebarLogic.cpp
     src/backend/host/CanvasGeometry.h
     src/backend/host/CanvasGeometry.cpp
+    src/backend/host/LayoutLogic.h
+    src/backend/host/LayoutLogic.cpp
 )
 target_include_directories(steer_qml_runner PRIVATE
     src/backend src/backend/host src/backend/thinking Steer/thinking
@@ -2769,6 +2773,8 @@ if(TARGET Qt6::QuickTest)
         src/backend/host/SidebarLogic.cpp
         src/backend/host/CanvasGeometry.h
         src/backend/host/CanvasGeometry.cpp
+        src/backend/host/LayoutLogic.h
+        src/backend/host/LayoutLogic.cpp
     )
     target_include_directories(steer_qmltest_runner PRIVATE
         src/backend src/backend/host src/backend/thinking Steer/thinking
@@ -2821,6 +2827,8 @@ if(TARGET Qt6::QuickTest)
         src/backend/host/SidebarLogic.cpp
         src/backend/host/CanvasGeometry.h
         src/backend/host/CanvasGeometry.cpp
+        src/backend/host/LayoutLogic.h
+        src/backend/host/LayoutLogic.cpp
     )
     target_link_libraries(ime_guards_runner PRIVATE
         Qt6::QuickTest

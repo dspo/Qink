@@ -6,6 +6,7 @@
 #include "ContainerDrain.h"
 #include "Highlight.h"
 #include "HostNotifier.h"
+#include "LayoutLogic.h"
 #include "MarkdownSplit.h"
 #include "MockAgent.h"
 #include "ModelPickerLogic.h"
@@ -30,10 +31,18 @@ inline void registerSteerQmlRunnerTypes() {
         "Steer", 1, 0, "HostNotifier", [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {
             return HostNotifier::create(engine, jsEngine);
         });
+    qmlRegisterSingletonType<LayoutLogic>("Steer", 1, 0, "LayoutLogic",
+                                          [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {
+                                              return LayoutLogic::create(engine, jsEngine);
+                                          });
     qmlRegisterSingletonType<CanvasGeometry>(
         "Steer", 1, 0, "CanvasGeometry", [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {
             return CanvasGeometry::create(engine, jsEngine);
         });
+    qmlRegisterSingletonType<LayoutLogic>("Steer", 1, 0, "LayoutLogic",
+                                          [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {
+                                              return LayoutLogic::create(engine, jsEngine);
+                                          });
     qmlRegisterSingletonType<CanvasGeometry>(
         "Steer", 1, 0, "CanvasGeometry", [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {
             return CanvasGeometry::create(engine, jsEngine);

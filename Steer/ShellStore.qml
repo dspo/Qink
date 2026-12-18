@@ -544,55 +544,16 @@ QtObject {
             return
         let rootTree = (cid === activeContainerId) ? layout : (entry.root || null)
         // 空画布也要写：root null 的 v1 是合法态——全关后重启不得复活旧布局
-        let projected = rootTree ? projectTree(rootTree) : null
-        let active = {}
-        let sheets = {}
-        walkTree(projected, function(node) {
-            if (node.sheets.length === 0)
-                return
-            if (activeMap[node.nid] !== undefined)
-                active[node.nid] = Math.min(activeMap[node.nid], node.sheets.length - 1)
-            node.sheets.forEach(function(id) {
-                let d = (entry && entry.sheets && entry.sheets[id]) || synthesizeDescriptor(id, "")
-                if (sheetHandles[id])
-                    d = Object.assign({}, d, { titleCache: sheetHandles[id].title })
-                sheets[id] = d
-            })
-        })
-        let zoom = (cid === activeContainerId) ? zoomedNid : (entry ? entry.zoom : "")
-        if (zoom !== "" && (!projected || !nodeByNidIn(projected, zoom)))
-            zoom = ""
+        const built = LayoutLogic.buildPersistPayload(
+            rootTree, activeMap,
+            (cid === activeContainerId) ? zoomedNid : (entry && entry.zoom ? entry.zoom : ""),
+            function(id) { return descriptorFor(id) },
+            function(id) { return synthesizeDescriptor(id, "") },
+            function(id) { return sheetHandles[id] ? sheetHandles[id].title : undefined })
         Workspaces.saveContainerLayout(cid, {
-            v: 1, root: projected, active: active, zoom: zoom, sheets: sheets
+            v: 1, root: built.rootValid ? built.root : null, active: built.active,
+            zoom: built.zoom, sheets: built.sheets
         })
-    }
-
-    // 持久化投影树：滤 never 策略 sheet；空组折叠、单孩退化 split 替身
-    function projectTree(node) {
-        if (node.type === "tabs") {
-            let sheets = []
-            node.sheets.forEach(function(id) {
-                let d = descriptorFor(id)
-                if (!d || d.restore !== "never")
-                    sheets.push(id)
-            })
-            return sheets.length > 0 ? { type: "tabs", nid: node.nid, sheets: sheets } : null
-        }
-        let children = []
-        let sizes = []
-        for (let i = 0; i < node.children.length; i++) {
-            let c = projectTree(node.children[i])
-            if (c) {
-                children.push(c)
-                if (node.sizes && i < node.sizes.length)
-                    sizes.push(node.sizes[i])
-            }
-        }
-        if (children.length === 0)
-            return null
-        if (children.length === 1)
-            return children[0]
-        return { type: "split", nid: node.nid, axis: node.axis, sizes: sizes, children: children }
     }
 
     // ---- 布局装载/保存 ----
