@@ -369,18 +369,15 @@ QtObject {
     function persistContainer(cid) {
         if (transitioning)
             return
-        if (cid === undefined || cid === "")
-            return
-        let entry = layouts[cid]
         // 从未装载且非活动的容器没有内存态可投影——此时落盘会把磁盘上真实的
         // 布局抹成空画布（如归档一个本轮从未打开的容器），必须拒绝
-        if (cid !== activeContainerId && !entry)
+        const input = ShellDeriveLogic.persistContainerInput(cid, activeContainerId,
+                                                              layout, layouts, zoomedNid)
+        if (!input.persist)
             return
-        let rootTree = (cid === activeContainerId) ? layout : (entry.root || null)
         // 空画布也要写：root null 的 v1 是合法态——全关后重启不得复活旧布局
         const built = LayoutLogic.buildPersistPayload(
-            rootTree, activeMap,
-            (cid === activeContainerId) ? zoomedNid : (entry && entry.zoom ? entry.zoom : ""),
+            input.rootTree, activeMap, input.zoom,
             function(id) { return descriptorFor(id) },
             function(id) { return ShellDeriveLogic.synthesizeDescriptor(id, "") },
             function(id) { return sheetHandles[id] ? sheetHandles[id].title : undefined })
@@ -394,10 +391,7 @@ QtObject {
     // 内存快照：切容器时把活树收进 layouts（搁置画布回场保 body 不重生，与
     // 磁盘投影互不相干——快照是未投影的活树）
     function saveLayout(cid) {
-        let l = Object.assign({}, layouts)
-        let prev = l[cid] || {}
-        l[cid] = { zoom: zoomedNid, root: layout, sheets: prev.sheets || {} }
-        layouts = l
+        layouts = ShellDeriveLogic.saveLayoutSnapshot(layouts, cid, zoomedNid, layout)
     }
 
     function loadLayout(cid) {
@@ -448,13 +442,11 @@ QtObject {
             function() { return newNid() },
             function(d, id) { return ShellDeriveLogic.normalizeDescriptor(d, id) },
             function(id) { return ShellDeriveLogic.synthesizeDescriptor(id, "") })
-        layout = res.hasLayout ? res.layout : null
-        const zoom = res.zoom !== "" && nodeByNid(res.zoom) ? res.zoom : ""
-        zoomedNid = zoom
-        activeMap = Object.assign({}, activeMap, res.active)
-        let l = Object.assign({}, layouts)
-        l[cid] = { zoom: zoomedNid, root: layout, sheets: res.sheets }
-        layouts = l
+        const applied = ShellDeriveLogic.applyAdoptedLayout(cid, layouts, activeMap, res)
+        layout = applied.hasLayout ? applied.layout : null
+        zoomedNid = applied.zoom
+        activeMap = applied.activeMap
+        layouts = applied.layouts
         activeNodeNid = ""
         syncActiveNodeNid()
         registerSheets(cid)

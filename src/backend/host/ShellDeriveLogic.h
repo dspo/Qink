@@ -150,6 +150,17 @@ public:
                                            const QJSValue &sheetContainer, const QString &kind,
                                            const QString &cid) const;
 
+    Q_INVOKABLE QVariantMap persistContainerInput(const QString &cid,
+                                                  const QString &activeContainerId,
+                                                  const QVariant &activeLayout,
+                                                  const QVariant &layouts,
+                                                  const QString &zoomedNid) const;
+    Q_INVOKABLE QVariantMap saveLayoutSnapshot(const QVariant &layouts, const QString &cid,
+                                               const QString &zoom, const QVariant &root) const;
+    Q_INVOKABLE QVariantMap applyAdoptedLayout(const QString &cid, const QVariant &layouts,
+                                               const QVariant &activeMap,
+                                               const QVariant &adoptResult) const;
+
 private:
     QObject *engineSingleton(const char *name) const;
     QVariantMap surfaceSpec(const QString &kind) const;

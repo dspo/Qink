@@ -1465,3 +1465,76 @@ int ShellDeriveLogic::countSheetsInContainer(const QJSValue &sheetHandles,
     }
     return count;
 }
+
+QVariantMap ShellDeriveLogic::persistContainerInput(const QString &cid,
+                                                    const QString &activeContainerId,
+                                                    const QVariant &activeLayout,
+                                                    const QVariant &layouts,
+                                                    const QString &zoomedNid) const {
+    if (cid.isEmpty()) return QVariantMap{{QStringLiteral("persist"), false}};
+    const QVariantMap lm = mapOf(layouts);
+    const bool hasEntry = lm.contains(cid) && truthy(lm.value(cid));
+    if (cid != activeContainerId && !hasEntry)
+        return QVariantMap{{QStringLiteral("persist"), false}};
+    QVariant rootTree;
+    QString zoom;
+    if (cid == activeContainerId) {
+        rootTree = normalized(activeLayout);
+        zoom = zoomedNid;
+    } else {
+        const QVariantMap entry = mapOf(lm.value(cid));
+        const QVariant root = entry.value(QStringLiteral("root"));
+        rootTree =
+            entry.contains(QStringLiteral("root")) && truthy(root) ? normalized(root) : QVariant();
+        const QVariant z = entry.value(QStringLiteral("zoom"));
+        zoom = truthy(z) ? z.toString() : QString();
+    }
+    return QVariantMap{{QStringLiteral("persist"), true},
+                       {QStringLiteral("rootTree"), rootTree},
+                       {QStringLiteral("zoom"), zoom}};
+}
+
+QVariantMap ShellDeriveLogic::saveLayoutSnapshot(const QVariant &layouts, const QString &cid,
+                                                 const QString &zoom, const QVariant &root) const {
+    QVariantMap l = mapOf(layouts);
+    QVariantMap prev;
+    if (l.contains(cid) && truthy(l.value(cid))) prev = mapOf(l.value(cid));
+    const QVariant sheets =
+        prev.contains(QStringLiteral("sheets")) && truthy(prev.value(QStringLiteral("sheets")))
+            ? prev.value(QStringLiteral("sheets"))
+            : QVariant(QVariantMap{});
+    l.insert(cid, QVariantMap{{QStringLiteral("zoom"), zoom},
+                              {QStringLiteral("root"), normalized(root)},
+                              {QStringLiteral("sheets"), sheets}});
+    return l;
+}
+
+QVariantMap ShellDeriveLogic::applyAdoptedLayout(const QString &cid, const QVariant &layouts,
+                                                 const QVariant &activeMap,
+                                                 const QVariant &adoptResult) const {
+    const QVariantMap res = mapOf(adoptResult);
+    const bool hasLayout = truthy(res.value(QStringLiteral("hasLayout")));
+    const QVariantMap layout =
+        hasLayout ? mapOf(res.value(QStringLiteral("layout"))) : QVariantMap{};
+    QString zoom = res.value(QStringLiteral("zoom")).toString();
+    if (!hasLayout || zoom.isEmpty()) {
+        zoom.clear();
+    } else {
+        QVector<int> path;
+        if (!findTreePath(layout, zoom, path)) zoom.clear();
+    }
+    QVariantMap nextActive = mapOf(activeMap);
+    const QVariantMap active = mapOf(res.value(QStringLiteral("active")));
+    for (auto it = active.constBegin(); it != active.constEnd(); ++it)
+        nextActive.insert(it.key(), it.value());
+    QVariantMap nextLayouts = mapOf(layouts);
+    nextLayouts.insert(
+        cid, QVariantMap{{QStringLiteral("zoom"), zoom},
+                         {QStringLiteral("root"), hasLayout ? QVariant(layout) : QVariant()},
+                         {QStringLiteral("sheets"), res.value(QStringLiteral("sheets"))}});
+    return QVariantMap{{QStringLiteral("hasLayout"), hasLayout},
+                       {QStringLiteral("layout"), layout},
+                       {QStringLiteral("zoom"), zoom},
+                       {QStringLiteral("activeMap"), nextActive},
+                       {QStringLiteral("layouts"), nextLayouts}};
+}
