@@ -1538,3 +1538,40 @@ QVariantMap ShellDeriveLogic::applyAdoptedLayout(const QString &cid, const QVari
                        {QStringLiteral("activeMap"), nextActive},
                        {QStringLiteral("layouts"), nextLayouts}};
 }
+
+QVariantMap ShellDeriveLogic::registerChannelSourceMap(const QVariant &sourceMap,
+                                                       const QString &address,
+                                                       const QString &sheetId,
+                                                       const QJSValue &token) const {
+    if (address.isEmpty() || sheetId.isEmpty())
+        return QVariantMap{{QStringLiteral("changed"), false},
+                           {QStringLiteral("map"), mapOf(sourceMap)}};
+    QVariantMap next = mapOf(sourceMap);
+    QVariantMap entry{{QStringLiteral("sheetId"), sheetId},
+                      {QStringLiteral("token"), QVariant::fromValue(token)}};
+    next.insert(address, entry);
+    return QVariantMap{{QStringLiteral("changed"), true}, {QStringLiteral("map"), next}};
+}
+
+QVariantMap ShellDeriveLogic::unregisterChannelSourceMap(const QVariant &sourceMap,
+                                                         const QString &address,
+                                                         const QJSValue &token) const {
+    QVariantMap current = mapOf(sourceMap);
+    if (!current.contains(address))
+        return QVariantMap{{QStringLiteral("changed"), false}, {QStringLiteral("map"), current}};
+    const QVariantMap cur = mapOf(current.value(address));
+    const QVariant stored = cur.value(QStringLiteral("token"));
+    bool same = false;
+    if (stored.metaType().id() == qMetaTypeId<QJSValue>()) {
+        same = stored.value<QJSValue>().strictlyEquals(token);
+    } else if (stored.metaType().flags().testFlag(QMetaType::PointerToQObject)) {
+        const QObject *object = stored.value<QObject *>();
+        same = object && token.isQObject() && object == token.toQObject();
+    } else {
+        same = stored == token.toVariant();
+    }
+    if (!same)
+        return QVariantMap{{QStringLiteral("changed"), false}, {QStringLiteral("map"), current}};
+    current.remove(address);
+    return QVariantMap{{QStringLiteral("changed"), true}, {QStringLiteral("map"), current}};
+}

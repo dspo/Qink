@@ -836,22 +836,17 @@ QtObject {
     // sheetId 新旧实例交替销毁时不会误删新登记）。
     property var channelSourceMap: ({})
     function registerChannelSource(address, sheetId, token) {
-        const a = String(address)
-        const sid = String(sheetId)
-        if (a === "" || sid === "")
-            return
-        channelSourceMap = Object.assign({}, channelSourceMap, {
-            [a]: { sheetId: sid, token: token }
-        })
+        const res = ShellDeriveLogic.registerChannelSourceMap(channelSourceMap,
+            String(address), String(sheetId), token)
+        if (res.changed)
+            channelSourceMap = res.map
     }
     function unregisterChannelSource(address, token) {
         const a = String(address)
-        const cur = channelSourceMap[a]
-        if (cur === undefined || cur.token !== token)
+        const res = ShellDeriveLogic.unregisterChannelSourceMap(channelSourceMap, a, token)
+        if (!res.changed)
             return
-        const next = Object.assign({}, channelSourceMap)
-        delete next[a]
-        channelSourceMap = next
+        channelSourceMap = res.map
         // 频道关了：同时清掉该地址可能残存的 channel: 条目（与 §8 同步；入口已不再
         // 为解析不到 sheet 的 address 建条目，这里是双保险）
         AttentionRegistry.dropAddress(a)

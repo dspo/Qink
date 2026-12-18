@@ -161,6 +161,13 @@ public:
                                                const QVariant &activeMap,
                                                const QVariant &adoptResult) const;
 
+    Q_INVOKABLE QVariantMap registerChannelSourceMap(const QVariant &sourceMap,
+                                                     const QString &address, const QString &sheetId,
+                                                     const QJSValue &token) const;
+    Q_INVOKABLE QVariantMap unregisterChannelSourceMap(const QVariant &sourceMap,
+                                                       const QString &address,
+                                                       const QJSValue &token) const;
+
 private:
     QObject *engineSingleton(const char *name) const;
     QVariantMap surfaceSpec(const QString &kind) const;
