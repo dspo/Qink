@@ -576,6 +576,8 @@ qt_add_qml_module(Steer
         src/backend/thinking/TranscriptRowModel.cpp
         src/backend/thinking/TranscriptStore.h
         src/backend/thinking/TranscriptStore.cpp
+        src/backend/thinking/SelectionController.h
+        src/backend/thinking/SelectionController.cpp
         src/backend/Workspaces.h
         src/backend/Workspaces.cpp
         # 原生多选目录面板（PR multi-root，进程内 API）：macOS Obj-C++
@@ -815,7 +817,6 @@ qt_add_qml_module(Steer
         # P2 泳道 N：注释全链路 + 轮折叠/导航/查找
         Steer/thinking/TurnNavigator.qml
         Steer/thinking/FindBar.qml
-        Steer/thinking/annotate/SelectionController.qml
         Steer/thinking/annotate/SelectionMenu.qml
         Steer/thinking/annotate/QuoteChip.qml
         Steer/thinking/annotate/QuoteComposer.qml
@@ -1948,6 +1949,8 @@ qt_add_executable(steer_qml_runner
     src/backend/thinking/TranscriptRowModel.cpp
     src/backend/thinking/TranscriptStore.h
     src/backend/thinking/TranscriptStore.cpp
+    src/backend/thinking/SelectionController.h
+    src/backend/thinking/SelectionController.cpp
 )
 target_include_directories(steer_qml_runner PRIVATE
     src/backend src/backend/thinking Steer/thinking Steer/thinking/annotate
@@ -2735,6 +2738,8 @@ if(TARGET Qt6::QuickTest)
         src/backend/thinking/TranscriptRowModel.cpp
         src/backend/thinking/TranscriptStore.h
         src/backend/thinking/TranscriptStore.cpp
+        src/backend/thinking/SelectionController.h
+        src/backend/thinking/SelectionController.cpp
     )
     target_include_directories(steer_qmltest_runner PRIVATE
         src/backend src/backend/thinking Steer/thinking Steer/thinking/annotate
@@ -2775,8 +2780,14 @@ if(TARGET Qt6::QuickTest)
         src/backend/thinking/TranscriptRowModel.cpp
         src/backend/thinking/TranscriptStore.h
         src/backend/thinking/TranscriptStore.cpp
+        src/backend/thinking/SelectionController.h
+        src/backend/thinking/SelectionController.cpp
     )
-    target_link_libraries(ime_guards_runner PRIVATE Qt6::QuickTest Qt6::Qml Qt6::Gui)
+    target_link_libraries(ime_guards_runner PRIVATE
+        Qt6::QuickTest
+        Qt6::Quick
+        Qt6::Qml
+        Qt6::Gui)
     target_include_directories(ime_guards_runner PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/ime"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/support"
