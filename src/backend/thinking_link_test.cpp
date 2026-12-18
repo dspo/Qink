@@ -7,6 +7,8 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QTemporaryDir>
@@ -58,7 +60,6 @@ public:
     QList<QPair<QString, QVariantList>> fileLists;  // filesReady 序列
     QList<QPair<QString, QVariantList>> snapshots;  // snapshotReady 序列
     QList<QVariantMap> states;                      // stateChanged 序列
-    QList<QVariantList> modelLists;                 // modelsReady 序列
     QString sessionId;                              // 最近一次 snapshotReady 的会话 id
 
     explicit LinkHarness(QObject *parent = nullptr) : QObject(parent) {
@@ -79,8 +80,6 @@ public:
                 [this](const QString &query, const QVariantList &list) {
                     fileLists.append({query, list});
                 });
-        connect(&link, &ThinkingLink::modelsReady, this,
-                [this](const QVariantList &list) { modelLists.append(list); });
         connect(
             &link, &ThinkingLink::stateChanged, this, [this](bool busy, bool unread, bool failed) {
                 states.append(QVariantMap{{"busy", busy}, {"unread", unread}, {"failed", failed}});
@@ -144,6 +143,122 @@ QByteArray FileBytes(const QString &path) {
     QFile f(path);
     if (!f.open(QIODevice::ReadOnly)) return {};
     return f.readAll();
+}
+
+// 环境变量作用域守卫：构造时快照原值，析构还原（STEER_*/OPENCODE_* 测试隔离不泄漏）。
+class ScopedEnv {
+public:
+    explicit ScopedEnv(const char *key) : m_key(key) {
+        if (qEnvironmentVariableIsSet(key)) {
+            m_hadValue = true;
+            m_oldValue = qgetenv(key);
+        }
+    }
+    ~ScopedEnv() {
+        if (m_hadValue)
+            qputenv(m_key, m_oldValue);
+        else
+            qunsetenv(m_key);
+    }
+    ScopedEnv(const ScopedEnv &) = delete;
+    ScopedEnv &operator=(const ScopedEnv &) = delete;
+    void set(const QString &value) { qputenv(m_key, value.toUtf8()); }
+    void unset() { qunsetenv(m_key); }
+
+private:
+    const char *m_key;
+    bool m_hadValue = false;
+    QByteArray m_oldValue;
+};
+
+bool WriteTextFile(const QString &path, const QByteArray &data) {
+    QDir().mkpath(QFileInfo(path).absolutePath());
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) return false;
+    return f.write(data) == data.size();
+}
+
+bool MakeExecutable(const QString &path) {
+    return QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner |
+                                           QFileDevice::ExeOwner | QFileDevice::ReadGroup |
+                                           QFileDevice::ExeGroup | QFileDevice::ReadOther |
+                                           QFileDevice::ExeOther);
+}
+
+// zu models --json 夹具：两行 NDJSON（alpha/anthropic-messages 命中；beta/未知 api 被过滤）。
+bool WriteZuFixture(const QString &path) {
+    static const char kScript[] =
+        "#!/bin/sh\n"
+        "printf '%s\\n' '{\"type\":\"model\",\"provider\":\"alpha\",\"providerName\":\"Alpha\","
+        "\"model\":\"a-1\",\"modelName\":\"A1\",\"api\":\"anthropic-messages\","
+        "\"badge\":\"api-key\"}'\n"
+        "printf '%s\\n' '{\"type\":\"model\",\"provider\":\"beta\",\"providerName\":\"Beta\","
+        "\"model\":\"b-1\",\"modelName\":\"B1\",\"api\":\"google-generative-ai\","
+        "\"badge\":\"not-logged-in\"}'\n";
+    return WriteTextFile(path, QByteArray(kScript)) && MakeExecutable(path);
+}
+
+bool WritePiFixture(const QString &piDir) {
+    const QByteArray models = R"({
+  "providers": {
+    "alpha": {
+      "name": "Alpha",
+      "api": "anthropic-messages",
+      "baseUrl": "https://alpha.invalid",
+      "models": [
+        { "id": "a-1", "name": "A1", "contextWindow": 200000, "reasoning": true }
+      ]
+    },
+    "beta": {
+      "name": "Beta",
+      "api": "google-generative-ai",
+      "baseUrl": "https://beta.invalid",
+      "models": [
+        { "id": "b-1", "name": "B1", "contextWindow": 128000 }
+      ]
+    }
+  }
+})";
+    bool ok = WriteTextFile(piDir + QStringLiteral("/models.json"), models);
+    ok = WriteTextFile(piDir + QStringLiteral("/auth.json"),
+                       R"({"alpha":{"type":"api_key","key":"fixture-key"}})") &&
+         ok;
+    ok = WriteTextFile(piDir + QStringLiteral("/settings.json"),
+                       R"({"defaultProvider":"alpha","defaultModel":"a-1"})") &&
+         ok;
+    ok = WriteTextFile(piDir + QStringLiteral("/models-store.json"), "{}") && ok;
+    return ok;
+}
+
+bool WriteOpencodeCacheFixture(const QString &cachePath) {
+    static const char kCache[] = R"({
+  "version": 1,
+  "fetchedAt": "2026-01-01T00:00:00.000Z",
+  "items": [
+    {"provider":"opencode-go","id":"fixture-model","name":"Fixture Model",
+     "contextWindow":128000,"reasoning":false,"hasKey":true,"current":false}
+  ],
+  "routes": {
+    "opencode-go/fixture-model": {
+      "model":"fixture-model",
+      "baseUrl":"https://opencode.invalid/v1",
+      "wire":"anthropic-messages",
+      "auth":"bearer",
+      "credential":"opencode-go",
+      "sessionHeader":true,
+      "headers":["user-agent: thinkingjs/1.0"],
+      "contextWindow":128000
+    }
+  }
+})";
+    return WriteTextFile(cachePath, QByteArray(kCache));
+}
+
+bool WriteOpencodeAuthFixture(const QString &authPath) {
+    static const char kAuth[] =
+        R"({"opencode-go":{"type":"oauth","access":"fixture-access","refresh":"fixture-refresh",)"
+        R"("expires":4102444800000,"email":"fixture@example.com","orgName":"Fixture Org"}})";
+    return WriteTextFile(authPath, QByteArray(kAuth));
 }
 
 QString SessionPath(const QString &root, const QString &id) {
@@ -442,9 +557,11 @@ void ScenarioCommands(const QString &businessEntry) {
         QStringList merged;
         for (const QVariant &c : h.commandLists.back())
             merged << c.toMap().value("name").toString();
-        // 合并面 = 本地五条 ∪ 业务广告（compact/model/fork 已在本地 → 并集仍五条；
-        // 业务回执链路 get_commands → commands 事件 → 合并去重必须打通）。
-        Check(merged.join(',') == "compact,model,fork,rename,export", "commands.merged_dedup");
+        // 合并面 = 本地五条 ∪ 业务广告（compact/model/fork 已在本地 → 去重后补上
+        // login（OpenCode 登录入口广告）；业务回执链路 get_commands → commands 事件
+        // → 合并去重必须打通）。
+        Check(merged.join(',') == "compact,model,fork,rename,export,login",
+              "commands.merged_dedup");
     }
     h.link.close();
     WaitFor([&] { return h.link.activeSessions() == 0; }, 15000);
@@ -624,6 +741,397 @@ void ScenarioModeDiscipline() {
           "effort.invalid_keeps_current_discipline");
 }
 
+// 新场景共用的 env 夹具（全部 STEER_*/OPENCODE_* 作用域守卫，跨用例还原）。
+struct FixtureEnv {
+    ScopedEnv pi{"STEER_PI_AGENT_DIR"};
+    ScopedEnv auth{"STEER_OPENCODE_AUTH_PATH"};
+    ScopedEnv cache{"STEER_OPENCODE_MODELS_CACHE"};
+    ScopedEnv zu{"STEER_ZU_BIN"};
+    ScopedEnv state{"STEER_STATE_ROOT"};
+    ScopedEnv entry{"STEER_THINKING_ENTRY"};
+    ScopedEnv apiKey{"OPENCODE_API_KEY"};
+    ScopedEnv authContent{"OPENCODE_AUTH_CONTENT"};
+    // 端点覆盖：把 opencode 目录/用量端点指向本机不可达端口（连接立即被拒），
+    // 测试完全不出网（不依赖真实 opencode.ai 的网络时延）。
+    ScopedEnv goBase{"STEER_OPENCODE_GO_BASE"};
+    ScopedEnv zenBase{"STEER_OPENCODE_ZEN_BASE"};
+
+    void apply(const QString &piDir, const QString &authPath, const QString &cachePath,
+               const QString &zuPath, const QString &stateRoot) {
+        pi.set(piDir);
+        auth.set(authPath);
+        cache.set(cachePath);
+        zu.set(zuPath);
+        state.set(stateRoot);
+        entry.unset();  // 缺省业务入口 business/agent.js
+        apiKey.unset();
+        authContent.unset();
+        localEndpoints();
+    }
+
+    // 本机不可达端点（curl 连接被拒 → 业务 refresh 快速失败，不走外网）。
+    void localEndpoints() {
+        goBase.set(QStringLiteral("http://127.0.0.1:1/inference/go"));
+        zenBase.set(QStringLiteral("http://127.0.0.1:1/zen"));
+    }
+};
+
+bool ModelsHaveItem(const QList<QVariantMap> &events, const QString &source,
+                    const std::function<bool(const QVariantMap &)> &match) {
+    for (const QVariantMap &e : events) {
+        if (e.value("source").toString() != source) continue;
+        if (!e.value("ok").toBool()) continue;
+        for (const QVariant &v : e.value("items").toList())
+            if (match(v.toMap())) return true;
+    }
+    return false;
+}
+
+void DumpModelsEvents(const QList<QVariantMap> &events, const char *tag) {
+    std::printf("  models[%s]:", tag);
+    for (const QVariantMap &e : events)
+        std::printf(" {source=%s ok=%d error=%s items=%d}",
+                    e.value("source").toString().toUtf8().constData(),
+                    e.value("ok").toBool() ? 1 : 0,
+                    e.value("error").toString().toUtf8().constData(),
+                    static_cast<int>(e.value("items").toList().size()));
+    std::printf("\n");
+}
+
+// JS 字符串字面量（经 JSON 编码，含引号/特殊字符转义）。
+QString JsStringLiteral(const QString &value) {
+    const QByteArray arr = QJsonDocument(QJsonArray{value}).toJson(QJsonDocument::Compact);
+    return QString::fromUtf8(arr.mid(1, arr.size() - 2));
+}
+
+// ⑫ 宿主 config 键注入 + 授予文件 ro/rw 探针（临时 JS 入口，确定性零网络）：
+// 四个路径键 + 非空 env 凭证键注入完整、旧 piModelsJson/piAuthJson/piSettingsJson
+// 注入退役；engine:granted 下 opencode auth/cache 授予 rw 可写；pi 配置四文件授予 ro
+// 直读、写入被拒；engine:fs 不因授予而放行 opencode 凭证路径、也不读 Pi 配置目录
+//（写保护根不再并入读族放行——独立能力面）。
+void ScenarioGrantedProbe() {
+    QTemporaryDir tmp;
+    const QString root = tmp.path();
+    const QString piDir = root + QStringLiteral("/pi-agent");
+    const QString authPath = root + QStringLiteral("/opencode/auth.json");
+    const QString cachePath = root + QStringLiteral("/opencode/opencode-models.json");
+    const QString zuPath = root + QStringLiteral("/bin/zu");
+    const QString stateRoot = root + QStringLiteral("/state");
+    const QString entryPath = root + QStringLiteral("/probe.js");
+    const QString ws = root + QStringLiteral("/workspace");
+    const QString apiKeyValue = QStringLiteral("fixture-api-key");
+    const QString authContentValue =
+        QStringLiteral(R"({"opencode":{"type":"api","key":"fixture-key"}})");
+    FixtureEnv env;
+    env.apply(piDir, authPath, cachePath, zuPath, stateRoot);
+    env.entry.set(entryPath);
+    env.apiKey.set(apiKeyValue);
+    env.authContent.set(authContentValue);
+    Check(WriteTextFile(piDir + QStringLiteral("/models.json"), "pi-fixture"),
+          "granted_probe.pi_fixture_written");
+    Check(WriteZuFixture(zuPath), "granted_probe.zu_fixture_written");
+    Check(QDir().mkpath(QFileInfo(authPath).absolutePath()), "granted_probe.opencode_dir");
+    Check(QDir().mkpath(ws), "granted_probe.workspace");
+
+    static const char kProbe[] = R"JS(import { emit, exit } from "engine:runtime";
+import { read, write } from "engine:granted";
+import { read_file } from "engine:fs";
+import { onCommand } from "engine:host";
+const cfg = globalThis.__config || {};
+const out = {
+  cfgAuth: cfg.opencodeAuthPath || "",
+  cfgCache: cfg.opencodeModelsCachePath || "",
+  cfgPiDir: cfg.piAgentDir || "",
+  cfgZu: cfg.zuBinaryPath || "",
+  apiKeyInjected: cfg.opencodeApiKey === __API_KEY__,
+  authContentInjected: cfg.opencodeAuthContent === __AUTH_CONTENT__,
+  legacyAbsent: cfg.piModelsJson === undefined && cfg.piAuthJson === undefined && cfg.piSettingsJson === undefined,
+  cacheWrite: false,
+  authWrite: false,
+  piWrite: false,
+  storeWrite: false,
+  fsGrantDenied: false,
+  fsPiReadDenied: false,
+};
+try { write(cfg.opencodeModelsCachePath, "probe-cache"); out.cacheWrite = true; } catch (e) { out.cacheWriteError = String(e); }
+try { write(cfg.opencodeAuthPath, "probe-auth"); out.authWrite = true; } catch (e) { out.authWriteError = String(e); }
+try { out.piRead = read(cfg.piAgentDir + "/models.json"); } catch (e) { out.piReadError = String(e); }
+try { write(cfg.piAgentDir + "/models.json", "hacked"); out.piWrite = true; } catch (e) { out.piWriteError = String(e); }
+try { write(cfg.piAgentDir + "/models-store.json", "hacked"); out.storeWrite = true; } catch (e) { out.storeWriteError = String(e); }
+try { read_file(cfg.opencodeAuthPath); } catch (e) { out.fsGrantDenied = true; }
+try { read_file(cfg.piAgentDir + "/models.json"); } catch (e) { out.fsPiReadDenied = true; }
+emit("granted_probe", out);
+let closeResolve = () => {};
+const closed = new Promise((res) => { closeResolve = res; });
+onCommand((json) => { const cmd = JSON.parse(json); if (cmd.cmd === "close") closeResolve(); });
+await closed;
+exit(0);
+)JS";
+    const QString probeJs =
+        QString::fromUtf8(QByteArray(kProbe))
+            .replace(QStringLiteral("__API_KEY__"), JsStringLiteral(apiKeyValue))
+            .replace(QStringLiteral("__AUTH_CONTENT__"), JsStringLiteral(authContentValue));
+    Check(WriteTextFile(entryPath, probeJs.toUtf8()), "granted_probe.entry_written");
+
+    LinkHarness h;
+    QVariantMap probe;
+    QObject::connect(&h.link, &ThinkingLink::sessionEvent, &h,
+                     [&probe](const QString &type, const QVariant &payload) {
+                         if (type == QLatin1String("granted_probe")) probe = payload.toMap();
+                     });
+    h.link.open(QString(), ws);
+    Check(WaitFor([&] { return !probe.isEmpty(); }, 15000), "granted_probe.event_arrived");
+    Check(probe.value("cfgAuth").toString() == authPath, "granted_probe.config_auth_path");
+    Check(probe.value("cfgCache").toString() == cachePath, "granted_probe.config_cache_path");
+    Check(probe.value("cfgPiDir").toString() == piDir, "granted_probe.config_pi_dir");
+    Check(probe.value("cfgZu").toString() == zuPath, "granted_probe.config_zu_path");
+    Check(probe.value("apiKeyInjected").toBool(), "granted_probe.config_api_key");
+    Check(probe.value("authContentInjected").toBool(), "granted_probe.config_auth_content");
+    Check(probe.value("legacyAbsent").toBool(), "granted_probe.legacy_pi_keys_retired");
+    Check(probe.value("cacheWrite").toBool(), "granted_probe.rw_cache_write_ok");
+    Check(probe.value("authWrite").toBool(), "granted_probe.rw_auth_write_ok");
+    Check(probe.value("piRead").toString() == QStringLiteral("pi-fixture"),
+          "granted_probe.ro_pi_read_ok");
+    Check(!probe.value("piWrite").toBool(), "granted_probe.ro_pi_write_denied");
+    Check(!probe.value("storeWrite").toBool(), "granted_probe.ro_nonexistent_store_write_denied");
+    Check(probe.value("fsGrantDenied").toBool(), "granted_probe.fs_does_not_open_granted");
+    Check(probe.value("fsPiReadDenied").toBool(), "granted_probe.fs_does_not_open_pi_dir");
+    Check(FileBytes(cachePath) == QByteArray("probe-cache"), "granted_probe.rw_cache_file_content");
+    Check(FileBytes(authPath) == QByteArray("probe-auth"), "granted_probe.rw_auth_file_content");
+    Check(FileBytes(piDir + QStringLiteral("/models.json")) == QByteArray("pi-fixture"),
+          "granted_probe.ro_pi_file_untouched");
+    Check(!QFile::exists(piDir + QStringLiteral("/models-store.json")),
+          "granted_probe.ro_store_not_created");
+    h.link.close();
+    Check(WaitFor([&] { return h.link.activeSessions() == 0; }, 15000), "granted_probe.closed");
+}
+
+// ⑬ 模型清单 fixture 驱动（业务 get_models 链路）：thinking 源读 opencode cache
+// 快照；pi 源走 zu fixtures（NDJSON 模型帧，api 过滤）；usage 命令事件回流。
+void ScenarioModelsFixture(const QString &businessEntry) {
+    QTemporaryDir tmp;
+    const QString root = tmp.path();
+    const QString piDir = root + QStringLiteral("/pi-agent");
+    const QString authPath = root + QStringLiteral("/opencode/auth.json");
+    const QString cachePath = root + QStringLiteral("/opencode/opencode-models.json");
+    const QString zuPath = root + QStringLiteral("/bin/zu");
+    const QString stateRoot = root + QStringLiteral("/state");
+    const QString ws = root + QStringLiteral("/workspace");
+    FixtureEnv env;
+    env.apply(piDir, authPath, cachePath, zuPath, stateRoot);
+    Check(WritePiFixture(piDir), "models_fixture.pi_written");
+    Check(WriteOpencodeCacheFixture(cachePath), "models_fixture.cache_written");
+    Check(WriteOpencodeAuthFixture(authPath), "models_fixture.auth_written");
+    Check(WriteZuFixture(zuPath), "models_fixture.zu_written");
+    Check(QDir().mkpath(ws), "models_fixture.workspace");
+    Check(QFile::exists(businessEntry), "models_fixture.business_entry_exists");
+
+    LinkHarness h;
+    QList<QVariantMap> modelsEvents;
+    bool usageEvent = false;
+    QObject::connect(&h.link, &ThinkingLink::sessionEvent, &h,
+                     [&](const QString &type, const QVariant &payload) {
+                         if (type == QLatin1String("models")) modelsEvents.append(payload.toMap());
+                         if (type == QLatin1String("opencode_usage")) usageEvent = true;
+                     });
+    h.link.open(QString(), ws);
+    h.link.requestModelsFor(QStringLiteral("thinking"));
+    Check(WaitFor(
+              [&] {
+                  return ModelsHaveItem(
+                      modelsEvents, QStringLiteral("thinking"), [](const QVariantMap &m) {
+                          return m.value("provider").toString() == QLatin1String("opencode-go") &&
+                                 m.value("id").toString() == QLatin1String("fixture-model");
+                      });
+              },
+              15000),
+          "models_fixture.thinking_source_items");
+    if (modelsEvents.isEmpty()) DumpModelsEvents(modelsEvents, "after_thinking");
+
+    h.link.requestModelsFor(QStringLiteral("pi"));
+    Check(WaitFor(
+              [&] {
+                  return ModelsHaveItem(modelsEvents, QStringLiteral("pi"),
+                                        [](const QVariantMap &m) {
+                                            return m.value("provider").toString() ==
+                                                       QLatin1String("alpha") &&
+                                                   m.value("id").toString() == QLatin1String("a-1");
+                                        }) &&
+                         !ModelsHaveItem(
+                             modelsEvents, QStringLiteral("pi"), [](const QVariantMap &m) {
+                                 return m.value("provider").toString() == QLatin1String("beta") ||
+                                        m.value("id").toString() == QLatin1String("b-1");
+                             });
+              },
+              15000),
+          "models_fixture.pi_source_items_filtered");
+    if (!ModelsHaveItem(modelsEvents, QStringLiteral("pi"),
+                        [](const QVariantMap &) { return true; }))
+        DumpModelsEvents(modelsEvents, "after_pi");
+
+    h.link.requestUsage();
+    Check(WaitFor([&] { return usageEvent; }, 10000), "models_fixture.usage_event");
+    h.link.close();
+    Check(WaitFor([&] { return h.link.activeSessions() == 0; }, 15000), "models_fixture.closed");
+}
+
+// ⑭ 授予生效（业务视角）：登录表单读 auth.json（rw 授予）；get_models thinking 源
+// 读 cache（rw 授予）；pi 源读 pi 配置/zu（ro 授予）出 items。
+void ScenarioGrantedBusinessRead(const QString &businessEntry) {
+    QTemporaryDir tmp;
+    const QString root = tmp.path();
+    const QString piDir = root + QStringLiteral("/pi-agent");
+    const QString authPath = root + QStringLiteral("/opencode/auth.json");
+    const QString cachePath = root + QStringLiteral("/opencode/opencode-models.json");
+    const QString zuPath = root + QStringLiteral("/bin/zu");
+    const QString stateRoot = root + QStringLiteral("/state");
+    const QString ws = root + QStringLiteral("/workspace");
+    FixtureEnv env;
+    env.apply(piDir, authPath, cachePath, zuPath, stateRoot);
+    Check(WritePiFixture(piDir), "granted_business.pi_written");
+    Check(WriteOpencodeCacheFixture(cachePath), "granted_business.cache_written");
+    Check(WriteOpencodeAuthFixture(authPath), "granted_business.auth_written");
+    Check(WriteZuFixture(zuPath), "granted_business.zu_written");
+    Check(QDir().mkpath(ws), "granted_business.workspace");
+    Check(QFile::exists(businessEntry), "granted_business.business_entry_exists");
+
+    LinkHarness h;
+    QList<QVariantMap> loginEvents;
+    QList<QVariantMap> modelsEvents;
+    QObject::connect(&h.link, &ThinkingLink::sessionEvent, &h,
+                     [&](const QString &type, const QVariant &payload) {
+                         if (type == QLatin1String("login")) loginEvents.append(payload.toMap());
+                         if (type == QLatin1String("models")) modelsEvents.append(payload.toMap());
+                     });
+    h.link.open(QString(), ws);
+    h.link.requestLogin();
+    Check(WaitFor([&] { return !loginEvents.isEmpty(); }, 10000),
+          "granted_business.login_form_event");
+    bool authFileRead = false;
+    for (const QVariantMap &ev : loginEvents) {
+        if (ev.value("state").toString() != QLatin1String("form")) continue;
+        for (const QVariant &p : ev.value("providers").toList()) {
+            const QVariantMap m = p.toMap();
+            if (m.value("id").toString() == QLatin1String("opencode-go") &&
+                m.value("authed").toBool() &&
+                m.value("email").toString() == QLatin1String("fixture@example.com")) {
+                authFileRead = true;
+            }
+        }
+    }
+    Check(authFileRead, "granted_business.auth_file_read_rw");
+
+    h.link.requestModelsFor(QStringLiteral("thinking"));
+    Check(WaitFor(
+              [&] {
+                  return ModelsHaveItem(
+                      modelsEvents, QStringLiteral("thinking"), [](const QVariantMap &m) {
+                          return m.value("provider").toString() == QLatin1String("opencode-go") &&
+                                 m.value("id").toString() == QLatin1String("fixture-model");
+                      });
+              },
+              15000),
+          "granted_business.cache_file_read_rw");
+
+    h.link.requestModelsFor(QStringLiteral("pi"));
+    Check(WaitFor(
+              [&] {
+                  return ModelsHaveItem(modelsEvents, QStringLiteral("pi"),
+                                        [](const QVariantMap &m) {
+                                            return m.value("provider").toString() ==
+                                                       QLatin1String("alpha") &&
+                                                   m.value("id").toString() == QLatin1String("a-1");
+                                        }) &&
+                         !ModelsHaveItem(
+                             modelsEvents, QStringLiteral("pi"), [](const QVariantMap &m) {
+                                 return m.value("provider").toString() == QLatin1String("beta") ||
+                                        m.value("id").toString() == QLatin1String("b-1");
+                             });
+              },
+              15000),
+          "granted_business.pi_models_read_ro");
+    if (!ModelsHaveItem(modelsEvents, QStringLiteral("pi"),
+                        [](const QVariantMap &) { return true; }))
+        DumpModelsEvents(modelsEvents, "granted_business_pi");
+
+    h.link.close();
+    Check(WaitFor([&] { return h.link.activeSessions() == 0; }, 15000), "granted_business.closed");
+}
+
+// ⑮ `/login` 本地命令拦截：sendUser / sendWithMode 均改发 login 命令（业务回
+// login.state=form），不落 user 行、不产生 turn/message 事件。
+void ScenarioLoginIntercept(const QString &businessEntry) {
+    QTemporaryDir tmp;
+    const QString root = tmp.path();
+    const QString piDir = root + QStringLiteral("/pi-agent");
+    const QString authPath = root + QStringLiteral("/opencode/auth.json");
+    const QString cachePath = root + QStringLiteral("/opencode/opencode-models.json");
+    const QString zuPath = root + QStringLiteral("/bin/zu");
+    const QString stateRoot = root + QStringLiteral("/state");
+    const QString ws = root + QStringLiteral("/workspace");
+    FixtureEnv env;
+    env.apply(piDir, authPath, cachePath, zuPath, stateRoot);
+    Check(WriteTextFile(authPath, "{}"), "login_intercept.auth_written");
+    Check(WriteZuFixture(zuPath), "login_intercept.zu_written");
+    Check(QDir().mkpath(ws), "login_intercept.workspace");
+    Check(QFile::exists(businessEntry), "login_intercept.business_entry_exists");
+
+    LinkHarness h;
+    QList<QVariantMap> loginEvents;
+    QStringList types;  // 发送后出现的事件类型
+    QObject::connect(&h.link, &ThinkingLink::sessionEvent, &h,
+                     [&](const QString &type, const QVariant &payload) {
+                         types.append(type);
+                         if (type == QLatin1String("login")) loginEvents.append(payload.toMap());
+                     });
+    h.link.open(QString(), ws);
+    const QString sid = h.sessionId;
+    Settle(300);  // 启动事件落定后再取基线
+    types.clear();
+    loginEvents.clear();
+
+    h.link.sendUser(QStringLiteral("/login"), QVariant());
+    Check(WaitFor(
+              [&] {
+                  return !loginEvents.isEmpty() &&
+                         loginEvents.back().value("state").toString() == QLatin1String("form");
+              },
+              15000),
+          "login_intercept.send_user_login_event");
+    Settle(300);
+    bool noTurn = true;
+    for (const QString &t : types) {
+        if (t == "user" || t == "agent_start" || t == "turn_start" || t == "message_start" ||
+            t == "message_update" || t == "message_end" || t == "agent_end")
+            noTurn = false;
+    }
+    Check(noTurn, "login_intercept.send_user_no_turn_events");
+    Check(JsonlLines(SessionPath(ws, sid)).isEmpty(), "login_intercept.send_user_no_user_row");
+
+    const int before = static_cast<int>(loginEvents.size());
+    types.clear();
+    h.link.sendWithMode(QStringLiteral("  /login  "), QStringLiteral("queue"),
+                        QVariant::fromValue(QVariantList{}));
+    Check(WaitFor(
+              [&] {
+                  return loginEvents.size() > before &&
+                         loginEvents.back().value("state").toString() == QLatin1String("form");
+              },
+              15000),
+          "login_intercept.send_with_mode_login_event");
+    Settle(300);
+    bool noTurnMode = true;
+    for (const QString &t : types) {
+        if (t == "user" || t == "agent_start" || t == "turn_start" || t == "message_start" ||
+            t == "message_update" || t == "message_end" || t == "agent_end")
+            noTurnMode = false;
+    }
+    Check(noTurnMode, "login_intercept.send_with_mode_no_turn_events");
+    Check(JsonlLines(SessionPath(ws, sid)).isEmpty(), "login_intercept.send_with_mode_no_user_row");
+    h.link.close();
+    Check(WaitFor([&] { return h.link.activeSessions() == 0; }, 15000), "login_intercept.closed");
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -686,20 +1194,17 @@ int main(int argc, char **argv) {
     // ⑪ 三档纪律统一（N-6）：approval/access/effort 非法严格 return + 同值幂等。
     ScenarioModeDiscipline();
 
-    // ⑨ 真实 Pi 配置读面（守卫：本机存在 ~/.pi/agent/models.json 才跑；只读）。
-    //    真机缺陷收口断言：requestModels 经 read-only 围栏真读非空清单。
-    {
-        const QString realModels = QDir::homePath() + QStringLiteral("/.pi/agent/models.json");
-        if (QFile::exists(realModels)) {
-            LinkHarness h;
-            h.link.requestModels();
-            Check(WaitFor([&] { return !h.modelLists.isEmpty(); }, 5000), "real_pi_models.ready");
-            Check(!h.modelLists.isEmpty() && !h.modelLists.front().isEmpty(),
-                  "real_pi_models.nonempty");
-        } else {
-            std::printf("SKIP real_pi_models (no ~/.pi/agent/models.json)\n");
-        }
-    }
+    // ⑫ 宿主 config 键注入 + 授予文件 ro/rw 探针（确定性临时 JS 入口）。
+    ScenarioGrantedProbe();
+
+    // ⑬ 模型清单 fixture 驱动（thinking cache + pi/zu NDJSON + usage）。
+    ScenarioModelsFixture(businessEntry);
+
+    // ⑭ 授予生效（业务视角：auth/cache rw 读 + pi ro 读）。
+    ScenarioGrantedBusinessRead(businessEntry);
+
+    // ⑮ `/login` 本地命令拦截（login 事件 + 不产生 user 行/turn）。
+    ScenarioLoginIntercept(businessEntry);
 
     std::printf("\n%s (%d failure%s)\n", g_fail == 0 ? "ALL PASS" : "FAILED", g_fail,
                 g_fail == 1 ? "" : "s");

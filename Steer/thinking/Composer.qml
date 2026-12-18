@@ -32,8 +32,8 @@ import "editor"
 // 折叠优先级（原型 data-composer-collapse-priority 语义，窄宽自右向左收）：
 //   模型钮标签先 elide（唯一可缩件，Layout.minimumWidth 56 吸收缺额至 icon+▾
 //   下限）→ effort 转 icon+值（「推理力度」前缀隐藏）→ 模式组收 StyledMenu
-//   单钮 → 单钮 icon-only → 访问钮 icon-only → micro（effort/模型 icon-only，
-//   I-206 极窄地板再降一档）→ 仍不够工具条 clip 兜底 → 发送钮永不截断
+//   单钮 → 单钮 icon-only → 访问钮/上下文用量钮 icon-only → micro（effort/模型
+//   icon-only，I-206 极窄地板再降一档）→ 仍不够工具条 clip 兜底 → 发送钮永不截断
 //  （Layout minimum=maximum=32）。级判全读布局外层 colLayout.width（读
 //  toolbar.width 已实证成环）；阈值全按自然宽（implicitWidth，内容驱动）推，
 //  与赋宽解耦无环；字体/locale 变化自动跟随。
@@ -69,9 +69,24 @@ Rectangle {
     property bool busy: false
     // 发送模式（busy 态）：打断 / 引导 / 排队，默认排队；发送后归位默认
     property string sendMode: "queue"
-    // 模型清单镜像（requestModels/modelsReady 装填；current 取清单 current 标记项）
+    // 模型清单镜像（models 事件按 source 装填；current 取清单 current 标记项）
+    property list<var> thinkingModels: []
     property list<var> piModels: []
+    // 模型来源（ModelPicker 当前展示源：thinking | pi）
+    property string modelSource: "thinking"
+    // 当前模型路由键（"provider/modelId"；旧名 piCurrent 保留兼容 bench 注入面）
     property string piCurrent: ""
+    // 用户是否手动切换过来源（models 事件 current 项自动跟随 source 时的守卫）
+    property bool _sourcePinned: false
+    // 用量数据面（ThinkingSheet 捕获事件后以标量/JSON 串传入，避免 property var）
+    property bool hasContextUsage: false
+    property real contextUsed: 0
+    property real contextWindowTokens: 0
+    property string contextModel: ""
+    property string goUsageJson: ""
+    property string goUsageError: ""
+    // 用量气泡开态
+    property bool usageBubbleOpen: false
     // 模型面板开态（inline 面板，Esc/选中/再点触发钮关闭）
     property bool modelPickerOpen: false
 
@@ -119,14 +134,40 @@ Rectangle {
     // 可发送（原型 hasDraft：文本非空或带批注；发送钮 disabled 态同源）
     readonly property bool hasDraft: input.text.trim() !== "" || activeQuotes.length > 0
 
-    // 模型展示名（piCurrent 路由键反查清单；缺省给中性文案）
+    // 模型展示名（当前源 current 项优先；跨源兜底；缺省「模型」）
     readonly property string currentModelName: {
-        for (let i = 0; i < piModels.length; i++) {
-            const m = piModels[i]
-            if (piCurrent === (m.provider + "/" + m.id))
+        const sourceItems = root.modelSource === "pi" ? root.piModels : root.thinkingModels
+        for (let i = 0; i < sourceItems.length; i++) {
+            const m = sourceItems[i]
+            if (m.current === true)
                 return String(m.name || m.id)
         }
-        return piCurrent !== "" ? piCurrent : qsTr("模型")
+        for (let j = 0; j < sourceItems.length; j++) {
+            const m2 = sourceItems[j]
+            if (root.piCurrent === (m2.provider + "/" + m2.id))
+                return String(m2.name || m2.id)
+        }
+        const other = root.modelSource === "pi" ? root.thinkingModels : root.piModels
+        for (let k = 0; k < other.length; k++) {
+            const m3 = other[k]
+            if (m3.current === true || root.piCurrent === (m3.provider + "/" + m3.id))
+                return String(m3.name || m3.id)
+        }
+        return root.piCurrent !== "" ? root.piCurrent : qsTr("模型")
+    }
+    // 当前模型 provider（路由键前缀；Go 用量段开关判定用）
+    readonly property string currentModelProvider: {
+        const key = root.piCurrent
+        const slash = key.indexOf("/")
+        if (slash > 0)
+            return key.substring(0, slash)
+        const sourceItems = root.modelSource === "pi" ? root.piModels : root.thinkingModels
+        for (let i = 0; i < sourceItems.length; i++) {
+            const m = sourceItems[i]
+            if (m.current === true)
+                return String(m.provider || "")
+        }
+        return ""
     }
 
     // ---- 工具条折叠（U3 收拢级；自然宽快照：metrics/implicitWidth 内容驱动）----
@@ -146,6 +187,10 @@ Rectangle {
         ? root.modelIconOnlyNat : Math.max(root.modelNatConst, root.modelMinNat)
     readonly property real accessIconNat: accessIconMetrics.advanceWidth
         + root.caretBox + 21 // 内衬 16 + 缝 5
+    // 上下文用量钮自然宽（完整/icon-only）：icon + 缝 4 + 标签 + 内衬 16
+    readonly property real usageNatConst: usageIconMetrics.advanceWidth
+        + 4 + usageLabelMetrics.advanceWidth + 16
+    readonly property real usageIconNat: usageIconMetrics.advanceWidth + 16
     // 发送模式组三态自然宽：全组（三钮）/ 菜单单钮带标签 / 菜单单钮 icon
     readonly property real modeRowNat: sendModeRow.implicitWidth
     readonly property string sendModeLabel: {
@@ -172,9 +217,9 @@ Rectangle {
         : (root.levelModeMenu ? modeMenuBtn.implicitWidth : sendModeRow.implicitWidth)
     // busy 簇阈值常量（全组宽，无 flag 反馈；菜单单钮级阈值用其 metrics 常量）
     readonly property real busyNatConst: root.modeRowNat
-    // 缝隙常量：busy 6 项 5 缝 / idle 5 项 4 缝 × spacing 4（提示行不入式，
+    // 缝隙常量：busy 7 项 6 缝 / idle 6 项 5 缝 × spacing 4（提示行不入式，
     // 阈值差半缝为安全余量；hintShown 与本常量无引用环）
-    readonly property real toolbarGaps: root.busy ? 20 : 16
+    readonly property real toolbarGaps: root.busy ? 24 : 20
     // effort 三态自然宽（文本 TextMetrics 测 + icon 固定 Glyph 盒；态间公式同源无回摆）
     readonly property real effortCompactNat: root.effortIconBox
         + effortValueMetrics.advanceWidth + root.caretBox + 10
@@ -184,27 +229,27 @@ Rectangle {
         + root.caretBox + 10
     // 级判（U3 三级 + micro 地板）：全项自然宽 + 缝 + 8px 余量容不下即降级；
     // 各级阈值以「上一级的项宽」计（降级态逐级替换对应项），无自引用环
-    // 级判阈值输入一律常量（accessNatConst/modelNatConst/modeRowNat/三态 effort
-    // metrics）——不引 effort/访问钮隐宽与 modelLayoutW/busyNat 等隐宽反馈值，
-    // 否则经子件 visible 级联回环（Composer.qml:177 Binding loop 实证）
+    // 级判阈值输入一律常量（accessNatConst/usageNatConst/modelNatConst/modeRowNat/
+    // 三态 effort metrics）——不引 effort/访问钮/用量钮隐宽与 modelLayoutW/busyNat
+    // 等隐宽反馈值，否则经子件 visible 级联回环（Composer.qml:177 Binding loop 实证）
     readonly property bool effortCompact:
-        colLayout.width < accessNatConst + effortFullNat + modelLayoutConst + sendNat
-            + busyNatConst + toolbarGaps + 8
+        colLayout.width < accessNatConst + usageNatConst + effortFullNat + modelLayoutConst
+            + sendNat + busyNatConst + toolbarGaps + 8
     readonly property bool levelModeMenu:
-        colLayout.width < accessNatConst + modeRowNat + effortFullNat + modelLayoutConst
-            + sendNat + toolbarGaps + 8
+        colLayout.width < accessNatConst + usageNatConst + modeRowNat + effortFullNat
+            + modelLayoutConst + sendNat + toolbarGaps + 8
     readonly property bool levelModeIcon:
-        colLayout.width < accessNatConst + modeMenuBtnNat + effortCompactNat + modelLayoutConst
-            + sendNat + toolbarGaps + 8
+        colLayout.width < accessNatConst + usageNatConst + modeMenuBtnNat + effortCompactNat
+            + modelLayoutConst + sendNat + toolbarGaps + 8
     readonly property bool levelAccessIcon:
-        colLayout.width < accessIconNat + modeMenuBtnIconNat + effortCompactNat + modelLayoutConst
-            + sendNat + toolbarGaps + 8
+        colLayout.width < accessIconNat + usageIconNat + modeMenuBtnIconNat + effortCompactNat
+            + modelLayoutConst + sendNat + toolbarGaps + 8
     // I-206 极窄再降一档：effort/模型都转 icon-only；低于 micro 阈值的自然宽
     // 再切工具条 clip 兜底（溢出收容在行内；浮层越卡顶可见，不受裁）
     readonly property bool levelMicro:
-        colLayout.width < accessIconNat + modeMenuBtnIconNat + effortIconOnlyNat
+        colLayout.width < accessIconNat + usageIconNat + modeMenuBtnIconNat + effortIconOnlyNat
             + modelIconOnlyNat + sendNat + toolbarGaps + 8
-    readonly property real microFloor: accessIconNat + modeMenuBtnIconNat
+    readonly property real microFloor: accessIconNat + usageIconNat + modeMenuBtnIconNat
         + effortIconOnlyNat + modelIconOnlyNat + sendNat + toolbarGaps
     // 模型钮吸收下限：icon + ▾ + 内衬 + 省略号余量
     readonly property real modelMinNat: 56
@@ -214,8 +259,8 @@ Rectangle {
     // 常量只用于降级开关，无 flag 反馈环——effortBtn.implicitWidth 随
     // effortCompact 翻转，回读即环，故级判不可用 effort 钮隐宽）
     readonly property bool hintShown:
-        colLayout.width - (accessBtn.implicitWidth + effortBtn.implicitWidth
-            + modelLayoutW + sendNat + busyNat + toolbarGaps)
+        colLayout.width - (accessBtn.implicitWidth + usageBtn.implicitWidth
+            + effortBtn.implicitWidth + modelLayoutW + sendNat + busyNat + toolbarGaps)
         >= hintMetrics.advanceWidth + 16 // 运行时布局真相（阈值修常量后链收敛）
 
     // 验收面（bench/截图驱动用）：输入框与 suggest 弹层句柄；
@@ -239,8 +284,7 @@ Rectangle {
     // z=49/50/60 越界浮层——suggest drop-up/模型面板悬于卡顶之上）。根卡
     // 恒不 clip，浮层越界可见；工具条是极窄唯一溢出源，就地裁剪等效收容
     Component.onCompleted: {
-        if (opLink !== null)
-            opLink.requestModels()
+        root.requestModels()
     }
 
     // 键位提示宽测（10px 字号；hintShown 阈值用）
@@ -296,30 +340,66 @@ Rectangle {
         font.pixelSize: Theme.uiSm
         text: "⇥"
     }
+    TextMetrics {
+        id: usageIconMetrics
+        font.pixelSize: Theme.uiLg
+        text: "◔"
+    }
+    TextMetrics {
+        id: usageLabelMetrics
+        font.pixelSize: Theme.uiLg
+        text: qsTr("上下文")
+    }
 
-    // 模型清单装填 + model_switched/model_source 事件回流重取（自 ThinkingSheet 迁入；
-    // target 守卫：bench 无单例时 Connections 空挂不报错）
+    // 模型清单装填 + model_switched/model_source 事件回流重取：订阅 ThinkingPort.event
+    // （real 模式由 ThinkingPort 转发 ThinkingLink.sessionEvent；mock 模式发夹具事件）；
+    // opLink 仍只用于方法调用（requestModelsFor/requestUsage/setModel/...）。
+    // onEvent 在基线已是长函数（门禁口径：已有长函数内扩充不增加值）。
     Connections {
-        target: root.opLink
+        target: ThinkingPort
 
-        function onModelsReady(list) {
-            // C++ QVariantList 经信号进 QML 是 Sequence 非真 Array（Array.isArray
-            // 为 false；ShellStore.adoptLayout asArray 同款先例），按鸭子类型复制
-            root.piModels = Array.isArray(list) ? list : Array.from(list)
-            let cur = ""
-            for (let i = 0; i < root.piModels.length; i++) {
-                const m = root.piModels[i]
-                if (m.current) {
-                    cur = m.provider + "/" + m.id
-                    break
-                }
-            }
-            root.piCurrent = cur
-        }
         function onEvent(type, payload) {
-            if (type === "model_switched" || type === "model_source")
-                root.opLink.requestModels()
-            else if (type === "effort_changed") {
+            const p = payload !== null && payload !== undefined ? payload : {}
+            if (type === "models") {
+                const source = String(p.source || "thinking")
+                const raw = p.items !== undefined && p.items !== null ? p.items : []
+                // C++ QVariantList 经信号进 QML 是 Sequence 非真 Array（Array.isArray
+                // 为 false；ShellStore.adoptLayout asArray 同款先例），按鸭子类型复制
+                const items = Array.isArray(raw) ? raw : Array.from(raw)
+                if (source === "pi")
+                    root.piModels = items
+                else if (source === "thinking")
+                    root.thinkingModels = items
+                let currentKey = ""
+                for (let i = 0; i < items.length; i++) {
+                    const m = items[i]
+                    if (m.current === true) {
+                        currentKey = String(m.provider || "") + "/" + String(m.id || "")
+                        break
+                    }
+                }
+                if (currentKey !== "") {
+                    root.piCurrent = currentKey
+                    // 某源有 current 项且用户未手动切源 → modelSource 跟随
+                    if (!root._sourcePinned && (source === "pi" || source === "thinking"))
+                        root.modelSource = source
+                }
+            } else if (type === "model_switched") {
+                const to = p.to !== undefined && p.to !== null ? String(p.to) : ""
+                if (to !== "") {
+                    root.piCurrent = to
+                    // router 键前缀：opencode-go/ 或 opencode/ → thinking，否则 pi
+                    const isThinking = to.indexOf("opencode-go/") === 0
+                        || to.indexOf("opencode/") === 0
+                    root.modelSource = isThinking ? "thinking" : "pi"
+                    root._sourcePinned = false
+                }
+                root.requestModels()
+            } else if (type === "model_source") {
+                // Pi 模型源引导完成 → 再请求 pi 源刷新
+                if (root.opLink !== null && typeof root.opLink.requestModelsFor === "function")
+                    root.opLink.requestModelsFor("pi")
+            } else if (type === "effort_changed") {
                 // effort_changed 回流（dispatch set_effort → 事件）：opLink 有运维面
                 // 时属性已即时更新（绑定自会收敛），只补本地镜像（bench 无面驱动面）
                 const lv = payload !== null && payload !== undefined ? String(payload.effort || "off") : "off"
@@ -506,6 +586,49 @@ Rectangle {
                 // 键盘同一路径
                 Accessible.onPressAction: root.openAccessMenu()
                 onClicked: root.openAccessMenu()
+            }
+
+            // 上下文用量触发钮（用量气泡入口）：窄宽收 icon-only（与访问钮同档）
+            Button {
+                id: usageBtn
+                objectName: "contextUsageButton"
+                opacity: usageBtn.down ? 0.7 : 1
+                implicitHeight: 28
+                implicitWidth: (usageLabel.visible
+                    ? usageGlyph.implicitWidth + 4 + usageLabel.implicitWidth
+                    : usageGlyph.implicitWidth) + 16
+                leftPadding: 8
+                rightPadding: 8
+                hoverEnabled: true
+                background: Rectangle {
+                    radius: Theme.radiusControl
+                    color: usageBtn.hovered || root.usageBubbleOpen ? Theme.hover : Theme.hoverOff
+                    border.width: root.usageBubbleOpen ? 1 : 0
+                    border.color: Theme.borderColor
+                }
+                contentItem: Row {
+                    spacing: Theme.space2
+                    Text {
+                        id: usageGlyph
+                        text: "◔"
+                        font.pixelSize: Theme.uiLg
+                        color: Theme.mutedForeground
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+                    Text {
+                        id: usageLabel
+                        visible: !root.levelAccessIcon
+                        text: qsTr("上下文")
+                        font.pixelSize: Theme.uiLg
+                        color: Theme.mutedForeground
+                        textFormat: Text.PlainText
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+                }
+                Accessible.role: Accessible.Button
+                Accessible.name: qsTr("上下文用量")
+                Accessible.onPressAction: root.toggleUsageBubble()
+                onClicked: root.toggleUsageBubble()
             }
 
             // 弹性 spacer：中段吃余量，发送簇贴工具条尾缘（原型 .sp flex:1）
@@ -931,7 +1054,7 @@ Rectangle {
     // z 介于内容与弹层之间：面板 50 / suggest 60 之上的点击不受影响
     MouseArea {
         id: outsideClose
-        enabled: root.modelPickerOpen || suggest.open
+        enabled: root.modelPickerOpen || root.usageBubbleOpen || suggest.open
         visible: enabled
         z: 49
         x: root.parent ? -root.x : 0
@@ -940,6 +1063,7 @@ Rectangle {
         height: root.parent ? root.parent.height : root.height
         onClicked: {
             root.closeModelPicker()
+            root.closeUsageBubble()
             suggest.close()
         }
     }
@@ -977,14 +1101,44 @@ Rectangle {
         ModelPicker {
             anchors.fill: parent
             anchors.margins: Theme.space3
-            models: root.piModels
+            source: root.modelSource
+            models: root.modelSource === "thinking" ? root.thinkingModels : root.piModels
             current: root.piCurrent
+            onSourceSelect: (source) => root.selectModelSource(source)
             onSelect: (provider, modelId) => {
                 if (root.opLink !== null && typeof root.opLink.setModel === "function")
                     root.opLink.setModel(provider, modelId)
                 root.closeModelPicker()
             }
         }
+    }
+
+    // 用量气泡（inline 面板，模型面板同构）：开态由底部「上下文」钮驱动；
+    // 面板底缘贴工具条上缘，z 50 与外点收起面（49）分层
+    UsageBubble {
+        id: usageBubble
+        objectName: "usageBubble"
+        visible: root.usageBubbleOpen
+        x: 8
+        y: root.height - usageBubble.implicitHeight - (8 + toolbar.height)
+        width: 320
+        z: 50
+        focus: visible
+        Accessible.role: Accessible.Dialog
+        Accessible.name: qsTr("上下文用量")
+        hasContextUsage: root.hasContextUsage
+        contextUsed: root.contextUsed
+        contextWindowTokens: root.contextWindowTokens
+        contextModel: root.contextModel
+        goUsageJson: root.goUsageJson
+        goUsageError: root.goUsageError
+        modelProvider: root.currentModelProvider
+        modelName: root.currentModelName
+        Keys.onEscapePressed: (event) => {
+            root.closeUsageBubble()
+            event.accepted = true
+        }
+        onRefreshRequested: root.requestUsageRefresh()
     }
 
     // suggest 触发注册表（真源/mock 回退装配见 SuggestTriggers）
@@ -1057,8 +1211,28 @@ Rectangle {
         effortMenu.popup(effortBtn, 0, effortBtn.height + 4)
     }
 
+    // 模型清单双侧刷新（Component.onCompleted / model_switched 回流）
+    function requestModels() {
+        if (root.opLink === null)
+            return
+        if (typeof root.opLink.requestModelsFor === "function") {
+            root.opLink.requestModelsFor("thinking")
+            root.opLink.requestModelsFor("pi")
+        }
+    }
+
+    // ModelPicker 来源切换（onSourceSelect）：更新展示源 + 按源刷新清单
+    function selectModelSource(source) {
+        const src = String(source) === "pi" ? "pi" : "thinking"
+        root.modelSource = src
+        root._sourcePinned = true
+        if (root.opLink !== null && typeof root.opLink.requestModelsFor === "function")
+            root.opLink.requestModelsFor(src)
+    }
+
     // 模型面板显式入口（触发钮/bench/截图驱动用）
     function openModelPicker() {
+        root.usageBubbleOpen = false
         root.modelPickerOpen = true
     }
 
@@ -1067,6 +1241,32 @@ Rectangle {
         // 焦点归还输入框（Esc/外点/选中模型三条关闭路径同此收口）：inline
         // 面板开态持焦，关闭后焦点自然落点不可靠——显式拉回，键盘不哑
         input.forceActiveFocus()
+    }
+
+    // 用量气泡开合：打开即拉一次用量（real → ThinkingLink.requestUsage；
+    // bench/mock 经 opLink 注入面同路径）
+    function toggleUsageBubble() {
+        if (root.usageBubbleOpen)
+            root.closeUsageBubble()
+        else
+            root.openUsageBubble()
+    }
+
+    function openUsageBubble() {
+        root.modelPickerOpen = false
+        root.usageBubbleOpen = true
+        if (root.opLink !== null && typeof root.opLink.requestUsage === "function")
+            root.opLink.requestUsage()
+    }
+
+    function closeUsageBubble() {
+        root.usageBubbleOpen = false
+        input.forceActiveFocus()
+    }
+
+    function requestUsageRefresh() {
+        if (root.opLink !== null && typeof root.opLink.requestUsage === "function")
+            root.opLink.requestUsage()
     }
 
     // 托管 QuoteComposer 访问面（跨泳道对接点）：选区「引用并批注」落点与

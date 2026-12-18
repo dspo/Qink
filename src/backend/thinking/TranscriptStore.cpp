@@ -147,6 +147,15 @@ QVariantMap makeRow(const QString &kind, const QVariantMap &extra = {}) {
         {QStringLiteral("latest"), false},
         {QStringLiteral("startAt"), -1.0},
         {QStringLiteral("durationMs"), -1.0},
+        {QStringLiteral("loginState"), QString()},
+        {QStringLiteral("loginProvider"), QString()},
+        {QStringLiteral("loginProvidersJson"), QString()},
+        {QStringLiteral("loginUserCode"), QString()},
+        {QStringLiteral("loginUri"), QString()},
+        {QStringLiteral("loginExpiresAt"), 0.0},
+        {QStringLiteral("loginEmail"), QString()},
+        {QStringLiteral("loginOrgName"), QString()},
+        {QStringLiteral("loginError"), QString()},
     };
     for (auto it = extra.constBegin(); it != extra.constEnd(); ++it)
         row.insert(it.key(), it.value());
@@ -356,6 +365,14 @@ int todoRowIndex(const TranscriptRowModel &model) {
         const QVariantMap r = model.rowAt(i);
         if (r.value(QStringLiteral("kind")).toString() == QLatin1String("todo") &&
             r.value(QStringLiteral("rowId")).toString() == QLatin1String("todo:latest"))
+            return i;
+    }
+    return -1;
+}
+
+int loginRowIndex(const TranscriptRowModel &model) {
+    for (int i = model.count() - 1; i >= 0; --i) {
+        if (model.rowAt(i).value(QStringLiteral("kind")).toString() == QLatin1String("login"))
             return i;
     }
     return -1;
@@ -784,6 +801,90 @@ void reduceEvent(TranscriptRowModel &model, const QVariantMap &ev) {
                              : QStringLiteral("info")},
                         {QStringLiteral("turnId"), lastTurnId(model)},
                     }));
+        return;
+    }
+    if (type == QLatin1String("login")) {
+        // 登录卡（OpenCode device flow）：一条登录行策略——已有 login 行则就地
+        // set（不重复堆叠），否则 append；rowId 固定 "login" 稳定到本会话。
+        const QString state = truthyString(ev.value(QStringLiteral("state")));
+        const int idx = loginRowIndex(model);
+        const QVariantMap prev = idx >= 0 ? model.rowAt(idx) : QVariantMap{};
+        QVariantMap patch{{QStringLiteral("loginState"), state}};
+        if (state == QLatin1String("form")) {
+            QVariantList providers;
+            const QVariant providersValue = ev.value(QStringLiteral("providers"));
+            if (providersValue.typeId() == QMetaType::QVariantList)
+                providers = providersValue.toList();
+            patch.insert(QStringLiteral("loginProvider"), QString());
+            patch.insert(QStringLiteral("loginProvidersJson"), compactJson(providers));
+            patch.insert(QStringLiteral("loginUserCode"), QString());
+            patch.insert(QStringLiteral("loginUri"), QString());
+            patch.insert(QStringLiteral("loginExpiresAt"), 0.0);
+            patch.insert(QStringLiteral("loginEmail"), QString());
+            patch.insert(QStringLiteral("loginOrgName"), QString());
+            patch.insert(QStringLiteral("loginError"), QString());
+        } else if (state == QLatin1String("code")) {
+            patch.insert(QStringLiteral("loginProvider"),
+                         truthyString(ev.value(QStringLiteral("provider"))));
+            patch.insert(QStringLiteral("loginUserCode"),
+                         truthyString(ev.value(QStringLiteral("userCode"))));
+            patch.insert(QStringLiteral("loginUri"),
+                         truthyString(ev.value(QStringLiteral("verificationUri"))));
+            patch.insert(QStringLiteral("loginExpiresAt"),
+                         ev.value(QStringLiteral("expiresAt")).toDouble());
+            patch.insert(QStringLiteral("loginEmail"), QString());
+            patch.insert(QStringLiteral("loginOrgName"), QString());
+            patch.insert(QStringLiteral("loginError"), QString());
+        } else if (state == QLatin1String("success")) {
+            patch.insert(QStringLiteral("loginProvider"),
+                         truthyString(ev.value(QStringLiteral("provider"))));
+            patch.insert(QStringLiteral("loginEmail"),
+                         truthyString(ev.value(QStringLiteral("email"))));
+            patch.insert(QStringLiteral("loginOrgName"),
+                         truthyString(ev.value(QStringLiteral("orgName"))));
+            patch.insert(QStringLiteral("loginUserCode"), QString());
+            patch.insert(QStringLiteral("loginUri"), QString());
+            patch.insert(QStringLiteral("loginExpiresAt"), 0.0);
+            patch.insert(QStringLiteral("loginError"), QString());
+        } else if (state == QLatin1String("error")) {
+            const QString fallbackProvider = prev.value(QStringLiteral("loginProvider")).toString();
+            patch.insert(QStringLiteral("loginProvider"),
+                         firstNonEmpty(truthyString(ev.value(QStringLiteral("provider"))),
+                                       fallbackProvider, QString()));
+            const QString error = truthyString(ev.value(QStringLiteral("error")));
+            patch.insert(QStringLiteral("loginError"),
+                         error.isEmpty() ? QStringLiteral("登录失败") : error);
+            patch.insert(QStringLiteral("loginUserCode"), QString());
+            patch.insert(QStringLiteral("loginUri"), QString());
+            patch.insert(QStringLiteral("loginExpiresAt"), 0.0);
+        } else if (state == QLatin1String("expired")) {
+            const QString fallbackProvider = prev.value(QStringLiteral("loginProvider")).toString();
+            patch.insert(QStringLiteral("loginProvider"),
+                         firstNonEmpty(truthyString(ev.value(QStringLiteral("provider"))),
+                                       fallbackProvider, QString()));
+            const QString error = truthyString(ev.value(QStringLiteral("error")));
+            patch.insert(QStringLiteral("loginError"),
+                         error.isEmpty() ? QStringLiteral("登录态已失效，请重新登录") : error);
+            patch.insert(QStringLiteral("loginUserCode"), QString());
+            patch.insert(QStringLiteral("loginUri"), QString());
+            patch.insert(QStringLiteral("loginExpiresAt"), 0.0);
+        } else if (state == QLatin1String("cancelled")) {
+            const QString fallbackProvider = prev.value(QStringLiteral("loginProvider")).toString();
+            patch.insert(QStringLiteral("loginProvider"),
+                         firstNonEmpty(truthyString(ev.value(QStringLiteral("provider"))),
+                                       fallbackProvider, QString()));
+            patch.insert(QStringLiteral("loginUserCode"), QString());
+            patch.insert(QStringLiteral("loginUri"), QString());
+            patch.insert(QStringLiteral("loginExpiresAt"), 0.0);
+            patch.insert(QStringLiteral("loginError"), QString());
+        }
+        if (idx >= 0) {
+            model.set(idx, patch);
+        } else {
+            patch.insert(QStringLiteral("rowId"), QStringLiteral("login"));
+            patch.insert(QStringLiteral("turnId"), QString());
+            model.append(makeRow(QStringLiteral("login"), patch));
+        }
         return;
     }
     if (type == QLatin1String("custom")) {

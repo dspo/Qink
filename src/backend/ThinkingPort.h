@@ -58,6 +58,16 @@ public:
     Q_INVOKABLE void close();
     Q_INVOKABLE void forceClose();
 
+    // ---- 模型/登录/用量来源（OpenCode Go + Pi，运维面非契约）----
+    // real 模式委派 ThinkingLink 同名方法；mock 模式产生夹具事件（models /
+    // login / opencode_usage / context_usage）驱动 QML 交互回归。
+    Q_INVOKABLE void requestModelsFor(const QString &source);
+    Q_INVOKABLE void requestLogin();
+    Q_INVOKABLE void loginSelect(const QString &provider);
+    Q_INVOKABLE void loginCancel();
+    Q_INVOKABLE void loginApiKey(const QString &provider, const QString &key);
+    Q_INVOKABLE void requestUsage();
+
 signals:
     void mockModeChanged();
     void sessionIdChanged();
@@ -104,7 +114,9 @@ private:
     QString m_pendThink;
     QList<QPair<QString, QString>> m_pendTools;
     QPointer<QObject> m_link;
+    QString m_loginProvider;
     QTimer *m_pump = nullptr;
     QTimer *m_flushTimer = nullptr;
     QTimer *m_snapTimer = nullptr;
+    QTimer *m_loginTimer = nullptr;
 };

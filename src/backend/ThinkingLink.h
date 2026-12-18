@@ -138,11 +138,21 @@ public:
     // suggest `@` 源：QtConcurrent 池按 active 会话 workspaceRoot 递归遍历（限深 8、
     // 帽 200），filesReady queued 回主线程；新 query 取代旧 query（代际取消）。
     Q_INVOKABLE void requestFiles(const QString &query);
-    // ---- 模型来源（P3 泳道 K，运维面非契约）----
-    // 异步读 Pi 配置真源（~/.pi/agent/{models.json,settings.json}，STEER_PI_AGENT_DIR
-    // 可覆盖）经围栏（read-only roots）→ modelsReady([{provider,id,name,contextWindow,
-    // reasoning,hasKey,current}])。key 材料绝不进清单/日志（hasKey 布尔标注）。
-    Q_INVOKABLE void requestModels();
+    // ---- 模型/登录/用量来源（OpenCode Go + Pi，运维面非契约）----
+    // 命令经 PostCommand 进业务 dispatch，结果由既有 sessionEvent 信号外发：
+    //   requestModelsFor(source) → get_models（source 空 = "thinking"；"pi" 为 Pi 源）；
+    //     回执 models{source,ok,items,error?}。
+    //   requestLogin() → login（回执 login.state = form/code/success/error/cancelled）；
+    //   loginSelect(provider) → login_select（OpenCode device flow）；
+    //   loginCancel() → login_cancel；
+    //   loginApiKey(provider, key) → login_api_key（key 只走命令通道，绝不日志/事件）；
+    //   requestUsage() → get_usage（回执 opencode_usage）。
+    Q_INVOKABLE void requestModelsFor(const QString &source);
+    Q_INVOKABLE void requestLogin();
+    Q_INVOKABLE void loginSelect(const QString &provider);
+    Q_INVOKABLE void loginCancel();
+    Q_INVOKABLE void loginApiKey(const QString &provider, const QString &key);
+    Q_INVOKABLE void requestUsage();
     // 模型切换（ModelPicker.select 运维面）：PostCommand{cmd:"set_model",provider,model}
     // → 业务 dispatch set_model → router-state 落盘 → 下一 run restore 生效。
     Q_INVOKABLE void setModel(const QString &provider, const QString &modelId);
@@ -210,8 +220,6 @@ signals:
     void accessModeChanged();
     // 推理力度翻转（fix6，非契约区块）：UI 选择钮绑定即时联动。
     void effortChanged();
-    // 模型清单（P3 泳道 K 运维面）：requestModels 的围栏读回执；item 形状见 requestModels。
-    void modelsReady(const QVariantList &list);
     // P3-H queue 面板（契约外运维面）：待发消息快照（requestQueue 拉取 / dispatch
     // 入队·改写·摘除·drain 后推送；仅 active 会话）。非冻结契约——UI 面板专用。
     void queueReady(const QVariantList &list);
@@ -241,9 +249,15 @@ private:
     void startSession(SessionSlot *slot);
     // Pi 配置目录（P3 泳道 K）：STEER_PI_AGENT_DIR 覆盖，缺省 ~/.pi/agent。
     [[nodiscard]] static QString resolvePiAgentDir();
-    // 经围栏（read-only roots）读 Pi 配置原文 → StartEntry config 键（piModelsJson/
-    // piAuthJson/piSettingsJson）。key 原文只经 config 通道进业务，绝不入日志。
-    void injectPiConfig(std::map<std::string, std::string> *config) const;
+    // OpenCode 凭证文件：STEER_OPENCODE_AUTH_PATH → $XDG_DATA_HOME/opencode/auth.json
+    // → ~/.local/share/opencode/auth.json（macOS 同此约定）。
+    [[nodiscard]] static QString resolveOpencodeAuthPath();
+    // OpenCode 模型目录缓存：STEER_OPENCODE_MODELS_CACHE →
+    // <stateRoot>/thinking/opencode-models.json。
+    [[nodiscard]] static QString resolveOpencodeModelsCachePath();
+    // pi-harness CLI：STEER_ZU_BIN → bundle 候选（../Helpers/zu、zu）→ 开发树
+    // pi-harness/dist/zu；取第一个存在且可执行者，找不到为空串。
+    [[nodiscard]] static QString resolveZuBinaryPath();
     void emitSnapshot(const QString &sessionId, const QString &jsonlPath);
     void closeSlot(SessionSlot *slot);
     void sweepSettled();
@@ -265,9 +279,18 @@ private:
     std::unique_ptr<harness::Engine> m_engine;
     std::shared_ptr<SteerExecutionWorld> m_world;
     bool m_shown = true;
-    quint64 m_filesGen = 0;        // requestFiles 取消代际（仅主线程访问）
-    quint64 m_modelsGen = 0;       // requestModels 取消代际（仅主线程访问）
-    QString m_piAgentDir;          // Pi 配置目录（canonical 由围栏做）
+    quint64 m_filesGen = 0;             // requestFiles 取消代际（仅主线程访问）
+    QString m_piAgentDir;               // Pi 配置目录（canonical 由围栏做）
+    QString m_opencodeAuthPath;         // OpenCode 凭证文件（engine:granted rw）
+    QString m_opencodeModelsCachePath;  // OpenCode 模型缓存（engine:granted rw）
+    QString m_zuBinaryPath;             // pi-harness CLI（zu models 清单源）
+    // 凭证材料（env OPENCODE_API_KEY / OPENCODE_AUTH_CONTENT）：只经 StartEntry config
+    // 通道进业务，绝不日志/事件透出。
+    QString m_opencodeApiKey;
+    QString m_opencodeAuthContent;
+    // 端点覆盖（测试隔离用；STEER_OPENCODE_GO_BASE / STEER_OPENCODE_ZEN_BASE）。
+    QString m_opencodeGoBase;
+    QString m_opencodeZenBase;
     QVariantList m_localCommands;  // 本地五条内建（契约保留）
     QString m_approvalMode;        // 审批模式真源（P3 泳道 J，仅主线程访问）
     QString m_accessMode;          // 访问模式真源（sendWithMode 面，仅主线程访问）

@@ -32,6 +32,15 @@ Item {
     // 后在注入面就绪时显式调 begin()——规避「创建期绑定晚于 onCompleted」的时序
     property bool autoOpen: true
 
+    // 用量数据面：context_usage / opencode_usage 事件捕获后经 Composer 传用量
+    // 气泡（标量/JSON 串，避免 property var）
+    property bool hasContextUsage: false
+    property real contextUsed: 0
+    property real contextWindowTokens: 0
+    property string contextModel: ""
+    property string goUsageJson: ""
+    property string goUsageError: ""
+
     // 验收采样（默认关）：bench 经 config perf 打开
     property bool perfSampling: false
 
@@ -168,6 +177,12 @@ Item {
     // "thinking:<id>" 取后缀；mock 按后缀里的场景词选时间线；空 = 新会话（契约）。
     function begin() {
         const sid = sheetId.startsWith("thinking:") ? sheetId.substring(9) : sheetId
+        root.hasContextUsage = false
+        root.contextUsed = 0
+        root.contextWindowTokens = 0
+        root.contextModel = ""
+        root.goUsageJson = ""
+        root.goUsageError = ""
         ThinkingPort.open(sid !== "" ? sid : null, workspaceRoot)
         if (!ThinkingPort.mockMode)
             ThinkingLink.notifyShown(root.shown)
@@ -178,6 +193,28 @@ Item {
             root.lifecycle.forceHook = function() {
                 ThinkingPort.forceClose()
             }
+    }
+
+    // 用量事件捕获（onEvent 精简转发；两函数各自 ≤10 行）
+    function captureUsage(type, ev) {
+        if (type === "context_usage") {
+            root.hasContextUsage = true
+            root.contextUsed = Number(ev.used) || 0
+            root.contextWindowTokens = Number(ev.window) || 0
+            root.contextModel = ev.model !== undefined && ev.model !== null ? String(ev.model) : ""
+        } else if (type === "opencode_usage") {
+            root.captureGoUsage(ev)
+        }
+    }
+
+    function captureGoUsage(ev) {
+        if (ev.ok === true) {
+            root.goUsageJson = JSON.stringify(ev.usage !== undefined && ev.usage !== null ? ev.usage : {})
+            root.goUsageError = ""
+        } else {
+            root.goUsageJson = ""
+            root.goUsageError = ev.error !== undefined && ev.error !== null ? String(ev.error) : "unknown"
+        }
     }
 
     // 后台收尾 unread 徽标：shown 面经 ThinkingLink 运维面注入（real 模式）。
@@ -208,10 +245,10 @@ Item {
             const ev = payload !== null && payload !== undefined ? payload : {}
             ev.type = type
             transcript.reduce(ev)
+            root.captureUsage(type, ev)
             if (type === "user" && root.shellReporting && !root._titleSet && ev.text) {
                 root._titleSet = true
-                if (root.handle)
-                    root.handle.title = String(ev.text).slice(0, 40)
+                if (root.handle) root.handle.title = String(ev.text).slice(0, 40)
             }
         }
 
@@ -367,6 +404,12 @@ Item {
             margins: Theme.space6
         }
         busy: root.busy
+        hasContextUsage: root.hasContextUsage
+        contextUsed: root.contextUsed
+        contextWindowTokens: root.contextWindowTokens
+        contextModel: root.contextModel
+        goUsageJson: root.goUsageJson
+        goUsageError: root.goUsageError
         onCompose: (text, quotes, sendMode) => root.routeSend(text, quotes, sendMode)
     }
 

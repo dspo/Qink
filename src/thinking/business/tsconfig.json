@@ -1,0 +1,13 @@
+{
+  // Bun 直跑纯函数测试（tests/pi_config_diff_test.mjs 经 bun 直接 import
+  // business/src/pi-config.ts）时解析 engine:fs / engine:granted 的占位映射：
+  // pi-config 顶层静态 import 仅由 bootstrapModelSource 在 harness 内使用，纯函数
+  // 路径不触碰。tsc 类型检查走 src/thinking/tsconfig.json + business/engine.d.ts
+  // ambient 声明，不受本文件影响。
+  "compilerOptions": {
+    "paths": {
+      "engine:fs": ["./engine-fs-bun-shim.ts"],
+      "engine:granted": ["./engine-fs-bun-shim.ts"]
+    }
+  }
+}

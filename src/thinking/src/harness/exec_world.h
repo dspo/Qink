@@ -18,6 +18,7 @@
 #include <string_view>
 #include <vector>
 
+#include "harness/granted_file.h"
 #include "harness/io/fs_ops.h"
 #include "harness/process/process.h"
 #include "harness/process/spawn.h"
@@ -56,6 +57,26 @@ public:
 
     [[nodiscard]] virtual std::expected<std::string, std::string> AbsolutePath(
         const std::string &path) = 0;
+
+    // ---- 会话级宿主授予文件（独立能力面 engine:granted，不并入 engine:fs 围栏）----
+    // 授予为会话级、线程键：调用线程 = 会话 worker 线程（与 P0c 线程路由键相同）。
+    // SetGrantedFiles 整体替换该线程清单；空表 = 清除。入口归一（两个 world 共用
+    // NormalizeGrantedFiles）：canonicalize（fs::AbsolutePath）、canonicalize 失败
+    // 项丢弃、现存目录路径丢弃、同路径矛盾时 ro 胜出。
+    // ReadGrantedFile：canonical 后须在授予表（ro/rw 均可）→ 读文本（fs::ReadFile
+    // 全量）；未授予 fail-closed（不能读未授予路径）。
+    // WriteGrantedFile：须在授予表且为 rw；ro → 拒绝；rw → 自动建父目录 + 原子写
+    // 0600（jsonl::WriteAtomic）；未授予 → 拒绝。
+    // 工具进程隔离：Exec/Spawn 不消费本清单（writable_roots 不因 granted 放行）。
+    // granted 不并入 Confine/ConfineRead/WriteFile：模型工具经 engine:fs 读 granted
+    // 路径必须被拒（SteerExecutionWorld 下表现为 outside workspace）。
+    virtual void SetGrantedFiles(std::vector<GrantedFile> files) = 0;
+
+    [[nodiscard]] virtual std::expected<std::string, std::string> ReadGrantedFile(
+        const std::string &path) = 0;
+
+    [[nodiscard]] virtual std::expected<void, std::string> WriteGrantedFile(
+        const std::string &path, std::string_view content) = 0;
 
     // ---- process（语义/错误文案见 process.h / spawn.h）----
     // 阻塞执行 /bin/sh -c；返回结果含 timed_out / aborted 语义。

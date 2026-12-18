@@ -38,6 +38,15 @@ import {
 } from "./providers/wire.js";
 import type { LlmWire } from "./providers/wire.js";
 import type { CacheRetention } from "./providers/anthropic.js";
+import { ensureFresh } from "./providers/opencode/auth_store.js";
+import { resolveRouteApiKey, routeWireOptions } from "./providers/opencode/route_auth.js";
+import {
+  loadThinkingRoutesSync,
+  requestQuirksFor,
+  subscribeCatalog,
+  syncCatalogFromCache,
+} from "./providers/opencode/catalog.js";
+import { maybeRefreshGoUsageAfterAgentEnd } from "./providers/opencode/usage.js";
 import { UsageAccumulator, cacheHitRate } from "./usage.js";
 import type { Usage } from "./usage.js";
 import {
@@ -111,7 +120,7 @@ import { ToolCallAccumulator, parseToolArgs } from "./stream-json.js";
 import type { ToolArgsParse } from "./stream-json.js";
 import { ApprovalGate, DoomLoopGuard, RunScope, setCurrentApprovalGate, setCurrentRunScope } from "./control.js";
 import { loadPluginTools } from "./plugins.js"; // 第三方插件工具（M7-c；缺省不加载）
-import { closeMcpServers, loadMcpServers } from "./mcp.js"; // MCP 客户端（M15-b；缺省不加载）
+import { closeMcpServers, configureMcpLlmRoute, loadMcpServers } from "./mcp.js"; // MCP 客户端（M15-b；缺省不加载）
 import type { McpServerConfig } from "./mcp.js";
 import "./tools/fs.js"; // 内置 FS 工具（side-effect 注册）
 import "./tools/bash.js"; // Bash 工具（side-effect 注册；execution_mode: Sequential）
@@ -161,6 +170,11 @@ const router = new ProviderRouter({
   routes: parseRoutes(cfg.virtualModels),
   fallbacks: parseFallbackModels(cfg.fallbackModels),
 });
+// 启动同步读思考目录缓存并把 routes 并入 router（不触网；opencode-go/* 等可从缓存命中）。
+{
+  const cachedCatalog = syncCatalogFromCache();
+  if (cachedCatalog !== null) router.mergeRoutes(cachedCatalog.routes);
+}
 
 // route 缺省字段继承全局 cfg（baseUrl/apiKey/wire）——路由只覆盖需要改写的部分。
 function routeWire(route: ModelRoute): LlmWire {
@@ -176,9 +190,24 @@ function routeUrl(route: ModelRoute): string {
   return endpointUrlForWire(wire, routeBaseUrl(route, wire));
 }
 
-// 请求头（正常 turn / 降级 turn / summarization / warming 同源；route.apiKey 缺省继承 cfg.apiKey）。
+// 请求头（正常 turn / 降级 turn / summarization / warming 同源）：credential 引用优先
+// （auth_store 现取 key），否则 route.apiKey || cfg.apiKey；追加 auth/sessionHeader/headers。
+function routeApiKey(route: ModelRoute): string {
+  return resolveRouteApiKey(route, cfg.apiKey || "");
+}
+
 function llmHeaders(route: ModelRoute): string[] {
-  return headersForWire(routeWire(route), route.apiKey || cfg.apiKey || "");
+  return headersForWire(routeWire(route), routeApiKey(route), routeWireOptions(route, spath));
+}
+
+// 每轮请求前凭证刷新检查（oauth 近过期 → refresh → 写回 auth_store；best-effort）。
+async function ensureRouteCredentialFresh(route: ModelRoute): Promise<void> {
+  if (route.credential === undefined || route.credential === "") return;
+  try {
+    await ensureFresh(route.credential);
+  } catch {
+    // 刷新失败沿用当前 token；真实失效由上游 401 如实暴露
+  }
 }
 
 // 子 agent 缺省 LLM 配置（M16-b）：与父当前物理 route 同源——虚拟模型已解析、降级切换后
@@ -188,14 +217,33 @@ function subagentLlmConfig(route: ModelRoute): {
   baseUrl: string;
   apiKey: string;
   wire: LlmWire;
+  auth?: "api-key" | "bearer";
+  credential?: string;
+  sessionHeader?: boolean;
+  headers?: string[];
 } {
   const wire = routeWire(route);
-  return {
+  const hasCredentialRef = route.credential !== undefined && route.credential !== "";
+  const config: {
+    model: string;
+    baseUrl: string;
+    apiKey: string;
+    wire: LlmWire;
+    auth?: "api-key" | "bearer";
+    credential?: string;
+    sessionHeader?: boolean;
+    headers?: string[];
+  } = {
     model: route.model,
     baseUrl: routeBaseUrl(route, wire),
-    apiKey: route.apiKey || cfg.apiKey || "",
+    apiKey: hasCredentialRef ? (route.apiKey ?? "") : (route.apiKey || cfg.apiKey || ""),
     wire,
   };
+  if (route.auth !== undefined) config.auth = route.auth;
+  if (hasCredentialRef) config.credential = route.credential;
+  if (route.sessionHeader === true) config.sessionHeader = true;
+  if (route.headers !== undefined) config.headers = [...route.headers];
+  return config;
 }
 
 // 三种标准 wire（anthropic-messages / openai-completions / openai-responses）：
@@ -213,6 +261,26 @@ let activeModel: string = MODEL;
 let activeRoute: ModelRoute = router.resolve(MODEL);
 // task 工具在父 loop 内可能随时执行：模块装载即注入可用缺省（main 恢复路由态后会再同步）。
 configureSubagentLlm(subagentLlmConfig(activeRoute));
+configureMcpLlmRoute(activeRoute);
+
+// 思考目录异步刷新到达：合并 routes；当前模型在 thinking 命名空间时重解析 activeRoute
+//（目录首次到达补齐路由 / 刷新覆盖元数据；失败保持当前路由不倒退）。
+function isThinkingModelName(name: string): boolean {
+  return name.startsWith("opencode-go/") || name.startsWith("opencode/");
+}
+subscribeCatalog((catalog) => {
+  router.mergeRoutes(catalog.routes);
+  if (!isThinkingModelName(activeModel) && catalog.routes[activeModel] === undefined) return;
+  try {
+    const nextRoute = router.resolve(activeModel);
+    assertSupportedRoute(nextRoute);
+    activeRoute = nextRoute;
+    configureSubagentLlm(subagentLlmConfig(nextRoute));
+    configureMcpLlmRoute(nextRoute);
+  } catch {
+    // 异步目录里的坏 route 不推翻当前可用 activeRoute
+  }
+});
 
 // reasoning-effort → Anthropic extended thinking budget（厂商方言可后续在 JS 层调整）。
 // 档位真源在 ./effort.js（dispatch set_effort 同源校验；off = 不注入 thinking）。
@@ -263,8 +331,6 @@ function parseOptInCfg(raw: string | undefined): boolean {
 }
 
 const CONTEXT_WINDOW = parseIntCfg(cfg.contextWindow, 200000, 1);
-// 阈值 = window − reserve；reserve 不小于 window 会让阈值恒真 → 夹到 [0, window-1]。
-const RESERVE_TOKENS = Math.min(parseIntCfg(cfg.reserveTokens, 16384, 0), CONTEXT_WINDOW - 1);
 const KEEP_RECENT_TOKENS = parseIntCfg(cfg.keepRecentTokens, 20000, 0);
 const COMPACTION_ENABLED = parseEnabledCfg(cfg.compaction);
 // 安全轮数上限（M13-b）：缺省 200；0 = 不限（数据驱动停止 / abort / doom-loop 仍是主约束，
@@ -426,6 +492,8 @@ interface LastRequestSnapshot {
   body: Record<string, unknown>;
   model: string;
   wire: LlmWire;
+  /** 成功请求所用 route（warming 前按 credential 现刷新鉴权头；body 保持逐字节一致）。 */
+  route: ModelRoute;
   /** 请求成功时刻（engine:runtime.now，毫秒）：用于最老可暖年龄/空闲上限判定。 */
   at: number;
 }
@@ -596,9 +664,11 @@ async function performCacheWarming(): Promise<CacheWarmResult | null> {
   if (context.signal.aborted) return null;
   if (now() - context.request.at > CACHE_WARMING_MAX_AGE_MS) return null;
   try {
+    await ensureRouteCredentialFresh(context.request.route);
+    const headers = llmHeaders(context.request.route);
     const { usage } = await replayWarming(
       context.request.url,
-      context.request.headers,
+      headers,
       context.request.body,
       { signal: context.signal },
     );
@@ -652,11 +722,23 @@ async function streamTurn(
   assistant: AssistantMessage;
   toolCalls: FinalizedToolCall[];
 }> {
+  // 每轮请求前凭证刷新检查（oauth 近过期 → refresh 写回；刷新不改变请求体字节）。
+  await ensureRouteCredentialFresh(route);
   // 请求体只构造一次：重试重发同一字符串 → 前缀逐字节一致（§20.3 缓存硬不变量）。
   // 构造器确定性（无时间戳/随机数/尝试计数），messages 在尝试间不得变更。
   // 降级切换是新的 streamTurn 调用：新模型 → 新 body（sanctioned 缓存重置）。
   const requestBody = buildBody(messages, route);
   const body = JSON.stringify(requestBody);
+  // 401 强制 refresh 重试只允许一次（防循环刷新/重试）。
+  let refreshed401 = false;
+  const credentialProvider = route.credential ?? "";
+  // 登录态失效事件：每次 streamTurn 至多一次（401 refresh 失败 / 重试后仍 401）。
+  let loginExpiredEmitted = false;
+  const emitLoginExpired = (): void => {
+    if (loginExpiredEmitted || credentialProvider === "") return;
+    loginExpiredEmitted = true;
+    emit("login", { state: "expired", provider: credentialProvider });
+  };
 
   for (let attempt = 1; ; attempt++) {
     let text = "";
@@ -808,6 +890,7 @@ async function streamTurn(
         body: requestBody,
         model: route.model,
         wire: routeWire(route),
+        route,
         at: now(),
       };
       // assistant 消息记录**物理模型**（route.model，虚拟名已解析）——resume/审计可见
@@ -836,6 +919,26 @@ async function streamTurn(
         throw e;
       }
       if (action === "throw") throw e;
+      // HTTP 401：route 绑定凭证时强制 refresh 一次并重试（同一 body；token 在头里
+      // 现取，重试自动带新 token；本次 streamTurn 只允许一次，防循环）。
+      const isUnauthorized =
+        meta.httpStatus === 401 ||
+        /\b(?:HTTP|status(?:_code)?)\s*[:=]?\s*401\b/i.test(message);
+      if (isUnauthorized && !refreshed401 && !committed && credentialProvider !== "") {
+        refreshed401 = true;
+        try {
+          await ensureFresh(credentialProvider, { force: true });
+        } catch {
+          emitLoginExpired();
+          throw e; // 刷新失败：沿用原 401 错误路径（不再重试）
+        }
+        usage.discardTurn();
+        if (scope.aborted) throw new Error("aborted");
+        emit("retry", { attempt, reason: "http_401_refresh", delayMs: 0, streamedOutput: false });
+        continue;
+      }
+      // 已强制 refresh 后仍 401：登录态失效（单次 streamTurn 至多一次），照原路径收尾。
+      if (isUnauthorized && refreshed401) emitLoginExpired();
       if (action === "retry") {
         // listener 显式要求重试：意图优先于流级边界，仍受 maxRetries 约束（不给出无限重试面）；
         // 耗尽后上抛原错误。
@@ -917,6 +1020,7 @@ async function streamTurnWithFallback(
       activeModel = next;
       activeRoute = nextRoute;
       configureSubagentLlm(subagentLlmConfig(nextRoute)); // task 工具跟随降级后的物理 route
+      configureMcpLlmRoute(nextRoute); // MCP sampling 桥跟随降级后的物理 route
       // 降级跨重试窗口保持有界：先落盘状态（latest 即当前），再发观察事件。
       saveRouterState(spath, router.state());
       emit("model_fallback", { from, to: next, reason: message });
@@ -927,6 +1031,17 @@ async function streamTurnWithFallback(
 
 // 每 turn 用量核算落点（§20.4）：usage AgentEvent（业务观测面）+ engine:obs 指标
 // （进程级 counter/gauge；usage entry 落盘延后到 M10）。
+function configuredContextWindowNumber(): number | undefined {
+  const raw: unknown = cfg.contextWindow;
+  if (typeof raw === "number") {
+    return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : undefined;
+  }
+  const text = typeof raw === "string" ? raw.trim() : "";
+  if (text === "") return undefined;
+  const n = Number(text);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : undefined;
+}
+
 function recordUsage(turn: number, usage: UsageAccumulator): Usage {
   const turnUsage = usage.endTurn();
   const total = usage.total;
@@ -937,6 +1052,14 @@ function recordUsage(turn: number, usage: UsageAccumulator): Usage {
     hitRate: turnHitRate,
     total: { ...total, hitRate: cacheHitRate(total) },
   });
+  // 上下文占用（每次 usage 事件后追加；window 未知则省略该字段但事件照发）。
+  const contextWindow = activeRoute.contextWindow ?? configuredContextWindowNumber();
+  const contextEvent: Record<string, unknown> = {
+    used: promptTokensOf(turnUsage),
+    model: activeRoute.model,
+  };
+  if (contextWindow !== undefined) contextEvent.window = contextWindow;
+  emit("context_usage", contextEvent);
   inc("llm.input_tokens", turnUsage.input);
   inc("llm.output_tokens", turnUsage.output);
   inc("llm.cache_read_tokens", turnUsage.cacheRead);
@@ -968,6 +1091,7 @@ async function compactAndReload(
   lastUsage?: Usage,
 ): Promise<ChatMessage[] | undefined> {
   try {
+    await ensureRouteCredentialFresh(route);
     const result = await compactSession(spath, compactionOptions(reason, route, lastUsage));
     if (!result.compacted) return undefined;
     emit("compaction", {
@@ -1026,11 +1150,15 @@ async function main(input?: string, quotes?: unknown): Promise<void> {
     // 路由态恢复（M15-c）：同一会话续跑沿用上次选中模型（含降级后的模型）；缺失/坏数据
     // → 从 cfg.model 起步。tried 按 run 重置：降级有界性不跨 run 锁死已尝试模型。
     router.restore(loadRouterState(spath));
+    // 从思考目录缓存补齐路由（缓存存在时 opencode-go/* 等虚拟名可直接命中；异步刷新
+    // 到达后会经 subscribeCatalog 再合并并重解析）。
+    router.mergeRoutes(loadThinkingRoutesSync());
     activeModel = router.activeModel ?? MODEL;
     router.resetTried();
     activeRoute = router.resolve(activeModel);
     assertSupportedRoute(activeRoute);
     configureSubagentLlm(subagentLlmConfig(activeRoute)); // resume 路由态同步到 task 工具
+    configureMcpLlmRoute(activeRoute); // MCP sampling 桥与当前物理 route 同源
 
     // history-seeded 子 agent（M22）：task(inherit_history:true) 经该读取器拿父活序列快照
     //（compaction/pre-step 替换 messages 后闭包仍读到最新绑定）；run 结束清空。
@@ -1123,9 +1251,15 @@ async function main(input?: string, quotes?: unknown): Promise<void> {
       pendingToolDelta = null;
       // reasoning effort（set_effort 会话存活期即时生效：cfg.reasoningEffort 由
       // dispatch 运行期改写，每次请求现取；off/未设/非法 = 不注入 thinking/reasoning）。
+      // OpenCode 目录 quirk 在请求层生效：抑制 reasoning / 档位裁剪 / enable_thinking /
+      // cacheRetention long→short。
       const wire = routeWire(route);
-      const budget = effortBudgetOf(cfg.reasoningEffort);
-      const reasoningEffort = effortReasoningOf(cfg.reasoningEffort);
+      const quirk = requestQuirksFor(route.credential, route.model, {
+        effort: cfg.reasoningEffort,
+        cacheRetention: CACHE_RETENTION,
+      });
+      const budget = effortBudgetOf(quirk.effort);
+      const reasoningEffort = effortReasoningOf(quirk.effort);
       const deltas =
         toolTracker.diverged || deltaNotice !== null
           ? {
@@ -1151,7 +1285,8 @@ async function main(input?: string, quotes?: unknown): Promise<void> {
         maxTokens,
         thinking: budget !== undefined ? { type: "enabled", budget_tokens: budget } : undefined,
         reasoningEffort,
-        cacheRetention: CACHE_RETENTION,
+        cacheRetention: quirk.cacheRetention,
+        ...(quirk.enableThinking ? { extra: { enable_thinking: true } } : {}),
         ...(deltas !== undefined ? { toolDeltas: deltas } : {}),
       });
     };
@@ -1243,17 +1378,28 @@ async function main(input?: string, quotes?: unknown): Promise<void> {
       // turn 的 usage 才判定——不把刚追加的用户输入在首次请求前就摘要掉）。压缩是
       // sanctioned 前缀重写（摘要请求 cacheRetention:none，不污染正常 turn 的 prompt
       // cache）；小上下文不触发 → 正常 turn 的请求体逐字节不变（§20 缓存不变量）。
+      // 阈值按当前 activeRoute 的 contextWindow 计算（缺省回落全局 CONTEXT_WINDOW）；
+      // reserve 夹到 window-1，避免阈值恒真。
+      const effectiveContextWindow = activeRoute.contextWindow ?? CONTEXT_WINDOW;
+      const effectiveReserve = Math.min(
+        parseIntCfg(cfg.reserveTokens, 16384, 0),
+        effectiveContextWindow - 1,
+      );
       if (
         COMPACTION_ENABLED &&
         lastTurnUsage !== undefined &&
-        shouldCompact(estimateContextTokens(messages, lastTurnUsage), CONTEXT_WINDOW, RESERVE_TOKENS)
+        shouldCompact(
+          estimateContextTokens(messages, lastTurnUsage),
+          effectiveContextWindow,
+          effectiveReserve,
+        )
       ) {
         const reloaded = await compactAndReload("threshold", activeRoute, lastTurnUsage);
         if (reloaded !== undefined) {
           messages = reloaded;
           lastTurnUsage = undefined; // 旧 usage 计量的是压缩前前缀，不再作已计量基
           // 保守 microcompact：压缩后仍贴近容量时清旧工具结果（append-only，通常 no-op）。
-          const cleared = microcompact(spath, { contextWindow: CONTEXT_WINDOW });
+          const cleared = microcompact(spath, { contextWindow: effectiveContextWindow });
           if (cleared > 0) emit("microcompact", { cleared });
         }
       }
@@ -1525,6 +1671,10 @@ async function main(input?: string, quotes?: unknown): Promise<void> {
     // P3-H：run 落定即队列消亡（每 run 一个 PendingMessageQueue）——推空快照收拢面板。
     emit("queue", { items: pending.listQueued() });
     emit("agent_end", { messages: messages.length });
+    // 用量刷新（仅 Go 订阅）：agent_end 后当前 activeRoute 属 opencode-go 且已登录时
+    // 拉一次用量并 emit opencode_usage（观测面，失败不阻断收尾）。fire-and-forget：
+    // 不阻塞 interactive run 收尾/下一条输入（in-flight 由 close abort/settle 兜底）。
+    void maybeRefreshGoUsageAfterAgentEnd(activeRoute).catch(() => {});
     // run 落定后的空闲 warming 计划（M16-a）：仅显式开启 + 可重放 + 经济学达标才武装
     // 定时器；abort 结束的 run 不暖（前缀未必完整/用户已离开）。定时器参与 drain，
     // 单次 CLI run 由顶层 exit 前取消（长活宿主自行决定保活）。
@@ -1590,6 +1740,7 @@ if (cfg.interactive === "1") {
     { name: "compact", detail: "压缩上下文（compaction）" },
     { name: "model", detail: "切换模型（router/providers）" },
     { name: "fork", detail: "分叉会话（session 分支）" },
+    { name: "login", detail: "登录 Provider" },
   ];
   __interactiveRoutes = {
     startTurn: (text: string, quotes?: unknown) => runTurn(text, quotes),

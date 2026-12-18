@@ -114,7 +114,7 @@ int main() {
         Engine e;
         RunResult r =
             e.EvalModule(kEmitEntry, "sink_basic", {}, {},
-                         {[&](std::string_view t, std::string_view p) { log.Append(t, p); }});
+                         {[&](std::string_view t, std::string_view p) { log.Append(t, p); }, {}});
         Check(r.ok, "sink_basic.ok");
         Check(log.CountOf("alpha") == 2 && log.CountOf("beta") == 1,
               "sink_basic.delivered_in_order");
@@ -138,10 +138,11 @@ int main() {
     // ② 契约②：sink 抛异常不得穿越 C 边界（会话照常完成、缓冲完整）
     {
         Engine e;
-        RunResult r =
-            e.EvalModule(kEmitEntry, "sink_throw", {}, {}, {[](std::string_view, std::string_view) {
-                             throw std::runtime_error("sink must not throw");
-                         }});
+        RunResult r = e.EvalModule(kEmitEntry, "sink_throw", {}, {},
+                                   {[](std::string_view, std::string_view) {
+                                        throw std::runtime_error("sink must not throw");
+                                    },
+                                    {}});
         Check(r.ok, "sink_throw.swallowed");
         Check(r.events.size() == 3, "sink_throw.buffer_kept");
     }
@@ -161,7 +162,7 @@ int main() {
                         SinkLog log;
                         RunResult r = e.EvalModule(
                             kEmitEntry, "sink_mt", {}, {},
-                            {[&](std::string_view t, std::string_view) { log.Append(t, {}); }});
+                            {[&](std::string_view t, std::string_view) { log.Append(t, {}); }, {}});
                         if (r.ok && r.events.size() == 3 && log.CountOf("alpha") == 2) {
                             ++ok_sessions;
                             total.fetch_add(3);
@@ -181,7 +182,7 @@ int main() {
         Engine e;
         SessionHandle *h =
             e.StartSession(kInteractiveEntry, "interactive", {},
-                           {[&](std::string_view t, std::string_view p) { log.Append(t, p); }});
+                           {[&](std::string_view t, std::string_view p) { log.Append(t, p); }, {}});
         Check(h != nullptr, "interactive.start_session");
         if (h != nullptr) {
             Check(h->id().starts_with("session-"), "interactive.id_prefix");
@@ -219,7 +220,7 @@ int main() {
         Engine e;
         SessionHandle *h =
             e.StartSession(kInteractiveEntry, "interactive2", {},
-                           {[&](std::string_view t, std::string_view p) { log.Append(t, p); }});
+                           {[&](std::string_view t, std::string_view p) { log.Append(t, p); }, {}});
         Check(h != nullptr, "close.start_session");
         if (h != nullptr) {
             std::string digest_expect;
@@ -281,7 +282,8 @@ int main() {
         for (std::size_t i = 0; i < static_cast<std::size_t>(kSessions); ++i) {
             SessionHandle *h = e.StartSession(
                 kInteractiveEntry, "multi" + std::to_string(i), {},
-                {[&, i](std::string_view t, std::string_view p) { per_session[i].Append(t, p); }});
+                {[&, i](std::string_view t, std::string_view p) { per_session[i].Append(t, p); },
+                 {}});
             Check(h != nullptr, "multi.start_session");
             hs.push_back(h);
         }

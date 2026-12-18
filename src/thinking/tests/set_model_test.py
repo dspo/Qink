@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """P3 泳道 K set_model 端到端回归：mock Anthropic SSE + harness CLI（零真实网络）。
 
-剧本（set_model_probe.js；pi-config fixture 注入 → bootstrap → interactive 入口）：
+剧本（set_model_probe.js；probe 把 pi-config 四文件 fixture 写到临时目录并设
+cfg.piAgentDir → bootstrap 经 engine:granted 读取 → interactive 入口）：
   turn 1（wire model=alpha-a, x-api-key=k-alpha）
     边界 set_model beta/beta-b（router-state custom entry 落盘）+ follow_up
   turn 2（wire model 仍 alpha-a：切换本 run 不生效——sanctioned restore 语义）
@@ -143,9 +144,9 @@ def main():
               "setmodel.router_state_persisted")
 
         # ---- 阶段二：resume 同会话（restore → beta/beta-b + k-beta）----
-        # CLI 无 piModelsJson 注入面；真宿主重开时 ThinkingLink 经围栏注入 piModelsJson
-        # → bootstrap 得到同一 routes——CLI 等价面直接注入同一份 routes JSON +
-        # 初始模型（restore 覆盖之）。
+        # CLI 无宿主 cfg.piAgentDir 注入面（phase 1 由 probe 自己写 fixture 目录）；
+        # 真宿主重开时 ThinkingLink 注入 piAgentDir + 授予四文件 → bootstrap 得到同一
+        # routes——CLI 等价面直接注入同一份 routes JSON + 初始模型（restore 覆盖之）。
         mock = f"http://127.0.0.1:{port}"
         routes = {
             "alpha/alpha-a": {"model": "alpha-a", "baseUrl": mock, "apiKey": "k-alpha",

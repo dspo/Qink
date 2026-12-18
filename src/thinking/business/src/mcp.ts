@@ -43,6 +43,10 @@ import {
   headersForWire,
   resolveWire,
 } from "./providers/wire.js";
+import type { LlmWire } from "./providers/wire.js";
+import type { ModelRoute } from "./router.js";
+import { ensureFresh } from "./providers/opencode/auth_store.js";
+import { resolveRouteApiKey, routeWireOptions } from "./providers/opencode/route_auth.js";
 import type { ChatMessage, ContentBlock } from "./session.js";
 import { defineTool } from "./tools.js";
 import type { ToolResult, ToolSchema } from "./tools.js";
@@ -1232,18 +1236,71 @@ function samplingChatMessages(messages: McpSamplingMessage[]): ChatMessage[] {
  * 当前模型（不在采样路径做静默模型切换；注入自定义 sampling handler 可实现路由）。
  * signal abort → stream.cancel()。
  */
+// 父 agent 当前物理 route（由 agent.ts 注入；未注入时回落宿主 __config 既有行为）。
+// sampling 路径与父请求同鉴权/头口径（credential 现取、bearer、x-opencode-session）。
+let samplingRouteDefaults: ModelRoute | null = null;
+
+/** 由 agent 注入当前物理 route（降级/目录刷新后同步；null = 回落 cfg 缺省）。 */
+export function configureMcpLlmRoute(route: ModelRoute | null): void {
+  samplingRouteDefaults = route;
+}
+
+interface SamplingLlmSettings {
+  wire: LlmWire;
+  model: string;
+  url: string;
+  headerList: string[];
+}
+
+function samplingLlmSettings(
+  cfg: Record<string, string | undefined>,
+  route: ModelRoute | null,
+): SamplingLlmSettings {
+  const wire = resolveWire(route !== null ? (route.wire ?? cfg.wire) : cfg.wire);
+  const model =
+    route !== null && route.model !== ""
+      ? route.model
+      : cfg.model !== undefined && cfg.model !== ""
+        ? cfg.model
+        : "claude-sonnet-4-5";
+  const base =
+    route !== null && route.baseUrl !== undefined && route.baseUrl !== ""
+      ? route.baseUrl
+      : cfg.baseUrl !== undefined && cfg.baseUrl !== ""
+        ? cfg.baseUrl
+        : defaultBaseUrlForWire(wire);
+  const spath = typeof cfg.sessionPath === "string" ? cfg.sessionPath : undefined;
+  const apiKey =
+    route !== null
+      ? resolveRouteApiKey(route, cfg.apiKey ?? "")
+      : (cfg.apiKey ?? "");
+  const headerList =
+    route !== null
+      ? headersForWire(wire, apiKey, routeWireOptions(route, spath))
+      : headersForWire(wire, apiKey);
+  return {
+    wire,
+    model,
+    url: endpointUrlForWire(wire, base),
+    headerList,
+  };
+}
+
 async function defaultSamplingHandler(
   request: McpSamplingRequest,
   signal?: AbortSignal,
 ): Promise<McpSamplingResult> {
   const cfg: Record<string, string | undefined> = globalThis.__config || {};
-  const wire = resolveWire(cfg.wire);
-  const model =
-    cfg.model !== undefined && cfg.model !== "" ? cfg.model : "claude-sonnet-4-5";
-  const base =
-    cfg.baseUrl !== undefined && cfg.baseUrl !== ""
-      ? cfg.baseUrl
-      : defaultBaseUrlForWire(wire);
+  const route = samplingRouteDefaults;
+  if (route !== null && route.credential !== undefined && route.credential !== "") {
+    try {
+      await ensureFresh(route.credential);
+    } catch {
+      // best-effort refresh; 沿用当前 token
+    }
+  }
+  const settings = samplingLlmSettings(cfg, route);
+  const { wire, model } = settings;
   const body = buildRequestForWire({
     wire,
     model,
@@ -1258,8 +1315,8 @@ async function defaultSamplingHandler(
   if (Array.isArray(body["tools"]) && body["tools"].length === 0) delete body["tools"];
 
   const stream = llmChat({
-    url: endpointUrlForWire(wire, base),
-    headerList: headersForWire(wire, cfg.apiKey ?? ""),
+    url: settings.url,
+    headerList: settings.headerList,
     wire,
     body: JSON.stringify(body),
   });

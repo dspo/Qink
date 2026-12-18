@@ -26,6 +26,16 @@ export interface ModelRoute {
   wire?: string;
   /** 该 route 的鉴权 key。缺省继承 cfg.apiKey。 */
   apiKey?: string;
+  /** anthropic wire 的鉴权头风格：缺省 api-key（x-api-key）；bearer 用 Authorization Bearer。 */
+  auth?: "api-key" | "bearer";
+  /** 凭证引用（providerId）：请求时经 auth_store 现取 key；缺省用 route.apiKey。 */
+  credential?: string;
+  /** 追加 x-opencode-session 会话稳定头（由 sessionPath sha256 派生）。 */
+  sessionHeader?: boolean;
+  /** 附加静态请求头行（libcurl 形状 "K: V"）。 */
+  headers?: string[];
+  /** 模型上下文窗口（供上下文占用事件/压缩阈值参考）。 */
+  contextWindow?: number;
 }
 
 /** 路由配置：虚拟模型表 + 有序降级链。 */
@@ -68,17 +78,41 @@ function uniqueNames(values: readonly unknown[]): string[] {
   return out;
 }
 
-// 单条 route 校验/归一：model 必填非空；可选字符串字段空值视为缺省。
-function normalizeRoute(value: unknown): ModelRoute | null {
+// 单条 route 校验/归一：model 必填非空；可选字符串字段空值视为缺省；
+// 新扩展字段（auth/credential/sessionHeader/headers/contextWindow）严格类型校验，
+// 非法值丢弃（绝不把坏配置透传给 wire/请求头构造）。
+export function normalizeRoute(value: unknown): ModelRoute | null {
   if (!isRecord(value)) return null;
   const model = value.model;
   if (typeof model !== "string" || model === "") return null;
   const route: ModelRoute = { model };
-  for (const key of ["baseUrl", "wire", "apiKey"] as const) {
+  for (const key of ["baseUrl", "wire", "apiKey", "credential"] as const) {
     const field = value[key];
     if (typeof field === "string" && field !== "") route[key] = field;
   }
+  if (value.auth === "api-key" || value.auth === "bearer") route.auth = value.auth;
+  if (typeof value.sessionHeader === "boolean") route.sessionHeader = value.sessionHeader;
+  if (Array.isArray(value.headers)) {
+    const headers = value.headers.filter(
+      (h): h is string => typeof h === "string" && h.trim() !== "",
+    );
+    if (headers.length > 0) route.headers = headers;
+  }
+  if (
+    typeof value.contextWindow === "number" &&
+    Number.isFinite(value.contextWindow) &&
+    value.contextWindow > 0
+  ) {
+    route.contextWindow = value.contextWindow;
+  }
   return route;
+}
+
+// route 副本（headers 数组深拷贝，内部表不可被外部/调用方通过别名改写）。
+function copyRoute(route: ModelRoute): ModelRoute {
+  const copy: ModelRoute = { ...route };
+  if (route.headers !== undefined) copy.headers = [...route.headers];
+  return copy;
 }
 
 // RouterState 校验（持久化读路径容错）：model 非字符串且非 null → 整体无效；
@@ -157,7 +191,23 @@ export class ProviderRouter {
   /** 虚拟名 → 物理 route；未命中返回 identity（{model: 名称}）。返回副本，内部表不可改。 */
   resolve(modelName: string): ModelRoute {
     const route = this.routes.get(modelName);
-    return route !== undefined ? { ...route } : { model: modelName };
+    return route !== undefined ? copyRoute(route) : { model: modelName };
+  }
+
+  /**
+   * 合并路由表（新增/覆盖条目；供 thinking 目录异步到达后并入）。
+   * 坏条目/原型污染键跳过；返回实际并入的条目数。
+   */
+  mergeRoutes(routes: Record<string, ModelRoute>): number {
+    let merged = 0;
+    for (const [name, value] of Object.entries(routes)) {
+      if (name === "" || UNSAFE_KEYS.has(name)) continue;
+      const route = normalizeRoute(value);
+      if (route === null) continue;
+      this.routes.set(name, route);
+      merged++;
+    }
+    return merged;
   }
 
   /**

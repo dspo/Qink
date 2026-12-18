@@ -44,8 +44,10 @@ import {
   headersForWire,
   resolveWire,
 } from "./providers/wire.js";
-import type { LlmWire } from "./providers/wire.js";
+import type { LlmWire, WireHeaderOptions } from "./providers/wire.js";
 import type { CacheRetention } from "./providers/anthropic.js";
+import { ensureFresh, getCredential } from "./providers/opencode/auth_store.js";
+import { opencodeSessionId } from "./providers/opencode/route_auth.js";
 import { currentRunScope } from "./control.js";
 import {
   DEFAULT_RETRY_POLICY,
@@ -142,6 +144,11 @@ export interface SubagentLlmDefaults {
   baseUrl: string;
   apiKey: string;
   wire?: LlmWire;
+  /** 与 ModelRoute 同义的鉴权/请求头扩展（OpenCode 等 provider；缺省零变化）。 */
+  auth?: "api-key" | "bearer";
+  credential?: string;
+  sessionHeader?: boolean;
+  headers?: string[];
 }
 
 // 父 agent 当前物理 route 的投影（M15-c 虚拟模型解析/降级切换后由 agent.ts 更新）。
@@ -170,13 +177,30 @@ function llmSettings(opts: SubagentOptions): SubagentLlmSettings {
   const model = opts.model || routeDefaults?.model || cfg.model || "claude-sonnet-4-5";
   const baseUrl =
     opts.baseUrl || routeDefaults?.baseUrl || cfg.baseUrl || defaultBaseUrlForWire(wire);
-  const apiKey =
-    opts.apiKey !== undefined ? opts.apiKey : (routeDefaults?.apiKey ?? cfg.apiKey ?? "");
+  let apiKey: string;
+  if (opts.apiKey !== undefined) {
+    apiKey = opts.apiKey;
+  } else if (routeDefaults?.credential !== undefined && routeDefaults.credential !== "") {
+    // 凭证引用优先（auth_store 现取）；取不到只回落该 route 的 apiKey（不泄全局 cfg key）。
+    const cred = getCredential(routeDefaults.credential);
+    apiKey = cred !== null && cred !== "" ? cred : (routeDefaults.apiKey ?? "");
+  } else {
+    apiKey = routeDefaults?.apiKey ?? cfg.apiKey ?? "";
+  }
+  const headerOpts: WireHeaderOptions = {};
+  if (routeDefaults?.auth !== undefined) headerOpts.auth = routeDefaults.auth;
+  const extraHeaders: string[] =
+    routeDefaults?.headers !== undefined ? [...routeDefaults.headers] : [];
+  if (routeDefaults?.sessionHeader === true) {
+    const spath = typeof cfg.sessionPath === "string" ? cfg.sessionPath : "";
+    if (spath !== "") extraHeaders.push("x-opencode-session: " + opencodeSessionId(spath));
+  }
+  if (extraHeaders.length > 0) headerOpts.headers = extraHeaders;
   return {
     model,
     wire,
     url: endpointUrlForWire(wire, baseUrl),
-    headerList: headersForWire(wire, apiKey),
+    headerList: headersForWire(wire, apiKey, headerOpts),
   };
 }
 
@@ -542,6 +566,14 @@ export async function runSubagentWith(
   const system = opts.systemPrompt ?? defaultSubagentSystemPrompt(type);
   const pool = deps.toolPool(type);
   const allowed = new Set(pool.map((tool) => tool.name));
+  // 凭证刷新检查（与父 agent runTurn 边界同口径；失败不阻断，后续 401 如实暴露）。
+  if (routeDefaults?.credential !== undefined && routeDefaults.credential !== "") {
+    try {
+      await ensureFresh(routeDefaults.credential);
+    } catch {
+      // best-effort refresh; 沿用当前 token
+    }
+  }
   const settings = llmSettings(opts);
   const inbox = opts.inbox;
   // history-seeded：父前缀（已由调用方做 wire 合法性裁剪）在前，task prompt 接在尾部。

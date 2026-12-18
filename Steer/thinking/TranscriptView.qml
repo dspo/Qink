@@ -989,6 +989,64 @@ Item {
             }
 
             DelegateChoice {
+                roleValue: "login"
+
+                // 登录卡（OpenCode device flow）：行字段以 typed required 角色直传
+                // LoginCard（避免新增 property var 行快照）；动作接 ThinkingPort
+                // （mock/real 统一表面）；行高内容驱动 + 行距补偿。
+                Item {
+                    id: loginGate
+                    required property string rowId
+                    required property string loginState
+                    required property string loginProvider
+                    required property string loginProvidersJson
+                    required property string loginUserCode
+                    required property string loginUri
+                    required property real loginExpiresAt
+                    required property string loginEmail
+                    required property string loginOrgName
+                    required property string loginError
+                    required property bool folded
+                    required property bool hit
+                    required property int hitSeq
+                    readonly property bool hitActive: hit && root.hitCursor === hitSeq
+                    width: ListView.view ? ListView.view.width : 0
+                    height: folded ? 0 : loginCard.implicitHeight + root.rowGap
+                    visible: !folded
+
+                    ListView.onReused: loginCard.resetForReuse()
+
+                    Rectangle {
+                        anchors.fill: parent
+                        anchors.bottomMargin: root.rowGap // D-103：染色不铺空隙带
+                        z: -1
+                        visible: loginGate.hitActive
+                        color: root.hitTint
+                        radius: Theme.radiusCard
+                    }
+
+                    LoginCard {
+                        id: loginCard
+                        objectName: "loginCard"
+                        width: parent.width
+                        loginState: loginGate.loginState
+                        loginProvider: loginGate.loginProvider
+                        loginProvidersJson: loginGate.loginProvidersJson
+                        loginUserCode: loginGate.loginUserCode
+                        loginUri: loginGate.loginUri
+                        loginExpiresAt: loginGate.loginExpiresAt
+                        loginEmail: loginGate.loginEmail
+                        loginOrgName: loginGate.loginOrgName
+                        loginError: loginGate.loginError
+                        onProviderSelect: (provider) => ThinkingPort.loginSelect(provider)
+                        onApiKeySubmitted: (provider, key) =>
+                            ThinkingPort.loginApiKey(provider, key)
+                        onCancelRequested: () => ThinkingPort.loginCancel()
+                    }
+                }
+            }
+
+            DelegateChoice {
                 roleValue: "subagent"
 
                 // P3-H 下钻：摘要行（glyph + 任务摘录 + 步数 + 状态）点击展开

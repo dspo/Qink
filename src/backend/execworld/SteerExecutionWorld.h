@@ -16,7 +16,7 @@
 //     seatbelt/landlock 会按 root 放写权限，越界 root 等于把写围栏开出 workspace）；
 //     nullopt（Full Access）原样透传——写围栏策略归调用方（方案 §4）。
 //   - SetFenceEnabled(false)（访问模式 full）→ cwd 锚定与 writable_roots 越界校验
-//     一并豁免（OS 权限仍为界）；cwd/writable_roots 落只读根仍拒绝（Pi 配置永不写）。
+//     一并豁免（OS 权限仍为界）；cwd/writable_roots 落写保护根仍拒绝（Pi 配置永不写）。
 //
 // 线程安全：同一实例被多 Worker + exec 线程并发调用。root/白名单配置面由 mutex
 // 保护，调用方取快照后做围栏判定，canonicalization（fs I/O）在锁外。委派对象
@@ -45,6 +45,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -64,19 +65,19 @@ public:
     // root）。传入路径在入口 canonicalize 后整体替换。
     void SetWorkspaceRoot(std::filesystem::path root);
     void SetWhitelist(std::vector<std::filesystem::path> roots);
-    // 只读围栏根（P3 泳道 K，模型来源）：如 ~/.pi/agent。读族（ReadFile/ReadBytes/
-    // ListDir/FileInfoOf/AbsolutePath）经 ConfineRead 放行；写族（WriteFile/Remove/
-    // CreateDir）与 Exec/Spawn cwd 绝不放行（写越围栏 fail-closed——Pi 配置目录
-    // read-only，OAuth refresh 等写面如实拒绝）。canonicalize 失败项丢弃。
-    // 只读根不受 SetFenceEnabled 影响：full 模式下写族/Exec/Spawn cwd 落只读根
-    // 仍拒绝（Pi 配置永不写；key/凭据面与 accessMode 无涉）。
-    void SetReadOnlyRoots(std::vector<std::filesystem::path> roots);
+    // 写保护围栏根（P3 泳道 K，模型来源）：如 ~/.pi/agent。写族（WriteFile/Remove/
+    // CreateDir）与 Exec/Spawn cwd 恒拒（不论 SetFenceEnabled 档位——Pi 配置目录
+    // 永不写，OAuth refresh 等写面如实拒绝；写越围栏 fail-closed）。读族不再经
+    // ConfineRead 放行（Pi 凭证隔离由 engine:granted 独立能力面承担；sandbox 下
+    // engine:fs 读该根仍按 workspace 围栏拒绝，full 下读族不再 confinement）。
+    // canonicalize 失败项丢弃。
+    void SetWriteProtectedRoots(std::vector<std::filesystem::path> roots);
 
     // 访问模式二档（sendWithMode 面，方案 §4）：true = sandbox（缺省，现状——
     // workspace 围栏开）；false = full access——读/写/Exec cwd 不再 workspace
     // confinement（**OS 权限仍为界**：这不是 OS 沙箱的替代/开关，越界读写受真实
-    // 文件系统权限约束；文档化非 OS 沙箱）。唯一例外：只读根（Pi 配置目录）对写
-    // 族/Exec/Spawn cwd 恒拒（见 SetReadOnlyRoots）。线程安全（mu_ 保护）。
+    // 文件系统权限约束；文档化非 OS 沙箱）。唯一例外：写保护根（Pi 配置目录）对
+    // 写族/Exec/Spawn cwd 恒拒（见 SetWriteProtectedRoots）。线程安全（mu_ 保护）。
     void SetFenceEnabled(bool enabled);
     [[nodiscard]] bool FenceEnabled() const;
 
@@ -94,7 +95,8 @@ public:
     [[nodiscard]] std::expected<std::filesystem::path, std::string> Confine(
         const std::string &path) const;
 
-    // 读族围栏判定（P3）：Confine ∪ 只读根。写族不经此（见 SetReadOnlyRoots）。
+    // 读族围栏判定（P3）：仅 Confine 放行面（workspace/whitelist；full 档全放行）。
+    // 写保护根不并入读族放行（见 SetWriteProtectedRoots）。
     [[nodiscard]] std::expected<std::filesystem::path, std::string> ConfineRead(
         const std::string &path) const;
 
@@ -133,6 +135,20 @@ public:
     [[nodiscard]] std::expected<std::string, std::string> AbsolutePath(
         const std::string &path) override;
 
+    // ---- 会话级宿主授予文件（独立能力面 engine:granted，不并入 engine:fs 围栏）----
+    // 授予表按调用线程（= 会话 worker 线程）键控，mu_ 保护；整体替换该线程清单，
+    // 空表 = 清除该线程条目。ReadGrantedFile/WriteGrantedFile 只消费授予表：
+    // canonical 路径整路径命中才放行（ro/rw 均可读，rw 可原子写 0600，ro 写拒绝，
+    // 未授予 fail-closed）。不修改 Confine/ConfineRead/WriteFile/Exec/Spawn——模型
+    // 工具经 engine:fs 读 granted 路径仍被围栏拒绝（outside workspace）。
+    void SetGrantedFiles(std::vector<harness::GrantedFile> files) override;
+
+    [[nodiscard]] std::expected<std::string, std::string> ReadGrantedFile(
+        const std::string &path) override;
+
+    [[nodiscard]] std::expected<void, std::string> WriteGrantedFile(
+        const std::string &path, std::string_view content) override;
+
     [[nodiscard]] std::expected<harness::process::ExecResult, std::string> Exec(
         const std::string &command, const harness::process::ExecOptions &options = {}) override;
 
@@ -150,13 +166,18 @@ private:
     // 否则退 RootForCallingThread()。
     [[nodiscard]] std::filesystem::path RootForExecCwd(
         const std::filesystem::path &canon_cwd) const;
+    // 调用线程授予表中 canonical 路径的模式；无授予/未命中 → nullopt。
+    [[nodiscard]] std::optional<harness::GrantedFile::Mode> GrantedModeForCallingThread(
+        const std::string &canonical_path) const;
 
     mutable std::mutex mu_;
-    std::filesystem::path root_;                    // canonical（mu_ 保护）
-    std::vector<std::filesystem::path> whitelist_;  // canonical（mu_ 保护）
-    std::vector<std::filesystem::path> readonly_;   // canonical（mu_ 保护，读族放行面）
-    bool fence_enabled_ = true;                     // 访问二档（mu_ 保护；缺省 sandbox）
-    mutable std::mutex bind_mu_;                    // 绑定表（路由策略 1）
+    std::filesystem::path root_;                          // canonical（mu_ 保护）
+    std::vector<std::filesystem::path> whitelist_;        // canonical（mu_ 保护）
+    std::vector<std::filesystem::path> write_protected_;  // canonical（mu_ 保护，写保护根）
+    bool fence_enabled_ = true;                           // 访问二档（mu_ 保护；缺省 sandbox）
+    // 会话级授予表（mu_ 保护）：调用线程（= 会话 worker 线程）→ {canonical path → mode}。
+    std::map<std::thread::id, std::map<std::string, harness::GrantedFile::Mode>> granted_;
+    mutable std::mutex bind_mu_;                                     // 绑定表（路由策略 1）
     std::map<std::thread::id, std::filesystem::path> thread_roots_;  // canonical 值
     // Spawn 台账（spawns_mu_ 保护）：weak 观察不延长句柄寿命；调用方（JS finalizer）
     // 正常收尾后条目自然过期，force 时只剩仍活的。

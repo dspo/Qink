@@ -3,23 +3,28 @@ import QtQuick
 import QtQuick.Controls.Basic
 import Steer
 
-// ModelPicker（P3 泳道 K）：模型来源选择器组件。经 H 泳道 ThinkingSheet 的
-// modelPickerComp 槽位外挂（本文件只交付组件，不接宿主）。冻结组件 API：
+// ModelPicker（P3 泳道 K）：模型来源选择器组件。经 Composer 模型面板自持渲染
+// （本文件只交付组件，不接宿主）。冻结组件 API：
 //   property var models   — [{provider, id, name, contextWindow, reasoning, ...}]
 //   property string current — 当前模型路由键（"provider/modelId"）
+//   property string source — 当前展示源（"thinking" | "pi"，顶层分段控件）
 //   signal select(string provider, string modelId)
-// select 由宿主接 ThinkingLink.setModel（运维面）；清单经 ThinkingLink.requestModels
-// / modelsReady 装填。空配置态给引导文案（Pi 配置缺失/损坏不崩溃，如实呈现）。
+//   signal sourceSelect(string source)
+// select 由宿主接 ThinkingLink.setModel（运维面）；清单经 ThinkingLink.requestModelsFor
+// 按 source 装填。空态文案按 source 区分（Thinking 源引导 /login；Pi 源配置引导）。
 Item {
     id: root
 
     // ---- 冻结 API ----
     property var models: []
     property string current: ""
+    // 模型来源（Thinking | Pi 分段控件当前档；宿主换装 models）
+    property string source: "thinking"
     // 搜索过滤（大小写不敏感子串：provider 展示名/id/模型名）。
     property string filter: ""
 
     signal select(string provider, string modelId)
+    signal sourceSelect(string source)
 
     // 过滤后的分组清单（provider 保序分组；纯逻辑在 C++ ModelPickerLogic）。
     readonly property var groups: ModelPickerLogic.groups(models, filter)
@@ -32,6 +37,91 @@ Item {
 
     Column {
         anchors.fill: parent
+
+        // 模型来源分段控件（Thinking | Pi）：点击发 sourceSelect，宿主换装
+        // models（Composer 绑定 source 高亮当前档）。
+        Rectangle {
+            id: sourceSegments
+            objectName: "modelSourceSegments"
+            width: parent.width
+            height: 40
+            color: "transparent"
+
+            Rectangle {
+                anchors.fill: parent
+                anchors.margins: 6
+                radius: Theme.radiusControl
+                color: Theme.inset
+                border.width: 1
+                border.color: Theme.borderColor
+            }
+            Row {
+                anchors.fill: parent
+                anchors.margins: 8
+                spacing: 2
+
+                Button {
+                    id: thinkingSourceBtn
+                    objectName: "modelSourceThinking"
+                    readonly property bool selected: root.source !== "pi"
+                    width: (sourceSegments.width - 16 - 2) / 2
+                    height: parent.height
+                    hoverEnabled: true
+                    text: qsTr("Thinking")
+                    background: Rectangle {
+                        radius: Theme.radiusSmall
+                        color: thinkingSourceBtn.selected ? Theme.card
+                            : (thinkingSourceBtn.hovered ? Theme.hover : Theme.hoverOff)
+                        border.width: thinkingSourceBtn.selected ? 1 : 0
+                        border.color: Theme.borderColor
+                    }
+                    contentItem: Text {
+                        text: thinkingSourceBtn.text
+                        font.pixelSize: Theme.uiSm
+                        font.weight: thinkingSourceBtn.selected
+                            ? Theme.weightSemibold : Theme.weightRegular
+                        color: thinkingSourceBtn.selected ? Theme.foreground : Theme.mutedForeground
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                        textFormat: Text.PlainText
+                    }
+                    Accessible.role: Accessible.Button
+                    Accessible.name: qsTr("模型来源：Thinking")
+                    Accessible.onPressAction: root.sourceSelect("thinking")
+                    onClicked: root.sourceSelect("thinking")
+                }
+                Button {
+                    id: piSourceBtn
+                    objectName: "modelSourcePi"
+                    readonly property bool selected: root.source === "pi"
+                    width: (sourceSegments.width - 16 - 2) / 2
+                    height: parent.height
+                    hoverEnabled: true
+                    text: qsTr("Pi")
+                    background: Rectangle {
+                        radius: Theme.radiusSmall
+                        color: piSourceBtn.selected ? Theme.card
+                            : (piSourceBtn.hovered ? Theme.hover : Theme.hoverOff)
+                        border.width: piSourceBtn.selected ? 1 : 0
+                        border.color: Theme.borderColor
+                    }
+                    contentItem: Text {
+                        text: piSourceBtn.text
+                        font.pixelSize: Theme.uiSm
+                        font.weight: piSourceBtn.selected
+                            ? Theme.weightSemibold : Theme.weightRegular
+                        color: piSourceBtn.selected ? Theme.foreground : Theme.mutedForeground
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                        textFormat: Text.PlainText
+                    }
+                    Accessible.role: Accessible.Button
+                    Accessible.name: qsTr("模型来源：Pi")
+                    Accessible.onPressAction: root.sourceSelect("pi")
+                    onClicked: root.sourceSelect("pi")
+                }
+            }
+        }
 
         // 搜索框（空配置态隐藏——引导文案优先；字号 fs-base 14 对齐原型 pop-search input）。
         TextField {
@@ -52,8 +142,9 @@ Item {
             }
         }
 
-        // 空配置态：无 Pi 模型源（未安装 Pi / models.json 缺失损坏 / provider 均不可用）。
+        // 空配置态：按 source 区分引导文案（Thinking 源发 /login 登录；Pi 源配置引导）。
         Column {
+            objectName: "modelPickerEmpty"
             visible: root.models.length === 0
             width: parent.width
             spacing: Theme.space4
@@ -68,9 +159,12 @@ Item {
                 color: Theme.foreground
             }
             Label {
+                objectName: "modelPickerEmptyHint"
                 width: parent.width
                 horizontalAlignment: Text.AlignHCenter
-                text: qsTr("未找到 Pi 模型配置（~/.pi/agent/models.json）。\n安装并登录 Pi 后重开本会话即可看到模型清单。")
+                text: root.source === "pi"
+                    ? qsTr("未找到 Pi 模型配置（~/.pi/agent/models.json）。\n安装并登录 Pi 后重开本会话即可看到模型清单。")
+                    : qsTr("Thinking 源暂无模型——在输入框发送 /login 登录")
                 font.pixelSize: Theme.uiXs
                 color: Theme.mutedForeground
                 wrapMode: Text.WordWrap
@@ -81,7 +175,7 @@ Item {
         ScrollView {
             visible: root.models.length > 0
             width: parent.width
-            height: parent.height - (search.visible ? search.height : 0)
+            height: parent.height - sourceSegments.height - (search.visible ? search.height : 0)
             contentWidth: availableWidth
             ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
 

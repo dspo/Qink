@@ -27,6 +27,7 @@
 #include <expected>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <memory>
 #include <span>
 #include <string>
@@ -34,6 +35,8 @@
 #include <vector>
 
 #include "execworld/SteerExecutionWorld.h"
+#include "harness/exec_world.h"
+#include "harness/harness.h"
 
 namespace fs = std::filesystem;
 using harness::process::ExecOptions;
@@ -337,7 +340,7 @@ int main() {
         fs::remove_all(rootB, rec);
     }
 
-    // ---- 5. 只读围栏根（P3 泳道 K，模型来源）：读族放行、写族/Exec cwd 拒绝 ----
+    // ---- 5. 写保护围栏根（P3 泳道 K，模型来源）：读族不放行、写族/Exec cwd 恒拒 ----
 
     {
         const std::string ro = MakeTempDir("steer-execworld-ro");
@@ -347,21 +350,24 @@ int main() {
             (void)fs::create_directory(fs::path(ro) / "sub");
 
             SteerExecutionWorld roWorld(root, {});  // 会话围栏 = workspace root
-            roWorld.SetReadOnlyRoots({ro});
+            roWorld.SetWriteProtectedRoots({ro});
 
-            // 读族放行：RO 根内 ReadFile/ReadBytes/ListDir/FileInfoOf/AbsolutePath。
+            // 写保护根不再并入读族放行：engine:fs 读该根一律拒绝（Pi 凭证隔离）。
             const auto read = roWorld.ReadFile(ro + "/models.json");
-            Check(read.has_value() && read.value().contains("providers"), "ro.read_file_allowed");
+            Check(!read.has_value() && read.error().contains("outside workspace"),
+                  "ro.read_file_denied");
             const auto bytes = roWorld.ReadBytes(ro + "/models.json");
-            Check(bytes.has_value() && !bytes.value().empty(), "ro.read_bytes_allowed");
+            Check(!bytes.has_value() && bytes.error().contains("outside workspace"),
+                  "ro.read_bytes_denied");
             const auto list = roWorld.ListDir(ro);
-            Check(list.has_value() && list.value().size() == 2, "ro.list_dir_allowed");
+            Check(!list.has_value() && list.error().contains("outside workspace"),
+                  "ro.list_dir_denied");
             const auto info = roWorld.FileInfoOf(ro + "/models.json");
-            Check(info.has_value() && info.value().is_file, "ro.file_info_allowed");
+            Check(!info.has_value() && info.error().contains("outside workspace"),
+                  "ro.file_info_denied");
             const auto abs = roWorld.AbsolutePath(ro + "/models.json");
-            // macOS /tmp 是 /private/tmp 符号链接：返回 canonical 形态，判文件名即可。
-            Check(abs.has_value() && fs::path(abs.value()).filename() == "models.json",
-                  "ro.absolute_path_allowed");
+            Check(!abs.has_value() && abs.error().contains("outside workspace"),
+                  "ro.absolute_path_denied");
 
             // 写族拒绝：WriteFile/CreateDir/Remove 全部 fail-closed（Pi 配置目录只读）。
             const auto write = roWorld.WriteFile(ro + "/auth.json", "{}");
@@ -379,7 +385,7 @@ int main() {
             roCwd.cwd = ro;
             const auto execRo = roWorld.Exec("true", roCwd);
             Check(!execRo.has_value(), "ro.exec_cwd_denied");
-            // Spawn cwd 同口径（Confine 写族面，不含只读根）。
+            // Spawn cwd 同口径（Confine 写族面，写保护根恒拒）。
             SpawnOptions roSpawn;
             roSpawn.cwd = ro;
             const auto spawnRo = roWorld.Spawn("true", roSpawn);
@@ -392,6 +398,156 @@ int main() {
             std::error_code roc;
             fs::remove_all(ro, roc);
         }
+    }
+
+    // ---- 7. 会话级宿主授予文件（独立能力面 engine:granted，不并入 engine:fs 围栏）----
+    {
+        const std::string gdir = MakeTempDir("steer-execworld-grant");
+        Check(!gdir.empty(), "grant.fixture.mkdtemp");
+        Check(WriteRaw(gdir + "/cred-ro.json", "ro-secret"), "grant.fixture.ro_seed");
+        Check(WriteRaw(gdir + "/cred-rw.json", "rw-old"), "grant.fixture.rw_seed");
+        (void)fs::create_directory(fs::path(gdir) / "subdir");
+
+        world.SetGrantedFiles({
+            {gdir + "/cred-ro.json", harness::GrantedFile::Mode::kReadOnly},
+            {gdir + "/cred-rw.json", harness::GrantedFile::Mode::kReadWrite},
+            {gdir + "/subdir", harness::GrantedFile::Mode::kReadOnly},  // 目录项 → 归一丢弃
+        });
+
+        // fs 围栏保持原样：granted 路径不在 Confine/ConfineRead/ReadFile/WriteFile 放行面
+        Check(Denied(world, gdir + "/cred-ro.json"), "grant.confine_still_denied");
+        {
+            const auto cr = world.ConfineRead(gdir + "/cred-ro.json");
+            Check(!cr && cr.error().contains("outside workspace"),
+                  "grant.confine_read_still_denied");
+            const auto r = world.ReadFile(gdir + "/cred-ro.json");
+            Check(!r && r.error().contains("outside workspace"), "grant.fs_read_still_denied");
+            const auto w = world.WriteFile(gdir + "/cred-rw.json", "fs-write");
+            Check(!w && w.error().contains("outside workspace"), "grant.fs_write_still_denied");
+        }
+
+        // ReadGrantedFile：ro/rw 均可读；未授予/目录项 fail-closed
+        const auto ro_text = world.ReadGrantedFile(gdir + "/cred-ro.json");
+        Check(ro_text && *ro_text == "ro-secret", "grant.read_ro_allowed");
+        const auto rw_text = world.ReadGrantedFile(gdir + "/cred-rw.json");
+        Check(rw_text && *rw_text == "rw-old", "grant.read_rw_allowed");
+        const auto ungranted = world.ReadGrantedFile(gdir + "/other.json");
+        Check(!ungranted && ungranted.error().contains("not host-granted"),
+              "grant.read_ungranted_denied");
+        const auto dir_read = world.ReadGrantedFile(gdir + "/subdir");
+        Check(!dir_read && dir_read.error().contains("not host-granted"),
+              "grant.dir_entry_dropped");
+
+        // WriteGrantedFile：ro 拒（内容原样）；rw 原子写 + 0600 + 无临时残留；未授予拒
+        const auto wro = world.WriteGrantedFile(gdir + "/cred-ro.json", "x");
+        Check(!wro && wro.error().contains("read-only"), "grant.write_ro_denied");
+        {
+            std::string content;
+            std::ifstream in(gdir + "/cred-ro.json", std::ios::binary);
+            content.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+            Check(content == "ro-secret", "grant.ro_content_kept");
+        }
+        const auto wrw = world.WriteGrantedFile(gdir + "/cred-rw.json", "rw-new");
+        Check(wrw.has_value(), "grant.write_rw_allowed");
+        const auto reread = world.ReadGrantedFile(gdir + "/cred-rw.json");
+        Check(reread && *reread == "rw-new", "grant.write_rw_content_replaced");
+        struct ::stat st{};
+        Check(::stat((gdir + "/cred-rw.json").c_str(), &st) == 0 && (st.st_mode & 0777) == 0600,
+              "grant.write_rw_mode_0600");
+        {
+            int leftovers = 0;
+            for (const auto &entry : fs::directory_iterator(gdir))
+                if (entry.path().filename().string().starts_with("jsonl-")) ++leftovers;
+            Check(leftovers == 0, "grant.write_rw_no_temp_leftover");
+        }
+        const auto wun = world.WriteGrantedFile(gdir + "/other.json", "{}");
+        Check(!wun && wun.error().contains("not host-granted"), "grant.write_ungranted_denied");
+
+        // 工具进程隔离：Exec 不消费授予清单——writable_roots 含 granted 路径仍
+        // fail-closed；缺省 Exec 不受影响
+        {
+            const std::expected<ExecResult, std::string> r = world.Exec(
+                "echo x", {.cwd = {},
+                           .writable_roots = std::vector<std::string>{gdir + "/cred-rw.json"},
+                           .abort_flag = {}});
+            Check(!r && r.error().contains("outside workspace"),
+                  "grant.exec_writable_roots_granted_denied");
+            const std::expected<ExecResult, std::string> ok =
+                world.Exec("echo plain", {.cwd = {}, .writable_roots = {}, .abort_flag = {}});
+            Check(ok && ok->exit_code == 0 && ok->out.contains("plain"),
+                  "grant.exec_default_unaffected");
+            // Spawn 同口径：cwd 落 granted 文件所在目录仍按围栏拒绝（不因 granted 放行）
+            SpawnOptions spawn_opts;
+            spawn_opts.cwd = gdir;
+            const auto spawned = world.Spawn("true", spawn_opts);
+            Check(!spawned && spawned.error().contains("outside workspace"),
+                  "grant.spawn_cwd_granted_not_allowed");
+        }
+
+        // 空表 = 清除：读写回到 fail-closed；workspace fs 现状不变
+        world.SetGrantedFiles({});
+        Check(!world.ReadGrantedFile(gdir + "/cred-ro.json").has_value(),
+              "grant.clear_read_denied");
+        Check(!world.WriteGrantedFile(gdir + "/cred-rw.json", "{}").has_value(),
+              "grant.clear_write_denied");
+        Check(world.WriteFile(root + "/after-clear.txt", "ok").has_value(),
+              "grant.clear_workspace_fs_unchanged");
+
+        // UnbindThreadRoot / UnbindAllThreadRoots 同步清除授予
+        world.SetGrantedFiles({{gdir + "/cred-rw.json", harness::GrantedFile::Mode::kReadWrite}});
+        Check(world.ReadGrantedFile(gdir + "/cred-rw.json").has_value(),
+              "grant.regrant_read_allowed");
+        world.UnbindThreadRoot(std::this_thread::get_id());
+        Check(!world.ReadGrantedFile(gdir + "/cred-rw.json").has_value(),
+              "grant.unbind_clears_grants");
+        world.SetGrantedFiles({{gdir + "/cred-rw.json", harness::GrantedFile::Mode::kReadWrite}});
+        world.UnbindAllThreadRoots();
+        Check(!world.WriteGrantedFile(gdir + "/cred-rw.json", "{}").has_value(),
+              "grant.unbind_all_clears_grants");
+
+        // engine:fs 读 granted 路径在 Steer world 被拒（outside workspace）；
+        // engine:granted 可读 ro，写 ro 被拒。
+        {
+            auto steer = std::make_shared<SteerExecutionWorld>(root);
+            auto original = harness::kExecutionWorld.Install(steer);
+            {
+                harness::Engine e;
+                harness::SessionOptions options;
+                options.granted_files = {
+                    {gdir + "/cred-ro.json", harness::GrantedFile::Mode::kReadOnly},
+                };
+                const auto r =
+                    e.EvalModule(R"JS(
+                    import { read_file } from "engine:fs";
+                    import { read, write } from "engine:granted";
+                    import { emit } from "engine:runtime";
+                    const text = read(globalThis.__config.ro);
+                    let fsError = "";
+                    try { read_file(globalThis.__config.ro); } catch (err) { fsError = String(err.message); }
+                    let roWrite = "";
+                    try { write(globalThis.__config.ro, "x"); } catch (err) { roWrite = String(err.message); }
+                    emit("result", { text, fsError, roWrite });
+                )JS",
+                                 "steer_granted", {{"ro", gdir + "/cred-ro.json"}}, {}, options);
+                bool grantedReadOk = false;
+                bool fsDeniedOk = false;
+                bool roWriteDeniedOk = false;
+                for (const auto &[type, payload] : r.events) {
+                    if (type != "result") continue;
+                    grantedReadOk = payload.contains("ro-secret");
+                    fsDeniedOk = payload.contains("outside workspace");
+                    roWriteDeniedOk = payload.contains("read-only");
+                }
+                Check(r.ok, "grant.js_eval_ok");
+                Check(grantedReadOk, "grant.engine_granted_read_ok");
+                Check(fsDeniedOk, "grant.engine_fs_read_denied");
+                Check(roWriteDeniedOk, "grant.engine_granted_ro_write_denied");
+            }
+            harness::kExecutionWorld.Install(original);
+        }
+
+        std::error_code grc;
+        fs::remove_all(gdir, grc);
     }
 
     // 清理夹具（符号链接/文件一并递归删）

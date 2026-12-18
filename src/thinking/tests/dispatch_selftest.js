@@ -2,9 +2,11 @@
 // 双队列与 RunScope（不新造队列、不直插安全边界）。经 `harness run` 执行
 // （ctest dispatcher）；结果以 {"kind":"selftest","suite":"dispatcher",...} raw JSON
 // 写 stdout，失败抛错（非零退出）。
-import { exit, print } from "engine:runtime";
+import { exit, print, sleep } from "engine:runtime";
+import { exec } from "engine:process";
 import { createRunScope, currentRunScope, setCurrentRunScope } from "../business/control.js";
-import { handleCommand, parseCommand } from "../business/dispatch.js";
+import { handleCommand, parseCommand, queryPiModels } from "../business/dispatch.js";
+import { inflightCount, register as registerInflight } from "../business/providers/inflight.js";
 
 const failures = [];
 const checks = {};
@@ -153,9 +155,10 @@ setCurrentRunScope(undefined);
 
 // ---- 7. set_model（P3 泳道 K）：pi-config 路由校验 + router-state 落盘（幂等） ----
 //
-// 惰性引导：__config 先于本节注入 piModelsJson（dispatch 模块装载时无 Pi 来源 →
-// set_model 内 getModelSource() 再引导）。router-state 落盘需要真实 session 文件
-//（session.ts append-only 链）；先经 session.ts 铸会话头再投命令。
+// 惰性引导：__config 先于本节注入 piAgentDir（fixture 写盘到临时目录；dispatch
+// 模块装载时无 Pi 来源 → set_model/queryPiModels 内 getModelSource() 再引导）。
+// router-state 落盘需要真实 session 文件（session.ts append-only 链）；先经
+// session.ts 铸会话头再投命令。
 
 // 会话夹具：session.ts createSession 铸 v3 头（与 harness new 同源），供
 // saveRouterState append；目录先建（engine:fs create_dir 逐级创建）。
@@ -165,26 +168,217 @@ const tmpDir = "/tmp/pi-dispatch-selftest-" + Date.now();
 fsMod.create_dir(tmpDir);
 const spath = tmpDir + "/s.jsonl";
 sessionMod.createSession(spath, "selftest-session", "/tmp");
-(globalThis).__config = {
-  ...(globalThis).__config,
-  sessionPath: spath,
-  piModelsJson: JSON.stringify({
+
+// Pi 配置 fixture（四文件写到临时目录，cfg.piAgentDir 指向它）：
+//   models.json：自建 alpha/beta + oauthprov；
+//   models-store.json：内置目录 storeprov（含一条不支持 api 的模型）；
+//   auth.json：api_key / oauth access；settings.json：缺省 alpha/m-a。
+const piDir = tmpDir + "/pi-agent";
+fsMod.create_dir(piDir);
+fsMod.write_file(
+  piDir + "/models.json",
+  JSON.stringify({
     providers: {
       alpha: {
+        name: "Alpha",
         api: "anthropic-messages",
         baseUrl: "https://alpha.example",
-        models: [{ id: "m-a" }],
+        models: [{ id: "m-a", name: "Alpha M A", contextWindow: 150000, reasoning: true }],
       },
       beta: {
+        name: "Beta",
         api: "anthropic-messages",
         baseUrl: "https://beta.example",
-        models: [{ id: "m-b" }],
+        models: [{ id: "m-b", name: "Beta M B" }],
+      },
+      oauthprov: {
+        api: "openai-completions",
+        baseUrl: "https://oauth.example/v1",
+        models: [{ id: "o-1", name: "OAuth One", contextWindow: 64000 }],
       },
     },
   }),
-  piAuthJson: JSON.stringify({ alpha: { type: "api", key: "k-a" } }),
-  piSettingsJson: JSON.stringify({ defaultProvider: "alpha", defaultModel: "m-a" }),
+);
+fsMod.write_file(
+  piDir + "/models-store.json",
+  JSON.stringify({
+    storeprov: {
+      models: [
+        {
+          id: "s-1",
+          name: "Store One",
+          api: "openai-completions",
+          baseUrl: "https://store.example/v1",
+          contextWindow: 300000,
+          maxTokens: 64000,
+          reasoning: false,
+        },
+        {
+          id: "s-bad",
+          name: "Store Bad",
+          api: "google-generative-ai",
+          baseUrl: "https://bad.example",
+          contextWindow: 128000,
+          maxTokens: 8192,
+          reasoning: false,
+        },
+      ],
+    },
+  }),
+);
+fsMod.write_file(
+  piDir + "/auth.json",
+  JSON.stringify({
+    alpha: { type: "api", key: "k-a" },
+    beta: { type: "api_key", key: "k-b" },
+    oauthprov: { type: "oauth", access: "oauth-token" },
+    storeprov: { type: "api_key", key: "store-key" },
+  }),
+);
+fsMod.write_file(
+  piDir + "/settings.json",
+  JSON.stringify({ defaultProvider: "alpha", defaultModel: "m-a" }),
+);
+(globalThis).__config = {
+  ...(globalThis).__config,
+  sessionPath: spath,
+  piAgentDir: piDir,
 };
+
+// ---- 7a. get_models source=pi：假 zu 脚本（NDJSON）→ 过滤 → 路由 join ----
+const zuDir = tmpDir + "/bin";
+fsMod.create_dir(zuDir);
+const zuPath = zuDir + "/zu";
+fsMod.write_file(
+  zuPath,
+  [
+    "#!/bin/sh",
+    "printf '%s\\n' '{\"type\":\"model\",\"provider\":\"alpha\",\"providerName\":\"Alpha\",\"model\":\"m-a\",\"modelName\":\"Alpha M A From Zu\",\"api\":\"anthropic-messages\",\"badge\":\"api-key\"}'",
+    "printf '%s\\n' '{\"type\":\"model\",\"provider\":\"beta\",\"model\":\"m-b\",\"api\":\"anthropic-messages\",\"badge\":\"not-logged-in\"}'",
+    "printf '%s\\n' '{\"type\":\"model\",\"provider\":\"oauthprov\",\"model\":\"o-1\",\"api\":\"openai-completions\",\"badge\":\"ready\"}'",
+    "printf '%s\\n' '{\"type\":\"model\",\"provider\":\"storeprov\",\"model\":\"s-1\",\"api\":\"openai-completions\",\"badge\":\"needs-refresh\"}'",
+    "printf '%s\\n' '{\"type\":\"model\",\"provider\":\"alpha\",\"model\":\"missing-route\",\"modelName\":\"No Route\",\"api\":\"openai-completions\",\"badge\":\"ready\"}'",
+    "printf '%s\\n' '{\"type\":\"model\",\"provider\":\"alpha\",\"model\":\"m-noapi\",\"modelName\":\"No Api\",\"badge\":\"ready\"}'",
+    "printf '%s\\n' '{\"type\":\"model\",\"provider\":\"storeprov\",\"model\":\"s-bad\",\"api\":\"google-generative-ai\",\"badge\":\"api-key\"}'",
+    "printf '%s\\n' '{\"type\":\"model\",\"provider\":\"opencode-go\",\"providerName\":\"OpenCode Go\",\"model\":\"glm-5.2\",\"api\":\"anthropic-messages\",\"badge\":\"ready\"}'",
+    "printf '%s\\n' '{\"type\":\"model\",\"provider\":\"opencode\",\"providerName\":\"OpenCode Zen\",\"model\":\"grok-build-0.1\",\"api\":\"anthropic-messages\",\"badge\":\"not-logged-in\"}'",
+    "",
+  ].join("\n"),
+);
+const chmodZu = await exec("chmod +x '" + zuPath + "'");
+check("pi_models_zu_chmod", chmodZu.exitCode === 0);
+(globalThis).__config.zuBinaryPath = zuPath;
+const piQuery = await queryPiModels();
+check("pi_models_ok", piQuery.ok === true);
+check("pi_models_item_count", piQuery.items.length === 4);
+const piByKey = new Map(piQuery.items.map((it) => [it.provider + "/" + it.id, it]));
+const piAlpha = piByKey.get("alpha/m-a");
+check(
+  "pi_models_alpha_item",
+  piAlpha !== undefined &&
+    piAlpha.name === "Alpha M A From Zu" &&
+    piAlpha.providerName === "Alpha" &&
+    piAlpha.contextWindow === 150000 &&
+    piAlpha.reasoning === true &&
+    piAlpha.hasKey === true &&
+    piAlpha.current === true,
+);
+const piBeta = piByKey.get("beta/m-b");
+check(
+  "pi_models_beta_item_not_logged_in",
+  piBeta !== undefined &&
+    piBeta.name === "Beta M B" &&
+    piBeta.providerName === "Beta" &&
+    piBeta.contextWindow === 128000 &&
+    piBeta.reasoning === false &&
+    piBeta.hasKey === false &&
+    piBeta.current === false,
+);
+const piOauth = piByKey.get("oauthprov/o-1");
+check(
+  "pi_models_oauth_item",
+  piOauth !== undefined &&
+    piOauth.name === "OAuth One" &&
+    piOauth.providerName === undefined &&
+    piOauth.contextWindow === 64000 &&
+    piOauth.hasKey === true &&
+    piOauth.current === false,
+);
+const piStore = piByKey.get("storeprov/s-1");
+check(
+  "pi_models_store_provider_item",
+  piStore !== undefined &&
+    piStore.name === "Store One" &&
+    piStore.contextWindow === 300000 &&
+    piStore.reasoning === false &&
+    piStore.hasKey === true &&
+    piStore.current === false,
+);
+check(
+  "pi_models_filters_skip",
+  !piByKey.has("alpha/missing-route") &&
+    !piByKey.has("alpha/m-noapi") &&
+    !piByKey.has("storeprov/s-bad"),
+);
+check(
+  "pi_models_skipped_reasons",
+  piQuery.skipped.some((s) => s.provider === "alpha" && s.id === "missing-route" && s.reason === "no_route_material") &&
+    piQuery.skipped.some((s) => s.provider === "alpha" && s.id === "m-noapi" && s.reason === "no_api") &&
+    piQuery.skipped.some(
+      (s) =>
+        s.provider === "storeprov" &&
+        s.id === "s-bad" &&
+        s.reason === "wire_dialect_unsupported:google-generative-ai",
+    ) &&
+    piQuery.skipped.some((s) => s.provider === "opencode-go" && s.reason === "source_owned:thinking") &&
+    piQuery.skipped.some((s) => s.provider === "opencode" && s.reason === "source_owned:thinking") &&
+    !piByKey.has("opencode-go/glm-5.2") &&
+    !piByKey.has("opencode/grok-build-0.1"),
+);
+const piCmd = handleCommand('{"cmd":"get_models","source":"pi"}');
+check("pi_models_command_accepted", piCmd.ok === true && piCmd.queued === "models");
+
+// no_zu_binary：zu 路径为空 → 明确错误（命令与查询双面）。
+const savedZu = (globalThis).__config.zuBinaryPath;
+delete (globalThis).__config.zuBinaryPath;
+const piNoBinCmd = handleCommand('{"cmd":"get_models","source":"pi"}');
+check(
+  "pi_models_no_binary_cmd_rejected",
+  piNoBinCmd.ok === false && piNoBinCmd.error === "no_zu_binary",
+);
+const piNoBinQuery = await queryPiModels();
+check(
+  "pi_models_no_binary_query",
+  piNoBinQuery.ok === false && piNoBinQuery.error === "no_zu_binary",
+);
+
+// error 帧 / 非零退出 / 坏 NDJSON：明确 error 字符串。
+const zuErrorPath = zuDir + "/zu-error";
+fsMod.write_file(
+  zuErrorPath,
+  "#!/bin/sh\nprintf '%s\\n' '{\"type\":\"error\",\"code\":\"E_BOOM\",\"message\":\"boom\"}'\n",
+);
+const zuExitPath = zuDir + "/zu-exit";
+fsMod.write_file(zuExitPath, "#!/bin/sh\nexit 3\n");
+const zuBadPath = zuDir + "/zu-bad";
+fsMod.write_file(zuBadPath, "#!/bin/sh\nprintf '%s\\n' 'not-json'\n");
+const chmodErr = await exec(
+  "chmod +x '" + zuErrorPath + "' '" + zuExitPath + "' '" + zuBadPath + "'",
+);
+check("pi_models_zu_error_chmod", chmodErr.exitCode === 0);
+(globalThis).__config.zuBinaryPath = zuErrorPath;
+const piErr = await queryPiModels();
+check(
+  "pi_models_error_frame",
+  piErr.ok === false && typeof piErr.error === "string" && piErr.error.includes("E_BOOM") && piErr.error.includes("boom"),
+);
+(globalThis).__config.zuBinaryPath = zuExitPath;
+const piExit = await queryPiModels();
+check("pi_models_nonzero_exit", piExit.ok === false && piExit.error === "zu_exit_3");
+(globalThis).__config.zuBinaryPath = zuBadPath;
+const piBad = await queryPiModels();
+check("pi_models_parse_failure", piBad.ok === false && piBad.error === "zu_parse_failed");
+(globalThis).__config.zuBinaryPath = savedZu;
 
 const smMissing = handleCommand('{"cmd":"set_model"}');
 check("set_model_missing_model_rejected", smMissing.ok === false && smMissing.error === "missing_model");
@@ -207,6 +401,89 @@ const smNoSession = (() => {
   return r;
 })();
 check("set_model_no_session_rejected", smNoSession.ok === false && smNoSession.error === "no_session");
+// ---- 7b. OpenCode login_api_key（API key 登录入口 + Zen 注册校验）----
+{
+  (globalThis).__config.opencodeAuthPath = tmpDir + "/opencode-auth.json";
+  (globalThis).__config.opencodeModelsCachePath = tmpDir + "/opencode-cache.json";
+  // 指向不可达本地端点：刷新失败快速收束（不发真实网络）。
+  (globalThis).__config.opencodeGoBase = "http://127.0.0.1:1/go";
+  (globalThis).__config.opencodeZenBase = "http://127.0.0.1:1/zen";
+  const badMissingKey = handleCommand('{"cmd":"login_api_key","provider":"opencode-go"}');
+  const badEmptyKey = handleCommand('{"cmd":"login_api_key","provider":"opencode-go","key":"   "}');
+  const badProvider = handleCommand('{"cmd":"login_api_key","provider":"nope","key":"k"}');
+  check(
+    "login_api_key_invalid_rejected",
+    badMissingKey.ok === false && badMissingKey.error === "bad_login_api_key" &&
+      badEmptyKey.ok === false && badEmptyKey.error === "bad_login_api_key" &&
+      badProvider.ok === false && badProvider.error === "bad_login_api_key",
+  );
+  const okGo = handleCommand('{"cmd":"login_api_key","provider":"opencode-go","key":"api-key-123"}');
+  check(
+    "login_api_key_go_accepted",
+    okGo.ok === true && okGo.queued === "login_api_key" && !JSON.stringify(okGo).includes("api-key-123"),
+  );
+  const okZen = handleCommand('{"cmd":"login_api_key","provider":"opencode","key":"zen-key-456"}');
+  check("login_api_key_zen_accepted", okZen.ok === true && okZen.queued === "login_api_key");
+  const authAfter = JSON.parse(fsMod.read_file((globalThis).__config.opencodeAuthPath));
+  check(
+    "login_api_key_persisted",
+    authAfter["opencode-go"]?.type === "api" &&
+      authAfter["opencode-go"]?.key === "api-key-123" &&
+      authAfter.opencode?.type === "api" &&
+      authAfter.opencode?.key === "zen-key-456",
+  );
+  // 等登录触发的异步目录刷新收束（close 收尾前在途追踪亦覆盖）。
+  for (let i = 0; i < 200 && inflightCount() > 0; i++) await sleep(10);
+  check("login_api_key_refresh_settled", inflightCount() === 0);
+}
+
+// ---- 7c. close：abort 全部在途作业并等 settle 后再 routes.close ----
+{
+  let aborted = false;
+  let release = () => {};
+  const pending = new Promise((resolve) => {
+    release = () => resolve(undefined);
+  });
+  registerInflight(pending, () => {
+    aborted = true;
+  });
+  let closedAsync = false;
+  const closeRes = handleCommand('{"cmd":"close"}', {
+    close: () => {
+      closedAsync = true;
+    },
+  });
+  check("close_queued", closeRes.ok === true && closeRes.queued === "close");
+  check("close_aborts_inflight_sync", aborted === true && inflightCount() >= 1);
+  check("close_waits_settle", closedAsync === false);
+  release();
+  await sleep(20);
+  check("close_after_settle", closedAsync === true && inflightCount() === 0);
+
+  // queryPiModels 的 engine:process.exec 也在途追踪：慢 zu 被 close abort 后快速收尾。
+  const slowZu = zuDir + "/zu-slow";
+  fsMod.write_file(
+    slowZu,
+    "#!/bin/sh\nsleep 5\nprintf '%s\\n' '{\"type\":\"model\",\"provider\":\"alpha\",\"model\":\"m-a\",\"api\":\"anthropic-messages\",\"badge\":\"ready\"}'\n",
+  );
+  const chmodSlow = await exec("chmod +x '" + slowZu + "'");
+  check("slow_zu_chmod", chmodSlow.exitCode === 0);
+  (globalThis).__config.zuBinaryPath = slowZu;
+  let closedSlow = false;
+  const slowQuery = handleCommand('{"cmd":"get_models","source":"pi"}');
+  await sleep(30);
+  const closeSlowRes = handleCommand('{"cmd":"close"}', {
+    close: () => {
+      closedSlow = true;
+    },
+  });
+  for (let i = 0; i < 100 && !closedSlow; i++) await sleep(20);
+  check(
+    "close_aborts_query_pi_exec",
+    slowQuery.ok === true && closeSlowRes.ok === true && closedSlow === true,
+  );
+}
+
 // ---- 7. queue 命令族（P3-H queue 面板，契约外运维面）：list/edit/remove 复用
 //        既有双队列实例（PendingMessageQueue），入队/改写/摘除后推最新快照 ----
 

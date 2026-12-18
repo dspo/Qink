@@ -20,6 +20,23 @@ QString nowId(const QString &prefix) {
 
 QString translated(const char *text) { return QCoreApplication::translate("ThinkingPort", text); }
 
+QVariantMap modelItem(const char *provider, const char *providerName, const char *id,
+                      const char *name, double contextWindow, bool reasoning, bool hasKey,
+                      bool current) {
+    return QVariantMap{{QStringLiteral("provider"), QString::fromUtf8(provider)},
+                       {QStringLiteral("providerName"), QString::fromUtf8(providerName)},
+                       {QStringLiteral("id"), QString::fromUtf8(id)},
+                       {QStringLiteral("name"), QString::fromUtf8(name)},
+                       {QStringLiteral("contextWindow"), contextWindow},
+                       {QStringLiteral("reasoning"), reasoning},
+                       {QStringLiteral("hasKey"), hasKey},
+                       {QStringLiteral("current"), current}};
+}
+
+QString isoAfterSecs(const QDateTime &base, qint64 secs) {
+    return base.addSecs(secs).toString(Qt::ISODate);
+}
+
 QString quotesJsonOf(const QVariant &quotes) {
     if (quotes.isValid() && !quotes.isNull()) {
         const QJsonDocument doc = QJsonDocument::fromVariant(quotes);
@@ -52,6 +69,20 @@ ThinkingPort::ThinkingPort(QObject *parent) : QObject(parent) {
     connect(m_snapTimer, &QTimer::timeout, this, [this]() {
         MockAgent agent;
         emit snapshotReady(m_session, agent.entries(m_scenario));
+    });
+
+    m_loginTimer = steer::boundary::qt::createQt<QTimer>(this);
+    m_loginTimer->setSingleShot(true);
+    m_loginTimer->setInterval(600);
+    connect(m_loginTimer, &QTimer::timeout, this, [this]() {
+        const QString provider = m_loginProvider;
+        m_loginProvider.clear();
+        if (provider.isEmpty()) return;
+        emit event(QStringLiteral("login"),
+                   QVariantMap{{QStringLiteral("state"), QStringLiteral("success")},
+                               {QStringLiteral("provider"), provider},
+                               {QStringLiteral("email"), QStringLiteral("dev@example.com")},
+                               {QStringLiteral("orgName"), QStringLiteral("Example Org")}});
     });
 }
 
@@ -135,6 +166,10 @@ void ThinkingPort::open(const QString &sessionId, const QString &workspaceRoot) 
     }
     close();
     setSession(sessionId.isNull() ? QString() : sessionId);
+    emit event(QStringLiteral("context_usage"),
+               QVariantMap{{QStringLiteral("used"), 42000},
+                           {QStringLiteral("window"), 200000},
+                           {QStringLiteral("model"), QStringLiteral("glm-5.2")}});
     m_scenario = QStringLiteral("tour");
     // P3-H：wave3h / todo-restore 为验收新场景（mock 时间线细节，契约 API 不变）
     static const QStringList kNames = {QStringLiteral("tour"),   QStringLiteral("stream"),
@@ -166,6 +201,10 @@ void ThinkingPort::sendUser(const QVariant &text, const QVariant &quotes) {
         if (!link) return;
         QMetaObject::invokeMethod(link, "sendUser", Q_ARG(QString, textValue),
                                   Q_ARG(QVariant, quotes));
+        return;
+    }
+    if (textValue.trimmed() == QLatin1String("/login")) {
+        requestLogin();
         return;
     }
     const QString quotesJson = quotesJsonOf(quotes);
@@ -298,6 +337,8 @@ void ThinkingPort::close() {
     }
     stopPump();
     m_snapTimer->stop();
+    m_loginTimer->stop();
+    m_loginProvider.clear();
     dropPending();
     m_tl.clear();
     m_tlIdx = 0;
@@ -314,6 +355,155 @@ void ThinkingPort::forceClose() {
         return;
     }
     close();
+}
+
+void ThinkingPort::requestModelsFor(const QString &source) {
+    if (!m_mockMode) {
+        invokeLinkOne("requestModelsFor", source);
+        return;
+    }
+    const QString src = source.trimmed().isEmpty() ? QStringLiteral("thinking") : source.trimmed();
+    if (src == QLatin1String("pi")) {
+        emit event(QStringLiteral("models"),
+                   QVariantMap{
+                       {QStringLiteral("source"), QStringLiteral("pi")},
+                       {QStringLiteral("ok"), true},
+                       {QStringLiteral("items"),
+                        QVariantList{
+                            modelItem("bailian", "Bailian", "glm-5.4", "GLM-5.4", 128000, false,
+                                      true, false),
+                            modelItem("anthropic", "Anthropic", "claude-fable-5", "Claude Fable 5",
+                                      200000, true, true, false),
+                            modelItem("openai", "OpenAI", "gpt-5.4", "GPT-5.4", 128000, true, false,
+                                      false),
+                        }},
+                   });
+        return;
+    }
+    if (src == QLatin1String("thinking")) {
+        emit event(QStringLiteral("models"),
+                   QVariantMap{
+                       {QStringLiteral("source"), QStringLiteral("thinking")},
+                       {QStringLiteral("ok"), true},
+                       {QStringLiteral("items"),
+                        QVariantList{
+                            modelItem("opencode-go", "OpenCode Go", "glm-5.2", "GLM-5.2", 200000,
+                                      true, true, true),
+                            modelItem("opencode-go", "OpenCode Go", "kimi-k3", "Kimi K3", 256000,
+                                      true, true, false),
+                            modelItem("opencode", "OpenCode Zen", "claude-sonnet-4",
+                                      "Claude Sonnet 4", 200000, true, true, false),
+                        }},
+                   });
+        return;
+    }
+    emit event(QStringLiteral("models"),
+               QVariantMap{{QStringLiteral("source"), src},
+                           {QStringLiteral("ok"), false},
+                           {QStringLiteral("items"), QVariantList{}},
+                           {QStringLiteral("error"), QStringLiteral("unknown_source")}});
+}
+
+void ThinkingPort::requestLogin() {
+    if (!m_mockMode) {
+        invokeLinkNoArg("requestLogin");
+        return;
+    }
+    m_loginTimer->stop();
+    m_loginProvider.clear();
+    emit event(QStringLiteral("login"),
+               QVariantMap{
+                   {QStringLiteral("state"), QStringLiteral("form")},
+                   {QStringLiteral("providers"),
+                    QVariantList{
+                        QVariantMap{{QStringLiteral("id"), QStringLiteral("opencode-go")},
+                                    {QStringLiteral("label"), QStringLiteral("OpenCode Go")},
+                                    {QStringLiteral("authed"), false}},
+                        QVariantMap{{QStringLiteral("id"), QStringLiteral("opencode")},
+                                    {QStringLiteral("label"), QStringLiteral("OpenCode Zen")},
+                                    {QStringLiteral("authed"), false}},
+                    }},
+               });
+}
+
+void ThinkingPort::loginSelect(const QString &provider) {
+    if (!m_mockMode) {
+        invokeLinkOne("loginSelect", provider);
+        return;
+    }
+    const QString selected =
+        provider.trimmed().isEmpty() ? QStringLiteral("opencode-go") : provider;
+    m_loginProvider = selected;
+    m_loginTimer->start();
+    emit event(QStringLiteral("login"),
+               QVariantMap{
+                   {QStringLiteral("state"), QStringLiteral("code")},
+                   {QStringLiteral("provider"), selected},
+                   {QStringLiteral("userCode"), QStringLiteral("ABCD-1234")},
+                   {QStringLiteral("verificationUri"),
+                    QStringLiteral("https://console.opencode.ai/device")},
+                   {QStringLiteral("expiresAt"), QDateTime::currentMSecsSinceEpoch() + 300000},
+               });
+}
+
+void ThinkingPort::loginCancel() {
+    if (!m_mockMode) {
+        invokeLinkNoArg("loginCancel");
+        return;
+    }
+    const QString provider =
+        m_loginProvider.isEmpty() ? QStringLiteral("opencode-go") : m_loginProvider;
+    m_loginTimer->stop();
+    m_loginProvider.clear();
+    emit event(QStringLiteral("login"),
+               QVariantMap{{QStringLiteral("state"), QStringLiteral("cancelled")},
+                           {QStringLiteral("provider"), provider}});
+}
+
+void ThinkingPort::loginApiKey(const QString &provider, const QString &key) {
+    if (!m_mockMode) {
+        invokeLink("loginApiKey", provider, key);
+        return;
+    }
+    m_loginTimer->stop();
+    m_loginProvider.clear();
+    if (key.trimmed().isEmpty()) {
+        emit event(QStringLiteral("login"),
+                   QVariantMap{{QStringLiteral("state"), QStringLiteral("error")},
+                               {QStringLiteral("provider"), provider},
+                               {QStringLiteral("error"), QStringLiteral("empty_key")}});
+        return;
+    }
+    emit event(QStringLiteral("login"),
+               QVariantMap{{QStringLiteral("state"), QStringLiteral("success")},
+                           {QStringLiteral("provider"), provider}});
+}
+
+void ThinkingPort::requestUsage() {
+    if (!m_mockMode) {
+        invokeLinkNoArg("requestUsage");
+        return;
+    }
+    const QDateTime now = QDateTime::currentDateTimeUtc();
+    emit event(
+        QStringLiteral("opencode_usage"),
+        QVariantMap{
+            {QStringLiteral("ok"), true},
+            {QStringLiteral("usage"),
+             QVariantMap{
+                 {QStringLiteral("rolling"),
+                  QVariantMap{{QStringLiteral("status"), QStringLiteral("ok")},
+                              {QStringLiteral("percent"), 30},
+                              {QStringLiteral("resetsAt"), isoAfterSecs(now, 2LL * 3600)}}},
+                 {QStringLiteral("weekly"),
+                  QVariantMap{{QStringLiteral("status"), QStringLiteral("ok")},
+                              {QStringLiteral("percent"), 50},
+                              {QStringLiteral("resetsAt"), isoAfterSecs(now, 2LL * 86400)}}},
+                 {QStringLiteral("monthly"),
+                  QVariantMap{{QStringLiteral("status"), QStringLiteral("ok")},
+                              {QStringLiteral("percent"), 45},
+                              {QStringLiteral("resetsAt"), isoAfterSecs(now, 20LL * 86400)}}}}},
+        });
 }
 
 void ThinkingPort::startPump() {

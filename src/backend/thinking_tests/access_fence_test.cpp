@@ -5,8 +5,9 @@
 //      execworld_test 同口径，保证默认档零行为变化）。
 //   2. full（SetFenceEnabled(false)）：读/写/Exec cwd 不再 workspace confinement
 //     （OS 权限仍为界——越界写受真实文件系统权限约束，非 OS 沙箱开关）。
-//   3. full 模式 Pi 配置只读根恒守：写族（WriteFile/CreateDir/Remove）/Exec cwd/
-//      Spawn cwd/writable_roots 落只读根仍拒绝（Pi 配置永不写）；读族照常放行。
+//   3. full 模式 Pi 配置写保护根恒守：写族（WriteFile/CreateDir/Remove）/Exec cwd/
+//      Spawn cwd/writable_roots 落写保护根仍拒绝（Pi 配置永不写）；读族不再因该根
+//      放行（sandbox 下 engine:fs 读拒绝；full 档读族不 confinement）。
 //   4. 档位回切：SetFenceEnabled(true) 后越界重新拒绝（toggle 双向生效）。
 #include <unistd.h>
 
@@ -53,7 +54,7 @@ int main() {
     Check(WriteRaw(ro + "/models.json", "{\"providers\":{}}"), "fixture.seed_ro");
 
     SteerExecutionWorld world(root);
-    world.SetReadOnlyRoots({ro});
+    world.SetWriteProtectedRoots({ro});
 
     // ---- 1. sandbox（缺省）现状回归：围栏开，默认档零行为变化 ----
     Check(world.FenceEnabled(), "sandbox.default_enabled");
@@ -74,8 +75,9 @@ int main() {
                .has_value(),
           "sandbox.deny_writable_roots_outside");
     {
-        // 只读根：读族放行、写族拒绝（现状语义，full 档的对照基线）。
-        Check(world.ReadFile(ro + "/models.json").has_value(), "sandbox.ro_read_allowed");
+        // 写保护根：不再并入读族放行（sandbox 读按 workspace 围栏拒绝）、写族恒拒。
+        const auto r = world.ReadFile(ro + "/models.json");
+        Check(!r && r.error().contains("outside workspace"), "sandbox.ro_read_denied");
         Check(!world.WriteFile(ro + "/auth.json", "{}").has_value(), "sandbox.ro_write_denied");
     }
 
@@ -115,17 +117,17 @@ int main() {
     // workspace 内路径照常可用（full 不改变合法路径的语义）。
     Check(world.ReadFile(root + "/in-ws.txt").has_value(), "full.inside_still_readable");
 
-    // ---- 3. full 模式只读根恒守（Pi 配置永不写；key/凭据面不受 accessMode 影响）----
+    // ---- 3. full 模式写保护根恒守（Pi 配置永不写；key/凭据面不受 accessMode 影响）----
     {
         const auto r = world.Confine(ro + "/auth.json");
-        Check(!r && r.error().contains("read-only"), "full.ro_confine_denied");
+        Check(!r && r.error().contains("write-protected"), "full.ro_confine_denied");
     }
     Check(!world.WriteFile(ro + "/auth.json", "{}").has_value(), "full.ro_write_denied");
     Check(!world.CreateDir(ro + "/newdir").has_value(), "full.ro_create_dir_denied");
     Check(!world.Remove(ro + "/models.json").has_value(), "full.ro_remove_denied");
     {
         const auto r = world.Exec("true", {.cwd = ro, .writable_roots = {}, .abort_flag = {}});
-        Check(!r && r.error().contains("read-only"), "full.ro_exec_cwd_denied");
+        Check(!r && r.error().contains("write-protected"), "full.ro_exec_cwd_denied");
     }
     Check(!world
                .Exec("echo x",
@@ -136,9 +138,9 @@ int main() {
         auto spawned = world.Spawn("true", {.cwd = ro});
         Check(!spawned.has_value(), "full.ro_spawn_cwd_denied");
     }
-    // 只读根读族在 full 下照常放行（读面不变）。
+    // full 读族不 confinement（写保护根只约束写族；sandbox 读拒绝见 §1）。
     Check(world.ReadFile(ro + "/models.json").has_value(), "full.ro_read_allowed");
-    // 兄弟目录不是只读根（逐分量比较不误命中）：围栏关时与普通界外路径同权——
+    // 兄弟目录不是写保护根（逐分量比较不误命中）：围栏关时与普通界外路径同权——
     // OS 权限为界；只读保护精确限于根自身。
     Check(world.Confine(ro + "-evil/x").has_value(), "full.ro_sibling_outside_ro_allowed");
 

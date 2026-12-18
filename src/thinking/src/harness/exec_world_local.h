@@ -5,14 +5,32 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <map>
 #include <memory>
+#include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #include "harness/exec_world.h"
 
 namespace harness {
+
+// 授予清单入口归一（两个 world 的 SetGrantedFiles 共用前置步骤，见 GrantedFile）：
+// 逐项 canonicalize（'~' 展开 + weakly_canonical，与 fs 原语同一套归一）；
+// canonicalize 失败项丢弃（少放行，fail-closed）；现存目录路径丢弃（目录不授予——
+// 授予面只能是精确文件，防整棵宿主树开进能力面）；同路径多模式并存时 ro 胜出
+//（矛盾时 fail-closed）。返回 canonical path → mode 表。
+[[nodiscard]] std::map<std::string, GrantedFile::Mode> NormalizeGrantedFiles(
+    const std::vector<GrantedFile> &files);
+
+// 宿主授予 rw 文件的落盘（两个 world 共用）：建父目录（与 WriteFile「自动创建父
+// 目录」契约对齐）+ jsonl::WriteAtomic（同目录 mkstemp[0600] + fsync + rename(2)
+// 原子替换——无半文件观察窗口，落盘权限固定 0600）。canon 为 canonical 目标路径。
+[[nodiscard]] std::expected<void, std::string> WriteGrantedFileAtomic(const std::string &canon,
+                                                                      std::string_view content);
 
 class LocalExecutionWorld final : public ExecutionWorld {
 public:
@@ -46,6 +64,28 @@ public:
 
     [[nodiscard]] std::expected<std::shared_ptr<process::SpawnedProcess>, std::string> Spawn(
         const std::string &command, const process::SpawnOptions &options = {}) override;
+
+    void SetGrantedFiles(std::vector<GrantedFile> files) override;
+
+    [[nodiscard]] std::expected<std::string, std::string> ReadGrantedFile(
+        const std::string &path) override;
+
+    [[nodiscard]] std::expected<void, std::string> WriteGrantedFile(
+        const std::string &path, std::string_view content) override;
+
+private:
+    // 授予查表结果：table_present = 调用线程有授予表（strict 语义，Steer 世界恒 true）；
+    // mode = canonical 路径在表中的模式（未命中 nullopt）。
+    struct GrantLookup {
+        bool table_present = false;
+        std::optional<GrantedFile::Mode> mode;
+    };
+    [[nodiscard]] GrantLookup LookupGrantForCallingThread(const std::string &canonical_path) const;
+
+    // 会话级授予表（grants_mu_ 保护）：调用线程（= 会话 worker 线程，见
+    // ExecutionWorld::SetGrantedFiles）→ {canonical path → mode}；空表清除该线程条目。
+    mutable std::mutex grants_mu_;
+    std::map<std::thread::id, std::map<std::string, GrantedFile::Mode>> granted_;
 };
 
 // 默认 provider 的 boot 安装点：仅当 ExecutionWorld seam 尚无 active provider 时安装

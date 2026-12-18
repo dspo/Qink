@@ -90,6 +90,7 @@ static JSModuleDef *Loader(JSContext *ctx, const char *name, void *) {
     if (std::strcmp(name, "engine:llm") == 0) return LoadLlmModule(ctx, name);
     if (std::strcmp(name, "engine:jsonl") == 0) return LoadJsonlModule(ctx, name);
     if (std::strcmp(name, "engine:fs") == 0) return LoadFsModule(ctx, name);
+    if (std::strcmp(name, "engine:granted") == 0) return LoadGrantedModule(ctx, name);
     if (std::strcmp(name, "engine:edit") == 0) return LoadEditModule(ctx, name);
     if (std::strcmp(name, "engine:process") == 0) return LoadProcessModule(ctx, name);
     if (std::strcmp(name, "engine:codemode") == 0) return LoadCodemodeModule(ctx, name);

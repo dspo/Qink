@@ -54,16 +54,42 @@ export function endpointUrlForWire(wire: LlmWire, baseUrl: string): string {
   return openAIResponsesUrl(baseUrl);
 }
 
+/** wire 请求头可选项（缺省完全不传 → 输出与旧版逐字节一致）。 */
+export interface WireHeaderOptions {
+  /** anthropic wire 的鉴权头风格：缺省 api-key（x-api-key）；bearer 用 Authorization Bearer。 */
+  auth?: "api-key" | "bearer";
+  /** 追加静态头行（libcurl 形状 "name: value"），位于末尾。 */
+  headers?: string[];
+}
+
 /** wire → 请求头（libcurl 形状，每行一条 "name: value"）。 */
-export function headersForWire(wire: LlmWire, apiKey: string): string[] {
+export function headersForWire(
+  wire: LlmWire,
+  apiKey: string,
+  opts?: WireHeaderOptions,
+): string[] {
+  let headers: string[];
   if (wire === "anthropic-messages") {
-    return [
-      "content-type: application/json",
-      "x-api-key: " + apiKey,
-      "anthropic-version: 2023-06-01",
-    ];
+    headers =
+      opts?.auth === "bearer"
+        ? [
+            "content-type: application/json",
+            "authorization: Bearer " + apiKey,
+            "anthropic-version: 2023-06-01",
+          ]
+        : [
+            "content-type: application/json",
+            "x-api-key: " + apiKey,
+            "anthropic-version: 2023-06-01",
+          ];
+  } else {
+    // 两种 OpenAI wire 本来就用 Authorization: Bearer；opts.auth 对它们不改变头面。
+    headers = openAIHeaders(apiKey);
   }
-  return openAIHeaders(apiKey);
+  if (opts?.headers !== undefined && opts.headers.length > 0) {
+    for (const h of opts.headers) headers.push(h);
+  }
+  return headers;
 }
 
 /** agent 业务对 OpenAI wire 的缺省输出上限（reasoning 未开启时；避免 1024 过小）。 */

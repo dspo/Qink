@@ -29,6 +29,15 @@ const QStringList &keys() {
         QStringLiteral("latest"),
         QStringLiteral("startAt"),
         QStringLiteral("durationMs"),
+        QStringLiteral("loginState"),
+        QStringLiteral("loginProvider"),
+        QStringLiteral("loginProvidersJson"),
+        QStringLiteral("loginUserCode"),
+        QStringLiteral("loginUri"),
+        QStringLiteral("loginExpiresAt"),
+        QStringLiteral("loginEmail"),
+        QStringLiteral("loginOrgName"),
+        QStringLiteral("loginError"),
     };
     return kKeys;
 }

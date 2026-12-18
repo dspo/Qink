@@ -212,6 +212,7 @@ add_library(harness STATIC
     src/harness/io/jsonl_module.cpp
     src/harness/io/fs_ops.cpp
     src/harness/io/fs_module.cpp
+    src/harness/io/granted_module.cpp
     src/harness/edit/hashline.cpp
     src/harness/edit/edit_module.cpp
     src/harness/process/process.cpp
@@ -300,7 +301,8 @@ if(HARNESS_BUILD_BUSINESS)
     file(GLOB HARNESS_TS_SOURCES CONFIGURE_DEPENDS
         "${CMAKE_CURRENT_SOURCE_DIR}/business/src/*.ts"
         "${CMAKE_CURRENT_SOURCE_DIR}/business/src/tools/*.ts"
-        "${CMAKE_CURRENT_SOURCE_DIR}/business/src/providers/*.ts")
+        "${CMAKE_CURRENT_SOURCE_DIR}/business/src/providers/*.ts"
+        "${CMAKE_CURRENT_SOURCE_DIR}/business/src/providers/opencode/*.ts")
     list(APPEND HARNESS_TS_SOURCES
         "${CMAKE_CURRENT_SOURCE_DIR}/business/engine.d.ts"
         "${CMAKE_CURRENT_SOURCE_DIR}/tsconfig.json"
@@ -344,6 +346,14 @@ if(HARNESS_BUILD_BUSINESS)
         "${CMAKE_CURRENT_SOURCE_DIR}/business/providers/anthropic.js"
         "${CMAKE_CURRENT_SOURCE_DIR}/business/providers/openai.js"
         "${CMAKE_CURRENT_SOURCE_DIR}/business/providers/wire.js"
+        "${CMAKE_CURRENT_SOURCE_DIR}/business/providers/inflight.js"
+        "${CMAKE_CURRENT_SOURCE_DIR}/business/providers/opencode/console.js"
+        "${CMAKE_CURRENT_SOURCE_DIR}/business/providers/opencode/auth_store.js"
+        "${CMAKE_CURRENT_SOURCE_DIR}/business/providers/opencode/route_auth.js"
+        "${CMAKE_CURRENT_SOURCE_DIR}/business/providers/opencode/catalog.js"
+        "${CMAKE_CURRENT_SOURCE_DIR}/business/providers/opencode/usage.js"
+        "${CMAKE_CURRENT_SOURCE_DIR}/business/providers/opencode/login.js"
+        "${CMAKE_CURRENT_SOURCE_DIR}/business/providers/opencode/registry.js"
         "${CMAKE_CURRENT_SOURCE_DIR}/business/tools/spill.js"
         "${CMAKE_CURRENT_SOURCE_DIR}/business/tools/todo.js"
         "${CMAKE_CURRENT_SOURCE_DIR}/business/demo_agent.js"
@@ -356,6 +366,7 @@ if(HARNESS_BUILD_BUSINESS)
         "${CMAKE_CURRENT_SOURCE_DIR}/business/dispatch.js"
         "${CMAKE_CURRENT_SOURCE_DIR}/business/dispatch_probe.js"
         "${CMAKE_CURRENT_SOURCE_DIR}/business/pi-config.js"
+        "${CMAKE_CURRENT_SOURCE_DIR}/business/opencode_probe.js"
         "${CMAKE_CURRENT_SOURCE_DIR}/business/set_model_probe.js"
         "${CMAKE_CURRENT_SOURCE_DIR}/business/dispatch_abort_probe.js"
         "${CMAKE_CURRENT_SOURCE_DIR}/business/interactive_probe.js"
@@ -495,6 +506,11 @@ if(HARNESS_BUILD_TESTS)
     target_link_libraries(harness_seam_test PRIVATE harness)
     harness_target_build_flags(harness_seam_test)
 
+    # ---- 会话级宿主授予文件（GrantedFile / engine:granted 独立能力面）headless 回归 ----
+    add_executable(harness_granted_files_test tests/granted_files_test.cpp)
+    target_link_libraries(harness_granted_files_test PRIVATE harness)
+    harness_target_build_flags(harness_granted_files_test)
+
     # ---- M6-a 交付态字节码单测（构建期 helper 编 .qbc → 引擎加载执行）----
     add_executable(harness_bytecode_test tests/bytecode_test.cpp)
     target_link_libraries(harness_bytecode_test PRIVATE harness)
@@ -538,6 +554,7 @@ if(HARNESS_BUILD_TESTS)
     add_test(NAME spawn_js
              COMMAND harness_cli run ${CMAKE_CURRENT_SOURCE_DIR}/tests/spawn_selftest.js)
     add_test(NAME seam COMMAND harness_seam_test)
+    add_test(NAME granted_files COMMAND harness_granted_files_test)
     add_test(NAME bytecode
              COMMAND harness_bytecode_test $<TARGET_FILE:harness_qbc_compile>)
     add_test(NAME worker_pool COMMAND harness_worker_pool_test)
@@ -553,6 +570,10 @@ if(HARNESS_BUILD_TESTS)
     add_test(NAME pi_config
              COMMAND harness_cli run ${CMAKE_CURRENT_SOURCE_DIR}/tests/pi_config_selftest.js)
     set_tests_properties(dispatcher PROPERTIES TIMEOUT 60)
+    # OpenCode provider 业务层自测（纯业务，不触网；harness run 直驱）。
+    add_test(NAME opencode_selftest
+             COMMAND harness_cli run ${CMAKE_CURRENT_SOURCE_DIR}/tests/opencode_selftest.js)
+    set_tests_properties(opencode_selftest PROPERTIES TIMEOUT 60)
     # 热更新测试含 drain/回收等待，给足 CTest 超时（正常 < 15s）。
     set_tests_properties(hotreload PROPERTIES TIMEOUT 180)
     # 插件测试含子进程 spawn/崩溃回收等待（正常 < 20s）。
@@ -801,6 +822,15 @@ if(HARNESS_BUILD_TESTS)
         add_test(NAME interactive_entry
                  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/interactive_entry_test.py)
         set_tests_properties(interactive_entry PROPERTIES
+            ENVIRONMENT "HARNESS_BIN=$<TARGET_FILE:harness_cli>"
+            TIMEOUT 180)
+
+        # OpenCode（Go/Zen）provider 端到端：mock console/device flow + 公开目录 + usage +
+        # Anthropic SSE（Bearer/x-opencode-session/user-agent）、auth.json RMW 保它键/未知字段/
+        # 0600、缓存落盘、set_model restore、跨进程 resume + oauth refresh + 401 强制刷新。
+        add_test(NAME opencode_login_e2e
+                 COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/opencode_login_test.py)
+        set_tests_properties(opencode_login_e2e PROPERTIES
             ENVIRONMENT "HARNESS_BIN=$<TARGET_FILE:harness_cli>"
             TIMEOUT 180)
 

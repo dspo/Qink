@@ -789,6 +789,9 @@ JSValue LlmChat(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
     }
     JS_FreeValue(ctx, asyncIter);
     JS_FreeValue(ctx, Symbol);
+    // JS_GetGlobalObject 返回新引用：漏释放会让 global object 多持一份引用，
+    // JS_FreeRuntime 的 gc_obj_list 非空断言在 Debug 构建下直接崩溃。
+    JS_FreeValue(ctx, sym);
     s->worker->StreamBegin();  // 撑住事件循环直到流结束
     const auto transferStarted = boundary::invokeCatching([&] {
         // 交给进程级 curl 线程（连接复用）；transfer_id 同步赋值（curl 线程的回包经 loop 投递，

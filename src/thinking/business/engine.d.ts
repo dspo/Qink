@@ -150,6 +150,18 @@ declare module "engine:fs" {
   export function mkdir(path: string): boolean;
 }
 
+declare module "engine:granted" {
+  /**
+   * 宿主会话级授予文件（GrantedFile）独立能力面：业务凭证模块专用（模型工具不
+   * import 本模块）。只能访问会话创建时宿主授予的精确文件（ro/rw），未授予路径
+   * 一律 fail-closed；与 engine:fs 围栏分离，不扩大工具可见面。
+   */
+  /** 读取已授予文件（ro/rw 均可）；未授予/读取失败抛可捕获 Error。 */
+  export function read(path: string): string;
+  /** 原子写（0600，自动建父目录）已授予 rw 文件；ro/未授予/失败抛可捕获 Error。 */
+  export function write(path: string, content: string): void;
+}
+
 declare module "engine:jsonl" {
   /** 追加一行（自动补 '\n'；flock 原子追加跨进程不撕裂；文件不存在则创建）。 */
   export function append(path: string, line: string): void;

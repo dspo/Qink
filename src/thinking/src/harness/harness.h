@@ -29,6 +29,7 @@
 
 #include "harness/abort.h"
 #include "harness/boundary/ffi.h"
+#include "harness/granted_file.h"
 #include "harness/obs/obs.h"
 #include "quickjs.h"
 #include "uv.h"
@@ -100,9 +101,14 @@ enum class SessionState { ACTIVE, DRAINING, DESTROYED };
 //  ③ **尽快返回**：同步回调跑在 worker 线程，阻塞会拖住整个会话（含命令注入）。
 using EventSink = std::function<void(std::string_view type, std::string_view payload)>;
 
-// 会话创建选项：缺省构造与既有 Run* 行为逐位一致（无 sink → 仅批式缓冲）。
+// 会话创建选项：缺省构造与既有 Run* 行为逐位一致（无 sink → 仅批式缓冲；无授予
+// → ExecutionWorld 既有围栏不变）。
 struct SessionOptions {
     EventSink sink;
+    // 会话级宿主授予文件（GrantedFile）：会话 open 时在会话 worker 线程经 active
+    // ExecutionWorld 的 SetGrantedFiles 下发（独立能力面 engine:granted；不并入
+    // engine:fs 围栏，Exec/Spawn 工具进程不见此清单）。缺省空表 = 无授予。
+    std::vector<GrantedFile> granted_files;
 };
 
 // 统一 emit 通道（RtEmit 与引擎内部事件共用）：追加 events 缓冲 + 有 sink 时同步回调。
@@ -353,6 +359,7 @@ JSModuleDef *LoadStateModule(JSContext *ctx, const char *name);
 JSModuleDef *LoadLlmModule(JSContext *ctx, const char *name);
 JSModuleDef *LoadJsonlModule(JSContext *ctx, const char *name);
 JSModuleDef *LoadFsModule(JSContext *ctx, const char *name);
+JSModuleDef *LoadGrantedModule(JSContext *ctx, const char *name);  // 宿主授予文件独立能力面
 JSModuleDef *LoadEditModule(JSContext *ctx, const char *name);
 JSModuleDef *LoadProcessModule(JSContext *ctx, const char *name);
 JSModuleDef *LoadCodemodeModule(JSContext *ctx, const char *name);

@@ -42,7 +42,7 @@ void SteerExecutionWorld::SetWhitelist(std::vector<std::filesystem::path> roots)
     whitelist_ = std::move(canon);
 }
 
-void SteerExecutionWorld::SetReadOnlyRoots(std::vector<std::filesystem::path> roots) {
+void SteerExecutionWorld::SetWriteProtectedRoots(std::vector<std::filesystem::path> roots) {
     std::vector<std::filesystem::path> canon;
     canon.reserve(roots.size());
     for (const std::filesystem::path &root : roots) {
@@ -50,7 +50,7 @@ void SteerExecutionWorld::SetReadOnlyRoots(std::vector<std::filesystem::path> ro
         // 单项 canonicalize 失败 → 丢弃（少放行；与 SetWhitelist 同 fail-closed 口径）。
     }
     const std::scoped_lock lock(mu_);
-    readonly_ = std::move(canon);
+    write_protected_ = std::move(canon);
 }
 
 void SteerExecutionWorld::SetFenceEnabled(bool enabled) {
@@ -70,13 +70,21 @@ void SteerExecutionWorld::BindThreadRoot(std::thread::id thread, std::filesystem
 }
 
 void SteerExecutionWorld::UnbindThreadRoot(std::thread::id thread) {
-    const std::scoped_lock lock(bind_mu_);
-    thread_roots_.erase(thread);
+    {
+        const std::scoped_lock lock(bind_mu_);
+        thread_roots_.erase(thread);
+    }
+    const std::scoped_lock lock(mu_);
+    granted_.erase(thread);  // 线程收尾语义：会话级授予随之失效
 }
 
 void SteerExecutionWorld::UnbindAllThreadRoots() {
-    const std::scoped_lock lock(bind_mu_);
-    thread_roots_.clear();
+    {
+        const std::scoped_lock lock(bind_mu_);
+        thread_roots_.clear();
+    }
+    const std::scoped_lock lock(mu_);
+    granted_.clear();
 }
 
 std::size_t SteerExecutionWorld::BoundThreadCount() const {
@@ -123,23 +131,22 @@ std::expected<std::filesystem::path, std::string> SteerExecutionWorld::Confine(
     std::expected<std::filesystem::path, std::string> canon = Canonical(path);
     if (!canon) return canon;
     std::vector<std::filesystem::path> whitelist;
-    std::vector<std::filesystem::path> readonly_roots;
+    std::vector<std::filesystem::path> write_protected;
     bool fence_enabled = true;
     {
         const std::scoped_lock lock(mu_);
         whitelist = whitelist_;
-        readonly_roots = readonly_;
+        write_protected = write_protected_;
         fence_enabled = fence_enabled_;
+    }
+    // 写保护根（Pi 配置目录）对写族恒拒（无论 sandbox/full：Pi 配置永不写）。
+    for (const std::filesystem::path &wp : write_protected) {
+        if (IsWithin(*canon, wp))
+            return std::unexpected(std::format(
+                "access {}: write-protected root stays write-protected ({})", path, wp.string()));
     }
     if (!fence_enabled) {
         // 访问模式 full：workspace 围栏关（读/写不再 confinement——OS 权限仍为界）。
-        // 唯一例外：只读根（Pi 配置目录）对写族/Spawn cwd 恒拒（Pi 配置永不写）。
-        for (const std::filesystem::path &ro : readonly_roots) {
-            if (IsWithin(*canon, ro))
-                return std::unexpected(
-                    std::format("access {}: read-only root stays read-only in full access ({})",
-                                path, ro.string()));
-        }
         return canon;
     }
     const std::filesystem::path root = RootForCallingThread();
@@ -156,8 +163,8 @@ std::expected<std::filesystem::path, std::string> SteerExecutionWorld::Confine(
 
 std::expected<std::filesystem::path, std::string> SteerExecutionWorld::ConfineRead(
     const std::string &path) const {
-    // 读族围栏（P3 泳道 K）：Confine 的放行面 ∪ 只读根。只读根永不成为写族/Exec
-    // cwd/Spawn cwd 的放行依据（写族仍走 Confine）——Pi 配置目录 read-only。
+    // 读族围栏（P3 泳道 K）：仅 Confine 放行面（workspace/whitelist；full 档不
+    // confinement）。写保护根不并入读族放行——Pi 凭证经 engine:granted 独立能力面。
     std::expected<std::filesystem::path, std::string> canon = Canonical(path);
     if (!canon) return canon;
     {
@@ -165,18 +172,14 @@ std::expected<std::filesystem::path, std::string> SteerExecutionWorld::ConfineRe
         if (!fence_enabled_) return canon;  // 访问模式 full：读族不再 confinement
     }
     std::vector<std::filesystem::path> whitelist;
-    std::vector<std::filesystem::path> readonly_roots;
     {
         const std::scoped_lock lock(mu_);
         whitelist = whitelist_;
-        readonly_roots = readonly_;
     }
     const std::filesystem::path root = RootForCallingThread();
     const bool within =
         IsWithin(*canon, root) ||
         std::any_of(whitelist.begin(), whitelist.end(),
-                    [&canon](const std::filesystem::path &w) { return IsWithin(*canon, w); }) ||
-        std::any_of(readonly_roots.begin(), readonly_roots.end(),
                     [&canon](const std::filesystem::path &w) { return IsWithin(*canon, w); });
     if (!within) {
         return std::unexpected(std::format("access {}: outside workspace {}", path,
@@ -234,10 +237,56 @@ std::expected<void, std::string> SteerExecutionWorld::Remove(const std::string &
 }
 
 std::expected<std::string, std::string> SteerExecutionWorld::AbsolutePath(const std::string &path) {
-    // 绝对路径化即围栏判定（读族口径：P3 只读根亦放行——业务拿 canonical 路径只读）。
+    // 绝对路径化即围栏判定（读族口径：写保护根不放行读——业务经 engine:granted 读取）。
     std::expected<std::filesystem::path, std::string> fenced = ConfineRead(path);
     if (!fenced) return std::unexpected(fenced.error());
     return fenced->string();
+}
+
+void SteerExecutionWorld::SetGrantedFiles(std::vector<harness::GrantedFile> files) {
+    std::map<std::string, harness::GrantedFile::Mode> norm = harness::NormalizeGrantedFiles(files);
+    const std::scoped_lock lock(mu_);
+    const std::thread::id tid = std::this_thread::get_id();
+    if (norm.empty()) {
+        granted_.erase(tid);
+    } else {
+        granted_[tid] = std::move(norm);
+    }
+}
+
+std::optional<harness::GrantedFile::Mode> SteerExecutionWorld::GrantedModeForCallingThread(
+    const std::string &canonical_path) const {
+    const std::scoped_lock lock(mu_);
+    const auto it = granted_.find(std::this_thread::get_id());
+    if (it == granted_.end()) return std::nullopt;
+    const auto mode = it->second.find(canonical_path);
+    return mode != it->second.end() ? std::optional<harness::GrantedFile::Mode>(mode->second)
+                                    : std::nullopt;
+}
+
+std::expected<std::string, std::string> SteerExecutionWorld::ReadGrantedFile(
+    const std::string &path) {
+    std::expected<std::filesystem::path, std::string> canon = Canonical(path);
+    if (!canon) return std::unexpected(canon.error());
+    if (!GrantedModeForCallingThread(canon->string())) {
+        return std::unexpected(std::format("read_granted {}: not host-granted", path));
+    }
+    return local_.ReadFile(canon->string());
+}
+
+std::expected<void, std::string> SteerExecutionWorld::WriteGrantedFile(const std::string &path,
+                                                                       std::string_view content) {
+    std::expected<std::filesystem::path, std::string> canon = Canonical(path);
+    if (!canon) return std::unexpected(canon.error());
+    const std::optional<harness::GrantedFile::Mode> mode =
+        GrantedModeForCallingThread(canon->string());
+    if (!mode) {
+        return std::unexpected(std::format("write_granted {}: not host-granted", path));
+    }
+    if (*mode == harness::GrantedFile::Mode::kReadOnly) {
+        return std::unexpected(std::format("write_granted {}: host-granted read-only file", path));
+    }
+    return harness::WriteGrantedFileAtomic(canon->string(), content);
 }
 
 std::expected<harness::process::ExecResult, std::string> SteerExecutionWorld::Exec(
@@ -248,34 +297,34 @@ std::expected<harness::process::ExecResult, std::string> SteerExecutionWorld::Ex
     // writable_roots 有值时逐项必须在锚定 root 内（越界拒绝——围栏原语按 root 放写
     // 权限，越界 root 等于把写权限开出 workspace）；nullopt 原样透传。
     // 访问模式 full（fence_enabled=false）：cwd 锚定与 writable_roots 越界校验一并
-    // 豁免（OS 权限仍为界，非 OS 沙箱开关）；cwd/writable_roots 落只读根仍拒绝
+    // 豁免（OS 权限仍为界，非 OS 沙箱开关）；cwd/writable_roots 落写保护根恒拒
     //（Pi 配置永不写——key/凭据面与 accessMode 无涉）。
     harness::process::ExecOptions confined;
     confined.timeout = options.timeout;
     confined.abort_flag = options.abort_flag;
     std::filesystem::path anchor;  // cwd 锚定的会话 root（canonical；空 = 未锚定）
     std::vector<std::filesystem::path> whitelist;
-    std::vector<std::filesystem::path> readonly_roots;
+    std::vector<std::filesystem::path> write_protected;
     bool fence_enabled = true;
     {
         const std::scoped_lock lock(mu_);
         whitelist = whitelist_;
-        readonly_roots = readonly_;
+        write_protected = write_protected_;
         fence_enabled = fence_enabled_;
     }
-    const auto hitsReadonly = [&readonly_roots](const std::filesystem::path &canon) {
+    const auto hitsWriteProtected = [&write_protected](const std::filesystem::path &canon) {
         return std::any_of(
-            readonly_roots.begin(), readonly_roots.end(),
-            [&canon](const std::filesystem::path &ro) { return IsWithin(canon, ro); });
+            write_protected.begin(), write_protected.end(),
+            [&canon](const std::filesystem::path &wp) { return IsWithin(canon, wp); });
     };
     if (!options.cwd.empty()) {
         std::expected<std::filesystem::path, std::string> canon = Canonical(options.cwd);
         if (!canon) return std::unexpected(canon.error());
+        if (hitsWriteProtected(*canon))
+            return std::unexpected(
+                std::format("exec {}: write-protected root stays write-protected", options.cwd));
         if (!fence_enabled) {
-            // full：不再锚定/ confinement；只读根 cwd 恒拒。
-            if (hitsReadonly(*canon))
-                return std::unexpected(std::format(
-                    "exec {}: read-only root stays read-only in full access", options.cwd));
+            // full：不再锚定/confinement；写保护根已在上方恒拒。
             confined.cwd = canon->string();
         } else {
             anchor = RootForExecCwd(*canon);
@@ -291,12 +340,11 @@ std::expected<harness::process::ExecResult, std::string> SteerExecutionWorld::Ex
         for (const std::string &root : *options.writable_roots) {
             std::expected<std::filesystem::path, std::string> canon = Canonical(root);
             if (!canon) return std::unexpected(canon.error());
+            if (hitsWriteProtected(*canon))
+                return std::unexpected(std::format(
+                    "exec writable root {}: write-protected root stays write-protected", root));
             if (!fence_enabled) {
-                // full：越界校验豁免（写围栏策略归调用方）；只读根恒拒。
-                if (hitsReadonly(*canon))
-                    return std::unexpected(std::format(
-                        "exec writable root {}: read-only root stays read-only in full access",
-                        root));
+                // full：越界校验豁免（写围栏策略归调用方）；写保护根已在上方恒拒。
             } else {
                 // writable root 必须落在 cwd 锚定的会话围栏内（cwd 缺省时退调用线程路由）；
                 // 显式白名单（如临时目录）照旧放行——与 Confine 同一放行面。

@@ -1,6 +1,7 @@
 // ThinkingLink 实现（P0c）。头文件为架构注释主册，此处只留接线细节。
 #include "ThinkingLink.h"
 
+#include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -9,9 +10,9 @@
 #include <QJsonObject>
 #include <QJsonParseError>
 #include <QMetaObject>
+#include <QStringList>
 #include <QUuid>
 #include <QVariantMap>
-#include <QVector>
 #include <QtConcurrent>
 #include <algorithm>
 #include <chrono>
@@ -23,6 +24,7 @@
 #include "execworld/SteerExecutionWorld.h"
 #include "harness/harness.h"
 #include "harness/seam.h"
+#include "host/StateRoot.h"
 
 namespace {
 
@@ -44,6 +46,9 @@ constexpr auto kReloadDrainTimeout = std::chrono::milliseconds{500};
 // 经 EngineOptions::entry_path 配置，qbc::IsBytecodePath 按扩展名自动切 delivery）。
 #ifndef STEER_THINKING_BUSINESS_ENTRY
 #define STEER_THINKING_BUSINESS_ENTRY ""
+#endif
+#ifndef STEER_SOURCE_DIR
+#define STEER_SOURCE_DIR ""
 #endif
 
 QString extractDelta(const std::string &payload) {
@@ -112,109 +117,6 @@ QVariantList WalkFiles(SteerExecutionWorld *world, const QString &root, const QS
     return list;
 }
 
-// requestModels 的池线程读+解析（QtConcurrent）：经围栏读 Pi 配置（models.json +
-// settings.json + auth.json），产出 ModelPicker 冻结契约清单 [{provider, id, name,
-// contextWindow, reasoning, hasKey, current}]。api/baseUrl 过滤与缺省模型策略镜像
-// 业务 pi-config.ts（同一策略口径：settings 命中 → 首有凭据 provider → 首 provider）。
-// key 材料只判存在（hasKey），绝不进返回值/日志。
-QVariantList ReadPiModels(SteerExecutionWorld *world, const QString &agentDir) {
-    const QString base = agentDir + QLatin1Char('/');
-    auto readJson = [world](const QString &path) -> QJsonDocument {
-        const auto content = world->ReadFile(path.toStdString());
-        if (!content.has_value()) return {};
-        return QJsonDocument::fromJson(QByteArray::fromStdString(content.value()));
-    };
-    const QJsonDocument models = readJson(base + QStringLiteral("models.json"));
-    if (!models.isObject()) return {};
-    const QJsonObject providers = models.object().value("providers").toObject();
-    if (providers.isEmpty()) return {};
-    const QJsonObject auth = readJson(base + QStringLiteral("auth.json")).object();
-    const QJsonObject settings = readJson(base + QStringLiteral("settings.json")).object();
-
-    struct Row {
-        QVariantMap item;
-        bool hasKey;
-    };
-    QVector<Row> rows;
-    QString firstKeyedProvider;
-    QString firstProvider;
-    for (auto it = providers.constBegin(); it != providers.constEnd(); ++it) {
-        const QString providerId = it.key();
-        const QJsonObject provider = it.value().toObject();
-        // 与 pi-config.ts 同口径：三种标准 wire（anthropic-messages / openai-completions /
-        // openai-responses）且带 baseUrl/models 的 custom providers（其它方言/覆盖面缺口由
-        // model_source 事件如实上报）。
-        const QString api = provider.value("api").toString();
-        if (api != QStringLiteral("anthropic-messages") &&
-            api != QStringLiteral("openai-completions") &&
-            api != QStringLiteral("openai-responses")) {
-            continue;
-        }
-        if (provider.value("baseUrl").toString().isEmpty()) continue;
-        const QJsonArray modelDefs = provider.value("models").toArray();
-        if (modelDefs.isEmpty()) continue;
-        // 真实 Pi auth.json 形态 type:"api_key"（兼容别名 "api"）；只判存在不取值。
-        const QString authType = auth.value(providerId).toObject().value("type").toString();
-        const bool hasKey =
-            (authType == QStringLiteral("api_key") || authType == QStringLiteral("api")) &&
-            !auth.value(providerId).toObject().value("key").toString().isEmpty();
-        if (firstProvider.isEmpty()) firstProvider = providerId;
-        if (firstKeyedProvider.isEmpty() && hasKey) firstKeyedProvider = providerId;
-        const QString providerName = provider.value("name").toString(providerId);
-        for (const auto &defValue : modelDefs) {
-            const QJsonObject def = defValue.toObject();
-            const QString id = def.value("id").toString();
-            if (id.isEmpty()) continue;
-            rows.append({QVariantMap{
-                             {"provider", providerId},
-                             {"providerName", providerName},
-                             {"id", id},
-                             {"name", def.value("name").toString(id)},
-                             {"contextWindow", def.value("contextWindow").toInt(128000)},
-                             {"reasoning", def.value("reasoning").toBool(false)},
-                             {"hasKey", hasKey},
-                         },
-                         hasKey});
-        }
-    }
-    // current：settings.defaultProvider/defaultModel 命中 → 标注；否则首有凭据
-    // provider 首模型 → 首行。与 pi-config.ts 缺省策略一致。
-    const QString defProvider = settings.value("defaultProvider").toString();
-    const QString defModel = settings.value("defaultModel").toString();
-    QString currentKey = rows.isEmpty()
-                             ? QString()
-                             : rows.first().item.value("provider").toString() + QLatin1Char('/') +
-                                   rows.first().item.value("id").toString();
-    for (const Row &row : rows) {
-        if (row.hasKey) {
-            currentKey = row.item.value("provider").toString() + QLatin1Char('/') +
-                         row.item.value("id").toString();
-            break;
-        }
-    }
-    if (!defProvider.isEmpty() && !defModel.isEmpty()) {
-        const QString wanted = defProvider + QLatin1Char('/') + defModel;
-        for (const Row &row : rows) {
-            if (row.item.value("provider").toString() + QLatin1Char('/') +
-                    row.item.value("id").toString() ==
-                wanted) {
-                currentKey = wanted;
-                break;
-            }
-        }
-    }
-    QVariantList list;
-    list.reserve(rows.size());
-    for (const Row &row : rows) {
-        QVariantMap item = row.item;
-        item.insert("current", item.value("provider").toString() + QLatin1Char('/') +
-                                       item.value("id").toString() ==
-                                   currentKey);
-        list.append(item);
-    }
-    return list;
-}
-
 }  // namespace
 
 QObject *ThinkingLink::create(QQmlEngine *qmlEngine, QJSEngine *jsEngine) {
@@ -229,6 +131,16 @@ ThinkingLink::ThinkingLink(QObject *parent) : QObject(parent) {
     m_tick->setInterval(kFrameMs);
     connect(m_tick, &QTimer::timeout, this, &ThinkingLink::drainFrame);
     m_piAgentDir = resolvePiAgentDir();
+    m_opencodeAuthPath = resolveOpencodeAuthPath();
+    m_opencodeModelsCachePath = resolveOpencodeModelsCachePath();
+    m_zuBinaryPath = resolveZuBinaryPath();
+    // 凭证材料（env 注入）：只经 StartEntry config 通道进业务，绝不日志/事件透出。
+    m_opencodeApiKey = qEnvironmentVariable("OPENCODE_API_KEY");
+    m_opencodeAuthContent = qEnvironmentVariable("OPENCODE_AUTH_CONTENT");
+    // 端点覆盖（测试隔离）：env 显式给出时注入 cfg（业务 opencode catalog 读
+    // cfg.opencodeGoBase / cfg.opencodeZenBase）；生产不设 → 业务用缺省端点。
+    m_opencodeGoBase = qEnvironmentVariable("STEER_OPENCODE_GO_BASE");
+    m_opencodeZenBase = qEnvironmentVariable("STEER_OPENCODE_ZEN_BASE");
     // 本地五条内建（suggest `/` 源；契约「本地五条保留」——业务广告面合并归
     // emitCommandsMerged，见 requestCommands）。
     m_localCommands.append(
@@ -276,20 +188,61 @@ QString ThinkingLink::resolveEntryPath() const {
 
 QString ThinkingLink::resolvePiAgentDir() {
     // Pi 配置目录（P3 泳道 K）：测试/特殊布局经 STEER_PI_AGENT_DIR 覆盖，缺省
-    // ~/.pi/agent（Pi CLI 同款约定）。canonicalize 归围栏（SetReadOnlyRoots）。
+    // ~/.pi/agent（Pi CLI 同款约定）。canonicalize 归围栏（SetWriteProtectedRoots）。
     QString env = qEnvironmentVariable("STEER_PI_AGENT_DIR");
     if (!env.isEmpty()) return env;
     const QString home = qEnvironmentVariable("HOME");
     return home.isEmpty() ? QString() : home + QStringLiteral("/.pi/agent");
 }
 
+QString ThinkingLink::resolveOpencodeAuthPath() {
+    // OpenCode 凭证文件：环境覆盖 → XDG_DATA_HOME → ~/.local/share（macOS 同此约定）。
+    QString env = qEnvironmentVariable("STEER_OPENCODE_AUTH_PATH");
+    if (!env.isEmpty()) return env;
+    const QString dataHome = qEnvironmentVariable("XDG_DATA_HOME");
+    if (!dataHome.isEmpty())
+        return QDir::cleanPath(dataHome + QStringLiteral("/opencode/auth.json"));
+    const QString home = qEnvironmentVariable("HOME");
+    if (home.isEmpty()) return QString();
+    return QDir::cleanPath(home + QStringLiteral("/.local/share/opencode/auth.json"));
+}
+
+QString ThinkingLink::resolveOpencodeModelsCachePath() {
+    // OpenCode 模型目录快照缓存：环境覆盖 → <stateRoot>/thinking/opencode-models.json。
+    QString env = qEnvironmentVariable("STEER_OPENCODE_MODELS_CACHE");
+    if (!env.isEmpty()) return env;
+    const QString root = steer::host::stateRoot();
+    if (root.isEmpty()) return QString();
+    return QDir::cleanPath(root + QStringLiteral("/thinking/opencode-models.json"));
+}
+
+QString ThinkingLink::resolveZuBinaryPath() {
+    // pi-harness CLI（zu）解析顺序同 SidecarRuntime::resolveBackendPath：env 覆盖 →
+    // bundle 候选（相对 applicationDirPath）→ 开发树；env 覆盖原样采用，其余候选
+    // 取第一个存在且可执行者。
+    QString env = qEnvironmentVariable("STEER_ZU_BIN");
+    if (!env.isEmpty()) return env;
+    const QString appDir = QCoreApplication::applicationDirPath();
+    QStringList candidates;
+    candidates.append(QDir(appDir).filePath(QStringLiteral("../Helpers/zu")));
+    candidates.append(QDir(appDir).filePath(QStringLiteral("zu")));
+    const QString devDir = QStringLiteral(STEER_SOURCE_DIR);
+    if (!devDir.isEmpty()) candidates.append(devDir + QStringLiteral("/pi-harness/dist/zu"));
+    for (const QString &candidate : candidates) {
+        const QFileInfo info(QDir::cleanPath(candidate));
+        if (info.isFile() && info.isExecutable()) return info.absoluteFilePath();
+    }
+    return QString();
+}
+
 void ThinkingLink::ensureWorld(const QString &workspaceRoot) {
     if (!m_world) {
         m_world = std::make_shared<SteerExecutionWorld>(workspaceRoot.toStdString());
-        // 只读围栏根（P3 泳道 K）：Pi 配置目录读族放行（模型来源经围栏读）；写族
-        // /Exec/Spawn cwd 不放行（SteerExecutionWorld.h SetReadOnlyRoots 语义）。
+        // 写保护围栏根（P3 泳道 K）：Pi 配置目录写族/Exec/Spawn cwd 恒拒，不再
+        // 放行 engine:fs 读（Pi 凭证经 engine:granted ro 独立能力面；SteerExecutionWorld.h
+        // SetWriteProtectedRoots 语义）。
         if (!m_piAgentDir.isEmpty()) {
-            m_world->SetReadOnlyRoots({m_piAgentDir.toStdString()});
+            m_world->SetWriteProtectedRoots({m_piAgentDir.toStdString()});
         }
         // seam Install（方案 §4）：进程级一次（返回被替换 provider，首次为空）；
         // 诊断名由 kExecutionWorld 携带（"execution-world"）。
@@ -388,23 +341,6 @@ void ThinkingLink::emitSnapshot(const QString &sessionId, const QString &jsonlPa
     emit snapshotReady(sessionId, entries);
 }
 
-void ThinkingLink::injectPiConfig(std::map<std::string, std::string> *config) const {
-    // Pi 模型来源（P3 泳道 K）：经围栏读三份配置原文注入 StartEntry config——业务
-    // pi-config.ts（hand-roll，语义 informed by Pi SDK）解析为 cfg/routes/fallbacks。
-    // 只读围栏保证写面拒绝；key 原文只走 config 通道，绝不 qDebug/事件透出。
-    if (!m_world || m_piAgentDir.isEmpty()) return;
-    const QString base = m_piAgentDir + QLatin1Char('/');
-    const std::pair<const char *, QString> files[] = {
-        {"piModelsJson", base + QStringLiteral("models.json")},
-        {"piAuthJson", base + QStringLiteral("auth.json")},
-        {"piSettingsJson", base + QStringLiteral("settings.json")},
-    };
-    for (const auto &[key, path] : files) {
-        const auto content = m_world->ReadFile(path.toStdString());
-        if (content.has_value() && !content->empty()) (*config)[key] = *content;
-    }
-}
-
 void ThinkingLink::startSession(SessionSlot *slotPtr) {
     SessionSlot &slot = *slotPtr;
     if (!m_engine) return;
@@ -443,13 +379,41 @@ void ThinkingLink::startSession(SessionSlot *slotPtr) {
     // 缺省 sandbox 围栏内自动放行（默认模式零行为变化）。open() 冻结契约签名不变。
     const QString approval = qEnvironmentVariable("STEER_THINKING_APPROVAL");
     if (!approval.isEmpty()) config["approval"] = approval.toStdString();
-    // 模型来源（P3 泳道 K）：Pi 配置注入（读不到的文件不注入键——业务按「无 Pi
-    // 来源」走 agent 缺省；损坏文件由 pi-config.ts 给 model_source 错误面，不崩）。
-    injectPiConfig(&config);
+    // 宿主文件路径配置（OpenCode 凭证/目录缓存 rw、Pi 配置目录 ro、zu CLI）。
+    // 空路径不注入（业务按无对应来源/缺省处理）；文件真源经会话授予（granted_files）
+    // 读取，不再把 Pi 配置原文塞进 config。
+    if (!m_opencodeAuthPath.isEmpty())
+        config["opencodeAuthPath"] = m_opencodeAuthPath.toStdString();
+    if (!m_opencodeModelsCachePath.isEmpty())
+        config["opencodeModelsCachePath"] = m_opencodeModelsCachePath.toStdString();
+    if (!m_piAgentDir.isEmpty()) config["piAgentDir"] = m_piAgentDir.toStdString();
+    if (!m_zuBinaryPath.isEmpty()) config["zuBinaryPath"] = m_zuBinaryPath.toStdString();
+    // 凭证材料（env OPENCODE_API_KEY / OPENCODE_AUTH_CONTENT）：非空才注入，只走
+    // config 通道，绝不日志/事件透出。
+    if (!m_opencodeApiKey.isEmpty()) config["opencodeApiKey"] = m_opencodeApiKey.toStdString();
+    if (!m_opencodeAuthContent.isEmpty())
+        config["opencodeAuthContent"] = m_opencodeAuthContent.toStdString();
+    // 端点覆盖（仅测试/特殊部署经 env 注入；不设则业务用缺省端点）。
+    if (!m_opencodeGoBase.isEmpty()) config["opencodeGoBase"] = m_opencodeGoBase.toStdString();
+    if (!m_opencodeZenBase.isEmpty()) config["opencodeZenBase"] = m_opencodeZenBase.toStdString();
 
     // sink（worker 线程回调，契约见 harness.h EventSink）：只抽取 delta 文本 + 入队 +
     // 一次 queued 唤醒，立即返回。JSON 抽取为小负载解析，符合「尽快返回」。
     harness::SessionOptions options;
+    // 会话级宿主授予文件（engine:granted 独立能力面）：OpenCode 凭证/模型缓存授予 rw；
+    // Pi 配置四文件授予 ro（engine:fs 不因授予放行；目录写保护根仍由
+    // SetWriteProtectedRoots 管）。只填非空路径。
+    auto grant = [&options](const QString &path, harness::GrantedFile::Mode mode) {
+        if (!path.isEmpty())
+            options.granted_files.push_back(harness::GrantedFile{path.toStdString(), mode});
+    };
+    grant(m_opencodeAuthPath, harness::GrantedFile::Mode::kReadWrite);
+    grant(m_opencodeModelsCachePath, harness::GrantedFile::Mode::kReadWrite);
+    if (!m_piAgentDir.isEmpty()) {
+        const QString base = m_piAgentDir + QLatin1Char('/');
+        for (const char *name : {"models.json", "auth.json", "settings.json", "models-store.json"})
+            grant(base + QLatin1String(name), harness::GrantedFile::Mode::kReadOnly);
+    }
     SessionSlot *sinkSlot = &slot;
     options.sink = [this, sinkSlot](std::string_view type, std::string_view payload) {
         const std::string t(type);
@@ -603,6 +567,11 @@ void ThinkingLink::pushCommand(const QString &json) {
 }
 
 void ThinkingLink::sendUser(const QString &text, const QVariant &quotes) {
+    if (text.trimmed() == QLatin1String("/login")) {
+        // `/login` 本地命令化：不产生 user 行/agent 轮，直接拉业务登录表单。
+        requestLogin();
+        return;
+    }
     QJsonObject cmd;
     cmd.insert("cmd", QStringLiteral("user_message"));
     cmd.insert("text", text);
@@ -634,7 +603,11 @@ void ThinkingLink::sendWithMode(const QString &text, const QString &mode, const 
     // 发送三模式（冻结契约）：{cmd:"send", text, quotes, mode} → 业务 dispatch——
     // interrupt（运行态 abort + 落定后新 turn；空闲态即新 turn）/ steer（运行态
     // steering 队列）/ queue（运行态 follow-up 队列；空闲态新 turn）。quotes 透传
-    // 语义同 sendUser。
+    // 语义同 sendUser。`/login` 同 sendUser 拦截为本地登录命令。
+    if (text.trimmed() == QLatin1String("/login")) {
+        requestLogin();
+        return;
+    }
     QJsonObject cmd;
     cmd.insert("cmd", QStringLiteral("send"));
     cmd.insert("text", text);
@@ -774,7 +747,7 @@ void ThinkingLink::setAccessMode(const QString &mode) {
     emit accessModeChanged();
     // 围栏 toggle（宿主资产，直调世界）：sandbox = fence 开（现状）；full = fence 关
     //（读/写/Exec cwd 不再 workspace confinement——OS 权限仍为界，非 OS 沙箱）。
-    // Pi 配置只读根在世界内部恒守（full 仍只读）；key/凭据面不受影响。
+    // Pi 配置写保护根在世界内部恒守（full 仍拒写）；key/凭据面不受影响。
     if (m_world) m_world->SetFenceEnabled(mode != QLatin1String("full"));
     // 已存活会话运行期生效：PostCommand{cmd:"set_access", mode} → 业务 dispatch →
     // gate.setAccessFull（full 自动放行；切回 sandbox 恢复 approvalMode 节奏）。
@@ -833,27 +806,46 @@ void ThinkingLink::requestFiles(const QString &query) {
     });
 }
 
-void ThinkingLink::requestModels() {
-    // 模型清单（P3 泳道 K）：围栏读 + 池线程解析，代际取消语义同 requestFiles。
-    // open 前无 world → 临时世界以 Pi 配置目录为 root（不装 seam，纯围栏读）。
-    const quint64 gen = ++m_modelsGen;
-    const QString agentDir = m_piAgentDir;
-    if (agentDir.isEmpty()) {
-        emit modelsReady(QVariantList{});
-        return;
-    }
-    std::shared_ptr<SteerExecutionWorld> world = m_world;
-    if (!world) world = std::make_shared<SteerExecutionWorld>(agentDir.toStdString());
-    (void)QtConcurrent::run([this, gen, world, agentDir]() {
-        const QVariantList list = ReadPiModels(world.get(), agentDir);
-        QMetaObject::invokeMethod(
-            this,
-            [this, gen, list]() {
-                if (gen != m_modelsGen) return;
-                emit modelsReady(list);
-            },
-            Qt::QueuedConnection);
-    });
+void ThinkingLink::requestModelsFor(const QString &source) {
+    // 模型清单（OpenCode 缓存 + Pi 源）：{cmd:"get_models", source} → 业务
+    // dispatch，回执经 models 事件（既有 sessionEvent 信号）外发。source 空缺省 thinking。
+    QJsonObject cmd;
+    cmd.insert("cmd", QStringLiteral("get_models"));
+    cmd.insert("source", source.isEmpty() ? QStringLiteral("thinking") : source);
+    pushCommand(QString::fromUtf8(QJsonDocument(cmd).toJson(QJsonDocument::Compact)));
+}
+
+void ThinkingLink::requestLogin() {
+    // 登录表单入口：{cmd:"login"} → 业务 dispatch → login 事件（state=form）。
+    pushCommand(QStringLiteral(R"({"cmd":"login"})"));
+}
+
+void ThinkingLink::loginSelect(const QString &provider) {
+    // OpenCode device flow 起点：{cmd:"login_select", provider} → code/success/error 事件。
+    QJsonObject cmd;
+    cmd.insert("cmd", QStringLiteral("login_select"));
+    cmd.insert("provider", provider);
+    pushCommand(QString::fromUtf8(QJsonDocument(cmd).toJson(QJsonDocument::Compact)));
+}
+
+void ThinkingLink::loginCancel() {
+    // 取消在途 device flow：{cmd:"login_cancel"} → cancelled 事件（如有在途）。
+    pushCommand(QStringLiteral(R"({"cmd":"login_cancel"})"));
+}
+
+void ThinkingLink::loginApiKey(const QString &provider, const QString &key) {
+    // API key 登录：{cmd:"login_api_key", provider, key} → 业务校验并落盘 auth.json +
+    // 目录刷新；key 仅走命令通道，绝不日志/事件透出。
+    QJsonObject cmd;
+    cmd.insert("cmd", QStringLiteral("login_api_key"));
+    cmd.insert("provider", provider);
+    cmd.insert("key", key);
+    pushCommand(QString::fromUtf8(QJsonDocument(cmd).toJson(QJsonDocument::Compact)));
+}
+
+void ThinkingLink::requestUsage() {
+    // Go 订阅用量：{cmd:"get_usage"} → opencode_usage 事件（既有 sessionEvent 信号）。
+    pushCommand(QStringLiteral(R"({"cmd":"get_usage"})"));
 }
 
 void ThinkingLink::setModel(const QString &provider, const QString &modelId) {

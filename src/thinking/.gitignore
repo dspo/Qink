@@ -7,11 +7,13 @@
 business/*.js
 business/tools/*.js
 business/providers/*.js
+business/providers/*/*.js
 
 # 交付态字节码（HARNESS_DELIVERY=ON 由 business/*.js 生成；与引擎版本强绑定，CI 重编）
 business/*.qbc
 business/tools/*.qbc
 business/providers/*.qbc
+business/providers/*/*.qbc
 
 # 依赖（FetchContent 拉取于 build/_deps）
 node_modules/

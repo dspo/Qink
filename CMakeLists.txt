@@ -812,6 +812,10 @@ qt_add_qml_module(Steer
         Steer/thinking/ThinkingCard.qml
         Steer/thinking/UserBubble.qml
         Steer/thinking/Composer.qml
+        # OpenCode UI 三交互（登录卡 + 用量气泡）：TranscriptStore login 行/Composer
+        # 模型来源与上下文用量面板消费面
+        Steer/thinking/LoginCard.qml
+        Steer/thinking/UsageBubble.qml
         # Composer 输入区 QuickMirror 包装面（EditorView 前脸）：placeholder
         # 背景 Text 单一 margins 源 + 键道分派（suggest handleKey 钩 / undo-redo /
         # Enter 发送 · Shift+Enter 换行 · 组合中不发送）
@@ -2263,6 +2267,8 @@ add_executable(thinking_link_test
     src/backend/thinking_link_test.cpp
     src/backend/ThinkingLink.cpp
     src/backend/execworld/SteerExecutionWorld.cpp
+    # stateRoot()（opencodeModelsCachePath 缺省路径）与主应用同源
+    src/backend/host/StateRoot.cpp
 )
 add_dependencies(thinking_link_test thinking_fixture_echo_qbc business-build)
 target_include_directories(thinking_link_test PRIVATE src/backend)
@@ -2983,6 +2989,7 @@ qt_add_qml_module(integrate_shots
         Steer/StyledMenuItem.qml
         Steer/thinking/ModelPicker.qml
         Steer/thinking/Composer.qml
+        Steer/thinking/UsageBubble.qml
         Steer/thinking/suggest/SuggestTriggers.qml
         Steer/thinking/suggest/SuggestWidget.qml
         Steer/thinking/editor/EditorInput.qml

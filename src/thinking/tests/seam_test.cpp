@@ -111,6 +111,24 @@ public:
         return std::unexpected(tag_ + ":spawn-disabled");
     }
 
+    void SetGrantedFiles(std::vector<harness::GrantedFile> files) override {
+        set_granted_calls.fetch_add(1, std::memory_order_relaxed);
+        granted_files = std::move(files);
+    }
+
+    std::expected<std::string, std::string> ReadGrantedFile(const std::string &path) override {
+        read_granted_calls.fetch_add(1, std::memory_order_relaxed);
+        return tag_ + ":granted-read:" + path;
+    }
+
+    std::expected<void, std::string> WriteGrantedFile(const std::string &path,
+                                                      std::string_view content) override {
+        write_granted_calls.fetch_add(1, std::memory_order_relaxed);
+        granted_write_path = path;
+        granted_write_content = std::string(content);
+        return {};
+    }
+
     std::atomic<int> read_file_calls{0};
     std::atomic<int> read_bytes_calls{0};
     std::atomic<int> write_file_calls{0};
@@ -121,8 +139,14 @@ public:
     std::atomic<int> absolute_path_calls{0};
     std::atomic<int> exec_calls{0};
     std::atomic<int> spawn_calls{0};
+    std::atomic<int> set_granted_calls{0};
+    std::atomic<int> read_granted_calls{0};
+    std::atomic<int> write_granted_calls{0};
     std::string write_path;  // 仅 loop 线程写；测试在会话结束后读
     std::string write_content;
+    std::vector<harness::GrantedFile> granted_files;
+    std::string granted_write_path;
+    std::string granted_write_content;
 
 private:
     std::string tag_;
@@ -184,6 +208,7 @@ int main() {
                   create_dir, remove, absolute_path, readdir, mkdir,
                 } from "engine:fs";
                 import { exec, spawn } from "engine:process";
+                import { read as grantedRead, write as grantedWrite } from "engine:granted";
                 import { emit } from "engine:runtime";
                 const text = read_file("/p");
                 const sliced = read_file("/p", 2, 3);
@@ -199,9 +224,11 @@ int main() {
                 const result = await exec("ignored");
                 let spawnError = "";
                 try { spawn("ignored"); } catch (err) { spawnError = String(err.message); }
+                const grantedText = grantedRead("/g");
+                grantedWrite("/gw", "granted-payload");
                 emit("result", {
                   text, sliced, bytes, info, listing, created, abs,
-                  names, again, result, spawnError,
+                  names, again, result, spawnError, grantedText,
                 });
             )JS",
                                   "seam_route");
@@ -232,6 +259,14 @@ int main() {
             Check(fake->absolute_path_calls.load() == 1, "seam.count_absolute_path");
             Check(fake->exec_calls.load() == 1, "seam.count_exec");
             Check(fake->spawn_calls.load() == 1, "seam.count_spawn");
+            Check(HasEvent(r, "result", "\"grantedText\":\"spy:granted-read:/g\""),
+                  "seam.route_granted_read");
+            Check(fake->set_granted_calls.load() == 1, "seam.count_set_granted_files");
+            Check(fake->read_granted_calls.load() == 1, "seam.count_read_granted");
+            Check(fake->write_granted_calls.load() == 1, "seam.count_write_granted");
+            Check(fake->granted_write_path == "/gw" &&
+                      fake->granted_write_content == "granted-payload",
+                  "seam.granted_write_payload_routed");
         }
         harness::kExecutionWorld.Install(original);
     }

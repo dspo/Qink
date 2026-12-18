@@ -397,6 +397,127 @@ int main(int argc, char *argv[]) {
             "turn_start claims pending head and retags rows");
     }
 
+    // ---- login 单行 upsert（form → code → error → success → cancelled）----
+    {
+        TranscriptRowModel model;
+        feed(store, model,
+             QVariantMap{
+                 {QStringLiteral("type"), QStringLiteral("login")},
+                 {QStringLiteral("state"), QStringLiteral("form")},
+                 {QStringLiteral("providers"),
+                  QVariantList{QVariantMap{{QStringLiteral("id"), QStringLiteral("opencode-go")},
+                                           {QStringLiteral("label"), QStringLiteral("OpenCode Go")},
+                                           {QStringLiteral("authed"), false}}}}});
+        check(
+            model.count() == 1 && rowKind(model, 0) == QLatin1String("login") &&
+                model.get(0).value(QStringLiteral("rowId")).toString() == QLatin1String("login") &&
+                model.get(0).value(QStringLiteral("loginState")).toString() ==
+                    QLatin1String("form") &&
+                model.get(0)
+                    .value(QStringLiteral("loginProvidersJson"))
+                    .toString()
+                    .contains(QStringLiteral("opencode-go")),
+            "login form appends single login row with providers JSON");
+        feed(store, model,
+             QVariantMap{{QStringLiteral("type"), QStringLiteral("login")},
+                         {QStringLiteral("state"), QStringLiteral("code")},
+                         {QStringLiteral("provider"), QStringLiteral("opencode-go")},
+                         {QStringLiteral("userCode"), QStringLiteral("ABCD-1234")},
+                         {QStringLiteral("verificationUri"),
+                          QStringLiteral("https://console.opencode.ai/device")},
+                         {QStringLiteral("expiresAt"), 123456}});
+        check(model.count() == 1 &&
+                  model.get(0).value(QStringLiteral("loginState")).toString() ==
+                      QLatin1String("code") &&
+                  model.get(0).value(QStringLiteral("loginProvider")).toString() ==
+                      QLatin1String("opencode-go") &&
+                  model.get(0).value(QStringLiteral("loginUserCode")).toString() ==
+                      QLatin1String("ABCD-1234") &&
+                  model.get(0).value(QStringLiteral("loginUri")).toString() ==
+                      QLatin1String("https://console.opencode.ai/device") &&
+                  model.get(0).value(QStringLiteral("loginExpiresAt")).toDouble() == 123456.0 &&
+                  model.get(0)
+                      .value(QStringLiteral("loginProvidersJson"))
+                      .toString()
+                      .contains(QStringLiteral("opencode-go")),
+              "login code upserts same row and preserves providers JSON");
+        feed(store, model,
+             QVariantMap{{QStringLiteral("type"), QStringLiteral("login")},
+                         {QStringLiteral("state"), QStringLiteral("error")},
+                         {QStringLiteral("provider"), QStringLiteral("opencode-go")},
+                         {QStringLiteral("error"), QStringLiteral("boom")}});
+        check(model.count() == 1 &&
+                  model.get(0).value(QStringLiteral("loginState")).toString() ==
+                      QLatin1String("error") &&
+                  model.get(0).value(QStringLiteral("loginError")).toString() ==
+                      QLatin1String("boom") &&
+                  model.get(0).value(QStringLiteral("loginUserCode")).toString().isEmpty(),
+              "login error upserts error text and clears code");
+        feed(store, model,
+             QVariantMap{{QStringLiteral("type"), QStringLiteral("login")},
+                         {QStringLiteral("state"), QStringLiteral("success")},
+                         {QStringLiteral("provider"), QStringLiteral("opencode-go")},
+                         {QStringLiteral("email"), QStringLiteral("dev@example.com")},
+                         {QStringLiteral("orgName"), QStringLiteral("Example Org")}});
+        check(model.count() == 1 &&
+                  model.get(0).value(QStringLiteral("loginState")).toString() ==
+                      QLatin1String("success") &&
+                  model.get(0).value(QStringLiteral("loginEmail")).toString() ==
+                      QLatin1String("dev@example.com") &&
+                  model.get(0).value(QStringLiteral("loginOrgName")).toString() ==
+                      QLatin1String("Example Org") &&
+                  model.get(0).value(QStringLiteral("loginError")).toString().isEmpty(),
+              "login success upserts email/orgName");
+        feed(store, model,
+             QVariantMap{{QStringLiteral("type"), QStringLiteral("login")},
+                         {QStringLiteral("state"), QStringLiteral("code")},
+                         {QStringLiteral("provider"), QStringLiteral("opencode-go")},
+                         {QStringLiteral("userCode"), QStringLiteral("WXYZ-9999")},
+                         {QStringLiteral("verificationUri"),
+                          QStringLiteral("https://console.opencode.ai/device")},
+                         {QStringLiteral("expiresAt"), 999}});
+        feed(store, model,
+             QVariantMap{{QStringLiteral("type"), QStringLiteral("login")},
+                         {QStringLiteral("state"), QStringLiteral("expired")}});
+        check(model.count() == 1 &&
+                  model.get(0).value(QStringLiteral("loginState")).toString() ==
+                      QLatin1String("expired") &&
+                  model.get(0).value(QStringLiteral("loginProvider")).toString() ==
+                      QLatin1String("opencode-go") &&
+                  model.get(0).value(QStringLiteral("loginError")).toString() ==
+                      QStringLiteral("登录态已失效，请重新登录") &&
+                  model.get(0).value(QStringLiteral("loginUserCode")).toString().isEmpty() &&
+                  model.get(0).value(QStringLiteral("loginUri")).toString().isEmpty() &&
+                  model.get(0).value(QStringLiteral("loginExpiresAt")).toDouble() == 0.0,
+              "login expired upserts default text and clears code fields");
+        feed(store, model,
+             QVariantMap{{QStringLiteral("type"), QStringLiteral("login")},
+                         {QStringLiteral("state"), QStringLiteral("expired")},
+                         {QStringLiteral("provider"), QStringLiteral("opencode")},
+                         {QStringLiteral("error"), QStringLiteral("token_revoked")}});
+        check(model.count() == 1 &&
+                  model.get(0).value(QStringLiteral("loginState")).toString() ==
+                      QLatin1String("expired") &&
+                  model.get(0).value(QStringLiteral("loginProvider")).toString() ==
+                      QLatin1String("opencode") &&
+                  model.get(0).value(QStringLiteral("loginError")).toString() ==
+                      QLatin1String("token_revoked"),
+              "login expired honors provider and error payload");
+        feed(store, model,
+             QVariantMap{{QStringLiteral("type"), QStringLiteral("login")},
+                         {QStringLiteral("state"), QStringLiteral("cancelled")},
+                         {QStringLiteral("provider"), QStringLiteral("opencode-go")}});
+        check(model.count() == 1 &&
+                  model.get(0).value(QStringLiteral("loginState")).toString() ==
+                      QLatin1String("cancelled") &&
+                  model.get(0).value(QStringLiteral("loginProvider")).toString() ==
+                      QLatin1String("opencode-go"),
+              "login cancelled upserts state");
+        check(model.roleNames().values().contains(QByteArrayLiteral("loginState")) &&
+                  model.roleNames().values().contains(QByteArrayLiteral("loginError")),
+              "row model exposes login roles");
+    }
+
     // ---- 坏载荷/未知事件幂等 ----
     {
         TranscriptRowModel model;

@@ -17,6 +17,9 @@
 //     既有守卫）；空闲态为幂等 no-op。
 //   - close：交互式会话收尾（routes.close 由交互式入口接线；非方案必选命令，P0a
 //     为测试/宿主接缝保留）。
+//   - login / login_select / login_cancel（OpenCode）：登录表单/device flow/取消；
+//   - get_models（source thinking|pi）：模型清单（thinking 用缓存+凭证并异步刷新）；
+//   - get_usage：Go 订阅用量（无凭证/非 go 模型 ok:false）。
 //   - get_commands：业务广告命令面（P0c，pi get_commands 等价）——routes.getCommands
 //     由交互式入口接线（emit("commands", {items}) 回流宿主 ThinkingLink，与本地
 //     内建合并出 suggest `/` 清单）；无接线拒绝（ok:false），不假装有命令面。
@@ -53,7 +56,9 @@
 // （agent.ts run 结束处 setCurrentRunScope(undefined)），无额外状态。
 import { currentRunScope } from "./control.js";
 import type { QueuedEntry, RunScope } from "./control.js";
-import { emit } from "engine:runtime";
+import { createAbortController, emit } from "engine:runtime";
+import type { AbortSignal } from "engine:runtime";
+import { exec } from "engine:process";
 import { exists } from "engine:jsonl";
 import {
   absolute_path,
@@ -65,6 +70,19 @@ import {
 import type { DirEntry } from "engine:fs";
 import * as session from "./session.js";
 import type { ChatMessage, MessageEntry, SessionEntry } from "./session.js";
+import { findLoginProvider, listLoginProviders } from "./providers/opencode/registry.js";
+import { cancelLogin, startDeviceLogin } from "./providers/opencode/login.js";
+import {
+  buildCatalogFromCache,
+  currentSelectedModelKey,
+  loadThinkingRoutesSync,
+  markCurrentModels,
+  refreshCatalog,
+  refreshCatalogAndEmitModels,
+} from "./providers/opencode/catalog.js";
+import { hasCredential, saveApiCredential } from "./providers/opencode/auth_store.js";
+import { isGoModelKey, refreshGoUsageAndEmit } from "./providers/opencode/usage.js";
+import { abortAll, inflightCount, register, settleAll } from "./providers/inflight.js";
 
 /** 宿主命令（PostCommand 注入的 JSON 反序列化形态）。 */
 export interface HostCommand {
@@ -98,6 +116,10 @@ export interface HostCommand {
   provider?: string;
   /** set_model 的模型 id（P3 泳道 K）。 */
   model?: string;
+  /** get_models 的模型来源：thinking | pi。 */
+  source?: string;
+  /** login_api_key 的 api key（仅命令参数；绝不落日志/事件）。 */
+  key?: string;
   /** set_effort 的推理力度档位（fix6）：off / low / medium / high / max（effort.ts 真源）。 */
   effort?: string;
 }
@@ -124,6 +146,12 @@ export interface DispatchResult {
     | "interrupt"
     | "model"
     | "set_effort"
+    | "login"
+    | "login_select"
+    | "login_cancel"
+    | "login_api_key"
+    | "models"
+    | "usage"
     | "queue";
   error?: string;
 }
@@ -601,7 +629,16 @@ export function handleCommand(json: string, routes: DispatchRoutes = {}): Dispat
     }
     case "close": {
       if (routes.close === undefined) return { ok: false, error: "idle_no_close" };
-      routes.close();
+      const closeRoute = routes.close;
+      // 先 abort 全部在途作业（login/usage/queryPiModels/catalog refresh），等全部
+      // settle 后再收尾 routes.close（无在途作业时同步收尾，保持既有调用时序）。
+      abortAll();
+      if (inflightCount() === 0) {
+        closeRoute();
+      } else {
+        const finish = (): void => closeRoute();
+        void settleAll().then(finish, finish);
+      }
       return { ok: true, queued: "close" };
     }
     case "get_commands": {
@@ -757,9 +794,13 @@ export function handleCommand(json: string, routes: DispatchRoutes = {}): Dispat
       // 模型切换（P3 泳道 K）：见文件尾区块注释——路由表校验 → router-state
       // custom entry 落盘 → 下一 run restore 生效（sanctioned 缓存重置语义在
       // agent.ts 既有 restore 路径，事件面 model_fallback 不变 + model_switched）。
+      // 校验面 = pi 路由 ∪ OpenCode thinking 路由（缓存同步读取）。
       const targetKey = setModelTargetKey(cmd);
       if (targetKey === null) return { ok: false, error: "missing_model" };
-      const routesTable = modelSourceRoutes();
+      const routesTable: Record<string, unknown> = {
+        ...modelSourceRoutes(),
+        ...loadThinkingRoutesSync(),
+      };
       if (routesTable[targetKey] === undefined) return { ok: false, error: "unknown_model" };
       const sessionPath = typeof (globalThis as { __config?: Record<string, string | undefined> }).__config?.sessionPath === "string"
         ? (globalThis as { __config: Record<string, string | undefined> }).__config.sessionPath
@@ -771,21 +812,368 @@ export function handleCommand(json: string, routes: DispatchRoutes = {}): Dispat
       emit("model_switched", { from, to: targetKey });
       return { ok: true, queued: "model" };
     }
+    case "login": {
+      // 登录入口：发出表单 providers（authed/email/orgName，不含任何密钥材料）。
+      // 新 login 覆盖在途 device flow → 先取消（emit cancelled）。
+      cancelLogin();
+      emit("login", { state: "form", providers: listLoginProviders() });
+      return { ok: true, queued: "login" };
+    }
+    case "login_select": {
+      // 起 device flow：异步执行不阻塞命令处理（code/success/error/cancelled 走 emit）。
+      const provider = typeof cmd.provider === "string" ? cmd.provider.trim() : "";
+      if (provider === "" || findLoginProvider(provider) === null) {
+        return { ok: false, error: "unknown_provider" };
+      }
+      startDeviceLogin(provider);
+      return { ok: true, queued: "login_select" };
+    }
+    case "login_api_key": {
+      // API key 登录：校验 provider 已注册且 key 非空 → 落盘 → success 事件 +
+      // 目录刷新后 emit models（异步；失败不改变登录成功事实）。
+      const provider = typeof cmd.provider === "string" ? cmd.provider.trim() : "";
+      const key = typeof cmd.key === "string" ? cmd.key.trim() : "";
+      if (provider === "" || key === "" || findLoginProvider(provider) === null) {
+        return { ok: false, error: "bad_login_api_key" };
+      }
+      saveApiCredential(provider, key);
+      emit("login", { state: "success", provider });
+      const controller = createAbortController();
+      const task = refreshCatalogAndEmitModels({ signal: controller.signal }).catch(() => undefined);
+      register(task, () => controller.abort());
+      return { ok: true, queued: "login_api_key" };
+    }
+    case "login_cancel": {
+      cancelLogin();
+      return { ok: true, queued: "login_cancel" };
+    }
+    case "get_models": {
+      // 模型清单：source=thinking 用缓存+凭证立即 emit 一次，同时异步刷新后再 emit 更新；
+      // source=pi 执行 `zu models --json`（NDJSON）→ 过滤 wire → 与 Pi 组合构建 routes
+      // join 出 items（路由材料不足的模型跳过，不假装有 baseUrl/wire）。
+      const source = typeof cmd.source === "string" && cmd.source !== "" ? cmd.source : "thinking";
+      if (source === "pi") {
+        const zuPath = typeof globalConfig().zuBinaryPath === "string"
+          ? (globalConfig().zuBinaryPath as string).trim()
+          : "";
+        if (zuPath === "") {
+          emit("models", { source: "pi", ok: false, items: [], error: "no_zu_binary" });
+          return { ok: false, error: "no_zu_binary" };
+        }
+        const controller = createAbortController();
+        const task = queryPiModels({ signal: controller.signal })
+          .then((result) => {
+            if (controller.signal.aborted) return;
+            if (result.ok) {
+              emit("models", { source: "pi", ok: true, items: result.items });
+            } else {
+              emit("models", {
+                source: "pi",
+                ok: false,
+                items: result.items,
+                error: result.error ?? "pi_models_failed",
+              });
+            }
+          })
+          .catch((e: unknown) => {
+            if (controller.signal.aborted) return;
+            emit("models", {
+              source: "pi",
+              ok: false,
+              items: [],
+              error: e instanceof Error ? e.message : String(e),
+            });
+          });
+        register(task, () => controller.abort());
+        return { ok: true, queued: "models" };
+      }
+      if (source !== "thinking") {
+        emit("models", { source, ok: false, items: [], error: "unknown_source" });
+        return { ok: false, error: "unknown_source" };
+      }
+      const selected = currentSelectedModelKey();
+      const cached = buildCatalogFromCache();
+      const initialItems = cached !== null ? markCurrentModels(cached.items, selected) : [];
+      if (cached === null) {
+        emit("models", { source: "thinking", ok: false, items: [], error: "cache_missing" });
+      } else {
+        emit("models", { source: "thinking", ok: true, items: initialItems });
+      }
+      const controller = createAbortController();
+      const task = refreshCatalog({ signal: controller.signal })
+        .then((result) => {
+          if (controller.signal.aborted) return;
+          const items = markCurrentModels(result.items, currentSelectedModelKey());
+          if (result.ok) {
+            emit("models", { source: "thinking", ok: true, items });
+          } else {
+            emit("models", {
+              source: "thinking",
+              ok: false,
+              items: items.length > 0 ? items : initialItems,
+              error: result.error ?? "refresh_failed",
+            });
+          }
+        })
+        .catch((e: unknown) => {
+          if (controller.signal.aborted) return;
+          emit("models", {
+            source: "thinking",
+            ok: false,
+            items: initialItems,
+            error: e instanceof Error ? e.message : String(e),
+          });
+        });
+      register(task, () => controller.abort());
+      return { ok: true, queued: "models" };
+    }
+    case "get_usage": {
+      // 用量（仅 Go 订阅）：无 Go 凭证 / 非 go 模型 → ok:false + 明确 error；
+      // 否则异步拉取并 emit opencode_usage（命令本身受理）。
+      const selected = currentSelectedModelKey();
+      const routesTable: Record<string, unknown> = {
+        ...loadThinkingRoutesSync(),
+        ...modelSourceRoutes(),
+      };
+      const rawRoute = routesTable[selected];
+      const routeCredential =
+        typeof rawRoute === "object" && rawRoute !== null
+          ? (rawRoute as { credential?: unknown }).credential
+          : undefined;
+      const goModel = isGoModelKey(selected) || routeCredential === "opencode-go";
+      if (!goModel) {
+        emit("opencode_usage", { ok: false, error: "not_go_model" });
+        return { ok: false, error: "not_go_model" };
+      }
+      if (!hasCredential("opencode-go")) {
+        emit("opencode_usage", { ok: false, error: "no_credential" });
+        return { ok: false, error: "no_credential" };
+      }
+      void refreshGoUsageAndEmit({ providerId: "opencode-go" }).catch(() => {});
+      return { ok: true, queued: "usage" };
+    }
     default:
       return { ok: false, error: "unknown_cmd" };
   }
 }
 
+// ---- OpenCode 命令辅助（模型清单/用量/登录）----
+function globalConfig(): Record<string, string | undefined> {
+  return (globalThis as { __config?: Record<string, string | undefined> }).__config ?? {};
+}
+
+
+// ---- Pi 模型清单（source=pi）：`zu models --json` NDJSON → wire 过滤 → 路由 join ----
+// zu 输出契约（本机实测）：stdout NDJSON，一行一帧：
+//   {type:"model", provider, providerName?, model, modelName?, api?, badge}
+//   badge ∈ api-key|ready|needs-refresh|not-logged-in；其它帧（如 type:"error"）按错误处理。
+// 模型路由材料（baseUrl/wire/contextWindow）不在 zu 帧里，从 Pi 配置目录四文件组合
+// 构建（buildPiCatalog）的 routes 按 provider/modelId join；没有路由材料 → 跳过。
+const SUPPORTED_PI_WIRES: ReadonlySet<string> = new Set([
+  "anthropic-messages",
+  "openai-completions",
+  "openai-responses",
+]);
+const PI_ZU_TIMEOUT_MS = 25000;
+const DEFAULT_PI_CONTEXT_WINDOW = 128000;
+
+interface PiModelItem {
+  provider: string;
+  id: string;
+  name: string;
+  providerName?: string;
+  contextWindow: number;
+  reasoning: boolean;
+  hasKey: boolean;
+  current: boolean;
+}
+
+export interface PiModelsQueryResult {
+  ok: boolean;
+  items: PiModelItem[];
+  error?: string;
+  skipped: Array<{ provider: string; id?: string; reason: string }>;
+}
+
+function shellQuote(value: string): string {
+  return "'" + value.replace(/'/g, "'\\''") + "'";
+}
+
+/** 解析 `zu models --json` 的 NDJSON stdout（type:model 收集；type:error / 坏行报错）。 */
+export function parseZuModelsOutput(
+  stdout: string,
+): { ok: true; rows: Array<Record<string, unknown>> } | { ok: false; error: string } {
+  const rows: Array<Record<string, unknown>> = [];
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (line === "") continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      return { ok: false, error: "zu_parse_failed" };
+    }
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+      return { ok: false, error: "zu_parse_failed" };
+    }
+    const frame = parsed as Record<string, unknown>;
+    if (frame.type === "error") {
+      const code =
+        typeof frame.code === "string" || typeof frame.code === "number"
+          ? String(frame.code)
+          : "";
+      const message = typeof frame.message === "string" ? frame.message : "";
+      let detail = "";
+      if (code !== "") detail = code;
+      if (message !== "") detail = detail === "" ? message : detail + ": " + message;
+      return { ok: false, error: detail === "" ? "zu_error" : "zu_error:" + detail };
+    }
+    if (frame.type === "model") rows.push(frame);
+    // 其它未知帧类型：前向兼容忽略。
+  }
+  return { ok: true, rows };
+}
+
+// zu 帧 × 组合构建 routes 的 join：api 过滤 → 路由键命中 → item（name/contextWindow/
+// reasoning 取 route/模型元数据；hasKey 以 zu badge 为准，not-logged-in 为 false）。
+function joinPiModels(
+  rows: ReadonlyArray<Record<string, unknown>>,
+  source: PiCatalogResult | null,
+): PiModelsQueryResult {
+  const routes: Record<string, ModelRoute> =
+    source !== null && source.ok ? source.routes : {};
+  const metaByKey = new Map<
+    string,
+    { name: string; contextWindow: number; reasoning: boolean; providerName?: string }
+  >();
+  if (source !== null && source.ok) {
+    const sourceItems = Array.isArray(source.items) ? source.items : [];
+    for (const item of sourceItems) {
+      metaByKey.set(item.provider + "/" + item.id, item);
+    }
+  }
+  const items: PiModelItem[] = [];
+  const skipped: Array<{ provider: string; id?: string; reason: string }> = [];
+  for (const row of rows) {
+    const provider = typeof row.provider === "string" ? row.provider.trim() : "";
+    const id = typeof row.model === "string" ? row.model.trim() : "";
+    if (provider === "" || id === "") {
+      skipped.push({ provider: provider === "" ? "(unknown)" : provider, id, reason: "invalid_row" });
+      continue;
+    }
+    if (isThinkingOwnedProvider(provider)) {
+      skipped.push({ provider, id, reason: "source_owned:thinking" });
+      continue;
+    }
+    const api = typeof row.api === "string" ? row.api.trim() : "";
+    if (api === "") {
+      skipped.push({ provider, id, reason: "no_api" });
+      continue;
+    }
+    if (!SUPPORTED_PI_WIRES.has(api)) {
+      skipped.push({ provider, id, reason: "wire_dialect_unsupported:" + api });
+      continue;
+    }
+    const key = provider + "/" + id;
+    const route = routes[key];
+    if (route === undefined) {
+      skipped.push({ provider, id, reason: "no_route_material" });
+      continue;
+    }
+    const meta = metaByKey.get(key);
+    const modelName = typeof row.modelName === "string" ? row.modelName.trim() : "";
+    const name =
+      modelName !== "" ? modelName : meta !== undefined && meta.name !== "" ? meta.name : id;
+    const routeContext = route.contextWindow;
+    const contextWindow =
+      typeof routeContext === "number" && Number.isFinite(routeContext) && routeContext > 0
+        ? routeContext
+        : meta !== undefined && meta.contextWindow > 0
+          ? meta.contextWindow
+          : DEFAULT_PI_CONTEXT_WINDOW;
+    const reasoning = meta !== undefined && meta.reasoning === true;
+    const hasKey = row.badge !== "not-logged-in";
+    const rowProviderName = typeof row.providerName === "string" ? row.providerName.trim() : "";
+    const providerName =
+      rowProviderName !== ""
+        ? rowProviderName
+        : meta !== undefined && meta.providerName !== undefined
+          ? meta.providerName
+          : "";
+    const item: PiModelItem = { provider, id, name, contextWindow, reasoning, hasKey, current: false };
+    if (providerName !== "") item.providerName = providerName;
+    items.push(item);
+  }
+  return {
+    ok: true,
+    items: markCurrentModels(items, currentSelectedModelKey()),
+    skipped,
+  };
+}
+
+/**
+ * 执行 `zu models --json` → 解析 NDJSON → 过滤/join 组合构建 routes，产出 pi 源
+ * 模型清单（不 emit；dispatch get_models 负责 emit，selftest 可直接断言）。
+ */
+export function queryPiModels(
+  opts: { signal?: AbortSignal } = {},
+): Promise<PiModelsQueryResult> {
+  const controller = opts.signal === undefined ? createAbortController() : null;
+  const signal = opts.signal ?? controller!.signal;
+  const task = queryPiModelsInner(signal);
+  return register(task, controller !== null ? () => controller.abort() : undefined);
+}
+
+async function queryPiModelsInner(signal: AbortSignal): Promise<PiModelsQueryResult> {
+  if (signal.aborted) return { ok: false, items: [], error: "aborted", skipped: [] };
+  const cfg = globalConfig();
+  const zuPath = typeof cfg.zuBinaryPath === "string" ? cfg.zuBinaryPath.trim() : "";
+  if (zuPath === "") {
+    return { ok: false, items: [], error: "no_zu_binary", skipped: [] };
+  }
+  const source = getModelSource();
+  if (source !== null && !source.ok) {
+    return { ok: false, items: [], error: source.error ?? "pi_source_error", skipped: [] };
+  }
+  let result;
+  try {
+    // 不传 writableRoots：zu 可能要写自己的目录；timeoutMs 25s（契约建议 20~30s）。
+    result = await exec(shellQuote(zuPath) + " models --json", {
+      timeoutMs: PI_ZU_TIMEOUT_MS,
+      signal,
+    });
+  } catch (e: unknown) {
+    if (signal.aborted) return { ok: false, items: [], error: "aborted", skipped: [] };
+    const message = e instanceof Error ? e.message : String(e);
+    return { ok: false, items: [], error: "zu_exec_failed: " + message, skipped: [] };
+  }
+  if (signal.aborted) return { ok: false, items: [], error: "aborted", skipped: [] };
+  if (result.timedOut) {
+    return { ok: false, items: [], error: "zu_timeout", skipped: [] };
+  }
+  const parsed = parseZuModelsOutput(result.stdout ?? "");
+  if (result.exitCode !== 0) {
+    if (!parsed.ok && parsed.error.startsWith("zu_error")) {
+      return { ok: false, items: [], error: parsed.error, skipped: [] };
+    }
+    return { ok: false, items: [], error: "zu_exit_" + result.exitCode, skipped: [] };
+  }
+  if (!parsed.ok) {
+    return { ok: false, items: [], error: parsed.error, skipped: [] };
+  }
+  return joinPiModels(parsed.rows, source);
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // 模型来源 + set_model 命令族（P3 泳道 K）——append 独立区块，上行命令语义不动。
 //
-// 模型来源引导：宿主 ThinkingLink 经 read-only 围栏读 ~/.pi/agent 的
-// models.json/auth.json/settings.json 原文，随 StartEntry config 注入
-//（piModelsJson/piAuthJson/piSettingsJson）。本模块顶层在 agent.ts 读 cfg 之前
-//（ESM import 先于 importee body）调 pi-config.bootstrapModelSource() 把派生键
-//（model/baseUrl/apiKey/contextWindow/virtualModels/fallbackModels）写回
-// __config——agent.ts 既有 cfg/router 面零改动即接入 Pi 模型真源；错误面经
-// model_source 事件透出（ok:false 带 error），绝不阻断 agent 启动。
+// 模型来源引导：宿主 ThinkingLink 随 StartEntry config 注入 cfg.piAgentDir（Pi
+// 配置目录）并经授予放行 models.json/auth.json/settings.json/models-store.json 只读。
+// 本模块顶层在 agent.ts 读 cfg 之前（ESM import 先于 importee body）调
+// pi-config.bootstrapModelSource()：经 engine:fs 读四文件 → 组合构建 routes → 把派生键
+// （model/baseUrl/apiKey/contextWindow/virtualModels/fallbackModels）写回 __config——
+// agent.ts 既有 cfg/router 面零改动即接入 Pi 模型真源；错误面经 model_source 事件透出
+// （ok:false 带 error），绝不阻断 agent 启动。
 //
 // set_model：ModelPicker 选择 → ThinkingLink.setModel → PostCommand → 本命令。
 // 宿主返回值通道（PostCommand 只回受理 bool）不带业务结果，故本命令自包含：
@@ -794,14 +1182,16 @@ export function handleCommand(json: string, routes: DispatchRoutes = {}): Dispat
 // 切换语义（assertSupportedRoute + 缓存键重建 + task 工具同步），model_fallback
 // 事件面不变；本命令另发 model_switched {from,to} 供 UI 徽标收敛。
 // （agent.ts 属只读边界，本区块不新增 DispatchRoutes 接线要求。）
-import { bootstrapModelSource } from "./pi-config.js";
+import { bootstrapModelSource, isThinkingOwnedProvider } from "./pi-config.js";
+import type { PiCatalogResult } from "./pi-config.js";
 import { loadRouterState, saveRouterState } from "./router.js";
+import type { ModelRoute } from "./router.js";
 import { isEffortLevel } from "./effort.js";
 // （emit 已在文件头从 engine:runtime 导入——set_model 区块沿用了历史重复导入，
 //  tsc noEmit 门槛报 Duplicate identifier，此处不再重复。）
 
 
-// 模块装载即引导（__config 此时已由宿主注入；测试/CLI 无 piModelsJson → null no-op）。
+// 模块装载即引导（__config 此时已由宿主注入；无 cfg.piAgentDir → null no-op）。
 // e2e/探针场景：probe 入口体在 agent.js 动态 import 前注入 fixture 后需再引导——
 // set_model 走 getModelSource()（null 时惰性重试一次），探测/CLI 既有路径零影响。
 let modelSource: ReturnType<typeof bootstrapModelSource> = null;
