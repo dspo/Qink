@@ -4,6 +4,7 @@
 
 #include "ContainerDrain.h"
 #include "Highlight.h"
+#include "HostNotifier.h"
 #include "MarkdownSplit.h"
 #include "MockAgent.h"
 #include "ModelPickerLogic.h"
@@ -21,6 +22,10 @@ inline void registerSteerQmlRunnerTypes() {
     qmlRegisterType<ContainerDrain>("Steer", 1, 0, "ContainerDrain");
     qmlRegisterType<SelectionController>("Steer", 1, 0, "SelectionController");
     qmlRegisterType<TranscriptRowModel>("Steer", 1, 0, "TranscriptRowModel");
+    qmlRegisterSingletonType<HostNotifier>(
+        "Steer", 1, 0, "HostNotifier", [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {
+            return HostNotifier::create(engine, jsEngine);
+        });
     qmlRegisterSingletonType<MarkdownSplit>(
         "Steer", 1, 0, "MarkdownSplit", [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {
             return MarkdownSplit::create(engine, jsEngine);

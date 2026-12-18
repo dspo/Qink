@@ -637,6 +637,8 @@ qt_add_qml_module(Steer
         src/backend/host/SystemNotifier.cpp
         src/backend/host/ContainerDrain.h
         src/backend/host/ContainerDrain.cpp
+        src/backend/host/HostNotifier.h
+        src/backend/host/HostNotifier.cpp
         # dock 未读 badge 平台落地层（issues-1207 issue_2，docs/subapp-framework.md §5.10）：
         # macOS NSApp.dockTile.badgeLabel（Obj-C++）；其它平台 supported=false 空操作
         src/backend/host/DockBadge.h
@@ -718,7 +720,6 @@ qt_add_qml_module(Steer
         # 宿主系统通知策略（issues-1208 issue_6，docs/subapp-framework.md §5.9）：
         # EventBus/AttentionRegistry → 前台 toast / 后台系统通知 / 终端 OSC；
         # 点击定位 + 内联回复（steer.notificationReply）
-        Steer/HostNotifier.qml
         Steer/SheetHandle.qml
         Steer/SheetLifecycle.qml
         Steer/TerminationDialog.qml
@@ -1954,6 +1955,8 @@ qt_add_executable(steer_qml_runner
     src/backend/thinking/SelectionController.cpp
     src/backend/host/ContainerDrain.h
     src/backend/host/ContainerDrain.cpp
+    src/backend/host/HostNotifier.h
+    src/backend/host/HostNotifier.cpp
 )
 target_include_directories(steer_qml_runner PRIVATE
     src/backend src/backend/host src/backend/thinking Steer/thinking
@@ -2745,6 +2748,8 @@ if(TARGET Qt6::QuickTest)
         src/backend/thinking/SelectionController.cpp
         src/backend/host/ContainerDrain.h
         src/backend/host/ContainerDrain.cpp
+        src/backend/host/HostNotifier.h
+        src/backend/host/HostNotifier.cpp
     )
     target_include_directories(steer_qmltest_runner PRIVATE
         src/backend src/backend/host src/backend/thinking Steer/thinking
@@ -2789,6 +2794,8 @@ if(TARGET Qt6::QuickTest)
         src/backend/thinking/SelectionController.cpp
         src/backend/host/ContainerDrain.h
         src/backend/host/ContainerDrain.cpp
+        src/backend/host/HostNotifier.h
+        src/backend/host/HostNotifier.cpp
     )
     target_link_libraries(ime_guards_runner PRIVATE
         Qt6::QuickTest
