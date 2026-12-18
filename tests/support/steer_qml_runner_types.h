@@ -2,6 +2,7 @@
 
 #include <QtQml/qqml.h>
 
+#include "ContainerDrain.h"
 #include "Highlight.h"
 #include "MarkdownSplit.h"
 #include "MockAgent.h"
@@ -17,6 +18,7 @@
 // "Steer" 显式注册，和 build/bench、build/testmod 的 QML 模块副本并存。
 // 后续 Phase 2 迁移的纯逻辑类型统一加在这里。
 inline void registerSteerQmlRunnerTypes() {
+    qmlRegisterType<ContainerDrain>("Steer", 1, 0, "ContainerDrain");
     qmlRegisterType<SelectionController>("Steer", 1, 0, "SelectionController");
     qmlRegisterType<TranscriptRowModel>("Steer", 1, 0, "TranscriptRowModel");
     qmlRegisterSingletonType<MarkdownSplit>(

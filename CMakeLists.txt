@@ -635,6 +635,8 @@ qt_add_qml_module(Steer
         # supported=false（策略层降级）。QML 单例（create/singletonInstance 纪律）
         src/backend/host/SystemNotifier.h
         src/backend/host/SystemNotifier.cpp
+        src/backend/host/ContainerDrain.h
+        src/backend/host/ContainerDrain.cpp
         # dock 未读 badge 平台落地层（issues-1207 issue_2，docs/subapp-framework.md §5.10）：
         # macOS NSApp.dockTile.badgeLabel（Obj-C++）；其它平台 supported=false 空操作
         src/backend/host/DockBadge.h
@@ -719,7 +721,6 @@ qt_add_qml_module(Steer
         Steer/HostNotifier.qml
         Steer/SheetHandle.qml
         Steer/SheetLifecycle.qml
-        Steer/ContainerDrain.qml
         Steer/TerminationDialog.qml
         Steer/HostToast.qml
         Steer/HostToastLayer.qml
@@ -1951,10 +1952,12 @@ qt_add_executable(steer_qml_runner
     src/backend/thinking/TranscriptStore.cpp
     src/backend/thinking/SelectionController.h
     src/backend/thinking/SelectionController.cpp
+    src/backend/host/ContainerDrain.h
+    src/backend/host/ContainerDrain.cpp
 )
 target_include_directories(steer_qml_runner PRIVATE
-    src/backend src/backend/thinking Steer/thinking Steer/thinking/annotate
-    Steer/thinking/hl Steer/thinking/suggest tests/support)
+    src/backend src/backend/host src/backend/thinking Steer/thinking
+    Steer/thinking/annotate Steer/thinking/hl Steer/thinking/suggest tests/support)
 target_link_libraries(steer_qml_runner PRIVATE
     Qt6::Gui
     Qt6::Qml
@@ -2740,10 +2743,12 @@ if(TARGET Qt6::QuickTest)
         src/backend/thinking/TranscriptStore.cpp
         src/backend/thinking/SelectionController.h
         src/backend/thinking/SelectionController.cpp
+        src/backend/host/ContainerDrain.h
+        src/backend/host/ContainerDrain.cpp
     )
     target_include_directories(steer_qmltest_runner PRIVATE
-        src/backend src/backend/thinking Steer/thinking Steer/thinking/annotate
-        Steer/thinking/hl Steer/thinking/suggest tests/support)
+        src/backend src/backend/host src/backend/thinking Steer/thinking
+        Steer/thinking/annotate Steer/thinking/hl Steer/thinking/suggest tests/support)
     target_link_libraries(steer_qmltest_runner PRIVATE
         Qt6::QuickTest
         Qt6::Quick
@@ -2782,6 +2787,8 @@ if(TARGET Qt6::QuickTest)
         src/backend/thinking/TranscriptStore.cpp
         src/backend/thinking/SelectionController.h
         src/backend/thinking/SelectionController.cpp
+        src/backend/host/ContainerDrain.h
+        src/backend/host/ContainerDrain.cpp
     )
     target_link_libraries(ime_guards_runner PRIVATE
         Qt6::QuickTest
@@ -2794,6 +2801,7 @@ if(TARGET Qt6::QuickTest)
         "${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking"
         "${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking/annotate"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/backend/thinking"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/backend/host"
         "${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking/hl"
         "${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking/suggest"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/backend")
