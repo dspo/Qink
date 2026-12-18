@@ -721,6 +721,8 @@ qt_add_qml_module(Steer
         src/backend/host/GlyphTable.cpp
         Steer/thinking/math/MathMetrics.h
         Steer/thinking/math/MathMetrics.cpp
+        Steer/thinking/math/MathMl.h
+        Steer/thinking/math/MathMl.cpp
         # thinking 高亮 C++ 类型（P2）：TsHighlighter = tree-sitter 解析 +
         # highlights.scm 谓词求值（#eq?/#match?/#any-of? 自实现）→ Theme token
         # 彩色 span HTML，按 (hash, lang, theme) 缓存（U1 词法器缓存键同构）；
@@ -854,7 +856,6 @@ qt_add_qml_module(Steer
         Steer/thinking/math/MathFence.qml
         Steer/thinking/math/MathTable.qml
         Steer/thinking/math/MathUnderOver.qml
-        Steer/thinking/math/mathml-parse.js
         # vendor JS 不走 QML_FILES/qmlcachegen（压缩 bundle 触发 usedbeforedeclared
         # 静态告警且 cachegen 收益为负）：走下方 math-vendor-js 纯 qrc 段，
         # 相对 import 按 qrc 路径解析不变。
@@ -1993,6 +1994,8 @@ qt_add_executable(steer_qml_runner
     src/backend/host/GlyphTable.cpp
     Steer/thinking/math/MathMetrics.h
     Steer/thinking/math/MathMetrics.cpp
+    Steer/thinking/math/MathMl.h
+    Steer/thinking/math/MathMl.cpp
 )
 target_include_directories(steer_qml_runner PRIVATE
     src/backend src/backend/host src/backend/thinking Steer/thinking
@@ -2509,7 +2512,6 @@ qt_add_qml_module(render2_shots
         Steer/thinking/math/MathFence.qml
         Steer/thinking/math/MathTable.qml
         Steer/thinking/math/MathUnderOver.qml
-        Steer/thinking/math/mathml-parse.js
         # vendor JS 不走 QML_FILES/qmlcachegen（压缩 bundle 触发 usedbeforedeclared
         # 静态告警且 cachegen 收益为负）：走下方 math-vendor-js 纯 qrc 段，
         # 相对 import 按 qrc 路径解析不变。
@@ -2520,6 +2522,8 @@ qt_add_qml_module(render2_shots
         Steer/thinking/math/MathDoc.cpp
         Steer/thinking/math/MathMetrics.h
         Steer/thinking/math/MathMetrics.cpp
+        Steer/thinking/math/MathMl.h
+        Steer/thinking/math/MathMl.cpp
         Steer/thinking/MarkdownSplit.h
         Steer/thinking/MarkdownSplit.cpp
 )
@@ -2617,7 +2621,6 @@ qt_add_qml_module(mathvisual_shots
         Steer/thinking/math/MathFence.qml
         Steer/thinking/math/MathTable.qml
         Steer/thinking/math/MathUnderOver.qml
-        Steer/thinking/math/mathml-parse.js
         Steer/thinking/math/MathRichText.qml
         Steer/thinking/math/MathRenderItem.qml
         Steer/thinking/math/MathCache.qml
@@ -2636,6 +2639,8 @@ qt_add_qml_module(mathvisual_shots
         Steer/thinking/math/MathDoc.cpp
         Steer/thinking/math/MathMetrics.h
         Steer/thinking/math/MathMetrics.cpp
+        Steer/thinking/math/MathMl.h
+        Steer/thinking/math/MathMl.cpp
         Steer/thinking/MarkdownSplit.h
         Steer/thinking/MarkdownSplit.cpp
         Steer/thinking/hl/Highlight.h
@@ -2805,6 +2810,8 @@ if(TARGET Qt6::QuickTest)
         src/backend/host/GlyphTable.cpp
         Steer/thinking/math/MathMetrics.h
         Steer/thinking/math/MathMetrics.cpp
+        Steer/thinking/math/MathMl.h
+        Steer/thinking/math/MathMl.cpp
     )
     target_include_directories(steer_qmltest_runner PRIVATE
         src/backend src/backend/host src/backend/thinking Steer/thinking
@@ -2866,6 +2873,8 @@ if(TARGET Qt6::QuickTest)
         src/backend/host/GlyphTable.cpp
         Steer/thinking/math/MathMetrics.h
         Steer/thinking/math/MathMetrics.cpp
+        Steer/thinking/math/MathMl.h
+        Steer/thinking/math/MathMl.cpp
     )
     target_link_libraries(ime_guards_runner PRIVATE
         Qt6::QuickTest

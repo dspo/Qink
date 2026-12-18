@@ -2,7 +2,6 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import Steer
-import "mathml-parse.js" as MathML
 
 // 叶子：mi/mn/mo/mtext/ms/mspace。负责字体选择、墨迹度量与上下标/重音
 // 需要的 italic correction、skew。
@@ -19,11 +18,11 @@ Item {
     property real fenceHeight: 0
 
     readonly property string tag: node && node.tag ? node.tag : "mi"
-    readonly property string text: node ? MathML.textOf(node) : ""
+    readonly property string text: node ? MathMl.textOf(node) : ""
     readonly property string variant: node && node.attrs.mathvariant ? node.attrs.mathvariant : ""
     readonly property bool isSpace: tag === "mspace"
-    readonly property bool isBigOperator: tag === "mo" && displayMode && MathML.isLargeOp(text)
-    readonly property bool isIntegral: tag === "mo" && displayMode && MathML.isIntegral(text)
+    readonly property bool isBigOperator: tag === "mo" && displayMode && MathMl.isLargeOp(text)
+    readonly property bool isIntegral: tag === "mo" && displayMode && MathMl.isIntegral(text)
     readonly property bool bold: variant === "bold" || variant === "bold-italic"
     // display 态算子放大：∑∏ 用 Size1 再放大 1.3×；∫ 用 Size2 原尺寸（≈2.2em 高）。
     readonly property real glyphScale: isIntegral ? 1.0 : isBigOperator ? 1.3 : 1.0
@@ -66,7 +65,7 @@ Item {
         : glyphMetrics !== null ? glyphMetrics[0] * fontSize * glyphScale
         : naturalHeight - naturalBaseline
 
-    implicitWidth: isSpace ? MathML.lengthToPx(node.attrs.width, fontSize) : textItem.implicitWidth
+    implicitWidth: isSpace ? MathMl.lengthToPx(node.attrs.width, fontSize) : textItem.implicitWidth
     implicitHeight: isSpace ? 0 : naturalHeight
     readonly property real mathBaseline: isSpace ? 0 : naturalBaseline
 

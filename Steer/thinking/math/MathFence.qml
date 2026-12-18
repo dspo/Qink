@@ -2,7 +2,6 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import Steer
-import "mathml-parse.js" as MathML
 
 // 可伸缩围栏：TeX 式多段拼接。
 // 1) 先按 KaTeX 的 Size1..4 单字形高度选最小可覆盖目标高度者；
@@ -28,7 +27,7 @@ Item {
     // dark 档由宿主以 color 直传（字形色单一事实源），叶级不设死属性
     property real fenceHeight: 0
 
-    readonly property string text: node ? MathML.textOf(node) : ""
+    readonly property string text: node ? MathMl.textOf(node) : ""
     readonly property real axisHeight: MathMetrics.sigma("axisHeight", 0) * fontSize
     readonly property var layoutModel: computeLayout()
 

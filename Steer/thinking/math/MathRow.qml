@@ -2,7 +2,6 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import Steer
-import "mathml-parse.js" as MathML
 
 // mrow / math / mstyle / mtd 等容器：子项按基线对齐，mo 之间按 TeX 规则留白。
 Item {
@@ -94,7 +93,7 @@ Item {
             if (child === null)
                 continue
             if (i > 0)
-                x += MathML.spacingBetween(kids[i - 1], kids[i], fontSize)
+                x += MathMl.spacingBetween(kids[i - 1], kids[i], fontSize)
             ascent = Math.max(ascent, child.mathBaseline)
             descent = Math.max(descent, child.implicitHeight - child.mathBaseline)
             if (!child.isFence)

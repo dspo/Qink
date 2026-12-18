@@ -25,7 +25,6 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 # qml-migration-plan.md 尚待迁移的独立 JS 存量白名单；新增 .js 一律拒绝。
 ALLOWED_STEER_JS = {
-    "Steer/thinking/math/mathml-parse.js",
     "Steer/thinking/math/vendor/katex-qml.js",
     "Steer/thinking/mermaid/mermaid-layout.js",
     "Steer/thinking/mermaid/mermaid-parse.js",

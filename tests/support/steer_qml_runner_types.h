@@ -10,6 +10,7 @@
 #include "LayoutLogic.h"
 #include "MarkdownSplit.h"
 #include "MathMetrics.h"
+#include "MathMl.h"
 #include "MockAgent.h"
 #include "ModelPickerLogic.h"
 #include "QuoteComposerLogic.h"
@@ -38,6 +39,10 @@ inline void registerSteerQmlRunnerTypes() {
                                          [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {
                                              return GlyphTable::create(engine, jsEngine);
                                          });
+    qmlRegisterSingletonType<MathMl>("Steer", 1, 0, "MathMl",
+                                     [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {
+                                         return MathMl::create(engine, jsEngine);
+                                     });
     qmlRegisterSingletonType<MathMetrics>("Steer", 1, 0, "MathMetrics",
                                           [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {
                                               return MathMetrics::create(engine, jsEngine);

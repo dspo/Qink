@@ -2,7 +2,6 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import Steer
-import "mathml-parse.js" as MathML
 
 // Repeater.itemAt() 返回 Item，具体 MathNode 类型 qmllint 不可知。
 // qmllint disable missing-property
@@ -66,9 +65,9 @@ Item {
         return result
     }
     readonly property real columnSpacing: node && node.attrs.columnspacing
-        ? MathML.lengthToPx(node.attrs.columnspacing, fontSize) : fontSize
+        ? MathMl.lengthToPx(node.attrs.columnspacing, fontSize) : fontSize
     readonly property real rowSpacing: node && node.attrs.rowspacing
-        ? MathML.lengthToPx(node.attrs.rowspacing, fontSize) : fontSize * 0.16
+        ? MathMl.lengthToPx(node.attrs.rowspacing, fontSize) : fontSize * 0.16
 
     readonly property var metrics: measure()
     implicitWidth: metrics.width

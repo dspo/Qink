@@ -3,7 +3,6 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import Steer
 import "vendor/katex-qml.js" as KatexLib
-import "mathml-parse.js" as MathML
 
 // mathLoader.item 的类型由 Component 决定，qmllint 无法推断。
 // qmllint disable missing-property
@@ -38,7 +37,7 @@ Item {
                 displayMode: displayMode,
                 strict: "ignore"
             })
-            return MathML.parseMathML(html)
+            return MathMl.parseMathML(html)
         } catch (error) {
             if (!streaming)
                 console.log("MathBlock: KaTeX failed for \"" + tex + "\": " + error)

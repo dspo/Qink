@@ -2,7 +2,6 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import Steer
 import "vendor/katex-qml.js" as KatexLib
-import "mathml-parse.js" as MathML
 
 // 按需渲染载体（机制 B）：MathCache 经 MathDoc.renderItemUrl 创建，把
 // KaTeX→MathML 递归 QML 树离屏 grab 成 PNG。同模块目录内类型直用，
@@ -28,7 +27,7 @@ Item {
                 displayMode: root.displayMode,
                 strict: "ignore"
             })
-            return MathML.parseMathML(html)
+            return MathMl.parseMathML(html)
         } catch (error) {
             console.log("MathRenderItem: parse failed for " + tex + ": " + error)
             return null

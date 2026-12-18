@@ -2,7 +2,6 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import Steer
-import "mathml-parse.js" as MathML
 
 // munder / mover / munderover：
 // - display 态上下限居中堆叠；inline 态退化为侧置脚本；
@@ -28,7 +27,7 @@ Item {
         ? (tag === "munder" ? null : node.children[tag === "munderover" ? 2 : 1]) : null
 
     readonly property bool isAccent: node && node.attrs.accent === "true" && overNode !== null
-    readonly property string accentText: overNode !== null ? MathML.textOf(overNode) : ""
+    readonly property string accentText: overNode !== null ? MathMl.textOf(overNode) : ""
     // KaTeX 的 \vec 在 MathML 里是 combining U+20D7（零 advance），改用
     // Main 的 U+2192 箭头并缩到 0.55em 宽，避免零宽字形无法居中。
     readonly property bool isVec: accentText === "\u20d7"
