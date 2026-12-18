@@ -928,35 +928,35 @@ QtObject {
     }
 
     // ---- 计数与标题派生 ----
-    function updateCounts() {
+    function containerRows() {
+        const out = []
         for (let i = 0; i < containersModel.count; i++) {
-            let c = containersModel.get(i)
-            let tree = (c.id === activeContainerId) ? layout : ((layouts[c.id] || {}).root || null)
-            let n = 0, t = ""
-            walkTree(tree, function(node) {
-                node.sheets.forEach(function(s) {
-                    n++
-                    if (!t)
-                        t = handleFor(s).title
-                })
-            })
-            containersModel.setProperty(i, "sheetCount", n)
-            containersModel.setProperty(i, "title", t || c.name)
+            const c = containersModel.get(i)
+            out.push({ id: c.id, name: c.name, projectId: c.projectId, runningCount: c.runningCount,
+                waitingCount: c.waitingCount, unreadCount: c.unreadCount, errorCount: c.errorCount,
+                lastActiveAt: c.lastActiveAt })
         }
-        for (let j = 0; j < projectsModel.count; j++) {
-            let p = projectsModel.get(j)
-            // 已软删除的项目不参与展示计数（Sidebar 也不渲染它）
-            if (p.deleted === true) {
-                projectsModel.setProperty(j, "count", 0)
-                continue
-            }
-            let pc = 0
-            for (let k = 0; k < containersModel.count; k++) {
-                if (containersModel.get(k).projectId === p.id)
-                    pc++
-            }
-            projectsModel.setProperty(j, "count", pc)
+        return out
+    }
+
+    function projectRows() {
+        const out = []
+        for (let i = 0; i < projectsModel.count; i++) {
+            const p = projectsModel.get(i)
+            out.push({ id: p.id, deleted: p.deleted === true })
         }
+        return out
+    }
+
+    function updateCounts() {
+        const rows = containerRows(), prows = projectRows()
+        const result = ShellDeriveLogic.computeCounts(rows, prows, activeContainerId, layout, layouts,
+            function(id) { return handleFor(id).title })
+        for (const u of result.containers) {
+            containersModel.setProperty(u.index, "sheetCount", u.sheetCount)
+            containersModel.setProperty(u.index, "title", u.title)
+        }
+        for (const u of result.projects) projectsModel.setProperty(u.index, "count", u.count)
         dataVersion++
         syncOpenSheets()
         schedulePersist()
@@ -994,60 +994,30 @@ QtObject {
     }
 
     function updateStatusCounts() {
+        const result = ShellDeriveLogic.computeStatusCounts(containerRows(), activeContainerId,
+            layout, layouts, function(id) {
+                const h = handleFor(id)
+                return { failed: h.failed, waiting: h.waiting, busy: h.busy, unread: h.unread,
+                         lastActiveAt: h.lastActiveAt }
+            })
         let countsDirty = false
         let activityChanged = false
-        for (let i = 0; i < containersModel.count; i++) {
-            const c = containersModel.get(i)
-            const tree = (c.id === activeContainerId) ? layout : ((layouts[c.id] || {}).root || null)
-            let running = 0, waiting = 0, unread = 0, error = 0
-            // lastActiveAt 只增不减：行保留最近活动供 recent 排序（真正的活动
-            // 会以更大的时间戳重新覆盖）
-            let last = c.lastActiveAt || 0
-            walkTree(tree, function(node) {
-                node.sheets.forEach(function(sid) {
-                    const h = handleFor(sid)
-                    // 展示态优先级（issue_14，与 contracts foldSessionState 同款）：
-                    // error > waiting > running——一个 sheet 只进一个桶，阻塞待答
-                    // 不算「在跑」；unread 是独立的事件沿，不参与互斥
-                    if (h.failed)
-                        error++
-                    else if (h.waiting)
-                        waiting++
-                    else if (h.busy)
-                        running++
-                    if (h.unread)
-                        unread++
-                    if (h.lastActiveAt > last)
-                        last = h.lastActiveAt
-                })
-            })
-            if (c.runningCount !== running) {
-                containersModel.setProperty(i, "runningCount", running)
-                countsDirty = true
-            }
-            if ((c.waitingCount || 0) !== waiting) {
-                containersModel.setProperty(i, "waitingCount", waiting)
-                countsDirty = true
-            }
-            if (c.unreadCount !== unread) {
-                containersModel.setProperty(i, "unreadCount", unread)
-                countsDirty = true
-            }
-            if (c.errorCount !== error) {
-                containersModel.setProperty(i, "errorCount", error)
-                countsDirty = true
-            }
-            if (c.lastActiveAt !== last) {
-                containersModel.setProperty(i, "lastActiveAt", last)
+        for (const r of result.rows) {
+            const idx = r.index
+            if (r.runningChanged) { containersModel.setProperty(idx, "runningCount", r.runningCount); countsDirty = true }
+            if (r.waitingChanged) { containersModel.setProperty(idx, "waitingCount", r.waitingCount); countsDirty = true }
+            if (r.unreadChanged) { containersModel.setProperty(idx, "unreadCount", r.unreadCount); countsDirty = true }
+            if (r.errorChanged) { containersModel.setProperty(idx, "errorCount", r.errorCount); countsDirty = true }
+            if (r.activityChanged) {
+                containersModel.setProperty(idx, "lastActiveAt", r.lastActiveAt)
                 activityChanged = true
             }
-            maybeTouchActivity(c.id, last)
+            maybeTouchActivity(r.id, r.lastActiveAt)
         }
         if (countsDirty)
             statusVersion++
         if (activityChanged) {
             const now = Date.now()
-            // 首次活动立即刷一次；之后 ≤30s 一次，只在「最近」分组里有意义
             if (now - activityVersionAt >= 30000) {
                 activityVersionAt = now
                 activityVersion++
@@ -1443,35 +1413,23 @@ QtObject {
     // 活动容器读活树、搁置容器读快照；切容器中途的中间态由 transitioning
     // 挂起 syncOpenSheets/persistContainer 免疫（见 openContainer）
     function collectSheetsOf(cid) {
-        let tree = cid === activeContainerId ? layout : ((layouts[cid] || {}).root || null)
-        let ids = []
-        walkTree(tree, function(node) {
-            node.sheets.forEach(function(s) { ids.push(s) })
-        })
-        return ids
+        const tree = cid === activeContainerId ? layout : ((layouts[cid] || {}).root || null)
+        return ShellDeriveLogic.collectSheets(tree)
     }
 
     function syncOpenSheets() {
         if (transitioning)
             return
         const before = openSheetsModel.count
-        let want = []
-        if (activeContainerId !== "")
-            want = want.concat(collectSheetsOf(activeContainerId))
-        parkedOrder.forEach(function(pc) {
-            want = want.concat(collectSheetsOf(pc))
-        })
-        let seen = {}, uniq = []
-        want.forEach(function(id) {
-            if (!seen[id]) {
-                seen[id] = true
-                uniq.push(id)
-            }
-        })
+        const openIds = []
+        for (let k = 0; k < openSheetsModel.count; k++)
+            openIds.push(openSheetsModel.get(k).sheetId)
+        const plan = ShellDeriveLogic.planOpenSheets(activeContainerId, layout, parkedOrder,
+                                                     layouts, openIds)
         let i = 0
         while (i < openSheetsModel.count) {
             let cur = openSheetsModel.get(i).sheetId
-            if (uniq.indexOf(cur) < 0) {
+            if (plan.remove.indexOf(cur) >= 0) {
                 // 移出常驻集合 = sheet 被真正关闭（页签关闭/容器归档/项目移除）：
                 // 终止已由 drain 优雅释放（busy 询问用户），这里只回收 body 与
                 // 句柄。视图管理（容器切换）永不终止工作——没有逐出捷径。
@@ -1515,15 +1473,8 @@ QtObject {
             }
             i++
         }
-        uniq.forEach(function(id) {
-            let found = false
-            for (let r = 0; r < openSheetsModel.count; r++)
-                if (openSheetsModel.get(r).sheetId === id) {
-                    found = true
-                    break
-                }
-            if (!found)
-                openSheetsModel.append({ sheetId: id })
+        plan.append.forEach(function(id) {
+            openSheetsModel.append({ sheetId: id })
         })
         // 内存观测（轻量诊断）：常驻 body 无上限增长，harness runtime 按空闲
         // 休眠收敛；真出现压力时再引入压力驱动的视图回收（只丢视图不丢工作）

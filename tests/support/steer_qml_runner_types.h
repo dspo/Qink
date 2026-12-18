@@ -13,6 +13,7 @@
 #include "QuoteComposerLogic.h"
 #include "SelectionController.h"
 #include "SheetLifecycle.h"
+#include "ShellDeriveLogic.h"
 #include "SidebarLogic.h"
 #include "SuggestSources.h"
 #include "ThinkingPort.h"
@@ -31,6 +32,11 @@ inline void registerSteerQmlRunnerTypes() {
         "Steer", 1, 0, "HostNotifier", [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {
             return HostNotifier::create(engine, jsEngine);
         });
+    qmlRegisterSingletonType<ShellDeriveLogic>(
+        "Steer", 1, 0, "ShellDeriveLogic",
+        [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {
+            return ShellDeriveLogic::create(engine, jsEngine);
+        });
     qmlRegisterSingletonType<LayoutLogic>("Steer", 1, 0, "LayoutLogic",
                                           [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {
                                               return LayoutLogic::create(engine, jsEngine);
@@ -38,6 +44,11 @@ inline void registerSteerQmlRunnerTypes() {
     qmlRegisterSingletonType<CanvasGeometry>(
         "Steer", 1, 0, "CanvasGeometry", [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {
             return CanvasGeometry::create(engine, jsEngine);
+        });
+    qmlRegisterSingletonType<ShellDeriveLogic>(
+        "Steer", 1, 0, "ShellDeriveLogic",
+        [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {
+            return ShellDeriveLogic::create(engine, jsEngine);
         });
     qmlRegisterSingletonType<LayoutLogic>("Steer", 1, 0, "LayoutLogic",
                                           [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {

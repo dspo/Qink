@@ -1,0 +1,49 @@
+#pragma once
+
+#include <QtQml/qqmlregistration.h>
+
+#include <QJSValue>
+#include <QObject>
+#include <QString>
+#include <QVariant>
+#include <QVariantList>
+#include <QVariantMap>
+
+class QQmlEngine;
+class QJSEngine;
+
+// ShellStore 派生/同步纯计算（原 ShellStore.qml 内嵌 tree 聚合迁 C++）：
+// collectSheets、syncOpenSheets 目标集合规划、updateCounts 计数与
+// updateStatusCounts 容器活态桶聚合；不修改 QML 状态/模型。
+class ShellDeriveLogic : public QObject {
+    Q_OBJECT
+    QML_ELEMENT
+    QML_SINGLETON
+
+public:
+    static QObject *create(QQmlEngine *qmlEngine, QJSEngine *jsEngine);
+    explicit ShellDeriveLogic(QObject *parent = nullptr);
+
+    Q_INVOKABLE QVariantList collectSheets(const QVariant &tree) const;
+    Q_INVOKABLE QVariantMap planOpenSheets(const QString &activeContainerId,
+                                           const QVariant &activeLayout,
+                                           const QVariant &parkedOrder, const QVariant &layouts,
+                                           const QVariantList &openIds) const;
+    Q_INVOKABLE QVariantMap computeCounts(const QVariantList &containers,
+                                          const QVariantList &projects,
+                                          const QString &activeContainerId,
+                                          const QVariant &activeLayout, const QVariant &layouts,
+                                          const QJSValue &titleFor) const;
+    Q_INVOKABLE QVariantMap computeStatusCounts(const QVariantList &containers,
+                                                const QString &activeContainerId,
+                                                const QVariant &activeLayout,
+                                                const QVariant &layouts,
+                                                const QJSValue &statusFor) const;
+
+private:
+    QJSEngine *engine() const;
+    QVariantMap treeFor(const QString &cid, const QString &activeContainerId,
+                        const QVariantMap &activeLayout, const QVariant &layouts) const;
+
+    QJSEngine *m_engine = nullptr;
+};

@@ -1,0 +1,237 @@
+#include "ShellDeriveLogic.h"
+
+#include <qqml.h>
+
+#include <QJSEngine>
+#include <QQmlEngine>
+#include <algorithm>
+
+#include "boundary/qt_ownership.h"
+
+namespace {
+
+QVariant normalized(const QVariant &value) {
+    if (value.metaType().id() == qMetaTypeId<QJSValue>()) {
+        const QJSValue js = value.value<QJSValue>();
+        if (js.isNull() || js.isUndefined()) return {};
+        return js.toVariant();
+    }
+    return value;
+}
+
+QVariantMap mapOf(const QVariant &value) { return normalized(value).toMap(); }
+
+QVariantList listOf(const QVariant &value) { return normalized(value).toList(); }
+
+QJSValueList oneArg(const QJSEngine *engine, const QString &id) {
+    Q_UNUSED(engine)
+    return QJSValueList{QJSValue(id)};
+}
+
+void collectRec(const QVariantMap &node, QVariantList &out) {
+    if (node.isEmpty()) return;
+    if (node.value(QStringLiteral("type")).toString() == QLatin1String("tabs")) {
+        for (const QVariant &id : listOf(node.value(QStringLiteral("sheets")))) out.append(id);
+        return;
+    }
+    for (const QVariant &child : listOf(node.value(QStringLiteral("children"))))
+        collectRec(mapOf(child), out);
+}
+
+bool truthy(const QVariant &value) {
+    if (!value.isValid() || value.isNull()) return false;
+    const int type = value.metaType().id();
+    if (type == QMetaType::Bool) return value.toBool();
+    if (type == QMetaType::QString) return !value.toString().isEmpty();
+    if (type == QMetaType::Int || type == QMetaType::UInt || type == QMetaType::LongLong ||
+        type == QMetaType::ULongLong)
+        return value.toLongLong() != 0;
+    if (type == QMetaType::Double || type == QMetaType::Float) return value.toDouble() != 0.0;
+    return true;
+}
+
+}  // namespace
+
+QObject *ShellDeriveLogic::create(QQmlEngine *qmlEngine, QJSEngine *jsEngine) {
+    Q_UNUSED(qmlEngine)
+    ShellDeriveLogic *logic = steer::boundary::qt::createQt<ShellDeriveLogic>();
+    logic->m_engine = jsEngine;
+    return logic;
+}
+
+ShellDeriveLogic::ShellDeriveLogic(QObject *parent) : QObject(parent) {}
+
+QJSEngine *ShellDeriveLogic::engine() const { return m_engine ? m_engine : qmlEngine(this); }
+
+QVariantMap ShellDeriveLogic::treeFor(const QString &cid, const QString &activeContainerId,
+                                      const QVariantMap &activeLayout,
+                                      const QVariant &layouts) const {
+    if (cid == activeContainerId) return activeLayout;
+    const QVariantMap layoutsMap = mapOf(layouts);
+    return mapOf(mapOf(layoutsMap.value(cid)).value(QStringLiteral("root")));
+}
+
+QVariantList ShellDeriveLogic::collectSheets(const QVariant &tree) const {
+    QVariantList out;
+    collectRec(mapOf(tree), out);
+    return out;
+}
+
+QVariantMap ShellDeriveLogic::planOpenSheets(const QString &activeContainerId,
+                                             const QVariant &activeLayout,
+                                             const QVariant &parkedOrder, const QVariant &layouts,
+                                             const QVariantList &openIds) const {
+    QVariantList uniq;
+    const auto appendUnique = [&uniq](const QVariantList &ids) {
+        for (const QVariant &id : ids) {
+            bool seen = false;
+            for (const QVariant &existing : uniq)
+                if (existing.toString() == id.toString()) {
+                    seen = true;
+                    break;
+                }
+            if (!seen) uniq.append(id.toString());
+        }
+    };
+    if (!activeContainerId.isEmpty())
+        appendUnique(collectSheets(
+            treeFor(activeContainerId, activeContainerId, mapOf(activeLayout), layouts)));
+    for (const QVariant &pc : listOf(parkedOrder)) {
+        const QString cid = pc.toString();
+        appendUnique(collectSheets(treeFor(cid, activeContainerId, mapOf(activeLayout), layouts)));
+    }
+    QVariantList removeIds;
+    for (const QVariant &id : openIds) {
+        const bool wanted = std::ranges::any_of(
+            uniq, [&id](const QVariant &u) { return u.toString() == id.toString(); });
+        if (!wanted) removeIds.append(id.toString());
+    }
+    QVariantList appendIds;
+    for (const QVariant &id : uniq) {
+        const bool present = std::ranges::any_of(
+            openIds, [&id](const QVariant &o) { return o.toString() == id.toString(); });
+        if (!present) appendIds.append(id);
+    }
+    return QVariantMap{{QStringLiteral("desired"), uniq},
+                       {QStringLiteral("remove"), removeIds},
+                       {QStringLiteral("append"), appendIds}};
+}
+
+QVariantMap ShellDeriveLogic::computeCounts(const QVariantList &containers,
+                                            const QVariantList &projects,
+                                            const QString &activeContainerId,
+                                            const QVariant &activeLayout, const QVariant &layouts,
+                                            const QJSValue &titleFor) const {
+    const QVariantMap active = mapOf(activeLayout);
+    QVariantList containerOut;
+    for (qsizetype i = 0; i < containers.size(); ++i) {
+        const QVariantMap c = mapOf(containers.at(i));
+        const QVariantMap tree =
+            treeFor(c.value(QStringLiteral("id")).toString(), activeContainerId, active, layouts);
+        int count = 0;
+        QString title;
+        const auto visit = [&](const QVariantMap &node, auto &&self) -> void {
+            if (node.isEmpty()) return;
+            if (node.value(QStringLiteral("type")).toString() == QLatin1String("tabs")) {
+                for (const QVariant &id : listOf(node.value(QStringLiteral("sheets")))) {
+                    ++count;
+                    if (title.isEmpty() && titleFor.isCallable()) {
+                        title = titleFor.call(oneArg(m_engine, id.toString())).toString();
+                    }
+                }
+                return;
+            }
+            for (const QVariant &child : listOf(node.value(QStringLiteral("children"))))
+                self(mapOf(child), self);
+        };
+        if (!tree.isEmpty()) visit(tree, visit);
+        const QString name = truthy(c.value(QStringLiteral("name")))
+                                 ? c.value(QStringLiteral("name")).toString()
+                                 : QString();
+        containerOut.append(QVariantMap{{QStringLiteral("index"), static_cast<int>(i)},
+                                        {QStringLiteral("sheetCount"), count},
+                                        {QStringLiteral("title"), title.isEmpty() ? name : title}});
+    }
+    QVariantList projectOut;
+    for (qsizetype j = 0; j < projects.size(); ++j) {
+        const QVariantMap p = mapOf(projects.at(j));
+        const QVariant deleted = p.value(QStringLiteral("deleted"));
+        int count = 0;
+        const bool isDeleted = deleted.metaType().id() == QMetaType::Bool && deleted.toBool();
+        if (!isDeleted) {
+            const QString pid = p.value(QStringLiteral("id")).toString();
+            for (const QVariant &cv : containers) {
+                const QVariantMap c = mapOf(cv);
+                if (c.value(QStringLiteral("projectId")).toString() == pid) ++count;
+            }
+        }
+        projectOut.append(QVariantMap{{QStringLiteral("index"), static_cast<int>(j)},
+                                      {QStringLiteral("count"), count}});
+    }
+    return QVariantMap{{QStringLiteral("containers"), containerOut},
+                       {QStringLiteral("projects"), projectOut}};
+}
+
+QVariantMap ShellDeriveLogic::computeStatusCounts(const QVariantList &containers,
+                                                  const QString &activeContainerId,
+                                                  const QVariant &activeLayout,
+                                                  const QVariant &layouts,
+                                                  const QJSValue &statusFor) const {
+    const QVariantMap active = mapOf(activeLayout);
+    QVariantList rows;
+    rows.reserve(containers.size());
+    for (qsizetype i = 0; i < containers.size(); ++i) {
+        const QVariantMap c = mapOf(containers.at(i));
+        const QString cid = c.value(QStringLiteral("id")).toString();
+        const QVariantMap tree = treeFor(cid, activeContainerId, active, layouts);
+        int running = 0;
+        int waiting = 0;
+        int unread = 0;
+        int error = 0;
+        const QVariant oldLast = c.value(QStringLiteral("lastActiveAt"));
+        qreal last = truthy(oldLast) ? oldLast.toDouble() : 0.0;
+        const auto visit = [&](const QVariantMap &node, auto &&self) -> void {
+            if (node.isEmpty()) return;
+            if (node.value(QStringLiteral("type")).toString() == QLatin1String("tabs")) {
+                for (const QVariant &id : listOf(node.value(QStringLiteral("sheets")))) {
+                    if (!statusFor.isCallable()) continue;
+                    const QVariantMap h =
+                        statusFor.call(oneArg(m_engine, id.toString())).toVariant().toMap();
+                    if (truthy(h.value(QStringLiteral("failed"))))
+                        ++error;
+                    else if (truthy(h.value(QStringLiteral("waiting"))))
+                        ++waiting;
+                    else if (truthy(h.value(QStringLiteral("busy"))))
+                        ++running;
+                    if (truthy(h.value(QStringLiteral("unread")))) ++unread;
+                    const qreal la = h.value(QStringLiteral("lastActiveAt")).toDouble();
+                    last = std::max(la, last);
+                }
+                return;
+            }
+            for (const QVariant &child : listOf(node.value(QStringLiteral("children"))))
+                self(mapOf(child), self);
+        };
+        if (!tree.isEmpty()) visit(tree, visit);
+        const auto changed = [&c](const char *key, int value) {
+            const QVariant old = c.value(QLatin1String(key));
+            return !old.isValid() || old.toInt() != value;
+        };
+        const bool lastChanged = !oldLast.isValid() || oldLast.toDouble() != last;
+        rows.append(QVariantMap{
+            {QStringLiteral("index"), static_cast<int>(i)},
+            {QStringLiteral("id"), cid},
+            {QStringLiteral("runningCount"), running},
+            {QStringLiteral("waitingCount"), waiting},
+            {QStringLiteral("unreadCount"), unread},
+            {QStringLiteral("errorCount"), error},
+            {QStringLiteral("lastActiveAt"), last},
+            {QStringLiteral("runningChanged"), changed("runningCount", running)},
+            {QStringLiteral("waitingChanged"), changed("waitingCount", waiting)},
+            {QStringLiteral("unreadChanged"), changed("unreadCount", unread)},
+            {QStringLiteral("errorChanged"), changed("errorCount", error)},
+            {QStringLiteral("activityChanged"), lastChanged},
+        });
+    }
+    return QVariantMap{{QStringLiteral("rows"), rows}};
+}
