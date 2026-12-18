@@ -49,6 +49,11 @@ public:
                                         const QString &activeContainerId, const QString &zoomedNid,
                                         const QVariant &layout, const QVariant &activeMap) const;
 
+    Q_INVOKABLE QVariantMap normalizeHostToast(const QVariant &options, int currentSeq) const;
+    Q_INVOKABLE QVariantMap reconcileAttention(const QVariant &entries,
+                                               const QVariant &channelSourceMap,
+                                               const QJSValue &missingOrFailed) const;
+
 private:
     QJSEngine *engine() const;
     QVariantMap treeFor(const QString &cid, const QString &activeContainerId,

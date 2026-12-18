@@ -5,6 +5,8 @@
 #include <QJSEngine>
 #include <QQmlEngine>
 #include <algorithm>
+#include <cmath>
+#include <limits>
 
 #include "boundary/qt_ownership.h"
 
@@ -48,6 +50,24 @@ bool truthy(const QVariant &value) {
         return value.toLongLong() != 0;
     if (type == QMetaType::Double || type == QMetaType::Float) return value.toDouble() != 0.0;
     return true;
+}
+
+double jsNumber(const QVariant &value) {
+    if (!value.isValid()) return std::numeric_limits<double>::quiet_NaN();
+    if (value.isNull()) return 0.0;
+    const int type = value.metaType().id();
+    if (type == QMetaType::Bool) return value.toBool() ? 1.0 : 0.0;
+    if (type == QMetaType::Int || type == QMetaType::UInt || type == QMetaType::LongLong ||
+        type == QMetaType::ULongLong || type == QMetaType::Double || type == QMetaType::Float)
+        return value.toDouble();
+    if (type == QMetaType::QString) {
+        const QString text = value.toString().trimmed();
+        if (text.isEmpty()) return 0.0;
+        bool ok = false;
+        const double number = text.toDouble(&ok);
+        return ok ? number : std::numeric_limits<double>::quiet_NaN();
+    }
+    return std::numeric_limits<double>::quiet_NaN();
 }
 
 }  // namespace
@@ -304,4 +324,66 @@ int ShellDeriveLogic::attentionBadgeCount(const QVariant &entries, bool windowAc
         if (!visibleActive) ++count;
     }
     return count;
+}
+
+QVariantMap ShellDeriveLogic::normalizeHostToast(const QVariant &options, int currentSeq) const {
+    const QVariantMap opts = mapOf(options);
+    const int seq = currentSeq + 1;
+    QString key;
+    if (opts.contains(QStringLiteral("key"))) {
+        const QVariant rawKey = opts.value(QStringLiteral("key"));
+        if (rawKey.isValid() && rawKey.isNull())
+            key = QStringLiteral("null");
+        else if (rawKey.isValid() && !rawKey.toString().isEmpty())
+            key = rawKey.toString();
+    }
+    if (key.isEmpty()) key = QStringLiteral("toast:") + QString::number(seq);
+    double duration = 4000.0;
+    if (opts.contains(QStringLiteral("durationMs")) &&
+        opts.value(QStringLiteral("durationMs")).isValid())
+        duration = jsNumber(opts.value(QStringLiteral("durationMs")));
+    if (!std::isfinite(duration)) duration = 4000.0;
+    const QVariant messageRaw = opts.value(QStringLiteral("message"));
+    const QString message = truthy(messageRaw) ? messageRaw.toString() : QString();
+    const QVariant actionRaw = opts.value(QStringLiteral("actionLabel"));
+    const QString actionLabel = truthy(actionRaw) ? actionRaw.toString() : QString();
+    const QString severityRaw = opts.value(QStringLiteral("severity")).toString();
+    const QString severity =
+        (severityRaw == QLatin1String("warn") || severityRaw == QLatin1String("info")) ? severityRaw
+                                                                                       : QString();
+    const QVariant stickyRaw = opts.value(QStringLiteral("sticky"));
+    const bool sticky = stickyRaw.metaType().id() == QMetaType::Bool && stickyRaw.toBool();
+    const QVariant dismissibleRaw = opts.value(QStringLiteral("dismissible"));
+    const bool dismissible =
+        dismissibleRaw.metaType().id() != QMetaType::Bool || dismissibleRaw.toBool();
+    return QVariantMap{{QStringLiteral("key"), key},
+                       {QStringLiteral("seq"), seq},
+                       {QStringLiteral("message"), message},
+                       {QStringLiteral("actionLabel"), actionLabel},
+                       {QStringLiteral("severity"), severity},
+                       {QStringLiteral("sticky"), sticky},
+                       {QStringLiteral("dismissible"), dismissible},
+                       {QStringLiteral("durationMs"), duration}};
+}
+
+QVariantMap ShellDeriveLogic::reconcileAttention(const QVariant &entries,
+                                                 const QVariant &channelSourceMap,
+                                                 const QJSValue &missingOrFailed) const {
+    const QVariantMap channels = mapOf(channelSourceMap);
+    QVariantList dropSheets;
+    QVariantList dropAddresses;
+    for (const QVariant &entry : listOf(entries)) {
+        const QVariantMap e = mapOf(entry);
+        const QString sid = e.value(QStringLiteral("sheetId")).toString();
+        if (!sid.isEmpty()) {
+            if (missingOrFailed.isCallable() &&
+                missingOrFailed.call(QJSValueList{QJSValue(sid)}).toBool())
+                dropSheets.append(sid);
+            continue;
+        }
+        const QString address = e.value(QStringLiteral("address")).toString();
+        if (!address.isEmpty() && !channels.contains(address)) dropAddresses.append(address);
+    }
+    return QVariantMap{{QStringLiteral("dropSheets"), dropSheets},
+                       {QStringLiteral("dropAddresses"), dropAddresses}};
 }
