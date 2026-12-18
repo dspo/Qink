@@ -200,10 +200,12 @@ Item {
             // 终止编排都在 body 内自带，宿主只注入 sheetId/shown/handle/lifecycle
             // 与种子 workspaceRoot，与 WebAppSheet 同款）。objectName 是自检的
             // UI 探针（转录行数等），不参与任何协议。
-            // ThinkingSheet 在 thinking/ 子目录经 import Steer 解析 SheetHandle/
-            // SheetLifecycle，与根目录同名文件类型在 qmllint 里是双重身份（运行时
-            // 同一类型，thinking 总装自检全绿）——工具局限，局部豁免
+            // ThinkingSheet 在 thinking/ 子目录经 import Steer 解析
+            // SheetHandle/SheetLifecycle（后者已迁 C++ QML_ELEMENT）；多文件
+            // lint 下子目录 import 与根局部类型解析不同步（运行时同一类型，
+            // thinking 总装自检全绿）——工具局限，局部豁免
             // qmllint disable incompatible-type
+            // qmllint disable missing-type
             Component {
                 id: thinkingC
                 ThinkingSheet {
@@ -215,6 +217,7 @@ Item {
                     workspaceRoot: frame.seed.workspaceRoot || ""
                 }
             }
+            // qmllint enable missing-type
             // qmllint enable incompatible-type
         }
     }

@@ -10,6 +10,7 @@
 #include "ModelPickerLogic.h"
 #include "QuoteComposerLogic.h"
 #include "SelectionController.h"
+#include "SheetLifecycle.h"
 #include "SuggestSources.h"
 #include "ThinkingPort.h"
 #include "TranscriptRowModel.h"
@@ -20,6 +21,7 @@
 // 后续 Phase 2 迁移的纯逻辑类型统一加在这里。
 inline void registerSteerQmlRunnerTypes() {
     qmlRegisterType<ContainerDrain>("Steer", 1, 0, "ContainerDrain");
+    qmlRegisterType<SheetLifecycle>("Steer", 1, 0, "SheetLifecycle");
     qmlRegisterType<SelectionController>("Steer", 1, 0, "SelectionController");
     qmlRegisterType<TranscriptRowModel>("Steer", 1, 0, "TranscriptRowModel");
     qmlRegisterSingletonType<HostNotifier>(
