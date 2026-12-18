@@ -104,6 +104,22 @@ public:
     Q_INVOKABLE QVariantList planRegisterSheets(const QVariant &layout,
                                                 const QVariant &entry) const;
 
+    Q_INVOKABLE QVariantMap planStateRows(const QVariant &state, const QVariantList &projectIds,
+                                          const QVariantList &containerIds,
+                                          const QVariantList &archivedIds) const;
+    Q_INVOKABLE QVariantMap planProjectRemoval(const QVariant &layouts,
+                                               const QVariant &restoredGates,
+                                               const QVariant &sheetContainer,
+                                               const QVariant &parkedOrder,
+                                               const QVariantList &containerIds) const;
+    Q_INVOKABLE QVariantList prepareQuitIds(const QString &activeContainerId,
+                                            const QVariant &activeLayout,
+                                            const QVariant &parkedOrder,
+                                            const QVariant &layouts) const;
+    Q_INVOKABLE QVariantMap planActivityTouch(const QString &cid, qreal lastActiveAt, qreal now,
+                                              const QVariant &activityTouchAt,
+                                              const QVariant &activityTouchStamp) const;
+
 private:
     QVariantMap surfaceSpec(const QString &kind) const;
     QString restoreForKind(const QString &kind) const;

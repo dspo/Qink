@@ -249,30 +249,18 @@ QtObject {
         return -1
     }
 
+    function modelIds(model) {
+        const ids = []
+        for (let i = 0; i < model.count; i++) ids.push(model.get(i).id)
+        return ids
+    }
+
     function applyState(state) {
-        state.projects.forEach(function(p) {
-            if (projectIndexOf(p.id) < 0)
-                projectsModel.append({
-                    id: p.id, name: p.name, path: p.path, roots: p.roots || [], count: 0,
-                    deleted: p.deleted === true, deletedAt: p.deletedAt || 0
-                })
-        })
-        state.containers.forEach(function(c) {
-            if (containerIndexOf(c.id) < 0)
-                containersModel.append({
-                    id: c.id, projectId: c.projectId || "", name: c.title, title: c.title,
-                    cwd: c.cwd, branch: "", updatedAt: c.updatedAt, sheetCount: c.sheetCount,
-                    panelsJson: c.panelsJson || "[]", layoutActive: c.layoutActive || 0,
-                    runningCount: 0, waitingCount: 0, unreadCount: 0, errorCount: 0, lastActiveAt: 0
-                })
-        })
-        ;(state.archivedContainers || []).forEach(function(c) {
-            if (archivedIndexOf(c.id) < 0)
-                archivedModel.append({
-                    id: c.id, projectId: c.projectId || "", name: c.title, title: c.title,
-                    cwd: c.cwd, updatedAt: c.updatedAt, sheetCount: c.sheetCount
-                })
-        })
+        const plan = ShellDeriveLogic.planStateRows(state, modelIds(projectsModel),
+            modelIds(containersModel), modelIds(archivedModel))
+        for (const row of plan.projects) projectsModel.append(row)
+        for (const row of plan.containers) containersModel.append(row)
+        for (const row of plan.archived) archivedModel.append(row)
         updateCounts()
         if (activeContainerId === "") {
             let target = state.activeContainerId
@@ -675,14 +663,14 @@ QtObject {
                 ? String(rec.error) : qsTr("无法移除项目。")
             return
         }
-        let wasActive = req.containerIds.indexOf(activeContainerId) >= 0
-        let l = Object.assign({}, layouts)
-        let gates = Object.assign({}, restoredGates)
-        let gatesChanged = false
-        req.containerIds.forEach(function(cid) {
-            let ci = containerIndexOf(cid)
+        const cids = req.containerIds || []
+        const plan = ShellDeriveLogic.planProjectRemoval(layouts, restoredGates,
+            sheetContainer, parkedOrder, cids)
+        const wasActive = cids.indexOf(activeContainerId) >= 0
+        for (const cid of cids) {
+            const ci = containerIndexOf(cid)
             if (ci >= 0) {
-                let c = containersModel.get(ci)
+                const c = containersModel.get(ci)
                 if (archivedIndexOf(cid) < 0)
                     archivedModel.append({
                         id: cid, projectId: c.projectId, name: c.title, title: c.title,
@@ -690,20 +678,11 @@ QtObject {
                     })
                 containersModel.remove(ci)
             }
-            delete l[cid]
-            parkedOrder = parkedOrder.filter(function(x) { return x !== cid })
-            // 门条目清算：容器已归档，其 sheet 的门没有未来（syncOpenSheets
-            // 摘 body 时也会清门，这里先行显式摘掉）
-            for (let sid in gates) {
-                if (sheetContainer[sid] === cid) {
-                    delete gates[sid]
-                    gatesChanged = true
-                }
-            }
-        })
-        layouts = l
-        if (gatesChanged)
-            restoredGates = gates
+        }
+        layouts = plan.layouts
+        parkedOrder = plan.parkedOrder
+        if (plan.gatesChanged)
+            restoredGates = plan.gates
         if (wasActive) {
             activeContainerId = ""
             layout = null
@@ -728,14 +707,8 @@ QtObject {
     // 关窗前对全部常驻 sheet（活动 + 全部搁置）走 quit 终止（短宽限，busy 时询问），
     // settled 后调 cb（落盘 + 放行关窗）。drain busy 时直接 cb（不阻塞退出）
     function prepareQuit(cb) {
-        let ids = []
-        if (activeContainerId !== "")
-            ids = ids.concat(collectSheetsOf(activeContainerId))
-        parkedOrder.forEach(function(pc) { ids = ids.concat(collectSheetsOf(pc)) })
-        let seen = {}, uniq = []
-        ids.forEach(function(id) {
-            if (!seen[id]) { seen[id] = true; uniq.push(id) }
-        })
+        const uniq = ShellDeriveLogic.prepareQuitIds(activeContainerId, layout,
+                                                     parkedOrder, layouts)
         if (!drain.start(uniq, "quit", qsTr("退出 Steer？"), cb))
             cb()
     }
@@ -794,15 +767,12 @@ QtObject {
     property var activityTouchStamp: ({})  // cid → 上次写盘覆盖的 lastActiveAt
 
     function maybeTouchActivity(cid, lastActiveAt) {
-        if (cid === "" || lastActiveAt <= 0)
+        const plan = ShellDeriveLogic.planActivityTouch(cid, lastActiveAt, Date.now(),
+                                                        activityTouchAt, activityTouchStamp)
+        if (!plan.touch)
             return
-        if (lastActiveAt <= (activityTouchStamp[cid] || 0))
-            return
-        const now = Date.now()
-        if (now - (activityTouchAt[cid] || 0) < 10000)
-            return
-        activityTouchAt = Object.assign({}, activityTouchAt, {[cid]: now})
-        activityTouchStamp = Object.assign({}, activityTouchStamp, {[cid]: lastActiveAt})
+        activityTouchAt = plan.touchAt
+        activityTouchStamp = plan.stamp
         Workspaces.touchActivity(cid)
     }
 

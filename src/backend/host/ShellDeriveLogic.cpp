@@ -5,6 +5,7 @@
 #include <QCoreApplication>
 #include <QJSEngine>
 #include <QQmlEngine>
+#include <QSet>
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -1057,4 +1058,159 @@ QVariantList ShellDeriveLogic::planRegisterSheets(const QVariant &layout,
     };
     visit(visit, mapOf(layout));
     return plan;
+}
+
+QVariantMap ShellDeriveLogic::planStateRows(const QVariant &state, const QVariantList &projectIds,
+                                            const QVariantList &containerIds,
+                                            const QVariantList &archivedIds) const {
+    const QVariantMap root = mapOf(state);
+    QSet<QString> knownProjects;
+    for (const QVariant &id : projectIds) knownProjects.insert(id.toString());
+    QSet<QString> knownContainers;
+    for (const QVariant &id : containerIds) knownContainers.insert(id.toString());
+    QSet<QString> knownArchived;
+    for (const QVariant &id : archivedIds) knownArchived.insert(id.toString());
+
+    QVariantList projects;
+    for (const QVariant &pv : listOf(root.value(QStringLiteral("projects")))) {
+        const QVariantMap p = mapOf(pv);
+        const QString id = p.value(QStringLiteral("id")).toString();
+        if (knownProjects.contains(id)) continue;
+        const QVariant delRaw = p.value(QStringLiteral("deleted"));
+        const bool deleted = delRaw.metaType().id() == QMetaType::Bool && delRaw.toBool();
+        const QVariant roots =
+            p.contains(QStringLiteral("roots")) && truthy(p.value(QStringLiteral("roots")))
+                ? normalized(p.value(QStringLiteral("roots")))
+                : QVariant(QVariantList{});
+        const QVariant deletedAt = truthy(p.value(QStringLiteral("deletedAt")))
+                                       ? normalized(p.value(QStringLiteral("deletedAt")))
+                                       : QVariant(0);
+        projects.append(
+            QVariantMap{{QStringLiteral("id"), id},
+                        {QStringLiteral("name"), p.value(QStringLiteral("name")).toString()},
+                        {QStringLiteral("path"), p.value(QStringLiteral("path")).toString()},
+                        {QStringLiteral("roots"), roots},
+                        {QStringLiteral("count"), 0},
+                        {QStringLiteral("deleted"), deleted},
+                        {QStringLiteral("deletedAt"), deletedAt}});
+        knownProjects.insert(id);
+    }
+    QVariantList containers;
+    for (const QVariant &cv : listOf(root.value(QStringLiteral("containers")))) {
+        const QVariantMap c = mapOf(cv);
+        const QString id = c.value(QStringLiteral("id")).toString();
+        if (knownContainers.contains(id)) continue;
+        const QVariant panels = truthy(c.value(QStringLiteral("panelsJson")))
+                                    ? normalized(c.value(QStringLiteral("panelsJson")))
+                                    : QVariant(QStringLiteral("[]"));
+        const QVariant layoutActive = truthy(c.value(QStringLiteral("layoutActive")))
+                                          ? normalized(c.value(QStringLiteral("layoutActive")))
+                                          : QVariant(0);
+        containers.append(QVariantMap{
+            {QStringLiteral("id"), id},
+            {QStringLiteral("projectId"), c.value(QStringLiteral("projectId")).toString()},
+            {QStringLiteral("name"), c.value(QStringLiteral("title")).toString()},
+            {QStringLiteral("title"), c.value(QStringLiteral("title")).toString()},
+            {QStringLiteral("cwd"), c.value(QStringLiteral("cwd")).toString()},
+            {QStringLiteral("branch"), QString()},
+            {QStringLiteral("updatedAt"), c.value(QStringLiteral("updatedAt"))},
+            {QStringLiteral("sheetCount"), c.value(QStringLiteral("sheetCount"))},
+            {QStringLiteral("panelsJson"), panels},
+            {QStringLiteral("layoutActive"), layoutActive},
+            {QStringLiteral("runningCount"), 0},
+            {QStringLiteral("waitingCount"), 0},
+            {QStringLiteral("unreadCount"), 0},
+            {QStringLiteral("errorCount"), 0},
+            {QStringLiteral("lastActiveAt"), 0}});
+        knownContainers.insert(id);
+    }
+    QVariantList archived;
+    for (const QVariant &cv : listOf(root.value(QStringLiteral("archivedContainers")))) {
+        const QVariantMap c = mapOf(cv);
+        const QString id = c.value(QStringLiteral("id")).toString();
+        if (knownArchived.contains(id)) continue;
+        archived.append(QVariantMap{
+            {QStringLiteral("id"), id},
+            {QStringLiteral("projectId"), c.value(QStringLiteral("projectId")).toString()},
+            {QStringLiteral("name"), c.value(QStringLiteral("title")).toString()},
+            {QStringLiteral("title"), c.value(QStringLiteral("title")).toString()},
+            {QStringLiteral("cwd"), c.value(QStringLiteral("cwd")).toString()},
+            {QStringLiteral("updatedAt"), c.value(QStringLiteral("updatedAt"))},
+            {QStringLiteral("sheetCount"), c.value(QStringLiteral("sheetCount"))}});
+        knownArchived.insert(id);
+    }
+    return QVariantMap{{QStringLiteral("projects"), projects},
+                       {QStringLiteral("containers"), containers},
+                       {QStringLiteral("archived"), archived}};
+}
+
+QVariantMap ShellDeriveLogic::planProjectRemoval(const QVariant &layouts,
+                                                 const QVariant &restoredGates,
+                                                 const QVariant &sheetContainer,
+                                                 const QVariant &parkedOrder,
+                                                 const QVariantList &containerIds) const {
+    QSet<QString> removed;
+    for (const QVariant &id : containerIds) removed.insert(id.toString());
+    QVariantMap nextLayouts = mapOf(layouts);
+    for (const QString &cid : removed) nextLayouts.remove(cid);
+
+    const QVariantMap gates = mapOf(restoredGates);
+    const QVariantMap sheetContainers = mapOf(sheetContainer);
+    QVariantMap nextGates;
+    bool gatesChanged = false;
+    for (auto it = gates.constBegin(); it != gates.constEnd(); ++it) {
+        const QString container = sheetContainers.value(it.key()).toString();
+        if (removed.contains(container)) {
+            gatesChanged = true;
+            continue;
+        }
+        nextGates.insert(it.key(), it.value());
+    }
+    QVariantList nextParked;
+    for (const QVariant &cid : listOf(parkedOrder)) {
+        if (!removed.contains(cid.toString())) nextParked.append(cid);
+    }
+    return QVariantMap{{QStringLiteral("layouts"), nextLayouts},
+                       {QStringLiteral("gates"), nextGates},
+                       {QStringLiteral("gatesChanged"), gatesChanged},
+                       {QStringLiteral("parkedOrder"), nextParked}};
+}
+
+QVariantList ShellDeriveLogic::prepareQuitIds(const QString &activeContainerId,
+                                              const QVariant &activeLayout,
+                                              const QVariant &parkedOrder,
+                                              const QVariant &layouts) const {
+    QVariantList uniq;
+    const auto appendUnique = [&uniq](const QVariantList &ids) {
+        for (const QVariant &id : ids) {
+            const bool seen = std::ranges::any_of(
+                uniq, [&id](const QVariant &u) { return u.toString() == id.toString(); });
+            if (!seen) uniq.append(id.toString());
+        }
+    };
+    const QVariantMap active = mapOf(activeLayout);
+    if (!activeContainerId.isEmpty())
+        appendUnique(collectSheets(treeFor(activeContainerId, activeContainerId, active, layouts)));
+    for (const QVariant &pc : listOf(parkedOrder)) {
+        const QString cid = pc.toString();
+        appendUnique(collectSheets(treeFor(cid, activeContainerId, active, layouts)));
+    }
+    return uniq;
+}
+
+QVariantMap ShellDeriveLogic::planActivityTouch(const QString &cid, qreal lastActiveAt, qreal now,
+                                                const QVariant &activityTouchAt,
+                                                const QVariant &activityTouchStamp) const {
+    if (cid.isEmpty() || lastActiveAt <= 0.0) return QVariantMap{{QStringLiteral("touch"), false}};
+    const qreal stamp = mapOf(activityTouchStamp).value(cid).toDouble();
+    if (lastActiveAt <= stamp) return QVariantMap{{QStringLiteral("touch"), false}};
+    const qreal lastTouch = mapOf(activityTouchAt).value(cid).toDouble();
+    if (now - lastTouch < 10000.0) return QVariantMap{{QStringLiteral("touch"), false}};
+    QVariantMap nextTouch = mapOf(activityTouchAt);
+    nextTouch.insert(cid, now);
+    QVariantMap nextStamp = mapOf(activityTouchStamp);
+    nextStamp.insert(cid, lastActiveAt);
+    return QVariantMap{{QStringLiteral("touch"), true},
+                       {QStringLiteral("touchAt"), nextTouch},
+                       {QStringLiteral("stamp"), nextStamp}};
 }
