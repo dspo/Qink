@@ -613,64 +613,16 @@ QtObject {
     // active/zoom 按旧→新映射跟着走；描述符缺的 sheet 当场合成兜底；
     // 手改/外部工具写出的畸形节点按空节点处理（返回 null），装载不崩
     function adoptLayout(cid, payload) {
-        let nidMap = {}
-        let sheets = {}
-        // QVariantMap→JS 转换里嵌套的 QVariantList 不是真 Array（Array.isArray
-        // 为 false），但支持 length 与下标——按鸭子类型复制成真数组；字符串
-        // 也有 length，排除掉（手改文件把数组写成串时不拆成单字符伪 sheet）
-        function asArray(v) {
-            if (!v || typeof v === "string" || v.length === undefined)
-                return []
-            let out = []
-            for (let i = 0; i < v.length; i++)
-                out.push(v[i])
-            return out
-        }
-        function adopt(node) {
-            if (!node || typeof node !== "object")
-                return null
-            if (node.type === "tabs") {
-                let fresh = { type: "tabs", nid: newNid(), sheets: asArray(node.sheets) }
-                nidMap[node.nid] = fresh.nid
-                fresh.sheets.forEach(function(id) {
-                    let d = payload.sheets ? payload.sheets[id] : null
-                    sheets[id] = d ? normalizeDescriptor(d, id) : synthesizeDescriptor(id, "")
-                })
-                return fresh
-            }
-            if (node.type !== "split")
-                return null
-            let children = []
-            let sizes = []
-            let src = asArray(node.sizes)
-            let kids = asArray(node.children)
-            for (let i = 0; i < kids.length; i++) {
-                let c = adopt(kids[i])
-                if (c) {
-                    children.push(c)
-                    if (i < src.length)
-                        sizes.push(src[i])
-                }
-            }
-            if (children.length === 0)
-                return null
-            if (children.length === 1)
-                return children[0]
-            return { type: "split", nid: newNid(), axis: node.axis, sizes: sizes, children: children }
-        }
-        let rootTree = adopt(payload.root)
-        let active = {}
-        let srcActive = payload.active || {}
-        for (let oldNid in srcActive) {
-            if (nidMap[oldNid] !== undefined)
-                active[nidMap[oldNid]] = srcActive[oldNid]
-        }
-        let zoom = (payload.zoom && nidMap[payload.zoom] !== undefined) ? nidMap[payload.zoom] : ""
-        layout = rootTree
-        zoomedNid = zoom !== "" && nodeByNid(zoom) ? zoom : ""
-        activeMap = Object.assign({}, activeMap, active)
+        const res = LayoutLogic.adoptLayout(payload,
+            function() { return newNid() },
+            function(d, id) { return normalizeDescriptor(d, id) },
+            function(id) { return synthesizeDescriptor(id, "") })
+        layout = res.hasLayout ? res.layout : null
+        const zoom = res.zoom !== "" && nodeByNid(res.zoom) ? res.zoom : ""
+        zoomedNid = zoom
+        activeMap = Object.assign({}, activeMap, res.active)
         let l = Object.assign({}, layouts)
-        l[cid] = { zoom: zoomedNid, root: layout, sheets: sheets }
+        l[cid] = { zoom: zoomedNid, root: layout, sheets: res.sheets }
         layouts = l
         activeNodeNid = ""
         syncActiveNodeNid()

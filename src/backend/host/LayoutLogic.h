@@ -27,6 +27,9 @@ public:
                                                 const QString &zoom, const QJSValue &descriptorFor,
                                                 const QJSValue &synthesizeFor,
                                                 const QJSValue &sheetTitleFor) const;
+    Q_INVOKABLE QVariantMap adoptLayout(const QVariant &payload, const QJSValue &newNid,
+                                        const QJSValue &normalizeFor,
+                                        const QJSValue &synthesizeFor) const;
 
 private:
     QJSEngine *engine() const;

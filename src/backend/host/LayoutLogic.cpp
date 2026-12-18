@@ -2,6 +2,7 @@
 
 #include <qqml.h>
 
+#include <QHash>
 #include <QJSEngine>
 #include <QQmlEngine>
 #include <algorithm>
@@ -152,4 +153,89 @@ QVariantMap LayoutLogic::buildPersistPayload(const QVariant &rootTree, const QVa
         {QStringLiteral("zoom"), outZoom},
         {QStringLiteral("sheets"), sheets},
     };
+}
+
+QVariantMap LayoutLogic::adoptLayout(const QVariant &payload, const QJSValue &newNid,
+                                     const QJSValue &normalizeFor,
+                                     const QJSValue &synthesizeFor) const {
+    const QVariantMap payloadMap = mapOf(payload);
+    const QVariantMap srcSheets = mapOf(payloadMap.value(QStringLiteral("sheets")));
+    QJSEngine *eng = engine();
+    if (!eng) return {};
+    const auto nextNid = [&newNid]() -> QString {
+        return newNid.isCallable() ? newNid.call().toString() : QString();
+    };
+    const auto asArray = [](const QVariant &value) -> QVariantList {
+        const QVariant norm = normalized(value);
+        if (!norm.isValid() || norm.isNull() || norm.metaType().id() == QMetaType::QString)
+            return {};
+        if (norm.metaType().id() == QMetaType::QVariantList) return norm.toList();
+        return {};
+    };
+    const auto normalizeDesc = [&normalizeFor, eng](const QVariantMap &d,
+                                                    const QString &id) -> QVariantMap {
+        if (!normalizeFor.isCallable()) return d;
+        const QJSValue result =
+            normalizeFor.call(QJSValueList{eng->toScriptValue(QVariant(d)), QJSValue(id)});
+        return result.toVariant().toMap();
+    };
+    const auto synthesizeDesc = [&synthesizeFor](const QString &id) -> QVariantMap {
+        if (!synthesizeFor.isCallable()) return {};
+        return synthesizeFor.call(QJSValueList{QJSValue(id)}).toVariant().toMap();
+    };
+    QHash<QString, QString> nidMap;
+    QVariantMap outSheets;
+    const auto adopt = [&](const auto &self, const QVariant &raw) -> QVariantMap {
+        const QVariantMap node = mapOf(raw);
+        if (node.isEmpty()) return {};
+        const QString type = node.value(QStringLiteral("type")).toString();
+        if (type == QLatin1String("tabs")) {
+            const QString freshNid = nextNid();
+            const QVariantList sheets = asArray(node.value(QStringLiteral("sheets")));
+            nidMap.insert(node.value(QStringLiteral("nid")).toString(), freshNid);
+            for (const QVariant &idValue : sheets) {
+                const QString id = idValue.toString();
+                const QVariant rawDesc = srcSheets.value(id);
+                const bool hasDesc =
+                    srcSheets.contains(id) && rawDesc.isValid() && !rawDesc.isNull();
+                outSheets.insert(id, hasDesc ? QVariant(normalizeDesc(rawDesc.toMap(), id))
+                                             : QVariant(synthesizeDesc(id)));
+            }
+            return QVariantMap{{QStringLiteral("type"), QStringLiteral("tabs")},
+                               {QStringLiteral("nid"), freshNid},
+                               {QStringLiteral("sheets"), sheets}};
+        }
+        if (type != QLatin1String("split")) return {};
+        const QVariantList kids = asArray(node.value(QStringLiteral("children")));
+        const QVariantList srcSizes = asArray(node.value(QStringLiteral("sizes")));
+        QVariantList children;
+        QVariantList sizes;
+        for (qsizetype i = 0; i < kids.size(); ++i) {
+            const QVariantMap c = self(self, kids.at(i));
+            if (c.isEmpty()) continue;
+            children.append(c);
+            if (i < srcSizes.size()) sizes.append(normalized(srcSizes.at(i)));
+        }
+        if (children.isEmpty()) return {};
+        if (children.size() == 1) return mapOf(children.at(0));
+        return QVariantMap{{QStringLiteral("type"), QStringLiteral("split")},
+                           {QStringLiteral("nid"), nextNid()},
+                           {QStringLiteral("axis"), node.value(QStringLiteral("axis"))},
+                           {QStringLiteral("sizes"), sizes},
+                           {QStringLiteral("children"), children}};
+    };
+    const QVariantMap rootTree = adopt(adopt, payloadMap.value(QStringLiteral("root")));
+    QVariantMap active;
+    const QVariantMap srcActive = mapOf(payloadMap.value(QStringLiteral("active")));
+    for (auto it = srcActive.constBegin(); it != srcActive.constEnd(); ++it) {
+        const auto mapped = nidMap.constFind(it.key());
+        if (mapped != nidMap.constEnd()) active.insert(mapped.value(), it.value());
+    }
+    const QString srcZoom = payloadMap.value(QStringLiteral("zoom")).toString();
+    const QString mappedZoom = srcZoom.isEmpty() ? QString() : nidMap.value(srcZoom);
+    return QVariantMap{{QStringLiteral("hasLayout"), !rootTree.isEmpty()},
+                       {QStringLiteral("layout"), rootTree},
+                       {QStringLiteral("zoom"), mappedZoom},
+                       {QStringLiteral("active"), active},
+                       {QStringLiteral("sheets"), outSheets}};
 }
