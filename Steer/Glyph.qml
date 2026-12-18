@@ -1,6 +1,5 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import "GlyphTable.js" as GlyphTable
 
 // Generated from @steer/icons (icons/src/registry.ts) — do not edit by hand.
 // Regenerate: bun run gen:design
@@ -43,7 +42,7 @@ Canvas {
     onPaint: {
         const ctx = getContext("2d")
         ctx.reset()
-        const entry = GlyphTable.glyphs[root.name] ?? GlyphTable.glyphs["file"]
+        const entry = GlyphTable.entry(root.name)
         const box = entry.box
         ctx.scale(width / box, height / box)
         ctx.lineWidth = 1.5 * box / 20

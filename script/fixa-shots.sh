@@ -22,7 +22,6 @@ mkdir -p "$BENCH_DIR/Steer/thinking/suggest" "$BENCH_DIR/Steer/thinking/annotate
 cp build/Steer/qmldir "$BENCH_DIR/Steer/qmldir"
 cp build/Steer/Steer.qmltypes "$BENCH_DIR/Steer/Steer.qmltypes"
 cp Steer/*.qml "$BENCH_DIR/Steer/"
-cp Steer/*.js "$BENCH_DIR/Steer/"
 cp Steer/thinking/*.qml "$BENCH_DIR/Steer/thinking/"
 cp Steer/thinking/suggest/*.qml "$BENCH_DIR/Steer/thinking/suggest/"
 cp Steer/thinking/annotate/*.qml "$BENCH_DIR/Steer/thinking/annotate/"

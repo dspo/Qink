@@ -717,6 +717,8 @@ qt_add_qml_module(Steer
         # 同目录同模块）
         Steer/thinking/math/MathDoc.h
         Steer/thinking/math/MathDoc.cpp
+        src/backend/host/GlyphTable.h
+        src/backend/host/GlyphTable.cpp
         Steer/thinking/math/MathMetrics.h
         Steer/thinking/math/MathMetrics.cpp
         # thinking 高亮 C++ 类型（P2）：TsHighlighter = tree-sitter 解析 +
@@ -751,7 +753,6 @@ qt_add_qml_module(Steer
         Steer/AppearanceController.qml
         Steer/Glyph.qml
         # 字形表单源（.pragma library，全实例共享一份分配；Glyph.qml 相对导入）
-        Steer/GlyphTable.js
         # sheets 计数 icon（issue_5）：四格四色直角拼合，身份色不随状态 tint
         Steer/SheetsIcon.qml
         Steer/IconButton.qml
@@ -1202,6 +1203,11 @@ qt_add_resources(Steer "math-vendor-js"
     FILES
         ${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking/math/vendor/katex-qml.js
         ${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking/math/vendor/fontMetrics.json
+)
+qt_add_resources(Steer "glyph-table-data"
+    PREFIX "/qt/qml/Steer/Steer"
+    BASE "${CMAKE_CURRENT_SOURCE_DIR}/Steer"
+    FILES ${CMAKE_CURRENT_SOURCE_DIR}/Steer/GlyphTable.json
 )
 
 # tree-sitter highlights.scm 查询（P2）：TsHighlighter 按 :/ts-queries/<lang>.scm 加载
@@ -1983,6 +1989,8 @@ qt_add_executable(steer_qml_runner
     src/backend/host/LayoutLogic.cpp
     src/backend/host/ShellDeriveLogic.h
     src/backend/host/ShellDeriveLogic.cpp
+    src/backend/host/GlyphTable.h
+    src/backend/host/GlyphTable.cpp
     Steer/thinking/math/MathMetrics.h
     Steer/thinking/math/MathMetrics.cpp
 )
@@ -2793,6 +2801,8 @@ if(TARGET Qt6::QuickTest)
         src/backend/host/LayoutLogic.cpp
         src/backend/host/ShellDeriveLogic.h
         src/backend/host/ShellDeriveLogic.cpp
+        src/backend/host/GlyphTable.h
+        src/backend/host/GlyphTable.cpp
         Steer/thinking/math/MathMetrics.h
         Steer/thinking/math/MathMetrics.cpp
     )
@@ -2852,6 +2862,8 @@ if(TARGET Qt6::QuickTest)
         src/backend/host/LayoutLogic.cpp
         src/backend/host/ShellDeriveLogic.h
         src/backend/host/ShellDeriveLogic.cpp
+        src/backend/host/GlyphTable.h
+        src/backend/host/GlyphTable.cpp
         Steer/thinking/math/MathMetrics.h
         Steer/thinking/math/MathMetrics.cpp
     )
@@ -2972,6 +2984,8 @@ qt_add_qml_module(integrate_shots
     __QT_INTERNAL_DISAMBIGUATE_QMLDIR_RESOURCE
     OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/integrate_shots-qml/Steer"
     SOURCES
+        src/backend/host/GlyphTable.h
+        src/backend/host/GlyphTable.cpp
         Steer/thinking/suggest/SuggestSources.h
         Steer/thinking/suggest/SuggestSources.cpp
         Steer/thinking/ModelPickerLogic.h
@@ -2984,7 +2998,6 @@ qt_add_qml_module(integrate_shots
         script/integrate/IntegrateShots.qml
         Steer/Theme.qml
         Steer/Glyph.qml
-        Steer/GlyphTable.js
         Steer/StyledMenu.qml
         Steer/StyledMenuItem.qml
         Steer/thinking/ModelPicker.qml
@@ -2996,6 +3009,12 @@ qt_add_qml_module(integrate_shots
     IMPORTS
         TARGET quickmirror_editor
 )
+qt_add_resources(integrate_shots "glyph-table-data"
+    PREFIX "/qt/qml/Steer/Steer"
+    BASE "${CMAKE_CURRENT_SOURCE_DIR}/Steer"
+    FILES ${CMAKE_CURRENT_SOURCE_DIR}/Steer/GlyphTable.json
+)
+target_include_directories(integrate_shots PRIVATE src/backend/host)
 target_link_libraries(integrate_shots PRIVATE
     Qt6::Quick
     Qt6::QuickControls2

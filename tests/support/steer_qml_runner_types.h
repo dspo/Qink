@@ -4,6 +4,7 @@
 
 #include "CanvasGeometry.h"
 #include "ContainerDrain.h"
+#include "GlyphTable.h"
 #include "Highlight.h"
 #include "HostNotifier.h"
 #include "LayoutLogic.h"
@@ -33,6 +34,10 @@ inline void registerSteerQmlRunnerTypes() {
         "Steer", 1, 0, "HostNotifier", [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {
             return HostNotifier::create(engine, jsEngine);
         });
+    qmlRegisterSingletonType<GlyphTable>("Steer", 1, 0, "GlyphTable",
+                                         [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {
+                                             return GlyphTable::create(engine, jsEngine);
+                                         });
     qmlRegisterSingletonType<MathMetrics>("Steer", 1, 0, "MathMetrics",
                                           [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {
                                               return MathMetrics::create(engine, jsEngine);

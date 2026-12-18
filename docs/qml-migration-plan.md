@@ -11,7 +11,7 @@
 - `Steer/**/*.qml`、`script/**/*.qml` 中 `property var` 约 230 处：除 29 处 `required property var modelData` 外，其余集中在 JSON 快照/注入契约（thinking 行模型、math/parse 树、动态菜单映射）与宿主 QML 控制器状态（`ShellStore`、`CanvasView`、`SelectionController` 等）。
 - 约 200 个 QML 内嵌 JS 函数超过约 10 行，集中在宿主外壳、thinking 转录/选区、math/mermaid 解析。
 - 独立 `.js` 模块 12 个：`GlyphTable.js`（生成数据）、`Highlight.js`、`MarkdownSplit.js`、`TranscriptStore.js`、`MockAgent.js`、`SuggestSources.js`、`mathml-parse.js`、`mermaid-parse.js`、`mermaid-layout.js`、`math/vendor/*`（KaTeX 包装/font metrics）。
-- 当前进度（2026-12-18）：独立 `.js` 已迁 7 个（`MarkdownSplit.js`、`Highlight.js`、`SuggestSources.js`、`MockAgent.js`、`TranscriptStore.js`、`math/vendor/metrics-lookup.js`、`math/vendor/fontMetrics.js`→JSON），剩余 5 个（`GlyphTable.js`、`mathml-parse.js`、`mermaid-parse.js`、`mermaid-layout.js`、第三方 KaTeX vendor `katex-qml.js` 边界）。
+- 当前进度（2026-12-18）：独立 `.js` 已迁 8 个（`MarkdownSplit.js`、`Highlight.js`、`SuggestSources.js`、`MockAgent.js`、`TranscriptStore.js`、`GlyphTable.js`→JSON、`math/vendor/metrics-lookup.js`、`math/vendor/fontMetrics.js`→JSON），剩余 4 个（`mathml-parse.js`、`mermaid-parse.js`、`mermaid-layout.js`、第三方 KaTeX vendor `katex-qml.js` 边界）。
 
 ## 分阶段推进
 
