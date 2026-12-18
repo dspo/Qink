@@ -27,6 +27,11 @@ static void DeliverGrantedFiles(std::vector<GrantedFile> files) {
     if (auto world = kExecutionWorld.Resolve()) world->SetGrantedFiles(std::move(files));
 }
 
+// 同 DeliverGrantedFiles：授予凭证库（线程键同约定；空表 = 清除）。
+static void DeliverGrantedStores(std::vector<GrantedStore> stores) {
+    if (auto world = kExecutionWorld.Resolve()) world->SetGrantedStores(std::move(stores));
+}
+
 void Session::DecPending() {
     const bool zeroed = pending.fetch_sub(1, std::memory_order_relaxed) == 1;
     // ctx 正在释放：finalizer 释放原生资源时归零的计数不得再触发销毁判定
@@ -300,6 +305,7 @@ RunResult Engine::RunSessionInline(const std::string &src, const std::string &na
     InjectConfig(ctx, config);
 
     DeliverGrantedFiles(options.granted_files);  // 会话 open：授予先于入口求值生效
+    DeliverGrantedStores(options.granted_stores);
     EvaluateEntry(worker_.get(), &s, src, name);
 
     worker_->run();  // 驱动定时器/微任务直到入口落定、无活动句柄
@@ -367,8 +373,10 @@ RunResult Engine::RunSessionPooled(const std::string &src, const std::string &na
 
     // 任务体只捕获 worker 指针 + 会话指针 + 按值搬入的脚本/配置；create_context / eval /
     // 完成判定全部在 worker 线程，杜绝 JSValue 跨线程。
-    w->post([w, session = &s, src, name, cfg = config, gf = options.granted_files] {
+    w->post([w, session = &s, src, name, cfg = config, gf = options.granted_files,
+             gs = options.granted_stores] {
         DeliverGrantedFiles(gf);  // worker 线程：授予先于入口求值生效
+        DeliverGrantedStores(gs);
         JSContext *ctx = w->create_context(session);
         InjectConfig(ctx, cfg);
         EvaluateEntry(w, session, src, name);
@@ -431,7 +439,12 @@ SessionHandle::~SessionHandle() {
     // 会话收尾：向 worker 线程投递清空本线程授予（队列 FIFO 保证先于 Worker::~Worker
     // 的 ShutdownLoop 执行；Local world 无 Unbind 钩子，会话级授予靠此清理；Steer
     // 侧另有 UnbindThreadRoot 同步清理）。worker 已停机/门禁关闭时投递丢弃，安全。
-    if (worker_ != nullptr) worker_->post([] { DeliverGrantedFiles(std::vector<GrantedFile>{}); });
+    if (worker_ != nullptr) {
+        worker_->post([] {
+            DeliverGrantedFiles(std::vector<GrantedFile>{});
+            DeliverGrantedStores(std::vector<GrantedStore>{});
+        });
+    }
     // 唤醒仍在 Wait 的宿主（Engine 析构路径），随后成员析构停机 worker（join + 释放 ctx）
     // 并析构 Session——顺序保证：worker 停机前 Session 与 host_on_command 一直有效。
     {
@@ -524,8 +537,10 @@ SessionHandle *Engine::StartSession(const std::string &src, const std::string &n
     std::future<void> ready_future = ready->get_future();
     Worker *wp = handle->worker_.get();
     Session *sp = &s;
-    handle->worker_->post([wp, sp, src, name, cfg = config, gf = options.granted_files, ready] {
+    handle->worker_->post([wp, sp, src, name, cfg = config, gf = options.granted_files,
+                           gs = options.granted_stores, ready] {
         DeliverGrantedFiles(gf);  // 会话专属 worker 线程：授予先于入口求值生效
+        DeliverGrantedStores(gs);
         JSContext *ctx = wp->create_context(sp);
         InjectConfig(ctx, cfg);
         EvaluateEntry(wp, sp, src, name);

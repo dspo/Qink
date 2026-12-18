@@ -51,11 +51,26 @@ static void PrintEvents(const harness::RunResult &r) {
     std::fflush(stdout);
 }
 
+// 授予凭证库（HARNESS_GRANTED_STORE=name=path）：probe/e2e 绑定临时 SQLite 库；
+// 缺省不授予（engine:granted readStore/writeStore 未授名即拒——CLI 无 store 面）。
+static harness::SessionOptions MakeSessionOptions() {
+    harness::SessionOptions options;
+    const std::string spec = Env("HARNESS_GRANTED_STORE");
+    if (!spec.empty()) {
+        const auto eq = spec.find('=');
+        if (eq != std::string::npos) {
+            options.granted_stores.push_back(harness::GrantedStore{
+                spec.substr(0, eq), spec.substr(eq + 1), harness::GrantedStore::Mode::kReadWrite});
+        }
+    }
+    return options;
+}
+
 // 运行业务脚本：config 注入 globalThis.__config；事件 JSONL 走 stdout，错误走 stderr。
 static int RunScript(const std::string &script, const std::map<std::string, std::string> &config,
                      int argc, char **argv) {
     auto e = MakeEngine(argc, argv);
-    auto r = e->RunFile(script, config);
+    auto r = e->RunFile(script, config, {}, MakeSessionOptions());
     PrintEvents(r);
     if (!r.ok) std::fprintf(stderr, "error: %s\n", r.error.c_str());
     return r.ok ? r.exit_code : 1;
@@ -190,7 +205,7 @@ int main(int argc, char **argv) {
             config["writableRoots"] =
                 Option(argc, argv, "--writable-roots", Env("HARNESS_WRITABLE_ROOTS", ""));
         auto e = MakeEngine(argc, argv);
-        auto r = e->RunFile(argv[2], config);
+        auto r = e->RunFile(argv[2], config, {}, MakeSessionOptions());
         PrintEvents(r);
         if (!r.ok) std::fprintf(stderr, "error: %s\n", r.error.c_str());
         return r.ok ? r.exit_code : 1;

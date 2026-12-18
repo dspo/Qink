@@ -23,6 +23,8 @@ find_dependency(qjs CONFIG)
 find_dependency(libuv CONFIG)
 find_dependency(simdjson CONFIG)
 find_dependency(xxHash CONFIG)
+# harness 公共层引用 sqlite3（granted store 凭证库后端，unofficial-sqlite3 端口）。
+find_dependency(unofficial-sqlite3 CONFIG)
 
 # libuv 目标名防御式选择（与构建期 HARNESS_LIBUV_TARGET 同款）：端口按
 # triplet 形态导出 uv_a（静态）/uv（动态）之一，两边要对上导出面引用。
@@ -37,7 +39,8 @@ endif()
 # 依赖包可能因版本/命名差异提供不同的目标名；thinkingjs-targets.cmake 按
 # 构建树同名目标导出，这里提前给出可诊断的失败信息。
 foreach(_thinkingjs_dep_target
-        qjs ${_thinkingjs_libuv_target} simdjson::simdjson xxHash::xxhash CURL::libcurl)
+        qjs ${_thinkingjs_libuv_target} simdjson::simdjson xxHash::xxhash CURL::libcurl
+        unofficial::sqlite3::sqlite3)
     if(NOT TARGET ${_thinkingjs_dep_target})
         message(FATAL_ERROR
             "thinkingjs: 依赖目标 ${_thinkingjs_dep_target} 未定义。"

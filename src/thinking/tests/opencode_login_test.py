@@ -3,17 +3,18 @@
 （零真实网络）。
 
 剧本（opencode_probe.js；harness CLI interactive 入口，cfg.interactive=1）：
-  seed auth.json（0600；含 other/custom/opencode-go wellknown+未知字段）
+  seed opencode 凭证库（SQLite credential 表；无关集成行 other）+ HARNESS_GRANTED_STORE
   phase login（cfg.input 空）：login → 断言 form providers（Go/Zen 两家 authed=false）
     → get_usage（无凭证/非 go：ok:false）→ login_select opencode-go → mock device code
     → token 先 authorization_pending 再成功 → /api/user + /api/orgs（取字典序首组织 Alpha）
-    → auth.json 落盘（oauth + 保它键/未知字段，0600）→ login success → 目录刷新 + models 事件
-    → login_api_key（Zen API key）落盘 + models 事件 → get_models（缓存首发 + 刷新更新）
+    → 凭证落库（oauth 行 + 无关行不动 + Zen key 行）→ login success → 目录刷新 + models 事件
+    → login_api_key（Zen API key）落库 + models 事件 → get_models（缓存首发 + 刷新更新）
     → set_model opencode-go/glm-5.2 → set_effort low（glm-5.2 档位裁剪 high）→
     user_message + follow_up（两 turn，per-route contextWindow 不压缩）→ 部分失败/双失败
     目录保缓存 → get_usage 命令 → close。
   phase resume（同会话新进程，oauth 近过期）：main restore 命中缓存路由 → 请求前
-    ensureFresh → 刷新 token 写回 → 请求 Bearer 新 token + 同会话稳定 session 头。
+    ensureFresh → 刷新 token 写回凭证库行（metadata 未知字段保留）→ 请求 Bearer 新
+    token + 同会话稳定 session 头。
   phase 401（同会话新进程，oauth 未过期但 token 失效）：首请求 401 → 强制 refresh
     → 同 body 重试一次（Bearer 新 token）成功。
   phase 401-expired（refresh 后仍 401）：login expired 事件恰一次 + fatal 原路径。
@@ -25,6 +26,7 @@ stdout 绝不出现 token 材料。
 import hashlib
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -51,6 +53,65 @@ def check(cond, name):
 
 def sse(event, data):
     return f"event: {event}\ndata: {json.dumps(data)}\n\n"
+
+
+# ---- opencode 凭证库 fixture（与生产同构：SQLite credential 表；行模型与
+# anomalyco/opencode v2 一致；value 为 opencode v2 形状 JSON）----
+
+SCHEMA = """CREATE TABLE IF NOT EXISTS credential (
+  id text PRIMARY KEY,
+  integration_id text,
+  label text NOT NULL,
+  value text NOT NULL,
+  connector_id text,
+  method_id text,
+  active integer,
+  time_created integer NOT NULL,
+  time_updated integer NOT NULL)"""
+
+
+def opencode_db(db_path):
+    conn = sqlite3.connect(db_path)
+    conn.execute(SCHEMA)
+    conn.commit()
+    return conn
+
+
+def db_upsert(conn, integration, value, label="fixture"):
+    now = int(time.time() * 1000)
+    conn.execute("UPDATE credential SET active = 0 WHERE integration_id = ?", (integration,))
+    conn.execute(
+        "INSERT INTO credential (id, integration_id, label, value, active, time_created,"
+        " time_updated) VALUES (?, ?, ?, ?, 1, ?, ?)",
+        (f"cred_py_{integration}_{now}_{time.time_ns()}", integration, label,
+         json.dumps(value), now, now),
+    )
+    conn.commit()
+
+
+def db_value(conn, integration):
+    row = conn.execute(
+        "SELECT value FROM credential WHERE integration_id = ?"
+        " ORDER BY active DESC, time_created DESC, id DESC LIMIT 1",
+        (integration,),
+    ).fetchone()
+    return None if row is None else json.loads(row[0])
+
+
+# 模拟 thinkingjs 的 RMW 写（UPDATE 现有行 value；无行则 upsert）——python 侧以
+# 同一真源改写 token 后再验业务读改回写。
+def db_set_value(conn, integration, value):
+    row = conn.execute(
+        "SELECT id FROM credential WHERE integration_id = ?"
+        " ORDER BY active DESC, time_created DESC, id DESC LIMIT 1",
+        (integration,),
+    ).fetchone()
+    if row is None:
+        db_upsert(conn, integration, value)
+        return
+    conn.execute("UPDATE credential SET value = ?, time_updated = ? WHERE id = ?",
+                 (json.dumps(value), int(time.time() * 1000), row[0]))
+    conn.commit()
 
 
 def text_sse(msg_id, text):
@@ -167,8 +228,10 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self._json(200, {"config": {"theme": "dark"}})
             return
-        if path == "/go/v1/usage":
-            self.server.usage_calls.append({"auth": auth})
+        if path == "/zen/go/v1/usage":
+            # Go 用量端点（上游 UsageLimits.readGo）：x-opencode-org-id 必带。
+            self.server.usage_calls.append({"auth": auth,
+                                            "org": headers.get("x-opencode-org-id")})
             if auth not in ("Bearer access-token-1", "Bearer access-refreshed"):
                 self._json(401, {"error": "unauthorized"})
                 return
@@ -187,11 +250,14 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if path == "/auth/device/code":
                 self.server.device_code_calls.append(body)
+                # 真实 console 返回相对路径形 verification_uri（RFC 8628 允许）；
+                # 业务层把 /console/… 页路径对 web 源（opencode.ai）解析成完整 URL
+                #（login.code_event 断言；对 API 别名解析会 301 后双路径 404）。
                 self._json(200, {
                     "device_code": "dev-code-1",
                     "user_code": "ABCD-1234",
-                    "verification_uri": self.server.base_url + "/device",
-                    "verification_uri_complete": self.server.base_url + "/device?code=ABCD-1234",
+                    "verification_uri": "/console/device",
+                    "verification_uri_complete": "/console/device?code=ABCD-1234",
                     "expires_in": 600,
                     "interval": 0,
                 })
@@ -291,20 +357,19 @@ def main():
     base = server.base_url
 
     with tempfile.TemporaryDirectory() as tmp:
-        auth_path = os.path.join(tmp, "opencode-auth.json")
+        # opencode 凭证库 fixture（生产同路径模型：<dir>/opencode/opencode.db）。
+        db_path = os.path.join(tmp, "opencode", "opencode.db")
+        os.makedirs(os.path.dirname(db_path), exist_ok=True)
+        conn = opencode_db(db_path)
+        # 无关集成行：验 RMW 不触碰其它行（value 为库内 key 形状 + metadata 未知字段）。
+        db_upsert(conn, "other", {"type": "key", "key": "other-secret",
+                                  "metadata": {"note": "keep"}})
         cache_path = os.path.join(tmp, "opencode-models-cache.json")
-        seed = {
-            "other": {"type": "api", "key": "other-secret", "note": "keep"},
-            "opencode-go": {"type": "wellknown", "marker": "keep-unknown"},
-            "custom": {"foo": 1},
-        }
-        with open(auth_path, "w") as f:
-            json.dump(seed, f)
-        os.chmod(auth_path, 0o600)
 
         env = dict(os.environ,
                    HARNESS_SESSIONS=tmp,
                    HARNESS_INTERACTIVE="1",
+                   HARNESS_GRANTED_STORE=f"opencode={db_path}",
                    ANTHROPIC_API_KEY="unused-env-key",
                    ANTHROPIC_MODEL="unused-env-model")
 
@@ -338,7 +403,8 @@ def main():
         codes = [p for p in login_events if p.get("state") == "code"]
         check(len(codes) == 1 and codes[0].get("provider") == "opencode-go"
               and codes[0].get("userCode") == "ABCD-1234"
-              and "ABCD-1234" in str(codes[0].get("verificationUri"))
+              and codes[0].get("verificationUri")
+              == "https://opencode.ai/console/device?code=ABCD-1234"
               and isinstance(codes[0].get("expiresAt"), (int, float)),
               "login.code_event")
         successes = [p for p in login_events if p.get("state") == "success"]
@@ -364,28 +430,24 @@ def main():
               "login.orgs_bearer")
         check(len(server.config_calls) == 0, "login.remote_config_not_fetched")
 
-        # auth.json：保它键/未知字段 + oauth 落盘 + 0600
-        check((os.stat(auth_path).st_mode & 0o777) == 0o600, "auth.mode_0600")
-        auth = json.load(open(auth_path))
-        check(auth.get("other", {}).get("key") == "other-secret"
-              and auth.get("other", {}).get("note") == "keep"
-              and auth.get("custom", {}).get("foo") == 1,
-              "auth.other_keys_preserved")
-        entry = auth.get("opencode-go", {})
-        check(entry.get("type") == "oauth" and entry.get("marker") == "keep-unknown"
+        # 凭证库：RMW 逐行 upsert + 无关行不动 + oauth 落盘（opencode v2 形状）
+        other = db_value(conn, "other")
+        check(other == {"type": "key", "key": "other-secret", "metadata": {"note": "keep"}},
+              "auth.other_rows_preserved")
+        entry = db_value(conn, "opencode-go")
+        check(entry.get("type") == "oauth" and entry.get("methodID") == "device"
               and entry.get("access") == "access-token-1"
               and entry.get("refresh") == "refresh-token-1"
               and isinstance(entry.get("expires"), (int, float))
               and entry.get("expires") > time.time() * 1000 + 30 * 60 * 1000
-              and entry.get("accountId") == "user-1"
-              and entry.get("email") == "user@example.com"
-              and entry.get("orgId") == "org-a"
-              and entry.get("orgName") == "Alpha"
-              and entry.get("server") == base,
-              "auth.oauth_entry_and_unknown_fields")
-        check(auth.get("opencode", {}).get("type") == "api"
-              and auth.get("opencode", {}).get("key") == "zen-api-key-1",
-              "auth.zen_api_key_entry")
+              and (entry.get("metadata") or {}).get("accountID") == "user-1"
+              and (entry.get("metadata") or {}).get("email") == "user@example.com"
+              and (entry.get("metadata") or {}).get("orgID") == "org-a"
+              and (entry.get("metadata") or {}).get("orgName") == "Alpha"
+              and (entry.get("metadata") or {}).get("server") == base,
+              "auth.oauth_entry_and_metadata")
+        check(db_value(conn, "opencode") == {"type": "key", "key": "zen-api-key-1"},
+              "auth.zen_key_row")
 
         # 模型事件 / 缓存（登录成功 + api key 登录后各 emit 一次 models）
         models_events = payloads(evs, "models")
@@ -540,6 +602,8 @@ def main():
         check(len(server.usage_calls) >= 2
               and all(c.get("auth") == "Bearer access-token-1" for c in server.usage_calls),
               "usage.bearer_auth")
+        check(all(c.get("org") == "org-a" for c in server.usage_calls),
+              "usage.org_header_sent")
         ctx_events = payloads(evs, "context_usage")
         check(len(ctx_events) >= 1 and ctx_events[-1].get("used") == 160
               and ctx_events[-1].get("window") == 200000
@@ -581,13 +645,12 @@ def main():
         check("zen-api-key-1" not in r.stdout, "secrets.api_key_not_in_events")
 
         # ---- phase 2: resume（oauth 近过期 → ensureFresh 刷新 + 稳定 session 头）----
-        auth = json.load(open(auth_path))
-        auth["opencode-go"]["access"] = "old-access"
-        auth["opencode-go"]["refresh"] = "refresh-token-1"
-        auth["opencode-go"]["expires"] = int(time.time() * 1000) + 30_000
-        with open(auth_path, "w") as f:
-            json.dump(auth, f)
-        os.chmod(auth_path, 0o600)
+        go_value = db_value(conn, "opencode-go")
+        go_value["access"] = "old-access"
+        go_value["refresh"] = "refresh-token-1"
+        go_value["expires"] = int(time.time() * 1000) + 30_000
+        go_value["metadata"]["keepMe"] = "yes"  # metadata 未知字段回写保留面
+        db_set_value(conn, "opencode-go", go_value)
 
         server.llm_requests.clear()
         server.refresh_calls.clear()
@@ -609,16 +672,15 @@ def main():
                   and rb.get("client_id") == "opencode-cli",
                   "resume.refresh_request_body")
 
-        auth2 = json.load(open(auth_path))
-        entry2 = auth2.get("opencode-go", {})
-        check((os.stat(auth_path).st_mode & 0o777) == 0o600, "resume.auth_mode_0600")
+        entry2 = db_value(conn, "opencode-go")
         check(entry2.get("access") == "access-refreshed"
               and entry2.get("refresh") == "refresh-token-2"
               and entry2.get("expires") > time.time() * 1000 + 30 * 60 * 1000
-              and entry2.get("marker") == "keep-unknown"
-              and auth2.get("other", {}).get("key") == "other-secret"
-              and auth2.get("custom", {}).get("foo") == 1
-              and auth2.get("opencode", {}).get("key") == "zen-api-key-1",
+              and (entry2.get("metadata") or {}).get("keepMe") == "yes"
+              and (entry2.get("metadata") or {}).get("email") == "user@example.com"
+              and db_value(conn, "other",) == {"type": "key", "key": "other-secret",
+                                               "metadata": {"note": "keep"}}
+              and (db_value(conn, "opencode") or {}).get("key") == "zen-api-key-1",
               "resume.auth_refreshed_and_preserved")
 
         check(len(server.llm_requests) == 1, f"resume.one_request({len(server.llm_requests)})")
@@ -647,13 +709,11 @@ def main():
               "resume.secrets_not_in_events")
 
         # ---- phase 3: 401 强制 refresh 重试一次（oauth 未过期但 token 失效）----
-        auth = json.load(open(auth_path))
-        auth["opencode-go"]["access"] = "stale-access"
-        auth["opencode-go"]["refresh"] = "refresh-token-2"
-        auth["opencode-go"]["expires"] = int(time.time() * 1000) + 3600_000
-        with open(auth_path, "w") as f:
-            json.dump(auth, f)
-        os.chmod(auth_path, 0o600)
+        go_value = db_value(conn, "opencode-go")
+        go_value["access"] = "stale-access"
+        go_value["refresh"] = "refresh-token-2"
+        go_value["expires"] = int(time.time() * 1000) + 3600_000
+        db_set_value(conn, "opencode-go", go_value)
         server.llm_requests.clear()
         server.refresh_calls.clear()
         server.usage_calls.clear()
@@ -684,12 +744,11 @@ def main():
         retry_events = payloads(evs3, "retry")
         check(any(p.get("reason") == "http_401_refresh" for p in retry_events),
               "retry401.retry_event")
-        auth3 = json.load(open(auth_path))
-        entry3 = auth3.get("opencode-go", {})
+        entry3 = db_value(conn, "opencode-go")
         check(entry3.get("access") == "access-refreshed"
               and entry3.get("refresh") == "refresh-token-2"
               and entry3.get("expires") > time.time() * 1000 + 30 * 60 * 1000
-              and auth3.get("opencode", {}).get("key") == "zen-api-key-1",
+              and (db_value(conn, "opencode") or {}).get("key") == "zen-api-key-1",
               "retry401.auth_refreshed_and_preserved")
         probe3 = next((p for p in payloads(evs3, "opencode_probe") if p is not None), None)
         check(probe3 is not None and probe3.get("phase") == "resume"
@@ -700,13 +759,11 @@ def main():
               "retry401.secrets_not_in_events")
 
         # ---- phase 4: 401 → refresh → 仍 401：login expired 事件（单次）----
-        auth = json.load(open(auth_path))
-        auth["opencode-go"]["access"] = "stale-access"
-        auth["opencode-go"]["refresh"] = "refresh-token-dead"
-        auth["opencode-go"]["expires"] = int(time.time() * 1000) + 3600_000
-        with open(auth_path, "w") as f:
-            json.dump(auth, f)
-        os.chmod(auth_path, 0o600)
+        go_value = db_value(conn, "opencode-go")
+        go_value["access"] = "stale-access"
+        go_value["refresh"] = "refresh-token-dead"
+        go_value["expires"] = int(time.time() * 1000) + 3600_000
+        db_set_value(conn, "opencode-go", go_value)
         server.llm_requests.clear()
         server.refresh_calls.clear()
         server.usage_calls.clear()
@@ -718,6 +775,8 @@ def main():
         evs4 = events(r4.stdout)
         types4 = [e.get("type") for e in evs4]
         check("fatal" in types4, "expired401.fatal")
+        # 登录态失效不降级：即便配置了降级链，凭证问题也不得静默换模型重放。
+        check("model_fallback" not in types4, "expired401.no_model_fallback")
         reqs4 = list(server.llm_requests)
         check(len(reqs4) == 2, f"expired401.two_attempts({len(reqs4)})")
         if len(reqs4) == 2:
@@ -737,8 +796,7 @@ def main():
         retry4 = payloads(evs4, "retry")
         check(any(p.get("reason") == "http_401_refresh" for p in retry4),
               "expired401.retry_event")
-        auth4 = json.load(open(auth_path))
-        entry4 = auth4.get("opencode-go", {})
+        entry4 = db_value(conn, "opencode-go")
         check(entry4.get("access") == "access-still-stale"
               and entry4.get("refresh") == "refresh-token-dead-2"
               and entry4.get("expires") > time.time() * 1000 + 30 * 60 * 1000,
@@ -752,13 +810,11 @@ def main():
               "expired401.secrets_not_in_events")
 
         # ---- phase 5: 401 → 强制 refresh 失败：login expired 事件且不重试 ----
-        auth = json.load(open(auth_path))
-        auth["opencode-go"]["access"] = "stale-access"
-        auth["opencode-go"]["refresh"] = "refresh-fail"
-        auth["opencode-go"]["expires"] = int(time.time() * 1000) + 3600_000
-        with open(auth_path, "w") as f:
-            json.dump(auth, f)
-        os.chmod(auth_path, 0o600)
+        go_value = db_value(conn, "opencode-go")
+        go_value["access"] = "stale-access"
+        go_value["refresh"] = "refresh-fail"
+        go_value["expires"] = int(time.time() * 1000) + 3600_000
+        db_set_value(conn, "opencode-go", go_value)
         server.llm_requests.clear()
         server.refresh_calls.clear()
         server.usage_calls.clear()
@@ -771,6 +827,7 @@ def main():
         evs5 = events(r5.stdout)
         types5 = [e.get("type") for e in evs5]
         check("fatal" in types5, "refreshfail.fatal")
+        check("model_fallback" not in types5, "refreshfail.no_model_fallback")
         reqs5 = list(server.llm_requests)
         check(len(reqs5) == 1, f"refreshfail.single_attempt({len(reqs5)})")
         check(len(server.refresh_calls) == 1,
@@ -778,8 +835,7 @@ def main():
         expired5 = [p for p in payloads(evs5, "login") if p.get("state") == "expired"]
         check(len(expired5) == 1 and expired5[0].get("provider") == "opencode-go",
               "refreshfail.login_expired_once")
-        auth5 = json.load(open(auth_path))
-        entry5 = auth5.get("opencode-go", {})
+        entry5 = db_value(conn, "opencode-go")
         check(entry5.get("access") == "stale-access"
               and entry5.get("refresh") == "refresh-fail",
               "refreshfail.credentials_unchanged")

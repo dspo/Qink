@@ -404,6 +404,11 @@ void ThinkingPort::requestModelsFor(const QString &source) {
                            {QStringLiteral("error"), QStringLiteral("unknown_source")}});
 }
 
+void ThinkingPort::copyToClipboard(const QString &text) {
+    // real 模式委派 ThinkingLink；mock 模式无宿主剪贴板面，no-op（UI 短态自持）。
+    if (!m_mockMode) invokeLinkOne("copyToClipboard", text);
+}
+
 void ThinkingPort::requestLogin() {
     if (!m_mockMode) {
         invokeLinkNoArg("requestLogin");

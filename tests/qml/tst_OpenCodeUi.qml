@@ -65,6 +65,11 @@ Item {
         target: loginCard
         signalName: "cancelRequested"
     }
+    SignalSpy {
+        id: codeCopySpy
+        target: loginCard
+        signalName: "codeCopyRequested"
+    }
 
     // 转录视图（login 归约 + DelegateChooser 接线证据面）
     TranscriptView {
@@ -269,6 +274,23 @@ Item {
             cancelSpy.clear()
             mouseClick(cancelBtn, cancelBtn.width / 2, cancelBtn.height / 2)
             compare(cancelSpy.count, 1)
+        }
+
+        function test_code_copy_button_signal_and_transient_state() {
+            loginCard.loginState = "code"
+            loginCard.loginProvider = "opencode-go"
+            loginCard.loginUserCode = "ABCD-1234"
+            wait(30)
+            const copyBtn = findChild(loginCard, "loginCopyCodeButton")
+            verify(copyBtn !== null, "复制按钮已挂载")
+            compare(copyBtn.enabled, true)
+            codeCopySpy.clear()
+            mouseClick(copyBtn, copyBtn.width / 2, copyBtn.height / 2)
+            compare(codeCopySpy.count, 1)
+            compare(codeCopySpy.signalArguments[0][0], "ABCD-1234")
+            compare(loginCard.codeCopied, true, "点击后进入已复制短态")
+            compare(copyBtn.label, "已复制")
+            tryCompare(loginCard, "codeCopied", false, 2000, "短态 1.5s 后自清")
         }
 
         function test_uri_validation_blocks_illegal_scheme_and_host() {

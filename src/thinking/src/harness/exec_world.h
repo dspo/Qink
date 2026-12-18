@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "harness/granted_file.h"
+#include "harness/granted_store.h"
 #include "harness/io/fs_ops.h"
 #include "harness/process/process.h"
 #include "harness/process/spawn.h"
@@ -77,6 +78,21 @@ public:
 
     [[nodiscard]] virtual std::expected<void, std::string> WriteGrantedFile(
         const std::string &path, std::string_view content) = 0;
+
+    // ---- 会话级宿主授予凭证库（独立能力面 engine:granted 的 readStore/writeStore）----
+    // 授予为会话级、线程键（与文件授予同拍下发/清除）；key = 集成 id（如
+    // "opencode-go"/"opencode"），value = 行 value 列的 JSON 文本（形状翻译归业务
+    // auth_store）。SQLite 行模型与读写语义见 granted_store.h / io/granted_store.h。
+    // ReadGrantedStore：须在授予表（ro/rw 均可）→ 读 key 当前选中行 value（无行
+    // 空串）；未授予 fail-closed。WriteGrantedStore：须授予且 rw；ro → 拒绝；
+    // rw → 行级 upsert（新行 active=1 其余去活）。工具进程隔离与文件授予同口径。
+    virtual void SetGrantedStores(std::vector<GrantedStore> stores) = 0;
+
+    [[nodiscard]] virtual std::expected<std::string, std::string> ReadGrantedStore(
+        const std::string &name, const std::string &key) = 0;
+
+    [[nodiscard]] virtual std::expected<void, std::string> WriteGrantedStore(
+        const std::string &name, const std::string &key, std::string_view value) = 0;
 
     // ---- process（语义/错误文案见 process.h / spawn.h）----
     // 阻塞执行 /bin/sh -c；返回结果含 timed_out / aborted 语义。

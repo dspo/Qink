@@ -733,11 +733,13 @@ async function streamTurn(
   let refreshed401 = false;
   const credentialProvider = route.credential ?? "";
   // 登录态失效事件：每次 streamTurn 至多一次（401 refresh 失败 / 重试后仍 401）。
+  // 同时给在途错误打 authExpired 标（降级链不切模型：凭证问题不是模型问题）。
   let loginExpiredEmitted = false;
-  const emitLoginExpired = (): void => {
+  const emitLoginExpired = (e: unknown): void => {
     if (loginExpiredEmitted || credentialProvider === "") return;
     loginExpiredEmitted = true;
     emit("login", { state: "expired", provider: credentialProvider });
+    if (e !== null && typeof e === "object") (e as { authExpired?: boolean }).authExpired = true;
   };
 
   for (let attempt = 1; ; attempt++) {
@@ -929,16 +931,17 @@ async function streamTurn(
         try {
           await ensureFresh(credentialProvider, { force: true });
         } catch {
-          emitLoginExpired();
-          throw e; // 刷新失败：沿用原 401 错误路径（不再重试）
+          emitLoginExpired(e);
+          throw e; // 刷新失败：沿用原 401 错误路径（不再重试；authExpired 打标不降级）
         }
         usage.discardTurn();
         if (scope.aborted) throw new Error("aborted");
         emit("retry", { attempt, reason: "http_401_refresh", delayMs: 0, streamedOutput: false });
         continue;
       }
-      // 已强制 refresh 后仍 401：登录态失效（单次 streamTurn 至多一次），照原路径收尾。
-      if (isUnauthorized && refreshed401) emitLoginExpired();
+      // 已强制 refresh 后仍 401：登录态失效（单次 streamTurn 至多一次），照原路径收尾
+      //（错误打 authExpired 标：终途 throw 的正是本对象，降级链据此不切模型）。
+      if (isUnauthorized && refreshed401) emitLoginExpired(e);
       if (action === "retry") {
         // listener 显式要求重试：意图优先于流级边界，仍受 maxRetries 约束（不给出无限重试面）；
         // 耗尽后上抛原错误。
@@ -1005,6 +1008,9 @@ async function streamTurnWithFallback(
       if (scope.aborted) throw e; // 取消：不归类、不降级
       // 已提交输出（流级重试边界）：不切模型重放——用户已见内容不可静默替换。
       if (errorMetaOf(e).streamedOutput === true) throw e;
+      // 登录态失效不降级：凭证问题不是模型问题（换到带其它凭证的模型会让用户
+      // 误以为仍在原模型上对话——登录卡已提示重新登录，turn 走 fatal 收尾）。
+      if (errorMetaOf(e).authExpired === true) throw e;
       const message = errorMessage(e);
       const meta = errorMetaOf(e);
       // 溢出不是降级信号（M12 compact-and-retry 处理）；streamTurn 的 overflow 前缀

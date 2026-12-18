@@ -3,6 +3,8 @@
 // GUI）；fixtures 为确定性回声/洪水/围栏/粘滞入口（thinking_tests/fixtures/，零网
 // 络零 LLM），echo.js 经 harness_qbc_compile 产出 .qbc 做双态事件序列对照。
 // 验证：ctest -R thinking_link 或 ./build/thinking_link_test。
+#include <sqlite3.h>
+
 #include <QCoreApplication>
 #include <QDir>
 #include <QElapsedTimer>
@@ -254,11 +256,55 @@ bool WriteOpencodeCacheFixture(const QString &cachePath) {
     return WriteTextFile(cachePath, QByteArray(kCache));
 }
 
-bool WriteOpencodeAuthFixture(const QString &authPath) {
-    static const char kAuth[] =
-        R"({"opencode-go":{"type":"oauth","access":"fixture-access","refresh":"fixture-refresh",)"
-        R"("expires":4102444800000,"email":"fixture@example.com","orgName":"Fixture Org"}})";
-    return WriteTextFile(authPath, QByteArray(kAuth));
+// OpenCode 凭证库 fixture（与生产同构：SQLite credential 表 + oauth 行，value 为
+// opencode v2 形状）。写路径用 sqlite3 C API（vcpkg 端口，与 harness 同依赖）。
+bool WriteOpencodeDbFixture(const QString &dbPath, const QString &integrationId) {
+    if (!QDir().mkpath(QFileInfo(dbPath).absolutePath())) return false;
+    sqlite3 *raw = nullptr;
+    if (sqlite3_open_v2(dbPath.toUtf8().constData(), &raw,
+                        SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nullptr) != SQLITE_OK) {
+        sqlite3_close(raw);
+        return false;
+    }
+    bool ok = true;
+    char *err = nullptr;
+    ok = ok && sqlite3_exec(raw,
+                            "CREATE TABLE IF NOT EXISTS credential ("
+                            "id text PRIMARY KEY,"
+                            "integration_id text,"
+                            "label text NOT NULL,"
+                            "value text NOT NULL,"
+                            "connector_id text,"
+                            "method_id text,"
+                            "active integer,"
+                            "time_created integer NOT NULL,"
+                            "time_updated integer NOT NULL)",
+                            nullptr, nullptr, &err) == SQLITE_OK;
+    if (ok) {
+        sqlite3_stmt *stmt = nullptr;
+        ok = sqlite3_prepare_v2(
+                 raw,
+                 "INSERT INTO credential (id, integration_id, label, value, active,"
+                 " time_created, time_updated) VALUES (?1, ?2, 'fixture', ?3, 1, ?4, ?4)",
+                 -1, &stmt, nullptr) == SQLITE_OK;
+        const QByteArray value =
+            (QStringLiteral(
+                 R"({"type":"oauth","methodID":"device","refresh":"fixture-refresh","access":"fixture-access",)") +
+             QStringLiteral(
+                 R"("expires":4102444800000,"metadata":{"email":"fixture@example.com","orgName":"Fixture Org"}})"))
+                .toUtf8();
+        const QByteArray id = (QStringLiteral("cred_fixture_") + integrationId).toUtf8();
+        ok = ok && sqlite3_bind_text(stmt, 1, id.constData(), -1, SQLITE_TRANSIENT) == SQLITE_OK &&
+             sqlite3_bind_text(stmt, 2, integrationId.toUtf8().constData(), -1, SQLITE_TRANSIENT) ==
+                 SQLITE_OK &&
+             sqlite3_bind_text(stmt, 3, value.constData(), -1, SQLITE_TRANSIENT) == SQLITE_OK &&
+             sqlite3_bind_int64(stmt, 4, 1700000000000LL) == SQLITE_OK;
+        ok = ok && sqlite3_step(stmt) == SQLITE_DONE;
+        sqlite3_finalize(stmt);
+    }
+    sqlite3_free(err);
+    sqlite3_close(raw);
+    return ok;
 }
 
 QString SessionPath(const QString &root, const QString &id) {
@@ -744,7 +790,7 @@ void ScenarioModeDiscipline() {
 // 新场景共用的 env 夹具（全部 STEER_*/OPENCODE_* 作用域守卫，跨用例还原）。
 struct FixtureEnv {
     ScopedEnv pi{"STEER_PI_AGENT_DIR"};
-    ScopedEnv auth{"STEER_OPENCODE_AUTH_PATH"};
+    ScopedEnv db{"STEER_OPENCODE_DB_PATH"};
     ScopedEnv cache{"STEER_OPENCODE_MODELS_CACHE"};
     ScopedEnv zu{"STEER_ZU_BIN"};
     ScopedEnv state{"STEER_STATE_ROOT"};
@@ -756,10 +802,10 @@ struct FixtureEnv {
     ScopedEnv goBase{"STEER_OPENCODE_GO_BASE"};
     ScopedEnv zenBase{"STEER_OPENCODE_ZEN_BASE"};
 
-    void apply(const QString &piDir, const QString &authPath, const QString &cachePath,
+    void apply(const QString &piDir, const QString &dbPath, const QString &cachePath,
                const QString &zuPath, const QString &stateRoot) {
         pi.set(piDir);
-        auth.set(authPath);
+        db.set(dbPath);
         cache.set(cachePath);
         zu.set(zuPath);
         state.set(stateRoot);
@@ -804,16 +850,16 @@ QString JsStringLiteral(const QString &value) {
     return QString::fromUtf8(arr.mid(1, arr.size() - 2));
 }
 
-// ⑫ 宿主 config 键注入 + 授予文件 ro/rw 探针（临时 JS 入口，确定性零网络）：
+// ⑫ 宿主 config 键注入 + 授予面 ro/rw 探针（临时 JS 入口，确定性零网络）：
 // 四个路径键 + 非空 env 凭证键注入完整、旧 piModelsJson/piAuthJson/piSettingsJson
-// 注入退役；engine:granted 下 opencode auth/cache 授予 rw 可写；pi 配置四文件授予 ro
-// 直读、写入被拒；engine:fs 不因授予而放行 opencode 凭证路径、也不读 Pi 配置目录
-//（写保护根不再并入读族放行——独立能力面）。
+// 注入退役；engine:granted 下 opencode 凭证库（readStore/writeStore）与 cache 授予 rw
+// 可写；pi 配置四文件授予 ro 直读、写入被拒；engine:fs 不因授予而放行 opencode 库
+// 路径、也不读 Pi 配置目录（写保护根不再并入读族放行——独立能力面）。
 void ScenarioGrantedProbe() {
     QTemporaryDir tmp;
     const QString root = tmp.path();
     const QString piDir = root + QStringLiteral("/pi-agent");
-    const QString authPath = root + QStringLiteral("/opencode/auth.json");
+    const QString dbPath = root + QStringLiteral("/opencode/opencode.db");
     const QString cachePath = root + QStringLiteral("/opencode/opencode-models.json");
     const QString zuPath = root + QStringLiteral("/bin/zu");
     const QString stateRoot = root + QStringLiteral("/state");
@@ -823,23 +869,23 @@ void ScenarioGrantedProbe() {
     const QString authContentValue =
         QStringLiteral(R"({"opencode":{"type":"api","key":"fixture-key"}})");
     FixtureEnv env;
-    env.apply(piDir, authPath, cachePath, zuPath, stateRoot);
+    env.apply(piDir, dbPath, cachePath, zuPath, stateRoot);
     env.entry.set(entryPath);
     env.apiKey.set(apiKeyValue);
     env.authContent.set(authContentValue);
     Check(WriteTextFile(piDir + QStringLiteral("/models.json"), "pi-fixture"),
           "granted_probe.pi_fixture_written");
     Check(WriteZuFixture(zuPath), "granted_probe.zu_fixture_written");
-    Check(QDir().mkpath(QFileInfo(authPath).absolutePath()), "granted_probe.opencode_dir");
+    Check(QDir().mkpath(QFileInfo(dbPath).absolutePath()), "granted_probe.opencode_dir");
     Check(QDir().mkpath(ws), "granted_probe.workspace");
 
     static const char kProbe[] = R"JS(import { emit, exit } from "engine:runtime";
-import { read, write } from "engine:granted";
+import { read, write, readStore, writeStore } from "engine:granted";
 import { read_file } from "engine:fs";
 import { onCommand } from "engine:host";
 const cfg = globalThis.__config || {};
 const out = {
-  cfgAuth: cfg.opencodeAuthPath || "",
+  cfgAuthStore: cfg.opencodeAuthStore || "",
   cfgCache: cfg.opencodeModelsCachePath || "",
   cfgPiDir: cfg.piAgentDir || "",
   cfgZu: cfg.zuBinaryPath || "",
@@ -854,11 +900,14 @@ const out = {
   fsPiReadDenied: false,
 };
 try { write(cfg.opencodeModelsCachePath, "probe-cache"); out.cacheWrite = true; } catch (e) { out.cacheWriteError = String(e); }
-try { write(cfg.opencodeAuthPath, "probe-auth"); out.authWrite = true; } catch (e) { out.authWriteError = String(e); }
+try { writeStore("opencode", "opencode-go", JSON.stringify({ type: "key", key: "probe-key" })); out.storeWrite = true; } catch (e) { out.storeWriteError = String(e); }
+try { out.storeRead = JSON.parse(readStore("opencode", "opencode-go")).key; } catch (e) { out.storeReadError = String(e); }
+try { writeStore("opencode", "bad key!", "{}"); out.storeKeyGuard = false; } catch (e) { out.storeKeyGuard = true; }
+try { writeStore("opencode2", "opencode-go", "{}"); out.storeNameGuard = false; } catch (e) { out.storeNameGuard = true; }
 try { out.piRead = read(cfg.piAgentDir + "/models.json"); } catch (e) { out.piReadError = String(e); }
 try { write(cfg.piAgentDir + "/models.json", "hacked"); out.piWrite = true; } catch (e) { out.piWriteError = String(e); }
-try { write(cfg.piAgentDir + "/models-store.json", "hacked"); out.storeWrite = true; } catch (e) { out.storeWriteError = String(e); }
-try { read_file(cfg.opencodeAuthPath); } catch (e) { out.fsGrantDenied = true; }
+try { write(cfg.piAgentDir + "/models-store.json", "hacked"); out.otherStoreWrite = true; } catch (e) { out.otherStoreWriteError = String(e); }
+try { read_file(__DB__); } catch (e) { out.fsGrantDenied = true; }
 try { read_file(cfg.piAgentDir + "/models.json"); } catch (e) { out.fsPiReadDenied = true; }
 emit("granted_probe", out);
 let closeResolve = () => {};
@@ -870,7 +919,8 @@ exit(0);
     const QString probeJs =
         QString::fromUtf8(QByteArray(kProbe))
             .replace(QStringLiteral("__API_KEY__"), JsStringLiteral(apiKeyValue))
-            .replace(QStringLiteral("__AUTH_CONTENT__"), JsStringLiteral(authContentValue));
+            .replace(QStringLiteral("__AUTH_CONTENT__"), JsStringLiteral(authContentValue))
+            .replace(QStringLiteral("__DB__"), JsStringLiteral(dbPath));
     Check(WriteTextFile(entryPath, probeJs.toUtf8()), "granted_probe.entry_written");
 
     LinkHarness h;
@@ -878,26 +928,40 @@ exit(0);
     QObject::connect(&h.link, &ThinkingLink::sessionEvent, &h,
                      [&probe](const QString &type, const QVariant &payload) {
                          if (type == QLatin1String("granted_probe")) probe = payload.toMap();
+                         if (qEnvironmentVariableIsSet("PROBE_DEBUG"))
+                             std::printf("[probe-event] %s %s\n", type.toUtf8().constData(),
+                                         QJsonDocument(QJsonDocument::fromVariant(payload))
+                                             .toJson(QJsonDocument::Compact)
+                                             .constData());
                      });
     h.link.open(QString(), ws);
     Check(WaitFor([&] { return !probe.isEmpty(); }, 15000), "granted_probe.event_arrived");
-    Check(probe.value("cfgAuth").toString() == authPath, "granted_probe.config_auth_path");
+    Check(probe.value("cfgAuthStore").toString() == QStringLiteral("opencode"),
+          "granted_probe.config_auth_store_name");
     Check(probe.value("cfgCache").toString() == cachePath, "granted_probe.config_cache_path");
     Check(probe.value("cfgPiDir").toString() == piDir, "granted_probe.config_pi_dir");
     Check(probe.value("cfgZu").toString() == zuPath, "granted_probe.config_zu_path");
     Check(probe.value("apiKeyInjected").toBool(), "granted_probe.config_api_key");
     Check(probe.value("authContentInjected").toBool(), "granted_probe.config_auth_content");
     Check(probe.value("legacyAbsent").toBool(), "granted_probe.legacy_pi_keys_retired");
+    if (qEnvironmentVariableIsSet("PROBE_DEBUG")) {
+        std::printf("[probe-map] %s\n", QJsonDocument(QJsonDocument::fromVariant(probe))
+                                            .toJson(QJsonDocument::Compact)
+                                            .constData());
+    }
     Check(probe.value("cacheWrite").toBool(), "granted_probe.rw_cache_write_ok");
-    Check(probe.value("authWrite").toBool(), "granted_probe.rw_auth_write_ok");
+    Check(probe.value("storeWrite").toBool(), "granted_probe.rw_store_write_ok");
+    Check(probe.value("storeRead").toString() == QStringLiteral("probe-key"),
+          "granted_probe.rw_store_read_back");
+    Check(probe.value("storeKeyGuard").toBool(), "granted_probe.store_key_guard");
+    Check(probe.value("storeNameGuard").toBool(), "granted_probe.store_name_guard_fail_closed");
     Check(probe.value("piRead").toString() == QStringLiteral("pi-fixture"),
           "granted_probe.ro_pi_read_ok");
     Check(!probe.value("piWrite").toBool(), "granted_probe.ro_pi_write_denied");
-    Check(!probe.value("storeWrite").toBool(), "granted_probe.ro_nonexistent_store_write_denied");
+    Check(!probe.value("otherStoreWrite").toBool(), "granted_probe.ro_pi_store_write_denied");
     Check(probe.value("fsGrantDenied").toBool(), "granted_probe.fs_does_not_open_granted");
     Check(probe.value("fsPiReadDenied").toBool(), "granted_probe.fs_does_not_open_pi_dir");
     Check(FileBytes(cachePath) == QByteArray("probe-cache"), "granted_probe.rw_cache_file_content");
-    Check(FileBytes(authPath) == QByteArray("probe-auth"), "granted_probe.rw_auth_file_content");
     Check(FileBytes(piDir + QStringLiteral("/models.json")) == QByteArray("pi-fixture"),
           "granted_probe.ro_pi_file_untouched");
     Check(!QFile::exists(piDir + QStringLiteral("/models-store.json")),
@@ -912,16 +976,17 @@ void ScenarioModelsFixture(const QString &businessEntry) {
     QTemporaryDir tmp;
     const QString root = tmp.path();
     const QString piDir = root + QStringLiteral("/pi-agent");
-    const QString authPath = root + QStringLiteral("/opencode/auth.json");
+    const QString dbPath = root + QStringLiteral("/opencode/opencode.db");
     const QString cachePath = root + QStringLiteral("/opencode/opencode-models.json");
     const QString zuPath = root + QStringLiteral("/bin/zu");
     const QString stateRoot = root + QStringLiteral("/state");
     const QString ws = root + QStringLiteral("/workspace");
     FixtureEnv env;
-    env.apply(piDir, authPath, cachePath, zuPath, stateRoot);
+    env.apply(piDir, dbPath, cachePath, zuPath, stateRoot);
     Check(WritePiFixture(piDir), "models_fixture.pi_written");
     Check(WriteOpencodeCacheFixture(cachePath), "models_fixture.cache_written");
-    Check(WriteOpencodeAuthFixture(authPath), "models_fixture.auth_written");
+    Check(WriteOpencodeDbFixture(dbPath, QStringLiteral("opencode-go")),
+          "models_fixture.auth_db_written");
     Check(WriteZuFixture(zuPath), "models_fixture.zu_written");
     Check(QDir().mkpath(ws), "models_fixture.workspace");
     Check(QFile::exists(businessEntry), "models_fixture.business_entry_exists");
@@ -975,22 +1040,23 @@ void ScenarioModelsFixture(const QString &businessEntry) {
     Check(WaitFor([&] { return h.link.activeSessions() == 0; }, 15000), "models_fixture.closed");
 }
 
-// ⑭ 授予生效（业务视角）：登录表单读 auth.json（rw 授予）；get_models thinking 源
-// 读 cache（rw 授予）；pi 源读 pi 配置/zu（ro 授予）出 items。
+// ⑭ 授予生效（业务视角）：登录表单读 opencode 凭证库（store 授予）；get_models
+// thinking 源读 cache（rw 授予）；pi 源读 pi 配置/zu（ro 授予）出 items。
 void ScenarioGrantedBusinessRead(const QString &businessEntry) {
     QTemporaryDir tmp;
     const QString root = tmp.path();
     const QString piDir = root + QStringLiteral("/pi-agent");
-    const QString authPath = root + QStringLiteral("/opencode/auth.json");
+    const QString dbPath = root + QStringLiteral("/opencode/opencode.db");
     const QString cachePath = root + QStringLiteral("/opencode/opencode-models.json");
     const QString zuPath = root + QStringLiteral("/bin/zu");
     const QString stateRoot = root + QStringLiteral("/state");
     const QString ws = root + QStringLiteral("/workspace");
     FixtureEnv env;
-    env.apply(piDir, authPath, cachePath, zuPath, stateRoot);
+    env.apply(piDir, dbPath, cachePath, zuPath, stateRoot);
     Check(WritePiFixture(piDir), "granted_business.pi_written");
     Check(WriteOpencodeCacheFixture(cachePath), "granted_business.cache_written");
-    Check(WriteOpencodeAuthFixture(authPath), "granted_business.auth_written");
+    Check(WriteOpencodeDbFixture(dbPath, QStringLiteral("opencode-go")),
+          "granted_business.auth_db_written");
     Check(WriteZuFixture(zuPath), "granted_business.zu_written");
     Check(QDir().mkpath(ws), "granted_business.workspace");
     Check(QFile::exists(businessEntry), "granted_business.business_entry_exists");
@@ -1019,7 +1085,7 @@ void ScenarioGrantedBusinessRead(const QString &businessEntry) {
             }
         }
     }
-    Check(authFileRead, "granted_business.auth_file_read_rw");
+    Check(authFileRead, "granted_business.auth_store_read_rw");
 
     h.link.requestModelsFor(QStringLiteral("thinking"));
     Check(WaitFor(
@@ -1064,14 +1130,15 @@ void ScenarioLoginIntercept(const QString &businessEntry) {
     QTemporaryDir tmp;
     const QString root = tmp.path();
     const QString piDir = root + QStringLiteral("/pi-agent");
-    const QString authPath = root + QStringLiteral("/opencode/auth.json");
+    const QString dbPath = root + QStringLiteral("/opencode/opencode.db");
     const QString cachePath = root + QStringLiteral("/opencode/opencode-models.json");
     const QString zuPath = root + QStringLiteral("/bin/zu");
     const QString stateRoot = root + QStringLiteral("/state");
     const QString ws = root + QStringLiteral("/workspace");
     FixtureEnv env;
-    env.apply(piDir, authPath, cachePath, zuPath, stateRoot);
-    Check(WriteTextFile(authPath, "{}"), "login_intercept.auth_written");
+    env.apply(piDir, dbPath, cachePath, zuPath, stateRoot);
+    Check(WriteOpencodeDbFixture(dbPath, QStringLiteral("opencode-go")),
+          "login_intercept.auth_db_written");
     Check(WriteZuFixture(zuPath), "login_intercept.zu_written");
     Check(QDir().mkpath(ws), "login_intercept.workspace");
     Check(QFile::exists(businessEntry), "login_intercept.business_entry_exists");

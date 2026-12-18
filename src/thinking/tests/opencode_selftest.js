@@ -4,12 +4,14 @@
 //   - catalog：协议映射 / 过滤 / quirk 表（context/maxTokens/reasoning qwen 改判/
 //     thinking 档位/长缓存标注/免费 Zen public） / skipped；
 //   - 目录缓存 round-trip / 损坏 / 版本不符；
-//   - auth_store：read-modify-write 保其它键与未知字段 / getCredential / ensureFresh 无刷新路径 /
-//     摘要与登录表单不含密钥材料；registry；
+//   - auth_store：凭证库（GrantedStore）读写——RMW 不触碰其它集成行 / methodID 与
+//     metadata 未知字段保留 / getCredential / ensureFresh 无刷新路径 / 摘要与登录
+//     表单不含密钥材料；registry；
 //   - route_auth：opencodeSessionId 与 sha256 派生一致 / resolveRouteApiKey / routeWireOptions。
 // 经 `harness run` 执行（ctest opencode_selftest）。
 import { exit, print } from "engine:runtime";
 import { mkdir, read_file, remove, write_file } from "engine:fs";
+import { readStore, writeStore } from "engine:granted";
 import { sha256 } from "engine:crypto";
 import { headersForWire } from "../business/providers/wire.js";
 import { openAIHeaders } from "../business/providers/openai.js";
@@ -394,7 +396,7 @@ const byKey = (key) => {
   const dir = "/tmp/tjs-opencode-selftest-" + Date.now() + "-" + Math.floor(Math.random() * 1e6);
   mkdir(dir);
   globalThis.__config = {
-    opencodeAuthPath: dir + "/auth.json",
+    opencodeAuthStore: "opencode",
     opencodeModelsCachePath: dir + "/cache.json",
   };
   resetAuthStoreCache();
@@ -428,22 +430,24 @@ const byKey = (key) => {
   const badLoaded = loadCatalogCache();
   check("cache_bad_routes_skipped", badLoaded !== null && badLoaded.routes.bad === undefined);
 
-  // ---- 5. auth_store：read-modify-write 保它键/未知字段 + 摘要不泄密 ----
-  const authPath = dir + "/auth.json";
-  write_file(
-    authPath,
+  // ---- 5. auth_store：凭证库（GrantedStore）读写 + 摘要不泄密 ----
+  // 行级存储：先写两行无关凭证（库内 key 形状 + metadata 未知字段）。
+  writeStore("opencode", "other", JSON.stringify({ type: "key", key: "other-secret", metadata: { note: "keep" } }));
+  writeStore("opencode", "fresh", JSON.stringify({ type: "key", key: "fresh-old" }));
+  // 预置 opencode-go 行：methodID + metadata 未知字段（回写保留面）。
+  writeStore(
+    "opencode",
+    "opencode-go",
     JSON.stringify({
-      other: { type: "api", key: "other-secret", note: "keep" },
-      "opencode-go": { type: "wellknown", marker: "keep-unknown" },
-      custom: { foo: 1 },
+      type: "oauth",
+      methodID: "device",
+      access: "seeded-access",
+      refresh: "seeded-refresh",
+      expires: 1,
+      metadata: { keepMe: "yes" },
     }),
   );
   resetAuthStoreCache();
-  check("auth_wellknown_not_credential", getCredential("opencode-go") === null && hasCredential("opencode-go") === false);
-  check("auth_entry_preserved", readCredentialEntry("opencode-go")?.marker === "keep-unknown");
-  const summary0 = getAuthSummary("opencode-go");
-  check("auth_summary_wellknown", summary0.authed === false && summary0.type === "wellknown");
-
   const future = Date.now() + 3600_000;
   saveOAuthCredential("opencode-go", {
     access: "acc-secret-1",
@@ -455,24 +459,36 @@ const byKey = (key) => {
     orgName: "Alpha",
     server: "http://console.mock",
   });
-  const store1 = JSON.parse(read_file(authPath));
+  const rowGo = JSON.parse(readStore("opencode", "opencode-go"));
   check(
-    "auth_rmw_preserves_other_keys",
-    store1.other?.key === "other-secret" && store1.other?.note === "keep" && store1.custom?.foo === 1,
+    "auth_rmw_preserves_other_rows",
+    JSON.parse(readStore("opencode", "other")).key === "other-secret" &&
+      JSON.parse(readStore("opencode", "other")).metadata?.note === "keep" &&
+      JSON.parse(readStore("opencode", "fresh")).key === "fresh-old",
   );
   check(
-    "auth_rmw_preserves_unknown_entry_fields",
-    store1["opencode-go"]?.marker === "keep-unknown" &&
-      store1["opencode-go"]?.type === "oauth" &&
-      store1["opencode-go"]?.access === "acc-secret-1" &&
-      store1["opencode-go"]?.refresh === "ref-secret-1" &&
-      store1["opencode-go"]?.expires === future &&
-      store1["opencode-go"]?.accountId === "u1" &&
-      store1["opencode-go"]?.email === "user@example.com" &&
-      store1["opencode-go"]?.orgId === "org-a" &&
-      store1["opencode-go"]?.orgName === "Alpha" &&
-      store1["opencode-go"]?.server === "http://console.mock",
+    "auth_rmw_preserves_method_and_metadata_extras",
+    rowGo.methodID === "device" &&
+      rowGo.metadata?.keepMe === "yes" &&
+      rowGo.type === "oauth" &&
+      rowGo.access === "acc-secret-1" &&
+      rowGo.refresh === "ref-secret-1" &&
+      rowGo.expires === future &&
+      rowGo.metadata?.accountID === "u1" &&
+      rowGo.metadata?.email === "user@example.com" &&
+      rowGo.metadata?.orgID === "org-a" &&
+      rowGo.metadata?.orgName === "Alpha" &&
+      rowGo.metadata?.server === "http://console.mock",
   );
+  check(
+    "auth_entry_readback_internal_shape",
+    readCredentialEntry("opencode-go")?.access === "acc-secret-1" &&
+      readCredentialEntry("opencode-go")?.methodID === "device",
+  );
+  // 库内无法识别的形状 → 无凭证（不提供内部 type 摘要）。
+  writeStore("opencode", "foreign", JSON.stringify({ type: "wellknown", marker: "x" }));
+  check("auth_foreign_shape_not_credential", getCredential("foreign") === null && hasCredential("foreign") === false);
+  check("auth_foreign_summary_unauthed", getAuthSummary("foreign").authed === false);
   check("auth_get_credential_oauth", getCredential("opencode-go") === "acc-secret-1");
   check("auth_has_credential", hasCredential("opencode-go") === true);
   check("auth_other_key_read", getCredential("other") === "other-secret");
@@ -512,32 +528,19 @@ const byKey = (key) => {
     "registry_zen_authed_after_api_key",
     providersAfterZen[1]?.id === "opencode" && providersAfterZen[1]?.authed === true,
   );
-  updateCredential("opencode", { extraField: "keep-me" });
-  const store2 = JSON.parse(read_file(authPath));
+  const rowZen = JSON.parse(readStore("opencode", "opencode"));
+  check("auth_zen_key_row", rowZen.type === "key" && rowZen.key === "zen-secret-key");
   check(
-    "auth_update_api_preserves",
-    store2.opencode?.type === "api" &&
-      store2.opencode?.key === "zen-secret-key" &&
-      store2.opencode?.extraField === "keep-me" &&
-      store2["opencode-go"]?.access === "acc-secret-1" &&
-      store2.other?.key === "other-secret",
+    "auth_update_api_preserves_go_row",
+    JSON.parse(readStore("opencode", "opencode-go")).access === "acc-secret-1" &&
+      JSON.parse(readStore("opencode", "other")).key === "other-secret",
   );
-
-  // 损坏/空文件按空对象处理；写回可重新创建有效文件
-  write_file(authPath, "");
-  resetAuthStoreCache();
-  check("auth_empty_file_ok", getCredential("opencode-go") === null && readCredentialEntry("opencode-go") === null);
-  write_file(authPath, "{not json");
-  resetAuthStoreCache();
-  check("auth_corrupt_file_ok", getCredential("opencode-go") === null);
-  saveApiCredential("fresh", "fresh-key");
-  const store3 = JSON.parse(read_file(authPath));
-  check("auth_corrupt_rewritten", store3.fresh?.key === "fresh-key");
 
   // ensureFresh 无刷新路径：far-future oauth 直接返回 access；api 返回 key；缺失 null
   saveOAuthCredential("opencode-go", { access: "future-acc", refresh: "future-ref", expires: Date.now() + 3600_000 });
-  // 重新写入 other 以验证后续 RMW
+  // 重新写入 other / fresh 以验证后续 RMW
   updateCredential("other", { type: "api", key: "other-secret" });
+  saveApiCredential("fresh", "fresh-key");
   resetAuthStoreCache();
   const freshFar = await ensureFresh("opencode-go");
   check("ensure_fresh_far_future", freshFar === "future-acc");
@@ -545,11 +548,11 @@ const byKey = (key) => {
   check("ensure_fresh_api_key", freshApi === "fresh-key");
   check("ensure_fresh_missing", (await ensureFresh("missing")) === null);
 
-  // 空路径 = 无凭证存储
-  globalThis.__config.opencodeAuthPath = "";
+  // 空 store 名 = 无凭证存储面（authContent 仍可生效）
+  globalThis.__config.opencodeAuthStore = "";
   resetAuthStoreCache();
-  check("auth_empty_path_null", getCredential("opencode-go") === null && (await ensureFresh("opencode-go")) === null);
-  globalThis.__config.opencodeAuthPath = authPath;
+  check("auth_empty_store_null", getCredential("opencode-go") === null && (await ensureFresh("opencode-go")) === null);
+  globalThis.__config.opencodeAuthStore = "opencode";
   globalThis.__config.opencodeModelsCachePath = dir + "/cache.json";
   resetAuthStoreCache();
 
@@ -592,7 +595,7 @@ const byKey = (key) => {
   );
   check("is_go_model_key", isGoModelKey("opencode-go/glm-5.2") && !isGoModelKey("opencode/grok-build-0.1") && !isGoModelKey("alpha/m"));
 
-  // ---- 7. env 注入面：opencodeAuthContent 优先 > auth 文件 > opencodeApiKey 兜底 ----
+  // ---- 7. env 注入面：opencodeAuthContent 优先 > 凭证库 > opencodeApiKey 兜底 ----
   {
     globalThis.__config.opencodeAuthContent = JSON.stringify({
       "opencode-go": { type: "api", key: "content-go-key" },
@@ -601,31 +604,37 @@ const byKey = (key) => {
     globalThis.__config.opencodeApiKey = "";
     resetAuthStoreCache();
     check(
-      "auth_content_overrides_file",
+      "auth_content_overrides_store",
       getCredential("opencode-go") === "content-go-key" &&
         getCredential("opencode") === null &&
         getCredential("envonly") === "content-env-key",
     );
-    // 只读视图写操作仍写 auth 文件并更新内存镜像。
+    // 只读视图写操作仍写库并更新内存镜像。
     saveApiCredential("opencode", "content-zen-key");
     check("auth_content_mirror_updated", getCredential("opencode") === "content-zen-key");
-    const diskAfter = JSON.parse(read_file(authPath));
     check(
-      "auth_content_write_persists_file",
-      diskAfter["opencode-go"]?.key === "content-go-key" &&
-        diskAfter.opencode?.key === "content-zen-key" &&
-        diskAfter.envonly?.key === "content-env-key",
+      "auth_content_write_persists_store",
+      JSON.parse(readStore("opencode", "opencode")).key === "content-zen-key" &&
+        JSON.parse(readStore("opencode", "opencode-go")).access === "future-acc",
     );
-    // 路径为空 + authContent：仅内存镜像可写可读。
-    globalThis.__config.opencodeAuthPath = "";
+    // authContent 覆盖 + 库：content 优先于库条目。
+    globalThis.__config.opencodeAuthContent = "";
+    resetAuthStoreCache();
+    check(
+      "auth_entry_overrides_env_key",
+      getCredential("opencode-go") === "future-acc" && getCredential("opencode") === "content-zen-key",
+    );
+    // store 名为空 + authContent：仅内存镜像可写可读。
+    globalThis.__config.opencodeAuthStore = "";
     globalThis.__config.opencodeAuthContent = JSON.stringify({});
     resetAuthStoreCache();
     saveApiCredential("opencode", "mem-only-key");
-    check("auth_content_memory_only_empty_path", getCredential("opencode") === "mem-only-key");
+    check("auth_content_memory_only_empty_store", getCredential("opencode") === "mem-only-key");
 
     // opencodeApiKey 兜底：无条目时对 opencode-go / opencode 生效；其它 provider 不生效。
+    // （store 名指向未授予名 → 读失败按无条目处理，纯 env 兜底路径。）
     globalThis.__config.opencodeAuthContent = "";
-    globalThis.__config.opencodeAuthPath = "";
+    globalThis.__config.opencodeAuthStore = "ungranted";
     globalThis.__config.opencodeApiKey = "env-go-zen-key";
     resetAuthStoreCache();
     check(
@@ -638,21 +647,6 @@ const byKey = (key) => {
     check(
       "auth_api_key_env_fallback_scope",
       getCredential("other") === null && getAuthSummary("other").authed === false,
-    );
-    // 文件里有条目时条目优先于 env key。
-    globalThis.__config.opencodeAuthPath = authPath;
-    resetAuthStoreCache();
-    check(
-      "auth_entry_overrides_env_key",
-      getCredential("opencode-go") === "content-go-key" && getCredential("opencode") === "content-zen-key",
-    );
-    // 文件缺该 provider 条目时仍回落 env key。
-    write_file(authPath, JSON.stringify({ other: { type: "api", key: "other-secret" } }));
-    resetAuthStoreCache();
-    check(
-      "auth_api_key_env_fallback_when_file_lacks_entry",
-      getCredential("opencode-go") === "env-go-zen-key" &&
-        getCredential("opencode") === "env-go-zen-key",
     );
     const providersEnv = listLoginProviders();
     check(

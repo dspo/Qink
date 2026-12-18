@@ -129,6 +129,25 @@ public:
         return {};
     }
 
+    void SetGrantedStores(std::vector<harness::GrantedStore> stores) override {
+        set_granted_store_calls.fetch_add(1, std::memory_order_relaxed);
+        granted_stores = std::move(stores);
+    }
+
+    std::expected<std::string, std::string> ReadGrantedStore(const std::string &name,
+                                                             const std::string &key) override {
+        read_granted_store_calls.fetch_add(1, std::memory_order_relaxed);
+        return tag_ + ":granted-store-read:" + name + ":" + key;
+    }
+
+    std::expected<void, std::string> WriteGrantedStore(const std::string &name,
+                                                       const std::string &key,
+                                                       std::string_view value) override {
+        write_granted_store_calls.fetch_add(1, std::memory_order_relaxed);
+        granted_store_write = name + ":" + key + ":" + std::string(value);
+        return {};
+    }
+
     std::atomic<int> read_file_calls{0};
     std::atomic<int> read_bytes_calls{0};
     std::atomic<int> write_file_calls{0};
@@ -142,11 +161,16 @@ public:
     std::atomic<int> set_granted_calls{0};
     std::atomic<int> read_granted_calls{0};
     std::atomic<int> write_granted_calls{0};
+    std::atomic<int> set_granted_store_calls{0};
+    std::atomic<int> read_granted_store_calls{0};
+    std::atomic<int> write_granted_store_calls{0};
     std::string write_path;  // 仅 loop 线程写；测试在会话结束后读
     std::string write_content;
     std::vector<harness::GrantedFile> granted_files;
     std::string granted_write_path;
     std::string granted_write_content;
+    std::vector<harness::GrantedStore> granted_stores;
+    std::string granted_store_write;
 
 private:
     std::string tag_;

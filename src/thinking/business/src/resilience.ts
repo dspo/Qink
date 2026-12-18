@@ -109,6 +109,12 @@ export interface LlmErrorMeta {
    * 不自动重试、不降级（由 agent loop 打标；hook 仍可显式 retry 覆盖）。
    */
   streamedOutput?: boolean;
+  /**
+   * 登录态失效（401 refresh 失败 / 重试后仍 401；agent 打标并 emit login expired）。
+   * true 时降级链不切模型：凭证问题不是模型问题——静默换到带其它凭证的模型会让
+   * 用户误以为仍在原模型上对话。
+   */
+  authExpired?: boolean;
 }
 
 /** 从任意抛出值提取结构化错误字段（非对象/缺字段 → 空对象；纯函数，不抛）。 */
@@ -122,6 +128,7 @@ export function errorMetaOf(e: unknown): LlmErrorMeta {
   if (typeof o.requestId === "string") meta.requestId = o.requestId;
   if (typeof o.errorBody === "string") meta.errorBody = o.errorBody;
   if (typeof o.streamedOutput === "boolean") meta.streamedOutput = o.streamedOutput;
+  if (o.authExpired === true) meta.authExpired = true;
   return meta;
 }
 

@@ -152,14 +152,23 @@ declare module "engine:fs" {
 
 declare module "engine:granted" {
   /**
-   * 宿主会话级授予文件（GrantedFile）独立能力面：业务凭证模块专用（模型工具不
-   * import 本模块）。只能访问会话创建时宿主授予的精确文件（ro/rw），未授予路径
-   * 一律 fail-closed；与 engine:fs 围栏分离，不扩大工具可见面。
+   * 宿主会话级授予文件（GrantedFile）/凭证库（GrantedStore）独立能力面：业务凭证
+   * 模块专用（模型工具不 import 本模块）。文件只能访问会话创建时宿主授予的精确
+   * 路径（ro/rw），凭证库按宿主授予的寻址名（name）访问；未授予一律 fail-closed；
+   * 与 engine:fs 围栏分离，不扩大工具可见面。
    */
   /** 读取已授予文件（ro/rw 均可）；未授予/读取失败抛可捕获 Error。 */
   export function read(path: string): string;
   /** 原子写（0600，自动建父目录）已授予 rw 文件；ro/未授予/失败抛可捕获 Error。 */
   export function write(path: string, content: string): void;
+  /**
+   * 读取授予凭证库中 key（集成 id）当前选中行的 value JSON 文本；无行/库缺失 →
+   * ""（空条目）；未授予名/读取失败抛可捕获 Error。
+   */
+  export function readStore(name: string, key: string): string;
+  /** 写 key 行（同集成已有行 UPDATE，否则 INSERT active=1 其余去活）；ro/未授予/
+   *  失败抛可捕获 Error。value 必须是 JSON 对象文本（形状校验归调用方）。 */
+  export function writeStore(name: string, key: string, value: string): void;
 }
 
 declare module "engine:jsonl" {

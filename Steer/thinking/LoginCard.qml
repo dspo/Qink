@@ -24,6 +24,15 @@ Rectangle {
     signal providerSelect(string provider)
     signal apiKeySubmitted(string provider, string key)
     signal cancelRequested()
+    // 验证码复制（宿主接 ThinkingPort.copyToClipboard；短态回执由本卡自持）
+    signal codeCopyRequested(string code)
+
+    // 复制回执短态（1.5s 自清； QTimer parent 归 root 免 GC）
+    property bool codeCopied: false
+    property Timer codeCopiedTimer: Timer {
+        interval: 1500
+        onTriggered: root.codeCopied = false
+    }
 
     // API Key 登录入口：当前展开的 provider（空 = 未展开）
     property string apiKeyProvider: ""
@@ -320,6 +329,28 @@ Rectangle {
                     font.pixelSize: ThinkTokens.bodySize * 2
                     font.weight: ThinkTokens.semibold
                     textFormat: Text.PlainText
+                }
+                ActionButton {
+                    labelFontFamily: ThinkTokens.sans
+                    labelFontSize: ThinkTokens.smSize
+                    labelFontWeight: ThinkTokens.medium
+                    id: codeCopyButton
+                    objectName: "loginCopyCodeButton"
+                    anchors {
+                        right: parent.right
+                        rightMargin: 8
+                        verticalCenter: parent.verticalCenter
+                    }
+                    label: root.codeCopied ? qsTr("已复制") : qsTr("复制")
+                    onActivated: {
+                        if (root.loginUserCode === "")
+                            return
+                        root.codeCopied = true
+                        root.codeCopiedTimer.restart()
+                        root.codeCopyRequested(root.loginUserCode)
+                    }
+                    Accessible.role: Accessible.Button
+                    Accessible.name: label
                 }
             }
             Text {

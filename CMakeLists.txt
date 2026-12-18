@@ -2421,7 +2421,7 @@ target_compile_definitions(thinking_link_test PRIVATE
     "STEER_THINKING_BUSINESS_ENTRY=\"${CMAKE_CURRENT_SOURCE_DIR}/src/thinking/business/agent.js\""
 )
 target_link_libraries(thinking_link_test PRIVATE
-    Qt6::Core Qt6::Concurrent Qt6::Qml thinkingjs::harness)
+    Qt6::Core Qt6::Gui Qt6::Concurrent Qt6::Qml thinkingjs::harness)
 set_target_properties(thinking_link_test PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
     AUTOMOC ON

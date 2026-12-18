@@ -4,6 +4,8 @@
 #include <format>
 #include <utility>
 
+#include "harness/io/granted_store.h"
+
 namespace {
 
 // 入口 canonicalize（weakly_canonical：已存在前缀解析符号链接 + 后缀词法归一，
@@ -287,6 +289,51 @@ std::expected<void, std::string> SteerExecutionWorld::WriteGrantedFile(const std
         return std::unexpected(std::format("write_granted {}: host-granted read-only file", path));
     }
     return harness::WriteGrantedFileAtomic(canon->string(), content);
+}
+
+void SteerExecutionWorld::SetGrantedStores(std::vector<harness::GrantedStore> stores) {
+    std::map<std::string, harness::NormalizedGrantedStore> norm =
+        harness::NormalizeGrantedStores(stores);
+    const std::scoped_lock lock(mu_);
+    const std::thread::id tid = std::this_thread::get_id();
+    if (norm.empty()) {
+        granted_stores_.erase(tid);
+    } else {
+        granted_stores_[tid] = std::move(norm);
+    }
+}
+
+std::optional<harness::NormalizedGrantedStore> SteerExecutionWorld::GrantedStoreForCallingThread(
+    const std::string &name) const {
+    const std::scoped_lock lock(mu_);
+    const auto it = granted_stores_.find(std::this_thread::get_id());
+    if (it == granted_stores_.end()) return std::nullopt;
+    const auto row = it->second.find(name);
+    return row != it->second.end() ? std::optional<harness::NormalizedGrantedStore>(row->second)
+                                   : std::nullopt;
+}
+
+std::expected<std::string, std::string> SteerExecutionWorld::ReadGrantedStore(
+    const std::string &name, const std::string &key) {
+    const std::optional<harness::NormalizedGrantedStore> store = GrantedStoreForCallingThread(name);
+    if (!store) {
+        return std::unexpected(std::format("read_granted_store {}: not host-granted", name));
+    }
+    return harness::store::ReadEntry(store->path, key);
+}
+
+std::expected<void, std::string> SteerExecutionWorld::WriteGrantedStore(const std::string &name,
+                                                                        const std::string &key,
+                                                                        std::string_view value) {
+    const std::optional<harness::NormalizedGrantedStore> store = GrantedStoreForCallingThread(name);
+    if (!store) {
+        return std::unexpected(std::format("write_granted_store {}: not host-granted", name));
+    }
+    if (store->mode == harness::GrantedStore::Mode::kReadOnly) {
+        return std::unexpected(
+            std::format("write_granted_store {}: host-granted read-only store", name));
+    }
+    return harness::store::WriteEntry(store->path, key, value);
 }
 
 std::expected<harness::process::ExecResult, std::string> SteerExecutionWorld::Exec(

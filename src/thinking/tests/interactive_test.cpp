@@ -112,9 +112,9 @@ int main() {
     {
         SinkLog log;
         Engine e;
-        RunResult r =
-            e.EvalModule(kEmitEntry, "sink_basic", {}, {},
-                         {[&](std::string_view t, std::string_view p) { log.Append(t, p); }, {}});
+        RunResult r = e.EvalModule(
+            kEmitEntry, "sink_basic", {}, {},
+            {[&](std::string_view t, std::string_view p) { log.Append(t, p); }, {}, {}});
         Check(r.ok, "sink_basic.ok");
         Check(log.CountOf("alpha") == 2 && log.CountOf("beta") == 1,
               "sink_basic.delivered_in_order");
@@ -142,6 +142,7 @@ int main() {
                                    {[](std::string_view, std::string_view) {
                                         throw std::runtime_error("sink must not throw");
                                     },
+                                    {},
                                     {}});
         Check(r.ok, "sink_throw.swallowed");
         Check(r.events.size() == 3, "sink_throw.buffer_kept");
@@ -162,7 +163,9 @@ int main() {
                         SinkLog log;
                         RunResult r = e.EvalModule(
                             kEmitEntry, "sink_mt", {}, {},
-                            {[&](std::string_view t, std::string_view) { log.Append(t, {}); }, {}});
+                            {[&](std::string_view t, std::string_view) { log.Append(t, {}); },
+                             {},
+                             {}});
                         if (r.ok && r.events.size() == 3 && log.CountOf("alpha") == 2) {
                             ++ok_sessions;
                             total.fetch_add(3);
@@ -180,9 +183,9 @@ int main() {
     {
         SinkLog log;
         Engine e;
-        SessionHandle *h =
-            e.StartSession(kInteractiveEntry, "interactive", {},
-                           {[&](std::string_view t, std::string_view p) { log.Append(t, p); }, {}});
+        SessionHandle *h = e.StartSession(
+            kInteractiveEntry, "interactive", {},
+            {[&](std::string_view t, std::string_view p) { log.Append(t, p); }, {}, {}});
         Check(h != nullptr, "interactive.start_session");
         if (h != nullptr) {
             Check(h->id().starts_with("session-"), "interactive.id_prefix");
@@ -218,9 +221,9 @@ int main() {
     {
         SinkLog log;
         Engine e;
-        SessionHandle *h =
-            e.StartSession(kInteractiveEntry, "interactive2", {},
-                           {[&](std::string_view t, std::string_view p) { log.Append(t, p); }, {}});
+        SessionHandle *h = e.StartSession(
+            kInteractiveEntry, "interactive2", {},
+            {[&](std::string_view t, std::string_view p) { log.Append(t, p); }, {}, {}});
         Check(h != nullptr, "close.start_session");
         if (h != nullptr) {
             std::string digest_expect;
@@ -283,6 +286,7 @@ int main() {
             SessionHandle *h = e.StartSession(
                 kInteractiveEntry, "multi" + std::to_string(i), {},
                 {[&, i](std::string_view t, std::string_view p) { per_session[i].Append(t, p); },
+                 {},
                  {}});
             Check(h != nullptr, "multi.start_session");
             hs.push_back(h);

@@ -213,6 +213,7 @@ add_library(harness STATIC
     src/harness/io/fs_ops.cpp
     src/harness/io/fs_module.cpp
     src/harness/io/granted_module.cpp
+    src/harness/io/granted_store.cpp
     src/harness/edit/hashline.cpp
     src/harness/edit/edit_module.cpp
     src/harness/process/process.cpp
@@ -247,6 +248,10 @@ target_link_libraries(harness PUBLIC
     xxHash::xxhash
     CURL::libcurl
     PRIVATE harness_plugin_common)
+# engine:granted 凭证库（GrantedStore）的 SQLite 后端（io/granted_store.cpp）：
+# vcpkg sqlite3 端口（unofficial-sqlite3::sqlite3，公共域）；STATIC 链传给 Steer。
+find_package(unofficial-sqlite3 CONFIG REQUIRED)
+target_link_libraries(harness PUBLIC unofficial::sqlite3::sqlite3)
 # engine:crypto 的 Linux 后端（OpenSSL EVP，见 crypto/crypto_module.cpp）：macOS 走
 # CommonCrypto 不需要。只链 Crypto（libcrypto）；静态库经 target 传递给 Steer。
 # 独立安装态消费方（thinkingjsConfig.cmake 的 find_dependency 清单）在 Linux 上
@@ -563,17 +568,36 @@ if(HARNESS_BUILD_TESTS)
     add_test(NAME interactive COMMAND harness_interactive_test)
     set_tests_properties(interactive PROPERTIES TIMEOUT 120)
     # P0a control dispatcher 自测（命令路由 → 既有双队列/RunScope 复用；harness run 直驱）。
+    # 凭证库授予同 opencode_selftest（login_api_key 落库面；一次性库，hermetic——
+    # 跨平台：env 注入用 cmake -E env，清库用 FIXTURES_SETUP 夹具测试）。
+    set(_thinking_dispatch_db "$<TARGET_FILE_DIR:harness_cli>/opencode-dispatch-selftest.db")
+    add_test(NAME dispatcher_db_clean COMMAND ${CMAKE_COMMAND} -E rm -f "${_thinking_dispatch_db}")
+    set_tests_properties(dispatcher_db_clean PROPERTIES FIXTURES_SETUP thinking_dispatch_db)
     add_test(NAME dispatcher
-             COMMAND harness_cli run ${CMAKE_CURRENT_SOURCE_DIR}/tests/dispatch_selftest.js)
+             COMMAND ${CMAKE_COMMAND} -E env
+                     "HARNESS_GRANTED_STORE=opencode=${_thinking_dispatch_db}"
+                     $<TARGET_FILE:harness_cli>
+                     run ${CMAKE_CURRENT_SOURCE_DIR}/tests/dispatch_selftest.js)
+    set_tests_properties(dispatcher PROPERTIES FIXTURES_REQUIRED thinking_dispatch_db)
     # P3 泳道 K：pi-config 模型来源自测（hand-roll，语义 informed by Pi SDK；
     # 差分一致性另见 tests/pi_config_diff_test.mjs，bun 直跑不进 ctest）。
     add_test(NAME pi_config
              COMMAND harness_cli run ${CMAKE_CURRENT_SOURCE_DIR}/tests/pi_config_selftest.js)
     set_tests_properties(dispatcher PROPERTIES TIMEOUT 60)
     # OpenCode provider 业务层自测（纯业务，不触网；harness run 直驱）。
+    # 凭证库授予：一次性 SQLite 路径由 ctest 传给 CLI（HARNESS_GRANTED_STORE）——业务
+    # auth_store 经 engine:granted readStore/writeStore 走库面（写自动建库建表）。
+    # 一次性库（夹具先 rm）：库内行跨运行残留会破坏「未登录先验」类断言（hermetic）。
+    set(_thinking_selftest_db "$<TARGET_FILE_DIR:harness_cli>/opencode-selftest.db")
+    add_test(NAME opencode_selftest_db_clean
+             COMMAND ${CMAKE_COMMAND} -E rm -f "${_thinking_selftest_db}")
+    set_tests_properties(opencode_selftest_db_clean PROPERTIES FIXTURES_SETUP thinking_selftest_db)
     add_test(NAME opencode_selftest
-             COMMAND harness_cli run ${CMAKE_CURRENT_SOURCE_DIR}/tests/opencode_selftest.js)
-    set_tests_properties(opencode_selftest PROPERTIES TIMEOUT 60)
+             COMMAND ${CMAKE_COMMAND} -E env
+                     "HARNESS_GRANTED_STORE=opencode=${_thinking_selftest_db}"
+                     $<TARGET_FILE:harness_cli>
+                     run ${CMAKE_CURRENT_SOURCE_DIR}/tests/opencode_selftest.js)
+    set_tests_properties(opencode_selftest PROPERTIES FIXTURES_REQUIRED thinking_selftest_db)
     # 热更新测试含 drain/回收等待，给足 CTest 超时（正常 < 15s）。
     set_tests_properties(hotreload PROPERTIES TIMEOUT 180)
     # 插件测试含子进程 spawn/崩溃回收等待（正常 < 20s）。

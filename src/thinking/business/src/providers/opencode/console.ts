@@ -18,6 +18,11 @@ import type { AbortSignal } from "engine:runtime";
 export const OPENCODE_CLIENT_ID = "opencode-cli";
 /** Console 缺省基址（cfg.opencodeConsoleBase 可覆盖，测试指向本地 mock）。 */
 export const DEFAULT_CONSOLE_BASE = "https://console.opencode.ai";
+/**
+ * Console web 源（验证页所在）：console.opencode.ai 是 API 别名，301 保路径跳
+ * opencode.ai——实测 `/console/device` 在 opencode.ai 200、跳转后双路径 404。
+ */
+export const DEFAULT_CONSOLE_WEB_BASE = "https://opencode.ai";
 export const DEVICE_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:device_code";
 
 export interface ConsoleOptions {
@@ -115,6 +120,41 @@ export function consoleBaseUrl(override?: string): string {
   return base.replace(/\/+$/, "");
 }
 
+/** Console 服务器缺省（上游 ConsoleAccess.defaultServer：console web 页根）。 */
+export const DEFAULT_CONSOLE_SERVER = "https://opencode.ai/console";
+
+/**
+ * 凭证 server 归一（上游 ConsoleAccess.server 同款）：metadata.server 缺省回落
+ * DEFAULT_CONSOLE_SERVER；2026-08 前凭证存的 console.opencode.ai 已退役（301 保
+ * 路径映射到缺省服务器），改写之，让老凭证不重连。
+ */
+export function consoleServerFor(server?: string): string {
+  const raw = typeof server === "string" ? server.trim() : "";
+  const resolved = raw !== "" ? raw : DEFAULT_CONSOLE_SERVER;
+  return resolved.replace(/^https:\/\/console\.opencode\.ai(?=\/|$)/, DEFAULT_CONSOLE_SERVER);
+}
+
+/** Console web 源（origin）：Go 用量等与 Console 同源不同路径的端点用。引擎沙箱无 URL 全局，手解析。 */
+export function consoleWebOriginFor(server?: string): string {
+  const match = /^([a-z][a-z0-9+.-]*:\/\/[^/?#]+)/i.exec(consoleServerFor(server));
+  return match !== null ? match[1] : "https://opencode.ai";
+}
+
+/**
+ * 相对验证路径对基址解析（OpenCode Console 实测返回路径形 verification_uri：
+ * "/console/device?user_code=…&client_id=opencode-cli"，RFC 8628 允许；宿主/QML
+ * 白名单只认完整 https URL，故此处统一补全为完整 URL）。`/console/…` 是 web 页
+ * 路径，对 web 源（opencode.ai）解析——对 API 别名解析会得到 301 后双路径 404；
+ * 其它相对路径仍对 API 基址解析。绝对 URL / 空值原样返回。
+ */
+function resolveVerificationUri(raw: string, base: string): string {
+  const uri = raw.trim();
+  if (uri === "" || /^https?:\/\//i.test(uri)) return uri;
+  if (!uri.startsWith("/")) return uri;
+  const origin = uri.startsWith("/console/") ? DEFAULT_CONSOLE_WEB_BASE : base;
+  return origin + uri;
+}
+
 interface HttpResult {
   status: number;
   headers: Record<string, string>;
@@ -209,8 +249,9 @@ export async function deviceAuthorize(opts: ConsoleOptions = {}): Promise<Device
   const json = isRecord(res.json) ? res.json : {};
   const deviceCode = asString(json.device_code);
   const userCode = asString(json.user_code);
-  const verificationUri = asString(json.verification_uri);
-  const verificationUriComplete = asString(json.verification_uri_complete) || verificationUri;
+  const verificationUri = resolveVerificationUri(asString(json.verification_uri), base);
+  const verificationUriComplete =
+    resolveVerificationUri(asString(json.verification_uri_complete), base) || verificationUri;
   if (deviceCode === "" || userCode === "") {
     throw makeError("device authorize response missing device_code/user_code", "protocol_error");
   }

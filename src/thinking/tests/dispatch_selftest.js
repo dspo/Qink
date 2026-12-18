@@ -164,6 +164,7 @@ setCurrentRunScope(undefined);
 // saveRouterState append；目录先建（engine:fs create_dir 逐级创建）。
 const sessionMod = await import("../business/session.js");
 const fsMod = await import("engine:fs");
+const grantedMod = await import("engine:granted");
 const tmpDir = "/tmp/pi-dispatch-selftest-" + Date.now();
 fsMod.create_dir(tmpDir);
 const spath = tmpDir + "/s.jsonl";
@@ -403,7 +404,7 @@ const smNoSession = (() => {
 check("set_model_no_session_rejected", smNoSession.ok === false && smNoSession.error === "no_session");
 // ---- 7b. OpenCode login_api_key（API key 登录入口 + Zen 注册校验）----
 {
-  (globalThis).__config.opencodeAuthPath = tmpDir + "/opencode-auth.json";
+  (globalThis).__config.opencodeAuthStore = "opencode";
   (globalThis).__config.opencodeModelsCachePath = tmpDir + "/opencode-cache.json";
   // 指向不可达本地端点：刷新失败快速收束（不发真实网络）。
   (globalThis).__config.opencodeGoBase = "http://127.0.0.1:1/go";
@@ -424,13 +425,12 @@ check("set_model_no_session_rejected", smNoSession.ok === false && smNoSession.e
   );
   const okZen = handleCommand('{"cmd":"login_api_key","provider":"opencode","key":"zen-key-456"}');
   check("login_api_key_zen_accepted", okZen.ok === true && okZen.queued === "login_api_key");
-  const authAfter = JSON.parse(fsMod.read_file((globalThis).__config.opencodeAuthPath));
+  const goValue = JSON.parse(grantedMod.readStore("opencode", "opencode-go"));
+  const zenValue = JSON.parse(grantedMod.readStore("opencode", "opencode"));
   check(
     "login_api_key_persisted",
-    authAfter["opencode-go"]?.type === "api" &&
-      authAfter["opencode-go"]?.key === "api-key-123" &&
-      authAfter.opencode?.type === "api" &&
-      authAfter.opencode?.key === "zen-key-456",
+    goValue.type === "key" && goValue.key === "api-key-123" &&
+      zenValue.type === "key" && zenValue.key === "zen-key-456",
   );
   // 等登录触发的异步目录刷新收束（close 收尾前在途追踪亦覆盖）。
   for (let i = 0; i < 200 && inflightCount() > 0; i++) await sleep(10);

@@ -149,6 +149,15 @@ public:
     [[nodiscard]] std::expected<void, std::string> WriteGrantedFile(
         const std::string &path, std::string_view content) override;
 
+    // 会话级授予凭证库（与文件授予同口径，恒 fail-closed）：授予表按调用线程键控。
+    void SetGrantedStores(std::vector<harness::GrantedStore> stores) override;
+
+    [[nodiscard]] std::expected<std::string, std::string> ReadGrantedStore(
+        const std::string &name, const std::string &key) override;
+
+    [[nodiscard]] std::expected<void, std::string> WriteGrantedStore(
+        const std::string &name, const std::string &key, std::string_view value) override;
+
     [[nodiscard]] std::expected<harness::process::ExecResult, std::string> Exec(
         const std::string &command, const harness::process::ExecOptions &options = {}) override;
 
@@ -177,6 +186,12 @@ private:
     bool fence_enabled_ = true;                           // 访问二档（mu_ 保护；缺省 sandbox）
     // 会话级授予表（mu_ 保护）：调用线程（= 会话 worker 线程）→ {canonical path → mode}。
     std::map<std::thread::id, std::map<std::string, harness::GrantedFile::Mode>> granted_;
+    // 授予凭证库表（mu_ 保护，同拍下发/清除）：调用线程 → {name → {canon path, mode}}。
+    std::map<std::thread::id, std::map<std::string, harness::NormalizedGrantedStore>>
+        granted_stores_;
+    // 调用线程授予凭证库表中的 name 条目；无授予/未命中 → nullopt（fail-closed）。
+    [[nodiscard]] std::optional<harness::NormalizedGrantedStore> GrantedStoreForCallingThread(
+        const std::string &name) const;
     mutable std::mutex bind_mu_;                                     // 绑定表（路由策略 1）
     std::map<std::thread::id, std::filesystem::path> thread_roots_;  // canonical 值
     // Spawn 台账（spawns_mu_ 保护）：weak 观察不延长句柄寿命；调用方（JS finalizer）

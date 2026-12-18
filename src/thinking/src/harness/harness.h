@@ -30,6 +30,7 @@
 #include "harness/abort.h"
 #include "harness/boundary/ffi.h"
 #include "harness/granted_file.h"
+#include "harness/granted_store.h"
 #include "harness/obs/obs.h"
 #include "quickjs.h"
 #include "uv.h"
@@ -109,6 +110,10 @@ struct SessionOptions {
     // ExecutionWorld 的 SetGrantedFiles 下发（独立能力面 engine:granted；不并入
     // engine:fs 围栏，Exec/Spawn 工具进程不见此清单）。缺省空表 = 无授予。
     std::vector<GrantedFile> granted_files;
+    // 会话级宿主授予凭证库（GrantedStore）：下发/清除与 granted_files 同拍（同
+    // 线程键、空表清除）；独立能力面 engine:granted 的 readStore/writeStore（不
+    // 并入 engine:fs 围栏，工具进程不见此清单）。缺省空表 = 无授予。
+    std::vector<GrantedStore> granted_stores;
 };
 
 // 统一 emit 通道（RtEmit 与引擎内部事件共用）：追加 events 缓冲 + 有 sink 时同步回调。
@@ -359,7 +364,7 @@ JSModuleDef *LoadStateModule(JSContext *ctx, const char *name);
 JSModuleDef *LoadLlmModule(JSContext *ctx, const char *name);
 JSModuleDef *LoadJsonlModule(JSContext *ctx, const char *name);
 JSModuleDef *LoadFsModule(JSContext *ctx, const char *name);
-JSModuleDef *LoadGrantedModule(JSContext *ctx, const char *name);  // 宿主授予文件独立能力面
+JSModuleDef *LoadGrantedModule(JSContext *ctx, const char *name);  // 宿主授予文件/凭证库独立能力面
 JSModuleDef *LoadEditModule(JSContext *ctx, const char *name);
 JSModuleDef *LoadProcessModule(JSContext *ctx, const char *name);
 JSModuleDef *LoadCodemodeModule(JSContext *ctx, const char *name);

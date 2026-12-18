@@ -406,78 +406,84 @@ exit(0);
 
             # 归约层：production 事件（payload+type，ThinkingSheet.onEvent 同形）喂
             # TranscriptStore.reduce——引擎自身当 JS 运行时（harness run），零新依赖。
+            # Phase 3 迁移后 TranscriptStore.js 已删（归约器迁 C++ TranscriptStore，
+            # 回归由 transcript_store_test 覆盖）；文件缺失时跳过本段，不误报。
             store_path = os.path.abspath(os.path.join(
                 ROOT, "..", "..", "Steer", "thinking", "TranscriptStore.js"))
-            with open(store_path) as f:
-                store_lines = f.read().split("\n")
-            check(store_lines[0].strip() == ".pragma library", "reject.store_pragma_head")
-            store_js = "\n".join(store_lines[1:])  # .pragma library 是 QML 指令，喂引擎前剥掉
-            prod_events = [dict(e.get("payload") or {}, type=e["type"]) for e in evs3]
-            driver = os.path.join(tmp3, "reject_reduce_driver.js")
-            with open(driver, "w") as f:
-                f.write('import { emit, exit } from "engine:runtime";\n')
-                f.write(store_js)
-                f.write(f'''
-// ---- reject 回归驱动：production 事件序列 → reduce（阻断项 7 结算/死头断言）----
-const EVENTS = {json.dumps(prod_events)};
-const RUN2_TEXT = {json.dumps(REJECT_RUN2)};
-const rows = [];
-const model = {{
-    get count() {{ return rows.length; }},
-    get(i) {{ return rows[i]; }},
-    append(r) {{ rows.push(r); }},
-    setProperty(i, k, v) {{ rows[i][k] = v; }},
-    set(i, patch) {{ Object.assign(rows[i], patch); }},
-}};
-let run1Headers = -1, run1Open = -1, run1OpenTrue = -1, run1Duration = -1, agentEnds = 0;
-for (const ev of EVENTS) {{
-    reduce(model, ev);
-    if (ev.type === "agent_end") {{
-        agentEnds++;
-        if (agentEnds === 1) {{
-            const hs = rows.filter(r => r.kind === "turnHeader");
-            run1Headers = hs.length;
-            run1Open = hs.filter(h => h.durationMs < 0).length; // 未结算头数（开合纯用户驱动，结算不动 open）
-            run1OpenTrue = hs.filter(h => h.open === true).length;
-            run1Duration = hs.length > 0 ? hs[0].durationMs : -1;
+            # Phase 3 迁移后归约回归由 transcript_store_test（C++）覆盖；文件缺失跳过。
+            if not os.path.isfile(store_path):
+                check(True, "reject.reduce_skipped_after_cxx_migration")
+            else:
+                with open(store_path) as f:
+                    store_lines = f.read().split("\n")
+                check(store_lines[0].strip() == ".pragma library", "reject.store_pragma_head")
+                store_js = "\n".join(store_lines[1:])  # .pragma library 是 QML 指令，喂引擎前剥掉
+                prod_events = [dict(e.get("payload") or {}, type=e["type"]) for e in evs3]
+                driver = os.path.join(tmp3, "reject_reduce_driver.js")
+                with open(driver, "w") as f:
+                    f.write('import { emit, exit } from "engine:runtime";\n')
+                    f.write(store_js)
+                    f.write(f'''
+    // ---- reject 回归驱动：production 事件序列 → reduce（阻断项 7 结算/死头断言）----
+    const EVENTS = {json.dumps(prod_events)};
+    const RUN2_TEXT = {json.dumps(REJECT_RUN2)};
+    const rows = [];
+    const model = {{
+        get count() {{ return rows.length; }},
+        get(i) {{ return rows[i]; }},
+        append(r) {{ rows.push(r); }},
+        setProperty(i, k, v) {{ rows[i][k] = v; }},
+        set(i, patch) {{ Object.assign(rows[i], patch); }},
+    }};
+    let run1Headers = -1, run1Open = -1, run1OpenTrue = -1, run1Duration = -1, agentEnds = 0;
+    for (const ev of EVENTS) {{
+        reduce(model, ev);
+        if (ev.type === "agent_end") {{
+            agentEnds++;
+            if (agentEnds === 1) {{
+                const hs = rows.filter(r => r.kind === "turnHeader");
+                run1Headers = hs.length;
+                run1Open = hs.filter(h => h.durationMs < 0).length; // 未结算头数（开合纯用户驱动，结算不动 open）
+                run1OpenTrue = hs.filter(h => h.open === true).length;
+                run1Duration = hs.length > 0 ? hs[0].durationMs : -1;
+            }}
         }}
     }}
-}}
-const headerIdx = [];
-rows.forEach((r, i) => {{ if (r.kind === "turnHeader") headerIdx.push(i); }});
-const headers = rows.filter(r => r.kind === "turnHeader");
-const run2UserIdx = rows.findIndex(r => r.kind === "user" && r.text === RUN2_TEXT);
-emit("reject_reduce", {{
-    agentEnds: agentEnds,
-    run1Headers: run1Headers,
-    run1Open: run1Open,
-    run1Duration: run1Duration,
-    totalHeaders: headerIdx.length,
-    allClosed: headers.every(h => h.durationMs >= 0),
-    run1OpenTrue: run1OpenTrue,
-    run1FoldedRows: rows.filter(r => r.kind !== "turnHeader" && r.folded === true).length,
-    run2UserFound: run2UserIdx >= 0,
-    run2UserAfterSecondHeader: headerIdx.length >= 2 && run2UserIdx > headerIdx[1],
-}});
-exit(0);
-''')
-            rr = run(["run", driver], env3)
-            check(rr.returncode == 0, "reject.reducer_exit")
-            res = next((e["payload"] for e in events(rr.stdout)
-                        if e["type"] == "reject_reduce"), None)
-            check(res is not None, "reject.reducer_result_present")
-            if res is not None:
-                check(res.get("agentEnds") == 2, "reject.reduce_two_runs")
-                check(res.get("run1Headers") == 1, "reject.reduce_single_header_run1")
-                check(res.get("run1Open") == 0 and res.get("run1Duration", -1) >= 0,
-                      "reject.reduce_run1_header_settled")
-                check(res.get("run1OpenTrue") == 1 and res.get("run1FoldedRows") == 0,
-                      "reject.reduce_open_folded_single_path_sync")
-                check(res.get("totalHeaders") == 2, "reject.reduce_run2_opens_new_header")
-                check(res.get("allClosed") is True, "reject.reduce_all_headers_closed")
-                check(res.get("run2UserFound") is True
-                      and res.get("run2UserAfterSecondHeader") is True,
-                      "reject.reduce_run2_user_not_in_dead_head")
+    const headerIdx = [];
+    rows.forEach((r, i) => {{ if (r.kind === "turnHeader") headerIdx.push(i); }});
+    const headers = rows.filter(r => r.kind === "turnHeader");
+    const run2UserIdx = rows.findIndex(r => r.kind === "user" && r.text === RUN2_TEXT);
+    emit("reject_reduce", {{
+        agentEnds: agentEnds,
+        run1Headers: run1Headers,
+        run1Open: run1Open,
+        run1Duration: run1Duration,
+        totalHeaders: headerIdx.length,
+        allClosed: headers.every(h => h.durationMs >= 0),
+        run1OpenTrue: run1OpenTrue,
+        run1FoldedRows: rows.filter(r => r.kind !== "turnHeader" && r.folded === true).length,
+        run2UserFound: run2UserIdx >= 0,
+        run2UserAfterSecondHeader: headerIdx.length >= 2 && run2UserIdx > headerIdx[1],
+    }});
+    exit(0);
+    ''')
+                rr = run(["run", driver], env3)
+                check(rr.returncode == 0, "reject.reducer_exit")
+                res = next((e["payload"] for e in events(rr.stdout)
+                            if e["type"] == "reject_reduce"), None)
+                check(res is not None, "reject.reducer_result_present")
+                if res is not None:
+                    check(res.get("agentEnds") == 2, "reject.reduce_two_runs")
+                    check(res.get("run1Headers") == 1, "reject.reduce_single_header_run1")
+                    check(res.get("run1Open") == 0 and res.get("run1Duration", -1) >= 0,
+                          "reject.reduce_run1_header_settled")
+                    check(res.get("run1OpenTrue") == 1 and res.get("run1FoldedRows") == 0,
+                          "reject.reduce_open_folded_single_path_sync")
+                    check(res.get("totalHeaders") == 2, "reject.reduce_run2_opens_new_header")
+                    check(res.get("allClosed") is True, "reject.reduce_all_headers_closed")
+                    check(res.get("run2UserFound") is True
+                          and res.get("run2UserAfterSecondHeader") is True,
+                          "reject.reduce_run2_user_not_in_dead_head")
 
     print()
     if FAIL:

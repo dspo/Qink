@@ -1,6 +1,10 @@
-// OpenCode Go 订阅用量（仅 Go 订阅）：GET {goBase}/v1/usage
-// 头 Authorization: Bearer <key> → {"usage":{"rolling":{...},"weekly":{...},"monthly":{...}}}
-// 401 = 无有效 key；403 EntitlementError = 无订阅。事件经 engine:runtime.emit 外发：
+// OpenCode Go 订阅用量（仅 Go 订阅）：GET {console web 源}/zen/go/v1/usage
+//（上游 UsageLimits.readGo：端点与推理端点不同源——console 凭证 metadata.server
+// 的 origin，console.opencode.ai 形状按上游同款改写为 opencode.ai/console）。
+// 头 Authorization: Bearer <key> + x-opencode-org-id: <metadata.orgID>（缺头 403
+// "Workspace access denied"）→ {"usage":{"rolling":{...},"weekly":{...},"monthly":{...}}}
+// 401 = 无有效 key；403 = 该 workspace 无 Go 配额（未订阅，上游同口径）。
+// 事件经 engine:runtime.emit 外发：
 //   emit("opencode_usage", {ok:true, usage:{rolling,weekly,monthly}})
 //   emit("opencode_usage", {ok:false, error:"..."})
 // 触发点：agent_end 后（仅当前 activeRoute 属 opencode-go 且已登录）、登录成功后、命令触发。
@@ -8,10 +12,10 @@ import { fetch } from "engine:net";
 import { createAbortController, emit } from "engine:runtime";
 import type { AbortSignal } from "engine:runtime";
 import type { ModelRoute } from "../../router.js";
-import { ensureFresh, getCredential, hasCredential } from "./auth_store.js";
+import { consoleWebOriginFor } from "./console.js";
+import { ensureFresh, getCredential, hasCredential, readCredentialEntry } from "./auth_store.js";
 import { register } from "../inflight.js";
 
-export const DEFAULT_GO_BASE = "https://opencode.ai/inference/go";
 export const OPENCODE_GO_PROVIDER = "opencode-go";
 
 export interface GoUsageWindow {
@@ -39,12 +43,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function goBaseUrl(override?: string): string {
-  const raw = override !== undefined ? override : (cfg().opencodeGoBase ?? "");
-  const base = raw.trim() !== "" ? raw.trim() : DEFAULT_GO_BASE;
-  return base.replace(/\/+$/, "");
-}
-
 function normalizeWindow(raw: unknown): GoUsageWindow | undefined {
   if (!isRecord(raw)) return undefined;
   const out: GoUsageWindow = {};
@@ -54,36 +52,32 @@ function normalizeWindow(raw: unknown): GoUsageWindow | undefined {
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
-function errorBodyType(json: unknown): string {
-  if (!isRecord(json)) return "";
-  const err = json.error;
-  if (isRecord(err)) {
-    if (typeof err.type === "string") return err.type;
-    if (typeof err.code === "string") return err.code;
-  }
-  if (typeof json.type === "string" && json.type === "error" && isRecord(err)) {
-    return typeof err.type === "string" ? err.type : "";
-  }
-  return "";
-}
-
-function httpErrorMessage(json: unknown): string {
-  if (!isRecord(json)) return "";
-  const err = json.error;
-  if (isRecord(err) && typeof err.message === "string") return err.message;
-  return "";
+interface GoUsageCredential {
+  apiKey: string;
+  /** 凭证 server（console 形状或已改写形状皆可；决定用量端点 origin）。 */
+  server?: string;
+  /** Console workspace id（凭证 metadata.orgID；缺省不发 org 头 → 403）。 */
+  orgId?: string;
 }
 
 /** 拉取 Go 用量（纯 fetch，不 emit；错误分类为稳定字符串）。 */
 export async function fetchGoUsage(
-  apiKey: string,
-  opts: { baseUrl?: string; signal?: AbortSignal } = {},
+  credential: GoUsageCredential,
+  opts: { signal?: AbortSignal } = {},
 ): Promise<GoUsageResult> {
+  const apiKey = credential.apiKey;
   if (apiKey.trim() === "") return { ok: false, error: "no_credential" };
+  const headers = [
+    "accept: application/json",
+    "authorization: Bearer " + apiKey,
+  ];
+  if (credential.orgId !== undefined && credential.orgId !== "") {
+    headers.push("x-opencode-org-id: " + credential.orgId);
+  }
   const req: Parameters<typeof fetch>[0] = {
-    url: goBaseUrl(opts.baseUrl) + "/v1/usage",
+    url: consoleWebOriginFor(credential.server) + "/zen/go/v1/usage",
     method: "GET",
-    headers: ["accept: application/json", "authorization: Bearer " + apiKey],
+    headers,
   };
   if (opts.signal !== undefined) req.signal = opts.signal;
   let status = 0;
@@ -108,11 +102,9 @@ export async function fetchGoUsage(
   }
   if (status === 401) return { ok: false, error: "unauthorized", status };
   if (status === 403) {
-    if (errorBodyType(json) === "EntitlementError") {
-      return { ok: false, error: "no_subscription", status };
-    }
-    const message = httpErrorMessage(json);
-    return { ok: false, error: message !== "" ? "forbidden: " + message : "forbidden", status };
+    // 上游同口径：Go 403 = 该 workspace 不在 Go 订阅内（无配额可展示），统一
+    // 归为 no_subscription（含缺 x-opencode-org-id 头的 Workspace access denied）。
+    return { ok: false, error: "no_subscription", status };
   }
   if (status < 200 || status >= 300) {
     return { ok: false, error: "http_" + status, status };
@@ -184,10 +176,19 @@ async function refreshGoUsageAndEmitInner(
     emit("opencode_usage", result);
     return result;
   }
-  const result = await fetchGoUsage(key, {
-    ...(options.baseUrl !== undefined ? { baseUrl: options.baseUrl } : {}),
-    signal,
-  });
+  // 凭证条目带 server/orgId：用量端点 origin 与 workspace 头由此决定。
+  const entry = readCredentialEntry(providerId);
+  const entryRecord = entry !== null && entry.type === "oauth" ? entry : null;
+  const server = typeof entryRecord?.server === "string" ? entryRecord.server : undefined;
+  const orgId = typeof entryRecord?.orgId === "string" ? entryRecord.orgId : undefined;
+  const result = await fetchGoUsage(
+    {
+      apiKey: key,
+      ...(server !== undefined && server !== "" ? { server } : {}),
+      ...(orgId !== undefined && orgId !== "" ? { orgId } : {}),
+    },
+    { signal },
+  );
   if (signal.aborted || (!result.ok && result.error === "aborted")) {
     return { ok: false, error: "aborted" };
   }

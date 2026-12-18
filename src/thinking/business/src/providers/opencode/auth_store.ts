@@ -1,22 +1,32 @@
-// OpenCode 凭证存储（业务层）：cfg.opencodeAuthPath 指向的 auth.json（与 opencode 生态互通）。
+// OpenCode 凭证存储（业务层）：与 opencode v2 CLI 原生互通——凭证真源是 opencode 的
+// SQLite 凭证库（opencode.db credential 表，宿主经 GrantedStore 授予、引擎经
+// engine:granted readStore/writeStore 读写；行模型见 harness granted_store.h）。
 //
-// 格式：顶层 map providerId → 条目。三种共存（未知字段一律原样保留）：
-//   {"type":"oauth","access","refresh","expires"(ms),"accountId"?,"email"?,"orgId"?,"orgName"?,"server"?}
-//   {"type":"api","key"}
-//   {"type":"wellknown", ...}（不识别类型不改动）
+// 两层形状：
+//   内部条目（本模块对全部消费方的形状，同 opencode v1 auth.json 语义）：
+//     {"type":"oauth","access","refresh","expires"(ms,0=签发方未给寿命),"accountId"?,"email"?,"orgId"?,"orgName"?,"server"?,"methodID"?}
+//     {"type":"api","key"}
+//   库内 value（opencode v2 union，翻译只发生在这里）：
+//     oauth → {"type":"oauth","methodID","refresh","access","expires","metadata":{server,accountID,email,orgID,orgName}}
+//     key   → {"type":"key","key"}（内部 api 形）
+//     external → 库内形无可用密钥材料 → 视为无凭证
+//   回写保留：methodID 与 metadata 未知字段（读时暂存内部 unknown 字段
+//   opencodeMetadata，写时合并回库内 metadata）；库内无法识别的形状（v2 union 之外）
+//   不保留——写时整行覆盖为我们的凭证（opencode v2 无 wellknown 行语义）。
 //
-// 读取优先级：cfg.opencodeAuthContent（非空 → 解析整份 JSON 文本，替代文件；宿主从
-// env OPENCODE_AUTH_CONTENT 注入）> auth.json 文件 > cfg.opencodeApiKey 兜底（该
-// provider 无条目时返回它；适用于 opencode-go 与 opencode/Zen；宿主从 env
-// OPENCODE_API_KEY 注入）。
+// 读取优先级：cfg.opencodeAuthContent（非空 → 解析整份 JSON 文本——内部条目形状，
+// 替代库读取；宿主从 env OPENCODE_AUTH_CONTENT 注入）> 凭证库（cfg.opencodeAuthStore
+// = 授予寻址名）> cfg.opencodeApiKey 兜底（该 provider 无条目时返回它；适用于
+// opencode-go 与 opencode/Zen；宿主从 env OPENCODE_API_KEY 注入）。
 //
-// 写路径：read-modify-write —— 只整体替换目标 provider 键（保留该条目内的未知字段），
-// 其余 provider 键与字段原样保留；文件不存在则创建。engine:granted.write 在宿主授予
-// rw 路径上为原子替换 + 0600；解析失败/为空按空对象处理（不崩溃）。若读取走
-// opencodeAuthContent（只读视图），写操作仍写 auth 文件并同步更新内存镜像（路径为空
-// 则仅更新内存镜像）。
+// 写路径：read-modify-write —— 库读现有条目 → 合并 patch（保留未知字段，如
+// methodID）→ 翻译为库内 value 形状 → writeStore 行级 upsert（同集成已有行 UPDATE
+// value，否则 INSERT active=1 其余去活；与 opencode CLI 共享同一行，跨进程互通）。
+// authContent 视图激活时写仍走库并同步更新内存镜像。库未授予（无 opencodeAuthStore
+// 配置）→ 写为 no-op（与旧「无路径」语义一致）；读失败（未授予/库坏）→ 按无凭证
+// 处理（回落 apiKey 兜底），不崩溃。
 // 安全：key/token 材料绝不出现在日志/事件/模型清单；本模块只提供 getCredential 给请求层。
-import { read, write } from "engine:granted";
+import { readStore, writeStore } from "engine:granted";
 import { now } from "engine:runtime";
 import type { AbortSignal } from "engine:runtime";
 import { refreshToken } from "./console.js";
@@ -69,8 +79,6 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set(["__proto__", "constructor", "p
 // opencodeApiKey env 兜底只适用于 Thinking 源独占的两个 provider。
 const API_KEY_FALLBACK_PROVIDERS: ReadonlySet<string> = new Set(["opencode-go", "opencode"]);
 
-// 内存缓存：路径 → 已解析存储（写后同步更新，读路径一致）。
-const storeCache = new Map<string, AuthStore>();
 // 刷新去重：同 provider 并发 ensureFresh 共享一个在途 Promise（防 refresh_token 轮换竞态）。
 const refreshInFlight = new Map<string, Promise<string | null>>();
 // opencodeAuthContent 内存镜像：raw 文本变化即重解析；写操作同步更新镜像。
@@ -84,9 +92,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** 当前凭证文件路径（cfg.opencodeAuthPath；空 = 无凭证文件，但 authContent 仍可生效）。 */
-export function authStorePath(): string {
-  const raw = cfg().opencodeAuthPath;
+/** 凭证库授予寻址名（cfg.opencodeAuthStore；空 = 无库面，但 authContent 仍可生效）。 */
+function authStoreName(): string {
+  const raw = cfg().opencodeAuthStore;
   return typeof raw === "string" ? raw.trim() : "";
 }
 
@@ -118,31 +126,6 @@ function currentContentStore(): AuthStore | null {
   return contentMirror.store;
 }
 
-// 从磁盘读取（绕过缓存；原生写入用，保证 read-modify-write 保留外部最新内容）。
-function readStoreFresh(path: string): AuthStore {
-  try {
-    return parseStoreText(read(path));
-  } catch {
-    return {};
-  }
-}
-
-// 读路径：内存缓存优先；坏文件/缺失按空对象。
-function readStore(path: string): AuthStore {
-  if (path === "") return {};
-  const cached = storeCache.get(path);
-  if (cached !== undefined) return cached;
-  const loaded = readStoreFresh(path);
-  storeCache.set(path, loaded);
-  return loaded;
-}
-
-function activeStore(): AuthStore {
-  const content = currentContentStore();
-  if (content !== null) return content;
-  return readStore(authStorePath());
-}
-
 function apiKeyFallback(providerId: string): string | null {
   if (!API_KEY_FALLBACK_PROVIDERS.has(providerId)) return null;
   const raw = cfg().opencodeApiKey;
@@ -151,22 +134,143 @@ function apiKeyFallback(providerId: string): string | null {
   return key !== "" ? key : null;
 }
 
-/** 清空内存缓存（测试/宿主重置用；正常路径无需调用）。 */
+/** 清空内存镜像（测试/宿主重置用；正常路径无需调用；库读取无缓存、恒取最新）。 */
 export function resetAuthStoreCache(): void {
-  storeCache.clear();
   refreshInFlight.clear();
   contentMirror = null;
+}
+
+// ---- 库内 value（opencode v2 形状）⇄ 内部条目翻译 ----
+
+function metadataString(
+  metadata: Record<string, unknown>,
+  key: string,
+): string | undefined {
+  const value = metadata[key];
+  return typeof value === "string" && value !== "" ? value : undefined;
+}
+
+/** 库内 value → 内部条目（methodID 与 metadata 全量暂存，回写时还原；不可用形状 → null）。 */
+function entryFromOpencodeValue(value: unknown): AuthEntry | null {
+  if (!isRecord(value)) return null;
+  if (value.type === "oauth") {
+    const access = typeof value.access === "string" ? value.access : "";
+    const refresh = typeof value.refresh === "string" ? value.refresh : "";
+    if (access === "" && refresh === "") return null;
+    const entry: OAuthCredential = {
+      type: "oauth",
+      access,
+      refresh,
+      expires: typeof value.expires === "number" && Number.isFinite(value.expires) ? value.expires : 0,
+    };
+    if (typeof value.methodID === "string" && value.methodID !== "") entry.methodID = value.methodID;
+    if (isRecord(value.metadata)) {
+      const metadata = value.metadata;
+      const accountId = metadataString(metadata, "accountID");
+      if (accountId !== undefined) entry.accountId = accountId;
+      const email = metadataString(metadata, "email");
+      if (email !== undefined) entry.email = email;
+      const orgId = metadataString(metadata, "orgID");
+      if (orgId !== undefined) entry.orgId = orgId;
+      const orgName = metadataString(metadata, "orgName");
+      if (orgName !== undefined) entry.orgName = orgName;
+      const server = metadataString(metadata, "server");
+      if (server !== undefined) entry.server = server;
+      // metadata 全量暂存（未知字段回写保留）；写路径消费后从输出剔除。
+      entry.opencodeMetadata = metadata;
+    }
+    return entry;
+  }
+  if (value.type === "key") {
+    const key = typeof value.key === "string" ? value.key : "";
+    return key !== "" ? { type: "api", key } : null;
+  }
+  // external（密钥与续期由库外管理）与未知形状：无本地可用材料。
+  return null;
+}
+
+/** 内部条目 → 库内 value JSON 文本（形状外无法识别 → null）。 */
+function entryToOpencodeValueText(entry: Record<string, unknown>): string | null {
+  if (entry.type === "oauth") {
+    const methodID =
+      typeof entry.methodID === "string" && entry.methodID !== "" ? entry.methodID : "device";
+    const metadata: Record<string, string> = {};
+    const stringKeys: ReadonlyArray<[string, string]> = [
+      ["accountId", "accountID"],
+      ["email", "email"],
+      ["orgId", "orgID"],
+      ["orgName", "orgName"],
+      ["server", "server"],
+    ];
+    for (const [internalKey, externalKey] of stringKeys) {
+      const value = entry[internalKey];
+      if (typeof value === "string" && value !== "") metadata[externalKey] = value;
+    }
+    // metadata 未知字段保留（读时暂存 opencodeMetadata；已知字段以其为准）。
+    if (isRecord(entry.opencodeMetadata)) {
+      for (const [key, value] of Object.entries(entry.opencodeMetadata)) {
+        if (metadata[key] === undefined && typeof value === "string" && value !== "") {
+          metadata[key] = value;
+        }
+      }
+    }
+    const value: Record<string, unknown> = {
+      type: "oauth",
+      methodID,
+      refresh: typeof entry.refresh === "string" ? entry.refresh : "",
+      access: typeof entry.access === "string" ? entry.access : "",
+      expires: typeof entry.expires === "number" && Number.isFinite(entry.expires) ? entry.expires : 0,
+      metadata,
+    };
+    return JSON.stringify(value);
+  }
+  if (entry.type === "api") {
+    const key = typeof entry.key === "string" ? entry.key : "";
+    if (key === "") return null;
+    return JSON.stringify({ type: "key", key });
+  }
+  return null;
+}
+
+/** 读库条目（恒取最新，不缓存；库未授予/读失败/无行 → null）。 */
+function readEntryFromStore(providerId: string): AuthEntry | null {
+  const name = authStoreName();
+  if (name === "") return null;
+  let text = "";
+  try {
+    text = readStore(name, providerId);
+  } catch {
+    return null; // 未授予/库不可读：按无凭证处理（回落 apiKey 兜底），不崩溃
+  }
+  if (text.trim() === "") return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  return entryFromOpencodeValue(parsed);
+}
+
+// 读路径：authContent（只读视图）优先；否则凭证库；条目缺失时 env API key 兜底。
+function readEntryActive(providerId: string): AuthEntry | null {
+  const content = currentContentStore();
+  if (content !== null) {
+    const entry = content[providerId];
+    if (isRecord(entry)) return { ...entry } as AuthEntry;
+  } else {
+    const entry = readEntryFromStore(providerId);
+    if (entry !== null) return entry;
+  }
+  const fallback = apiKeyFallback(providerId);
+  if (fallback !== null) return { type: "api", key: fallback };
+  return null;
 }
 
 /** 读取原始凭证条目副本（未知字段保留；不存在时对 opencode-go/opencode 回落 env API key）。 */
 export function readCredentialEntry(providerId: string): AuthEntry | null {
   if (providerId === "" || UNSAFE_KEYS.has(providerId)) return null;
-  const store = activeStore();
-  const entry = store[providerId];
-  if (isRecord(entry)) return { ...entry } as AuthEntry;
-  const fallback = apiKeyFallback(providerId);
-  if (fallback !== null) return { type: "api", key: fallback };
-  return null;
+  return readEntryActive(providerId);
 }
 
 /** 取可用的 key/token 字符串（oauth→access；api→key；其它/缺失 → null）。 */
@@ -213,18 +317,6 @@ export function getAuthSummary(providerId: string): AuthSummary {
   return type !== undefined ? { authed: false, type } : { authed: false };
 }
 
-/** 原样写入整个存储（仅测试/迁移；生产走 read-modify-write 的 updateCredential）。 */
-export function writeAuthStore(store: AuthStore): void {
-  const content = currentContentStore();
-  if (content !== null && contentMirror !== null) {
-    contentMirror.store = store;
-  }
-  const path = authStorePath();
-  if (path === "") return;
-  write(path, JSON.stringify(store, null, 2) + "\n");
-  storeCache.set(path, store);
-}
-
 function definedFields(patch: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(patch)) {
@@ -234,40 +326,35 @@ function definedFields(patch: Record<string, unknown>): Record<string, unknown> 
 }
 
 /**
- * read-modify-write 更新单个 provider 条目：合并 patch（保留该条目已有未知字段与
- * 其它 provider 键）；文件缺失则创建。文件路径为空且无 authContent → no-op；
- * 使用 authContent（只读视图）时写 auth 文件并同步更新内存镜像（路径为空仅内存）。
+ * read-modify-write 更新单个 provider 条目：库读现有条目 → 合并 patch（保留该条目
+ * 已有未知字段）→ 翻译为库内 value → writeStore 行级 upsert（跨进程与 opencode CLI
+ * 互通）。库未授予（无 opencodeAuthStore）→ no-op；authContent 只读视图激活时写仍
+ * 走库并同步更新内存镜像（无库名仅内存）。
  */
 export function updateCredential(providerId: string, patch: Record<string, unknown>): void {
   if (providerId === "" || UNSAFE_KEYS.has(providerId)) return;
-  const content = currentContentStore();
-  const path = authStorePath();
-  let base: AuthStore;
-  let contentMode = false;
-  if (content !== null) {
-    // 只读视图覆盖文件读取；写回仍以 auth 文件为盘上真源做 RMW（保留文件其它键），
-    // content 视图条目优先，随后同步更新内存镜像。
-    const fileBase = path !== "" ? readStoreFresh(path) : {};
-    base = { ...fileBase, ...content };
-    contentMode = true;
+  const name = authStoreName();
+  // 库条目为基（不含 env 兜底材料——env 凭证不落库）。
+  let existing: Record<string, unknown> = {};
+  if (currentContentStore() !== null) {
+    const mirrored = (currentContentStore() as AuthStore)[providerId];
+    if (isRecord(mirrored)) existing = { ...mirrored };
   } else {
-    if (path === "") return;
-    base = readStoreFresh(path);
+    const entry = readEntryFromStore(providerId);
+    if (entry !== null) existing = { ...(entry as Record<string, unknown>) };
   }
-  const existing = isRecord(base[providerId]) ? base[providerId] : {};
   const next = { ...existing, ...definedFields(patch) };
   // 写回前清掉值为 undefined 的键（JSON 会省略；保持内存对象一致）
   for (const key of Object.keys(next)) {
     if (next[key] === undefined) delete next[key];
   }
-  base[providerId] = next;
-  if (contentMode && contentMirror !== null) {
-    contentMirror.store = base; // 只读视图内存镜像随写更新
+  const valueText = entryToOpencodeValueText(next);
+  if (valueText === null) return;
+  if (authContentRaw().trim() !== "" && contentMirror !== null) {
+    contentMirror.store = { ...contentMirror.store, [providerId]: next };
   }
-  if (path !== "") {
-    write(path, JSON.stringify(base, null, 2) + "\n");
-    storeCache.set(path, base);
-  }
+  if (name === "") return;
+  writeStore(name, providerId, valueText);
 }
 
 /** 保存 oauth 凭证（登录成功 / 刷新后写回；保留未知字段）。 */
@@ -293,6 +380,7 @@ export function saveApiCredential(providerId: string, key: string): void {
 
 function needsRefresh(expires: unknown): boolean {
   if (typeof expires !== "number" || !Number.isFinite(expires)) return true;
+  if (expires === 0) return false; // 上游语义：expires 0 = 签发方未给寿命，不自动刷新
   return expires - now() < REFRESH_MARGIN_MS;
 }
 
@@ -303,18 +391,19 @@ export interface EnsureFreshOptions {
 }
 
 /**
- * 确保 provider 凭证新鲜：oauth 且距过期 < 5min（或 force）→ refresh → 写回 +
- * 更新内存缓存。返回当前可用 key/token；无凭证 → null；刷新失败 → reject（调用方
- * 可降级用旧 token）。并发调用共享同一在途刷新（refresh_token 轮换场景不双花/不竞态）。
+ * 确保 provider 凭证新鲜：oauth 且距过期 < 5min（或 force）→ refresh → 写回库
+ *（与 opencode CLI 共享行）。返回当前可用 key/token；无凭证 → null；刷新失败 →
+ * reject（调用方可降级用旧 token）。并发调用共享同一在途刷新（refresh_token 轮换
+ * 场景不双花/不竞态）。
  */
 export function ensureFresh(
   providerId: string,
   opts: EnsureFreshOptions = {},
 ): Promise<string | null> {
   if (providerId === "" || UNSAFE_KEYS.has(providerId)) return Promise.resolve(null);
-  const path = authStorePath();
-  if (path === "" && currentContentStore() === null) return Promise.resolve(null);
-  const inflightKey = path + "|" + providerId;
+  const name = authStoreName();
+  if (name === "" && currentContentStore() === null) return Promise.resolve(null);
+  const inflightKey = name + "|" + providerId;
   const existing = refreshInFlight.get(inflightKey);
   if (existing !== undefined) {
     if (opts.force !== true) return existing;

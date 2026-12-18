@@ -131,10 +131,13 @@ public:
     Q_INVOKABLE void forkFromRow(const QString &fromRowId);
     // 文件回卷：turnId 轮定位；paths 为路径过滤数组（null/QVariantList 空 = 全量恢复）。
     Q_INVOKABLE void rewindFiles(const QString &turnId, const QVariant &paths);
-    // suggest `/` 源：本地五条内建立即回（契约保留），另发 get_commands 到业务——
-    // 业务广告命令面（dispatch.ts get_commands → commands 事件）回流后与本地合并
-    // 去重，再发一次 commandsReady（UI 取并集即可）。
+    // suggest `/` 源：业务广告命令缓存命中时直发本地+业务合并面（业务广告集为
+    // 静态清单，不做 get_commands 往返）；未命中先发本地五条（契约保留）+ get_commands
+    // 到业务——回执（dispatch.ts get_commands → commands 事件）入缓存后与本地合并
+    // 去重再发一次 commandsReady。
     Q_INVOKABLE void requestCommands();
+    // 剪贴板写入（登录卡验证码复制等 UI 面）：QClipboard Clipboard 选区。
+    Q_INVOKABLE void copyToClipboard(const QString &text);
     // suggest `@` 源：QtConcurrent 池按 active 会话 workspaceRoot 递归遍历（限深 8、
     // 帽 200），filesReady queued 回主线程；新 query 取代旧 query（代际取消）。
     Q_INVOKABLE void requestFiles(const QString &query);
@@ -249,9 +252,10 @@ private:
     void startSession(SessionSlot *slot);
     // Pi 配置目录（P3 泳道 K）：STEER_PI_AGENT_DIR 覆盖，缺省 ~/.pi/agent。
     [[nodiscard]] static QString resolvePiAgentDir();
-    // OpenCode 凭证文件：STEER_OPENCODE_AUTH_PATH → $XDG_DATA_HOME/opencode/auth.json
-    // → ~/.local/share/opencode/auth.json（macOS 同此约定）。
-    [[nodiscard]] static QString resolveOpencodeAuthPath();
+    // OpenCode 凭证库（SQLite，与 opencode CLI 原生共享）：STEER_OPENCODE_DB_PATH →
+    // $XDG_DATA_HOME/opencode/opencode.db → ~/.local/share/opencode/opencode.db
+    //（macOS 同此约定）。
+    [[nodiscard]] static QString resolveOpencodeAuthDbPath();
     // OpenCode 模型目录缓存：STEER_OPENCODE_MODELS_CACHE →
     // <stateRoot>/thinking/opencode-models.json。
     [[nodiscard]] static QString resolveOpencodeModelsCachePath();
@@ -268,6 +272,8 @@ private:
     static bool applyState(SessionSlot *slot, const QString &type, bool active, bool shown);
     void emitStateChanged();
     void emitCommandsMerged(const std::string &payload);
+    // 本地五条 + 业务广告命令缓存按名去重合并（本地优先）。
+    [[nodiscard]] QVariantList mergedCommands() const;
 
     // 生命周期与析构序：Engine 停机回收（join 全部 worker，sink 不再回调）必须先于
     // 槽位析构（FrameBuffer 不得在 sink 在途时销毁）——forceClose/dtor 显式先
@@ -281,7 +287,7 @@ private:
     bool m_shown = true;
     quint64 m_filesGen = 0;             // requestFiles 取消代际（仅主线程访问）
     QString m_piAgentDir;               // Pi 配置目录（canonical 由围栏做）
-    QString m_opencodeAuthPath;         // OpenCode 凭证文件（engine:granted rw）
+    QString m_opencodeAuthDbPath;       // OpenCode 凭证库（GrantedStore rw，与 CLI 共享）
     QString m_opencodeModelsCachePath;  // OpenCode 模型缓存（engine:granted rw）
     QString m_zuBinaryPath;             // pi-harness CLI（zu models 清单源）
     // 凭证材料（env OPENCODE_API_KEY / OPENCODE_AUTH_CONTENT）：只经 StartEntry config
@@ -292,7 +298,9 @@ private:
     QString m_opencodeGoBase;
     QString m_opencodeZenBase;
     QVariantList m_localCommands;  // 本地五条内建（契约保留）
-    QString m_approvalMode;        // 审批模式真源（P3 泳道 J，仅主线程访问）
-    QString m_accessMode;          // 访问模式真源（sendWithMode 面，仅主线程访问）
-    QString m_effort;              // 推理力度真源（fix6，仅主线程访问）
+    // 业务广告命令缓存（get_commands 回执 items；静态清单跨会话复用，仅主线程）。
+    QVariantList m_advertisedCommands;
+    QString m_approvalMode;  // 审批模式真源（P3 泳道 J，仅主线程访问）
+    QString m_accessMode;    // 访问模式真源（sendWithMode 面，仅主线程访问）
+    QString m_effort;        // 推理力度真源（fix6，仅主线程访问）
 };

@@ -922,6 +922,7 @@ Item {
                         onApiKeySubmitted: (provider, key) =>
                             ThinkingPort.loginApiKey(provider, key)
                         onCancelRequested: () => ThinkingPort.loginCancel()
+                        onCodeCopyRequested: (code) => ThinkingPort.copyToClipboard(code)
                     }
                 }
             }

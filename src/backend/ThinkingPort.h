@@ -63,6 +63,8 @@ public:
     // login / opencode_usage / context_usage）驱动 QML 交互回归。
     Q_INVOKABLE void requestModelsFor(const QString &source);
     Q_INVOKABLE void requestLogin();
+    // 剪贴板写入（登录卡验证码复制；real 委派 ThinkingLink 同名方法；mock 无面 no-op）。
+    Q_INVOKABLE void copyToClipboard(const QString &text);
     Q_INVOKABLE void loginSelect(const QString &provider);
     Q_INVOKABLE void loginCancel();
     Q_INVOKABLE void loginApiKey(const QString &provider, const QString &key);

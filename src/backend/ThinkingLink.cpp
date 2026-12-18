@@ -1,10 +1,12 @@
 // ThinkingLink 实现（P0c）。头文件为架构注释主册，此处只留接线细节。
 #include "ThinkingLink.h"
 
+#include <QClipboard>
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QGuiApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -131,7 +133,7 @@ ThinkingLink::ThinkingLink(QObject *parent) : QObject(parent) {
     m_tick->setInterval(kFrameMs);
     connect(m_tick, &QTimer::timeout, this, &ThinkingLink::drainFrame);
     m_piAgentDir = resolvePiAgentDir();
-    m_opencodeAuthPath = resolveOpencodeAuthPath();
+    m_opencodeAuthDbPath = resolveOpencodeAuthDbPath();
     m_opencodeModelsCachePath = resolveOpencodeModelsCachePath();
     m_zuBinaryPath = resolveZuBinaryPath();
     // 凭证材料（env 注入）：只经 StartEntry config 通道进业务，绝不日志/事件透出。
@@ -195,16 +197,17 @@ QString ThinkingLink::resolvePiAgentDir() {
     return home.isEmpty() ? QString() : home + QStringLiteral("/.pi/agent");
 }
 
-QString ThinkingLink::resolveOpencodeAuthPath() {
-    // OpenCode 凭证文件：环境覆盖 → XDG_DATA_HOME → ~/.local/share（macOS 同此约定）。
-    QString env = qEnvironmentVariable("STEER_OPENCODE_AUTH_PATH");
+QString ThinkingLink::resolveOpencodeAuthDbPath() {
+    // OpenCode 凭证库（SQLite）：环境覆盖 → XDG_DATA_HOME → ~/.local/share（macOS
+    // 同此约定）。与 opencode CLI 同路径同名，凭证原生共享（读登入态、写刷新/登录）。
+    QString env = qEnvironmentVariable("STEER_OPENCODE_DB_PATH");
     if (!env.isEmpty()) return env;
     const QString dataHome = qEnvironmentVariable("XDG_DATA_HOME");
     if (!dataHome.isEmpty())
-        return QDir::cleanPath(dataHome + QStringLiteral("/opencode/auth.json"));
+        return QDir::cleanPath(dataHome + QStringLiteral("/opencode/opencode.db"));
     const QString home = qEnvironmentVariable("HOME");
     if (home.isEmpty()) return QString();
-    return QDir::cleanPath(home + QStringLiteral("/.local/share/opencode/auth.json"));
+    return QDir::cleanPath(home + QStringLiteral("/.local/share/opencode/opencode.db"));
 }
 
 QString ThinkingLink::resolveOpencodeModelsCachePath() {
@@ -379,11 +382,10 @@ void ThinkingLink::startSession(SessionSlot *slotPtr) {
     // 缺省 sandbox 围栏内自动放行（默认模式零行为变化）。open() 冻结契约签名不变。
     const QString approval = qEnvironmentVariable("STEER_THINKING_APPROVAL");
     if (!approval.isEmpty()) config["approval"] = approval.toStdString();
-    // 宿主文件路径配置（OpenCode 凭证/目录缓存 rw、Pi 配置目录 ro、zu CLI）。
-    // 空路径不注入（业务按无对应来源/缺省处理）；文件真源经会话授予（granted_files）
-    // 读取，不再把 Pi 配置原文塞进 config。
-    if (!m_opencodeAuthPath.isEmpty())
-        config["opencodeAuthPath"] = m_opencodeAuthPath.toStdString();
+    // 宿主路径配置（OpenCode 模型缓存 rw、Pi 配置目录 ro、zu CLI）；OpenCode 凭证
+    // 走授予凭证库寻址名（opencodeAuthStore，库路径经 granted_stores 下发，与
+    // opencode CLI 共享 SQLite credential 表）。空路径不注入（业务按缺省处理）。
+    if (!m_opencodeAuthDbPath.isEmpty()) config["opencodeAuthStore"] = "opencode";
     if (!m_opencodeModelsCachePath.isEmpty())
         config["opencodeModelsCachePath"] = m_opencodeModelsCachePath.toStdString();
     if (!m_piAgentDir.isEmpty()) config["piAgentDir"] = m_piAgentDir.toStdString();
@@ -400,14 +402,19 @@ void ThinkingLink::startSession(SessionSlot *slotPtr) {
     // sink（worker 线程回调，契约见 harness.h EventSink）：只抽取 delta 文本 + 入队 +
     // 一次 queued 唤醒，立即返回。JSON 抽取为小负载解析，符合「尽快返回」。
     harness::SessionOptions options;
-    // 会话级宿主授予文件（engine:granted 独立能力面）：OpenCode 凭证/模型缓存授予 rw；
-    // Pi 配置四文件授予 ro（engine:fs 不因授予放行；目录写保护根仍由
-    // SetWriteProtectedRoots 管）。只填非空路径。
+    // 会话级宿主授予面（engine:granted 独立能力面）：OpenCode 凭证库（SQLite，
+    // GrantedStore rw，与 opencode CLI 共享）与模型缓存文件授予 rw；Pi 配置四文件
+    // 授予 ro（engine:fs 不因授予放行；目录写保护根仍由 SetWriteProtectedRoots 管）。
+    // 只填非空路径。
     auto grant = [&options](const QString &path, harness::GrantedFile::Mode mode) {
         if (!path.isEmpty())
             options.granted_files.push_back(harness::GrantedFile{path.toStdString(), mode});
     };
-    grant(m_opencodeAuthPath, harness::GrantedFile::Mode::kReadWrite);
+    if (!m_opencodeAuthDbPath.isEmpty()) {
+        options.granted_stores.push_back(
+            harness::GrantedStore{"opencode", m_opencodeAuthDbPath.toStdString(),
+                                  harness::GrantedStore::Mode::kReadWrite});
+    }
     grant(m_opencodeModelsCachePath, harness::GrantedFile::Mode::kReadWrite);
     if (!m_piAgentDir.isEmpty()) {
         const QString base = m_piAgentDir + QLatin1Char('/');
@@ -547,18 +554,32 @@ void ThinkingLink::emitCommandsMerged(const std::string &payload) {
     const QJsonDocument doc = QJsonDocument::fromJson(
         QByteArray::fromRawData(payload.data(), static_cast<qsizetype>(payload.size())));
     const QVariantMap map = doc.isObject() ? doc.object().toVariantMap() : QVariantMap{};
+    // 业务广告命令入缓存（跨会话静态清单；requestCommands 命中后不再走往返）。
+    m_advertisedCommands.clear();
+    const QVariantList items = map.value("items").toList();
+    for (const QVariant &item : items) {
+        const QVariantMap row = item.toMap();
+        if (!row.value("name").toString().isEmpty()) m_advertisedCommands.append(row);
+    }
+    emit commandsReady(mergedCommands());
+}
+
+QVariantList ThinkingLink::mergedCommands() const {
     QVariantList merged = m_localCommands;
     QStringList localNames;
     for (const QVariant &c : merged) localNames << c.toMap().value("name").toString();
-    const QVariantList items = map.value("items").toList();
-    for (const QVariant &item : items) {
+    for (const QVariant &item : m_advertisedCommands) {
         const QString name = item.toMap().value("name").toString();
         if (!name.isEmpty() && !localNames.contains(name)) {
             merged.append(item.toMap());
             localNames << name;
         }
     }
-    emit commandsReady(merged);
+    return merged;
+}
+
+void ThinkingLink::copyToClipboard(const QString &text) {
+    if (QClipboard *clip = QGuiApplication::clipboard()) clip->setText(text, QClipboard::Clipboard);
 }
 
 void ThinkingLink::pushCommand(const QString &json) {
@@ -711,8 +732,14 @@ void ThinkingLink::rewindFiles(const QString &turnId, const QVariant &paths) {
 }
 
 void ThinkingLink::requestCommands() {
-    // 本地五条内建立即回（契约保留）；业务广告命令面（get_commands 等价，P0c 起
-    // dispatch.ts 接通）回执经 commands 事件 → emitCommandsMerged 合并补发。
+    // 缓存命中：业务广告命令为静态清单，直发本地+业务合并面，不做 get_commands
+    // 往返（避免本地-only 应答先答、合并应答被 suggest 源丢弃的竞态——登录等
+    // 业务命令自此在首路应答就可见）。未命中走原路径：本地五条内建立即回（契约
+    // 保留）+ get_commands 到业务，回执经 emitCommandsMerged 入缓存并合并补发。
+    if (!m_advertisedCommands.isEmpty()) {
+        emit commandsReady(mergedCommands());
+        return;
+    }
     emit commandsReady(m_localCommands);
     pushCommand(QStringLiteral(R"({"cmd":"get_commands"})"));
 }
@@ -912,6 +939,9 @@ void ThinkingLink::reloadEntry(const QString &entryPath) {
     }
 
     m_active = nullptr;
+    // 业务广告命令缓存随入口代际失效：热更新后的 agent.ts 可能变更静态清单
+    //（requestCommands 缓存命中不再发 get_commands——旧清单会一直发到重启）。
+    m_advertisedCommands.clear();
     const std::string nextEntry = entryPath.toStdString();
     if (forced) {
         // 强释兜底：Engine 级停机回收（join 全部 worker；sink 不再回调）→ 换新

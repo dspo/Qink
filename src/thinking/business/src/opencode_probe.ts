@@ -2,12 +2,13 @@
 // 本地 mock HTTP server 扮演 console + models + Anthropic SSE + usage；零真实网络）。
 //
 // 配置注入（必须在 agent.js 动态 import 前）：从 CLI --endpoint（cfg.baseUrl）取 mock
-// 基址，把 cfg.opencode{Console,Go,Zen}Base 指向它；auth.json / models 缓存落在会话同
-// 目录（python 侧可断言文件内容/权限/保它键）。
+// 基址，把 cfg.opencode{Console,Go,Zen}Base 指向它；凭证走授予凭证库
+//（cfg.opencodeAuthStore = "opencode"，SQLite 库路径由 CLI HARNESS_GRANTED_STORE
+// 授予、python 侧建 fixture 并断言行）；models 缓存落在会话同目录。
 //
 // 两阶段：
 //   phase login（cfg.input 空）：login 表单 → get_usage（无凭证/非 go 拒绝）→ login_select
-//     → 等 auth.json 落盘 → 等目录缓存刷新 → login_api_key（Zen）→ get_models → set_model
+//     → 等凭证落库 → 等目录缓存刷新 → login_api_key（Zen）→ get_models → set_model
 //     opencode-go/glm-5.2 → set_effort low → user_message + follow_up（第二 turn 验
 //     per-route contextWindow 压缩阈值）→ 部分失败/两端失败目录保缓存 → get_usage → close。
 //   phase resume（cfg.input 非空）：直接 await import agent.js 由 CLI 种子开轮；hook 后等
@@ -16,6 +17,7 @@
 // probe 汇总经 emit("opencode_probe", ...) 输出，断言在 python e2e。
 import { emit, exit, sleep } from "engine:runtime";
 import { read_file } from "engine:fs";
+import { readStore } from "engine:granted";
 import { hooks } from "./hooks.js";
 import { HOOK_TURN_END } from "./agent_hooks.js";
 import { inflightCount } from "./providers/inflight.js";
@@ -30,15 +32,16 @@ const base =
 const sessionPath = typeof cfg.sessionPath === "string" ? cfg.sessionPath : "";
 const sessionDir =
   sessionPath.lastIndexOf("/") > 0 ? sessionPath.slice(0, sessionPath.lastIndexOf("/")) : "/tmp";
-const authPath = sessionDir + "/opencode-auth.json";
 const cachePath = sessionDir + "/opencode-models-cache.json";
-cfg.opencodeAuthPath = authPath;
+cfg.opencodeAuthStore = "opencode";
 cfg.opencodeModelsCachePath = cachePath;
 cfg.opencodeConsoleBase = base;
 cfg.opencodeGoBase = base + "/go";
 cfg.opencodeZenBase = base + "/zen";
 cfg.model = "opencode-go/glm-5.2";
 cfg.apiKey = "";
+// 降级链（identity 路由）：验证「登录态失效不降级」——401 expired 不得静默换模型。
+cfg.fallbackModels = "bailian/glm-5.4";
 // per-route contextWindow 阈值断言：全局窗口极小（100），route 窗口 200000 应不触发压缩。
 cfg.contextWindow = "100";
 cfg.reserveTokens = "1";
@@ -149,16 +152,19 @@ async function orchestrate(): Promise<void> {
   summary.usageBeforeLogin = post({ cmd: "get_usage" });
   summary.loginSelect = post({ cmd: "login_select", provider: "opencode-go" });
 
+  // 凭证落库断言（库内 value 为 opencode v2 形状；python 侧行级复核）。
   const authed = await waitFor(() => {
-    const store = readJson(authPath);
-    if (store === null) return false;
-    const entry = store["opencode-go"];
-    return (
-      typeof entry === "object" &&
-      entry !== null &&
-      (entry as Record<string, unknown>).type === "oauth" &&
-      typeof (entry as Record<string, unknown>).access === "string"
-    );
+    try {
+      const value: unknown = JSON.parse(readStore("opencode", "opencode-go"));
+      return (
+        typeof value === "object" &&
+        value !== null &&
+        (value as Record<string, unknown>).type === "oauth" &&
+        typeof (value as Record<string, unknown>).access === "string"
+      );
+    } catch {
+      return false;
+    }
   }, 15_000);
   summary.authed = authed;
 
@@ -174,15 +180,17 @@ async function orchestrate(): Promise<void> {
     key: "zen-api-key-1",
   });
   const zenAuthed = await waitFor(() => {
-    const store = readJson(authPath);
-    if (store === null) return false;
-    const entry = store.opencode;
-    return (
-      typeof entry === "object" &&
-      entry !== null &&
-      (entry as Record<string, unknown>).type === "api" &&
-      (entry as Record<string, unknown>).key === "zen-api-key-1"
-    );
+    try {
+      const value: unknown = JSON.parse(readStore("opencode", "opencode"));
+      return (
+        typeof value === "object" &&
+        value !== null &&
+        (value as Record<string, unknown>).type === "key" &&
+        (value as Record<string, unknown>).key === "zen-api-key-1"
+      );
+    } catch {
+      return false;
+    }
   }, 15_000);
   const zenRefreshed = await waitFor(
     () => fetchedAtOf(readJson(cachePath)) !== beforeZenFetchedAt,

@@ -9,6 +9,7 @@
 #include <system_error>
 #include <utility>
 
+#include "harness/io/granted_store.h"
 #include "harness/io/jsonl.h"
 
 namespace harness {
@@ -25,6 +26,22 @@ std::map<std::string, GrantedFile::Mode> NormalizeGrantedFiles(
         const auto [it, inserted] = norm.emplace(*canon, file.mode);
         // 同路径首项建立，后项覆盖；但 ro 永不被 rw 覆盖（矛盾时 fail-closed）。
         if (!inserted && it->second == GrantedFile::Mode::kReadWrite) it->second = file.mode;
+    }
+    return norm;
+}
+
+std::map<std::string, NormalizedGrantedStore> NormalizeGrantedStores(
+    const std::vector<GrantedStore> &stores) {
+    std::map<std::string, NormalizedGrantedStore> norm;
+    for (const GrantedStore &store : stores) {
+        if (store.name.empty()) continue;  // 寻址名缺失 → 丢弃（fail-closed）
+        std::expected<std::string, std::string> canon = fs::AbsolutePath(store.path);
+        if (!canon || canon->empty()) continue;
+        std::error_code ec;
+        if (std::filesystem::status(*canon, ec).type() == std::filesystem::file_type::directory)
+            continue;  // 现存目录不是库文件
+        // 同名首项胜出（后续同名丢弃，寻址歧义 fail-closed）。
+        norm.emplace(store.name, NormalizedGrantedStore{*canon, store.mode});
     }
     return norm;
 }
@@ -139,6 +156,49 @@ std::expected<void, std::string> LocalExecutionWorld::WriteGrantedFile(const std
         }
     }
     return WriteGrantedFileAtomic(*canon, content);
+}
+
+void LocalExecutionWorld::SetGrantedStores(std::vector<GrantedStore> stores) {
+    std::map<std::string, NormalizedGrantedStore> norm = NormalizeGrantedStores(stores);
+    const std::scoped_lock lock(stores_mu_);
+    const std::thread::id tid = std::this_thread::get_id();
+    if (norm.empty()) {
+        granted_stores_.erase(tid);
+    } else {
+        granted_stores_[tid] = std::move(norm);
+    }
+}
+
+std::optional<NormalizedGrantedStore> LocalExecutionWorld::GrantedStoreForCallingThread(
+    const std::string &name) const {
+    const std::scoped_lock lock(stores_mu_);
+    const auto it = granted_stores_.find(std::this_thread::get_id());
+    if (it == granted_stores_.end()) return std::nullopt;
+    const auto row = it->second.find(name);
+    return row != it->second.end() ? std::optional<NormalizedGrantedStore>(row->second)
+                                   : std::nullopt;
+}
+
+// store 授予语义：按寻址名严格查授予表（与文件不同——store 无 path 参数可寻，
+// Local world 无表时也不直通；未授予名一律拒绝）。ro 授予可读，rw 授予可读可写。
+std::expected<std::string, std::string> LocalExecutionWorld::ReadGrantedStore(
+    const std::string &name, const std::string &key) {
+    const std::optional<NormalizedGrantedStore> store = GrantedStoreForCallingThread(name);
+    if (!store) {
+        return std::unexpected(std::format("read_granted_store {}: not host-granted", name));
+    }
+    return store::ReadEntry(store->path, key);
+}
+
+std::expected<void, std::string> LocalExecutionWorld::WriteGrantedStore(const std::string &name,
+                                                                        const std::string &key,
+                                                                        std::string_view value) {
+    const std::optional<NormalizedGrantedStore> store = GrantedStoreForCallingThread(name);
+    if (!store || store->mode == GrantedStore::Mode::kReadOnly) {
+        return std::unexpected(
+            std::format("write_granted_store {}: not host-granted for write", name));
+    }
+    return store::WriteEntry(store->path, key, value);
 }
 
 void EnsureLocalExecutionWorld() {
