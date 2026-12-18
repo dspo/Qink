@@ -16,8 +16,11 @@ Item {
 
     function activeNid() { return ShellStore.activeNodeNid }
     function layoutJson() {
-        const canon = (v) => Array.isArray(v) ? v.map(canon) : v && typeof v === "object"
-            ? Object.keys(v).sort().reduce((o, k) => { o[k] = canon(v[k]); return o }, {}) : v
+        const canon = (v) => Array.isArray(v) || (v && typeof v === "object" && typeof v.length === "number")
+            ? Array.from(v, canon)
+            : v && typeof v === "object"
+                ? Object.keys(v).sort().reduce((o, k) => { o[k] = canon(v[k]); return o }, {})
+                : v
         return JSON.stringify(canon(ShellStore.layout))
     }
 

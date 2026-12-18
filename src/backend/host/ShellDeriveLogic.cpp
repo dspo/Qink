@@ -671,3 +671,71 @@ QVariantMap ShellDeriveLogic::takeTabIn(const QVariant &treeValue, const QString
                        {QStringLiteral("hasTree"), true},
                        {QStringLiteral("tree"), tree}};
 }
+
+QVariantMap ShellDeriveLogic::appendSheet(const QVariant &treeValue, const QString &nid,
+                                          const QString &sheetId) const {
+    QVariantMap tree = mapOf(cloneDeep(treeValue));
+    QVector<int> path;
+    if (!findTreePath(tree, nid, path)) return tree;
+    QVariantMap node = treeAtPath(tree, path);
+    QVariantList sheets = listOf(node.value(QStringLiteral("sheets")));
+    sheets.append(sheetId);
+    node.insert(QStringLiteral("sheets"), sheets);
+    return replaceTreeAt(tree, path, node);
+}
+
+QVariantMap ShellDeriveLogic::insertSheetAt(const QVariant &treeValue, const QString &nid,
+                                            int index, const QString &sheetId) const {
+    QVariantMap tree = mapOf(cloneDeep(treeValue));
+    QVector<int> path;
+    if (!findTreePath(tree, nid, path)) return tree;
+    QVariantMap node = treeAtPath(tree, path);
+    QVariantList sheets = listOf(node.value(QStringLiteral("sheets")));
+    const int at = std::clamp(index, 0, static_cast<int>(sheets.size()));
+    sheets.insert(at, sheetId);
+    node.insert(QStringLiteral("sheets"), sheets);
+    return replaceTreeAt(tree, path, node);
+}
+
+QVariantMap ShellDeriveLogic::removeEmptyGroupIn(const QVariant &treeValue,
+                                                 const QString &nid) const {
+    QVariantMap tree = mapOf(cloneDeep(treeValue));
+    QVector<int> path;
+    if (!findTreePath(tree, nid, path))
+        return QVariantMap{{QStringLiteral("hasTree"), !tree.isEmpty()},
+                           {QStringLiteral("tree"), tree}};
+    if (path.isEmpty())
+        return QVariantMap{{QStringLiteral("hasTree"), false},
+                           {QStringLiteral("tree"), QVariantMap{}}};
+    QVector<int> parentPath = path;
+    parentPath.removeLast();
+    QVariantMap parent = treeAtPath(tree, parentPath);
+    QVariantList children = listOf(parent.value(QStringLiteral("children")));
+    const int childIndex = path.last();
+    if (childIndex < 0 || childIndex >= children.size())
+        return QVariantMap{{QStringLiteral("hasTree"), true}, {QStringLiteral("tree"), tree}};
+    children.removeAt(childIndex);
+    if (parent.contains(QStringLiteral("sizes"))) {
+        QVariantList sizes = listOf(parent.value(QStringLiteral("sizes")));
+        if (childIndex < sizes.size()) sizes.removeAt(childIndex);
+        parent.insert(QStringLiteral("sizes"), sizes);
+    }
+    parent.insert(QStringLiteral("children"), children);
+    tree = replaceTreeAt(tree, parentPath, parent);
+    if (children.isEmpty())
+        return QVariantMap{{QStringLiteral("hasTree"), false},
+                           {QStringLiteral("tree"), QVariantMap{}}};
+    if (children.size() != 1)
+        return QVariantMap{{QStringLiteral("hasTree"), true}, {QStringLiteral("tree"), tree}};
+    const QVariantMap only = mapOf(children.at(0));
+    if (parentPath.isEmpty())
+        return QVariantMap{{QStringLiteral("hasTree"), true}, {QStringLiteral("tree"), only}};
+    QVector<int> grandPath = parentPath;
+    grandPath.removeLast();
+    QVariantMap grand = treeAtPath(tree, grandPath);
+    QVariantList grandChildren = listOf(grand.value(QStringLiteral("children")));
+    grandChildren[parentPath.last()] = only;
+    grand.insert(QStringLiteral("children"), grandChildren);
+    tree = replaceTreeAt(tree, grandPath, grand);
+    return QVariantMap{{QStringLiteral("hasTree"), true}, {QStringLiteral("tree"), tree}};
+}

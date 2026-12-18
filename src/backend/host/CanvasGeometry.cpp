@@ -51,13 +51,7 @@ QStringList sheetIdsOf(const QVariantMap &node) {
 }
 
 QVariantMap rootOf(QObject *canvas) {
-    if (!canvas) return {};
-    const QVariant raw = canvas->property("root");
-    static int dbg = 0;
-    if (dbg++ < 12)
-        qWarning() << "CG rootOf" << canvas->metaObject()->className() << raw.metaType().name()
-                   << raw << "normalized" << normalized(raw).toMap().size();
-    return mapOf(raw);
+    return canvas ? mapOf(canvas->property("root")) : QVariantMap{};
 }
 
 QVariantMap sizeOverridesOf(QObject *canvas) {
@@ -277,9 +271,6 @@ CanvasGeometry::CanvasGeometry(QObject *parent) : QObject(parent) {}
 qreal CanvasGeometry::snap(QObject *canvas, qreal value) const { return snapValue(canvas, value); }
 
 QVariantMap CanvasGeometry::buildFlat(QObject *canvas) const {
-    qWarning() << "CG buildFlat raw root"
-               << (canvas ? canvas->property("root").metaType().name() : "nocanvas")
-               << (canvas ? canvas->property("root") : QVariant());
     QVariantList nodes;
     QVariantList seps;
     const QVariantMap root = rootOf(canvas);

@@ -1538,10 +1538,7 @@ QtObject {
             layout = { type: "tabs", nid: newNid(), sheets: [id], active: 0 }
             setActive(layout.nid, 0)
         } else {
-            mutateTree(function(t) {
-                let node = nodeByNidIn(t, nodeNid)
-                node.sheets.push(id)
-            })
+            layout = ShellDeriveLogic.appendSheet(layout, nodeNid, id)
             setActive(nodeNid, nodeByNid(nodeNid).sheets.length - 1)
         }
         updateCounts()
@@ -1570,9 +1567,7 @@ QtObject {
             layout = { type: "tabs", nid: newNid(), sheets: [id], active: 0 }
             setActive(layout.nid, 0)
         } else {
-            mutateTree(function(t) {
-                nodeByNidIn(t, activeNodeNid).sheets.push(id)
-            })
+            layout = ShellDeriveLogic.appendSheet(layout, activeNodeNid, id)
             setActive(activeNodeNid, nodeByNid(activeNodeNid).sheets.length - 1)
         }
         updateCounts()
@@ -1659,9 +1654,7 @@ QtObject {
             layout = { type: "tabs", nid: newNid(), sheets: [id], active: 0 }
             setActive(layout.nid, 0)
         } else {
-            mutateTree(function(t) {
-                nodeByNidIn(t, targetNid).sheets.push(id)
-            })
+            layout = ShellDeriveLogic.appendSheet(layout, targetNid, id)
             setActive(targetNid, nodeByNid(targetNid).sheets.length - 1)
         }
         updateCounts()
@@ -1692,9 +1685,7 @@ QtObject {
         addSheetDescriptor(cid, id, kind, title)
         let nn = splitNode(nid, side)
         if (nn) {
-            mutateTree(function(t) {
-                nodeByNidIn(t, nn).sheets.push(id)
-            })
+            layout = ShellDeriveLogic.appendSheet(layout, nn, id)
             setActive(nn, 0)
         }
         updateCounts()
@@ -1790,40 +1781,29 @@ QtObject {
         if (!id) {
             if (target) {
                 // 无页签可搬：撤掉刚插的空组
-                mutateTree(function(t) {
-                    return removeEmptyGroupIn(t, target)
-                })
+                const pruned = ShellDeriveLogic.removeEmptyGroupIn(layout, target)
+                layout = pruned.hasTree ? pruned.tree : null
             }
             return
         }
         if (target) {
-            mutateTree(function(t) {
-                nodeByNidIn(t, target).sheets.push(id)
-            })
+            layout = ShellDeriveLogic.appendSheet(layout, target, id)
             setActive(target, 0)
         } else if (spec.mode === "bar") {
             let idx = spec.index
             if (spec.nid === fromNid && idx > fromIdx)
                 idx--
-            mutateTree(function(t) {
-                let node = nodeByNidIn(t, spec.nid)
-                idx = Math.max(0, Math.min(idx, node.sheets.length))
-                node.sheets.splice(idx, 0, id)
-            })
+            idx = Math.max(0, Math.min(idx, nodeByNid(spec.nid).sheets.length))
+            layout = ShellDeriveLogic.insertSheetAt(layout, spec.nid, idx, id)
             setActive(spec.nid, idx)
         } else if (spec.mode === "center") {
             if (spec.nid === fromNid) {
                 // 落回源组中央：按原下标放回原位（组尾跳变是误拖感的主要来源）
-                mutateTree(function(t) {
-                    let node = nodeByNidIn(t, spec.nid)
-                    let back = Math.max(0, Math.min(fromIdx, node.sheets.length))
-                    node.sheets.splice(back, 0, id)
-                })
+                const back = Math.max(0, Math.min(fromIdx, nodeByNid(spec.nid).sheets.length))
+                layout = ShellDeriveLogic.insertSheetAt(layout, spec.nid, back, id)
                 setActive(spec.nid, fromIdx)
             } else {
-                mutateTree(function(t) {
-                    nodeByNidIn(t, spec.nid).sheets.push(id)
-                })
+                layout = ShellDeriveLogic.appendSheet(layout, spec.nid, id)
                 setActive(spec.nid, nodeByNid(spec.nid).sheets.length - 1)
             }
         }

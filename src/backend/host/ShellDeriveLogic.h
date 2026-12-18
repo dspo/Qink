@@ -65,6 +65,12 @@ public:
     Q_INVOKABLE QVariantMap takeTabIn(const QVariant &tree, const QString &nid, int idx,
                                       int activeIndex) const;
 
+    Q_INVOKABLE QVariantMap appendSheet(const QVariant &tree, const QString &nid,
+                                        const QString &sheetId) const;
+    Q_INVOKABLE QVariantMap insertSheetAt(const QVariant &tree, const QString &nid, int index,
+                                          const QString &sheetId) const;
+    Q_INVOKABLE QVariantMap removeEmptyGroupIn(const QVariant &tree, const QString &nid) const;
+
 private:
     QJSEngine *engine() const;
     QVariantMap treeFor(const QString &cid, const QString &activeContainerId,
