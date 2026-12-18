@@ -85,7 +85,31 @@ public:
     Q_INVOKABLE void dispatchFrameworkEvent(const QVariant &ev,
                                             const QVariant &channelSourceMap) const;
 
+    Q_INVOKABLE QVariantMap locateNode(const QVariant &tree, const QString &nid) const;
+    Q_INVOKABLE QVariant cloneTree(const QVariant &tree) const;
+
+    Q_INVOKABLE QVariantMap normalizeDescriptor(const QVariant &descriptor,
+                                                const QString &id) const;
+    Q_INVOKABLE QVariantMap synthesizeDescriptor(const QString &id,
+                                                 const QString &fallbackTitle) const;
+    Q_INVOKABLE QVariantMap descriptorFor(const QVariant &layouts, const QVariant &sheetContainer,
+                                          const QString &id) const;
+    Q_INVOKABLE QVariantMap addSheetDescriptor(const QVariant &layouts, const QString &cid,
+                                               const QString &id, const QString &kind,
+                                               const QString &title, const QVariant &params) const;
+    Q_INVOKABLE QVariantMap setDescriptorTitle(const QVariant &layouts, const QString &cid,
+                                               const QString &id, const QString &title) const;
+    Q_INVOKABLE QVariantMap patchSheetParams(const QVariant &layouts, const QString &cid,
+                                             const QString &id, const QVariant &patch) const;
+    Q_INVOKABLE QVariantList planRegisterSheets(const QVariant &layout,
+                                                const QVariant &entry) const;
+
 private:
+    QVariantMap surfaceSpec(const QString &kind) const;
+    QString restoreForKind(const QString &kind) const;
+    QString kindBase(const QString &kind, const QString &fallbackPrefix) const;
+    QString kindGlyph(const QString &kind) const;
+    QString defaultTitle(const QString &base, const QString &id) const;
     QJSEngine *engine() const;
     QVariantMap treeFor(const QString &cid, const QString &activeContainerId,
                         const QVariantMap &activeLayout, const QVariant &layouts) const;

@@ -2,6 +2,7 @@
 
 #include <qqml.h>
 
+#include <QCoreApplication>
 #include <QJSEngine>
 #include <QQmlEngine>
 #include <algorithm>
@@ -844,4 +845,216 @@ void ShellDeriveLogic::dispatchFrameworkEvent(const QVariant &ev,
     if (QObject *notifier = singleton("HostNotifier"))
         QMetaObject::invokeMethod(notifier, "onFrameworkEvent", Qt::DirectConnection,
                                   Q_ARG(QVariantMap, event));
+}
+
+QVariantMap ShellDeriveLogic::surfaceSpec(const QString &kind) const {
+    QQmlEngine *qml = qmlEngine(this);
+    if (!qml) return {};
+    const int tid = qmlTypeId("Steer", 1, 0, "AppRegistry");
+    if (tid < 0) return {};
+    QObject *registry = qml->singletonInstance<QObject *>(tid);
+    if (!registry) return {};
+    QVariantMap spec;
+    if (!QMetaObject::invokeMethod(registry, "surfaceSpec", Qt::DirectConnection,
+                                   Q_RETURN_ARG(QVariantMap, spec), Q_ARG(QString, kind)))
+        return {};
+    return spec;
+}
+
+QString ShellDeriveLogic::restoreForKind(const QString &kind) const {
+    const QString restore = surfaceSpec(kind).value(QStringLiteral("restore")).toString();
+    return restore.isEmpty() ? QStringLiteral("manual") : restore;
+}
+
+QString ShellDeriveLogic::kindBase(const QString &kind, const QString &fallbackPrefix) const {
+    const QVariantMap spec = surfaceSpec(kind);
+    if (!spec.contains(QStringLiteral("title")) && !spec.contains(QStringLiteral("glyph")))
+        return fallbackPrefix;
+    return spec.contains(QStringLiteral("title")) ? spec.value(QStringLiteral("title")).toString()
+                                                  : kind;
+}
+
+QString ShellDeriveLogic::kindGlyph(const QString &kind) const {
+    const QVariantMap spec = surfaceSpec(kind);
+    if (!spec.contains(QStringLiteral("title")) && !spec.contains(QStringLiteral("glyph")))
+        return QStringLiteral("file");
+    return spec.contains(QStringLiteral("glyph")) ? spec.value(QStringLiteral("glyph")).toString()
+                                                  : QStringLiteral("file");
+}
+
+QString ShellDeriveLogic::defaultTitle(const QString &base, const QString &id) const {
+    const QString suffix = id.size() <= 8 ? id : id.right(8);
+    return QCoreApplication::translate("ShellStore", "%1 · %2").arg(base, suffix);
+}
+
+QVariantMap ShellDeriveLogic::locateNode(const QVariant &tree, const QString &nid) const {
+    const QVariantMap root = mapOf(tree);
+    QVector<int> path;
+    if (!findTreePath(root, nid, path)) return QVariantMap{{QStringLiteral("found"), false}};
+    return QVariantMap{{QStringLiteral("found"), true},
+                       {QStringLiteral("node"), treeAtPath(root, path)}};
+}
+
+QVariant ShellDeriveLogic::cloneTree(const QVariant &tree) const { return cloneDeep(tree); }
+
+QVariantMap ShellDeriveLogic::normalizeDescriptor(const QVariant &descriptor,
+                                                  const QString &id) const {
+    const QVariantMap d = mapOf(descriptor);
+    const QString prefix = id.section(QLatin1Char(':'), 0, 0);
+    const QString kind = truthy(d.value(QStringLiteral("kind")))
+                             ? d.value(QStringLiteral("kind")).toString()
+                             : prefix;
+    const QString restoreRaw = d.value(QStringLiteral("restore")).toString();
+    const bool legal = restoreRaw == QLatin1String("auto") ||
+                       restoreRaw == QLatin1String("manual") ||
+                       restoreRaw == QLatin1String("never");
+    const QString base = kindBase(kind, prefix);
+    const QVariant titleRaw = d.value(QStringLiteral("titleCache"));
+    const QString titleCache = truthy(titleRaw) ? titleRaw.toString() : defaultTitle(base, id);
+    const QVariantMap params = d.contains(QStringLiteral("params"))
+                                   ? mapOf(d.value(QStringLiteral("params")))
+                                   : QVariantMap{};
+    return QVariantMap{{QStringLiteral("kind"), kind},
+                       {QStringLiteral("restore"), legal ? restoreRaw : restoreForKind(kind)},
+                       {QStringLiteral("titleCache"), titleCache},
+                       {QStringLiteral("params"), params}};
+}
+
+QVariantMap ShellDeriveLogic::synthesizeDescriptor(const QString &id,
+                                                   const QString &fallbackTitle) const {
+    const QString prefix = id.section(QLatin1Char(':'), 0, 0);
+    const QString base = kindBase(prefix, prefix);
+    const QString title = fallbackTitle.isEmpty() ? defaultTitle(base, id) : fallbackTitle;
+    return QVariantMap{{QStringLiteral("kind"), prefix},
+                       {QStringLiteral("restore"), restoreForKind(prefix)},
+                       {QStringLiteral("titleCache"), title},
+                       {QStringLiteral("params"), QVariantMap{}}};
+}
+
+QVariantMap ShellDeriveLogic::descriptorFor(const QVariant &layouts, const QVariant &sheetContainer,
+                                            const QString &id) const {
+    const QVariantMap containers = mapOf(sheetContainer);
+    if (!containers.contains(id) || containers.value(id).toString().isEmpty())
+        return QVariantMap{{QStringLiteral("found"), false}};
+    const QString cid = containers.value(id).toString();
+    const QVariantMap layoutMap = mapOf(layouts);
+    if (!layoutMap.contains(cid)) return QVariantMap{{QStringLiteral("found"), false}};
+    const QVariantMap entry = mapOf(layoutMap.value(cid));
+    if (!entry.contains(QStringLiteral("sheets")))
+        return QVariantMap{{QStringLiteral("found"), false}};
+    const QVariantMap sheets = mapOf(entry.value(QStringLiteral("sheets")));
+    if (!sheets.contains(id)) return QVariantMap{{QStringLiteral("found"), false}};
+    return QVariantMap{{QStringLiteral("found"), true},
+                       {QStringLiteral("descriptor"), mapOf(sheets.value(id))}};
+}
+
+QVariantMap ShellDeriveLogic::addSheetDescriptor(const QVariant &layouts, const QString &cid,
+                                                 const QString &id, const QString &kind,
+                                                 const QString &title,
+                                                 const QVariant &params) const {
+    QVariantMap l = mapOf(layouts);
+    QVariantMap entry = l.contains(cid) ? mapOf(l.value(cid)) : QVariantMap{};
+    QVariantMap sheets = entry.contains(QStringLiteral("sheets"))
+                             ? mapOf(entry.value(QStringLiteral("sheets")))
+                             : QVariantMap{};
+    const QVariantMap descriptor{
+        {QStringLiteral("kind"), kind},
+        {QStringLiteral("restore"), restoreForKind(kind)},
+        {QStringLiteral("titleCache"), title},
+        {QStringLiteral("params"),
+         params.isValid() && !params.isNull() ? mapOf(params) : QVariantMap{}}};
+    sheets.insert(id, descriptor);
+    entry.insert(QStringLiteral("sheets"), sheets);
+    l.insert(cid, entry);
+    return l;
+}
+
+QVariantMap ShellDeriveLogic::setDescriptorTitle(const QVariant &layouts, const QString &cid,
+                                                 const QString &id, const QString &title) const {
+    QVariantMap l = mapOf(layouts);
+    if (!cid.isEmpty() && l.contains(cid)) {
+        QVariantMap entry = mapOf(l.value(cid));
+        if (entry.contains(QStringLiteral("sheets"))) {
+            QVariantMap sheets = mapOf(entry.value(QStringLiteral("sheets")));
+            if (sheets.contains(id)) {
+                QVariantMap descriptor = mapOf(sheets.value(id));
+                if (!descriptor.contains(QStringLiteral("titleCache")) ||
+                    descriptor.value(QStringLiteral("titleCache")).toString() != title) {
+                    descriptor.insert(QStringLiteral("titleCache"), title);
+                    sheets.insert(id, descriptor);
+                    entry.insert(QStringLiteral("sheets"), sheets);
+                    l.insert(cid, entry);
+                    return QVariantMap{{QStringLiteral("changed"), true},
+                                       {QStringLiteral("layouts"), l}};
+                }
+            }
+        }
+    }
+    return QVariantMap{{QStringLiteral("changed"), false},
+                       {QStringLiteral("layouts"), mapOf(layouts)}};
+}
+
+QVariantMap ShellDeriveLogic::patchSheetParams(const QVariant &layouts, const QString &cid,
+                                               const QString &id, const QVariant &patch) const {
+    QVariantMap l = mapOf(layouts);
+    if (!cid.isEmpty() && l.contains(cid)) {
+        QVariantMap entry = mapOf(l.value(cid));
+        if (entry.contains(QStringLiteral("sheets"))) {
+            QVariantMap sheets = mapOf(entry.value(QStringLiteral("sheets")));
+            if (sheets.contains(id)) {
+                QVariantMap descriptor = mapOf(sheets.value(id));
+                QVariantMap params = mapOf(descriptor.value(QStringLiteral("params")));
+                const QVariantMap patchMap = mapOf(patch);
+                for (auto it = patchMap.constBegin(); it != patchMap.constEnd(); ++it)
+                    params.insert(it.key(), it.value());
+                descriptor.insert(QStringLiteral("params"), params);
+                sheets.insert(id, descriptor);
+                entry.insert(QStringLiteral("sheets"), sheets);
+                l.insert(cid, entry);
+                return QVariantMap{{QStringLiteral("changed"), true},
+                                   {QStringLiteral("layouts"), l}};
+            }
+        }
+    }
+    return QVariantMap{{QStringLiteral("changed"), false},
+                       {QStringLiteral("layouts"), mapOf(layouts)}};
+}
+
+QVariantList ShellDeriveLogic::planRegisterSheets(const QVariant &layout,
+                                                  const QVariant &entryValue) const {
+    const QVariantMap entry = mapOf(entryValue);
+    const QVariantMap descriptors = entry.contains(QStringLiteral("sheets"))
+                                        ? mapOf(entry.value(QStringLiteral("sheets")))
+                                        : QVariantMap{};
+    QVariantList plan;
+    const auto visit = [&](const auto &self, const QVariantMap &node) -> void {
+        if (node.isEmpty()) return;
+        if (node.value(QStringLiteral("type")).toString() == QLatin1String("tabs")) {
+            for (const QVariant &sheet : listOf(node.value(QStringLiteral("sheets")))) {
+                const QString id = sheet.toString();
+                const QVariantMap descriptor = descriptors.contains(id)
+                                                   ? mapOf(descriptors.value(id))
+                                                   : synthesizeDescriptor(id, QString());
+                const QString kind = descriptor.value(QStringLiteral("kind")).toString();
+                const QString glyph = kindGlyph(kind);
+                const QVariantMap spec = surfaceSpec(kind);
+                QString hosting = spec.value(QStringLiteral("hosting")).toString();
+                if (hosting.isEmpty()) hosting = QStringLiteral("qml");
+                const bool gated = descriptor.value(QStringLiteral("restore")).toString() ==
+                                       QLatin1String("manual") &&
+                                   hosting != QLatin1String("qml");
+                plan.append(QVariantMap{
+                    {QStringLiteral("id"), id},
+                    {QStringLiteral("kind"), kind},
+                    {QStringLiteral("title"), descriptor.value(QStringLiteral("titleCache"))},
+                    {QStringLiteral("glyph"), glyph},
+                    {QStringLiteral("gated"), gated}});
+            }
+            return;
+        }
+        for (const QVariant &child : listOf(node.value(QStringLiteral("children"))))
+            self(self, mapOf(child));
+    };
+    visit(visit, mapOf(layout));
+    return plan;
 }
