@@ -1166,26 +1166,8 @@ QtObject {
     // sheet 是否在活动画布上处于显示位置（活动容器 + 非空画布 + 缩放组 + 所在
     // tabs 组的活页签）：与 SheetHost 投影 place===0 同口径
     function sheetShownInActiveCanvas(sheetId) {
-        if ((sheetContainer[sheetId] || "") !== activeContainerId)
-            return false
-        const viewRoot = zoomedNid !== "" ? (nodeByNid(zoomedNid) || layout) : layout
-        if (!viewRoot)
-            return false
-        let shown = false
-        function walk(node) {
-            if (!node || shown)
-                return
-            if (node.type === "tabs") {
-                const idx = node.sheets.indexOf(sheetId)
-                if (idx >= 0 && idx === activeFor(node.nid))
-                    shown = true
-                return
-            }
-            for (let i = 0; i < node.children.length; i++)
-                walk(node.children[i])
-        }
-        walk(viewRoot)
-        return shown
+        return ShellDeriveLogic.sheetShownInActiveCanvas(sheetId, sheetContainer, activeContainerId,
+                                                        zoomedNid, layout, activeMap)
     }
 
     // 「可见 + 活跃」：sheet 在活动画布可见且主窗口活跃（与 WebAppSheet
@@ -1201,17 +1183,8 @@ QtObject {
     // 容器仍计入。0 清除；>99 由平台层显示「99+」（DockBadge.setCount）。清除沿用
     // AttentionRegistry（attentionCleared / 来源关闭 / 对账 dropSheet），不另立已读状态。
     function attentionBadgeCount() {
-        const list = AttentionRegistry.entriesList()
-        let n = 0
-        for (let i = 0; i < list.length; i++) {
-            const e = list[i]
-            const sid = String(e.sheetId || "")
-            if (sid === "")
-                continue
-            if (!sheetAttentionVisibleActive(sid))
-                n++
-        }
-        return n
+        return ShellDeriveLogic.attentionBadgeCount(AttentionRegistry.entriesList(), windowActive,
+            sheetContainer, activeContainerId, zoomedNid, layout, activeMap)
     }
 
     function updateAttentionBadge() {

@@ -39,6 +39,15 @@ public:
                                                 const QVariant &activeLayout,
                                                 const QVariant &layouts,
                                                 const QJSValue &statusFor) const;
+    Q_INVOKABLE bool sheetShownInActiveCanvas(const QString &sheetId,
+                                              const QVariant &sheetContainer,
+                                              const QString &activeContainerId,
+                                              const QString &zoomedNid, const QVariant &layout,
+                                              const QVariant &activeMap) const;
+    Q_INVOKABLE int attentionBadgeCount(const QVariant &entries, bool windowActive,
+                                        const QVariant &sheetContainer,
+                                        const QString &activeContainerId, const QString &zoomedNid,
+                                        const QVariant &layout, const QVariant &activeMap) const;
 
 private:
     QJSEngine *engine() const;

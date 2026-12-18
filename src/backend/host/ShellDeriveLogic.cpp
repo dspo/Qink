@@ -235,3 +235,73 @@ QVariantMap ShellDeriveLogic::computeStatusCounts(const QVariantList &containers
     }
     return QVariantMap{{QStringLiteral("rows"), rows}};
 }
+
+bool ShellDeriveLogic::sheetShownInActiveCanvas(const QString &sheetId,
+                                                const QVariant &sheetContainer,
+                                                const QString &activeContainerId,
+                                                const QString &zoomedNid, const QVariant &layout,
+                                                const QVariant &activeMap) const {
+    const QVariantMap containers = mapOf(sheetContainer);
+    const QString ownCid =
+        truthy(containers.value(sheetId)) ? containers.value(sheetId).toString() : QString();
+    if (ownCid != activeContainerId) return false;
+    const QVariantMap root = mapOf(layout);
+    if (root.isEmpty()) return false;
+    QVariantMap viewRoot = root;
+    if (!zoomedNid.isEmpty()) {
+        const auto findNode = [&](const auto &self, const QVariantMap &node) -> QVariantMap {
+            if (node.isEmpty()) return {};
+            if (node.value(QStringLiteral("nid")).toString() == zoomedNid) return node;
+            for (const QVariant &child : listOf(node.value(QStringLiteral("children")))) {
+                const QVariantMap hit = self(self, mapOf(child));
+                if (!hit.isEmpty()) return hit;
+            }
+            return {};
+        };
+        const QVariantMap zoomed = findNode(findNode, root);
+        if (!zoomed.isEmpty()) viewRoot = zoomed;
+    }
+    const QVariantMap active = mapOf(activeMap);
+    bool shown = false;
+    const auto walk = [&](const auto &self, const QVariantMap &node) -> void {
+        if (node.isEmpty() || shown) return;
+        if (node.value(QStringLiteral("type")).toString() == QLatin1String("tabs")) {
+            const QString nid = node.value(QStringLiteral("nid")).toString();
+            const QVariantList sheets = listOf(node.value(QStringLiteral("sheets")));
+            int idx = -1;
+            for (qsizetype i = 0; i < sheets.size(); ++i) {
+                if (sheets.at(i).toString() == sheetId) {
+                    idx = static_cast<int>(i);
+                    break;
+                }
+            }
+            const int activeIdx = active.contains(nid) ? active.value(nid).toInt() : 0;
+            if (idx >= 0 && idx == activeIdx) shown = true;
+            return;
+        }
+        for (const QVariant &child : listOf(node.value(QStringLiteral("children"))))
+            self(self, mapOf(child));
+    };
+    walk(walk, viewRoot);
+    return shown;
+}
+
+int ShellDeriveLogic::attentionBadgeCount(const QVariant &entries, bool windowActive,
+                                          const QVariant &sheetContainer,
+                                          const QString &activeContainerId,
+                                          const QString &zoomedNid, const QVariant &layout,
+                                          const QVariant &activeMap) const {
+    int count = 0;
+    for (const QVariant &entry : listOf(entries)) {
+        const QVariantMap e = mapOf(entry);
+        const QString sid = truthy(e.value(QStringLiteral("sheetId")))
+                                ? e.value(QStringLiteral("sheetId")).toString()
+                                : QString();
+        if (sid.isEmpty()) continue;
+        const bool visibleActive =
+            windowActive && sheetShownInActiveCanvas(sid, sheetContainer, activeContainerId,
+                                                     zoomedNid, layout, activeMap);
+        if (!visibleActive) ++count;
+    }
+    return count;
+}
