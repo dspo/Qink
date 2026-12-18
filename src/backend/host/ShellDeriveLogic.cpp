@@ -4,6 +4,7 @@
 
 #include <QCoreApplication>
 #include <QJSEngine>
+#include <QJSValueIterator>
 #include <QQmlEngine>
 #include <QSet>
 #include <algorithm>
@@ -1378,4 +1379,55 @@ QVariantMap ShellDeriveLogic::liftGateMap(const QVariant &gates, const QString &
     QVariantMap next = current;
     next.remove(id);
     return QVariantMap{{QStringLiteral("changed"), true}, {QStringLiteral("gates"), next}};
+}
+
+QVariantMap ShellDeriveLogic::sheetKindMeta(const QString &kind) const {
+    return QVariantMap{{QStringLiteral("base"), kindBase(kind, kind)},
+                       {QStringLiteral("glyph"), kindGlyph(kind)}};
+}
+
+QString ShellDeriveLogic::nextSheetId(const QJSValue &sheetHandles, const QString &kind,
+                                      const QString &cid) const {
+    int count = 0;
+    const QString prefix = QLatin1Char(':') + cid + QLatin1Char('-');
+    if (sheetHandles.isObject()) {
+        QJSValueIterator it(sheetHandles);
+        while (it.hasNext()) {
+            it.next();
+            const QJSValue handle = it.value();
+            const QString handleKind = handle.property(QStringLiteral("kind")).toString();
+            if (handleKind == kind && it.name().indexOf(prefix) > 0) ++count;
+        }
+    }
+    const auto candidate = [&kind, &cid](int n) {
+        return kind + QLatin1Char(':') + cid + QLatin1Char('-') + QString::number(n);
+    };
+    QString id = candidate(count + 1);
+    while (sheetHandles.isObject()) {
+        const QJSValue existing = sheetHandles.property(id);
+        if (existing.isUndefined() || existing.isNull() ||
+            (!existing.isObject() && !existing.toBool()))
+            break;
+        ++count;
+        id = candidate(count + 1);
+    }
+    return id;
+}
+
+int ShellDeriveLogic::countSheetsInContainer(const QJSValue &sheetHandles,
+                                             const QJSValue &sheetContainer, const QString &kind,
+                                             const QString &cid) const {
+    if (!sheetHandles.isObject() || !sheetContainer.isObject()) return 0;
+    int count = 0;
+    QJSValueIterator it(sheetHandles);
+    while (it.hasNext()) {
+        it.next();
+        const QString id = it.name();
+        const QJSValue handle = it.value();
+        const QString handleKind = handle.property(QStringLiteral("kind")).toString();
+        if (handleKind != kind) continue;
+        const QString container = sheetContainer.property(id).toString();
+        if (container == cid) ++count;
+    }
+    return count;
 }

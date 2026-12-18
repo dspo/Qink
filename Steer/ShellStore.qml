@@ -1240,53 +1240,31 @@ QtObject {
     // 打开，不让一个铸 id 的 TypeError 把实例化整条路打崩。其余 kind 沿用
     //「kind:容器-序号」（容器 id 现为持久 id，sheet id 随之稳定）
     function castSheetId(kind, cid) {
-        if (kind === "session") {
-            const process = SidecarPlugin.instance(String(AppRegistry.surfaceSpec(kind).appId || ""))
-            if (process !== null)
-                return "session:" + process.mintAddress()
-            console.warn("SheetStore.castSheetId：插件给不出进程句柄，会话地址退回时间戳——", SidecarPlugin.lastError)
-            return "session:" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6)
-        }
-        let n = 0
-        let ids = Object.keys(sheetHandles)
-        for (let i = 0; i < ids.length; i++) {
-            let e = sheetHandles[ids[i]]
-            if (e.kind === kind && ids[i].indexOf(":" + cid + "-") > 0)
-                n++
-        }
-        // 计数+1 在「关过中间页签」后会撞上现存 id（ensureSheet 幂等跳过 →
-        // 新请求落到旧页签、正在看的页被导航走）。递增探到空位为止：
-        // 每请求必铸新页签（issue_3 的每链接新页签语义依赖这条）
-        let id = kind + ":" + cid + "-" + (n + 1)
-        while (sheetHandles[id]) {
-            n++
-            id = kind + ":" + cid + "-" + (n + 1)
-        }
-        return id
+        if (kind !== "session")
+            return ShellDeriveLogic.nextSheetId(sheetHandles, String(kind), String(cid))
+        const process = SidecarPlugin.instance(String(AppRegistry.surfaceSpec(kind).appId || ""))
+        if (process !== null)
+            return "session:" + process.mintAddress()
+        console.warn("SheetStore.castSheetId：插件给不出进程句柄，会话地址退回时间戳——", SidecarPlugin.lastError)
+        return "session:" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6)
     }
 
     // kind 在容器内的现有 sheet 数（铸标题用；session 的 id 不带容器号，按归属表数）
     function kindCountInContainer(kind, cid) {
-        let n = 0
-        let ids = Object.keys(sheetHandles)
-        for (let i = 0; i < ids.length; i++) {
-            let e = sheetHandles[ids[i]]
-            if (e.kind === kind && sheetContainer[ids[i]] === cid)
-                n++
-        }
-        return n
+        return ShellDeriveLogic.countSheetsInContainer(sheetHandles, sheetContainer,
+                                                        String(kind), String(cid))
     }
 
     // 页面实例化：kind → 新 sheet 追加到目标 tabs 节点并显示（每次按下都新建
     // 实例）。extraParams 作描述符 params 种子（终端的 shell 覆盖等）；返回新
     // sheet id（菜单与自检的探针落点）
     function instantiate(kind, nodeNid, extraParams) {
-        let cid = activeContainerId
-        let spec = kindSpecs[kind] || { base: kind, glyph: "file" }
-        let id = castSheetId(kind, cid)
-        let n = kindCountInContainer(kind, cid)
-        let title = qsTr("%1 %2").arg(spec.base, String(n + 1))
-        ensureSheet(id, kind, title, spec.glyph, cid)
+        const cid = activeContainerId
+        const meta = ShellDeriveLogic.sheetKindMeta(kind)
+        const id = castSheetId(kind, cid)
+        const n = kindCountInContainer(kind, cid)
+        const title = qsTr("%1 %2").arg(meta.base, String(n + 1))
+        ensureSheet(id, kind, title, meta.glyph, cid)
         addSheetDescriptor(cid, id, kind, title, extraParams || {})
 
         const placed = ShellDeriveLogic.appendSheetOrRoot(layout, nodeNid, id,
@@ -1305,12 +1283,12 @@ QtObject {
     function openBrowserWithUrl(url) {
         if (activeContainerId === "")
             return ""
-        let cid = activeContainerId
-        let spec = kindSpecs.web || { base: "web", glyph: "file" }
-        let id = castSheetId("web", cid)
-        let n = kindCountInContainer("web", cid)
-        let title = qsTr("%1 %2").arg(spec.base, String(n + 1))
-        ensureSheet(id, "web", title, spec.glyph, cid)
+        const cid = activeContainerId
+        const meta = ShellDeriveLogic.sheetKindMeta("web")
+        const id = castSheetId("web", cid)
+        const n = kindCountInContainer("web", cid)
+        const title = qsTr("%1 %2").arg(meta.base, String(n + 1))
+        ensureSheet(id, "web", title, meta.glyph, cid)
         addSheetDescriptor(cid, id, "web", title)
         updateSheetParams(id, { url: String(url) })
 
@@ -1343,7 +1321,7 @@ QtObject {
         if (!subsessionSegmentOk(captainId) || !subsessionSegmentOk(runId))
             return ""
         const id = "subsession:" + String(captainId) + "/" + String(runId)
-        const spec = kindSpecs.subsession || { base: "subsession", glyph: "file" }
+        const meta = ShellDeriveLogic.sheetKindMeta("subsession")
         const caption = String(title === undefined || title === null ? "" : title)
 
         // 已有页签：激活它（必要时先开它所在容器），不新建
@@ -1374,8 +1352,8 @@ QtObject {
         if (targetNid === "" || !nodeByNid(targetNid))
             targetNid = activeNodeNid
 
-        const initialTitle = caption !== "" ? caption : spec.base
-        ensureSheet(id, "subsession", initialTitle, spec.glyph, cid)
+        const initialTitle = caption !== "" ? caption : meta.base
+        ensureSheet(id, "subsession", initialTitle, meta.glyph, cid)
         // params 带两段 id：restore never 使它们不落盘，但运行期内存里仍在（B3 的
         // 只读形态可直接读 seed.captainId/runId）；权威仍是 id 本身
         addSheetDescriptor(cid, id, "subsession", initialTitle,
@@ -1400,12 +1378,12 @@ QtObject {
 
     // 页签右键「向右拆分」：新 split 组实例化 Web 浏览器
     function splitWithNew(nid, side, kind) {
-        let cid = activeContainerId
-        let spec = kindSpecs[kind] || { base: kind, glyph: "file" }
-        let id = castSheetId(kind, cid)
-        let n = kindCountInContainer(kind, cid)
-        let title = qsTr("%1 %2").arg(spec.base, String(n + 1))
-        ensureSheet(id, kind, title, spec.glyph, cid)
+        const cid = activeContainerId
+        const meta = ShellDeriveLogic.sheetKindMeta(kind)
+        const id = castSheetId(kind, cid)
+        const n = kindCountInContainer(kind, cid)
+        const title = qsTr("%1 %2").arg(meta.base, String(n + 1))
+        ensureSheet(id, kind, title, meta.glyph, cid)
         addSheetDescriptor(cid, id, kind, title)
         let nn = splitNode(nid, side)
         if (nn) {
@@ -1443,11 +1421,11 @@ QtObject {
             return
         let cid = rec.id
 
-        let spec = kindSpecs[kind] || { base: kind, glyph: "file" }
-        let sid = sheetIdOverride || (kind === "session"
+        const meta = ShellDeriveLogic.sheetKindMeta(kind)
+        const sid = sheetIdOverride || (kind === "session"
             ? castSheetId(kind, cid)
             : kind + ":" + cid + "-1")
-        ensureSheet(sid, kind, spec.base, spec.glyph, cid)
+        ensureSheet(sid, kind, meta.base, meta.glyph, cid)
 
         containersModel.append({
             id: cid, projectId: pid, name: "", title: "",

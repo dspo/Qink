@@ -141,6 +141,13 @@ public:
                                                const QJSValue &newNid) const;
     Q_INVOKABLE QVariantMap liftGateMap(const QVariant &gates, const QString &id) const;
 
+    Q_INVOKABLE QVariantMap sheetKindMeta(const QString &kind) const;
+    Q_INVOKABLE QString nextSheetId(const QJSValue &sheetHandles, const QString &kind,
+                                    const QString &cid) const;
+    Q_INVOKABLE int countSheetsInContainer(const QJSValue &sheetHandles,
+                                           const QJSValue &sheetContainer, const QString &kind,
+                                           const QString &cid) const;
+
 private:
     QVariantMap surfaceSpec(const QString &kind) const;
     QString restoreForKind(const QString &kind) const;
