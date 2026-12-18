@@ -1214,3 +1214,76 @@ QVariantMap ShellDeriveLogic::planActivityTouch(const QString &cid, qreal lastAc
                        {QStringLiteral("touchAt"), nextTouch},
                        {QStringLiteral("stamp"), nextStamp}};
 }
+
+QVariantMap ShellDeriveLogic::archiveRow(const QString &cid, const QVariant &container,
+                                         qreal now) const {
+    const QVariantMap c = mapOf(container);
+    return QVariantMap{
+        {QStringLiteral("id"), cid},
+        {QStringLiteral("projectId"), c.value(QStringLiteral("projectId")).toString()},
+        {QStringLiteral("name"), c.value(QStringLiteral("title")).toString()},
+        {QStringLiteral("title"), c.value(QStringLiteral("title")).toString()},
+        {QStringLiteral("cwd"), c.value(QStringLiteral("cwd")).toString()},
+        {QStringLiteral("updatedAt"), now},
+        {QStringLiteral("sheetCount"), c.value(QStringLiteral("sheetCount"))}};
+}
+
+QVariantMap ShellDeriveLogic::unarchivedContainerRow(const QString &cid,
+                                                     const QVariant &archivedRow, qreal now) const {
+    const bool hasRow = archivedRow.isValid() && !archivedRow.isNull();
+    const QVariantMap row = hasRow ? mapOf(archivedRow) : QVariantMap{};
+    const QString title = hasRow ? row.value(QStringLiteral("title")).toString() : QString();
+    return QVariantMap{
+        {QStringLiteral("id"), cid},
+        {QStringLiteral("projectId"),
+         hasRow ? row.value(QStringLiteral("projectId")).toString() : QString()},
+        {QStringLiteral("name"), title},
+        {QStringLiteral("title"), title},
+        {QStringLiteral("cwd"), hasRow ? row.value(QStringLiteral("cwd")).toString() : QString()},
+        {QStringLiteral("branch"), QString()},
+        {QStringLiteral("updatedAt"), now},
+        {QStringLiteral("sheetCount"),
+         hasRow ? row.value(QStringLiteral("sheetCount")) : QVariant(0)},
+        {QStringLiteral("panelsJson"), QStringLiteral("[]")},
+        {QStringLiteral("layoutActive"), 0},
+        {QStringLiteral("runningCount"), 0},
+        {QStringLiteral("waitingCount"), 0},
+        {QStringLiteral("unreadCount"), 0},
+        {QStringLiteral("errorCount"), 0},
+        {QStringLiteral("lastActiveAt"), 0}};
+}
+
+QVariantList ShellDeriveLogic::collectSheetsFor(const QVariant &layouts,
+                                                const QString &activeContainerId,
+                                                const QVariant &activeLayout,
+                                                const QVariantList &containerIds) const {
+    QVariantList uniq;
+    const QVariantMap active = mapOf(activeLayout);
+    const auto appendUnique = [&uniq](const QVariantList &ids) {
+        for (const QVariant &id : ids) {
+            const bool seen = std::ranges::any_of(
+                uniq, [&id](const QVariant &u) { return u.toString() == id.toString(); });
+            if (!seen) uniq.append(id.toString());
+        }
+    };
+    for (const QVariant &cv : containerIds) {
+        const QString cid = cv.toString();
+        appendUnique(collectSheets(treeFor(cid, activeContainerId, active, layouts)));
+    }
+    return uniq;
+}
+
+QVariantList ShellDeriveLogic::trimAttentionToastKeys(const QVariantList &keys,
+                                                      const QString &newKey, int max) const {
+    const bool present =
+        std::ranges::any_of(keys, [&newKey](const QVariant &k) { return k.toString() == newKey; });
+    if (present) return {};
+    QVariantList attentionKeys;
+    for (const QVariant &k : keys) {
+        if (k.toString().startsWith(QLatin1String("attention:"))) attentionKeys.append(k);
+    }
+    QVariantList trim;
+    int start = 0;
+    while (attentionKeys.size() - start >= max) trim.append(attentionKeys.at(start++));
+    return trim;
+}

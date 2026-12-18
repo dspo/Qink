@@ -227,15 +227,8 @@ QtObject {
             return
         if (ai >= 0)
             archivedModel.remove(ai)
-        if (containerIndexOf(cid) < 0) {
-            containersModel.append({
-                id: cid, projectId: row ? row.projectId : "", name: row ? row.title : "",
-                title: row ? row.title : "", cwd: row ? row.cwd : "", branch: "",
-                updatedAt: Date.now(), sheetCount: row ? row.sheetCount : 0,
-                panelsJson: "[]", layoutActive: 0,
-                runningCount: 0, waitingCount: 0, unreadCount: 0, errorCount: 0, lastActiveAt: 0
-            })
-        }
+        if (containerIndexOf(cid) < 0)
+            containersModel.append(ShellDeriveLogic.unarchivedContainerRow(cid, row, Date.now()))
         openContainer(cid)
         updateCounts()
     }
@@ -547,21 +540,22 @@ QtObject {
             return
         // 先落盘再摘内存：归档可逆，取消归档要原样回来，不能丢尾沿变更
         persistContainer(cid)
+        const plan = ShellDeriveLogic.planProjectRemoval(layouts, restoredGates,
+            sheetContainer, parkedOrder, [cid])
         let i = containerIndexOf(cid)
         if (i >= 0) {
             // 移入归档数据（可恢复；侧栏当前不渲染该分组）：摘活动行前先收下行数据
-            let c = containersModel.get(i)
+            const c = containersModel.get(i)
             if (archivedIndexOf(cid) < 0)
-                archivedModel.append({
-                    id: cid, projectId: c.projectId, name: c.title, title: c.title,
-                    cwd: c.cwd, updatedAt: Date.now(), sheetCount: c.sheetCount
-                })
+                archivedModel.append(ShellDeriveLogic.archiveRow(cid, c, Date.now()))
             containersModel.remove(i)
         }
-        parkedOrder = parkedOrder.filter(function(x) { return x !== cid })
-        let l = Object.assign({}, layouts)
-        delete l[cid]
-        layouts = l
+        parkedOrder = plan.parkedOrder
+        layouts = plan.layouts
+        // 门条目清算：容器已归档，其 sheet 的门没有未来（syncOpenSheets 摘
+        // body 时也会清门，这里先行显式摘掉；需先于切下一容器，保留其新挂门）
+        if (plan.gatesChanged)
+            restoredGates = plan.gates
         if (activeContainerId === cid) {
             activeContainerId = ""
             layout = null
@@ -573,18 +567,6 @@ QtObject {
                 Workspaces.setActiveContainer("")
         }
         updateCounts()
-        // 门条目清算：容器已归档，其 sheet 的门没有未来（syncOpenSheets 摘
-        // body 时也会清门，这里先行显式摘掉）
-        let gates = Object.assign({}, restoredGates)
-        let changed = false
-        for (let sid in gates) {
-            if (sheetContainer[sid] === cid) {
-                delete gates[sid]
-                changed = true
-            }
-        }
-        if (changed)
-            restoredGates = gates
     }
 
     // ---- 项目软删除（侧栏项目头右键「移除项目…」）----
@@ -610,18 +592,8 @@ QtObject {
         let p = projectsModel.get(pi)
         if (p.deleted === true)
             return
-        let cids = projectContainerIds(pid)
-        let ids = []
-        cids.forEach(function(cid) {
-            ids = ids.concat(collectSheetsOf(cid))
-        })
-        let seen = {}, uniq = []
-        ids.forEach(function(id) {
-            if (!seen[id]) {
-                seen[id] = true
-                uniq.push(id)
-            }
-        })
+        const cids = projectContainerIds(pid)
+        const uniq = ShellDeriveLogic.collectSheetsFor(layouts, activeContainerId, layout, cids)
         pendingProjectRemoval = {
             id: pid, name: p.name, path: p.path,
             containerIds: cids, sheetIds: uniq
@@ -672,10 +644,7 @@ QtObject {
             if (ci >= 0) {
                 const c = containersModel.get(ci)
                 if (archivedIndexOf(cid) < 0)
-                    archivedModel.append({
-                        id: cid, projectId: c.projectId, name: c.title, title: c.title,
-                        cwd: c.cwd, updatedAt: Date.now(), sheetCount: c.sheetCount
-                    })
+                    archivedModel.append(ShellDeriveLogic.archiveRow(cid, c, Date.now()))
                 containersModel.remove(ci)
             }
         }
@@ -996,16 +965,13 @@ QtObject {
     // attention toast 上限：新会话 toast 到来前若已满 3 条，先撤最旧的一条
     //（逐条不聚合；仅当新 key 尚未在场时修剪，同 key 替换不误删别的）
     function trimAttentionToastsForNew(key) {
-        if (hostToastIndex(key) >= 0)
-            return
-        const attentionKeys = []
-        for (let i = 0; i < hostToasts.count; i++) {
-            const k = String(hostToasts.get(i).key)
-            if (k.startsWith("attention:"))
-                attentionKeys.push(k)
-        }
-        while (attentionKeys.length >= maxAttentionToasts)
-            dismissHostToast(attentionKeys.shift())
+        const keys = []
+        for (let i = 0; i < hostToasts.count; i++)
+            keys.push(String(hostToasts.get(i).key))
+        const trim = ShellDeriveLogic.trimAttentionToastKeys(keys, String(key),
+                                                             maxAttentionToasts)
+        for (const dismissKey of trim)
+            dismissHostToast(dismissKey)
     }
 
     function showWaitingAttention(sheetId) {

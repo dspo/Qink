@@ -120,6 +120,17 @@ public:
                                               const QVariant &activityTouchAt,
                                               const QVariant &activityTouchStamp) const;
 
+    Q_INVOKABLE QVariantMap archiveRow(const QString &cid, const QVariant &container,
+                                       qreal now) const;
+    Q_INVOKABLE QVariantMap unarchivedContainerRow(const QString &cid, const QVariant &archivedRow,
+                                                   qreal now) const;
+    Q_INVOKABLE QVariantList collectSheetsFor(const QVariant &layouts,
+                                              const QString &activeContainerId,
+                                              const QVariant &activeLayout,
+                                              const QVariantList &containerIds) const;
+    Q_INVOKABLE QVariantList trimAttentionToastKeys(const QVariantList &keys, const QString &newKey,
+                                                    int max) const;
+
 private:
     QVariantMap surfaceSpec(const QString &kind) const;
     QString restoreForKind(const QString &kind) const;
