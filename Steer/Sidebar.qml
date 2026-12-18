@@ -3,7 +3,8 @@ import QtQuick
 import QtQml.Models
 
 // 侧栏：会话头部（新建/分组/搜索）+ 项目分组的容器列表 + 过滤。
-// 行数据经 rebuildRows 写入 rowsModel（type 分节），ListView + DelegateChooser 分派；
+// 行集构建/过滤/排序由 C++ SidebarLogic 产出，经 rebuildRows 先算后同步写入
+// rowsModel（type 分节），ListView + DelegateChooser 分派；
 // 两个大委托抽为 SidebarProjectHeader / SidebarContainerRow。
 Rectangle {
     id: sidebarRoot
@@ -40,27 +41,37 @@ Rectangle {
     onCollapsedChanged: sidebarRoot.rebuildRows()
     Component.onCompleted: sidebarRoot.rebuildRows()
 
-    function projectNameOf(path) {
-        if (!path)
-            return qsTr("聊天")
-        for (let i = 0; i < ShellStore.projectsModel.count; i++) {
-            let p = ShellStore.projectsModel.get(i)
-            if (p.id === path)
-                return p.name
+    // 模型行快照适配：ListModel.get(i) 的惰性角色对象先转为纯对象数组，再交
+    // C++ SidebarLogic 做分组/过滤/排序（业务逻辑不在 QML 内嵌 JS）。
+    function modelRows(model, keys) {
+        const out = []
+        for (let i = 0; i < model.count; i++) {
+            const src = model.get(i), row = {}
+            for (const key of keys) row[key] = src[key]
+            out.push(row)
         }
-        return ""
+        return out
+    }
+
+    function buildRows() {
+        return SidebarLogic.buildRows(
+            modelRows(ShellStore.containersModel, ["id", "title", "cwd", "branch", "projectId",
+                "sheetCount", "runningCount", "waitingCount", "unreadCount", "errorCount",
+                "lastActiveAt", "updatedAt"]),
+            modelRows(ShellStore.projectsModel, ["id", "name", "deleted"]),
+            grouping, query, searchOpen, collapsed)
     }
 
     function rebuildRows() {
         // 先构建目标行集，再就地同步（避免整表 clear+append 造成委托全重建/闪烁）
-        let next = buildRows()
+        const next = buildRows()
         let i = 0
         while (i < next.length && i < rowsModel.count) {
-            let cur = rowsModel.get(i)
-            let n = next[i]
-            if (!sameIdentity(cur, n))
+            const cur = rowsModel.get(i)
+            const n = next[i]
+            if (!SidebarLogic.sameIdentity(cur, n))
                 break
-            for (let key in n) {
+            for (const key in n) {
                 if (cur[key] !== n[key])
                     rowsModel.setProperty(i, key, n[key])
             }
@@ -72,124 +83,6 @@ Rectangle {
             for (let j = i; j < next.length; j++)
                 rowsModel.append(next[j])
         }
-    }
-
-    function sameIdentity(a, b) {
-        if (a.type !== b.type)
-            return false
-        if (a.type === "container")
-            return a.containerId === b.containerId
-        if (a.type === "project")
-            return a.path === b.path
-        return true
-    }
-
-    // 容器行角色：活态四列一并带上（SidebarContainerRow 的 required 属性）
-    function containerRowExtra(c) {
-        return {
-            title: c.title, cwd: c.cwd, sheetCount: c.sheetCount, containerId: c.id,
-            runningCount: c.runningCount || 0, waitingCount: c.waitingCount || 0,
-            unreadCount: c.unreadCount || 0,
-            errorCount: c.errorCount || 0, lastActiveAt: c.lastActiveAt || 0
-        }
-    }
-
-    function buildRows() {
-        let out = []
-        let q = query.toLowerCase()
-        let matches = function(c, projectName) {
-            if (!q)
-                return true
-            return ((c.title || "") + " " + (c.cwd || "") + " " + (c.branch || "") + " "
-                    + (projectName || "")).toLowerCase().indexOf(q) >= 0
-        }
-        let all = []
-        let i, p
-        for (i = 0; i < ShellStore.containersModel.count; i++)
-            all.push(ShellStore.containersModel.get(i))
-
-        if (sidebarRoot.searchOpen && q !== "") {
-            let hits = all.filter(function(c) { return matches(c, sidebarRoot.projectNameOf(c.projectId)) })
-            if (hits.length > 0) {
-                out.push(sidebarRoot.row("section", { label: qsTr("容器"), count: hits.length }))
-                hits.forEach(function(c) {
-                    out.push(sidebarRoot.row("container", sidebarRoot.containerRowExtra(c)))
-                })
-            } else {
-                out.push(sidebarRoot.row("noresult", {}))
-            }
-            return out
-        }
-
-        if (sidebarRoot.grouping === "recent") {
-            let rec = all.slice().sort(function(a, b) {
-                return (b.lastActiveAt || b.updatedAt) - (a.lastActiveAt || a.updatedAt)
-            })
-            let recHits = rec.filter(function(c) { return matches(c, sidebarRoot.projectNameOf(c.projectId)) })
-            out.push(sidebarRoot.row("recenthead", { count: recHits.length }))
-            recHits.forEach(function(c) {
-                out.push(sidebarRoot.row("container", sidebarRoot.containerRowExtra(c)))
-            })
-            return out
-        }
-
-        for (i = 0; i < ShellStore.projectsModel.count; i++) {
-            p = ShellStore.projectsModel.get(i)
-            // 软删除的项目不渲染（归档数据仍在 archivedModel，留给设置页）
-            if (p.deleted === true)
-                continue
-            let list = all.filter(function(c) { return c.projectId === p.id && matches(c, p.name) })
-            if (q !== "" && list.length === 0)
-                continue
-            let isOpen = !sidebarRoot.collapsed[p.id]
-            out.push(sidebarRoot.row("project",
-                { name: p.name, count: list.length, open: isOpen, path: p.id,
-                  topGap: out.length > 0 ? 12 : 0 }))
-            if (isOpen) {
-                if (list.length === 0)
-                    out.push(sidebarRoot.row("empty", { detail: qsTr("这个项目还没有容器。") }))
-                else
-                    list.forEach(function(c, idx) {
-                        out.push(sidebarRoot.row("container", Object.assign(
-                            sidebarRoot.containerRowExtra(c),
-                            { grouped: true, groupFirst: idx === 0,
-                              groupLast: idx === list.length - 1 })))
-                    })
-            }
-        }
-
-        let chats = all.filter(function(c) { return c.projectId === "" && matches(c, qsTr("聊天")) })
-        let chatsOpen = !sidebarRoot.collapsed["__chats__"]
-        out.push(sidebarRoot.row("project",
-            { name: qsTr("聊天"), count: chats.length, open: chatsOpen, path: "__chats__",
-              topGap: out.length > 0 ? 12 : 0 }))
-        if (chatsOpen) {
-            if (chats.length === 0)
-                out.push(sidebarRoot.row("empty", { detail: qsTr("这个项目还没有容器。") }))
-            else
-                chats.forEach(function(c, idx) {
-                    out.push(sidebarRoot.row("container", Object.assign(
-                        sidebarRoot.containerRowExtra(c),
-                        { grouped: true, groupFirst: idx === 0,
-                          groupLast: idx === chats.length - 1 })))
-                })
-        }
-
-        // 已归档容器不再进侧栏（issue #9）：数据仍在 ShellStore.archivedModel，
-        // 留给未来的设置页做归档资源查看/恢复/彻底删除
-        return out
-    }
-
-    // 行构造：所有角色都填充，保证 ListModel 角色集稳定
-    function row(type, extra) {
-        return Object.assign({
-            type: type,
-            name: "", count: 0, open: false, path: "", topGap: 0,
-            title: "", cwd: "", sheetCount: 0, containerId: "",
-            label: "", detail: "", archived: false,
-            grouped: false, groupFirst: false, groupLast: false,
-            runningCount: 0, waitingCount: 0, unreadCount: 0, errorCount: 0, lastActiveAt: 0
-        }, extra)
     }
 
     // ---- 头部 ----

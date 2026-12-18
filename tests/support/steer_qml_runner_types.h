@@ -11,6 +11,7 @@
 #include "QuoteComposerLogic.h"
 #include "SelectionController.h"
 #include "SheetLifecycle.h"
+#include "SidebarLogic.h"
 #include "SuggestSources.h"
 #include "ThinkingPort.h"
 #include "TranscriptRowModel.h"
@@ -27,6 +28,10 @@ inline void registerSteerQmlRunnerTypes() {
     qmlRegisterSingletonType<HostNotifier>(
         "Steer", 1, 0, "HostNotifier", [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {
             return HostNotifier::create(engine, jsEngine);
+        });
+    qmlRegisterSingletonType<SidebarLogic>(
+        "Steer", 1, 0, "SidebarLogic", [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {
+            return SidebarLogic::create(engine, jsEngine);
         });
     qmlRegisterSingletonType<MarkdownSplit>(
         "Steer", 1, 0, "MarkdownSplit", [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {

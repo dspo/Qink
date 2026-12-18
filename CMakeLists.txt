@@ -641,6 +641,8 @@ qt_add_qml_module(Steer
         src/backend/host/HostNotifier.cpp
         src/backend/host/SheetLifecycle.h
         src/backend/host/SheetLifecycle.cpp
+        src/backend/host/SidebarLogic.h
+        src/backend/host/SidebarLogic.cpp
         # dock 未读 badge 平台落地层（issues-1207 issue_2，docs/subapp-framework.md §5.10）：
         # macOS NSApp.dockTile.badgeLabel（Obj-C++）；其它平台 supported=false 空操作
         src/backend/host/DockBadge.h
@@ -1960,6 +1962,8 @@ qt_add_executable(steer_qml_runner
     src/backend/host/HostNotifier.cpp
     src/backend/host/SheetLifecycle.h
     src/backend/host/SheetLifecycle.cpp
+    src/backend/host/SidebarLogic.h
+    src/backend/host/SidebarLogic.cpp
 )
 target_include_directories(steer_qml_runner PRIVATE
     src/backend src/backend/host src/backend/thinking Steer/thinking
@@ -2755,6 +2759,8 @@ if(TARGET Qt6::QuickTest)
         src/backend/host/HostNotifier.cpp
         src/backend/host/SheetLifecycle.h
         src/backend/host/SheetLifecycle.cpp
+        src/backend/host/SidebarLogic.h
+        src/backend/host/SidebarLogic.cpp
     )
     target_include_directories(steer_qmltest_runner PRIVATE
         src/backend src/backend/host src/backend/thinking Steer/thinking
@@ -2803,6 +2809,8 @@ if(TARGET Qt6::QuickTest)
         src/backend/host/HostNotifier.cpp
         src/backend/host/SheetLifecycle.h
         src/backend/host/SheetLifecycle.cpp
+        src/backend/host/SidebarLogic.h
+        src/backend/host/SidebarLogic.cpp
     )
     target_link_libraries(ime_guards_runner PRIVATE
         Qt6::QuickTest
