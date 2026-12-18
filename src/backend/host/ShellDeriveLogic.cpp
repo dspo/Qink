@@ -1287,3 +1287,95 @@ QVariantList ShellDeriveLogic::trimAttentionToastKeys(const QVariantList &keys,
     while (attentionKeys.size() - start >= max) trim.append(attentionKeys.at(start++));
     return trim;
 }
+
+QVariantMap ShellDeriveLogic::appendSheetOrRoot(const QVariant &layout, const QString &nid,
+                                                const QString &sheetId,
+                                                const QJSValue &newNid) const {
+    QVariantMap tree = mapOf(layout);
+    QVector<int> path;
+    const bool hasNode = !nid.isEmpty() && findTreePath(tree, nid, path);
+    if (!hasNode) {
+        const QString rootNid = callNewNid(newNid);
+        const QVariantMap root = makeTabsNode(rootNid, QVariantList{sheetId});
+        return QVariantMap{{QStringLiteral("layout"), root},
+                           {QStringLiteral("nid"), rootNid},
+                           {QStringLiteral("index"), 0}};
+    }
+    tree = appendSheet(layout, nid, sheetId);
+    const QVariantMap node = treeAtPath(tree, path);
+    const int index = static_cast<int>(listOf(node.value(QStringLiteral("sheets"))).size()) - 1;
+    return QVariantMap{{QStringLiteral("layout"), tree},
+                       {QStringLiteral("nid"), nid},
+                       {QStringLiteral("index"), index}};
+}
+
+QVariantMap ShellDeriveLogic::newContainerLayout(const QVariant &layouts, const QString &cid,
+                                                 const QString &kind, const QString &sid,
+                                                 const QString &cwd, const QJSValue &newNid) const {
+    const QString nid = callNewNid(newNid);
+    const QString base = kindBase(kind, kind);
+    QVariantMap params;
+    if (kind == QLatin1String("codespace"))
+        params.insert(QStringLiteral("root"), cwd);
+    else if (kind == QLatin1String("thinking"))
+        params.insert(QStringLiteral("workspaceRoot"), cwd);
+    const QVariantMap descriptor{{QStringLiteral("kind"), kind},
+                                 {QStringLiteral("restore"), restoreForKind(kind)},
+                                 {QStringLiteral("titleCache"), base},
+                                 {QStringLiteral("params"), params}};
+    const QVariantMap root = makeTabsNode(nid, QVariantList{sid});
+    const QVariantMap entry{{QStringLiteral("zoom"), QString()},
+                            {QStringLiteral("root"), root},
+                            {QStringLiteral("sheets"), QVariantMap{{sid, descriptor}}}};
+    QVariantMap l = mapOf(layouts);
+    l.insert(cid, entry);
+    return l;
+}
+
+QVariantMap ShellDeriveLogic::loadLayoutSnapshot(const QVariant &layouts,
+                                                 const QString &cid) const {
+    const QVariantMap l = mapOf(layouts);
+    if (!l.contains(cid)) return QVariantMap{{QStringLiteral("hasEntry"), false}};
+    const QVariantMap entry = mapOf(l.value(cid));
+    const QVariant root = entry.value(QStringLiteral("root"));
+    const bool hasRoot = entry.contains(QStringLiteral("root")) && truthy(root);
+    const QVariant cloned = hasRoot ? cloneDeep(root) : QVariant();
+    QString zoom = entry.value(QStringLiteral("zoom")).toString();
+    if (!hasRoot || zoom.isEmpty()) {
+        zoom.clear();
+    } else {
+        QVector<int> path;
+        if (!findTreePath(mapOf(cloned), zoom, path)) zoom.clear();
+    }
+    return QVariantMap{{QStringLiteral("hasEntry"), true},
+                       {QStringLiteral("hasRoot"), hasRoot},
+                       {QStringLiteral("layout"), cloned},
+                       {QStringLiteral("zoom"), zoom}};
+}
+
+QVariantMap ShellDeriveLogic::legacyPanelsLayout(const QVariant &panels, int layoutActive,
+                                                 const QJSValue &newNid) const {
+    const QVariantList panelList = listOf(panels);
+    const QString nid = callNewNid(newNid);
+    QVariantMap sheets;
+    for (const QVariant &panel : panelList) {
+        const QString id = panel.toString();
+        sheets.insert(id, synthesizeDescriptor(id, QString()));
+    }
+    const QVariantMap root = makeTabsNode(nid, panelList);
+    const int maxIndex = std::max(0, static_cast<int>(panelList.size()) - 1);
+    const int activeIndex = std::clamp(layoutActive, 0, maxIndex);
+    return QVariantMap{{QStringLiteral("layout"), root},
+                       {QStringLiteral("sheets"), sheets},
+                       {QStringLiteral("active"), QVariantMap{{nid, activeIndex}}}};
+}
+
+QVariantMap ShellDeriveLogic::liftGateMap(const QVariant &gates, const QString &id) const {
+    const QVariantMap current = mapOf(gates);
+    if (!current.contains(id) || current.value(id).metaType().id() != QMetaType::Bool ||
+        !current.value(id).toBool())
+        return QVariantMap{{QStringLiteral("changed"), false}, {QStringLiteral("gates"), current}};
+    QVariantMap next = current;
+    next.remove(id);
+    return QVariantMap{{QStringLiteral("changed"), true}, {QStringLiteral("gates"), next}};
+}

@@ -313,11 +313,9 @@ QtObject {
     }
 
     function liftGate(id) {
-        if (restoredGates[id] !== true)
-            return
-        let g = Object.assign({}, restoredGates)
-        delete g[id]
-        restoredGates = g
+        const res = ShellDeriveLogic.liftGateMap(restoredGates, id)
+        if (res.changed)
+            restoredGates = res.gates
     }
 
     // 恢复占位上的「关闭」：定位 sheet 所在组后走产品路径 closeTab（含立即持久化）
@@ -419,10 +417,11 @@ QtObject {
     function loadLayout(cid) {
         // 1) 本轮内存快照：搁置画布回场（body 与句柄常驻不重生，恢复门状态
         // 原样保留，已解除的不再挂）
-        let entry = layouts[cid]
+        const entry = layouts[cid]
         if (entry) {
-            layout = entry.root ? cloneTree(entry.root) : null
-            zoomedNid = (entry.zoom && nodeByNid(entry.zoom)) ? entry.zoom : ""
+            const snap = ShellDeriveLogic.loadLayoutSnapshot(layouts, cid)
+            layout = snap.hasRoot ? snap.layout : null
+            zoomedNid = snap.zoom
             syncActiveNodeNid()
             return
         }
@@ -437,18 +436,14 @@ QtObject {
         let c = ci >= 0 ? containersModel.get(ci) : null
         let panels = c && c.panelsJson ? JSON.parse(c.panelsJson) : []
         if (panels.length > 0) {
-            let sheets = {}
-            panels.forEach(function(id) {
-                sheets[id] = ShellDeriveLogic.synthesizeDescriptor(id, "")
-            })
-            layout = { type: "tabs", nid: newNid(), sheets: panels, active: 0 }
-            let active = {}
-            active[layout.nid] = Math.min(c.layoutActive || 0, panels.length - 1)
-            activeMap = Object.assign({}, activeMap, active)
+            const plan = ShellDeriveLogic.legacyPanelsLayout(panels, c.layoutActive || 0,
+                                                              function() { return newNid() })
+            layout = plan.layout
+            activeMap = Object.assign({}, activeMap, plan.active)
             zoomedNid = ""
             activeNodeNid = layout.nid
             let l = Object.assign({}, layouts)
-            l[cid] = { zoom: zoomedNid, root: layout, sheets: sheets }
+            l[cid] = { zoom: zoomedNid, root: layout, sheets: plan.sheets }
             layouts = l
             registerSheets(cid)
             return
@@ -1294,14 +1289,10 @@ QtObject {
         ensureSheet(id, kind, title, spec.glyph, cid)
         addSheetDescriptor(cid, id, kind, title, extraParams || {})
 
-        if (!nodeNid || !nodeByNid(nodeNid)) {
-            // 无目标节点（空容器）：新 sheet 成为根
-            layout = { type: "tabs", nid: newNid(), sheets: [id], active: 0 }
-            setActive(layout.nid, 0)
-        } else {
-            layout = ShellDeriveLogic.appendSheet(layout, nodeNid, id)
-            setActive(nodeNid, nodeByNid(nodeNid).sheets.length - 1)
-        }
+        const placed = ShellDeriveLogic.appendSheetOrRoot(layout, nodeNid, id,
+            function() { return newNid() })
+        layout = placed.layout
+        setActive(placed.nid, placed.index)
         updateCounts()
         flushPersist()   // 实例化是明确意图：立即落盘
         return id
@@ -1323,14 +1314,10 @@ QtObject {
         addSheetDescriptor(cid, id, "web", title)
         updateSheetParams(id, { url: String(url) })
 
-        if (!activeNodeNid || !nodeByNid(activeNodeNid)) {
-            // 无目标节点（空容器）：新 sheet 成为根
-            layout = { type: "tabs", nid: newNid(), sheets: [id], active: 0 }
-            setActive(layout.nid, 0)
-        } else {
-            layout = ShellDeriveLogic.appendSheet(layout, activeNodeNid, id)
-            setActive(activeNodeNid, nodeByNid(activeNodeNid).sheets.length - 1)
-        }
+        const placed = ShellDeriveLogic.appendSheetOrRoot(layout, activeNodeNid, id,
+            function() { return newNid() })
+        layout = placed.layout
+        setActive(placed.nid, placed.index)
         updateCounts()
         flushPersist()   // 打开浏览器页是明确意图：立即落盘
         return id
@@ -1394,14 +1381,10 @@ QtObject {
         addSheetDescriptor(cid, id, "subsession", initialTitle,
             { captainId: String(captainId), runId: String(runId) })
 
-        if (!targetNid || !nodeByNid(targetNid)) {
-            // 无目标节点（captain 页签已被拖出内存树）：新 sheet 成为根
-            layout = { type: "tabs", nid: newNid(), sheets: [id], active: 0 }
-            setActive(layout.nid, 0)
-        } else {
-            layout = ShellDeriveLogic.appendSheet(layout, targetNid, id)
-            setActive(targetNid, nodeByNid(targetNid).sheets.length - 1)
-        }
+        const placed = ShellDeriveLogic.appendSheetOrRoot(layout, targetNid, id,
+            function() { return newNid() })
+        layout = placed.layout
+        setActive(placed.nid, placed.index)
         updateCounts()
         flushPersist()   // 开页签是明确意图：照 instantiate 的落盘纪律
         return id
@@ -1473,18 +1456,8 @@ QtObject {
             runningCount: 0, waitingCount: 0, unreadCount: 0, errorCount: 0, lastActiveAt: 0
         })
 
-        let l = Object.assign({}, layouts)
-        let entry = { zoom: "", root: { type: "tabs", nid: newNid(), sheets: [sid], active: 0 }, sheets: {} }
-        entry.sheets[sid] = {
-            kind: kind, restore: AppRegistry.surfaceSpec(kind).restore,
-            titleCache: spec.base,
-            // thinking：workspaceRoot（容器 cwd）；会话身份由 body 按 sheetId 后缀
-            // 派生（restore auto 载入同 id 即走快照续跑），此处不再种 sessionId
-            params: kind === "codespace" ? { root: cwd }
-                : kind === "thinking" ? { workspaceRoot: cwd } : {}
-        }
-        l[cid] = entry
-        layouts = l
+        layouts = ShellDeriveLogic.newContainerLayout(layouts, cid, kind, sid, cwd,
+                                                        function() { return newNid() })
 
         openContainer(cid)
         flushPersist()

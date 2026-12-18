@@ -131,6 +131,16 @@ public:
     Q_INVOKABLE QVariantList trimAttentionToastKeys(const QVariantList &keys, const QString &newKey,
                                                     int max) const;
 
+    Q_INVOKABLE QVariantMap appendSheetOrRoot(const QVariant &layout, const QString &nid,
+                                              const QString &sheetId, const QJSValue &newNid) const;
+    Q_INVOKABLE QVariantMap newContainerLayout(const QVariant &layouts, const QString &cid,
+                                               const QString &kind, const QString &sid,
+                                               const QString &cwd, const QJSValue &newNid) const;
+    Q_INVOKABLE QVariantMap loadLayoutSnapshot(const QVariant &layouts, const QString &cid) const;
+    Q_INVOKABLE QVariantMap legacyPanelsLayout(const QVariant &panels, int layoutActive,
+                                               const QJSValue &newNid) const;
+    Q_INVOKABLE QVariantMap liftGateMap(const QVariant &gates, const QString &id) const;
+
 private:
     QVariantMap surfaceSpec(const QString &kind) const;
     QString restoreForKind(const QString &kind) const;
