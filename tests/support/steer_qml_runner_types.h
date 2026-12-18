@@ -11,6 +11,7 @@
 #include "MarkdownSplit.h"
 #include "MathMetrics.h"
 #include "MathMl.h"
+#include "MermaidLayout.h"
 #include "MermaidParse.h"
 #include "MockAgent.h"
 #include "ModelPickerLogic.h"
@@ -40,6 +41,10 @@ inline void registerSteerQmlRunnerTypes() {
                                          [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {
                                              return GlyphTable::create(engine, jsEngine);
                                          });
+    qmlRegisterSingletonType<MermaidLayout>(
+        "Steer", 1, 0, "MermaidLayout", [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {
+            return MermaidLayout::create(engine, jsEngine);
+        });
     qmlRegisterSingletonType<MermaidParse>(
         "Steer", 1, 0, "MermaidParse", [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {
             return MermaidParse::create(engine, jsEngine);

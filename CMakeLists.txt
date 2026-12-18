@@ -715,6 +715,8 @@ qt_add_qml_module(Steer
         src/backend/mermaid/MermaidService.cpp
         src/backend/mermaid/MermaidParse.h
         src/backend/mermaid/MermaidParse.cpp
+        src/backend/mermaid/MermaidLayout.h
+        src/backend/mermaid/MermaidLayout.cpp
         # 行内数学文档引擎（P2 wave2 泳道 Q，机制 B 生产化）：自定义文本
         # 对象绘制/固有尺寸 + 选区重建 $tex$ + 按需渲染登记（与 math QML
         # 同目录同模块）
@@ -866,7 +868,6 @@ qt_add_qml_module(Steer
         # mermaid flowchart 子集原生渲染（P2）：自研 Shapes；其余图类型走
         # MermaidService SVG（wave2 泳道 Q 混合分派）
         Steer/thinking/mermaid/MermaidBlock.qml
-        Steer/thinking/mermaid/mermaid-layout.js
         # 行内数学机制 B（P2 wave2 泳道 Q）：QTextObjectInterface +
         # ObjectReplacementCharacter 经 textDocument 嵌入；copy/Cut 钩子
         # 重建 $tex$；按需离屏渲染缓存（MathDoc C++ 单例 + QML 三件套）
@@ -2001,6 +2002,8 @@ qt_add_executable(steer_qml_runner
     Steer/thinking/math/MathMl.cpp
     src/backend/mermaid/MermaidParse.h
     src/backend/mermaid/MermaidParse.cpp
+    src/backend/mermaid/MermaidLayout.h
+    src/backend/mermaid/MermaidLayout.cpp
 )
 target_include_directories(steer_qml_runner PRIVATE
     src/backend src/backend/host src/backend/thinking src/backend/mermaid
@@ -2501,7 +2504,6 @@ qt_add_qml_module(render2_shots
         script/render2/Render2Shots.qml
         Steer/Theme.qml
         Steer/thinking/mermaid/MermaidBlock.qml
-        Steer/thinking/mermaid/mermaid-layout.js
         Steer/thinking/math/MathRichText.qml
         Steer/thinking/math/MathCache.qml
         Steer/thinking/math/MathRenderItem.qml
@@ -2524,6 +2526,8 @@ qt_add_qml_module(render2_shots
         src/backend/mermaid/MermaidService.cpp
         src/backend/mermaid/MermaidParse.h
         src/backend/mermaid/MermaidParse.cpp
+        src/backend/mermaid/MermaidLayout.h
+        src/backend/mermaid/MermaidLayout.cpp
         Steer/thinking/math/MathDoc.h
         Steer/thinking/math/MathDoc.cpp
         Steer/thinking/math/MathMetrics.h
@@ -2632,7 +2636,6 @@ qt_add_qml_module(mathvisual_shots
         Steer/thinking/math/MathRenderItem.qml
         Steer/thinking/math/MathCache.qml
         Steer/thinking/mermaid/MermaidBlock.qml
-        Steer/thinking/mermaid/mermaid-layout.js
         # mermaid 六图验收页（孤儿页挂台架目标，argv[1]=mermaid 装载；
         # QT_RESOURCE_ALIAS 对齐模块根 mermaid/ 布局）
         Steer/thinking/mermaid/MermaidShots.qml
@@ -2643,6 +2646,8 @@ qt_add_qml_module(mathvisual_shots
         src/backend/mermaid/MermaidService.cpp
         src/backend/mermaid/MermaidParse.h
         src/backend/mermaid/MermaidParse.cpp
+        src/backend/mermaid/MermaidLayout.h
+        src/backend/mermaid/MermaidLayout.cpp
         Steer/thinking/math/MathDoc.h
         Steer/thinking/math/MathDoc.cpp
         Steer/thinking/math/MathMetrics.h
@@ -2829,6 +2834,8 @@ if(TARGET Qt6::QuickTest)
         Steer/thinking/math/MathMl.cpp
         src/backend/mermaid/MermaidParse.h
         src/backend/mermaid/MermaidParse.cpp
+        src/backend/mermaid/MermaidLayout.h
+        src/backend/mermaid/MermaidLayout.cpp
     )
     target_include_directories(steer_qmltest_runner PRIVATE
         src/backend src/backend/host src/backend/thinking src/backend/mermaid
@@ -2894,6 +2901,8 @@ if(TARGET Qt6::QuickTest)
         Steer/thinking/math/MathMl.cpp
         src/backend/mermaid/MermaidParse.h
         src/backend/mermaid/MermaidParse.cpp
+        src/backend/mermaid/MermaidLayout.h
+        src/backend/mermaid/MermaidLayout.cpp
     )
     target_link_libraries(ime_guards_runner PRIVATE
         Qt6::QuickTest
