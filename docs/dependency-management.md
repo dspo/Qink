@@ -139,6 +139,11 @@ SHA256/架构说明与升级流程见 `third_party/ghostty-vt/README.md`；许�
 （MIT + LICENSES/）随包分发义务不变（LICENSE、LICENSES/ 随分发，qrc 的
 terminfo 路径不变）。
 
+bump 复核清单：除 `third_party/ghostty-vt/README.md` 升级流程外，必须核对
+`GhosttyTerminal::formatVt` 的 checkpoint extras 全集（`GhosttyTerminal.cpp`
+的 formatter 布局 `static_assert` 失败/头文件新增 extra 字段即触发）并跑
+`terminal_core_test` 的 checkpoint 回归。
+
 ## 例行刷新 SOP
 
 ### vcpkg baseline 前进（月度或需要某端口更新时）

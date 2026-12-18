@@ -108,7 +108,7 @@ Connection = Restoring{desired: optional<Size>, held}          // 等 Attached�
 ```
 - 关键规则（照 Rust transition）：
   - `Restoring` → `Attached`：若 `size` 存在 → `Resize{reset:false}`；进入 `Replaying`；**`Exited` 在 Restoring/Replaying 也接受**（修官方 bug）。
-  - `Replaying|Live` 收到 `Resized{size,checkpoint}` → `Resize{reset:true}`（视图 reset VT 再喂 checkpoint）。
+  - `Replaying|Live` 收到 `Resized{size,checkpoint}` → `Resize{reset:true}`（视图 reset VT 再喂 checkpoint）。checkpoint 是完整状态 VT（活动屏幕 + formatter extras：modes/palette/keyboard/screen.* + OSC 10/11/12 override；不含 scrollback 与瞬时 mode 2026），reset 后必须整段喂入，否则 TUI 的鼠标、focus、bracketed paste、alt screen、kitty flags 会丢。
   - `ReplayComplete`：`Replaying → Live`（若 `desired` 已定 → 立即 flush 尺寸/held 输入）。
   - `Live`：`Input` → `Send{size, input}`（`Held` 直到 `Pane` 有尺寸）；`Interacted` → 若 observer 请求控制（`controller_changed`），发 `control` 取控制；`ControllerChanged{ours}` 更新 controller 标志（非 controller 的输入不发送）。
   - `SizeChanged`：`Sizing::sampled/due` → **100ms trailing debounce**（`SIZE_DEBOUNCE`），首次定版立即应用（不走 debounce）；controller 才发送 `resize/control` 帧；observer 只记录不发送。
@@ -145,7 +145,7 @@ void clear_scrollback(); void set_theme(TerminalTheme); // 单进程内隐藏/�
 - 线程写回：wake 回调只置位/投递事件（`QMetaObject::invokeMethod(..., Qt::QueuedConnection)` 或 `QCoreApplication::postEvent`）；**worker 不直接触碰 QObject/QQuickItem**。
 
 ### 4.4 事件与权限（title/pwd/bell）
-- 标题/pwd 的 UI 事实源 = authority `ProcessInfo`（`TitleChanged/ForegroundProcessChanged` 事件 → service → TerminalSheet 写 handle）；视图 VT 的 `TitleChanged/PwdChanged` 仅用于测试/内部一致，不驱动 UI。
+- 标题/pwd 的 UI 事实源 = authority `ProcessInfo`（`TitleChanged/ForegroundProcessChanged` 事件 → service → TerminalSheet 写 handle）；视图 VT 的 `TitleChanged/PwdChanged` 仅用于测试/内部一致，不驱动 UI。checkpoint 的 `pwd` extra 只为视图内部一致：1.4.0 formatter 的 OSC 7 末尾带裸 NUL，视图解析器容忍、取回无 NUL。
 - `Bell` 由视图 `OPT_BELL` → `VtEvent::Bell` → `TerminalSheet`（页签脉冲 + beep）。
 - 进度 `OPT_PROGRESS_REPORT` / 通知 `OPT_DESKTOP_NOTIFICATION` / 剪贴板 `OPT_CLIPBOARD_*`：视图侧回调（现有 Steer handler 迁移到 `VtCore`/`TerminalSession`，不再挂在 `TerminalSession::Ghostty` 一体化实现里）。
 

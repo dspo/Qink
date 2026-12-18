@@ -168,6 +168,62 @@ void testVtCore() {
     check(!ms.marks.empty() && ms.marks.front().second.exit.has_value() &&
               ms.marks.front().second.exit.value_or(-1) == 0,
           "VtCore OSC133 mark in snapshot");
+
+    // checkpoint（formatVt）必须带全终端模式：视图侧经 reset + resize + feed
+    // 恢复后，鼠标/focus/bracketed paste/alt screen/kitty flags 不丢。否则
+    // resize 一次就丢掉 opencode 启动时发过的 ?1000h/?1006h，鼠标点击失效。
+    {
+        VtCore authority;
+        std::string aerr;
+        check(authority.init(80, 24, 1000, TerminalTheme::opencodeDark(), &aerr),
+              "checkpoint 夹具：authority init");
+        authority.feed(
+            "\x1b[?1049h\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1004h"
+            "\x1b[?1006h\x1b[?2004h\x1b[>1u\x1b[?25l"
+            "\x1b]4;12;#336699\x07\x1b]7;file:///tmp/checkpoint\x07"
+            "\x1b]10;#112233\x1b\\\x1b]11;#445566\x1b\\\x1b]12;#778899\x1b\\"
+            "checkpoint");
+        authority.resize(70, 20, 8, 18);
+        TerminalSnapshot authoritySnap;
+        check(authority.buildSnapshot(&authoritySnap), "checkpoint 夹具：authority snapshot");
+        const std::string checkpoint = authority.terminal().formatVt();
+        check(!checkpoint.contains("\x1b[?2026h"),
+              "checkpoint：不含瞬时 ?2026h（reset+feed 不卡 render hold）");
+
+        VtCore view;
+        std::string verr;
+        check(view.init(80, 24, 1000, TerminalTheme::opencodeDark(), &verr),
+              "checkpoint 夹具：view init");
+        view.feed("stale");
+        view.resetTerminal();
+        view.resize(70, 20, 8, 18);
+        view.feed(checkpoint);
+        TerminalSnapshot restored;
+        view.buildSnapshot(&restored);
+        check(restored.cols == 70 && restored.rows == 20, "checkpoint：resize 后尺寸保持");
+        check(restored.alt_screen && restored.mouse_tracking && restored.mouse_motion &&
+                  restored.bracketed_paste && restored.focus_reporting &&
+                  restored.kitty_keyboard_flags == 1,
+              "checkpoint：恢复 alt screen / mouse / bracketed paste / focus / kitty");
+        check(restored.fg == authoritySnap.fg && restored.bg == authoritySnap.bg &&
+                  restored.cursor_color == authoritySnap.cursor_color,
+              "checkpoint：OSC 10/11/12 有效前景/背景/光标色 parity");
+        GhosttyColorRgb palette[256]{};
+        check(ghostty_terminal_get(view.rawTerminal(), GHOSTTY_TERMINAL_DATA_COLOR_PALETTE,
+                                   palette) == GHOSTTY_SUCCESS &&
+                  palette[12].r == 0x33 && palette[12].g == 0x66 && palette[12].b == 0x99,
+              "checkpoint：OSC 4 索引色板 parity");
+        check(!restored.pwd.empty() && restored.pwd == authoritySnap.pwd,
+              "checkpoint：pwd extra 复原");
+        MouseInput click;
+        click.kind = MouseKind::Press;
+        click.button = MouseBtn::Left;
+        click.x_px = 2 * 8 + 4;
+        click.y_px = 3 * 18 + 9;
+        check(view.encodeMouseAt(click, 70, 20, 8, 18) == "\x1b[<0;3;4M",
+              "checkpoint：恢复后鼠标编码可用（SGR）");
+        check(view.encodeFocus(true) == "\x1b[I", "checkpoint：恢复后 focus 上报可用");
+    }
 }
 
 void testReplayAndState() {
@@ -351,6 +407,63 @@ void testInteractiveSession() {
     session->terminate(200);
     check(waitUntil([&] { return exited; }, 5000), "session terminate emits exited");
     delete session;
+}
+
+void testResizePreservesInputModes() {
+    TerminalService::instance().resetForTests();
+    auto *session = new TerminalSession();
+    bool started = false, exited = false;
+    QObject::connect(session, &TerminalSession::started, [&] { started = true; });
+    QObject::connect(session, &TerminalSession::exited, [&](int) { exited = true; });
+    QStringList args;
+    args << "-c"
+         << "printf 'R\\033[?1000h\\033[?1002h\\033[?1003h\\033[?1004h\\033[?1006h"
+            "\\033[?2004h\\033[>1u'; stty -echo -icanon; exec cat -v";
+    session->start("/bin/sh", "/tmp", {}, 80, 24, args);
+    check(waitUntil([&] { return started; }, 4000), "resize 模式夹具启动");
+    auto modesReady = [&] {
+        auto s = session->snapshot();
+        return s && s->cols == 80 && s->mouse_tracking && s->focus_reporting &&
+               s->bracketed_paste && s->kitty_keyboard_flags == 1;
+    };
+    check(waitUntil(modesReady, 4000), "resize 模式夹具：mouse/focus/paste/kitty 就绪");
+
+    // 模拟切换容器/窗口 resize 触发的 canonical resize：authority 回 Resized
+    // checkpoint，视图 reset + resize + feed 后模式仍须完整保留。
+    session->resize(70, 20);
+    std::shared_ptr<const TerminalSnapshot> after;
+    const bool resized = waitUntil(
+        [&] {
+            after = session->snapshot();
+            return after && after->cols == 70 && after->rows == 20;
+        },
+        4000);
+    check(resized, "resize 后视图尺寸 70x20");
+    check(after && after->mouse_tracking && after->focus_reporting && after->bracketed_paste &&
+              after->kitty_keyboard_flags == 1,
+          "resize 后 checkpoint 保留终端模式");
+
+    const QSizeF surface(70 * 8, 20 * 18);
+    const QSizeF cell(8, 18);
+    const QPointF posPx(2 * 8 + 4, 3 * 18 + 9);
+    session->sendMouse(GHOSTTY_MOUSE_ACTION_PRESS, GHOSTTY_MOUSE_BUTTON_LEFT, 0, posPx, surface,
+                       cell);
+    session->sendMouse(GHOSTTY_MOUSE_ACTION_RELEASE, GHOSTTY_MOUSE_BUTTON_LEFT, 0, posPx, surface,
+                       cell);
+    const bool clicked = waitUntil(
+        [&] {
+            auto s = session->snapshot();
+            if (!s) return false;
+            return std::ranges::any_of(s->screen_rows, [](const auto &row) {
+                return row && row->text.contains("^[[<0;3;4M");
+            });
+        },
+        4000);
+    check(clicked, "resize 后鼠标点击仍编码为 SGR 并写入 PTY");
+    session->terminate(200);
+    check(waitUntil([&] { return exited; }, 5000), "resize 模式夹具退出");
+    delete session;
+    TerminalService::instance().resetForTests();
 }
 
 void testVtOpsAndCompress() {
@@ -682,6 +795,7 @@ int main(int argc, char **argv) {
     testReplayAndState();
     testAuthorityAndSession();
     testInteractiveSession();
+    testResizePreservesInputModes();
     testVtOpsAndCompress();
     testStreamSessionAndAuthorityRoles();
     testAuthorityViewSnapshotParity();

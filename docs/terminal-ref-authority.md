@@ -68,8 +68,8 @@ void replyToPty(TerminalId, attachment_id, bytes);         // Steer 超集：视
 ### 3.1 attach / replay / checkpoint
 - `replay` 缓冲区 **2 MiB**（`REPLAY_CAPACITY`），`head` = 被丢弃字节数（0=全部保留），`tail` = 当前末尾偏移。
 - `attach(offset)` 从 `offset` 重放（服务端夹到 `[head, tail]`，`truncated` 标记）。
-- **checkpoint** = 权威 VT 的 `VT format` 序列化（可重绘屏幕与 scrollback）+ cursor 位置；`snapshot()` 返回 `{info, text(plain), checkpoint, cursor_x/cursor_y}`；client 侧逻辑：`head == 0` 时视图优先整段 replay（opencode `replays_all`），否则从 checkpoint 恢复再从 `offset` 重放。
-- `Resized` 携带新的 checkpoint：视图需 **reset 自己的 VT 再喂 checkpoint**，再继续 replay/live（opencode `Effect::Resize{reset:true}`）。
+- **checkpoint** = 权威 VT 的完整状态序列化（`GhosttyTerminal::formatVt`）：`VT format` 的**活动屏幕**（仅当前活动屏幕，**不含 scrollback 历史**，历史靠 replay 补）+ formatter extras（`modes` 全部非默认 DEC/ANSI 模式：alt screen、鼠标跟踪、focus 上报、bracketed paste 等；`palette` OSC 4 索引色板；`keyboard`/`kitty_keyboard` 键盘 flags；`scrolling_region`/`tabstops`/`pwd`；`screen` 光标/样式/hyperlink/protection/charsets）+ 与默认色不同的 OSC 10/11/12 有效前景/背景/光标 override；`snapshot()` 返回 `{info, text(plain), checkpoint, cursor_x/cursor_y}`；client 侧逻辑：`head == 0` 时视图优先整段 replay（opencode `replays_all`），否则从 checkpoint 恢复再从 `offset` 重放。视图侧 `reset + feed checkpoint` 后才等价于权威 VT 状态（缺 modes 会在 resize 后静默丢 TUI 鼠标交互，`terminal_core_test` 回归锚）。
+- `Resized` 携带新的 checkpoint：视图需 **reset 自己的 VT 再喂 checkpoint**，再继续 replay/live（opencode `Effect::Resize{reset:true}`）。上游 1.4.0 的 `extra.pwd` 会把 OSC 7 序列化为 `ESC]7;<uri><NUL>ESC\`（URI 与 ST 之间夹一个裸 NUL）；视图解析器容忍、取回 `pwd()` 无 NUL，cwd 的 UI 事实源仍是 authority `ProcessInfo`/`PwdChanged`（§3.2）。
 - 角色：`controller` 唯一（takeover 时旧 controller 收到 `ControllerChanged{ours:false}`）；`observer` 可多个、只读；无 controller 时视图可 `Interact`（点击/输入）取控制（对应 opencode `Event::Interacted` → 以 pane 尺寸发 control）。
 - **canonical size**：由 controller 的尺寸上报/输入帧决定并写回 PTY（`ioctl(TIOCSWINSZ)/ResizePseudoConsole`）；服务端不采纳 observer 尺寸；`ProcessInfo.size` 即 canonical；视图网格以 `Attached.info.size` / `Resized` 为准（不看自己 pane 尺寸，只把 pane 尺寸报给 authority）。
 - `generation`：每次 canonical 状态变化（size/title/role/exited 等可观察状态）递增，用于视图/读取方去重。

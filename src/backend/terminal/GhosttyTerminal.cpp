@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <format>
 
 #include "Theme.h"
 #include "boundary/ffi.h"
@@ -21,14 +22,73 @@ std::string ghosttyStringToStd(const GhosttyString &s) {
     return std::string(steer::boundary::ffi::charsOf(s.ptr), s.len);
 }
 
+// checkpoint extras 逐字段手写：ghostty-vt bump 改布局时这里编译失败，必须
+// 重新核对 GhosttyFormatterTerminalExtra/ScreenExtra 全字段（升级清单见
+// third_party/ghostty-vt/README.md 与 docs/dependency-management.md D3）。
+static_assert(
+    sizeof(GhosttyFormatterTerminalExtra) == 32 && sizeof(GhosttyFormatterScreenExtra) == 16,
+    "ghostty-vt formatter extras layout changed: re-check checkpoint extras completeness");
+
+bool terminalRgb(GhosttyTerminalRaw term, GhosttyTerminalData data, GhosttyColorRgb *out) {
+    return term && ghostty_terminal_get(term, data, out) == GHOSTTY_SUCCESS;
+}
+
+bool sameRgb(const GhosttyColorRgb &a, const GhosttyColorRgb &b) {
+    return a.r == b.r && a.g == b.g && a.b == b.b;
+}
+
+void appendOverrideOsc(std::string *out, int osc, GhosttyTerminalRaw term,
+                       GhosttyTerminalData effective, GhosttyTerminalData defaultData) {
+    GhosttyColorRgb eff{};
+    if (!terminalRgb(term, effective, &eff)) return;
+    GhosttyColorRgb def{};
+    // 仅当存在 OSC 10/11/12 override（有效色 ≠ 默认色）时追加：默认色由
+    // setColors 随宿主主题同步，写进 checkpoint 会变成本地 OSC override，
+    // 后续主题切换时视图会保留陈旧颜色。
+    if (terminalRgb(term, defaultData, &def) && sameRgb(eff, def)) return;
+    const auto r = static_cast<unsigned int>(eff.r);
+    const auto g = static_cast<unsigned int>(eff.g);
+    const auto b = static_cast<unsigned int>(eff.b);
+    *out += std::format("\x1b]{};rgb:{:02x}{:02x}/{:02x}{:02x}/{:02x}{:02x}\x1b\\", osc, r, r, g, g,
+                        b, b);
+}
+
 std::string formatTerminalInternal(GhosttyTerminalRaw term, GhosttyFormatterFormat fmt, bool unwrap,
-                                   bool trim) {
+                                   bool trim, bool checkpoint) {
     if (!term) return {};
     GhosttyFormatter formatter = nullptr;
     GhosttyFormatterTerminalOptions opts = GHOSTTY_INIT_SIZED(GhosttyFormatterTerminalOptions);
     opts.emit = fmt;
     opts.unwrap = unwrap;
     opts.trim = trim;
+    opts.extra.size = sizeof(opts.extra);
+    opts.extra.screen.size = sizeof(opts.extra.screen);
+    if (checkpoint) {
+        // checkpoint 经 reset + feed 恢复视图终端：必须带全模式（alt screen、
+        // 鼠标跟踪、focus 上报、bracketed paste）、kitty 键盘 flags、光标与
+        // 索引色板（OSC 4）等，否则 resize 后 opencode 这类只在启动发一次
+        // DECSET 的 TUI 会静默丢鼠标交互。
+        //
+        // 实测预算（Apple clang，1.4.0）：80x24 稀疏 shell 368B→6044B（palette
+        // +5522B 占绝大部分，256 条 OSC 4 被刻意接受）；200x60 满屏 TUI
+        // 8898B→14710B（×1.7）；单次 34µs→43µs（×1.3）。checkpoint 只在
+        // attach 与 canonical resize 产生，无帧级调用点。
+        //
+        // pwd=true：1.4.0 formatter 输出 ESC]7;<uri><NUL>ESC\（URI 与 ST 间
+        // 夹一个裸 NUL）；视图解析器容忍、取回 pwd 无 NUL，留注防后人踩坑。
+        opts.extra.palette = true;  // 256 条 OSC 4 是体积大头，刻意接受
+        opts.extra.modes = true;
+        opts.extra.scrolling_region = true;
+        opts.extra.tabstops = true;
+        opts.extra.pwd = true;  // 1.4.0 OSC 7 末尾带裸 NUL，视图解析器容忍
+        opts.extra.keyboard = true;
+        opts.extra.screen.cursor = true;
+        opts.extra.screen.style = true;
+        opts.extra.screen.hyperlink = true;
+        opts.extra.screen.protection = true;
+        opts.extra.screen.kitty_keyboard = true;
+        opts.extra.screen.charsets = true;
+    }
     if (ghostty_formatter_terminal_new(nullptr, &formatter, term, opts) != GHOSTTY_SUCCESS)
         return {};
     uint8_t *buf = nullptr;
@@ -401,11 +461,21 @@ std::optional<std::string> GhosttyTerminal::hyperlinkAt(uint16_t col, uint32_t r
 }
 
 std::string GhosttyTerminal::formatPlain(bool unwrap, bool trim) const {
-    return formatTerminalInternal(m_terminal, GHOSTTY_FORMATTER_FORMAT_PLAIN, unwrap, trim);
+    return formatTerminalInternal(m_terminal, GHOSTTY_FORMATTER_FORMAT_PLAIN, unwrap, trim, false);
 }
 
 std::string GhosttyTerminal::formatVt() const {
-    return formatTerminalInternal(m_terminal, GHOSTTY_FORMATTER_FORMAT_VT, true, true);
+    std::string out =
+        formatTerminalInternal(m_terminal, GHOSTTY_FORMATTER_FORMAT_VT, true, true, true);
+    // formatter 的 palette extra 只覆盖 OSC 4 索引色板，不含 OSC 10/11/12
+    // 默认前景/背景/光标色 override；缺了它 resize/reset 后视图会回落实地主题色。
+    appendOverrideOsc(&out, 10, m_terminal, GHOSTTY_TERMINAL_DATA_COLOR_FOREGROUND,
+                      GHOSTTY_TERMINAL_DATA_COLOR_FOREGROUND_DEFAULT);
+    appendOverrideOsc(&out, 11, m_terminal, GHOSTTY_TERMINAL_DATA_COLOR_BACKGROUND,
+                      GHOSTTY_TERMINAL_DATA_COLOR_BACKGROUND_DEFAULT);
+    appendOverrideOsc(&out, 12, m_terminal, GHOSTTY_TERMINAL_DATA_COLOR_CURSOR,
+                      GHOSTTY_TERMINAL_DATA_COLOR_CURSOR_DEFAULT);
+    return out;
 }
 
 std::vector<uint8_t> GhosttyTerminal::formatVtBytes() const {

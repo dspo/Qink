@@ -117,7 +117,9 @@ public:
     bool pointFromGridRef(const GhosttyGridRef &ref, GhosttyPointTag tag, uint16_t *col,
                           uint32_t *row) const;
 
-    // 终端状态串（用于 checkpoint / snapshot text）
+    // 终端状态串（用于 checkpoint / snapshot text）：
+    // formatVt 是完整 checkpoint（活动屏幕 + modes/键盘/光标/索引色板等 extras
+    // + OSC 10/11/12 颜色 override），供 reset+feed 复原权威 VT 状态；不含 scrollback
     std::string formatPlain(bool unwrap = true, bool trim = true) const;
     std::string formatVt() const;
     std::vector<uint8_t> formatVtBytes() const;

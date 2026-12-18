@@ -125,6 +125,11 @@ third_party/ghostty-vt/
 6. **重探默认词边界**（1.0.x→1.4.0 曾扩展 opencode 表）：`item_test` 组 4e
    对裸库默认 17 件与 Steer 扩展 20 件做逐码点断言，红了就黑盒重探并同步
    `TerminalSession.cpp`/`VtCore.cpp` 基线段与注释。
+7. **重新核对 checkpoint extras 全集**：`GhosttyTerminal.cpp` 逐字段打开
+   `GhosttyFormatterTerminalExtra`/`GhosttyFormatterScreenExtra` 并带布局
+   `static_assert`；若断言失败或头文件新增 formatter extra 字段/选项，必须
+   核对 `formatTerminalInternal`/`formatVt` 的 checkpoint 完整性并补
+   `terminal_core_test` 回归。
 
 ## esctest 基线测量（1.4.0 已执行）
 
