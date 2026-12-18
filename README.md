@@ -35,6 +35,26 @@ cmake --preset macos
 cmake --build build
 ```
 
+## 自动更新与本地发布源
+
+应用支持从 GitHub Releases 兼容的静态路径检查/下载/校验并自动替换重启（macOS DMG 与
+Linux 用户级 tar.zst 安装树；Flatpak 保留为手动沙箱渠道）。本地调试/自用可把包发布到指定
+目录并启动 localhost 更新源：
+
+```sh
+script/local-release keygen --out ~/.steer-update-signing-key
+export STEER_UPDATE_PUBLIC_KEY_B64=$(cat ~/.steer-update-signing-key.pub.b64)
+script/bundle-mac --git-tag v0.1.9 /path/to/out
+script/local-release publish /path/to/out/Steer.dmg --key ~/.steer-update-signing-key.pem \
+  --tag v0.1.9 --platform macos --arch arm64 --kind dmg --root ~/SteerReleases
+script/local-release serve --root ~/SteerReleases
+open --env STEER_RELEASE_ENDPOINT=http://127.0.0.1:3314/dspo/Qink -a /Applications/Steer.app
+```
+
+正式打包必须显式提供独立发布公钥（仓库 dev 夹具公钥会被打包管线拒绝）；默认 endpoint 是
+`https://github.com/dspo/Qink`；完整契约、Linux tar.zst 构建/安装、签名密钥与验收步骤见
+`docs/local-release-update.md`。
+
 ## 构建 Pi 会话后端
 
 「对话」sheet 的后端是仓库里的 Bun 单文件程序 `pi-harness/`，随应用一起构建：

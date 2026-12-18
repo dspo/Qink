@@ -92,6 +92,38 @@ Item {
             }
         }
 
+        Row {
+            anchors.horizontalCenter: parent.horizontalCenter
+            spacing: Theme.space4
+
+            ActionButton {
+                objectName: "checkUpdateButton"
+                anchors.verticalCenter: parent.verticalCenter
+                label: UpdateController.phase === "checking" ? qsTr("检查中…") : qsTr("检查更新")
+                enabled: UpdateController.supported && UpdateController.phase !== "checking" &&
+                    UpdateController.phase !== "downloading" && UpdateController.phase !== "installing"
+                onActivated: UpdateController.checkNow()
+            }
+
+            Text {
+                width: 280
+                anchors.verticalCenter: parent.verticalCenter
+                text: {
+                    if (UpdateController.phase === "error") return UpdateController.errorMessage
+                    if (!UpdateController.supported) return qsTr("当前构建未启用自动更新")
+                    if (UpdateController.phase === "up-to-date") return qsTr("已是最新版本")
+                    if (UpdateController.phase === "available") return qsTr("发现新版本 %1").arg(UpdateController.targetVersion)
+                    if (UpdateController.phase === "downloading") return qsTr("正在下载 %1%").arg(Math.round(UpdateController.progress * 100))
+                    if (UpdateController.phase === "ready") return qsTr("更新已就绪，可重启安装")
+                    if (UpdateController.phase === "installing") return qsTr("正在安装更新")
+                    return ""
+                }
+                font.pixelSize: Theme.uiSm
+                color: UpdateController.phase === "error" ? Theme.destructive : Theme.mutedForeground
+                wrapMode: Text.WordWrap
+            }
+        }
+
         // provenance 纵轴：两列夹一条中缝细线。列宽 = 最宽元素的自然宽
         //（Grid 单列 + 格内对齐：Text 保持自然宽，不绑列宽——绑显示 width
         // 会与 positioner 自适应尺寸成环，列宽归零、整列消失）。label 列

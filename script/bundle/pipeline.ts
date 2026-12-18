@@ -13,6 +13,7 @@ import { git, type BuildSource } from "./source";
 import { parseFetchDep } from "./progress";
 import { loadManifestText } from "../check-surface-dispatch";
 import * as macho from "./macho";
+import { requireUpdatePublicKey } from "./update-key";
 
 export interface Ctx {
   cfg: Config;
@@ -85,6 +86,8 @@ function resolveVcpkgRoot(root: string, r: Renderer): string {
 
 export async function pipeline(ctx: Ctx): Promise<{ result: string; dmg: string }> {
   const { cfg, r, runner, src } = ctx;
+  // 正式打包必须显式提供非 dev 夹具更新公钥；缺失/仍是夹具公钥在构建前 fail-fast。
+  const updatePublicKey = requireUpdatePublicKey(src.root);
   // 源码侧操作（依赖安装/构建/sidecar）一律锚定构建源；tag 模式下是临时
   // worktree，产物（cfg.app/dmg）与日志（cfg.logDir）仍在调用方工作区。
   const root = src.root;
@@ -145,6 +148,10 @@ export async function pipeline(ctx: Ctx): Promise<{ result: string; dmg: string 
       // 版本单一事实源注入（version.ts 推导）：About/plist/TERM_PROGRAM_VERSION
       // 同源；旧 tag 树不认该变量时由 source.ts 的 project() VERSION 重写兼容
       `-DSTEER_VERSION_OVERRIDE=${src.version}`,
+      // 打包构建标记：UpdateController 据此开启自动检查（直接 CMake dev 保持 OFF）
+      "-DSTEER_PACKAGED_BUILD=ON",
+      // 正式包固定可信更新公钥（bundle 前置 guard 已拒绝夹具公钥）
+      `-DSTEER_UPDATE_PUBLIC_KEY_B64=${updatePublicKey}`,
       // 离线/拦截网络绕障：FETCHCONTENT_SOURCE_DIR_<NAME> 只读复用既有源码树
       //（同 pin 上游），经 STEER_CMAKE_EXTRA_ARGS 注入（空白分隔，含制表符；
       // 评审修复：原 split(" ") 不吃多空白形态）。不支持引号包裹的含空格
@@ -226,6 +233,12 @@ export async function pipeline(ctx: Ctx): Promise<{ result: string; dmg: string 
     "place_sidecar",
     async (out) => {
       paths.sidecars = await macho.placeSidecar(root, cfg.helpers, manifestText, out);
+      // 自动更新 helper 由 CMake POST_BUILD 放进构建 bundle 的 Contents/Helpers，
+      // 随 ditto 进产物；登记进 sidecars 让审计枚举并逐个 ad-hoc 签名。
+      if (existsSync(`${cfg.helpers}/SteerUpdater`)) {
+        paths.sidecars.push("SteerUpdater");
+        out("update helper present in Contents/Helpers: SteerUpdater");
+      }
     },
   );
   // 许可随包（Apache-2.0/MIT 随附义务）：按构建源实际在场的组件强制——旧 tag 树

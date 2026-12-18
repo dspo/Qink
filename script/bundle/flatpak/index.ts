@@ -57,6 +57,7 @@ async function main(): Promise<void> {
     const secs = Math.round((Date.now() - t0) / 1000);
     const duLines = (await $`du -sh ${bundle}`.text()).trim().split("\n");
     const bundleSize = duLines[0]?.split(/\s+/)[0] ?? "?";
+    const updateTar = `${cfg.outDir}/Steer-${src.version}-linux-x86_64.tar.zst`;
     // 明确告知产物输出位置（绝对路径 + 大小）；安装/启动结果单列
     renderer.emit({
       t: "summary",
@@ -64,6 +65,7 @@ async function main(): Promise<void> {
         "✓ Bundle complete",
         `  output:    ${cfg.outDir}`,
         `  bundle:    ${bundle} (${bundleSize})`,
+        `  update:    ${updateTar}`,
         ...(cfg.install ? [`  installed: ${result} (user flatpak installation)`] : []),
         ...(cfg.open && !cfg.install ? [`  installed: ${result} (user flatpak installation, required to launch)`] : []),
         ...(cfg.open ? [`  launched:  ${APP_ID}`] : []),

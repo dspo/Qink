@@ -1,0 +1,4 @@
+#!/bin/sh
+# 本地发布工具入口（薄 shim）：实际实现在 script/release-local/（Bun + TypeScript）。
+# 用法见 `script/local-release --help` 或 docs/local-release-update.md。
+bun "$(cd "$(dirname "$0")" && pwd)/release-local/index.ts" "$@" || exit $?

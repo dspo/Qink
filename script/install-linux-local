@@ -1,0 +1,109 @@
+#!/bin/sh
+# 初始安装 Linux 用户级自动更新渠道（Wayland GNOME，无需 root）：
+#   script/install-linux-local <Steer-vX.Y.Z-linux-x86_64.tar.zst> --tag vX.Y.Z [--home DIR]
+# 解包到 $HOME/.local/opt/Steer/<tag>/，原子切换 current 符号链接并写用户 desktop entry；
+# 之后应用内更新由 SteerUpdater 完成，无需再次执行本脚本（除非换机/首次安装）。
+set -eu
+
+usage() {
+    echo "usage: script/install-linux-local <tarball> --tag vX.Y.Z [--home DIR]" >&2
+}
+
+[ $# -ge 1 ] || { usage; exit 2; }
+tarball=""
+tag=""
+home_dir="${HOME:-}"
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --tag)
+            [ $# -ge 2 ] || { usage; exit 2; }
+            tag="$2"
+            shift 2
+            ;;
+        --home)
+            [ $# -ge 2 ] || { usage; exit 2; }
+            home_dir="$2"
+            shift 2
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        -*)
+            echo "install-linux-local: unknown option '$1'" >&2
+            usage
+            exit 2
+            ;;
+        *)
+            [ -z "$tarball" ] || { usage; exit 2; }
+            tarball="$1"
+            shift
+            ;;
+    esac
+done
+[ -n "$tarball" ] && [ -n "$tag" ] || { usage; exit 2; }
+if ! printf '%s\n' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+    echo "install-linux-local: tag must be a strict release tag like v0.1.9" >&2
+    exit 2
+fi
+if [ ! -f "$tarball" ]; then
+    echo "install-linux-local: tarball not found: $tarball" >&2
+    exit 1
+fi
+if ! command -v tar >/dev/null 2>&1; then
+    echo "install-linux-local: tar is required" >&2
+    exit 1
+fi
+[ -n "$home_dir" ] || { echo "install-linux-local: HOME is not set; pass --home" >&2; exit 2; }
+home_dir=$(cd "$home_dir" && pwd)
+root="$home_dir/.local/opt/Steer"
+mkdir -p "$root"
+staging="$root/.staging-install-$$"
+target="$root/$tag"
+cleanup() { rm -rf "$staging"; }
+trap cleanup EXIT HUP INT TERM
+
+rm -rf "$staging"
+mkdir -p "$staging"
+tar --zstd -xf "$tarball" -C "$staging"
+if [ ! -x "$staging/bin/Steer" ]; then
+    chmod +x "$staging/bin/Steer" 2>/dev/null || true
+fi
+if [ ! -x "$staging/bin/Steer" ]; then
+    echo "install-linux-local: archive does not contain executable bin/Steer" >&2
+    exit 1
+fi
+version_file="$staging/VERSION"
+if [ ! -f "$version_file" ] || [ "$(tr -d ' \r\n' < "$version_file")" != "$tag" ]; then
+    echo "install-linux-local: archive VERSION does not match --tag $tag" >&2
+    exit 1
+fi
+rm -rf "$target"
+mv "$staging" "$target"
+ln -sfn "$tag" "$root/current"
+
+desktop_dir="$home_dir/.local/share/applications"
+mkdir -p "$desktop_dir"
+icon_src="$target/share/icons/hicolor/256x256/apps/app.steer.desktop.png"
+icon_dst="$home_dir/.local/share/icons/hicolor/256x256/apps/app.steer.desktop.png"
+if [ -f "$icon_src" ]; then
+    mkdir -p "$(dirname "$icon_dst")"
+    cp "$icon_src" "$icon_dst"
+    icon_line="$icon_dst"
+else
+    icon_line="app.steer.desktop"
+fi
+cat > "$desktop_dir/app.steer.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Steer
+GenericName=Development Workspace
+Comment=Steer user-level auto-update installation
+Exec=$root/current/bin/Steer
+StartupWMClass=Steer
+Icon=$icon_line
+Terminal=false
+Categories=Development;
+EOF
+echo "installed Steer $tag to $root/$tag (current -> $tag)"
+echo "desktop entry: $desktop_dir/app.steer.desktop"

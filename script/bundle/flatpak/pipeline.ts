@@ -17,6 +17,7 @@ import type { Runner } from "../run";
 import type { BuildSource } from "../source";
 import { auditElf, parseElfDynamic } from "./elf";
 import { WASMS } from "../macho";
+import { requireUpdatePublicKey } from "../update-key";
 
 export interface Ctx {
   cfg: Config;
@@ -99,6 +100,8 @@ function dirSizeHuman(path: string): string {
 
 export async function pipeline(ctx: Ctx): Promise<{ result: string; bundle: string }> {
   const { cfg, r, runner, src } = ctx;
+  // 正式打包必须显式提供非 dev 夹具更新公钥；缺失/仍是夹具公钥在构建前 fail-fast。
+  const updatePublicKey = requireUpdatePublicKey(src.root);
   // 源码侧操作（依赖安装/sidecar）一律锚定构建源；tag 模式下是临时 worktree，
   // 产物（cfg.bundle）与日志（cfg.logDir）仍在调用方工作区。
   const root = src.root;
@@ -210,6 +213,8 @@ export async function pipeline(ctx: Ctx): Promise<{ result: string; bundle: stri
   await $`cp ${bunBin} ${stageDir}/bun && chmod +x ${stageDir}/bun`.quiet();
   // 版本事实源注入（tag 模式 = tag 本身）：manifest 的 cmake 步按此取值
   writeFileSync(`${stageDir}/VERSION`, src.version);
+  // 正式包固定可信更新公钥（bundle 前置 guard 已拒绝夹具公钥）
+  writeFileSync(`${stageDir}/UPDATE_PUBLIC_KEY`, `${updatePublicKey}\n`);
   // ---- 沙箱无网络：FetchContent 依赖离线供给 ------------------------------
   // flatpak-builder 构建沙箱按设计无网络（flathub 纪律，无放行旗标），FetchContent
   // 依赖改由 staging 离线供给：依赖名直接从 CMakeLists 的 FetchContent_Declare
@@ -304,6 +309,20 @@ export async function pipeline(ctx: Ctx): Promise<{ result: string; bundle: stri
     `flatpak build-bundle: ${cfg.bundle}`,
     ["flatpak", "build-bundle", cfg.repo, cfg.bundle, APP_ID],
   );
+  // 自更新用户级安装树：在 flatpak bundle 构建完成后复用沙箱 /app 产物打
+  // tar.zst（不改变 Flatpak bundle 自身；自动更新渠道走该 tar + SteerUpdater，
+  // Flatpak 保留为沙箱手动渠道，见 docs/local-release-update.md）。qt.conf 改
+  // 相对 Prefix=..，使解包到 ~/.local/opt/Steer/<tag> 后 Qt 路径可重定位。
+  const updateTar = `${cfg.outDir}/Steer-${src.version}-linux-x86_64.tar.zst`;
+  rmSync(updateTar, { force: true });
+  mkdirSync(`${appDir}/bin`, { recursive: true });
+  writeFileSync(`${appDir}/bin/qt.conf`, "[Paths]\nPrefix=..\n");
+  writeFileSync(`${appDir}/VERSION`, `${src.version}\n`);
+  await runner.run(
+    `tar.zst: user-level update tree → ${updateTar}`,
+    ["tar", "--zstd", "-cf", updateTar, "-C", appDir, "."],
+  );
+  r.emit({ t: "detail", text: `update tree ready: ${updateTar}` });
   let result = cfg.bundle;
   if (cfg.install || cfg.open) {
     // -o 无 -i 时也必须先装（flatpak 应用只能从安装库启动）：静默补装

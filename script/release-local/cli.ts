@@ -1,0 +1,177 @@
+// release-local 命令行解析与入口：publish 发布安装包、serve 启动 localhost 更新源、
+// keygen 生成本地发布密钥对。纯解析放这里便于单测；实际副作用在 publish/serve/keys。
+import { homedir } from "node:os";
+import { resolve } from "node:path";
+import { DEFAULT_PORT, RELEASE_BASE_PATH, validateTag } from "./protocol";
+import type { Arch, PackageKind, Platform } from "./protocol";
+
+export interface PublishCli {
+  kind: "publish";
+  artifact: string;
+  tag: string;
+  platform: Platform;
+  arch: Arch;
+  packageKind: PackageKind;
+  root: string;
+  notes?: string;
+  signingKeyPath: string;
+}
+
+export interface ServeCli {
+  kind: "serve";
+  root: string;
+  port: number;
+}
+
+export interface KeygenCli {
+  kind: "keygen";
+  outPrefix: string;
+}
+
+export type CliConfig = PublishCli | ServeCli | KeygenCli | { kind: "help" };
+export type ParseResult = { kind: "error"; message: string } | { kind: "config"; config: CliConfig };
+
+export const DEFAULT_ROOT = `${homedir()}/SteerReleases`;
+export const DEFAULT_KEYGEN_PREFIX = `${homedir()}/.steer-update-signing-key`;
+
+export const USAGE = `Usage: script/local-release <publish|serve|keygen> [options]
+
+  keygen [--out DIR/PREFIX]
+      Generate a release Ed25519 key pair (never overwrite existing files):
+      <prefix>.pem (private, mode 0600) and <prefix>.pub.b64 (raw public key).
+      Default prefix: ~/.steer-update-signing-key. The repo dev fixture key is for
+      unit tests only and is rejected by packaged builds.
+
+  publish <artifact> --tag vX.Y.Z --platform macos|linux --arch arm64|x86_64
+          --kind dmg|tar-zst --key FILE [--root DIR] [--notes TEXT]
+      Copy the built artifact into <root>/releases/<tag>/, compute sha256 and
+      Ed25519-sign its canonical metadata, then atomically update the tag
+      manifest and <root>/latest. Default root: ~/SteerReleases. Signing key
+      also read from STEER_UPDATE_SIGNING_KEY when --key is omitted.
+
+  serve [--root DIR] [--port ${DEFAULT_PORT}]
+      Start the read-only localhost release service at http://127.0.0.1:${DEFAULT_PORT}
+      (default root: ~/SteerReleases). Mirrors GitHub Releases paths:
+        GET ${RELEASE_BASE_PATH}/releases/latest/download/steer-update.json
+        GET ${RELEASE_BASE_PATH}/releases/download/<tag>/<asset>
+
+Environment:
+  STEER_UPDATE_SIGNING_KEY   default private key path for publish (PEM PKCS8 Ed25519)
+  STEER_RELEASE_ROOT         default root for publish/serve (or ~/SteerReleases)
+  NO_COLOR                   accepted for parity with bundle scripts`;
+
+function takeValue(argv: string[], i: number, flag: string): { value?: string; next: number; error?: string } {
+  const value = argv[i + 1];
+  if (value === undefined || value.startsWith("-")) return { next: i, error: `${flag} requires a value` };
+  return { value, next: i + 1 };
+}
+
+export function parseCli(argv: string[], env: NodeJS.ProcessEnv = process.env): ParseResult {
+  if (argv.length === 0 || argv[0] === "-h" || argv[0] === "--help") {
+    return { kind: "config", config: { kind: "help" } };
+  }
+  const command = argv[0];
+  if (command === "keygen") {
+    let outPrefix = env.STEER_UPDATE_KEY_PREFIX || DEFAULT_KEYGEN_PREFIX;
+    for (let i = 1; i < argv.length; i++) {
+      const arg = argv[i]!;
+      if (arg === "-h" || arg === "--help") return { kind: "config", config: { kind: "help" } };
+      if (arg === "--out") {
+        const r = takeValue(argv, i, arg);
+        if (r.error) return { kind: "error", message: r.error };
+        outPrefix = resolve(r.value!);
+        i = r.next;
+      } else {
+        return { kind: "error", message: `unknown option '${arg}'` };
+      }
+    }
+    return { kind: "config", config: { kind: "keygen", outPrefix: resolve(outPrefix) } };
+  }
+  if (command === "serve") {
+    let root = env.STEER_RELEASE_ROOT || DEFAULT_ROOT;
+    let port = DEFAULT_PORT;
+    for (let i = 1; i < argv.length; i++) {
+      const arg = argv[i]!;
+      if (arg === "-h" || arg === "--help") return { kind: "config", config: { kind: "help" } };
+      if (arg === "--root") {
+        const r = takeValue(argv, i, arg);
+        if (r.error) return { kind: "error", message: r.error };
+        root = resolve(r.value!);
+        i = r.next;
+      } else if (arg === "--port") {
+        const r = takeValue(argv, i, arg);
+        if (r.error) return { kind: "error", message: r.error };
+        const parsed = Number(r.value);
+        if (!Number.isInteger(parsed) || parsed < 0 || parsed > 65535) {
+          return { kind: "error", message: "--port must be an integer between 0 and 65535" };
+        }
+        port = parsed;
+        i = r.next;
+      } else {
+        return { kind: "error", message: `unknown option '${arg}'` };
+      }
+    }
+    return { kind: "config", config: { kind: "serve", root, port } };
+  }
+  if (command === "publish") {
+    const config: Partial<PublishCli> = {
+      kind: "publish",
+      root: env.STEER_RELEASE_ROOT || DEFAULT_ROOT,
+      signingKeyPath: env.STEER_UPDATE_SIGNING_KEY ? resolve(env.STEER_UPDATE_SIGNING_KEY) : "",
+    };
+    let positional = "";
+    for (let i = 1; i < argv.length; i++) {
+      const arg = argv[i]!;
+      if (arg === "-h" || arg === "--help") return { kind: "config", config: { kind: "help" } };
+      if (arg === "--tag" || arg === "--platform" || arg === "--arch" || arg === "--kind"
+        || arg === "--root" || arg === "--notes" || arg === "--key") {
+        const r = takeValue(argv, i, arg);
+        if (r.error) return { kind: "error", message: r.error };
+        const value = r.value!;
+        if (arg === "--tag") config.tag = value;
+        else if (arg === "--platform") config.platform = value as Platform;
+        else if (arg === "--arch") config.arch = value as Arch;
+        else if (arg === "--kind") config.packageKind = value as PackageKind;
+        else if (arg === "--root") config.root = resolve(value);
+        else if (arg === "--notes") config.notes = value;
+        else if (arg === "--key") config.signingKeyPath = resolve(value);
+        i = r.next;
+      } else if (arg.startsWith("-")) {
+        return { kind: "error", message: `unknown option '${arg}'` };
+      } else if (positional === "") {
+        positional = resolve(arg);
+      } else {
+        return { kind: "error", message: `unexpected positional argument '${arg}'` };
+      }
+    }
+    if (!positional) return { kind: "error", message: "publish requires an artifact path" };
+    if (!config.tag) return { kind: "error", message: "publish requires --tag" };
+    const tagError = validateTag(config.tag);
+    if (tagError) return { kind: "error", message: tagError };
+    if (config.platform !== "macos" && config.platform !== "linux") {
+      return { kind: "error", message: "--platform must be macos or linux" };
+    }
+    if (config.arch !== "arm64" && config.arch !== "x86_64") {
+      return { kind: "error", message: "--arch must be arm64 or x86_64" };
+    }
+    if (config.packageKind !== "dmg" && config.packageKind !== "tar-zst") {
+      return { kind: "error", message: "--kind must be dmg or tar-zst" };
+    }
+    if (config.platform === "macos" && config.packageKind !== "dmg") {
+      return { kind: "error", message: "macos requires --kind dmg" };
+    }
+    if (config.platform === "linux" && config.packageKind !== "tar-zst") {
+      return { kind: "error", message: "linux requires --kind tar-zst" };
+    }
+    if (!config.signingKeyPath) {
+      return {
+        kind: "error",
+        message: "publish requires --key FILE or STEER_UPDATE_SIGNING_KEY; "
+          + "run `script/local-release keygen --out <prefix>` to create a release key pair",
+      };
+    }
+    config.artifact = positional;
+    return { kind: "config", config: config as PublishCli };
+  }
+  return { kind: "error", message: `unknown command '${command}'` };
+}

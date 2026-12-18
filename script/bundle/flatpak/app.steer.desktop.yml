@@ -94,7 +94,7 @@ modules:
       # 词切分传参，空文件 = 零额外参数。构建期 Qt 用 staging 里的 6.12.0 完整树
       #（cmake config 在那儿；/app 只布了运行期 .so，指 /app 会落到 runtime 的
       # 6.11）；链接的是裸 soname，运行期由 /app/lib 经 LD_LIBRARY_PATH 解析。
-      - cmake -S src -B buildflat -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$(pwd)/staging/qt6" -DSTEER_VERSION_OVERRIDE="$(cat staging/VERSION)" $(cat staging/cmake-extra-args)
+      - cmake -S src -B buildflat -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$(pwd)/staging/qt6" -DSTEER_VERSION_OVERRIDE="$(cat staging/VERSION)" -DSTEER_PACKAGED_BUILD=ON -DSTEER_UPDATE_PUBLIC_KEY_B64="$(cat staging/UPDATE_PUBLIC_KEY)" $(cat staging/cmake-extra-args)
       - cmake --build buildflat
       - cmake --install buildflat --prefix /app
       # sidecar 随包（与 macOS Contents/Helpers 同形布局：PiSessionLink 以
@@ -103,6 +103,9 @@ modules:
       - cp -a src/pi-harness/dist/zu /app/Helpers/zu
       - cp -a src/pi-harness/dist/photon_rs_bg.wasm /app/Helpers/
       - cp -a src/pi-harness/dist/skills /app/Helpers/skills
+      # 自动更新 helper（独立无 Qt，随 tar.zst 更新树安装到用户 home）
+      - cp -a buildflat/SteerUpdater /app/Helpers/SteerUpdater
+      - chmod 0755 /app/Helpers/SteerUpdater
     sources:
       - type: dir
         path: ../../..

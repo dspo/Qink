@@ -33,6 +33,7 @@
 | [linux-dev-env.md](linux-dev-env.md) | Linux 开发环境怎么搭：工具链清单与来源、Qt 6.12 WebEngine 的坑、glibc 断层为什么决定打包必须在沙箱内、宿主 dev 构建的 cmake 形态 |
 | [cpp-qml-engineering-spec.md](cpp-qml-engineering-spec.md) | C++23 子集 / QML 工程规约：工具链（CMake / clang-format / clang-tidy / qmllint）、禁止项与 Qt/FFI 隔离边界 |
 | [qml-migration-plan.md](qml-migration-plan.md) | QML 内嵌 JS / 独立 `.js` / `property var` 的模块化迁移阶段、Phase 1 落地与验收口径 |
+| [local-release-update.md](local-release-update.md) | 本地发布源与自动更新：GitHub Releases 兼容 endpoint、构建输出到指定目录、`script/local-release publish/serve`、UpdateController 状态机、SteerUpdater helper 与 macOS/Linux 验收 |
 
 ## 落地位置
 

@@ -26,8 +26,9 @@
     "test:ui": "cd ui && bun test",
     "test:pi-app": "cd pi-app && bun test",
     "test:codespace": "cd codespace-app && bun test",
-    "typecheck": "cd framework/protocol && bun run typecheck && cd ../sidecar-sdk && bun run typecheck && cd ../plugin-shell && bun run typecheck && cd ../web-sdk && bun run typecheck && cd ../../contracts && bun run typecheck && cd ../editor && bun run typecheck && cd ../theme && bun run typecheck && cd ../icons && bun run typecheck && cd ../ui && bun run typecheck && cd ../pty && bun run typecheck && cd ../pi-harness && bun run typecheck && cd ../pi-app && bun run typecheck && cd ../codespace-app && bun run typecheck && cd .. && bun run typecheck:bundle",
+    "typecheck": "cd framework/protocol && bun run typecheck && cd ../sidecar-sdk && bun run typecheck && cd ../plugin-shell && bun run typecheck && cd ../web-sdk && bun run typecheck && cd ../../contracts && bun run typecheck && cd ../editor && bun run typecheck && cd ../theme && bun run typecheck && cd ../icons && bun run typecheck && cd ../ui && bun run typecheck && cd ../pty && bun run typecheck && cd ../pi-harness && bun run typecheck && cd ../pi-app && bun run typecheck && cd ../codespace-app && bun run typecheck && cd .. && bun run typecheck:bundle && bun run typecheck:release-local",
     "typecheck:bundle": "tsc --noEmit -p script/bundle",
+    "typecheck:release-local": "tsc --noEmit -p script/release-local",
     "dev:pi-app": "cd pi-app && bun run dev:all",
     "conformance": "bun script/conformance.mjs"
   },

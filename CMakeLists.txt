@@ -90,9 +90,13 @@ endif()
 # §6.3），全程不触碰 GuiPrivate——不引入私有模块的版本绑定警告
 # 下限与实际开发/CI 的 Qt 对齐（pi-harness-pitfalls §5：下限低于开发版本会踩 API 漂移）
 # Shapes：mermaid flowchart 原生渲染（QtQuick.Shapes 矢量节点/边/菱形）
-find_package(Qt6 6.12 REQUIRED COMPONENTS Quick Qml QuickControls2 QuickShapes WebEngineQuick WebChannel Widgets ShaderTools Gui Concurrent)
+find_package(Qt6 6.12 REQUIRED COMPONENTS Quick Qml QuickControls2 QuickShapes WebEngineQuick WebChannel Widgets ShaderTools Gui Concurrent Network)
 
 qt_standard_project_setup(REQUIRES 6.12)
+
+# 更新下载/清单请求走 Qt6::Network；更新包 Ed25519 签名验证走 OpenSSL（vcpkg
+# 的 curl/ssl 依赖链已带 OpenSSL，直接显式 find 确保链接面可审计）。
+find_package(OpenSSL REQUIRED)
 
 # install 段的 CMAKE_INSTALL_BINDIR/DATADIR 依赖它；显式 include 不依赖
 # qt_standard_project_setup 顺手 include 的巧合（评审 r2 nit 2）
@@ -529,6 +533,32 @@ qt_add_executable(Steer
     "${STEER_GEIST_FONT_DIR}/Geist-OFL.txt"
 )
 
+# ---- SteerUpdater：独立于被替换应用的 out-of-process apply helper ----
+# 仅 POSIX + 系统工具、不链接 Qt；打包时随包（macOS Contents/Helpers，Linux
+# tar 根 Helpers/），主应用退出后由它完成替换/解包/回滚/重启。Windows 不构建
+# 更新 helper（本仓更新范围仅 macOS/Linux）。
+if(UNIX)
+    add_executable(steer-updater src/updater/main.cpp)
+    set_target_properties(steer-updater PROPERTIES
+        OUTPUT_NAME "SteerUpdater"
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+    )
+    # helper 独立复核 apply-job 内更新包的 Ed25519 签名（主应用验签不能替代
+    # helper 自身对任务完整性的信任边界）；静态链接 libcrypto，复制到 state 目录后
+    # 不依赖应用 bundle 内动态库。
+    target_link_libraries(steer-updater PRIVATE OpenSSL::Crypto)
+    if(APPLE)
+        add_dependencies(Steer steer-updater)
+        add_custom_command(TARGET Steer POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_BUNDLE_CONTENT_DIR:Steer>/Helpers"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "$<TARGET_FILE:steer-updater>"
+                "$<TARGET_BUNDLE_CONTENT_DIR:Steer>/Helpers/SteerUpdater"
+            COMMENT "Copy SteerUpdater helper into Steer.app/Contents/Helpers"
+        )
+    endif()
+endif()
+
 # Linux：可执行文件 build/Steer 与本模块默认输出目录 build/Steer/ 同路撞车
 #（macOS 可执行在 bundle 里无碰撞）——非 Apple 平台把 QML 模块产物挪到
 # Steer-qml（render2_shots 的 OUTPUT_DIRECTORY 消歧同思路）；run-qml-tests.sh
@@ -691,6 +721,13 @@ qt_add_qml_module(Steer
         # QSysInfo）原地取；剪贴板写入也收口在此（About 窗口「复制」）
         src/backend/AboutInfo.h
         src/backend/AboutInfo.cpp
+        # 自动更新（本地/GitHub Releases 兼容 endpoint）：纯协议 + QML 单例控制器。
+        # 下载校验 ready 包、写 apply job、启动独立 SteerUpdater helper；状态/布局
+        # 持久化见 docs/local-release-update.md。
+        src/backend/update/UpdateProtocol.h
+        src/backend/update/UpdateProtocol.cpp
+        src/backend/update/UpdateController.h
+        src/backend/update/UpdateController.cpp
         # 代码空间桥（本期只读预览）：进程内 QDir/QFile/QFileSystemWatcher，
         # 非 sidecar；fs 请求经 QtConcurrent 不阻 GUI 线程
         src/backend/codespace/CodespaceBridge.h
@@ -751,6 +788,8 @@ qt_add_qml_module(Steer
         # 标题行 + provenance 纵轴 + 复制，事实源 AboutInfo 单例
         Steer/AboutContent.qml
         Steer/AboutWindow.qml
+        # 自动更新提示/进度/安装面板（主窗顶层，由 UpdateController 驱动）
+        Steer/UpdatePanel.qml
         # 设置独立顶窗 + 通用 schema 字段渲染器（sub-app 框架 PR2 任务 B1，
         # docs/subapp-framework.md §6.4/§10）：按 AppRegistry.settingsSections()
         # 列分区，五控件映射，读写经 SettingsStore（宿主统一渲染）
@@ -1236,8 +1275,8 @@ set_target_properties(Steer PROPERTIES
 # <AppRegistry.h>/<SheetBridge.h> 进 QML 注册面）
 target_include_directories(Steer PRIVATE src/backend src/backend/browser src/backend/terminal
     src/backend/codespace src/backend/mermaid src/backend/host src/backend/plugins/shell
-    src/backend/thinking Steer/thinking Steer/thinking/annotate Steer/thinking/math
-    Steer/thinking/hl Steer/thinking/suggest)
+    src/backend/thinking src/backend/update Steer/thinking Steer/thinking/annotate
+    Steer/thinking/math Steer/thinking/hl Steer/thinking/suggest)
 # src/backend/plugins/shell：qmltyperegistrar 生成的 steer_qmltyperegistrations.cpp 按基名
 # include（<SidecarChannel.h> 等，受 __has_include 保护）——目录不在包含路径里，插件
 # 三个 QML 类型就会被静默跳过、命名空间解析失败（与 host/ 同目录同款纪律）
@@ -1263,6 +1302,40 @@ target_link_libraries(Steer PRIVATE
 # 新 commit 进 About 时重新 configure（cmake -B build）。
 set(STEER_VERSION_OVERRIDE "" CACHE STRING
     "Full display version injected by script/bundle-mac (empty = fall back to project VERSION)")
+# 打包标记：script/bundle-mac / bundle-flatpak 注入 ON（旧 tag 树不认识时保持
+# OFF 默认）；直接 cmake dev 构建保持 OFF，UpdateController 默认不弹自动检查。
+option(STEER_PACKAGED_BUILD "Archive build produced by the bundle pipelines" OFF)
+# 更新包 Ed25519 验签公钥（raw 32-byte Base64）：默认 dev 夹具公钥仅本地测试，
+# 正式发布用 -DSTEER_UPDATE_PUBLIC_KEY_B64=... 覆盖；私钥绝不入库。
+set(STEER_UPDATE_PUBLIC_KEY_B64 "" CACHE STRING
+    "Base64 raw Ed25519 public key for steer-update.json package signatures")
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/script/release-local/fixtures/dev-public-key.b64"
+    _steer_dev_update_public_key)
+string(STRIP "${_steer_dev_update_public_key}" _steer_dev_update_public_key)
+if(STEER_PACKAGED_BUILD)
+    if(NOT STEER_UPDATE_PUBLIC_KEY_B64)
+        message(FATAL_ERROR
+            "STEER_PACKAGED_BUILD=ON 必须显式提供 -DSTEER_UPDATE_PUBLIC_KEY_B64=<base64 raw 32-byte Ed25519 公钥>；"
+            "先运行 script/local-release keygen --out <prefix> 生成发布密钥并导出 .pub.b64 内容。")
+    endif()
+    if(STEER_UPDATE_PUBLIC_KEY_B64 STREQUAL _steer_dev_update_public_key)
+        message(FATAL_ERROR
+            "打包构建禁止使用仓库内公开的 dev 夹具公钥（对应私钥已入库）；"
+            "请用 script/local-release keygen 生成独立发布密钥并通过 STEER_UPDATE_PUBLIC_KEY_B64 注入。")
+    endif()
+    if(NOT STEER_UPDATE_PUBLIC_KEY_B64 MATCHES "^[A-Za-z0-9+/]{43}=$")
+        message(FATAL_ERROR "STEER_UPDATE_PUBLIC_KEY_B64 必须是 raw 32-byte Ed25519 公钥的 Base64（44 字符，末尾 =）。")
+    endif()
+elseif(NOT STEER_UPDATE_PUBLIC_KEY_B64)
+    # 直接 CMake dev 构建/单测可用 dev 夹具公钥；打包构建已在上面强制拒绝。
+    set(STEER_UPDATE_PUBLIC_KEY_B64 "${_steer_dev_update_public_key}")
+endif()
+if(UNIX)
+    # helper 与主应用共用同一份已裁决的公钥（变量在目标声明之后才落定，故此处注入）。
+    target_compile_definitions(steer-updater PRIVATE
+        "STEER_UPDATE_PUBLIC_KEY_B64=\"${STEER_UPDATE_PUBLIC_KEY_B64}\""
+    )
+endif()
 if(STEER_VERSION_OVERRIDE)
     set(STEER_APP_VERSION "${STEER_VERSION_OVERRIDE}")
 else()
@@ -1343,6 +1416,8 @@ target_compile_definitions(Steer PRIVATE
     "STEER_GIT_COMMIT=\"${STEER_GIT_COMMIT}\""
     "STEER_GIT_COMMIT_FULL=\"${STEER_GIT_COMMIT_FULL}\""
     "STEER_PI_SDK_VERSION=\"${STEER_PI_SDK_VERSION}\""
+    "STEER_PACKAGED_BUILD=$<BOOL:${STEER_PACKAGED_BUILD}>"
+    "STEER_UPDATE_PUBLIC_KEY_B64=\"${STEER_UPDATE_PUBLIC_KEY_B64}\""
 )
 
 target_link_libraries(Steer PRIVATE
@@ -1352,6 +1427,10 @@ target_link_libraries(Steer PRIVATE
     Qt6::QuickShapes
     Qt6::WebEngineQuick
     Qt6::WebChannel
+    # 更新清单/安装包异步请求（loopback 与 GitHub HTTPS）
+    Qt6::Network
+    # 更新包 Ed25519 签名验证
+    OpenSSL::Crypto
     # 代码空间桥 fs 任务走 QtConcurrent + QFutureWatcher，不阻 GUI 线程
     Qt6::Concurrent
     # QDesktopServices（ShellBridge 的外壳动作）+ 终端渲染核心（PR4a，
@@ -1778,6 +1857,52 @@ set_target_properties(settings_store_test PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
 )
 add_test(NAME settings_store COMMAND settings_store_test)
+
+# ---- update_protocol_test / update_controller_test：自动更新协议与本地 HTTP 回归 ----
+# 纯控制台 QCoreApplication，无真实网络/无真实安装。协议测试覆盖 endpoint 默认与
+# 校验、版本比较、清单 fail-closed、Ed25519 签名；控制器测试用本地 QTcpServer
+# 夹具覆盖 latest 302、下载流式校验、取消、篡改拒绝、apply job、apply-result。
+# 验证命令：ctest -R '^update_' 或 ./build/update_protocol_test && ./build/update_controller_test
+qt_add_executable(update_protocol_test
+    src/backend/update/update_protocol_test.cpp
+    src/backend/update/UpdateProtocol.cpp
+)
+target_include_directories(update_protocol_test PRIVATE src/backend src/backend/update)
+target_compile_definitions(update_protocol_test PRIVATE
+    "STEER_UPDATE_PUBLIC_KEY_B64=\"${STEER_UPDATE_PUBLIC_KEY_B64}\""
+)
+target_link_libraries(update_protocol_test PRIVATE
+    Qt6::Core
+    OpenSSL::Crypto
+)
+set_target_properties(update_protocol_test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+)
+add_test(NAME update_protocol COMMAND update_protocol_test)
+
+qt_add_executable(update_controller_test
+    src/backend/update/update_controller_test.cpp
+    src/backend/update/UpdateController.cpp
+    src/backend/update/UpdateProtocol.cpp
+    src/backend/host/StateRoot.cpp
+)
+target_include_directories(update_controller_test PRIVATE src/backend src/backend/update src/backend/host)
+target_compile_definitions(update_controller_test PRIVATE
+    "STEER_APP_VERSION=\"${STEER_APP_VERSION}\""
+    "STEER_PACKAGED_BUILD=0"
+    "STEER_UPDATE_PUBLIC_KEY_B64=\"${STEER_UPDATE_PUBLIC_KEY_B64}\""
+)
+target_link_libraries(update_controller_test PRIVATE
+    Qt6::Core
+    Qt6::Network
+    Qt6::Qml
+    OpenSSL::Crypto
+)
+set_target_properties(update_controller_test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+    AUTOMOC ON
+)
+add_test(NAME update_controller COMMAND update_controller_test)
 
 # ---- browser_test：浏览器纯逻辑 C++ 单例回归（QML JS 迁入 C++）----
 # 原 tests/qml/tst_BrowserUa.qml / tst_Omnibox.qml 的断言等义迁移：BrowserUa

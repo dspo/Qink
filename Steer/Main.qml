@@ -165,6 +165,7 @@ ApplicationWindow {
     }
 
     Component.onCompleted: {
+        UpdateController.startAutoCheck()
         _probeT0 = Date.now()
         if (!prewarmBeforeShow) {
             console.log("PREWARM bypassed (baseline)")
@@ -490,6 +491,15 @@ ApplicationWindow {
                 onCancelRequested: ShellStore.drain.cancelDrain()
             }
         }
+    }
+
+    // 自动更新面板（更新状态/下载进度/重启以更新）：顶层单实例；启动后延迟
+    // 自动检查（Packaged 构建），About 窗口也可手动触发检查。
+    UpdatePanel {
+        anchors.top: parent.top
+        anchors.topMargin: 56
+        anchors.right: parent.right
+        anchors.rightMargin: Theme.space7
     }
 
     // 宿主级 toast 层（issues-1207 issue_7）：窗口级常驻、不依赖任何 sheet 页
