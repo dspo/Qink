@@ -2,7 +2,6 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Shapes
 import Steer
-import "mermaid-parse.js" as MermaidParse
 import "mermaid-layout.js" as MermaidLayout
 
 // mermaid 混合分派块（P2 wave2 泳道 Q）：flowchart/graph 子集走自研

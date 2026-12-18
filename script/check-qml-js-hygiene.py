@@ -27,7 +27,6 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 ALLOWED_STEER_JS = {
     "Steer/thinking/math/vendor/katex-qml.js",
     "Steer/thinking/mermaid/mermaid-layout.js",
-    "Steer/thinking/mermaid/mermaid-parse.js",
 }
 
 PROP_VAR_RE = re.compile(r"\bproperty\s+var\b")

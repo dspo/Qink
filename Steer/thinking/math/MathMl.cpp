@@ -4,6 +4,7 @@
 
 #include <QHash>
 #include <QJSEngine>
+#include <QQmlEngine>
 #include <QRegularExpression>
 #include <QStringList>
 #include <cmath>
@@ -371,8 +372,9 @@ QJSValue MathMl::parseMathML(const QVariant &html) const {
         QStringLiteral("children"),
         normalizeChildren(mergeTextChildren(listOf(unwrapped.value(QStringLiteral("children")))),
                           false));
-    if (!m_engine) return QJSValue(QJSValue::NullValue);
-    return m_engine->toScriptValue(QVariant(unwrapped));
+    QJSEngine *eng = m_engine ? m_engine : qmlEngine(this);
+    if (!eng) return QJSValue(QJSValue::NullValue);
+    return eng->toScriptValue(QVariant(unwrapped));
 }
 
 QString MathMl::textOf(const QVariant &node) const {

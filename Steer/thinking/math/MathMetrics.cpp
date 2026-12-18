@@ -78,7 +78,8 @@ QString MathMetrics::fontKey(const QString &family, bool bold) {
 }
 
 QJSValue MathMetrics::glyph(const QString &family, const QString &text, bool bold) const {
-    if (!m_engine || text.isEmpty()) return QJSValue(QJSValue::NullValue);
+    QJSEngine *eng = m_engine ? m_engine : qmlEngine(this);
+    if (!eng || text.isEmpty()) return QJSValue(QJSValue::NullValue);
     const QString key = fontKey(family, bold);
     if (key.isEmpty()) return QJSValue(QJSValue::NullValue);
     const QHash<int, QVariantList> table = m_fonts.value(key);
@@ -87,7 +88,7 @@ QJSValue MathMetrics::glyph(const QString &family, const QString &text, bool bol
     if (codePoints.isEmpty()) return QJSValue(QJSValue::NullValue);
     const auto it = table.constFind(static_cast<int>(codePoints.first()));
     if (it == table.constEnd()) return QJSValue(QJSValue::NullValue);
-    return m_engine->toScriptValue(it.value());
+    return eng->toScriptValue(it.value());
 }
 
 double MathMetrics::sigma(const QString &name, int styleIndex) const {

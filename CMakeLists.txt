@@ -712,6 +712,8 @@ qt_add_qml_module(Steer
         # mermaid-host 资源段
         src/backend/mermaid/MermaidService.h
         src/backend/mermaid/MermaidService.cpp
+        src/backend/mermaid/MermaidParse.h
+        src/backend/mermaid/MermaidParse.cpp
         # 行内数学文档引擎（P2 wave2 泳道 Q，机制 B 生产化）：自定义文本
         # 对象绘制/固有尺寸 + 选区重建 $tex$ + 按需渲染登记（与 math QML
         # 同目录同模块）
@@ -862,7 +864,6 @@ qt_add_qml_module(Steer
         # mermaid flowchart 子集原生渲染（P2）：自研 Shapes；其余图类型走
         # MermaidService SVG（wave2 泳道 Q 混合分派）
         Steer/thinking/mermaid/MermaidBlock.qml
-        Steer/thinking/mermaid/mermaid-parse.js
         Steer/thinking/mermaid/mermaid-layout.js
         # 行内数学机制 B（P2 wave2 泳道 Q）：QTextObjectInterface +
         # ObjectReplacementCharacter 经 textDocument 嵌入；copy/Cut 钩子
@@ -1996,11 +1997,13 @@ qt_add_executable(steer_qml_runner
     Steer/thinking/math/MathMetrics.cpp
     Steer/thinking/math/MathMl.h
     Steer/thinking/math/MathMl.cpp
+    src/backend/mermaid/MermaidParse.h
+    src/backend/mermaid/MermaidParse.cpp
 )
 target_include_directories(steer_qml_runner PRIVATE
-    src/backend src/backend/host src/backend/thinking Steer/thinking
-    Steer/thinking/math Steer/thinking/annotate Steer/thinking/hl
-    Steer/thinking/suggest tests/support)
+    src/backend src/backend/host src/backend/thinking src/backend/mermaid
+    Steer/thinking Steer/thinking/math Steer/thinking/annotate
+    Steer/thinking/hl Steer/thinking/suggest tests/support)
 target_link_libraries(steer_qml_runner PRIVATE
     Qt6::Gui
     Qt6::Qml
@@ -2496,7 +2499,6 @@ qt_add_qml_module(render2_shots
         script/render2/Render2Shots.qml
         Steer/Theme.qml
         Steer/thinking/mermaid/MermaidBlock.qml
-        Steer/thinking/mermaid/mermaid-parse.js
         Steer/thinking/mermaid/mermaid-layout.js
         Steer/thinking/math/MathRichText.qml
         Steer/thinking/math/MathCache.qml
@@ -2518,6 +2520,8 @@ qt_add_qml_module(render2_shots
     SOURCES
         src/backend/mermaid/MermaidService.h
         src/backend/mermaid/MermaidService.cpp
+        src/backend/mermaid/MermaidParse.h
+        src/backend/mermaid/MermaidParse.cpp
         Steer/thinking/math/MathDoc.h
         Steer/thinking/math/MathDoc.cpp
         Steer/thinking/math/MathMetrics.h
@@ -2625,7 +2629,6 @@ qt_add_qml_module(mathvisual_shots
         Steer/thinking/math/MathRenderItem.qml
         Steer/thinking/math/MathCache.qml
         Steer/thinking/mermaid/MermaidBlock.qml
-        Steer/thinking/mermaid/mermaid-parse.js
         Steer/thinking/mermaid/mermaid-layout.js
         # mermaid 六图验收页（孤儿页挂台架目标，argv[1]=mermaid 装载；
         # QT_RESOURCE_ALIAS 对齐模块根 mermaid/ 布局）
@@ -2635,6 +2638,8 @@ qt_add_qml_module(mathvisual_shots
     SOURCES
         src/backend/mermaid/MermaidService.h
         src/backend/mermaid/MermaidService.cpp
+        src/backend/mermaid/MermaidParse.h
+        src/backend/mermaid/MermaidParse.cpp
         Steer/thinking/math/MathDoc.h
         Steer/thinking/math/MathDoc.cpp
         Steer/thinking/math/MathMetrics.h
@@ -2812,11 +2817,13 @@ if(TARGET Qt6::QuickTest)
         Steer/thinking/math/MathMetrics.cpp
         Steer/thinking/math/MathMl.h
         Steer/thinking/math/MathMl.cpp
+        src/backend/mermaid/MermaidParse.h
+        src/backend/mermaid/MermaidParse.cpp
     )
     target_include_directories(steer_qmltest_runner PRIVATE
-        src/backend src/backend/host src/backend/thinking Steer/thinking
-        Steer/thinking/math Steer/thinking/annotate Steer/thinking/hl
-        Steer/thinking/suggest tests/support)
+        src/backend src/backend/host src/backend/thinking src/backend/mermaid
+        Steer/thinking Steer/thinking/math Steer/thinking/annotate
+        Steer/thinking/hl Steer/thinking/suggest tests/support)
     target_link_libraries(steer_qmltest_runner PRIVATE
         Qt6::QuickTest
         Qt6::Quick
@@ -2875,6 +2882,8 @@ if(TARGET Qt6::QuickTest)
         Steer/thinking/math/MathMetrics.cpp
         Steer/thinking/math/MathMl.h
         Steer/thinking/math/MathMl.cpp
+        src/backend/mermaid/MermaidParse.h
+        src/backend/mermaid/MermaidParse.cpp
     )
     target_link_libraries(ime_guards_runner PRIVATE
         Qt6::QuickTest
@@ -2889,6 +2898,7 @@ if(TARGET Qt6::QuickTest)
         "${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking/annotate"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/backend/thinking"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/backend/host"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/backend/mermaid"
         "${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking/hl"
         "${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking/suggest"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/backend")
