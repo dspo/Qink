@@ -60,6 +60,11 @@ public:
     Q_INVOKABLE QVariantMap takeNotices(const QVariant &pending, const QString &sheetId) const;
     Q_INVOKABLE QVariantMap locateSheetTab(const QVariant &layout, const QString &sheetId) const;
 
+    Q_INVOKABLE QVariantMap splitNodeIn(const QVariant &tree, const QString &nid,
+                                        const QString &side, const QJSValue &newNid) const;
+    Q_INVOKABLE QVariantMap takeTabIn(const QVariant &tree, const QString &nid, int idx,
+                                      int activeIndex) const;
+
 private:
     QJSEngine *engine() const;
     QVariantMap treeFor(const QString &cid, const QString &activeContainerId,

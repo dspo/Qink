@@ -456,3 +456,218 @@ QVariantMap ShellDeriveLogic::locateSheetTab(const QVariant &layout, const QStri
     if (hit.isEmpty()) return QVariantMap{{QStringLiteral("found"), false}};
     return hit;
 }
+
+namespace {
+
+QVariant cloneDeep(const QVariant &value) {
+    QVariant v = normalized(value);
+    const int type = v.metaType().id();
+    if (type == QMetaType::QVariantMap) {
+        const QVariantMap src = v.toMap();
+        QVariantMap out;
+        for (auto it = src.constBegin(); it != src.constEnd(); ++it)
+            out.insert(it.key(), cloneDeep(it.value()));
+        return out;
+    }
+    if (type == QMetaType::QVariantList) {
+        const QVariantList src = v.toList();
+        QVariantList out;
+        out.reserve(src.size());
+        for (const QVariant &item : src) out.append(cloneDeep(item));
+        return out;
+    }
+    return v;
+}
+
+bool findTreePath(const QVariantMap &node, const QString &nid, QVector<int> &path) {
+    if (node.isEmpty()) return false;
+    if (node.value(QStringLiteral("nid")).toString() == nid) {
+        path.clear();
+        return true;
+    }
+    if (node.value(QStringLiteral("type")).toString() != QLatin1String("split")) return false;
+    const QVariantList children = listOf(node.value(QStringLiteral("children")));
+    for (qsizetype i = 0; i < children.size(); ++i) {
+        QVector<int> sub;
+        if (findTreePath(mapOf(children.at(i)), nid, sub)) {
+            path.clear();
+            path.append(static_cast<int>(i));
+            path += sub;
+            return true;
+        }
+    }
+    return false;
+}
+
+QVariantMap treeAtPath(const QVariantMap &root, const QVector<int> &path) {
+    QVariantMap node = root;
+    for (int index : path) {
+        const QVariantList children = listOf(node.value(QStringLiteral("children")));
+        if (index < 0 || index >= children.size()) return {};
+        node = mapOf(children.at(index));
+    }
+    return node;
+}
+
+QVariantMap replaceTreeAt(QVariantMap root, QVector<int> path, const QVariantMap &replacement) {
+    if (path.isEmpty()) return replacement;
+    const int index = path.takeFirst();
+    QVariantList children = listOf(root.value(QStringLiteral("children")));
+    if (index < 0 || index >= children.size()) return root;
+    children[index] = replaceTreeAt(mapOf(children.at(index)), path, replacement);
+    root.insert(QStringLiteral("children"), children);
+    return root;
+}
+
+QVariantList equalShares(int count) {
+    QVariantList out;
+    out.reserve(count);
+    if (count <= 0) return out;
+    const double share = 1.0 / static_cast<double>(count);
+    for (int i = 0; i < count; ++i) out.append(share);
+    return out;
+}
+
+QString callNewNid(const QJSValue &newNid) {
+    return newNid.isCallable() ? newNid.call().toString() : QString();
+}
+
+QVariantMap makeTabsNode(const QString &nid, const QVariantList &sheets) {
+    return QVariantMap{{QStringLiteral("type"), QStringLiteral("tabs")},
+                       {QStringLiteral("nid"), nid},
+                       {QStringLiteral("sheets"), sheets},
+                       {QStringLiteral("active"), 0}};
+}
+
+}  // namespace
+
+QVariantMap ShellDeriveLogic::splitNodeIn(const QVariant &treeValue, const QString &nid,
+                                          const QString &side, const QJSValue &newNid) const {
+    QVariantMap tree = mapOf(cloneDeep(treeValue));
+    QVector<int> path;
+    if (!findTreePath(tree, nid, path))
+        return QVariantMap{{QStringLiteral("created"), QString()}, {QStringLiteral("tree"), tree}};
+    const QString axis = (side == QLatin1String("left") || side == QLatin1String("right"))
+                             ? QStringLiteral("h")
+                             : QStringLiteral("v");
+    const bool increasing = side == QLatin1String("right") || side == QLatin1String("bottom");
+    const QString tabsNid = callNewNid(newNid);
+    const QVariantMap newTabs = makeTabsNode(tabsNid, {});
+    QVector<int> anchorPath = path;
+    if (!anchorPath.isEmpty()) anchorPath.removeLast();
+    const QVariantMap anchorParent = treeAtPath(tree, anchorPath);
+    if (anchorParent.value(QStringLiteral("type")).toString() == QLatin1String("split") &&
+        anchorParent.value(QStringLiteral("axis")).toString() == axis) {
+        QVariantMap parent = anchorParent;
+        QVariantList children = listOf(parent.value(QStringLiteral("children")));
+        const int base = path.isEmpty() ? 0 : path.last();
+        const int at = base + (increasing ? 1 : 0);
+        if (at < 0 || at > children.size()) return {};
+        children.insert(at, newTabs);
+        parent.insert(QStringLiteral("children"), children);
+        parent.insert(QStringLiteral("sizes"), equalShares(static_cast<int>(children.size())));
+        tree = replaceTreeAt(tree, anchorPath, parent);
+        return QVariantMap{{QStringLiteral("created"), tabsNid}, {QStringLiteral("tree"), tree}};
+    }
+    const QString splitNid = callNewNid(newNid);
+    const QVariantMap node = treeAtPath(tree, path);
+    const QVariantList children =
+        increasing ? QVariantList{node, newTabs} : QVariantList{newTabs, node};
+    const QVariantMap split{{QStringLiteral("type"), QStringLiteral("split")},
+                            {QStringLiteral("nid"), splitNid},
+                            {QStringLiteral("axis"), axis},
+                            {QStringLiteral("sizes"), QVariantList{0.5, 0.5}},
+                            {QStringLiteral("children"), children}};
+    if (path.isEmpty()) {
+        tree = split;
+    } else {
+        QVector<int> parentPath = path;
+        const int slot = parentPath.takeLast();
+        QVariantMap parent = treeAtPath(tree, parentPath);
+        QVariantList siblings = listOf(parent.value(QStringLiteral("children")));
+        siblings[slot] = split;
+        parent.insert(QStringLiteral("children"), siblings);
+        tree = replaceTreeAt(tree, parentPath, parent);
+    }
+    return QVariantMap{{QStringLiteral("created"), tabsNid}, {QStringLiteral("tree"), tree}};
+}
+
+QVariantMap ShellDeriveLogic::takeTabIn(const QVariant &treeValue, const QString &nid, int idx,
+                                        int activeIndex) const {
+    QVariantMap tree = mapOf(cloneDeep(treeValue));
+    const bool hasTreeIn = !tree.isEmpty();
+    QVector<int> path;
+    if (!findTreePath(tree, nid, path))
+        return QVariantMap{{QStringLiteral("found"), false},
+                           {QStringLiteral("id"), QString()},
+                           {QStringLiteral("remains"), false},
+                           {QStringLiteral("hasTree"), hasTreeIn},
+                           {QStringLiteral("tree"), tree}};
+    QVariantMap node = treeAtPath(tree, path);
+    QVariantList sheets = listOf(node.value(QStringLiteral("sheets")));
+    if (idx < 0 || idx >= sheets.size())
+        return QVariantMap{{QStringLiteral("found"), false},
+                           {QStringLiteral("id"), QString()},
+                           {QStringLiteral("remains"), false},
+                           {QStringLiteral("hasTree"), hasTreeIn},
+                           {QStringLiteral("tree"), tree}};
+    const QString id = sheets.at(idx).toString();
+    sheets.removeAt(idx);
+    if (!sheets.isEmpty()) {
+        node.insert(QStringLiteral("sheets"), sheets);
+        tree = replaceTreeAt(tree, path, node);
+        int active = activeIndex > 0 ? activeIndex : 0;
+        if (active >= sheets.size()) active = static_cast<int>(sheets.size()) - 1;
+        return QVariantMap{{QStringLiteral("found"), true},   {QStringLiteral("id"), id},
+                           {QStringLiteral("remains"), true}, {QStringLiteral("active"), active},
+                           {QStringLiteral("hasTree"), true}, {QStringLiteral("tree"), tree}};
+    }
+    if (path.isEmpty())
+        return QVariantMap{{QStringLiteral("found"), true},
+                           {QStringLiteral("id"), id},
+                           {QStringLiteral("remains"), false},
+                           {QStringLiteral("hasTree"), false},
+                           {QStringLiteral("tree"), QVariantMap{}}};
+    QVector<int> parentPath = path;
+    parentPath.removeLast();
+    QVariantMap parent = treeAtPath(tree, parentPath);
+    QVariantList children = listOf(parent.value(QStringLiteral("children")));
+    const int childIndex = path.last();
+    if (childIndex < 0 || childIndex >= children.size()) return {};
+    children.removeAt(childIndex);
+    if (parent.contains(QStringLiteral("sizes"))) {
+        QVariantList sizes = listOf(parent.value(QStringLiteral("sizes")));
+        if (childIndex < sizes.size()) sizes.removeAt(childIndex);
+        parent.insert(QStringLiteral("sizes"), sizes);
+    }
+    parent.insert(QStringLiteral("children"), children);
+    tree = replaceTreeAt(tree, parentPath, parent);
+    if (children.size() != 1) {
+        const bool hasTree = !children.isEmpty();
+        return QVariantMap{
+            {QStringLiteral("found"), true},
+            {QStringLiteral("id"), id},
+            {QStringLiteral("remains"), false},
+            {QStringLiteral("hasTree"), hasTree},
+            {QStringLiteral("tree"), hasTree ? QVariant(tree) : QVariant(QVariantMap{})}};
+    }
+    const QVariantMap only = mapOf(children.at(0));
+    if (parentPath.isEmpty())
+        return QVariantMap{{QStringLiteral("found"), true},
+                           {QStringLiteral("id"), id},
+                           {QStringLiteral("remains"), false},
+                           {QStringLiteral("hasTree"), true},
+                           {QStringLiteral("tree"), only}};
+    QVector<int> grandPath = parentPath;
+    grandPath.removeLast();
+    QVariantMap grand = treeAtPath(tree, grandPath);
+    QVariantList grandChildren = listOf(grand.value(QStringLiteral("children")));
+    grandChildren[parentPath.last()] = only;
+    grand.insert(QStringLiteral("children"), grandChildren);
+    tree = replaceTreeAt(tree, grandPath, grand);
+    return QVariantMap{{QStringLiteral("found"), true},
+                       {QStringLiteral("id"), id},
+                       {QStringLiteral("remains"), false},
+                       {QStringLiteral("hasTree"), true},
+                       {QStringLiteral("tree"), tree}};
+}

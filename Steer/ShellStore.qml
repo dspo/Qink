@@ -1706,33 +1706,10 @@ QtObject {
     // 异轴（或目标是根）→ 包一层二元 split。返回新组 nid（""=未变）。
     // 新组为空，由调用方搬入页签——split 先于 move，源组回收后空间按份额均摊。
     function splitNode(nid, side) {
-        let created = ""
-        mutateTree(function(t) {
-            let path = findPathIn(t, nid)
-            if (!path)
-                return
-            let axis = (side === "left" || side === "right") ? "h" : "v"
-            let increasing = (side === "right" || side === "bottom")
-            let newNode = { type: "tabs", nid: newNid(), sheets: [], active: 0 }
-            created = newNode.nid
-            let anchorParent = path.length > 0 ? nodeByPath(t, path.slice(0, -1)) : t
-            if (anchorParent.type === "split" && anchorParent.axis === axis) {
-                let at = (path.length > 0 ? path[path.length - 1] : 0) + (increasing ? 1 : 0)
-                anchorParent.children.splice(at, 0, newNode)
-                let eq = []
-                for (let i = 0; i < anchorParent.children.length; i++)
-                    eq.push(1 / anchorParent.children.length)
-                anchorParent.sizes = eq
-                return
-            }
-            let node = nodeByPath(t, path)
-            let split = { type: "split", nid: newNid(), axis: axis, sizes: [0.5, 0.5],
-                          children: increasing ? [node, newNode] : [newNode, node] }
-            if (path.length === 0)
-                return split
-            nodeByPath(t, path.slice(0, -1)).children[path[path.length - 1]] = split
-        })
-        return created
+        const res = ShellDeriveLogic.splitNodeIn(layout, nid, side,
+                                                 function() { return newNid() })
+        layout = res.tree
+        return res.created
     }
 
     // 项目行「+」菜单：先经 C++ 铸持久容器（registry + membership 落盘），
@@ -1784,28 +1761,14 @@ QtObject {
     // ---- 页签拖拽停靠 ----
     // 从 nid 节点摘下第 idx 个 sheet；空组连同退化父 split 一并折叠；返回 sheetId（""=未取到）
     function takeTab(nid, idx) {
-        let id = ""
-        mutateTree(function(t) {
-            let path = findPathIn(t, nid)
-            if (!path)
-                return
-            let node = nodeByPath(t, path)
-            if (idx < 0 || idx >= node.sheets.length)
-                return
-            id = node.sheets.splice(idx, 1)[0]
-            if (node.sheets.length > 0) {
-                let a = activeMap[nid] || 0
-                if (a >= node.sheets.length)
-                    a = node.sheets.length - 1
-                setActive(nid, a)
-                return
-            }
-            return removeEmptyGroupIn(t, nid)
-        })
+        const res = ShellDeriveLogic.takeTabIn(layout, nid, idx, activeMap[nid] || 0)
+        layout = res.hasTree ? res.tree : null
+        if (res.remains)
+            setActive(nid, res.active)
         if (zoomedNid !== "" && !nodeByNid(zoomedNid))
             zoomedNid = ""
         syncActiveNodeNid()
-        return id
+        return res.id
     }
 
     // spec: { mode: "bar"|"center"|"split", nid, index, side }

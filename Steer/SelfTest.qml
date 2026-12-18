@@ -15,7 +15,12 @@ Item {
     }
 
     function activeNid() { return ShellStore.activeNodeNid }
-    function layoutJson() { return JSON.stringify(ShellStore.layout) }
+    function layoutJson() {
+        const canon = (v) => Array.isArray(v) ? v.map(canon) : v && typeof v === "object"
+            ? Object.keys(v).sort().reduce((o, k) => { o[k] = canon(v[k]); return o }, {}) : v
+        return JSON.stringify(canon(ShellStore.layout))
+    }
+
     function activeMapJson() { return JSON.stringify(ShellStore.activeMap) }
 
     // 在指定组追加一个 Web 页（搭建多层树的测试夹具用）
