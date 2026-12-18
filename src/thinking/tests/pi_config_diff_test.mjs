@@ -26,7 +26,7 @@ function check(name, cond) {
 // SDK 参照解析：worktree/主 checkout 两处候选；都不可用则 SKIP。
 function sdkModule() {
   const candidates = [
-    join(import.meta.dir, "../../pi-harness/node_modules/@earendil-works/pi-coding-agent/dist/core/model-runtime.js"),
+    join(import.meta.dir, "../../../pi-harness/node_modules/@earendil-works/pi-coding-agent/dist/core/model-runtime.js"),
     "/Users/chenzhongrun/projects/dspo/Steer.app/pi-harness/node_modules/@earendil-works/pi-coding-agent/dist/core/model-runtime.js",
   ];
   for (const p of candidates) {

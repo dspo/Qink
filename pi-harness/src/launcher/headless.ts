@@ -19,8 +19,8 @@
  * **headless 不装交互扩展**：ask/queue/title/todos 等 _zu 面需要宿主页面，
  * 一次性进程没有页面可交互。`noExtensions` 挡用户包与官方内置扩展；inline
  * 工厂只装 bounded bash（覆盖内置 bash、加默认超时；不依赖宿主页面，与
- * subagents.ts 的子会话同款）——对照 subagents.ts：那边还装 abort-classification/
- * quote-projection/todos 是页面名册与投影要读的，这里没有任何读者。纯 Pi
+ * subagents.ts 的子会话同款）——对照 subagents.ts：那边还装 quote-projection/
+ * todos 是页面名册与投影要读的，这里没有任何读者。纯 Pi
  * 会话 + 定义 override；`excludeTools` 只是纵深防御（noExtensions 之后本无
  * dispatch 可言，防的是未来有人给 headless 加扩展面时忘了这条红线）。
  */
@@ -42,6 +42,7 @@ import {
 import { findPiSessionFile } from "../runtime";
 import { discoverAgents, finalOutput, WRAP_UP, type AgentDefinition } from "../subagents";
 import { boundedBashExtension, syncBashShellSettings, type BashShellSettings } from "../bounded-bash";
+import { packageOutputOptions } from "../package-output";
 import { resolveProjectTrust } from "../trust";
 
 /** `--model`/frontmatter `model` 解析出的会话模型（不引 pi-ai 的类型面）。 */
@@ -355,6 +356,7 @@ export async function runDispatch(argv: string[], deps: HeadlessDeps = {}): Prom
       agentDir,
       settingsManager,
       resourceLoaderOptions: {
+        ...packageOutputOptions(log),
         noExtensions: true,
         // inline 工厂照常装载：bounded bash 覆盖内置 bash，加默认超时保护
         extensionFactories: [boundedBashExtension({ cwd: args.cwd, shell: bashShell })],
@@ -366,14 +368,28 @@ export async function runDispatch(argv: string[], deps: HeadlessDeps = {}): Prom
   }
   syncBashShellSettings(bashShell, services.settingsManager);
 
+  // services 建出后任何出口都要等在途凭据写入完成（SDK create 可能已触发
+  // 后台 OAuth 刷新；进程退出会丢轮换后的 refresh token）。
+  const settleCredentialWrites = async (): Promise<void> => {
+    try {
+      await services.modelRuntime?.settleCredentialWrites?.();
+    } catch (error) {
+      log(`settle credential writes failed: ${messageOf(error)}`);
+    }
+  };
+
   // --continue：重开既有会话续跑（prompt 为新一轮）；解析不出就用法错误。
   let manager: SessionManager;
   if (args.continueSessionId !== undefined) {
     const file = (deps.findSession ?? findPiSessionFile)(args.continueSessionId, agentDir);
-    if (!file) return failUsage(`session not found: ${args.continueSessionId}`);
+    if (!file) {
+      await settleCredentialWrites();
+      return failUsage(`session not found: ${args.continueSessionId}`);
+    }
     try {
       manager = SessionManager.open(file, undefined, args.cwd);
     } catch (error) {
+      await settleCredentialWrites();
       return failUsage(`cannot open session ${args.continueSessionId}: ${messageOf(error)}`);
     }
   } else {
@@ -386,9 +402,15 @@ export async function runDispatch(argv: string[], deps: HeadlessDeps = {}): Prom
   let model: SessionModel;
   if (args.model !== undefined) {
     const slash = args.model.indexOf("/");
-    if (slash <= 0) return failUsage(`--model expects provider/modelId, got: ${args.model}`);
+    if (slash <= 0) {
+      await settleCredentialWrites();
+      return failUsage(`--model expects provider/modelId, got: ${args.model}`);
+    }
     const found = services.modelRuntime?.getModel(args.model.slice(0, slash), args.model.slice(slash + 1));
-    if (!found) return failUsage(`model not found: ${args.model}`);
+    if (!found) {
+      await settleCredentialWrites();
+      return failUsage(`model not found: ${args.model}`);
+    }
     model = found;
   } else if (definition?.model?.includes("/")) {
     const [provider, ...rest] = definition.model.split("/");
@@ -400,7 +422,7 @@ export async function runDispatch(argv: string[], deps: HeadlessDeps = {}): Prom
   }
 
   const makeSession = deps.createSession ?? createAgentSessionFromServices;
-  let created: { session: AgentSession };
+  let created: { session: AgentSession; modelFallbackMessage?: string };
   try {
     created = await makeSession({
       services,
@@ -411,8 +433,10 @@ export async function runDispatch(argv: string[], deps: HeadlessDeps = {}): Prom
       excludeTools: ["dispatch", "list_agents"],
     });
   } catch (error) {
+    await settleCredentialWrites();
     return fail(`cannot create the session: ${messageOf(error)}`, 1);
   }
+  if (created.modelFallbackMessage) log(`model fallback: ${created.modelFallbackMessage}`);
   const session = created.session;
   sessionId = session.sessionId;
 
@@ -485,6 +509,7 @@ export async function runDispatch(argv: string[], deps: HeadlessDeps = {}): Prom
   const lastStop = (lastAssistant as { stopReason?: string } | undefined)?.stopReason;
 
   session.dispose();
+  await settleCredentialWrites();
 
   let reason: DispatchExitReason;
   if (stoppedByUs) reason = "max-turns";

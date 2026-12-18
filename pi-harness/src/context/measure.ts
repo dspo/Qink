@@ -1,14 +1,16 @@
 /**
  * 上下文占用的单一测量源：harness 算、app 画。
  *
- * 基数取 Pi 原生 `AgentSession.getContextUsage()`（vendored SDK 1.5.0）：
+ * 基数取 Pi 原生 `AgentSession.getContextUsage()`（vendored SDK 1.10.0）：
  * 混合式 = 最近有效 assistant usage（calculateContextTokens）+ 其后消息的
  * chars/4 估算；post-compaction 守卫（压缩后尚无有效 usage → tokens:null）
  * 与条目级守卫（usage 条目之后出现 context_edit/compaction → 弃用 usage 转
  * 纯估算）都是 SDK 自带。
  *
- * 1.5.0 的缺口是**前缀时间戳守卫**：有效 assistant usage 之后若插入了更新的
- * 前缀消息（如 compaction summary 回填进前缀），该 usage 不再描述当前前缀。
+ * 1.10.0 的缺口仍是**前缀时间戳守卫**：有效 assistant usage 之后若插入了更新的
+ * 前缀消息（如 compaction summary 回填进前缀），该 usage 不再描述当前前缀
+ * （coding-agent 的 `estimateProjectedContextTokens` 仍走本地 `estimateContextTokens`，
+ * 没有接入 pi-ai `estimate.ts` 里的时间戳守卫）。
  * 这里在取数时补判定——语义参考 upstream pi（MIT，Clean Room 语义参考）
  * packages/ai/src/utils/estimate.ts:71-95 的 getLastAssistantUsageInfo：
  * assistant.timestamp 早于其前缀里最新消息的时间戳 → 弃用该 usage，转纯

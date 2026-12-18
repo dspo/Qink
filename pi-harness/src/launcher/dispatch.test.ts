@@ -118,10 +118,10 @@ describe("routeZuArgv", () => {
   test("版本行形如 zu <版本> (pi-coding-agent <PI_SDK_VERSION>)；测试环境无 define → dev", () => {
     // 版本是构建期 --define 注入（scripts/build.mjs，对齐 git-tag 单一事实源
     // th_A7YDBQ）；bun test 直跑源码没有 define，zuVersion() 回落 "dev"。
-    expect(zuVersionLine()).toBe(`zu dev (pi-coding-agent 1.5.0)`);
+    expect(zuVersionLine()).toBe(`zu dev (pi-coding-agent 1.10.0)`);
     // version.ts 的源码常量与这里引用的是同一份（防手滑写死）
     const versionSource = readFileSync(join(import.meta.dir, "..", "version.ts"), "utf8");
-    expect(versionSource).toContain('PI_SDK_VERSION = "1.5.0"');
+    expect(versionSource).toContain('PI_SDK_VERSION = "1.10.0"');
   });
 
   test("zu run 带多余参数 → exit 2（不进协议循环）", async () => {

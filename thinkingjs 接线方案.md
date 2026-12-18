@@ -14,7 +14,7 @@
 | 执行世界 | `ExecutionWorld` seam（`kExecutionWorld`），同步 `std::expected` 接口、**要求线程安全**（多 Worker + exec 线程并发）；默认 `LocalExecutionWorld`；Sandbox 写围栏经 `ExecOptions::writable_roots` | exec_world.h:8-10,38-68 |
 | 业务事件词汇 | Pi 同构：`agent_start/turn_start/message_start/message_update{text_delta,thinking_delta}/message_end/tool_execution_start/update/end/turn_end/agent_end/usage/compaction` | business/src/agent.ts |
 | 交互队列 | **steering/follow-up 双队列已存在**（安全边界 drain：工具批落盘后、下次模型请求前） | agent.ts:943-954,1126 |
-| 取消 | RunScope/AbortController 每 run 一个；abort 分类守卫已在 Steer 侧（01c283a） | control.ts:170-256 |
+| 取消 | RunScope/AbortController 每 run 一个；abort 分类守卫（01c283a；SDK 1.6+ 原生按 signal 分类后已退役，见 docs/pi-harness-decisions.md Q52） | control.ts:170-256 |
 | 持久化 | pi 格式 append-only JSONL v3；`engine:jsonl` 原语；`loadContext` resume 桥 | business/src/session.ts:5-20 |
 | 后端概念 | **subagent.ts / todo.ts 已存在**（UI 下钻卡/todo 卡有后端支撑）；workflow(dwf) 无 | business/src/ 目录 |
 | 审批 | **无交互式 permission 通道**（sandbox 围栏内自动放行；plugin manifest.permissions 仅插件面） | grep 无 control_request/elicitation 实现 |

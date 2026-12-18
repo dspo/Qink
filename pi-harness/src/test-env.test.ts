@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { PROVIDER_ENV_PREFIXES, sanitizeTestEnv } from "./test-env";
 
 /**
- * @earendil-works/pi-ai@1.5.0 dist/env-api-keys.js 的完整 provider 凭据/端点
+ * @earendil-works/pi-ai@1.10.0 dist/env-api-keys.js 的完整 provider 凭据/端点
  * 环境变量（getApiKeyEnvVars + Vertex ADC / Bedrock 判定 + Anthropic 额外变量），
  * 外加 R 组自检清单里的 DASHSCOPE 与预载前缀表的代表项（HUGGINGFACE_ 等）。
  */
@@ -64,6 +64,10 @@ const PROVIDER_ENV_KEYS = [
   "OPENROUTER_API_KEY",
   "QWEN_TOKEN_PLAN_API_KEY",
   "QWEN_TOKEN_PLAN_CN_API_KEY",
+  "QWEN_TOKEN_PLAN_TEAM_API_KEY",
+  "QWEN_TOKEN_PLAN_TEAM_CN_API_KEY",
+  "QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY",
+  "QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY",
   "RADIUS_API_KEY",
   "TOGETHER_API_KEY",
   "TYPESAFE_API_KEY",

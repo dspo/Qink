@@ -7,7 +7,7 @@
  * （`terminate: true`），问题以 `zu.ask` 自定义条目公告在会话文件里；答案稍后
  * 到达——要么唤醒活着的等待者，要么（重启之后）作为一条独立消息注入回对话。
  *
- * 停车标记的实证（pi 1.5.0）：toolResult 的 `details` 确实会落进会话文件，
+ * 停车标记的实证（pi 1.5.0，1.10.0 复核仍成立）：toolResult 的 `details` 确实会落进会话文件，
  * 重开时经 `SessionManager.buildSessionProjection()` 回读。所以主标记是
  * `details.kind === "ack"`（PENDING_ACK_DETAILS），另以内容文本全等
  * （PENDING_ACK_TEXT，恰好一个文本块）兜底那些丢了 details 的写入者。

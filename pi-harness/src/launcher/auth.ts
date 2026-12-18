@@ -164,19 +164,20 @@ export async function refreshCredential(
   } catch (error) {
     return { ok: false, failure: oauthRefreshFailure("ModelRuntime 初始化失败", error) };
   }
-  // create() 容忍坏 models.json（只把错误挂起来），但刷新必须建立在
-  // 读得懂的配置上，否则「刷新成功」无从谈起。
-  const parseError = runtime.getError();
-  if (parseError !== undefined) {
-    return { ok: false, failure: oauthRefreshFailure("models.json 解析失败", parseError) };
-  }
   try {
+    // create() 容忍坏 models.json（只把错误挂起来），但刷新必须建立在
+    // 读得懂的配置上，否则「刷新成功」无从谈起。
+    const parseError = runtime.getError();
+    if (parseError !== undefined) return { ok: false, failure: oauthRefreshFailure("models.json 解析失败", parseError) };
     await runtime.getAuth(providerId, {
       minOAuthValidityMs: options.minValidityMs,
       signal: options.signal,
     });
   } catch (error) {
     return { ok: false, failure: oauthRefreshFailure("OAuth 刷新失败", error) };
+  } finally {
+    // 即使校验或刷新失败也要等在途写入落盘（create 可能已触发后台 OAuth 刷新）。
+    await runtime.settleCredentialWrites().catch(() => {});
   }
   const stored = readStoredCredential(providerId, authPath);
   if (!stored) return { ok: true, value: { kind: "not-logged-in" } };

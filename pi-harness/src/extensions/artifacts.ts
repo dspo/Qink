@@ -44,8 +44,8 @@ export function artifactsDir(cwd: string): string {
 export const ARTIFACTS_RULE =
   "Anything the user should still have after this conversation — reports, charts, mockups — belongs under `.pi/artifacts/` in the workspace (it persists and is git-ignored). System temp directories are fine for scratch work, but their contents get cleaned up and won't outlive the session. Only the user removes or moves files out of `.pi/artifacts/`.";
 
-/** 我们读 pi `write` 输入的形状：1.5.0 的 schema 是 `path`；`file_path` 作为
- * 别名一并容忍。 */
+/** 我们读 pi `write` 输入的形状：1.5.0 的 schema 是 `path`（1.10.0 复核仍成立）；
+ * `file_path` 作为别名一并容忍。 */
 export interface WriteTargetInput {
   path?: unknown;
   file_path?: unknown;

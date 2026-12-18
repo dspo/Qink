@@ -76,11 +76,11 @@ Pi 的 `modes/rpc` 模块注释原文：
 | 界面请求 | `RpcExtensionUIRequest` | `{ type: "extension_ui_request", id, method, …参数 }` |
 | 界面应答 | `RpcExtensionUIResponse` | `{ type: "extension_ui_response", id, value 或 confirmed 或 cancelled }` |
 
-类型名有一处例外：`get_commands` 应答里的命令项，SDK 1.5.0 根入口导出的名字是 `SlashCommandInfo`，不是 `RpcSlashCommand`，结构相同。【源码】
+类型名有一处例外：`get_commands` 应答里的命令项，SDK 1.10.0 根入口导出的名字是 `SlashCommandInfo`，不是 `RpcSlashCommand`，结构相同。【源码】
 
 ### 3.3 命令
 
-33 种（Pi SDK 1.5.0 `RpcCommand` 的全集），协议原样使用。首版实现其中 18 种：
+33 种（Pi SDK 1.10.0 `RpcCommand` 的全集），协议原样使用。首版实现其中 18 种：
 对话五命令（`prompt`、`steer`、`follow_up`、`abort`、`clear_queue`）、
 `set_session_name`、模型与档位四命令（`get_available_models`、`set_model`、
 `get_available_thinking_levels`、`set_thinking_level`）、`compact`、状态与历史
@@ -108,7 +108,7 @@ Pi 的 `modes/rpc` 模块注释原文：
 用到的分两类：
 
 - **事件流**：`turn_start`、`turn_end`、`message_start`、`message_update`、`message_end`、`tool_execution_start`、`tool_execution_update`、`tool_execution_end`、`agent_start`、`agent_end`、`agent_settled`、`queue_update`、`compaction_start`、`compaction_end`、`bash_execution_update`。
-- **会话记录**：`entry_appended`。只对特殊条目发出（扩展追加的自定义条目、压缩边界草稿、上下文编辑、虚拟模型状态、缓存预热）；常规消息（用户、助手、工具结果）落盘不发，页面经 `get_entries` 读取。【源码】Pi SDK 1.5.0 `_handleAgentEvent`。
+- **会话记录**：`entry_appended`。只对特殊条目发出（扩展追加的自定义条目、压缩边界草稿、上下文编辑、虚拟模型状态、缓存预热）；常规消息（用户、助手、工具结果）落盘不发，页面经 `get_entries` 读取。【源码】Pi SDK 1.10.0 `_handleAgentEvent`。
 
 ### 3.5 扩展界面请求
 
@@ -218,7 +218,7 @@ Pi 的扩展调用 `ctx.ui.confirm` 这类接口时，请求经这条通道到�
 - **顺序**：同一个会话的消息按序到达。页面接上通道后先 `establish`（= `channel.open`；命中活着的 runtime 时先重放在途一轮的事件行，再重发未决请求，最后应答），再 `get_entries` 取快照；重放的行在快照之前到达；快照含已落盘的消息，页面按消息 `timestamp` 把它对回重放建出的行。常规消息不会经 `entry_appended` 二次到达。
 - **命令的 `id`**：Pi 类型里可选，这里每条需要应答的命令都带，应答原样带回。路由负责跨频道区分，`id` 只在频道内做请求/应答配对。
 - **`prompt` 的应答在受理时发出**，带 `disposition`，不等整轮结束；流式内容走事件。SDK 为此提供了 `PromptOptions.preflightResult` 钩子。被拒绝时（例如没有凭据）回失败应答。【源码】
-- **`prompt` + `streamingBehavior` 是页面空闲岔的引擎裁决道**：引擎闲时字段被忽略照常开轮（`disposition:"started"`），引擎忙时入对应队列（`"steer"` 入引导道、`"followUp"` 入排队道，`disposition:"queued"`）。runtime 在 `queued` 时与 `steer`/`follow_up` 两道**对称入账本**（`ledger.track`/`trackFollowUp`，带图片）——否则 `rebuild` 的 replay 只重放账本记着的两道，入队的这条会被 `clearQueue` 抹掉且不放回（静默丢话丢图）。裸 `prompt`（不带字段）在引擎忙时被 SDK 拒绝，固定文案 `Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message.`（@earendil-works/pi-coding-agent 1.5.0）——页面据此识别忙拒并升级接管；这条文案是页面耦合的 SDK 契约，SDK 升版本时需对一眼（与 `runtime.ts` 的 preflight 记账同一处）。
+- **`prompt` + `streamingBehavior` 是页面空闲岔的引擎裁决道**：引擎闲时字段被忽略照常开轮（`disposition:"started"`），引擎忙时入对应队列（`"steer"` 入引导道、`"followUp"` 入排队道，`disposition:"queued"`）。runtime 在 `queued` 时与 `steer`/`follow_up` 两道**对称入账本**（`ledger.track`/`trackFollowUp`，带图片）——否则 `rebuild` 的 replay 只重放账本记着的两道，入队的这条会被 `clearQueue` 抹掉且不放回（静默丢话丢图）。裸 `prompt`（不带字段）在引擎忙时被 SDK 拒绝，固定文案 `Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message.`（@earendil-works/pi-coding-agent 1.10.0）——页面据此识别忙拒并升级接管；这条文案是页面耦合的 SDK 契约，SDK 升版本时需对一眼（与 `runtime.ts` 的 preflight 记账同一处）。
 - **大历史**：`get_entries` 用 Pi 自带的 `since` 游标分页。
 - **stdout 只有协议**，日志走 stderr。
 - **stdin 结束即退出**。这是 Pi 的 RPC 模式自带的行为。
@@ -254,7 +254,7 @@ Pi 的扩展调用 `ctx.ui.confirm` 这类接口时，请求经这条通道到�
 后端到宿主（复用器加地址；装载状态先于 open 应答，同一 stdout 顺序天然成立）：
 
 ```text
-/process {"op":"hello","ok":true,"piVersion":"1.5.0","protocolVersion":3}
+/process {"op":"hello","ok":true,"piVersion":"1.10.0","protocolVersion":3}
 /host {"op":"channel.state","address":"<uuid>","state":"loading","data":{"boot":{"phase":"models","elapsedMs":12,"providers":["anthropic"],"models":7}}}
 /host {"op":"channel.state","address":"<uuid>","state":"loading","data":{"boot":{"phase":"resources","elapsedMs":48,"contextFiles":["/work/proj/AGENTS.md"],"skills":[],"skillWarnings":[],"extensions":[],"extensionErrors":[],"trusted":true}}}
 /host {"op":"channel.open","address":"<uuid>","ok":true}

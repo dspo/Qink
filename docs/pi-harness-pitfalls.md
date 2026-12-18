@@ -16,7 +16,7 @@
 6. **用 QML 建 `WebEngineProfile` 有一条弃用预告。**【实测，Qt 6.12】启动时报「Please use WebEngineProfilePrototype for profile creation from 6.9」。它指向的类型只在私有头文件里，注明随时可能变；公开的建法目前可用。先保留公开写法，见[决策记录](pi-harness-decisions.md) Q21。
 7. **新建页面的入口写死在各处，容易漏。**【实测】能新建页面的入口：侧栏项目行的「+」、页签条的「+」、空容器页（曾经还有标题栏的「···」，已移除），各自把种类写死在 QML 里；页签条的「+」还要已有页签才显示。「对话」最初只加在页签条那一处，结果是找不到入口。自检现在按 `newSheetMenu` 前缀逐处查有没有「对话」，再加新种类时各处都要改。
 
-7. **常规消息没有 `entry_appended`。**【源码】Pi 1.5.0 只对特殊条目发 `entry_appended`，用户、助手、工具结果消息落盘时不发。按「每条消息后跟一条 `entry_appended`」写的前端会让用户的消息永远等不到认领、被助手回复挤到后面；更坏的是照同一错误前提写的测试桩会让单测与自检全绿。对策：实时行以 `message_end` 定稿，快照按消息 `timestamp` 对齐；测试桩照真实协议（不给消息发 `entry_appended`）；端到端断言转录的 DOM 顺序。
+7. **常规消息没有 `entry_appended`。**【源码】Pi 1.10.0 只对特殊条目发 `entry_appended`，用户、助手、工具结果消息落盘时不发。按「每条消息后跟一条 `entry_appended`」写的前端会让用户的消息永远等不到认领、被助手回复挤到后面；更坏的是照同一错误前提写的测试桩会让单测与自检全绿。对策：实时行以 `message_end` 定稿，快照按消息 `timestamp` 对齐；测试桩照真实协议（不给消息发 `entry_appended`）；端到端断言转录的 DOM 顺序。
 
 8. **给 mermaid 的产物再套一层 SVG 消毒，节点标签会全丢。**（v2 的管线不再用 DOMPurify——消毒走 hast，mermaid 产物照样不经第二层消毒，教训不变。）【实测】DOMPurify 3.5.0 的 SVG profile 不认 `<foreignObject>`，连内容整段剥掉；mermaid 默认用 `<foreignObject>` 承载标签，于是 flowchart / class / state / ER / mindmap 画出来是一堆空盒子（sequence / pie / gantt 用 `<text>`，不受影响——只测这几类发现不了）。bun 的测试环境跑不了真 mermaid，手写「产物形状」的单测照样全绿。对策：产物直接内联，依赖 mermaid 的 `securityLevel: "strict"`（主流做法）；要动这条路径，先在真浏览器里把十类图各画一遍。
 

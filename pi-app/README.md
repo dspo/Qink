@@ -313,7 +313,7 @@ C++ 自检的 SC 组（`src/selftest_pi.cpp`）与移植过来的组件测试靠
 内容靠 agent 事件流（**常规消息落盘不发 `entry_appended`**，见下）；页面重载时自己
 重新 `establish`（`connectHostBridge` 里 attach → establish → 快照），再走一遍快照。
 
-### 线上事件时序（对照 Pi SDK 1.5.0 源码核实，归约按它设计）
+### 线上事件时序（对照 Pi SDK 1.10.0 源码核实，归约按它设计）
 
 一次带工具调用的 prompt：
 
@@ -334,7 +334,7 @@ agent_start → turn_start
    按 `message.role` 区分。用户消息的事件认领乐观行（重键为 `user:<timestamp>`）；
    助手消息在 `message_end` 用完整消息定稿（`assistant:<timestamp>`）；工具结果
    消息定稿工具卡。
-2. **这条序列里没有 `entry_appended`。**【源码】Pi 1.5.0 的 `_handleAgentEvent` 在
+2. **这条序列里没有 `entry_appended`。**【源码】Pi 1.10.0 的 `_handleAgentEvent` 在
    `message_end` 时发事件、落盘，到此为止；`entry_appended` 只对特殊条目发出
    （扩展自定义条目、压缩边界草稿、上下文编辑、虚拟模型状态、缓存预热）。早先按
    「每条消息后跟一条 `entry_appended`」设计，用户的首条消息等不到认领、被助手
@@ -555,7 +555,7 @@ cd pi-app && bun run typecheck && bun run build && bun run check:dist
   连 node 进程里的脚本化后端。URL 参数 `?session=`、`?cwd=`、`?dark=1|0`、`?reset=1`、
   `?harness=<port>`（夹具用 `STEER_DEV_HARNESS_PORT` 换了端口时把页面指到它——并行开发时
   每个 worktree 各起一套夹具与 Vite，互不抢端口）。
-- **剧本**按 prompt 的前缀选，文本确定、载荷逐字段照 Pi 1.5.0 的源码（清单在
+- **剧本**按 prompt 的前缀选，文本确定、载荷逐字段照 Pi 1.10.0 的源码（清单在
   `script/scripted-pi-harness.mjs` 的文件头注释）：`tools:`、`bash-fail:`、
   `bash-truncated:`、`bash-stream:`、`bash-chain:`、`bash-heredoc:`、`read:`、`edit:`、
   `write:`、`confirm:`、`input:`、

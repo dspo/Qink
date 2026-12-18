@@ -41,8 +41,8 @@ import {
   type AgentSessionServices,
   type ExtensionAPI,
 } from "@earendil-works/pi-coding-agent";
-import { abortClassificationExtension } from "./extensions/abort-classification";
 import { quoteProjectionExtension } from "./extensions/quote-projection";
+import { packageOutputOptions } from "./package-output";
 import { todosExtensionEntry } from "./extensions/todos";
 import { boundedBashExtension, syncBashShellSettings, type BashShellSettings } from "./bounded-bash";
 import { composeExtensions } from "./registry";
@@ -486,7 +486,7 @@ export interface SubagentRunnerDeps {
   createServices?: (options: Parameters<typeof createAgentSessionServices>[0]) => Promise<AgentSessionServices>;
   createSession?: (
     options: Parameters<typeof createAgentSessionFromServices>[0],
-  ) => Promise<{ session: AgentSession }>;
+  ) => Promise<{ session: AgentSession; modelFallbackMessage?: string }>;
 }
 
 /**
@@ -501,7 +501,7 @@ export interface SubagentRunnerDeps {
  * 机制（`composeExtensions` 读 `disabledExtensions`），技能随扩展一起进子会话。
  */
 export function createSubagentRunner(
-  host: Pick<SubagentHost, "agentDir" | "stateDir">,
+  host: Pick<SubagentHost, "agentDir" | "stateDir"> & { log?: (line: string) => void },
   deps: SubagentRunnerDeps = {},
 ): SubagentRunner {
   const makeServices = deps.createServices ?? createAgentSessionServices;
@@ -526,8 +526,6 @@ export function createSubagentRunner(
       // services 回填一次（测试注入的假 services 可能没有）。
       const bashShell: BashShellSettings = {};
       syncBashShellSettings(bashShell, shared?.settingsManager);
-      // 分类守卫的会话引用：工厂在装配期执行，handler 在 message_end 才读
-      const childRef: { session: AgentSession | null } = { session: null };
       // todos 按子会话 id（即 runId）建键：计划落点与名册投影的读取落点同源
       // （同一个 host.stateDir 推导）。组合机制与主会话一致——用户关掉 todos
       // 时工具、技能与提示节一起缺席，投影如实降级「无 plan」。
@@ -542,11 +540,11 @@ export function createSubagentRunner(
         agentDir: host.agentDir,
         ...(shared ? { modelRuntime: shared.modelRuntime, settingsManager: shared.settingsManager } : {}),
         resourceLoaderOptions: {
+          ...packageOutputOptions(host.log ?? (() => {})),
           noExtensions: true,
           appendSystemPrompt: [definition.systemPrompt],
           // noExtensions 只挡发现的用户包，inline 工厂照常装载
           extensionFactories: [
-            abortClassificationExtension(() => childRef.session),
             // 批注投影与主会话同一守卫：任务文本可能原样转发用户消息，
             // 尾块在子会话的模型边界同样要换成引用材料块
             quoteProjectionExtension(),
@@ -576,7 +574,7 @@ export function createSubagentRunner(
         excludeTools: ["dispatch", "list_agents", "background_bash", "task_output", "task_stop"],
       });
       const session = created.session;
-      childRef.session = session;
+      if (created.modelFallbackMessage) host.log?.(`subagent ${run.runId} model fallback: ${created.modelFallbackMessage}`);
       input.attach(session);
       const unsubscribe = definition.maxTurns
         ? session.subscribe((event) => {

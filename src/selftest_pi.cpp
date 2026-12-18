@@ -4560,11 +4560,27 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest) {
             // 自检不调真实模型：把各家模型的凭据从应用环境里摘掉。后端继承应用
             // 环境，启动自检的终端里要是导出过这些，R3 的 prompt 就会真的打出去。
             // 名单难免有漏，下面还有「没有可用模型」的断言兜底
-            for (const char *name :
-                 {"ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY",
-                  "GROQ_API_KEY", "OPENROUTER_API_KEY", "XAI_API_KEY", "ZAI_API_KEY",
-                  "MISTRAL_API_KEY", "DEEPSEEK_API_KEY", "CEREBRAS_API_KEY", "DASHSCOPE_API_KEY",
-                  "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"})
+            for (const char *name : {"ANTHROPIC_API_KEY",
+                                     "OPENAI_API_KEY",
+                                     "GEMINI_API_KEY",
+                                     "GOOGLE_API_KEY",
+                                     "GROQ_API_KEY",
+                                     "OPENROUTER_API_KEY",
+                                     "XAI_API_KEY",
+                                     "ZAI_API_KEY",
+                                     "MISTRAL_API_KEY",
+                                     "DEEPSEEK_API_KEY",
+                                     "CEREBRAS_API_KEY",
+                                     "DASHSCOPE_API_KEY",
+                                     "QWEN_TOKEN_PLAN_API_KEY",
+                                     "QWEN_TOKEN_PLAN_CN_API_KEY",
+                                     "QWEN_TOKEN_PLAN_TEAM_API_KEY",
+                                     "QWEN_TOKEN_PLAN_TEAM_CN_API_KEY",
+                                     "QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY",
+                                     "QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY",
+                                     "AWS_ACCESS_KEY_ID",
+                                     "AWS_SECRET_ACCESS_KEY",
+                                     "AWS_SESSION_TOKEN"})
                 qunsetenv(name);
             qputenv("STEER_PI_HARNESS", realPath.toUtf8());
             qputenv("STEER_STATE_ROOT", tmpRoot.toUtf8());

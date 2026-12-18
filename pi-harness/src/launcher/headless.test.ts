@@ -123,7 +123,14 @@ class FakeHeadlessSession {
 const fakeModel = { provider: "fake", modelId: "fake-mini" } as unknown as NonNullable<
   CreateAgentSessionFromServicesOptions["model"]
 >;
-function fakeModelRuntime() {
+/**
+ * 假 services：只带 headless 用到的 modelRuntime 面。
+ */
+interface FakeModelRuntime {
+  getModel: (provider: string, id: string) => unknown;
+  settleCredentialWrites?: () => Promise<void>;
+}
+function fakeModelRuntime(): FakeModelRuntime {
   return {
     getModel: (provider: string, id: string): unknown =>
       provider === "fake" && id === "fake-mini" ? fakeModel : undefined,
@@ -139,7 +146,7 @@ interface Captured {
 function makeDeps(setup: {
   agentDir: string;
   session: FakeHeadlessSession;
-  modelRuntime?: ReturnType<typeof fakeModelRuntime>;
+  modelRuntime?: FakeModelRuntime;
 }) {
   const captured: { services?: CreateAgentSessionServicesOptions; session?: CreateAgentSessionFromServicesOptions } =
     {};
@@ -247,7 +254,7 @@ describe("--subagent 定义发现与 override", () => {
     const fake = new FakeHeadlessSession({
       finalAssistant: { role: "assistant", content: [{ type: "text", text: "ok" }] },
     });
-    const { deps, captured, out } = makeDeps({ agentDir, session: fake });
+    const { deps, captured, out, logs } = makeDeps({ agentDir, session: fake });
 
     const code = await runDispatch(["--cwd", cwd, "--subagent", "recon", "--json", "scan it"], deps);
 
@@ -256,6 +263,17 @@ describe("--subagent 定义发现与 override", () => {
     expect(captured.services?.resourceLoaderOptions?.appendSystemPrompt).toEqual(["Project recon prompt."]);
     // noExtensions：headless 不装任何扩展（_zu 面无页面可交互）。
     expect(captured.services?.resourceLoaderOptions?.noExtensions).toBe(true);
+    // 包安装/刷新输出走 capture，避免污染 headless 的 stdout JSON 行协议。
+    expect(captured.services?.resourceLoaderOptions?.packageCommandOutput).toBe("capture");
+    expect(typeof captured.services?.resourceLoaderOptions?.onPackageProgress).toBe("function");
+    captured.services?.resourceLoaderOptions?.onPackageProgress?.({
+      type: "start",
+      action: "install",
+      source: "npm:pi-foo",
+      message: "Installing npm:pi-foo...",
+    });
+    // 进度回日志（stderr）而不是 stdout。
+    expect(logs).toContain("Installing npm:pi-foo...");
     // 纵深防御：两级规则兜底。
     expect(captured.session?.excludeTools).toEqual(["dispatch", "list_agents"]);
     expect(fake.promptCalls).toEqual(["scan it"]);
@@ -568,6 +586,32 @@ describe("--continue", () => {
 
     expect(code).toBe(2);
     expect(String(parsed(err[0]!).message)).toContain("session not found: missing");
+  });
+
+  test("services 建出后的用法错误与正常完成都等凭据写入收尾", async () => {
+    const root = tempDir("zu-headless-settle-");
+    const agentDir = join(root, "agent");
+    const cwd = join(root, "proj");
+    mkdirSync(cwd, { recursive: true });
+
+    let settleCalls = 0;
+    const modelRuntime: FakeModelRuntime = {
+      ...fakeModelRuntime(),
+      settleCredentialWrites: async () => {
+        settleCalls += 1;
+      },
+    };
+    const missingModel = makeDeps({ agentDir, session: new FakeHeadlessSession(), modelRuntime });
+    expect(await runDispatch(["--cwd", cwd, "--model", "missing/nope", "go"], missingModel.deps)).toBe(2);
+    expect(settleCalls).toBe(1);
+
+    const completed = makeDeps({
+      agentDir,
+      session: new FakeHeadlessSession({ finalAssistant: { role: "assistant", content: [{ type: "text", text: "ok" }] } }),
+      modelRuntime,
+    });
+    expect(await runDispatch(["--cwd", cwd, "go"], completed.deps)).toBe(0);
+    expect(settleCalls).toBe(2);
   });
 
   test("历史轮里的 aborted 停因不污染本次判据：本轮正常完成 exit 0", async () => {

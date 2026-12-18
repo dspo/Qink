@@ -2924,7 +2924,7 @@ function autoDeliverStaging(id: string): void {
 }
 
 /** SDK 拒绝裸 prompt 的固定文案（pi AgentSession.prompt 的忙碌守卫，
- * @earendil-works/pi-coding-agent 1.5.0；跨版本若改文案会静默失效，失效
+ * @earendil-works/pi-coding-agent 1.10.0；跨版本若改文案会静默失效，失效
  * 表现＝退回错误横幅不再是硬伤，版本升级时对一眼。docs/pi-harness-protocol.md
  * §5 的 streamingBehavior 条目记有同一耦合）：空闲岔以它识别「视图说闲、
  * 引擎本就在跑」的陈旧分叉并升级接管 */

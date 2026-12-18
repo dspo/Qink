@@ -5,4 +5,4 @@
  * `@earendil-works/pi-coding-agent` 版本一致。
  * 升级 SDK 时：改 package.json 的 pin 与这里的常量，脚本会拦住不一致。
  */
-export const PI_SDK_VERSION = "1.5.0";
+export const PI_SDK_VERSION = "1.10.0";

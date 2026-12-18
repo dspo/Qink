@@ -313,7 +313,7 @@ export function defaultPickerIndex(items: PickerItem[], preferred?: string): num
 // ── TUI 壳 ──────────────────────────────────────────────────────────
 
 const selectTheme: SelectListTheme = {
-  // 前缀由 SelectList 自绘（"→ "/"  "），theme.selectedPrefix 在 1.5.0 未接线。
+  // 前缀由 SelectList 自绘（"→ "/"  "），theme.selectedPrefix 在 1.10.0 仍未接线。
   selectedPrefix: (text) => text,
   selectedText: (text) => `\x1b[1m${text}\x1b[21m`,
   description: (text) => `${DIM}${text}${DIM_RESET}`,

@@ -60,7 +60,7 @@ import {
   writeSync,
 } from "node:fs";
 import { join } from "node:path";
-import { getShellConfig, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { getShellConfig, SHELL_COMMAND_ENV_VAR, type ExtensionAPI, type ShellConfig } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 
 /** 一次后台 bash 任务（contracts/src/zu.ts 的 ZuBackgroundTask 是其线上镜像）。 */
@@ -266,6 +266,8 @@ export interface BackgroundTaskManagerOptions {
   now?: () => number;
   /** 进程操作（平台与 spawn/kill）；缺省是生产值。测试注入假的以钉住 win32 分支。 */
   processOps?: Partial<ProcessOps>;
+  /** 壳配置解析；缺省是 SDK 的 `getShellConfig()`。测试注入以覆盖 Windows env 传输分支。 */
+  shellConfig?: (shellPath?: string) => ShellConfig;
 }
 
 export interface ModelReadResult {
@@ -343,9 +345,11 @@ export class BackgroundTaskManager {
   private readonly earlyExitMs: number;
   private readonly drainGraceMs: number;
   private readonly now: () => number;
+  private readonly shellConfigFor: (shellPath?: string) => ShellConfig;
 
   constructor(private readonly options: BackgroundTaskManagerOptions) {
     this.ops = { ...defaultProcessOps, ...options.processOps };
+    this.shellConfigFor = options.shellConfig ?? getShellConfig;
     this.maxOutputBytes = options.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES;
     this.maxRunning = options.maxRunning ?? DEFAULT_MAX_RUNNING;
     this.retention = options.retention ?? DEFAULT_RETENTION;
@@ -559,30 +563,34 @@ export class BackgroundTaskManager {
     // （先 spawn 再 open）一旦 open 失败，已经起跑的进程组不进 records/live、
     // 没有任何 data/error/close 监听——恰好泄漏一个没人认领的进程组。
     const fd = openSync(outputFile, "w");
-    // shell 与参数照 SDK 的 getShellConfig()（与内置 bash 工具同一解析：
-    // Unix 是 /bin/bash -c；仅旧 WSL bash 走 stdin 传输）
-    const shell = getShellConfig(options.shellPath);
-    const stdinTransport = shell.commandTransport === "stdin";
+    // shell 与参数照 SDK 的 getShellConfig()（与内置 bash 工具同一解析）：
+    // Unix 是 /bin/bash -c；旧 WSL bash 走 stdin 传输；1.8.0 起 Windows 的
+    // Git Bash / MSYS2 / Cygwin 等走 env 传输（命令放 `SHELL_COMMAND_ENV_VAR`，
+    // 不拼进 args——Cygwin 运行时会截断过长的 `bash -c` 参数）。
+    const shell = this.shellConfigFor(options.shellPath);
+    const transport = shell.commandTransport;
+    const stdinTransport = transport === "stdin";
+    const envTransport = transport === "env";
+    const env = envTransport
+      ? { ...(options.env ?? process.env), [SHELL_COMMAND_ENV_VAR]: command }
+      : (options.env ?? process.env);
+    const args = transport === undefined || transport === "argv" ? [...shell.args, command] : shell.args;
     let child: ChildProcess;
     try {
-      child = this.ops.spawn(
-        shell.shell,
-        stdinTransport ? shell.args : [...shell.args, command],
-        {
-          cwd,
-          env: options.env ?? process.env,
-          // 与 SDK 前台 bash 同款，按平台闸：
-          // - POSIX：独立进程组（pgid = 子进程 pid）——停任务杀整组，含命令
-          //   自己再起的子进程；父进程退出也不受终端信号牵连。
-          // - Windows：没有进程组可 detached，detached 的子进程会开一个自己的
-          //   控制台窗口，所以关掉；杀树改走 taskkill /T。
-          detached: this.ops.platform !== "win32",
-          // 不弹控制台窗口（Windows 上恒设，否则每次起任务闪一个黑窗；POSIX 忽略）
-          windowsHide: true,
-          // stdin 忽略（stdin 传输的旧 WSL 例外：命令本身经 stdin 喂入）
-          stdio: stdinTransport ? ["pipe", "pipe", "pipe"] : ["ignore", "pipe", "pipe"],
-        },
-      );
+      child = this.ops.spawn(shell.shell, args, {
+        cwd,
+        env,
+        // 与 SDK 前台 bash 同款，按平台闸：
+        // - POSIX：独立进程组（pgid = 子进程 pid）——停任务杀整组，含命令
+        //   自己再起的子进程；父进程退出也不受终端信号牵连。
+        // - Windows：没有进程组可 detached，detached 的子进程会开一个自己的
+        //   控制台窗口，所以关掉；杀树改走 taskkill /T。
+        detached: this.ops.platform !== "win32",
+        // 不弹控制台窗口（Windows 上恒设，否则每次起任务闪一个黑窗；POSIX 忽略）
+        windowsHide: true,
+        // stdin 忽略（stdin 传输的旧 WSL 例外：命令本身经 stdin 喂入）
+        stdio: stdinTransport ? ["pipe", "pipe", "pipe"] : ["ignore", "pipe", "pipe"],
+      });
     } catch (error) {
       // spawn 同步抛错（参数非法等）：输出文件已经建了，fd 别漏
       try {

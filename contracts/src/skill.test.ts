@@ -8,7 +8,7 @@
 import { describe, expect, test } from "bun:test";
 import { parseSkillCommand, parseSkillInvocation, skillCommandText } from "./skill";
 
-/** 照 Pi SDK 1.5.0 agent-session.js 的 _expandSkillCommand 原样拼一份展开文本 */
+/** 照 Pi SDK 1.10.0 agent-session.js 的 _expandSkillCommand 原样拼一份展开文本 */
 function expandLikeSdk(name: string, location: string, baseDir: string, body: string, args: string): string {
   const block = `<skill name="${name}" location="${location}">\nReferences are relative to ${baseDir}.\n\n${body}\n</skill>`;
   return args ? `${block}\n\n${args}` : block;

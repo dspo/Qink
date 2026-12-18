@@ -1,6 +1,6 @@
 /**
  * Pi SDK skill 命令的文本契约。用户敲 `/skill:<name> <args>`，pi-app 不拦截、
- * 原样进 SDK；SDK 在 AgentSession.prompt 里原地展开（1.5.0 的 agent-session.js
+ * 原样进 SDK；SDK 在 AgentSession.prompt 里原地展开（1.10.0 的 agent-session.js
  * `_expandSkillCommand`）：落盘与会话文件、get_entries 回放的用户消息都是展开
  * 后的全文——转录要还原「命令与参数」就得从展开文本反解
  * （docs/pi-app-v2-design.md §6）。

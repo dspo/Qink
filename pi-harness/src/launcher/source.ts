@@ -425,6 +425,9 @@ export async function productionCatalog(
   const configured = new Set(
     (await runtime.listCredentials()).map((entry) => entry.providerId),
   );
+  // create() 的本地目录刷新可能已触发后台 OAuth 刷新写回；launcher 进程很短，
+  // 返回前等在途写入落盘，避免退出时丢掉轮换后的 refresh token。
+  await runtime.settleCredentialWrites();
   return {
     models(providerId: string): LauncherModel[] {
       const models = runtime.getModels(providerId) as unknown as CatalogModelShape[];

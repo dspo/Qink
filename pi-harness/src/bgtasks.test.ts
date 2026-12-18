@@ -18,7 +18,7 @@ import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { SHELL_COMMAND_ENV_VAR, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
   BackgroundTaskManager,
   DEFAULT_DRAIN_GRACE_MS,
@@ -630,6 +630,31 @@ describe("Windows 分支（注入假的进程操作；没有 Windows 机器，�
     }
     // Windows 没有 POSIX 进程组：从不走 process.kill(-pid)（那里必然抛错）
     expect(fake.kills).toEqual([]);
+  });
+
+  test("commandTransport=env（SDK 1.8+ Windows Git Bash）：命令进 SHELL_COMMAND_ENV_VAR，不拼 args、stdin 忽略", () => {
+    const root = workspace();
+    const fake = fakeProcessOps("win32");
+    const manager = makeManager(root, "s1", {
+      processOps: fake.ops,
+      shellConfig: () => ({
+        shell: "C:\\Program Files\\Git\\bin\\bash.exe",
+        args: ["-c", ": \"${PI_BASH_COMMAND?}\"; eval -- \"unset PI_BASH_COMMAND; $PI_BASH_COMMAND\""],
+        commandTransport: "env",
+      }),
+    });
+    manager.startForeground("echo hello", { env: { FOO: "bar" } });
+    expect(fake.spawns).toHaveLength(1);
+    expect(fake.spawns[0]!.command).toBe("C:\\Program Files\\Git\\bin\\bash.exe");
+    expect(fake.spawns[0]!.args).toEqual([
+      "-c",
+      ": \"${PI_BASH_COMMAND?}\"; eval -- \"unset PI_BASH_COMMAND; $PI_BASH_COMMAND\"",
+    ]);
+    expect(fake.spawns[0]!.options.env?.FOO).toBe("bar");
+    expect(fake.spawns[0]!.options.env?.[SHELL_COMMAND_ENV_VAR]).toBe("echo hello");
+    expect(fake.spawns[0]!.options.stdio).toEqual(["ignore", "pipe", "pipe"]);
+    expect(fake.spawns[0]!.options.detached).toBe(false);
+    expect(fake.spawns[0]!.options.windowsHide).toBe(true);
   });
 
   test("killAll 与 killAllSync（进程退出清理）同样走 taskkill /F /T", async () => {

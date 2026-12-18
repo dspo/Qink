@@ -68,8 +68,8 @@ import {
   type BackgroundTaskNoteSink,
 } from "./bgtasks";
 import { boundedBashExtension, syncBashShellSettings, type BashShellSettings } from "./bounded-bash";
-import { abortClassificationExtension } from "./extensions/abort-classification";
 import { quoteProjectionExtension } from "./extensions/quote-projection";
+import { packageOutputOptions } from "./package-output";
 import { artifactsExtension, ARTIFACTS_RULE } from "./extensions/artifacts";
 import {
   queueExtensionEntry,
@@ -182,6 +182,24 @@ export const MAX_TURN_BUFFER_BYTES = 8 * 1024 * 1024;
 /** 一个 agent 目录一个 ModelRuntime，全进程共享鉴权与模型表 */
 const sharedRuntimes = new Map<string, Promise<ModelRuntime | undefined>>();
 
+/** 等待给定 ModelRuntime 的在途凭据写入完成；单个等待失败不阻断其余收尾。 */
+export async function settleModelRuntimeCredentials(
+  runtimes: readonly (Pick<ModelRuntime, "settleCredentialWrites"> | undefined)[],
+): Promise<void> {
+  await Promise.allSettled(runtimes.map((runtime) => runtime?.settleCredentialWrites()));
+}
+
+/**
+ * 退出前等待共享 ModelRuntime 的在途凭据写入完成（如 OAuth 刷新旋转后的
+ * token 落盘）。SDK 只在 AgentSessionRuntime.dispose() 里等；本仓自管会话
+ * 生命周期，须在进程收尾显式调用（ModelRuntime.settleCredentialWrites，
+ * 1.6.0 起公开）。
+ */
+export async function settleSharedModelRuntimeCredentials(): Promise<void> {
+  const resolved = await Promise.allSettled([...sharedRuntimes.values()]);
+  await settleModelRuntimeCredentials(resolved.map((result) => (result.status === "fulfilled" ? result.value : undefined)));
+}
+
 function sharedModelRuntime(agentDir: string, log: (line: string) => void): Promise<ModelRuntime | undefined> {
   const existing = sharedRuntimes.get(agentDir);
   if (existing) return existing;
@@ -224,6 +242,7 @@ export async function assembleServices(
     resourceLoaderOptions: {
       // 官方内置在前，宿主工厂随后；重排只动 inline（宿主）这一簇，
       // 内置条目的 builtin 语义不受影响
+      ...packageOutputOptions(options.log),
       extensionFactories: [...OFFICIAL_BUILTIN_EXTENSIONS, ...(options.extensionFactories ?? [])],
       extensionsOverride: hostExtensionsFirst,
       ...(options.additionalSkillPaths && options.additionalSkillPaths.length > 0
@@ -776,8 +795,6 @@ export class PiSessionRuntime implements SessionRuntime {
         promptSectionExtension("zu-dispatch", DISPATCH_RULE, options.log),
         promptSectionExtension("zu-artifacts", ARTIFACTS_RULE, options.log),
         artifactsExtension(options.log),
-        // 正确性守卫（常开不进注册表）：setup 窗口 abort 的 error 收口改判
-        abortClassificationExtension(() => sessionRef.session),
         // 批注模型边界投影（常开不进注册表）：userselect 尾块只在请求前
         // 换成引用材料块＋批注语义说明，持久化与 UI 历史不动
         quoteProjectionExtension(),
@@ -835,6 +852,7 @@ export class PiSessionRuntime implements SessionRuntime {
         services,
         sessionManager: manager,
       });
+      if (created.modelFallbackMessage) options.log(`model fallback: ${created.modelFallbackMessage}`);
       // 批量消费语义（issue_8）：步结束 drain 全部引导、轮结束 drain 全部排队。
       // agent 是 public readonly，模式内存直设即可——不走 setSteeringMode/
       // setFollowUpMode（那会写盘持久化全局 settings，越权改用户配置）。
@@ -2130,8 +2148,8 @@ export class PiSessionRuntime implements SessionRuntime {
    *   全新 runtime，旧会话即可安全释放。
    * - createAgentSessionFromServices 注入 excludeTools（被移除工具 + 被移除
    *   MCP server 的 `mcp__<server>__*` 工具集）；模型与档位带到新会话；
-   * - 换绑事件中继、派发/abort 分类守卫的会话引用、ask 信箱、todos/queue/
-   *   title 面（按生效扩展集重建），最后释放旧会话并绑定扩展。
+   * - 换绑事件中继、派发器与 todos/queue/title 的会话引用、ask 信箱、
+   *   todos/queue/title 面（按生效扩展集重建），最后释放旧会话并绑定扩展。
    * subagent override 在 set 时已载入 manager，移除集在定稿收尾传入
    *（applyAgentRemovals，重建成败都生效），spawn 期直接消费。
    */
@@ -2160,6 +2178,7 @@ export class PiSessionRuntime implements SessionRuntime {
       ...(excludeTools.length > 0 ? { excludeTools } : {}),
     });
     const session = created.session;
+    if (created.modelFallbackMessage) this.log(`model fallback: ${created.modelFallbackMessage}`);
     // 竞速守卫（review 修复）：会话已建但尚未换绑——release 它再中止，否则
     // 新会话泄漏（this.session 仍指旧会话，dispose 只会释放到旧的那个）。
     if (this.disposed) {
@@ -2248,6 +2267,7 @@ export class PiSessionRuntime implements SessionRuntime {
       settingsManager,
       modelRuntime: this.services.modelRuntime,
       resourceLoaderOptions: {
+        ...packageOutputOptions(this.log),
         extensionFactories: [...OFFICIAL_BUILTIN_EXTENSIONS, ...(this.rebuildExtensionFactories ?? [])],
         extensionsOverride: (base) => ({
           ...hostExtensionsFirst(base),

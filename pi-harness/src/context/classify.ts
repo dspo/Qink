@@ -9,7 +9,7 @@
  * 保证 tokens === ceil(chars/4) 恒等。
  *
  * 落点（设计文档 §2.1）：
- * - sections：preamble/rules/docs/addendum → system_prompt；tools →
+ * - sections：preamble/rules/docs/addendum/model → system_prompt；tools →
  *   tool_prompt；skills → skills；project_context → instructions；其余
  *   （cwd/env/zu-* 等）→ reminders。
  * - tools：direct 与 model-only 都声明给模型（SDK ToolExposure 文档），按
@@ -99,13 +99,14 @@ const COARSE_OF: Record<Exclude<ContextFineCategoryId, "deferred_tool_schemas">,
   messages: "messages",
 };
 
-/** 命名节 → 细类别。未知节名（cwd/env/zu-* 等自定义节）归 reminders。 */
+/** 命名节 → 细类别。model 是 Pi 1.9.1+ 随模型切换的模型身份节（基础提示的一部分）。未知节名（cwd/env/zu-* 等自定义节）归 reminders。 */
 function sectionCategory(name: string): Exclude<ContextFineCategoryId, "deferred_tool_schemas"> {
   switch (name) {
     case "preamble":
     case "rules":
     case "docs":
     case "addendum":
+    case "model":
       return "system_prompt";
     case "tools":
       return "tool_prompt";
@@ -160,7 +161,8 @@ export function messageChars(message: ContextMessage): number {
       return chars;
     }
     case "bashExecution":
-      return message.command.length + message.output.length;
+      // `!!` 输出不进 LLM 上下文（SDK 1.7+ estimateTokens 同口径返回 0）
+      return message.excludeFromContext ? 0 : message.command.length + message.output.length;
     case "branchSummary":
     case "compactionSummary":
       return message.summary.length;

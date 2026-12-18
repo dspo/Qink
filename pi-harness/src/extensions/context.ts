@@ -6,7 +6,7 @@
  * 后宿主通道（`_zu/context/composition`）保留可用：没有请求快照，每次都
  * 以会话当前状态回 draft-preview。
  *
- * 事件面（pi 1.5.0 ExtensionAPI）：
+ * 事件面（pi 1.5.0 ExtensionAPI，1.10.0 复核仍成立）：
  * - `context_with_system`：每次 LLM 调用前的完整转录（含 system 段），连同
  *   当时的工具表记为请求快照；
  * - `message_end`：assistant 收尾时补该请求的服务商 usage（provider 对照数）；

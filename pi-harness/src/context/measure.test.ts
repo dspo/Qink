@@ -98,8 +98,8 @@ describe("measureContextUsage", () => {
   });
 
   test("前缀时间戳守卫：usage 之前插入更新的前缀消息 → 弃用 usage 转纯估算（usageTokens=0）", () => {
-    // compaction summary 回填进前缀（ts=10 比 assistant 的 ts=2 新）：SDK 1.5.0
-    // 无此前缀守卫，native 仍是混合式 122；harness 补判定后弃用。
+    // compaction summary 回填进前缀（ts=10 比 assistant 的 ts=2 新）：SDK 1.10.0
+    // coding-agent 侧仍无此前缀守卫，native 仍是混合式 122；harness 补判定后弃用。
     // 纯估算 = user(40 chars→10) + summary(40→10) + assistant("ok"→1) + user(8→2) = 23
     const summary = msg({ role: "compactionSummary", summary: "s".repeat(40), tokensBefore: 500, timestamp: 10 });
     const session = new FakeMeasureSession(

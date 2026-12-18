@@ -20,6 +20,9 @@ import { ZU_SETTINGS_FILE, zuStateDir } from "./settings";
 
 const roots: string[] = [];
 const envKeys = ["PI_CODING_AGENT_DIR", "STEER_STATE_DIR"] as const;
+/** 合法的最小 PNG（1×1）：1.6.0 起入队/引导图片也会按图片处理，占位串会被拒。 */
+const VALID_PNG_BASE64 =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
 let savedEnv: Partial<Record<(typeof envKeys)[number], string | undefined>> = {};
 
 afterEach(() => {
@@ -365,7 +368,7 @@ describe("队列消费语义（issue_8，真 SDK）", () => {
           type: "prompt",
           message: "Enter 发的话（带截图）",
           streamingBehavior: "followUp",
-          images: [{ type: "image", data: "aGVsbG8=", mimeType: "image/png" }],
+          images: [{ type: "image", data: VALID_PNG_BASE64, mimeType: "image/png" }],
         });
         expect(reply.data!.disposition).toBe("queued");
 
@@ -380,7 +383,7 @@ describe("队列消费语义（issue_8，真 SDK）", () => {
         fx.provider.open();
         await waitFor(() => fx.provider.requests.length === 2, "drained run request");
         expect(requestText(fx.provider.requests[1])).toContain("Enter 发的话（带截图）");
-        expect(JSON.stringify(fx.provider.requests[1])).toContain("data:image/png;base64,aGVsbG8=");
+        expect(JSON.stringify(fx.provider.requests[1])).toContain(`data:image/png;base64,${VALID_PNG_BASE64}`);
       } finally {
         runtime.dispose();
       }
@@ -402,7 +405,7 @@ describe("队列消费语义（issue_8，真 SDK）", () => {
           type: "prompt",
           message: "带图的引导",
           streamingBehavior: "steer",
-          images: [{ type: "image", data: "aGVsbG8=", mimeType: "image/png" }],
+          images: [{ type: "image", data: VALID_PNG_BASE64, mimeType: "image/png" }],
         });
         expect(reply.data!.disposition).toBe("queued");
 
@@ -428,7 +431,7 @@ describe("队列消费语义（issue_8，真 SDK）", () => {
         expect(third).toContain("继续");
         expect(third).toContain("已确认的引导");
         expect(third).toContain("带图的引导");
-        expect(JSON.stringify(fx.provider.requests[2])).toContain("data:image/png;base64,aGVsbG8=");
+        expect(JSON.stringify(fx.provider.requests[2])).toContain(`data:image/png;base64,${VALID_PNG_BASE64}`);
       } finally {
         runtime.dispose();
       }

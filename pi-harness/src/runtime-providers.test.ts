@@ -152,11 +152,11 @@ describe("真 SDK：provider 的显示名（_zu/providers/list）", () => {
     for (const entry of providers) expect(Object.keys(entry).sort()).toEqual(["id", "name"]);
     const nameOf = new Map(providers.map((entry) => [entry.id, entry.name]));
     // 内置目录名（anthropic 在 models.json 里被覆盖但没写 name，仍是目录名）；
-    // 目录名后缀原样给（1.5.0 把 openai-codex 标成 legacy），页面不改写
+    // 目录名按 1.10.0 原样给（1.5.1 起 openai-codex 恢复为 OpenAI Codex），页面不改写
     expect(nameOf.get("anthropic")).toBe("Anthropic");
     expect(nameOf.get("deepseek")).toBe("DeepSeek");
     expect(nameOf.get("github-copilot")).toBe("GitHub Copilot");
-    expect(nameOf.get("openai-codex")).toBe("OpenAI Codex (legacy)");
+    expect(nameOf.get("openai-codex")).toBe("OpenAI Codex");
     expect(nameOf.get("opencode-go")).toBe("OpenCode Go");
     // models.json 自定义 provider：写了 name 用它，没写就是 id
     expect(nameOf.get("acme")).toBe("Acme 自建");

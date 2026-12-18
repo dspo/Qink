@@ -23,7 +23,7 @@ import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { PROTOCOL_VERSION } from "@steer/pi-contracts";
 import { createSidecarHost } from "@steer/sidecar-sdk";
 import { Mux, type SessionRuntime } from "./mux";
-import { PiSessionRuntime, toWireEvent } from "./runtime";
+import { PiSessionRuntime, settleSharedModelRuntimeCredentials, toWireEvent } from "./runtime";
 import { parseSubagentMirrorAddress, SubagentMirror } from "./subagent-mirror";
 import { createSubagentMirrorResolver } from "./subagents";
 import { zuStateDir } from "./settings";
@@ -73,7 +73,11 @@ function startProtocolLoop(): void {
     log,
     onCleanup: async () => {
       mux.stopTimer();
-      await mux.disposeAll();
+      try {
+        await mux.disposeAll();
+      } finally {
+        await settleSharedModelRuntimeCredentials();
+      }
     },
   });
 

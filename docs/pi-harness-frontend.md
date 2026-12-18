@@ -81,7 +81,7 @@
 - **事件流**是实时的：增量、工具调用的开始与结束、队列变化。
 - **会话记录**是持久的：Pi 把每条消息落进会话文件，页面加载时经 `get_entries` 一次读出。
 
-**常规消息落盘不发 `entry_appended`。**【源码】Pi SDK 1.5.0 的 `_handleAgentEvent` 在 `message_end` 时先发事件、再 `appendMessage` 落盘，到此为止。`entry_appended` 只对特殊条目发出：扩展追加的自定义条目、压缩边界草稿、上下文编辑、虚拟模型状态、缓存预热。Pi 自己的 TUI 也直接从事件流渲染消息。
+**常规消息落盘不发 `entry_appended`。**【源码】Pi SDK 1.10.0 的 `_handleAgentEvent` 在 `message_end` 时先发事件、再 `appendMessage` 落盘，到此为止。`entry_appended` 只对特殊条目发出：扩展追加的自定义条目、压缩边界草稿、上下文编辑、虚拟模型状态、缓存预热。Pi 自己的 TUI 也直接从事件流渲染消息。
 
 所以实时行完全以事件为准，`message_end` 即定稿：
 
@@ -90,7 +90,7 @@
 - 落盘条目里的消息就是事件里那个对象，`message.timestamp` 两边一致。这是重载时对齐的钥匙：在途一轮先重放，页面据此建实时行；快照后到，Store 按（role, timestamp）与 `toolCallId` 把快照条目对回实时行，沿用实时行的 id、补上 `entryId`；对不上的实时层（草稿、未消化的乐观行、执行中的卡）带回来。
 - 排队的消息（流式中发出的 steer、follow_up）乐观行标 `queued`，新行排在它们之前；空闲时发的首条消息不标，无论事件顺序如何都不会被助手行越过。
 
-历史和实时走同一个归约函数。线上时序对照 Pi SDK 1.5.0 的源码核实（SDK 的 `agent-loop.js` 与 AgentSession 的 `_handleAgentEvent`）。一次带工具调用的 prompt：
+历史和实时走同一个归约函数。线上时序对照 Pi SDK 1.10.0 的源码核实（SDK 的 `agent-loop.js` 与 AgentSession 的 `_handleAgentEvent`）。一次带工具调用的 prompt：
 
 ```text
 agent_start → turn_start
@@ -288,7 +288,7 @@ pi-app 豁免于全应用的视觉统一：令牌在 `globals.css` 自成一套�
 - **设计样板页**（`bun run dev`，打开 `/dev/gallery.html`，不需要另起服务）：首节是可交互的会话页，跑的就是产品页面，数据来自页面进程内的脚本化后端——仓库的脚本化测试后端（`script/scripted-pi-harness.mjs`）可在浏览器里 import，剧本、线上形状、启动握手与 node 进程那种用法是同一份代码。控制条在 iframe 外面，容器宽度可切以模拟被挤窄的 sheet。往下是刻度、正文对照、中英混排、组件、Markdown、user 气泡各一节。详见规格 §13。
 - **开发夹具**（`bun run dev:all`）：一个本地服务（`dev/harness-server.mjs`）扮演宿主，spawn 脚本化测试后端，做 hello 握手、`channel.open` / `channel.close` 应答、`channel.state` 转发与地址信封（线协议 v3），经 WebSocket 与页面说话；`/` 上的生产页面在开发构建里发现不在 Qt 宿主时连它。刷新页面等于「隐藏 sheet 再切回」：后端跨连接保活，再 `establish` 时重放在途一轮。生产构建把开发桥整棵摇掉。
 
-剧本按 prompt 的前缀选（`tools:`、`bash-fail:`、`bash-truncated:`、`bash-stream:`、`read:`、`edit:`、`write:`、`confirm:`、`input:`、`custom:`、`ask:`、`todos:`、`title:`、`visualize:`、`subagents:`、`subagent-fail:`、`fail:`、`long:`、`bulk:`、`mermaid:`、`thinking:`；`/skill:<name>` 是 skill 调用，其余落 `text`），载荷逐字段照 Pi 1.5.0 的源码，文本确定。端到端自检与手工验证用同一套。
+剧本按 prompt 的前缀选（`tools:`、`bash-fail:`、`bash-truncated:`、`bash-stream:`、`read:`、`edit:`、`write:`、`confirm:`、`input:`、`custom:`、`ask:`、`todos:`、`title:`、`visualize:`、`subagents:`、`subagent-fail:`、`fail:`、`long:`、`bulk:`、`mermaid:`、`thinking:`；`/skill:<name>` 是 skill 调用，其余落 `text`），载荷逐字段照 Pi 1.10.0 的源码，文本确定。端到端自检与手工验证用同一套。
 
 ### 9.3 端到端自检（SC 组）
 

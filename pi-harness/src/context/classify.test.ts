@@ -79,6 +79,7 @@ describe("classify sections", () => {
         rules: text("b"),
         docs: text("c"),
         addendum: text("d"),
+        model: text("m"),
         tools: text("t"),
         skills: text("s"),
         project_context: text("p"),
@@ -88,16 +89,16 @@ describe("classify sections", () => {
       tools: [],
       messages: [],
     });
-    expect(fineOf(result, "system_prompt")).toMatchObject({ tokens: 40, chars: 160 });
+    expect(fineOf(result, "system_prompt")).toMatchObject({ tokens: 50, chars: 200 });
     expect(fineOf(result, "tool_prompt")).toMatchObject({ tokens: 10, chars: 40 });
     expect(fineOf(result, "skills")).toMatchObject({ tokens: 10, chars: 40 });
     expect(fineOf(result, "instructions")).toMatchObject({ tokens: 10, chars: 40 });
     expect(fineOf(result, "reminders")).toMatchObject({ tokens: 20, chars: 80 });
-    expect(coarseOf(result, "system_prompt")).toEqual({ id: "system_prompt", tokens: 40, chars: 160 });
+    expect(coarseOf(result, "system_prompt")).toEqual({ id: "system_prompt", tokens: 50, chars: 200 });
     expect(coarseOf(result, "system_tools")).toEqual({ id: "system_tools", tokens: 10, chars: 40 });
     expect(coarseOf(result, "skills")).toEqual({ id: "skills", tokens: 10, chars: 40 });
     expect(coarseOf(result, "other")).toEqual({ id: "other", tokens: 30, chars: 120 });
-    expect(result.estimatedTokens).toBe(90);
+    expect(result.estimatedTokens).toBe(100);
     // 0 值类别省略：没有消息与工具，messages/mcp_tools 不在
     expect(coarseOf(result, "messages")).toBeUndefined();
     expect(coarseOf(result, "mcp_tools")).toBeUndefined();
@@ -193,6 +194,22 @@ describe("classify messages", () => {
       { name: "user", tokens: 11 },
     ]);
     expect(coarseOf(result, "messages")!.tokens).toBe(expected);
+  });
+
+  test("!! 的 bashExecution 不计入上下文估算（excludeFromContext 与 SDK estimateTokens 同口径）", () => {
+    const visible = msg({ role: "bashExecution", command: "printf hi", output: "hi".repeat(20), timestamp: 0 });
+    const excluded = msg({
+      role: "bashExecution",
+      command: "printf secret",
+      output: "secret".repeat(20),
+      excludeFromContext: true,
+      timestamp: 0,
+    });
+    const result = classify({ tools: [], messages: [visible, excluded] });
+    expect(messageChars(excluded)).toBe(0);
+    expect(estimateTokens(excluded)).toBe(0);
+    expect(fineOf(result, "messages")!.chars).toBe(messageChars(visible));
+    expect(fineOf(result, "messages")!.tokens).toBe(estimateTokens(visible));
   });
 
   test("compactionSummary 消息与显式摘要归 compact_summary，粗投影进 messages", () => {

@@ -1,15 +1,12 @@
 /**
- * Abort 分类守卫回归：setup 窗口（工具批结束 → 下一请求 auth/credential 解析）
- * 落到的 abort 必须以 aborted 收口，而不是红色 error。
+ * Abort 分类回归（SDK 原生行为）：setup 窗口（工具批结束 → 下一请求
+ * auth/credential 解析）落到的 abort 必须以 aborted 收口，而不是红色 error。
  *
- * 事故形状：gracefulDispose 的 abort 打断在跑工具后，loop 进入下一请求的
- * lazyStream setup；signal 已 aborted，setup 以原生 abort reason（Bun
- * DOMException "The operation was aborted."）拒绝，pi-ai lazy.js 无条件落成
- * stopReason:"error"（空 content、零 usage、durationMs≈0）。守卫在公开
- * message_end 边界把同一规则补上（内层 provider 流本就有）。
- *
- * 单元段钉规则矩阵；集成段用本机假 provider 驱动真实 AgentSession 复现事故
- * ——不碰网络、不碰真实 ~/.pi。
+ * 1.5.0 时代 pi-ai lazyStream 对 setup 拒绝无条件落成 stopReason:"error"，
+ * 本仓曾用 message_end 守卫补分类；1.6.0 起 lazyStream 已接收 signal 并按
+ * signal.aborted 原生分类，守卫退役。本测试不装任何 abort 守卫，用本机假
+ * provider 驱动真实 AgentSession 钉住 SDK 的原生分类契约——不碰网络、
+ * 不碰真实 ~/.pi。
  */
 
 import { afterEach, describe, expect, test } from "bun:test";
@@ -20,11 +17,9 @@ import {
   createAgentSessionFromServices,
   createAgentSessionServices,
   SessionManager,
-  type AgentSession,
   type ExtensionAPI,
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { abortClassificationExtension } from "./extensions/abort-classification";
 import { PiSessionRuntime } from "./runtime";
 
 const roots: string[] = [];
@@ -48,89 +43,6 @@ async function waitFor(predicate: () => boolean, label: string, timeoutMs = 10_0
   throw new Error(`timed out waiting for ${label}`);
 }
 
-// ── 单元：规则矩阵 ──────────────────────────────────────────────────
-
-/** 规则矩阵所需的最小消息形状（SDK 的 AgentMessage 未公开再导出，结构收窄）。 */
-interface TestMessage {
-  role: string;
-  content: unknown[];
-  stopReason?: string;
-  errorMessage?: string;
-  [key: string]: unknown;
-}
-
-type MessageEndHandler = (event: { type: "message_end"; message: TestMessage }) =>
-  | { message?: TestMessage }
-  | undefined
-  | void;
-
-function captureHandler(sessionOf: () => AgentSession | null | undefined): MessageEndHandler {
-  let handler: MessageEndHandler | undefined;
-  const pi = {
-    on: (event: string, fn: MessageEndHandler) => {
-      if (event === "message_end") handler = fn;
-      return () => {};
-    },
-  } as unknown as ExtensionAPI;
-  abortClassificationExtension(sessionOf)(pi);
-  if (!handler) throw new Error("message_end handler not registered");
-  return handler;
-}
-
-function assistantError(errorMessage: string): TestMessage {
-  return {
-    role: "assistant",
-    content: [],
-    api: "openai-completions",
-    provider: "subs",
-    model: "subs-test",
-    usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
-    stopReason: "error",
-    errorMessage,
-    timestamp: Date.now(),
-  };
-}
-
-function sessionWithSignal(signal: AbortSignal | undefined): AgentSession {
-  return { agent: { signal } } as unknown as AgentSession;
-}
-
-describe("abort 分类守卫：规则矩阵", () => {
-  test("signal 已 aborted：error 收口改判 aborted（错误文案任意）", () => {
-    const controller = new AbortController();
-    controller.abort();
-    const handler = captureHandler(() => sessionWithSignal(controller.signal));
-    const result = handler({ type: "message_end", message: assistantError("Connection error.") });
-    expect(result?.message?.stopReason).toBe("aborted");
-  });
-
-  test("signal 未 aborted：真实 provider 错误原样保留", () => {
-    const handler = captureHandler(() => sessionWithSignal(new AbortController().signal));
-    const result = handler({ type: "message_end", message: assistantError("Connection error.") });
-    expect(result).toBeUndefined();
-  });
-
-  test("signal 不可得：已知客户端 abort 措辞兜底改判", () => {
-    const handler = captureHandler(() => null);
-    for (const text of ["The operation was aborted.", "Request aborted", "Request was aborted"]) {
-      const result = handler({ type: "message_end", message: assistantError(text) });
-      expect(result?.message?.stopReason).toBe("aborted");
-    }
-  });
-
-  test("非 assistant 消息与非 error 收口不碰", () => {
-    const controller = new AbortController();
-    controller.abort();
-    const handler = captureHandler(() => sessionWithSignal(controller.signal));
-    const toolResult: TestMessage = { role: "toolResult", content: [], stopReason: "error" };
-    expect(handler({ type: "message_end", message: toolResult })).toBeUndefined();
-    const stopped: TestMessage = { ...assistantError("x"), stopReason: "stop" };
-    expect(handler({ type: "message_end", message: stopped })).toBeUndefined();
-  });
-});
-
-// ── 集成：真实 loop 复现事故窗口 ────────────────────────────────────
-//
 // 受控工具 probe：execute 挂在 signal 上（abort 即拒），不依赖真实 bash/sleep
 // 的环境行为。窗口复现与工具种类无关：工具在跑时 abort → 工具批结束 → loop
 // 进入下一请求 setup → signal 已 aborted，setup 以原生 abort reason 拒绝。
@@ -228,7 +140,7 @@ function writeModels(agentDir: string, port: number): void {
   );
 }
 
-describe("abort 分类守卫：真实 loop", () => {
+describe("abort 分类：SDK 原生行为（无守卫）", () => {
   test("gracefulDispose 打断在跑工具：下一请求 setup 窗口的 abort 以 aborted 落盘", async () => {
     const root = tempDir("zu-abort-class-");
     const provider = startProbeProvider();
@@ -242,14 +154,13 @@ describe("abort 分类守卫：真实 loop", () => {
       mkdirSync(sessionsDir, { recursive: true });
       writeModels(agentDir, provider.port);
 
-      const ref: { session: AgentSession | null } = { session: null };
       const gate = { started: false };
       const services = await createAgentSessionServices({
         cwd,
         agentDir,
         resourceLoaderOptions: {
           noExtensions: true,
-          extensionFactories: [abortClassificationExtension(() => ref.session), probeExtension(gate)],
+          extensionFactories: [probeExtension(gate)],
         },
       });
       const model = services.modelRuntime.getModel("subs", "subs-test");
@@ -262,7 +173,6 @@ describe("abort 分类守卫：真实 loop", () => {
         thinkingLevel: "off",
       });
       const session = created.session;
-      ref.session = session;
       expect(session.getToolDefinition("probe")).toBeDefined();
 
       const emitted: string[] = [];
