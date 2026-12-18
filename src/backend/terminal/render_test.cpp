@@ -2906,6 +2906,11 @@ int main(int argc, char **argv) {
         check(italic.w == first.w && italic.h == first.h &&
                   (italic.x != first.x || italic.y != first.y),
               "字体：斜体变体独立槽位");
+        const GlyphAtlas::Rect fastA = atlas.asciiGlyph('A', false, false);
+        const GlyphAtlas::Rect fastBold = atlas.asciiGlyph('A', true, false);
+        check(fastA.x == first.x && fastA.y == first.y && fastA.w == first.w &&
+                  fastBold.x == bold.x && fastBold.y == bold.y,
+              "atlas ASCII 快路径与 glyph 同槽位（零分配查表）");
         const GlyphAtlas::Rect blank = atlas.glyph(QStringLiteral("  "), false, false, false);
         check(blank.x == 0 && blank.y == 0 && blank.w <= 2, "atlas 空白簇落保留透明区");
     }

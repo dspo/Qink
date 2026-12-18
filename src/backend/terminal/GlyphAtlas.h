@@ -65,6 +65,11 @@ public:
     // 空白文本（全空格/空串）返回 blankRect，不占槽位。
     Rect glyph(const QString &text, bool bold, bool italic, bool wide);
 
+    // ASCII 可打印字符（0x21..0x7E）快速通道：无 QString 构造/哈希，直接走
+    // 按 (bold,italic,char) 索引的槽位表；首次触碰回填表项。与 glyph() 共享
+    // 槽位、统计与脏区语义。
+    Rect asciiGlyph(unsigned char c, bool bold, bool italic);
+
     // 窗口/终端启动预热：ASCII 可打印字符（常规/粗体/斜体）+ box-drawing /
     // block elements（常规）。让日常键入与 TUI 绘制不触发 atlas 版本变化，
     // 避免整幅纹理重建（也减少 Qt 字体 shaping 冷启动）。
@@ -123,6 +128,10 @@ private:
         Rect rect;            // 槽位自带坐标（与数组下标解耦，扩容不迁移像素）
         quint64 lastUse = 0;  // LRU 时间戳（m_useCounter）
     };
+    struct AsciiEntry {
+        Rect rect;
+        int slotIndex = -1;
+    };
     struct Entry {
         Rect rect;
         int slotIndex = -1;
@@ -133,6 +142,7 @@ private:
     bool growToFit(int neededHeight);
     Rect rasterize(const GlyphKey &key);
     void markDirty(const QRect &rect);
+    void clearAsciiCache();
 
     QFont variantFont(bool bold, bool italic) const;
 
@@ -143,7 +153,8 @@ private:
     int m_cellHeight = 0;
     int m_ascent = 0;
 
-    QImage m_image;  // Format_RGBA8888（直通 alpha，非预乘）
+    QImage m_image;                 // Format_RGBA8888（直通 alpha，非预乘）
+    AsciiEntry m_ascii[2][2][128];  // [bold][italic][byte]；slotIndex -1 = 未缓存
     QHash<GlyphKey, Entry> m_entries;
     QVector<Slot> m_slots;     // 槽位池（key.text 为空即空闲）
     QVector<int> m_freeSlots;  // 空闲槽位下标（LRU 逐出/越界防御回收）

@@ -59,6 +59,7 @@ void GlyphAtlas::configure(const QFont &baseFont, qreal devicePixelRatio) {
     m_ascent = fm.ascent();
 
     m_entries.clear();
+    clearAsciiCache();
     m_slots.clear();
     m_freeSlots.clear();
     m_nextCol = 0;
@@ -78,6 +79,12 @@ void GlyphAtlas::allocateAtlas(QSize size) {
 }
 
 GlyphAtlas::Rect GlyphAtlas::blankRect() const { return {0, 0, kBlankSize, kBlankSize}; }
+
+void GlyphAtlas::clearAsciiCache() {
+    for (auto &byBold : m_ascii)
+        for (auto &byItalic : byBold)
+            for (AsciiEntry &entry : byItalic) entry.slotIndex = -1;
+}
 
 void GlyphAtlas::markDirty(const QRect &rect) {
     if (!rect.isValid() || rect.isEmpty()) return;
@@ -162,6 +169,7 @@ void GlyphAtlas::warmCommonGlyphs() {
             m_evictions = seed.evictions;
             ++m_version;
             m_dirty.clear();
+            clearAsciiCache();
             m_stats = Stats{};
             return;
         }
@@ -172,6 +180,7 @@ void GlyphAtlas::warmCommonGlyphs() {
     //（TUI 常驻字形）；粗体/斜体/几何图形等首次出现走增量补丁上传即可。
     for (uint32_t cp = 0x21; cp <= 0x7E; ++cp) glyph(QString(QChar(cp)), false, false, false);
     for (uint32_t cp = 0x2500; cp <= 0x257F; ++cp) glyph(QString(QChar(cp)), false, false, false);
+    clearAsciiCache();
     m_stats = saved;
     WarmData seed;
     seed.image = m_image.copy();
@@ -184,6 +193,37 @@ void GlyphAtlas::warmCommonGlyphs() {
     seed.evictions = m_evictions;
     if (s_warmCache.size() >= 8) s_warmCache.clear();
     s_warmCache.insert(cacheKey, std::move(seed));
+}
+
+GlyphAtlas::Rect GlyphAtlas::asciiGlyph(unsigned char c, bool bold, bool italic) {
+    if (!ensureConfigured()) return blankRect();
+    if (c < 0x21 || c > 0x7E)
+        return glyph(QString(QLatin1Char(static_cast<char>(c))), bold, italic, false);
+    AsciiEntry &entry = m_ascii[bold ? 1 : 0][italic ? 1 : 0][c];
+    if (entry.slotIndex >= 0) {
+        ++m_stats.hits;
+        m_slots[entry.slotIndex].lastUse = m_useCounter;
+        return entry.rect;
+    }
+    const GlyphKey key{QString(QLatin1Char(static_cast<char>(c))), bold, italic, false};
+    if (auto it = m_entries.constFind(key); it != m_entries.constEnd()) {
+        ++m_stats.hits;
+        m_slots[it->slotIndex].lastUse = m_useCounter;
+        entry.rect = it->rect;
+        entry.slotIndex = it->slotIndex;
+        return it->rect;
+    }
+    ++m_stats.misses;
+    const auto t0 = std::chrono::steady_clock::now();
+    const Rect rect = rasterize(key);
+    const auto t1 = std::chrono::steady_clock::now();
+    m_stats.rasterNs +=
+        static_cast<quint64>(std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count());
+    if (auto it = m_entries.constFind(key); it != m_entries.constEnd()) {
+        entry.rect = it->rect;
+        entry.slotIndex = it->slotIndex;
+    }
+    return rect;
 }
 
 GlyphAtlas::Rect GlyphAtlas::rasterize(const GlyphKey &key) {
@@ -227,6 +267,7 @@ GlyphAtlas::Rect GlyphAtlas::rasterize(const GlyphKey &key) {
             if (index < 0) index = fallback;
             if (index < 0) return blankRect();  // 空表 + 扩不动：防御（理论不可达）
             m_entries.remove(m_slots[index].key);
+            clearAsciiCache();
             ++m_evictions;
             ++m_stats.evictions;
             rect = Rect{m_slots[index].rect.x, m_slots[index].rect.y, slotW, slotH};

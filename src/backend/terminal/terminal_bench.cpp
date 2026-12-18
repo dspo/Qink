@@ -578,9 +578,9 @@ FrameBenchResult benchFullRedraw(const char *name, uint16_t cols, uint16_t rows,
             check(out.metrics.counts.bg == 0, n + "：纯文本默认底色全屏重绘零背景实例");
         }
         if (kind == 4) {
-            check(out.metrics.counts.glyph >=
-                      static_cast<qsizetype>(cols) * static_cast<qsizetype>(rows) * 8 / 10,
-                  n + "：满格 ASCII 行带/几何负载接近满屏字形");
+            check(out.metrics.counts.glyph ==
+                      static_cast<qsizetype>(cols) * static_cast<qsizetype>(rows),
+                  n + "：满格 ASCII 行带/几何负载 == 满屏字形（ASCII 快路径）");
         }
     }
     return out;

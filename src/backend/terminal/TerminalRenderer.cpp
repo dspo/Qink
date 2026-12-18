@@ -759,10 +759,18 @@ static bool buildTerminalFrameImpl(const TerminalSnapshot &snap, GlyphAtlas *atl
             const bool italic = cell.flags.contains(CellFlags::Italic);
             const bool invisible = cell.flags.contains(CellFlags::Invisible);
             const bool faint = cell.flags.contains(CellFlags::Faint);
-            const QString text = QString::fromStdString(trow.cellString(cell));
-            const bool noGlyph =
-                text.trimmed().isEmpty() || cell.flags.contains(CellFlags::WideSpacerTail);
             const uint32_t cp = cell.grapheme.singleChar().value_or(0);
+            // 常见路径免分配：ASCII 空格直接 noGlyph；可打印 ASCII 走
+            // GlyphAtlas::asciiGlyph 直接槽位表（不构造 QString/不哈希）。
+            const bool fastAscii = cp >= 0x21 && cp <= 0x7E;
+            const bool singleSpace = cp == 0x20;
+            QString text;
+            bool noGlyph = singleSpace;
+            if (!fastAscii && !singleSpace) {
+                text = QString::fromStdString(trow.cellString(cell));
+                noGlyph =
+                    text.trimmed().isEmpty() || cell.flags.contains(CellFlags::WideSpacerTail);
+            }
 
             float fgAlpha = 1.0f;
             if (invisible)
@@ -791,7 +799,9 @@ static bool buildTerminalFrameImpl(const TerminalSnapshot &snap, GlyphAtlas *atl
                     rowBg.append(bgInst);
                 }
                 if (!noGlyph) {
-                    const GlyphAtlas::Rect slot = atlas->glyph(text, bold, italic, isWide);
+                    const GlyphAtlas::Rect slot =
+                        fastAscii ? atlas->asciiGlyph(static_cast<unsigned char>(cp), bold, italic)
+                                  : atlas->glyph(text, bold, italic, isWide);
                     TerminalCellInstance inst;
                     inst.x = px;
                     inst.y = py;

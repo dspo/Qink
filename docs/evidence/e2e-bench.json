@@ -1,87 +1,87 @@
 {
     "duration_ms": 1500,
     "fullscreen_tui": {
-        "cpu_percent": 3.202353843857003,
-        "duration_ms": 1500.240209,
+        "cpu_percent": 6.409659638230042,
+        "duration_ms": 1500.5945000000002,
         "frame_build": {
-            "mean_ns": 822099.6111111111,
-            "p50_ns": 936708,
-            "p95_ns": 1077250,
-            "samples": 18
+            "mean_ns": 1393541.6666666667,
+            "p50_ns": 1183916,
+            "p95_ns": 2899292,
+            "samples": 21
         },
-        "frames": 18,
-        "frames_per_s": 11.998078635686001,
+        "frames": 21,
+        "frames_per_s": 13.994453531583648,
         "resizes": 10,
-        "rss_bytes": 135774208,
-        "rss_start_bytes": 135774208,
-        "snapshots": 18
+        "rss_bytes": 132038656,
+        "rss_start_bytes": 132038656,
+        "snapshots": 21
     },
     "input_latency_under_flood": {
-        "cpu_percent": 142.4875872719188,
-        "duration_ms": 47.032167,
+        "cpu_percent": 163.07155494888318,
+        "duration_ms": 85.70470800000001,
         "echo": {
-            "mean_ns": 2205058.35,
-            "p50_ns": 2249917,
-            "p95_ns": 2378542,
+            "mean_ns": 4159097.9,
+            "p50_ns": 4328958,
+            "p95_ns": 5290208,
             "samples": 20
         },
         "frame_ready": {
-            "mean_ns": 2350560.35,
-            "p50_ns": 2297167,
-            "p95_ns": 2444750,
+            "mean_ns": 4282908.35,
+            "p50_ns": 4419250,
+            "p95_ns": 5697084,
             "samples": 20
         },
-        "frames_during": 20,
-        "rss_bytes": 135774208,
-        "rss_start_bytes": 135774208,
+        "frames_during": 22,
+        "rss_bytes": 132038656,
+        "rss_start_bytes": 132038656,
         "samples_requested": 20
     },
     "iterations": 5,
     "mode": "report-only",
     "startup": {
-        "atlas_warm_cached_ns": 149959,
-        "atlas_warm_cold_ns": 60583375,
+        "atlas_warm_cached_ns": 177000,
+        "atlas_warm_cold_ns": 71798000,
         "spawn_first_frame": {
-            "mean_ns": 7713141.6,
-            "p50_ns": 7939750,
-            "p95_ns": 8603666,
+            "mean_ns": 12516708.4,
+            "p50_ns": 12614500,
+            "p95_ns": 14493208,
             "samples": 5
         }
     },
     "throughput_cat": {
-        "bytes": 3221759,
-        "cpu_percent": 188.68469659442613,
-        "duration_ms": 58.736083,
+        "bytes": 3155305,
+        "cpu_percent": 229.27700038628495,
+        "duration_ms": 73.456125,
         "frame_build": {
-            "mean_ns": 1351006,
-            "p50_ns": 1364333,
-            "p95_ns": 1389625,
-            "samples": 7
+            "mean_ns": 1085537.9090909092,
+            "p50_ns": 1059333,
+            "p95_ns": 1829250,
+            "samples": 11
         },
-        "frames": 7,
-        "mb_per_s": 52.31041388903451,
-        "rss_bytes": 135774208,
-        "rss_start_bytes": 133201920,
+        "frames": 11,
+        "mb_per_s": 40.965043268049094,
+        "rss_bytes": 132038656,
+        "rss_start_bytes": 131612672,
         "saw_end_marker": true,
-        "snapshots": 7
+        "snapshots": 11
     },
     "throughput_yes": {
-        "bytes": 165502217,
-        "cpu_percent": 252.25388110795788,
-        "cpu_seconds": 3.7868710000000005,
-        "duration_ms": 1501.214167,
+        "bytes": 108678334,
+        "cpu_percent": 241.56802150955556,
+        "cpu_seconds": 3.624349,
+        "duration_ms": 1500.343041,
         "frame_build": {
-            "mean_ns": 1247566.875,
-            "p50_ns": 1299292,
-            "p95_ns": 1375167,
-            "samples": 48
+            "mean_ns": 1385766.3333333333,
+            "p50_ns": 1616125,
+            "p95_ns": 1809541,
+            "samples": 69
         },
-        "frames": 48,
-        "frames_per_s": 31.974118720130623,
-        "mb_per_s": 105.13837207958738,
-        "rss_bytes": 133185536,
-        "rss_start_bytes": 53936128,
-        "snapshots": 48
+        "frames": 69,
+        "frames_per_s": 45.98948248129342,
+        "mb_per_s": 69.080025736341,
+        "rss_bytes": 131596288,
+        "rss_start_bytes": 55787520,
+        "snapshots": 69
     },
     "version": 1
 }

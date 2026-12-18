@@ -24,18 +24,18 @@
                 "atlas_patches": 0,
                 "atlas_raster_us": 0,
                 "budget_us": 4000,
-                "build_us": 649.917,
+                "build_us": 447.292,
                 "frames": 6,
                 "over_budget": false,
                 "over_budget_frames": 1,
                 "row_cache_rebuilds": 1,
-                "total_us": 725.5
+                "total_us": 523.833
             },
             "rows": 60,
             "timing": {
-                "mean_ns": 6049033,
-                "p50_ns": 2973000,
-                "p95_ns": 18540083,
+                "mean_ns": 4949308.2,
+                "p50_ns": 3223000,
+                "p95_ns": 12398208,
                 "samples": 5
             }
         },
@@ -60,18 +60,18 @@
                 "atlas_patches": 0,
                 "atlas_raster_us": 0,
                 "budget_us": 4000,
-                "build_us": 149.958,
+                "build_us": 126.875,
                 "frames": 8,
                 "over_budget": false,
                 "over_budget_frames": 0,
                 "row_cache_rebuilds": 1,
-                "total_us": 166.209
+                "total_us": 145.5
             },
             "rows": 26,
             "timing": {
-                "mean_ns": 1431190.2857142857,
-                "p50_ns": 1065625,
-                "p95_ns": 3836041,
+                "mean_ns": 1357803.4285714286,
+                "p50_ns": 1140500,
+                "p95_ns": 2748958,
                 "samples": 7
             }
         },
@@ -95,17 +95,17 @@
                 "atlas_patches": 0,
                 "atlas_raster_us": 0,
                 "budget_us": 4000,
-                "build_us": 82.666,
+                "build_us": 85.542,
                 "frames": 1,
                 "over_budget": false,
                 "over_budget_frames": 0,
                 "row_cache_rebuilds": 26,
-                "total_us": 101.709
+                "total_us": 110.958
             },
             "timing": {
-                "mean_ns": 468477.5333333333,
-                "p50_ns": 352958,
-                "p95_ns": 998000,
+                "mean_ns": 667727.6,
+                "p50_ns": 681875,
+                "p95_ns": 758750,
                 "samples": 15
             }
         },
@@ -129,17 +129,17 @@
                 "atlas_patches": 0,
                 "atlas_raster_us": 0,
                 "budget_us": 4000,
-                "build_us": 11.833,
+                "build_us": 16.167,
                 "frames": 16,
                 "over_budget": false,
                 "over_budget_frames": 0,
                 "row_cache_rebuilds": 0,
-                "total_us": 12.917
+                "total_us": 18.125
             },
             "timing": {
-                "mean_ns": 668283.4666666667,
-                "p50_ns": 398209,
-                "p95_ns": 3229250,
+                "mean_ns": 679322.3333333334,
+                "p50_ns": 475584,
+                "p95_ns": 2388959,
                 "samples": 15
             }
         },
@@ -163,17 +163,17 @@
                 "atlas_patches": 0,
                 "atlas_raster_us": 0,
                 "budget_us": 4000,
-                "build_us": 15.208,
+                "build_us": 15.542,
                 "frames": 16,
                 "over_budget": false,
                 "over_budget_frames": 0,
                 "row_cache_rebuilds": 0,
-                "total_us": 16.375
+                "total_us": 17.375
             },
             "timing": {
-                "mean_ns": 615919.4666666667,
-                "p50_ns": 447458,
-                "p95_ns": 2621833,
+                "mean_ns": 604502.7333333333,
+                "p50_ns": 698042,
+                "p95_ns": 821292,
                 "samples": 15
             }
         },
@@ -197,17 +197,17 @@
                 "atlas_patches": 0,
                 "atlas_raster_us": 0,
                 "budget_us": 4000,
-                "build_us": 39.417,
+                "build_us": 37.333,
                 "frames": 16,
                 "over_budget": false,
                 "over_budget_frames": 0,
                 "row_cache_rebuilds": 1,
-                "total_us": 43.042
+                "total_us": 45.833
             },
             "timing": {
-                "mean_ns": 928183.2666666667,
-                "p50_ns": 806250,
-                "p95_ns": 1715291,
+                "mean_ns": 951139.0666666667,
+                "p50_ns": 884250,
+                "p95_ns": 2071292,
                 "samples": 15
             }
         }

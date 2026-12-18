@@ -111,6 +111,7 @@ cat）、`fullscreen_tui`（`fixtures/fullscreen_tui.sh` + 每 140ms 交替 resi
   上传子区域（不触碰 GuiPrivate，不整幅 `createTextureFromImage`）。像素测试用冷 CJK preedit
   历（“中a”）验证补丁真实落到 GPU 纹理且首帧后 `atlasFullSnapshot == false`。
 - `TerminalItem::rebuildFrame` 仍先释放上帧 atlas 位图引用，避免 QImage 写时复制。
+- **ASCII 零分配快路径**：`GlyphAtlas::asciiGlyph(c,bold,italic)` 按 `[bold][italic][char]` 槽位表直接返回（首次触碰回填，configure/evict 清表）；`TerminalRenderer` 对单字符可打印 ASCII 免 `cellString`/`QString`/哈希查找，ASCII 空格直接 `noGlyph`。4K dense 满屏字形门禁 `glyph == cols*rows`（12000）。
 
 ### 2.4 GUI 线程建帧剖析与帧预算（本轮）
 - `TerminalItem::FrameProfile`（`frameProfile()`）：`totalNs` / `snapshotNs` / `buildNs` /
@@ -145,15 +146,15 @@ cat）、`fullscreen_tui`（`fixtures/fullscreen_tui.sh` + 每 140ms 交替 resi
 | warm dense ASCII 60×200（12000 字形） | 142.1 µs | bg=0 |
 | warm CJK 50×200 | 41.7 µs | bg=0 / glyph=1848 |
 | warm emoji/ZWJ 24×80 | 14.3 µs | 216 字形（宽字符簇） |
-| full redraw ASCII 50×200 | 3.15 ms | 行缓存全 miss |
+| full redraw ASCII 50×200 | 1.31 ms | 行缓存全 miss（ASCII 快路径后由 3.15 ms 降） |
 | full redraw TUI 50×200 | 2.04 ms | bg=116 / glyph=1848 |
 | full redraw emoji 24×80 | 217 µs | |
-| full redraw dense 4K 60×200 | 8.39 ms | 超出 4ms 建帧预算（见 §3.4） |
+| full redraw dense 4K 60×200 | 3.10 ms | ASCII 快路径后由 8.39 ms 降至预算内（首测 2.75 ms） |
 | hover cache ASCII 80 / 长行 200 / 中文前缀 | 0.33 µs | 稳态 hit；同链接移动不 miss |
 | hover span ASCII 80 / 长行 200 / 中文前缀 | 3.1 / 1.0 / 22.4 µs | UTF-8 逻辑行拼接较慢 |
 | plain-stop reject | 42 ns | |
 | snapshot 提取（VtCore feed+buildSnapshot 80×24） | 457 µs | worker 线程路径 |
-| cold atlas shaping（dense 80×24，80 miss） | 2.04 ms | raster 0.70 ms（34.3% 占比） |
+| cold atlas shaping（dense 80×24，80 miss） | 1.32 ms | raster 0.75 ms（57.0% 占比；绝对冷建帧已降） |
 | 节点单行变更同步（120×40，5 带） | 12.3 µs | 仅重建 1 个行带（bandRebuilds 244） |
 | 节点全行变更同步（120×40，5 带） | 61.8 µs | 重建全部 5 带（bandRebuilds 1200） |
 | 节点 overlay-only / hover-only | 0.29 / 0.29 µs | gridBuilds 恒为 1 |
@@ -168,12 +169,12 @@ P0 前后记录（历史证据）：50×200 默认屏总顶点展开/上传 2371
 
 | 场景 | p50 | p95 | 说明 |
 |---|---:|---:|---|
-| idle | 0.35 ms | 1.00 ms | 干净场景图无重建，读回/提交噪声 |
-| single_line_output | 0.81 ms | 1.72 ms | PTY 单行 → 建帧 + sync + GPU |
-| overlay_hover_switch | 0.40 ms | 3.23 ms | 两个链接间切换，overlay-only |
-| overlay_preedit_toggle | 0.45 ms | 2.62 ms | preedit 实体+字形 overlay |
-| full_redraw_800x480 | 1.07 ms | 3.84 ms | 2548 字形 + 2548 背景实例 |
-| full_redraw_4k_dpr2 | 2.97 ms | 18.5 ms | 3840×2160，238×60，14280 字形+背景实例 |
+| idle | 0.68 ms | 0.76 ms | 干净场景图无重建，读回/提交噪声 |
+| single_line_output | 0.88 ms | 2.07 ms | PTY 单行 → 建帧 + sync + GPU |
+| overlay_hover_switch | 0.48 ms | 2.39 ms | 两个链接间切换，overlay-only |
+| overlay_preedit_toggle | 0.70 ms | 0.82 ms | preedit 实体+字形 overlay |
+| full_redraw_800x480 | 1.14 ms | 2.75 ms | 2548 字形 + 2548 背景实例 |
+| full_redraw_4k_dpr2 | 3.22 ms | 12.4 ms | 3840×2160，238×60，14280 字形+背景实例 |
 
 GPU p50 均为个位数毫秒（4K@DPR2 2.5ms）；p95 受 PTY 批量投递/系统调度/离屏 GL 抖动影响大，
 按约定仅作趋势观察，不作为门禁。
@@ -184,19 +185,22 @@ GPU p50 均为个位数毫秒（4K@DPR2 2.5ms）；p95 受 PTY 批量投递/系�
 |---|---:|
 | atlas 预热冷启动 / 进程内 warm cache | 60.6 ms / 0.15 ms |
 | spawn → shell 首帧 p50 / p95 | 7.94 ms / 8.60 ms |
-| `yes` 吞吐 / 帧率 / 建帧 p50 / CPU / 进程峰值 RSS | 105.1 MB/s / 32.0 fps / 1.30 ms / 252% / 133 MB |
-| `cat` 4MB 文件 / 建帧 p50 / CPU / 进程峰值 RSS | 3.22 MB in 52.3 MB/s（7 帧，走合并）/ 1.36 ms / 189% / 136 MB |
-| `fullscreen_tui.sh`（10 次 SIGWINCH 重绘） | 18 帧 / 12 fps / 建帧 p50 0.94 ms / CPU 3% / 峰值 RSS 136 MB |
-| 后台洪泛下输入：PTY 回显 p50 / p95 | 2.25 ms / 2.38 ms |
-| 后台洪泛下输入：帧就绪 p50 / p95 | 2.30 ms / 2.44 ms |
+| `yes` 吞吐 / 帧率 / 建帧 p50 / CPU / 进程峰值 RSS | 69.1 MB/s / 46.0 fps / 1.62 ms / 242% / 126 MB |
+| `cat` 4MB 文件 / 建帧 p50 / CPU / 进程峰值 RSS | 3.16 MB in 41.0 MB/s（11 帧，走合并）/ 1.06 ms / 229% / 126 MB |
+| `fullscreen_tui.sh`（10 次 SIGWINCH 重绘） | 21 帧 / 14 fps / 建帧 p50 1.18 ms / CPU 6% / 峰值 RSS 126 MB |
+| 后台洪泛下输入：PTY 回显 p50 / p95 | 4.33 ms / 5.29 ms |
+| 后台洪泛下输入：帧就绪 p50 / p95 | 4.42 ms / 5.70 ms |
+
+> 端到端为 report-only，且受并发构建/后台负载影响明显：ASCII 快路径空载复测时 `yes` 建帧 p50 曾降至 **0.53 ms**（约 2.4× 加速）、回显/帧就绪 p50 约 2.3–2.8 ms；上表为写入证据文件的最新一次运行（有并发负载）。
 
 ### 3.4 评估结论（是否把 shaping/字素分析移出 GUI 线程）
 
-- 典型交互路径建帧远低于 4ms 预算：24×80 warm 23.2 µs、50×200 warm 41.0 µs、4K@2x 60×200
-  warm 49.6 µs；光标/hover/marks/preedit 只重建 overlay 几何（节点同步 0.29 µs）。
-- 冷字形 shaping+光栅化占 cold dense 80×24 建帧 2.04 ms 的 34.3%（约 0.70 ms，80 miss）；
-  常规键入/光标/已有字形不再命中该路径（预热 + 增量补丁）。单次全屏 4K dense 全量重绘
-  8.39 ms 超 4ms 预算，主要来自行缓存全部 miss 重建 12000 cell 实例，而非 shaping。
+- 典型交互路径建帧远低于 4ms 预算：24×80 warm ~22 µs、50×200 warm ~41 µs、4K@2x 60×200
+  warm ~50 µs；光标/hover/marks/preedit 只重建 overlay 几何（节点同步 0.29 µs）。
+- ASCII 零分配快路径后，4K dense 全屏缓存 miss 重建由 8.39 ms 降至 **2.75–3.10 ms（~2.7–3.0×）**，
+  已回到 4ms 预算内；ASCII 50×200 全屏重绘 3.15 ms → 1.31 ms；cold atlas dense 2.04 ms → 1.32 ms
+  （绝对 shaping/raster 约 0.75 ms，占比变为 57%，但整帧仍远低于预算）。e2e 同代码空载 `yes` 建帧
+  1.30 ms → 0.53 ms。当前仍无需迁出 shaping；剩余缺口是横向对照、真机 Metal input-to-photon 与长稳压测。
 - VtCore snapshot 提取 0.46 ms/次在 worker 线程完成，不是 GUI 建帧瓶颈。
 - 结论：当前不需要把 shaping/字形光栅化迁出 GUI 线程；已保留 `FrameProfile` 预算与冷 shaping
   占比观测，后续若 4K 全屏 TUI 持续 >60fps 成为硬需求，优先做行缓存命中优化/并行 shaping

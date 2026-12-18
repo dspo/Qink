@@ -27,7 +27,7 @@ wake（worker 线程 → Qt queued）/ 闪烁定时器 / resize / DPR / theme / 
 
 - P0 分流（`TerminalFrameData`）：`bgInstances` 只含非默认背景格/选区/背景段/装饰线/find 高亮；`glyphInstances` 只含字形。默认底色格不再产背景 quad（整幅 backdrop 已铺底，消除整屏背景 overdraw），同一实例也不再被背景/字形两节点双份展开上传。
 - P1 行带：按 `kGridBandRows=8` 行把主网格切带（`gridBands{bgStart,bgCount,glyphStart,glyphCount,signature}`）；`TerminalFrameNode` 每带一对 bg/glyph 节点，只重建签名变化的带（find 高亮归入最后一带）；行数变化时重建带节点集合。
-- P1 atlas：`GlyphAtlas::warmCommonGlyphs()` 预热 ASCII 可打印常规体 + box-drawing（进程内 warm seed 缓存，后续 sheet 拷贝槽位）；`takeDirtyRegions()` 脏子图由 `TerminalGlyphShader::updateSampledImage` 经 `QRhiResourceUpdateBatch::uploadTexture` 增量上传，仅首帧/重配/扩容/脏区过多走整幅 `createTextureFromImage`。
+- P1 atlas：`GlyphAtlas::warmCommonGlyphs()` 预热 ASCII 可打印常规体 + box-drawing（进程内 warm seed 缓存，后续 sheet 拷贝槽位）；`asciiGlyph()` 为单字符可打印 ASCII 提供 `[bold][italic][char]` 零分配槽位表快路径（空格 direct noGlyph）；`takeDirtyRegions()` 脏子图由 `TerminalGlyphShader::updateSampledImage` 经 `QRhiResourceUpdateBatch::uploadTexture` 增量上传，仅首帧/重配/扩容/脏区过多走整幅 `createTextureFromImage`。
 
 - 线程纪律不变：`rebuildFrame`/`buildTerminalFrame` 入口 Debug 线程断言；atlas 快照走 `QImage` COW。
 - 隐藏不建帧（`!isVisible()` 早退，含祖先不可见）；`RenderHold` 期间不建帧（`?2026`，超时 1s 由 session 解除）。
