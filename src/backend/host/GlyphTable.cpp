@@ -20,9 +20,8 @@ constexpr const char *kGlyphResource = ":/qt/qml/Steer/Steer/GlyphTable.json";
 
 QObject *GlyphTable::create(QQmlEngine *qmlEngine, QJSEngine *jsEngine) {
     Q_UNUSED(qmlEngine)
-    GlyphTable *table = steer::boundary::qt::createQt<GlyphTable>();
-    table->m_engine = jsEngine;
-    return table;
+    Q_UNUSED(jsEngine)
+    return steer::boundary::qt::createQt<GlyphTable>();
 }
 
 GlyphTable::GlyphTable(QObject *parent) : QObject(parent) { load(); }
@@ -41,10 +40,8 @@ void GlyphTable::load() {
         m_glyphs.insert(it.key(), it.value().toObject().toVariantMap());
 }
 
-QJSValue GlyphTable::entry(const QString &name) const {
-    if (!m_engine) return QJSValue(QJSValue::NullValue);
+QVariantMap GlyphTable::entry(const QString &name) const {
     QVariantMap found = m_glyphs.value(name);
     if (found.isEmpty()) found = m_glyphs.value(QStringLiteral("file"));
-    if (found.isEmpty()) return QJSValue(QJSValue::NullValue);
-    return m_engine->toScriptValue(found);
+    return found;
 }

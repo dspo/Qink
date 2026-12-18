@@ -90,6 +90,63 @@ QVariantMap TranscriptRowModel::get(int index) const {
     return m_rows.at(index);
 }
 
+QVariantList TranscriptRowModel::railItems() const {
+    QVariantList out;
+    const qsizetype n = m_rows.size();
+    for (qsizetype i = 0; i < n; ++i) {
+        const QVariantMap &row = m_rows.at(i);
+        const QString kind = row.value(QStringLiteral("kind")).toString();
+        if (kind != QLatin1String("user") && kind != QLatin1String("userQuoted")) continue;
+        QString assistantText;
+        bool running = false;
+        for (qsizetype j = i + 1; j < n; ++j) {
+            const QVariantMap &next = m_rows.at(j);
+            const QString nextKind = next.value(QStringLiteral("kind")).toString();
+            if (nextKind == QLatin1String("user") || nextKind == QLatin1String("userQuoted")) break;
+            if (nextKind != QLatin1String("assistant")) continue;
+            if (next.value(QStringLiteral("streaming")).toBool()) running = true;
+            const QString text = next.value(QStringLiteral("text")).toString();
+            if (assistantText.isEmpty() && !text.isEmpty()) assistantText = text;
+        }
+        out.append(QVariantMap{
+            {QStringLiteral("rowIndex"), static_cast<int>(i)},
+            {QStringLiteral("rowId"), row.value(QStringLiteral("rowId"))},
+            {QStringLiteral("userText"), row.value(QStringLiteral("text"))},
+            {QStringLiteral("assistantText"), assistantText},
+            {QStringLiteral("running"), running},
+            {QStringLiteral("assistantReady"), !assistantText.isEmpty()},
+        });
+    }
+    return out;
+}
+
+QVariantList TranscriptRowModel::railStructure() const {
+    QVariantList out;
+    const qsizetype n = m_rows.size();
+    for (qsizetype i = 0; i < n; ++i) {
+        const QVariantMap &row = m_rows.at(i);
+        const QString kind = row.value(QStringLiteral("kind")).toString();
+        if (kind != QLatin1String("user") && kind != QLatin1String("userQuoted")) continue;
+        bool running = false;
+        bool assistantReady = false;
+        for (qsizetype j = i + 1; j < n; ++j) {
+            const QVariantMap &next = m_rows.at(j);
+            const QString nextKind = next.value(QStringLiteral("kind")).toString();
+            if (nextKind == QLatin1String("user") || nextKind == QLatin1String("userQuoted")) break;
+            if (nextKind != QLatin1String("assistant")) continue;
+            if (next.value(QStringLiteral("streaming")).toBool()) running = true;
+            if (!next.value(QStringLiteral("text")).toString().isEmpty()) assistantReady = true;
+        }
+        out.append(QVariantMap{
+            {QStringLiteral("rowIndex"), static_cast<int>(i)},
+            {QStringLiteral("rowId"), row.value(QStringLiteral("rowId"))},
+            {QStringLiteral("running"), running},
+            {QStringLiteral("assistantReady"), assistantReady},
+        });
+    }
+    return out;
+}
+
 QVariantMap TranscriptRowModel::rowAt(int index) const {
     if (index < 0 || index >= m_rows.size()) return {};
     return m_rows.at(index);

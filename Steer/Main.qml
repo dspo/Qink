@@ -28,24 +28,27 @@ ApplicationWindow {
     // exists (the native TerminalFont registration is lazy, terminal-scoped).
     FontLoader { source: "qrc:/steer/fonts/jetbrains-mono/JetBrainsMono-Regular.ttf" }
     FontLoader { source: "qrc:/steer/fonts/jetbrains-mono/JetBrainsMono-Bold.ttf" }
+    // thinking 对话面排版（pi-app v2）：Geist / Geist Mono（woff2 随 pi-app dist 入 qrc）。
+    FontLoader { source: "qrc:/steer/pi-app/geist-latin-wght-normal.woff2" }
+    FontLoader { source: "qrc:/steer/pi-app/geist-mono-latin-wght-normal.woff2" }
 
     // 非 macOS 且托盘缺失（Linux 无 appindicator）时的兜底应用菜单栏：
     // File 菜单首项 About（manox 非 mac 菜单栏同形）。托盘在位时整行隐藏，
     // 主窗零额外 UI；macOS 走原生应用菜单 About 角色项，不双摆
     menuBar: MenuBar {
         visible: !appWin.isMac && !tray.available
-        Menu {
+        StyledMenu {
             title: qsTr("文件")
-            MenuItem {
+            StyledMenuItem {
                 text: qsTr("关于 Steer")
                 onTriggered: ShellStore.aboutOpen = true
             }
-            MenuItem {
+            StyledMenuItem {
                 text: qsTr("设置…")
                 onTriggered: ShellStore.settingsOpen = true
             }
-            MenuSeparator {}
-            MenuItem {
+            StyledMenuSeparator {}
+            StyledMenuItem {
                 text: qsTr("退出 Steer")
                 onTriggered: appWin.close()
             }
@@ -53,7 +56,7 @@ ApplicationWindow {
         // 开发菜单（非 mac 兜底形态；macOS 原生菜单栏见下方 Labs.MenuBar）：项为
         // AppRegistry.devSurfaces（manifest runtime.devOnly 的应用 surface），触发
         // 即开页签。Controls 的 Menu 收 Repeater 生成的条目，声明式即可
-        Menu {
+        StyledMenu {
             // 自检探针（与 mac 原生菜单的 objectName 区分：两者在本机可能同时存在）
             objectName: "devMenuControls"
             title: qsTr("开发")

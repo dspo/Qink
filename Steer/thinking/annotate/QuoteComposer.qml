@@ -117,20 +117,23 @@ Rectangle {
             Text {
                 text: qsTr("引用批注")
                 color: Theme.foreground
-                font.pixelSize: Theme.uiSm
-                font.weight: Theme.weightSemibold
+                font.family: ThinkTokens.sans
+                font.pixelSize: ThinkTokens.smSize
+                font.weight: ThinkTokens.semibold
             }
             Text {
                 text: root.count > 0 ? qsTr("%1 条").arg(root.count) : qsTr("无")
                 color: root.count > 0 ? Theme.primary : Theme.faint
-                font.pixelSize: Theme.uiXs
+                font.family: ThinkTokens.sans
+                font.pixelSize: ThinkTokens.xsSize
             }
             Item { Layout.fillWidth: true }
             Button {
                 id: clearBtn
                 text: qsTr("清空")
                 flat: true
-                font.pixelSize: Theme.uiXs
+                font.family: ThinkTokens.sans
+                font.pixelSize: ThinkTokens.xsSize
                 enabled: root.count > 0
                 hoverEnabled: true
                 background: Rectangle {
@@ -185,7 +188,8 @@ Rectangle {
                     : qsTr("输入消息，引用与批注会随消息发送…")
                 placeholderTextColor: Theme.faint
                 color: Theme.foreground
-                font.pixelSize: Theme.uiBase
+                font.family: ThinkTokens.sans
+                font.pixelSize: ThinkTokens.uiSize
                 wrapMode: TextEdit.Wrap
                 topPadding: 8
                 bottomPadding: 8

@@ -14,6 +14,8 @@ Menu {
     rightPadding: 4
     topPadding: 4
     bottomPadding: 4
+    // 点击菜单外的任意位置即收起（Esc 同样关闭）。
+    closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
 
     // 菜单宽随内容收放：最宽条目 + 自身衬距（条目行高由 StyledMenuItem 自管）
     implicitWidth: {

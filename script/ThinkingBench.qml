@@ -18,6 +18,9 @@ ApplicationWindow {
     visible: true
     color: Theme.background
 
+    FontLoader { source: Qt.resolvedUrl("../pi-app/dist/geist-latin-wght-normal.woff2") }
+    FontLoader { source: Qt.resolvedUrl("../pi-app/dist/geist-mono-latin-wght-normal.woff2") }
+
     readonly property string configUrl: Qt.resolvedUrl("../build/bench/bench-config.json")
     property var cfg: null
     readonly property string scenario: cfg ? (cfg.scenario || "tour") : ""
@@ -26,8 +29,6 @@ ApplicationWindow {
     readonly property bool perfMode: cfg ? cfg.perf === true : false
     // top=1：截图前回顶（recap chips 等转录头部内容的目视验收）
     readonly property bool topMode: cfg ? cfg.top === true : false
-    // fold=1：截图前折起第一轮（轮折叠头「已工作 {duration}」目视验收）
-    readonly property bool foldMode: cfg ? cfg.fold === true : false
     // query 非空：截图前按查询开查找（FindBar + 命中环目视验收）
     readonly property string findQuery: cfg ? (cfg.query || "") : ""
     // P3-H：queue 非空 → 截图前注入 mock 待发队列（queue/steer 面板目视验收）；
@@ -36,8 +37,8 @@ ApplicationWindow {
     readonly property bool queueEditMode: cfg ? cfg.queueEdit === true : false
     // open 数组：截图前展开第一张匹配卡（"todo" / "agent" / "subagent"，P3-H 泳道目视验收）
     readonly property var openCards: cfg && cfg.open ? cfg.open : []
-    // assert=1：截图前跑 fixc 断言组（fold_ghost_gap / find_auto_expand /
-    // queue_inset / queue_chips_contained），stdout 报 ASSERT 行
+    // assert=1：截图前跑 fixc 断言组（find_hits / queue_inset /
+    // queue_chips_contained），stdout 报 ASSERT 行
     readonly property bool assertMode: cfg ? cfg.assert === true : false
 
     // 断言失败计数（评审三轮阻断项 5）：fixc ASSERT 行 FAIL 累计于此，
@@ -137,34 +138,10 @@ ApplicationWindow {
             topSettle.restart()
             return
         }
-        if (root.foldMode || root.findQuery !== "") {
-            // P2 泳道 N 驱动：折叠第一轮（跳顶目视折叠头）/ 按查询开查找后落定截图
-            if (root.foldMode) {
-                // 首轮头行号按 kind 定位（行序演进后 row 0 未必是 turnHeader，
-                // 硬编码 0 会 no-op 致 fold_ghost_gap checked=0 假失败）
-                const tv0 = s.transcriptView
-                let headerIdx = 0
-                for (let i = 0; i < tv0.rowCount; i++) {
-                    if (tv0.rowsModel.get(i).kind === "turnHeader") {
-                        headerIdx = i
-                        break
-                    }
-                }
-                // 驱动至折叠态：turn_end 后生产 closeTurn 置头 open=false 而
-                // 轮内行未 folded（状态面不一致，已报协调归生产泳道），单次
-                // toggle 先「开」非折——条件补一次，fold_ghost_gap 判据不变
-                // qmllint disable missing-property
-                s.transcriptView.toggleTurnAt(headerIdx)
-                if (headerIdx + 1 < tv0.rowCount
-                        && tv0.rowsModel.get(headerIdx + 1).folded !== true)
-                    // qmllint disable missing-property
-                    s.transcriptView.toggleTurnAt(headerIdx)
-                // qmllint disable missing-property
-                s.transcriptView.jumpToRow(headerIdx)
-            }
-            if (root.findQuery !== "")
-                // qmllint disable missing-property
-                s.transcriptView.openFind(root.findQuery)
+        if (root.findQuery !== "") {
+            // P2 泳道 N 驱动：按查询开查找后落定截图（折叠轮头已退役）
+            // qmllint disable missing-property
+            s.transcriptView.openFind(root.findQuery)
             topSettle.restart()
             return
         }
@@ -204,44 +181,27 @@ ApplicationWindow {
     function runAssertions(s) {
         const tv = s.transcriptView
         const lines = []
-        // D-103：折叠行高 0 + 行距 0（长轮折叠后无 N×14 幽灵空白）。
-        // 仅纯 fold 模式跑——fold+query 组合下命中轮被自动展开（D-104 预期），
-        // 已无可检折叠行
-        if (root.foldMode && root.findQuery === "") {
-            let checked = 0
-            const bad = []
-            for (let i = 0; i < tv.rowCount; i++) {
-                const r = tv.rowsModel.get(i)
-                if (r.folded === true) {
-                    const it = tv.listView.itemAtIndex(i)
-                    if (it !== null && it !== undefined) {
-                        checked++
-                        if (it.height !== 0)
-                            bad.push(i + ":" + Math.round(it.height))
-                    }
-                }
-            }
-            const spacingOk = tv.listView.spacing === 0
-            lines.push(root.assertResult("fold_ghost_gap",
-                checked > 0 && bad.length === 0 && spacingOk,
-                "checked=" + checked + " bad=" + bad.join(",")
-                + " spacing=" + tv.listView.spacing))
+        let headers = 0
+        let visibleHeads = 0
+        for (let i = 0; i < tv.rowCount; i++) {
+            if (tv.rowsModel.get(i).kind !== "turnHeader")
+                continue
+            headers++
+            const it = tv.listView.itemAtIndex(i)
+            if (it !== null && it !== undefined && it.height > 0)
+                visibleHeads++
         }
+        lines.push(root.assertResult("turn_headers_hidden",
+            visibleHeads === 0, "headers=" + headers + " visible=" + visibleHeads))
+        lines.push(root.assertResult("rail_items",
+            tv.railItems.length > 0, "items=" + tv.railItems.length))
         if (root.findQuery !== "") {
-            // D-104：命中行不得仍在折叠轮内（自动展开后 hit 才可达）
             let hits = 0
-            const stillFolded = []
             for (let i = 0; i < tv.rowCount; i++) {
-                const r = tv.rowsModel.get(i)
-                if (r.hit === true) {
+                if (tv.rowsModel.get(i).hit === true)
                     hits++
-                    if (r.folded === true)
-                        stillFolded.push(i)
-                }
             }
-            lines.push(root.assertResult("find_auto_expand",
-                hits > 0 && stillFolded.length === 0,
-                "hits=" + hits + " foldedHits=" + stillFolded.join(",")))
+            lines.push(root.assertResult("find_hits", hits > 0, "hits=" + hits))
             // I-107：FindBar 计数态不溢宿主（根宽帽 = 宿主 - 16）
             const fb = findNamed(tv, "findBar")
             lines.push(root.assertResult("findbar_contained",

@@ -1,11 +1,11 @@
 #!/bin/sh
-# P3 泳道 I 验收截图：RowActions 四动作态（edit 输入态 / 轮头重试+回卷 / 分叉菜单 /
+# P3 泳道 I 验收截图：RowActions 动作态（edit 输入态 / assistant 行动作排 / 分叉菜单 /
 # rewind 确认对话框）。
 # 用法：script/editfork-shots.sh（需先完成一次 cmake 构建）
 # 产物落 build/shots/editfork/：
-#   01-user-row-buttons.png   用户行命令排（改 / 分叉）
+#   01-user-row-buttons.png   用户行动作排（改 / 复制 / 分叉）
 #   02-editing.png            用户行编辑输入态（TextArea + 提交重跑/取消）
-#   03-turn-header.png        轮头命令排（重试 / 回卷）
+#   03-assistant-actions.png  assistant 行动作排（复制 / 分叉 / 重试 / 回卷）
 #   04-fork-menu.png          分叉目标选择菜单（从此行分叉 / 全量副本）
 #   05-rewind-confirm.png     rewind 确认对话框
 set -e
@@ -54,6 +54,6 @@ run_step() {
 
 run_step buttons 01-user-row-buttons.png
 run_step editing 02-editing.png
-run_step retry 03-turn-header.png
+run_step retry 03-assistant-actions.png
 run_step forkmenu 04-fork-menu.png
 run_step rewind 05-rewind-confirm.png

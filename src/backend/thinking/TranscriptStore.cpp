@@ -167,6 +167,21 @@ QString lastTurnId(const TranscriptRowModel &model) {
     return model.rowAt(model.count() - 1).value(QStringLiteral("turnId")).toString();
 }
 
+// 快照回放只有 message 条目、没有 turn_start；无轮头时把轮身份落到 user 行
+// rowId（u<rowSeq>，dispatch::resolveTurnStart 可按此定位轮首）。assistant/
+// tool 等后续行经 lastTurnId 继承该轮身份，保证回放会话的 retry/rewind 可用。
+QString replayUserTurnId(const TranscriptRowModel &model, const QString &rowId) {
+    const bool hasTurnHeader = [&] {
+        for (int i = 0; i < model.count(); ++i)
+            if (model.rowAt(i).value(QStringLiteral("kind")).toString() ==
+                QLatin1String("turnHeader"))
+                return true;
+        return false;
+    }();
+    if (hasTurnHeader) return lastTurnId(model);
+    return rowId;
+}
+
 int openHeaderIndex(const TranscriptRowModel &model) {
     for (int i = model.count() - 1; i >= 0; --i) {
         const QVariantMap r = model.rowAt(i);
@@ -275,19 +290,53 @@ void openTurn(TranscriptRowModel &model, const QVariantMap &ev, const QString &l
 }
 
 QString toolKindOf(const QString &name) {
-    if (name.startsWith(QStringLiteral("todo_"))) return QStringLiteral("todo");
-    if (name.startsWith(QStringLiteral("task"))) return QStringLiteral("agent");
-    if (name.contains(QStringLiteral("bash")) || name.contains(QStringLiteral("execute")) ||
-        name.contains(QStringLiteral("shell")))
+    const QString n = name.toLower();
+    if (n.startsWith(QStringLiteral("todo_"))) return QStringLiteral("todo");
+    if (n.startsWith(QStringLiteral("task"))) return QStringLiteral("agent");
+    if (n.contains(QStringLiteral("bash")) || n.contains(QStringLiteral("execute")) ||
+        n.contains(QStringLiteral("shell")))
         return QStringLiteral("execute");
-    if (name.startsWith(QStringLiteral("read"))) return QStringLiteral("read");
-    if (name.contains(QStringLiteral("edit"))) return QStringLiteral("edit");
-    if (name.contains(QStringLiteral("write"))) return QStringLiteral("write");
-    if (name.contains(QStringLiteral("grep")) || name.contains(QStringLiteral("find")) ||
-        name.contains(QStringLiteral("ls")) || name.contains(QStringLiteral("glob")) ||
-        name.contains(QStringLiteral("search")))
+    if (n.startsWith(QStringLiteral("read"))) return QStringLiteral("read");
+    if (n.contains(QStringLiteral("edit"))) return QStringLiteral("edit");
+    if (n.contains(QStringLiteral("write"))) return QStringLiteral("write");
+    if (n.contains(QStringLiteral("grep")) || n.contains(QStringLiteral("find")) ||
+        n.contains(QStringLiteral("ls")) || n.contains(QStringLiteral("glob")) ||
+        n.contains(QStringLiteral("search")))
         return QStringLiteral("search");
     return QStringLiteral("default");
+}
+
+QString toolNameFromEvent(const QVariantMap &ev) {
+    const QString canonical = truthyString(ev.value(QStringLiteral("toolName")));
+    return canonical.isEmpty() ? truthyString(ev.value(QStringLiteral("name"))) : canonical;
+}
+
+QString firstLineText(const QString &text) {
+    const QString trimmed = text.trimmed();
+    const qsizetype nl = trimmed.indexOf(QLatin1Char('\n'));
+    return nl >= 0 ? trimmed.left(nl).trimmed() : trimmed;
+}
+
+QString toolPreview(const QString &name, const QVariant &argsValue) {
+    if (argsValue.typeId() == QMetaType::QVariantMap) {
+        const QVariantMap args = argsValue.toMap();
+        const QString command = truthyString(args.value(QStringLiteral("command")));
+        if (!command.isEmpty()) return firstLineText(command);
+        QString path = truthyString(args.value(QStringLiteral("path")));
+        if (!path.isEmpty()) return path;
+        QString pattern = truthyString(args.value(QStringLiteral("pattern")));
+        if (!pattern.isEmpty()) return pattern;
+        const QVariant todos = args.value(QStringLiteral("todos"));
+        if (todos.typeId() == QMetaType::QVariantList) {
+            return name + QStringLiteral(" · ") + QString::number(todos.toList().size()) +
+                   QStringLiteral(" 项待办");
+        }
+        const QString prompt = truthyString(args.value(QStringLiteral("prompt")));
+        if (!prompt.isEmpty()) return firstLineText(prompt);
+        const QString description = truthyString(args.value(QStringLiteral("description")));
+        if (!description.isEmpty()) return firstLineText(description);
+    }
+    return name;
 }
 
 int draftIndex(const TranscriptRowModel &model) {
@@ -475,10 +524,12 @@ void reduceEvent(TranscriptRowModel &model, const QVariantMap &ev) {
                                      ? variantString(message.value(QStringLiteral("toolName")))
                                      : QString();
         if (role == QLatin1String("user")) {
-            model.append(makeRow(QStringLiteral("user"),
-                                 QVariantMap{{QStringLiteral("rowId"), QStringLiteral("u") + seq},
-                                             {QStringLiteral("text"), text},
-                                             {QStringLiteral("turnId"), lastTurnId(model)}}));
+            const QString rowId = QStringLiteral("u") + seq;
+            model.append(
+                makeRow(QStringLiteral("user"),
+                        QVariantMap{{QStringLiteral("rowId"), rowId},
+                                    {QStringLiteral("text"), text},
+                                    {QStringLiteral("turnId"), replayUserTurnId(model, rowId)}}));
         } else if (role == QLatin1String("assistant")) {
             model.append(makeRow(QStringLiteral("assistant"),
                                  QVariantMap{{QStringLiteral("rowId"), QStringLiteral("a") + seq},
@@ -550,27 +601,33 @@ void reduceEvent(TranscriptRowModel &model, const QVariantMap &ev) {
         return;
     }
     if (type == QLatin1String("tool_execution_start")) {
-        const QString name = truthyString(ev.value(QStringLiteral("name")));
+        const QString name = toolNameFromEvent(ev);
+        const QString title = truthyString(ev.value(QStringLiteral("title")));
+        const QString display =
+            title.isEmpty() ? toolPreview(name, ev.value(QStringLiteral("args"))) : title;
         const int idx = toolIndex(model, ev.value(QStringLiteral("toolCallId")));
         if (idx >= 0) {
-            model.set(idx, QVariantMap{
-                               {QStringLiteral("toolName"), name},
-                               {QStringLiteral("toolKind"), toolKindOf(name)},
-                               {QStringLiteral("toolStatus"), QStringLiteral("in_progress")},
-                               {QStringLiteral("streaming"), true},
-                               {QStringLiteral("pendingApproval"), false},
-                           });
+            QVariantMap patch{
+                {QStringLiteral("toolName"), name},
+                {QStringLiteral("toolKind"), toolKindOf(name)},
+                {QStringLiteral("toolStatus"), QStringLiteral("in_progress")},
+                {QStringLiteral("streaming"), true},
+                {QStringLiteral("pendingApproval"), false},
+            };
+            if (model.rowAt(idx).value(QStringLiteral("text")).toString().isEmpty() &&
+                !display.isEmpty())
+                patch.insert(QStringLiteral("text"), display);
+            model.set(idx, patch);
             return;
         }
         const QVariant toolCallId = ev.value(QStringLiteral("toolCallId"));
         const QString toolId =
             truthy(toolCallId) ? variantString(toolCallId) : QStringLiteral("t") + nowString();
-        const QString title = truthyString(ev.value(QStringLiteral("title")));
         model.append(
             makeRow(QStringLiteral("tool"),
                     QVariantMap{
                         {QStringLiteral("rowId"), toolId},
-                        {QStringLiteral("text"), title.isEmpty() ? name : title},
+                        {QStringLiteral("text"), display},
                         {QStringLiteral("toolName"), name},
                         {QStringLiteral("toolKind"), toolKindOf(name)},
                         {QStringLiteral("toolStatus"), QStringLiteral("in_progress")},
@@ -603,16 +660,19 @@ void reduceEvent(TranscriptRowModel &model, const QVariantMap &ev) {
         model.setRowValue(idx, QStringLiteral("toolStatus"), status);
         model.setRowValue(idx, QStringLiteral("streaming"), false);
         model.setRowValue(idx, QStringLiteral("pendingApproval"), false);
+        const QVariant resultValue = ev.value(QStringLiteral("result"));
+        const QVariantMap resultMap =
+            resultValue.typeId() == QMetaType::QVariantMap ? resultValue.toMap() : QVariantMap{};
         if (ev.contains(QStringLiteral("output")) && ev.value(QStringLiteral("output")).isValid())
             model.setRowValue(idx, QStringLiteral("output"), ev.value(QStringLiteral("output")));
+        else if (resultMap.contains(QStringLiteral("output")) &&
+                 resultMap.value(QStringLiteral("output")).isValid())
+            model.setRowValue(idx, QStringLiteral("output"),
+                              resultMap.value(QStringLiteral("output")));
         if (ev.contains(QStringLiteral("diffText")) &&
             ev.value(QStringLiteral("diffText")).isValid())
             model.setRowValue(idx, QStringLiteral("diffText"),
                               ev.value(QStringLiteral("diffText")));
-
-        const QVariant resultValue = ev.value(QStringLiteral("result"));
-        const QVariantMap resultMap =
-            resultValue.typeId() == QMetaType::QVariantMap ? resultValue.toMap() : QVariantMap{};
         const QVariant metaValue = ev.value(QStringLiteral("meta"));
         const QVariantMap metaMap =
             metaValue.typeId() == QMetaType::QVariantMap ? metaValue.toMap() : QVariantMap{};

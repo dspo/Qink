@@ -74,20 +74,10 @@ MenuItem {
 
     background: Rectangle {
         radius: Theme.radiusSmall
+        border.width: 0
+        // hover / 键盘焦点统一用底色反馈；不画蓝色描边（菜单行描边过重且丑）。
         color: root.pressed ? Theme.accent
-             : (root.hovered || root.highlighted) ? Theme.hover
+             : (root.hovered || root.highlighted || root.activeFocus) ? Theme.hover
              : Theme.hoverOff
-
-        // Keyboard focus ring, offset 2 outside the hover face. Controls Menu
-        // grants focus on hover (MouseFocusReason) — the ring stays keyboard-only.
-        Rectangle {
-            anchors.fill: parent
-            anchors.margins: -2
-            radius: Theme.radiusSmall + 2
-            color: "transparent"
-            border.width: 2
-            border.color: Theme.primary
-            visible: root.activeFocus && root.focusReason !== Qt.MouseFocusReason
-        }
     }
 }

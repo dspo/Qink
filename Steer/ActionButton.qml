@@ -8,6 +8,10 @@ Rectangle {
     property string label
     property bool primary: false
     property bool danger: false
+    // 可选字体覆写（thinking 对话面用 ThinkTokens；其余调用保持默认字体）
+    property string labelFontFamily: ""
+    property int labelFontSize: 0
+    property int labelFontWeight: 0
     signal activated()
 
     implicitHeight: 28
@@ -44,9 +48,17 @@ Rectangle {
         id: row
         anchors.centerIn: parent
         text: root.label
-        font.pixelSize: Theme.uiSm
-        font.weight: Theme.weightMedium
+        font.pixelSize: root.labelFontSize > 0 ? root.labelFontSize : Theme.uiSm
+        font.weight: root.labelFontWeight > 0 ? root.labelFontWeight : Theme.weightMedium
         color: root.danger ? Theme.destructive : (root.primary ? Theme.primaryForeground : Theme.foreground)
+        // 仅当调用方显式传字体族时覆盖；未传保持平台默认字体（空串会改变
+        // 默认 family 匹配，不能直接绑定空 family）
+        Binding {
+            target: row
+            property: "font.family"
+            value: root.labelFontFamily
+            when: root.labelFontFamily !== ""
+        }
     }
 
     // Keyboard focus ring, offset 2 outside the hover face. Keyboard-only by

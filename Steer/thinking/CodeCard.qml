@@ -87,38 +87,43 @@ Rectangle {
     }
 
     implicitWidth: 400
-    implicitHeight: header.height + bodyFlick.height + 20
+    implicitHeight: header.height + bodyFlick.height + 16
     radius: Theme.radiusControl
     color: Theme.inset
     border.width: 1
-    border.color: Theme.borderColor
+    border.color: Theme.line
+    clip: true
 
     Row {
         id: header
-        x: 10
-        y: 6
-        height: 24
-        spacing: Theme.space4
+        x: 12
+        y: 0
+        height: 28
+        spacing: 8
 
         Text {
             text: root.lang
-            color: Theme.faint
-            font.family: Theme.monoFont
-            font.pixelSize: Theme.uiXs
+            color: Theme.mutedForeground
+            font.family: ThinkTokens.mono
+            font.pixelSize: ThinkTokens.xsSize
+            font.weight: ThinkTokens.regular
+            lineHeightMode: Text.FixedHeight
+            lineHeight: ThinkTokens.xsLeading
             anchors.verticalCenter: parent.verticalCenter
         }
         Button {
             id: wrapBtn
             text: root.wrap ? qsTr("不换行") : qsTr("换行")
             flat: true
-            font.pixelSize: Theme.uiXs
+            font.family: ThinkTokens.sans
+            font.pixelSize: ThinkTokens.xsSize
             anchors.verticalCenter: parent.verticalCenter
             hoverEnabled: true
             background: Rectangle {
-                radius: Theme.radiusControl
+                radius: Theme.radiusSmall
                 color: wrapBtn.down ? Theme.muted : wrapBtn.hovered ? Theme.hover : "transparent"
                 border.width: wrapBtn.visualFocus ? 2 : 0
-                border.color: Theme.primary
+                border.color: Theme.ring
             }
             onClicked: root.wrap = !root.wrap
         }
@@ -126,14 +131,15 @@ Rectangle {
             id: copyBtn
             text: qsTr("复制")
             flat: true
-            font.pixelSize: Theme.uiXs
+            font.family: ThinkTokens.sans
+            font.pixelSize: ThinkTokens.xsSize
             anchors.verticalCenter: parent.verticalCenter
             hoverEnabled: true
             background: Rectangle {
-                radius: Theme.radiusControl
+                radius: Theme.radiusSmall
                 color: copyBtn.down ? Theme.muted : copyBtn.hovered ? Theme.hover : "transparent"
                 border.width: copyBtn.visualFocus ? 2 : 0
-                border.color: Theme.primary
+                border.color: Theme.ring
             }
             onClicked: {
                 clipEdit.text = root.code
@@ -145,10 +151,10 @@ Rectangle {
 
     Flickable {
         id: bodyFlick
-        x: 10
-        y: header.height + 10
-        width: parent.width - 20
-        height: Math.min(bodyCol.implicitHeight, 480)
+        x: 12
+        y: header.height
+        width: parent.width - 24
+        height: Math.min(bodyCol.implicitHeight + 12, 480)
         contentWidth: root.wrap ? width : bodyCol.implicitWidth
         contentHeight: bodyCol.implicitHeight
         interactive: !root.wrap
@@ -159,6 +165,7 @@ Rectangle {
         // 会形成绑定环把宽度链打断（探针实证：段 Text w=0、卡塌成 44px）
         Column {
             id: bodyCol
+            y: 6
             spacing: 0
 
             Repeater {
@@ -170,12 +177,13 @@ Rectangle {
                     width: root.wrap ? bodyFlick.width : implicitWidth
                     text: sHtml
                     textFormat: Text.RichText
-                    color: Theme.code
-                    font.family: Theme.monoFont
-                    font.pixelSize: Theme.uiBase
+                    color: Theme.foreground
+                    font.family: ThinkTokens.mono
+                    font.pixelSize: ThinkTokens.monoSize
+                    font.weight: ThinkTokens.regular
                     wrapMode: root.wrap ? Text.WrapAnywhere : Text.NoWrap
-                    lineHeight: 1.45
-                    lineHeightMode: Text.ProportionalHeight
+                    lineHeightMode: Text.FixedHeight
+                    lineHeight: ThinkTokens.monoLeading
                 }
             }
         }

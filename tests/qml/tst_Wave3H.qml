@@ -381,11 +381,11 @@ Item {
             compare(String(actions.row.kind), "user")
             compare(String(actions.row.text), "修复泳道A的用户行")
             verify(String(actions.row.rowId) !== "")
-            compare(actions.implicitHeight, 28)
+            compare(actions.implicitHeight, 24)
             actions.editing = true
-            tryVerify(function() { return actions.implicitHeight > 28 })
+            tryVerify(function() { return actions.implicitHeight > 24 })
             actions.editing = false
-            compare(actions.implicitHeight, 28)
+            compare(actions.implicitHeight, 24)
             ThinkingPort.abort("test")
         }
 
@@ -397,7 +397,7 @@ Item {
             const probe = comp.createObject(null, { row: null })
             compare(probe.implicitHeight, 0, "无按钮形态零占位")
             probe.row = { kind: "turnHeader", rowId: "turn:1", text: "轮 1", turnId: "1" }
-            compare(probe.implicitHeight, 28, "轮头命令排（重试/回卷）")
+            compare(probe.implicitHeight, 24, "轮头命令排（重试/回卷）")
             verify(findChild(probe, "rowActionRetry").visible)
             verify(findChild(probe, "rowActionRetry").enabled)
             verify(findChild(probe, "rowActionRewind").visible)
@@ -405,13 +405,43 @@ Item {
             verify(!findChild(probe, "rowActionEdit").visible)
             verify(!findChild(probe, "rowActionFork").visible)
             probe.row = { kind: "assistant", rowId: "a1", text: "助手行" }
-            compare(probe.implicitHeight, 28, "assistant 分叉排")
+            compare(probe.implicitHeight, 24, "assistant 分叉排")
             verify(findChild(probe, "rowActionFork").visible)
             verify(findChild(probe, "rowActionFork").enabled)
             verify(!findChild(probe, "rowActionRetry").visible)
             verify(!findChild(probe, "rowActionRewind").visible)
             verify(!findChild(probe, "rowActionEdit").visible)
+            probe.row = { kind: "assistant", rowId: "a2", text: "", turnId: "u0" }
+            verify(!findChild(probe, "rowActionCopy").visible, "空文本不显示复制")
+            verify(findChild(probe, "rowActionFork").visible)
+            verify(findChild(probe, "rowActionRetry").visible)
+            verify(findChild(probe, "rowActionRewind").visible)
             probe.destroy()
+        }
+
+        function test_replayed_session_keeps_retry_rewind() {
+            // 快照回放（无 turn_start）user 行以 rowId 为轮身份，assistant 继承
+            tv.clearAll()
+            tv.rowActionsComp = sheet.transcriptView.rowActionsComp
+            tv.reduce({ type: "message", rowSeq: 0,
+                message: { role: "user", content: "回放提问" } })
+            tv.reduce({ type: "message", rowSeq: 1,
+                message: { role: "assistant", content: "回放回答" } })
+            compare(tv.rowsModel.get(0).turnId, "u0")
+            compare(tv.rowsModel.get(1).turnId, "u0")
+            tryVerify(function() {
+                const a = tv.listView.itemAtIndex(1)
+                return a !== null && a !== undefined
+                    && findChild(a, "assistantActionsHost") !== null
+                    && findChild(a, "assistantActionsHost").item !== null
+            })
+            const ahost = findChild(tv.listView.itemAtIndex(1), "assistantActionsHost")
+            compare(String(ahost.item.row.turnId), "u0")
+            verify(findChild(ahost.item, "rowActionRetry").visible)
+            verify(findChild(ahost.item, "rowActionRetry").enabled)
+            verify(findChild(ahost.item, "rowActionRewind").visible)
+            verify(findChild(ahost.item, "rowActionCopy").visible)
+            tv.rowActionsComp = null
         }
 
         function test_turn_header_and_assistant_actions_emit() {
@@ -440,7 +470,7 @@ Item {
         }
 
         function test_turn_header_and_assistant_mounts_wired() {
-            // D-101 mitigation：轮头/assistant 两挂载点生产接线（行快照注入）
+            // 轮头不再挂动作面；assistant 行挂动作面（复制/分叉/重试/回卷，turnId 来自行）
             tv.clearAll()
             tv.rowActionsComp = sheet.transcriptView.rowActionsComp
             tv.reduce({ type: "turn_start", id: "t1", label: "轮 1" })
@@ -449,33 +479,24 @@ Item {
             tv.reduce({ type: "user", id: "u2", text: "第二问" })
             tv.reduce({ type: "message", role: "assistant", rowSeq: 9, text: "助手回答" })
             tv.jumpToRow(0)
-            // I-9：tryVerify 等首尾 delegate 就位（固定 wait 负载下可闪红）；
-            // 判据取各自挂载点在位（复用池换 kind 瞬间 item 非空不等于 kind 就位）
             tryVerify(function() {
-                const h = tv.listView.itemAtIndex(0)
                 const a = tv.listView.itemAtIndex(tv.rowCount - 1)
-                return h !== null && h !== undefined && a !== null && a !== undefined
-                    && findChild(h, "turnActionsHost") !== null
+                return a !== null && a !== undefined
                     && findChild(a, "assistantActionsHost") !== null
+                    && findChild(a, "assistantActionsHost").item !== null
             })
-            // 轮头挂载点（t1 已非 latest：重试/回卷可见、快照接线）
-            const head = tv.listView.itemAtIndex(0)
-            verify(head !== null)
-            const thost = findChild(head, "turnActionsHost")
-            verify(thost !== null && thost.item !== null, "轮头挂载点已实例化")
-            compare(String(thost.item.row.kind), "turnHeader")
-            compare(String(thost.item.row.turnId), "t1")
-            verify(findChild(thost.item, "rowActionRetry").visible)
-            verify(findChild(thost.item, "rowActionRewind").visible)
-            // assistant 挂载点（分叉可见、快照接线）
             const arow = tv.listView.itemAtIndex(tv.rowCount - 1)
             verify(arow !== null)
             const ahost = findChild(arow, "assistantActionsHost")
             verify(ahost !== null && ahost.item !== null, "assistant 挂载点已实例化")
             compare(String(ahost.item.row.kind), "assistant")
             compare(String(ahost.item.row.rowId), "a9")
+            compare(String(ahost.item.row.turnId), "t2")
             verify(findChild(ahost.item, "rowActionFork").visible)
             verify(findChild(ahost.item, "rowActionFork").enabled)
+            verify(findChild(ahost.item, "rowActionRetry").visible)
+            verify(findChild(ahost.item, "rowActionRewind").visible)
+            verify(findChild(ahost.item, "rowActionCopy").visible)
             tv.rowActionsComp = null
         }
 
@@ -784,24 +805,22 @@ Item {
             compare(headers[1].open, true)
         }
 
-        function test_settled_head_toggle_single_path_sync() {
-            // 三轮评审 E 实测回归：turn_end 结算后开合仍纯由 toggle 驱动——
-            // 头 open 与轮内行 folded 恒同步，首次点击即真折叠（非视觉 no-op）
+        function test_turn_header_is_hidden_and_rail_tracks_user_rows() {
+            // 折叠轮头已退役：模型仍保留 turnHeader 行供兼容归约，但 UI 不再提供
+            // toggleTurn；左侧 rail 按 user 行归约并带出 assistant 预览与 running。
             tv.clearAll()
             tv.reduce({ type: "turn_start", id: "1", at: 1000 })
-            tv.reduce({ type: "user", text: "你好", at: 1001 })
+            tv.reduce({ type: "user", entryId: "u1", text: "你好", at: 1001 })
             tv.reduce({ type: "message_start", at: 1002 })
-            tv.reduce({ type: "message_end", at: 1003 })
-            tv.reduce({ type: "turn_end", id: "1", at: 1004 })
-            compare(tv.rowsModel.get(0).open, true)
-            compare(tv.rowsModel.get(1).folded, false)
-            tv.toggleTurn("1")
-            compare(tv.rowsModel.get(0).open, false)
-            compare(tv.rowsModel.get(1).folded, true)
-            compare(tv.rowsModel.get(2).folded, true)
-            tv.toggleTurn("1")
-            compare(tv.rowsModel.get(0).open, true)
-            compare(tv.rowsModel.get(1).folded, false)
+            tv.reduce({ type: "message_update", delta: "回答", at: 1003 })
+            tv.reduce({ type: "message_end", at: 1004 })
+            tv.reduce({ type: "turn_end", id: "1", at: 1005 })
+            compare(tv.rowsModel.get(0).kind, "turnHeader")
+            compare(tv.toggleTurn, undefined, "折叠交互已移除")
+            compare(tv.railItems.length, 1)
+            compare(tv.railItems[0].userText, "你好")
+            compare(tv.railItems[0].assistantText, "回答")
+            compare(tv.railItems[0].running, false)
         }
 
         function test_v3_nested_snapshot_replay() {
@@ -862,6 +881,16 @@ Item {
             compare(assistants, 150)
             compare(tv.rowsModel.get(0).rowId, "u0")
             compare(tv.rowsModel.get(1).rowId, "a1")
+            compare(tv.rowsModel.get(0).turnId, "u0")
+            compare(tv.rowsModel.get(1).turnId, "u0",
+                "回放 assistant 继承 user 行 rowId 作轮身份（retry/rewind 锚点）")
+            for (let i = 0; i < tv.rowCount; i++) {
+                const r = tv.rowsModel.get(i)
+                if (r.kind === "user")
+                    compare(r.turnId, r.rowId, "回放 user 轮身份 = rowId")
+                else if (r.kind === "assistant")
+                    verify(r.turnId !== "", "回放 assistant 行必须有 turnId")
+            }
             // todo 快照恢复走 custom 分支（latest-wins 单行）
             let todos = 0
             for (let i = 0; i < tv.rowCount; i++)

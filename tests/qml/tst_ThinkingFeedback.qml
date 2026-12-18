@@ -64,11 +64,11 @@ Item {
         when: windowShown
 
         function test_quote_chip_remove_hover_press() {
-            const x = root.findAll(chip, function(o) { return o.text === "×" })[0]
+            const x = root.findAll(chip, function(o) { return o.name === "close" })[0]
             verify(x !== null && x !== undefined)
-            compare(x.color, Theme.faint)
+            compare(x.tint, Theme.faint)
             mouseMove(x, x.width / 2, x.height / 2)
-            compare(x.color, Theme.destructive)
+            compare(x.tint, Theme.destructive)
             mousePress(x, x.width / 2, x.height / 2)
             compare(x.opacity, 0.6)
             mouseRelease(x, x.width / 2, x.height / 2)
@@ -99,8 +99,20 @@ Item {
             mouseMove(sm, -10, -10)
         }
 
+        function test_thinking_card_keyboard_toggle() {
+            tc.userToggled = false
+            tc.open = false
+            tc.forceActiveFocus()
+            tryVerify(function() { return tc.activeFocus }, 500)
+            keyClick(Qt.Key_Return)
+            compare(tc.open, true)
+            compare(tc.userToggled, true)
+            keyClick(Qt.Key_Space)
+            compare(tc.open, false)
+        }
+
         function test_findbar_close_press() {
-            const x = root.findAll(fb, function(o) { return o.text === "×" })[0]
+            const x = root.findAll(fb, function(o) { return o.name === "close" })[0]
             verify(x !== null && x !== undefined)
             compare(x.opacity, 1)
             mousePress(x, x.width / 2, x.height / 2)

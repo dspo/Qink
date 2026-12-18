@@ -45,8 +45,7 @@ Rectangle {
     implicitHeight: listContent.height + 20
     radius: Theme.radiusControl
     color: Theme.inset
-    border.width: 1
-    border.color: Theme.borderColor
+    border.width: 0
 
     Accessible.role: Accessible.List
     Accessible.name: qsTr("任务清单（%1 项，已完成 %2）").arg(items.length).arg(doneCount)
@@ -65,8 +64,11 @@ Rectangle {
                 ? qsTr("清单已清空")
                 : qsTr("任务清单 · %1 / %2 完成").arg(root.doneCount).arg(root.items.length)
             color: root.items.length === 0 ? Theme.faint : Theme.mutedForeground
-            font.pixelSize: Theme.uiXs
-            font.weight: Theme.weightSemibold
+            font.family: ThinkTokens.sans
+            font.pixelSize: ThinkTokens.xsSize
+            font.weight: ThinkTokens.medium
+            lineHeightMode: Text.FixedHeight
+            lineHeight: ThinkTokens.xsLeading
         }
 
         // 静态清单（≤50 项量级）用 Repeater + Column，比 ListView 轻（无复用池开销）
@@ -76,7 +78,7 @@ Rectangle {
             Row {
                 id: itemRow
                 required property var modelData
-                width: parent.width
+                width: listContent.width
                 spacing: Theme.space4
 
                 readonly property string status: String(modelData.status || "pending")
@@ -95,7 +97,10 @@ Rectangle {
                         ? String(itemRow.modelData.activeForm)
                         : String(itemRow.modelData.content || "")
                     color: itemRow.status === "completed" ? Theme.faint : Theme.foreground
-                    font.pixelSize: Theme.uiSm
+                    font.family: ThinkTokens.sans
+                    font.pixelSize: ThinkTokens.bodySize
+                    lineHeightMode: Text.FixedHeight
+                    lineHeight: ThinkTokens.bodyLeading
                     font.strikeout: itemRow.status === "completed"
                     wrapMode: Text.WordWrap
                     anchors.verticalCenter: parent.verticalCenter
@@ -103,7 +108,10 @@ Rectangle {
                 Text {
                     text: root._statusLabel(itemRow.status)
                     color: root._statusColor(itemRow.status)
-                    font.pixelSize: Theme.ui2xs
+                    font.family: ThinkTokens.sans
+                    font.pixelSize: ThinkTokens.xsSize
+                    lineHeightMode: Text.FixedHeight
+                    lineHeight: ThinkTokens.xsLeading
                     anchors.verticalCenter: parent.verticalCenter
                 }
             }

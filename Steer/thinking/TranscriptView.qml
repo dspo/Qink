@@ -31,15 +31,24 @@ Item {
     // 后 ThinkingSheet 注入即激活，行 delegate 不感知具体动作集。
     property Component rowActionsComp: null
 
-    // ---- 轮折叠/导航（行上标签非容器：turnId 存行模型，开合状态也存行模型）----
-    // BND-1 豁免：轮表 JSON 快照数组（_refreshTurns 归约产物，形状见该函数）
-    property var turnRows: []
+    // ---- 左侧 user message rail 快照（C++ 行模型归约：user 行 + 其后首条
+    // assistant 文本 + streaming 标志）----
+    // BND-1 豁免：railItems 是 C++ 归约出的 JSON 快照数组（对象形状见
+    // TranscriptRowModel::railItems），QML 类型化属性无法表达元素形状
+    property var railItems: []
+    property int activeIndex: -1
+    readonly property bool railEnabled: railItems.length > 0
 
-    // ---- 行间呼吸空隙（D-103）----
-    // ListView.spacing 对折叠行（高 0）照样插缝 → 长轮折叠后残留 N×14 幽灵
-    // 空白。改 spacing 0、把空隙折进各 delegate 根高（可见行 +rowGap，折叠行
-    // 高 0 无空隙）——模型侧 proxy 过滤对 ListModel 代价大，不取。
-    readonly property real rowGap: 14
+    // ---- 行间呼吸空隙（pi-app v2：行间 8、轮间 16 = rowGap + turnStartPad）----
+    // spacing 0、空隙折进各 delegate 根高，turnHeader 行高 0 不产生幽灵空白。
+    readonly property real rowGap: 8
+    readonly property real turnStartPad: 8
+    // 内容列：最宽 944 居中，两侧 padding 16/24/32；rail 启用时左侧多让 12px。
+    readonly property real basePad: width >= 672 ? 32 : width >= 512 ? 24 : 16
+    readonly property real columnWidth: Math.min(width, 944)
+    readonly property real sideInset: Math.max(0, (width - columnWidth) / 2)
+    readonly property real contentLeft: sideInset + basePad + (railEnabled ? 12 : 0)
+    readonly property real contentRight: sideInset + basePad
     // 底部内容补偿（I-402）：queue 面板浮在转录下缘时宿主抬此值，末行不被
     // 面板盖住（ListView 以 bottomMargin 吃掉）
     property real bottomInset: 0
@@ -61,105 +70,89 @@ Item {
 
     function reduce(ev) {
         TranscriptStore.reduce(rowsModel, ev)
-        _refreshTurns()
+        _refreshRail()
     }
 
     function clearAll() {
         closeFind() // 清场一并关查找/清命中（快照重放不留旧高亮游标）
         rowsModel.clear()
-        _refreshTurns()
+        _refreshRail()
     }
 
-    // ---- 轮折叠：开合源头是 turnHeader 行的 open，逐行落 folded 角色 ----
-    // 最新轮不折（latest 由归约器维护）；bench/测试可按行号驱动 toggleTurnAt。
-    function toggleTurn(turnId) {
-        const wanted = String(turnId)
-        const headerIdx = _headerIndexOf(wanted)
-        if (headerIdx < 0)
-            return
-        toggleTurnAt(headerIdx)
-    }
-
-    function toggleTurnAt(headerRow) {
-        const headerIdx = Math.max(0, Math.min(rowsModel.count - 1, headerRow))
-        const header = rowsModel.get(headerIdx)
-        if (header.kind !== "turnHeader" || header.latest)
-            return
-        _setTurnOpen(String(header.turnId), !header.open)
-    }
-
-    // 开合单一通路（D-104 同走）：轮头 open + 轮内各行 folded 落角色；
-    // 写前比对旧值，等值不写（防抖检索回写时零噪声）
-    function _setTurnOpen(turnId, open) {
-        const headerIdx = _headerIndexOf(turnId)
-        if (headerIdx < 0)
-            return
-        const header = rowsModel.get(headerIdx)
-        if (header.open !== open)
-            rowsModel.setProperty(headerIdx, "open", open)
-        for (let i = 0; i < rowsModel.count; i++) {
-            if (i === headerIdx)
-                continue
-            const r = rowsModel.get(i)
-            if (String(r.turnId) === turnId && r.folded !== !open)
-                rowsModel.setProperty(i, "folded", !open)
-        }
-        _refreshTurns()
-    }
-
-    function _headerIndexOf(turnId) {
-        const wanted = String(turnId)
-        for (let i = 0; i < rowsModel.count; i++) {
-            const r = rowsModel.get(i)
-            if (r.kind === "turnHeader" && String(r.turnId) === wanted)
-                return i
-        }
-        return -1
-    }
-
-    function _refreshTurns() {
-        const out = []
-        for (let i = 0; i < rowsModel.count; i++) {
-            const r = rowsModel.get(i)
-            if (r.kind !== "turnHeader")
-                continue
-            out.push({
-                rowIndex: i, turnId: String(r.turnId), label: r.text,
-                durationMs: r.durationMs, open: r.open, latest: r.latest
-            })
-        }
-        // 浅比较不变不赋值（D-105）：流式期每事件重算的轮表多数帧与上一帧
-        // 全等——等值即跳过，TurnNavigator 的 Repeater 不再全量重建
-        if (_turnsEqual(turnRows, out))
-            return
-        turnRows = out
-    }
-
-    function _turnsEqual(a, b) {
+    function _railShapeEqual(a, b) {
         if (a.length !== b.length)
             return false
         for (let i = 0; i < a.length; i++) {
-            if (a[i].rowIndex !== b[i].rowIndex || a[i].turnId !== b[i].turnId
-                    || a[i].label !== b[i].label || a[i].durationMs !== b[i].durationMs
-                    || a[i].open !== b[i].open || a[i].latest !== b[i].latest)
+            const p = a[i]
+            const q = b[i]
+            if (p.rowIndex !== q.rowIndex || p.rowId !== q.rowId
+                    || p.running !== q.running || p.assistantReady !== q.assistantReady)
                 return false
         }
         return true
     }
 
-    function fmtDuration(ms) {
-        const s = ms / 1000
-        if (s < 60)
-            return s.toFixed(1) + "s"
-        const m = Math.floor(s / 60)
-        const rest = Math.round(s % 60)
-        return m + "m" + (rest < 10 ? "0" : "") + rest + "s"
+    function _refreshRail() {
+        const shape = rowsModel.railStructure()
+        if (_railShapeEqual(railItems, shape))
+            return
+        railItems = rowsModel.railItems()
+        Qt.callLater(_updateActive)
+    }
+
+    // 视口顶覆盖优先：user 行覆盖 contentY 时直接取它；否则按行序取上方最近，
+    // 上方没有则取下方最近（由 _railIndexForRow 统一处理）。
+    function _overlappingRailIndex() {
+        const top = list.contentY
+        for (let i = 0; i < railItems.length; i++) {
+            const item = list.itemAtIndex(railItems[i].rowIndex)
+            if (item === null || item.height <= 0) continue
+            if (item.y <= top && item.y + item.height > top) return i
+        }
+        return -1
+    }
+
+    function _topVisibleRow() {
+        const top = list.contentY
+        let best = Number.MAX_VALUE
+        let idx = -1
+        const kids = list.contentItem ? list.contentItem.children : []
+        for (let i = 0; i < kids.length; i++) {
+            const c = kids[i]
+            if (!c || c.index === undefined || c.height <= 0) continue
+            if (c.y <= top && c.y + c.height > top) return c.index
+            if (c.y > top && c.y < best) { best = c.y; idx = c.index }
+        }
+        return idx
+    }
+
+    function _railIndexForRow(rowIndex) {
+        if (rowIndex < 0) return -1
+        let above = -1
+        for (let i = 0; i < railItems.length; i++) {
+            const idx = railItems[i].rowIndex
+            if (idx <= rowIndex) above = i
+            else return above >= 0 ? above : i
+        }
+        return above >= 0 ? above : (railItems.length > 0 ? 0 : -1)
+    }
+
+    function _updateActive() {
+        if (railItems.length === 0) {
+            activeIndex = -1
+            return
+        }
+        const overlap = _overlappingRailIndex()
+        if (overlap >= 0) { activeIndex = overlap; return }
+        const found = _railIndexForRow(_topVisibleRow())
+        if (found >= 0) activeIndex = found
     }
 
     // ---- 导航跳转（虚拟定位：positionViewAtIndex 直达未实例化行）----
     function jumpToRow(i) {
         follow = false
         list.positionViewAtIndex(Math.max(0, Math.min(rowsModel.count - 1, i)), ListView.Beginning)
+        Qt.callLater(_updateActive)
     }
 
     // ---- 注释面：守卫式注入（R2 契约面）----
@@ -217,10 +210,6 @@ Item {
             if (r.kind === "turnHeader")
                 continue
             if (_rowMatches(r, needle)) {
-                // 命中在折叠轮内 → 先展开该轮（D-104：折叠行高 0，跳过去即
-                // 空跳；自动展开后再落 hit，命中环与行内染色才可达）
-                if (r.folded)
-                    _setTurnOpen(String(r.turnId), true)
                 _markHit(i, true, seqs.length)
                 seqs.push({ row: i, seq: seqs.length })
             }
@@ -347,14 +336,13 @@ Item {
         id: list
         anchors {
             fill: parent
-            leftMargin: Theme.space8
-            rightMargin: Theme.space8
+            leftMargin: root.contentLeft
+            rightMargin: root.contentRight
+            topMargin: 16
             // I-402：queue 面板浮在下缘时宿主抬 bottomInset，末行让出面板高度
-            bottomMargin: root.bottomInset
+            bottomMargin: 16 + root.bottomInset
         }
         model: root.rowsModel
-        // D-103：spacing 0——空隙折进可见 delegate 根高（+rowGap），折叠行
-        // 高 0 无缝，长轮折叠不再残留 N×14 幽灵空白
         spacing: 0
         reuseItems: true
         cacheBuffer: 1200
@@ -413,6 +401,7 @@ Item {
         onContentHeightChanged: {
             if (root.follow)
                 Qt.callLater(root.stickBottom)
+            Qt.callLater(root._updateActive)
         }
 
         // 复用池/流式重排边界：一旦滚动位移，已提交选区与菜单作废；
@@ -421,144 +410,43 @@ Item {
             if (root.annotationController !== null && !root.annotationController.dragging
                     && root.annotationController.current !== null)
                 root.annotationController.clearSelection()
+            root._updateActive()
         }
 
         delegate: DelegateChooser {
             role: "kind"
 
-            // 轮折叠头（P2）：settled 轮显示「已工作 {duration}」，默认展开、
-            // 点击折叠，最新轮（latest）不折。开合状态存行模型，复用池安全。
+            // 轮折叠头已退役：保留 0 高隐藏委托消耗 reducer 产出的 turnHeader 行，
+            // 不再渲染任何「轮 N / 已工作 / 重试 回卷」条。
             DelegateChoice {
                 roleValue: "turnHeader"
-
-                // 间距补偿门（D-103）：可见行根高含 rowGap，折叠行根高 0
                 Item {
-                    id: turnHeadGate
-                    required property string rowId
-                    required property string turnId
-                    required property string text
-                    required property bool open
-                    required property bool latest
-                    required property bool folded
-                    required property real durationMs
-                    // 行快照（RowActions 冻结契约 makeRow 形状子集）：轮头挂载点
-                    // 供 retry/rewind（turnId 是动作锚；rowId 为 "turn:<id>" 复合
-                    // 形状不作 fork 截断点）
-                    readonly property var rowSnapshot: ({
-                        kind: "turnHeader", rowId: turnHeadGate.rowId, text: turnHeadGate.text,
-                        turnId: turnHeadGate.turnId, thoughts: "", streaming: false
-                    })
                     width: ListView.view ? ListView.view.width : 0
-                    height: folded ? 0 : turnHead.height + root.rowGap
-                    visible: !folded
-
-                    Rectangle {
-                        id: turnHead
-                        width: parent.width
-                        height: 28
-                        radius: Theme.radiusRow
-                        color: turnMouse.containsMouse ? Theme.hover : Theme.raised
-                        opacity: turnMouse.pressed ? 0.85 : 1
-
-                        Row {
-                            x: 10
-                            anchors.verticalCenter: parent.verticalCenter
-                            spacing: Theme.space4
-
-                            Glyph {
-                                name: turnHeadGate.open ? "caret-down" : "caret-right"
-                                size: 11
-                                tint: Theme.faint
-                                anchors.verticalCenter: parent.verticalCenter
-                            }
-                            Text {
-                                text: turnHeadGate.text
-                                color: Theme.foreground
-                                font.pixelSize: Theme.uiSm
-                                font.weight: Theme.weightSemibold
-                                textFormat: Text.PlainText
-                                anchors.verticalCenter: parent.verticalCenter
-                            }
-                            Text {
-                                text: turnHeadGate.durationMs >= 0
-                                    ? qsTr("已工作 %1").arg(root.fmtDuration(turnHeadGate.durationMs))
-                                    : qsTr("工作中…")
-                                color: turnHeadGate.durationMs >= 0 ? Theme.faint : Theme.info
-                                font.pixelSize: Theme.uiXs
-                                textFormat: Text.PlainText
-                                anchors.verticalCenter: parent.verticalCenter
-                            }
-                        }
-
-                        MouseArea {
-                            id: turnMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: turnHeadGate.latest ? Qt.ArrowCursor : Qt.PointingHandCursor
-                            enabled: !turnHeadGate.latest
-                            onClicked: root.toggleTurn(turnHeadGate.turnId)
-                        }
-
-                        // 轮头挂载点（评审 D-101 mitigation）：重试/回卷命令排贴右缘
-                        //（声明序在折叠命中区之后 = 其上，按钮点击不触发折叠）
-                        // qmllint disable missing-property
-                        Loader {
-                            id: turnActionsLoader
-                            objectName: "turnActionsHost"
-                            anchors {
-                                right: parent.right
-                                rightMargin: Theme.space7
-                                verticalCenter: parent.verticalCenter
-                            }
-                            active: root.rowActionsComp !== null && !turnHeadGate.folded
-                            sourceComponent: root.rowActionsComp
-                            onLoaded: {
-                                if (item.row !== undefined)
-                                    item.row = turnHeadGate.rowSnapshot
-                            }
-                        }
-                        // qmllint enable missing-property
-
-                        Accessible.role: Accessible.Button
-                        Accessible.name: turnHeadGate.latest
-                            ? qsTr("当前轮：%1").arg(turnHeadGate.text)
-                            : qsTr("切换轮折叠：%1").arg(turnHeadGate.text)
-                    }
-                    // 复用池换行：行快照重新注入（同 userGate；门是 delegate 根）
-                    // qmllint disable missing-property
-                    ListView.onReused: {
-                        if (turnActionsLoader.item !== null
-                                && turnActionsLoader.item.row !== undefined)
-                            turnActionsLoader.item.row = turnHeadGate.rowSnapshot
-                    }
-                    // qmllint enable missing-property
+                    height: 0
+                    visible: false
                 }
             }
 
             DelegateChoice {
                 roleValue: "user"
 
-                // 折叠门：UserBubble 高度内化，门外置折叠（folded 角色存行模型）
                 Item {
                     id: userGate
+                    required property int index
                     required property string rowId
                     required property string text
-                    required property bool folded
+                    required property string turnId
                     required property bool hit
                     required property int hitSeq
-                    // 行快照（RowActions 冻结契约 makeRow 形状子集）：onLoaded/
-                    // onReused 注入注入组件的 row 属性——行模型为真源，快照随
-                    // required 角色变化重投影
                     readonly property var rowSnapshot: ({
                         kind: "user", rowId: userGate.rowId, text: userGate.text,
-                        turnId: "", thoughts: "", streaming: false
+                        turnId: userGate.turnId, thoughts: "", streaming: false
                     })
-
-                    // 当前查找命中行内染色（随滚动原位移动，命中环不追踪滚动）
                     readonly property bool hitActive: hit && root.hitCursor === hitSeq
                     width: ListView.view ? ListView.view.width : 0
-                    height: folded || !userBubble.visible
-                        ? 0 : userBubble.height + rowActionsLoader.height + root.rowGap
+                    height: root.turnStartPad + userBubble.height
+                        + (rowActionsLoader.active ? rowActionsLoader.height + 4 : 0)
+                        + root.rowGap
 
                     // 复用池换行：行快照重新注入（RowActions.onRowChanged 自复位
                     // 编辑态），不留上一行的动作锚点
@@ -572,31 +460,28 @@ Item {
 
                     Rectangle {
                         anchors.fill: parent
-                        anchors.bottomMargin: root.rowGap // D-103：染色不铺空隙带
+                        anchors.topMargin: root.turnStartPad
+                        anchors.bottomMargin: root.rowGap
                         z: -1
                         visible: userGate.hitActive
                         color: root.hitTint
                     }
 
-                    // 模型角色 text 按 required 属性名自动注入（DelegateChooser 语义）
                     UserBubble {
                         id: userBubble
+                        y: root.turnStartPad
                         width: userGate.width
-                        visible: !userGate.folded
+                        rowId: userGate.rowId
                         text: userGate.text
+                        Component.onCompleted: root.attachSelection(userBubble.markdownBlock)
                     }
 
-                    // I 泳道行动作注入槽（wave3 冻结契约）：rowActionsComp null（本分支
-                    // 无 RowActions.qml）→ Loader 不实例化、高度 0，零视觉零报错。
-                    // 高度由 Loader 隐式尺寸承接（注入组件须以 implicitHeight 表达，
-                    // 无按钮可见时须为 0 不留空条）。行快照经 onLoaded 绑定（评审
-                    // D-101：生产接线面——注入组件持同名 row 属性即供数）
                     Loader {
                         id: rowActionsLoader
                         objectName: "rowActionsHost"
-                        y: userBubble.height
+                        y: userBubble.y + userBubble.height + 4
                         width: parent.width
-                        active: root.rowActionsComp !== null && !userGate.folded
+                        active: root.rowActionsComp !== null
                         sourceComponent: root.rowActionsComp
                         // qmllint disable missing-property
                         onLoaded: {
@@ -614,23 +499,22 @@ Item {
                 // 染色门：Column 定位器不能挂 anchors 铺底矩形，外置 Item 门承载
                 Item {
                     id: quotedGate
+                    required property int index
                     required property string rowId
                     required property string text
                     required property string metaJson
-                    required property bool folded
+                    required property string turnId
                     required property bool hit
                     required property int hitSeq
                     readonly property bool hitActive: hit && root.hitCursor === hitSeq
-                    // 行快照（I-1：RowActions 挂载契约明列 userQuoted 门套
-                    // edit+fork，比照 userGate 同款注入面）
                     readonly property var rowSnapshot: ({
                         kind: "userQuoted", rowId: quotedGate.rowId, text: quotedGate.text,
-                        turnId: "", thoughts: "", streaming: false
+                        turnId: quotedGate.turnId, thoughts: "", streaming: false
                     })
                     width: ListView.view ? ListView.view.width : 0
-                    height: folded ? 0
-                        : quotedUser.implicitHeight + quotedActionsLoader.height + root.rowGap
-                    visible: !folded
+                    height: root.turnStartPad + quotedUser.height
+                        + (quotedActionsLoader.active ? quotedActionsLoader.height + 4 : 0)
+                        + root.rowGap
 
                     // 复用池换行：行快照重新注入（同 userGate）
                     // qmllint disable missing-property
@@ -643,7 +527,8 @@ Item {
 
                     Rectangle {
                         anchors.fill: parent
-                        anchors.bottomMargin: root.rowGap // D-103：染色不铺空隙带
+                        anchors.topMargin: root.turnStartPad
+                        anchors.bottomMargin: root.rowGap
                         z: -1
                         visible: quotedGate.hitActive
                         color: root.hitTint
@@ -651,8 +536,9 @@ Item {
 
                     Column {
                         id: quotedUser
+                        y: root.turnStartPad
                         width: parent.width
-                        spacing: Theme.space3
+                        spacing: 6
 
                         readonly property var quotes: {
                             try {
@@ -664,15 +550,17 @@ Item {
                         }
 
                         UserBubble {
+                            id: quotedBubble
                             width: parent.width
+                            rowId: quotedGate.rowId
                             text: quotedGate.text
+                            Component.onCompleted: root.attachSelection(quotedBubble.markdownBlock)
                         }
 
-                        // recap chips（引用摘要槽）：P2 选区→引用链路来源，schema 就绪
+                        // recap chips（引用摘要槽）：左对齐，随 user 行左缘
                         Flow {
                             width: parent.width
-                            layoutDirection: Qt.RightToLeft
-                            spacing: Theme.space3
+                            spacing: 6
                             visible: quotedUser.quotes.length > 0
 
                             Repeater {
@@ -688,7 +576,7 @@ Item {
                                         return comment ? "❝ " + head + " · " + comment : "❝ " + head
                                     }
                                     width: Math.min(recapText.implicitWidth + 20, quotedGate.width * 0.72)
-                                    height: 26
+                                    height: 24
                                     radius: Theme.radiusFull
                                     color: Theme.brandTint
                                     border.width: 1
@@ -700,7 +588,10 @@ Item {
                                         width: parent.width - 16
                                         text: recapChip.label
                                         color: Theme.primary
-                                        font.pixelSize: Theme.uiXs
+                                        font.family: ThinkTokens.sans
+                                        font.pixelSize: ThinkTokens.xsSize
+                                        lineHeightMode: Text.FixedHeight
+                                        lineHeight: ThinkTokens.xsLeading
                                         textFormat: Text.PlainText
                                         elide: Text.ElideRight
                                     }
@@ -709,14 +600,12 @@ Item {
                         }
                     }
 
-                    // I 泳道行动作注入槽（I-1：契约头注三挂载点之一，比照
-                    // userGate——edit+fork 门套；rowActionsComp null 时零视觉）
                     Loader {
                         id: quotedActionsLoader
                         objectName: "quotedActionsHost"
-                        y: quotedUser.implicitHeight
+                        y: quotedUser.y + quotedUser.height + 4
                         width: parent.width
-                        active: root.rowActionsComp !== null && !quotedGate.folded
+                        active: root.rowActionsComp !== null
                         sourceComponent: root.rowActionsComp
                         // qmllint disable missing-property
                         onLoaded: {
@@ -731,34 +620,29 @@ Item {
             DelegateChoice {
                 roleValue: "assistant"
 
-                // 染色门：Column 定位器不能挂 anchors 铺底矩形，外置 Item 门承载
                 Item {
                     id: assistantGate
+                    required property int index
                     required property string rowId
                     required property string text
                     required property string thoughts
+                    required property string turnId
                     required property bool streaming
-                    required property bool folded
                     required property bool hit
                     required property int hitSeq
                     readonly property bool hitActive: hit && root.hitCursor === hitSeq
-                    // 行快照（RowActions 冻结契约 makeRow 形状子集）：assistant
-                    // 挂载点供 fork（rowId 可解析为会话 entry）
                     readonly property var rowSnapshot: ({
                         kind: "assistant", rowId: assistantGate.rowId, text: assistantGate.text,
                         thoughts: assistantGate.thoughts, streaming: assistantGate.streaming,
-                        turnId: ""
+                        turnId: assistantGate.turnId
                     })
                     width: ListView.view ? ListView.view.width : 0
-                    height: folded ? 0 : assistantDel.implicitHeight
+                    height: assistantDel.height
                         + (assistantActionsLoader.active ? assistantActionsLoader.height + 4 : 0)
                         + root.rowGap
-                    visible: !folded
 
                     // 复用池复位（评审 D-403/D-102）：思考卡手动开合记忆与正文
-                    // 增量游标/块表随行身份切换整体归零——onReused 后角色已换新
-                    // 值而 delegate 内部自由态还挂着上一行，必须显式重置；
-                    // 行快照一并重注入（fork 锚随新行）
+                    // 增量游标/块表随行身份切换整体归零，动作锚点一并重注入
                     // qmllint disable missing-property
                     ListView.onReused: {
                         thinkingCard.resetForReuse()
@@ -771,7 +655,7 @@ Item {
 
                     Rectangle {
                         anchors.fill: parent
-                        anchors.bottomMargin: root.rowGap // D-103：染色不铺空隙带
+                        anchors.bottomMargin: root.rowGap
                         z: -1
                         visible: assistantGate.hitActive
                         color: root.hitTint
@@ -780,7 +664,7 @@ Item {
                     Column {
                         id: assistantDel
                         width: parent.width
-                        spacing: Theme.space4
+                        spacing: 4
 
                         ThinkingCard {
                             id: thinkingCard
@@ -795,43 +679,37 @@ Item {
                             rowId: assistantGate.rowId
                             text: assistantGate.text
                             streaming: assistantGate.streaming
-                            // R2 契约面：selectionController 守卫式注入（属性未落地
-                            // no-op，落地即激活只读 TextEdit 注释模式）
                             Component.onCompleted: root.attachSelection(mdb)
                         }
-
-                        // 流式光标：▍呼吸（reduced-motion 下静默常显）
-                        Text {
+                        Rectangle {
                             visible: assistantGate.streaming
-                            text: "▍"
-                            color: Theme.primary
-                            font.pixelSize: Theme.readingBase
-                            OpacityAnimator on opacity {
-                                from: 1
-                                to: 0.15
-                                duration: 500
+                            width: 7
+                            height: 16
+                            radius: 4
+                            color: Theme.brand
+                            SequentialAnimation on opacity {
+                                running: assistantGate.streaming && !ThinkTokens.reduceMotion
                                 loops: Animation.Infinite
-                                running: assistantGate.streaming
+                                NumberAnimation { from: 1; to: 0.25; duration: 450; easing.type: Easing.InOutSine }
+                                NumberAnimation { from: 0.25; to: 1; duration: 450; easing.type: Easing.InOutSine }
                             }
                         }
                     }
 
-                    // assistant 挂载点（评审 D-101 mitigation）：分叉命令排挂
-                    // 正文之下（行快照经 onLoaded 注入，onReused 重注入）
-                    // qmllint disable missing-property
                     Loader {
                         id: assistantActionsLoader
                         objectName: "assistantActionsHost"
                         y: assistantDel.height + 4
                         width: parent.width
-                        active: root.rowActionsComp !== null && !assistantGate.folded
+                        active: root.rowActionsComp !== null && !assistantGate.streaming
                         sourceComponent: root.rowActionsComp
+                        // qmllint disable missing-property
                         onLoaded: {
                             if (item.row !== undefined)
                                 item.row = assistantGate.rowSnapshot
                         }
+                        // qmllint enable missing-property
                     }
-                    // qmllint enable missing-property
                 }
             }
 
@@ -858,10 +736,11 @@ Item {
                     required property bool pendingApproval
                     required property string approvalId
                     required property string approvalMode
-                    required property bool folded
                     required property bool hit
                     required property int hitSeq
                     readonly property bool hitActive: hit && root.hitCursor === hitSeq
+                    // 空工具行（数据缺字段）不渲染空壳卡，避免无信息的齿轮+完成条
+                    readonly property bool hasInfo: toolGate.text !== "" || toolGate.toolName !== ""
                     readonly property var metaObj: {
                         try {
                             const parsed = JSON.parse(toolGate.metaJson || "{}")
@@ -875,11 +754,11 @@ Item {
                     readonly property bool agentLane: toolKind === "agent"
                         && metaObj.pairSteps !== undefined && metaObj.pairSteps !== null
                     width: ListView.view ? ListView.view.width : 0
-                    height: folded ? 0 : toolDel.height
-                        + (todoCard.visible ? todoCard.height + 10 : 0)
-                        + (agentCard.visible ? agentCard.height + 10 : 0)
-                        + root.rowGap
-                    visible: !folded
+                    height: hasInfo ? toolDel.height
+                        + (todoCard.visible ? todoCard.height + 8 : 0)
+                        + (agentCard.visible ? agentCard.height + 8 : 0)
+                        + root.rowGap : 0
+                    visible: hasInfo
 
                     // 复用池复位（评审 D-703）：输出泳道展开态是 delegate 内自由
                     // 可变态，换行不换实例时随新行归零（Loader active 门控只罩
@@ -916,9 +795,9 @@ Item {
                     // todo 泳道：整表清单渲染（latest-wins 全量覆盖由归约器完成）
                     TodoCard {
                         id: todoCard
-                        x: 12
+                        x: 24
                         y: toolDel.height + 10
-                        width: parent.width - 12
+                        width: parent.width - 28
                         visible: toolGate.todoLane
                         itemsJson: JSON.stringify(toolGate.metaObj.todos || [])
                     }
@@ -927,10 +806,10 @@ Item {
                     // subagent_end 整表写入；进行中的实时进度看 subagent 汇总行）
                     SubagentCard {
                         id: agentCard
-                        x: 12
+                        x: 24
                         y: toolDel.height + 10
-                            + (todoCard.visible ? todoCard.height + 10 : 0)
-                        width: parent.width - 12
+                            + (todoCard.visible ? todoCard.height + 8 : 0)
+                        width: parent.width - 28
                         visible: toolGate.agentLane
                         stepsJson: JSON.stringify(toolGate.metaObj.pairSteps || [])
                         status: toolGate.toolStatus
@@ -942,47 +821,49 @@ Item {
             DelegateChoice {
                 roleValue: "note"
 
-                // 间距补偿门（D-103）：便签卡本体收进门内，根高含 rowGap
                 Item {
                     id: noteGate
+                    required property int index
                     required property string text
                     required property string severity
-                    required property bool folded
                     required property bool hit
                     required property int hitSeq
                     readonly property bool hitActive: hit && root.hitCursor === hitSeq
                     width: ListView.view ? ListView.view.width : 0
-                    height: folded ? 0 : noteFace.height + root.rowGap
-                    visible: !folded
+                    height: noteText.implicitHeight + root.rowGap
 
                     Rectangle {
-                        id: noteFace
-                        width: parent.width
-                        height: noteText.implicitHeight + 16
-                        radius: Theme.radiusControl
-                        color: Theme.inset
-                        border.width: 1
-                        border.color: noteGate.severity === "error" ? Theme.destructive
-                             : noteGate.severity === "warn" ? Theme.warn : Theme.borderColor
+                        anchors.fill: parent
+                        anchors.bottomMargin: root.rowGap
+                        z: -1
+                        visible: noteGate.hitActive
+                        color: root.hitTint
+                    }
 
-                        Rectangle {
-                            anchors.fill: parent
-                            z: -1
-                            visible: noteGate.hitActive
-                            color: root.hitTint
-                            radius: parent.radius
+                    Row {
+                        x: 2
+                        width: parent.width - 2
+                        spacing: 6
+
+                        Glyph {
+                            name: noteGate.severity === "error" ? "alert" : "stop"
+                            size: 10
+                            tint: noteGate.severity === "error" ? Theme.destructive : Theme.faint
+                            anchors.top: parent.top
+                            anchors.topMargin: 4
                         }
-
                         Text {
                             id: noteText
-                            x: 12
-                            y: 8
-                            width: parent.width - 24
+                            width: parent.width - 16
                             text: noteGate.text
-                            color: noteGate.severity === "warn" ? Theme.warn : Theme.info
-                            font.pixelSize: Theme.uiSm
-                            textFormat: Text.PlainText
+                            color: noteGate.severity === "error" ? Theme.destructive : Theme.faint
+                            font.family: ThinkTokens.sans
+                            font.pixelSize: ThinkTokens.xsSize
+                            font.weight: ThinkTokens.regular
+                            lineHeightMode: Text.FixedHeight
+                            lineHeight: ThinkTokens.xsLeading
                             wrapMode: Text.Wrap
+                            textFormat: Text.PlainText
                         }
                     }
                 }
@@ -996,6 +877,7 @@ Item {
                 // （mock/real 统一表面）；行高内容驱动 + 行距补偿。
                 Item {
                     id: loginGate
+                    required property int index
                     required property string rowId
                     required property string loginState
                     required property string loginProvider
@@ -1006,13 +888,11 @@ Item {
                     required property string loginEmail
                     required property string loginOrgName
                     required property string loginError
-                    required property bool folded
                     required property bool hit
                     required property int hitSeq
                     readonly property bool hitActive: hit && root.hitCursor === hitSeq
                     width: ListView.view ? ListView.view.width : 0
-                    height: folded ? 0 : loginCard.implicitHeight + root.rowGap
-                    visible: !folded
+                    height: loginCard.implicitHeight + root.rowGap
 
                     ListView.onReused: loginCard.resetForReuse()
 
@@ -1061,7 +941,6 @@ Item {
                     required property string childrenJson
                     required property string metaJson
                     required property bool open
-                    required property bool folded
                     required property bool hit
                     required property int hitSeq
                     readonly property bool hitActive: hit && root.hitCursor === hitSeq
@@ -1082,8 +961,7 @@ Item {
                         }
                     }
                     width: ListView.view ? ListView.view.width : 0
-                    height: folded ? 0 : 32 + (open ? drill.height + 10 : 0) + root.rowGap
-                    visible: !folded
+                    height: 32 + (open ? drill.height + 10 : 0) + root.rowGap
 
                     Rectangle {
                         anchors.fill: parent
@@ -1118,13 +996,20 @@ Item {
                                 text: "◇"
                                 color: subDel.toolStatus === "completed" ? Theme.up
                                     : subDel.toolStatus === "failed" ? Theme.destructive : Theme.info
-                                font.pixelSize: Theme.uiSm
+                                font.family: ThinkTokens.sans
+                                font.pixelSize: ThinkTokens.smSize
+                                lineHeightMode: Text.FixedHeight
+                                lineHeight: ThinkTokens.smLeading
                                 anchors.verticalCenter: parent.verticalCenter
                             }
                             Text {
                                 text: subDel.text
                                 color: Theme.foreground
-                                font.pixelSize: Theme.uiBase
+                                font.family: ThinkTokens.sans
+                                font.pixelSize: ThinkTokens.uiSize
+                                font.weight: ThinkTokens.regular
+                                lineHeightMode: Text.FixedHeight
+                                lineHeight: ThinkTokens.uiLeading
                                 textFormat: Text.PlainText
                                 elide: Text.ElideRight
                                 width: Math.max(0, subDel.width - 170)
@@ -1133,7 +1018,10 @@ Item {
                             Text {
                                 text: qsTr("子代理 · %1 步").arg(subDel.subSteps.length)
                                 color: subDel.toolStatus === "failed" ? Theme.destructive : Theme.faint
-                                font.pixelSize: Theme.uiXs
+                                font.family: ThinkTokens.sans
+                                font.pixelSize: ThinkTokens.xsSize
+                                lineHeightMode: Text.FixedHeight
+                                lineHeight: ThinkTokens.xsLeading
                                 textFormat: Text.PlainText
                                 anchors.verticalCenter: parent.verticalCenter
                             }
@@ -1171,14 +1059,13 @@ Item {
 
                 Item {
                     id: todoGate
+                    required property int index
                     required property string childrenJson
-                    required property bool folded
                     required property bool hit
                     required property int hitSeq
                     readonly property bool hitActive: hit && root.hitCursor === hitSeq
                     width: ListView.view ? ListView.view.width : 0
-                    height: folded ? 0 : todoSnap.height + root.rowGap
-                    visible: !folded
+                    height: todoSnap.height + root.rowGap
 
                     Rectangle {
                         anchors.fill: parent
@@ -1203,15 +1090,14 @@ Item {
                 // 染色门：Column 定位器不能挂 anchors 铺底矩形，外置 Item 门承载
                 Item {
                     id: wfGate
+                    required property int index
                     required property string text
                     required property string childrenJson
-                    required property bool folded
                     required property bool hit
                     required property int hitSeq
                     readonly property bool hitActive: hit && root.hitCursor === hitSeq
                     width: ListView.view ? ListView.view.width : 0
-                    height: folded ? 0 : wfDel.implicitHeight + root.rowGap
-                    visible: !folded
+                    height: wfDel.implicitHeight + root.rowGap
 
                     Rectangle {
                         anchors.fill: parent
@@ -1238,7 +1124,11 @@ Item {
                         Text {
                             text: "⌗ " + wfGate.text
                             color: Theme.foreground
-                            font.pixelSize: Theme.uiBase
+                            font.family: ThinkTokens.sans
+                            font.pixelSize: ThinkTokens.uiSize
+                            font.weight: ThinkTokens.regular
+                            lineHeightMode: Text.FixedHeight
+                            lineHeight: ThinkTokens.uiLeading
                         }
 
                         Row {
@@ -1264,7 +1154,10 @@ Item {
                                     Text {
                                         text: nodeRow.modelData.label
                                         color: nodeRow.modelData.status === "pending" ? Theme.faint : Theme.foreground
-                                        font.pixelSize: Theme.uiSm
+                                        font.family: ThinkTokens.sans
+                                        font.pixelSize: ThinkTokens.smSize
+                                        lineHeightMode: Text.FixedHeight
+                                        lineHeight: ThinkTokens.smLeading
                                         anchors.verticalCenter: parent.verticalCenter
                                     }
                                 }
@@ -1279,15 +1172,14 @@ Item {
                 // 间距补偿门（D-103）：便签卡本体收进门内，根高含 rowGap
                 Item {
                     id: fallbackGate
+                    required property int index
                     required property string kind
                     required property string text
-                    required property bool folded
                     required property bool hit
                     required property int hitSeq
                     readonly property bool hitActive: hit && root.hitCursor === hitSeq
                     width: ListView.view ? ListView.view.width : 0
-                    height: folded ? 0 : fallbackFace.height + root.rowGap
-                    visible: !folded
+                    height: fallbackFace.height + root.rowGap
 
                     Rectangle {
                         id: fallbackFace
@@ -1313,7 +1205,10 @@ Item {
                             width: parent.width - 24
                             text: "[" + fallbackGate.kind + "] " + fallbackGate.text
                             color: Theme.faint
-                            font.pixelSize: Theme.uiSm
+                            font.family: ThinkTokens.sans
+                            font.pixelSize: ThinkTokens.smSize
+                            lineHeightMode: Text.FixedHeight
+                            lineHeight: ThinkTokens.smLeading
                             textFormat: Text.PlainText
                             wrapMode: Text.Wrap
                         }
@@ -1323,27 +1218,27 @@ Item {
         }
     }
 
-    // 回到底部圆钮：离底 > 48px 且跟随权不在手才浮现
+    // 回到底部圆钮：pi-app 底缘居中，离底 > 48px 且跟随权不在手才浮现
     Rectangle {
         anchors {
-            right: parent.right
+            horizontalCenter: parent.horizontalCenter
             bottom: parent.bottom
-            margins: Theme.space7
+            bottomMargin: 12
         }
-        width: 40
-        height: 40
-        radius: Theme.radiusFull
+        width: 28
+        height: 28
+        radius: 14
         visible: !root.follow && (list.contentHeight - list.contentY - list.height > 48)
         color: bottomMouse.containsMouse ? Theme.hover : Theme.popover
         opacity: bottomMouse.pressed ? 0.7 : 1
         border.width: 1
-        border.color: Theme.borderColor
+        border.color: Theme.line
 
         Glyph {
             anchors.centerIn: parent
             name: "arrow-down"
-            size: 16
-            tint: bottomMouse.containsMouse ? Theme.primary : Theme.foreground
+            size: 14
+            tint: Theme.mutedForeground
         }
         MouseArea {
             id: bottomMouse
@@ -1359,15 +1254,14 @@ Item {
         Accessible.name: qsTr("回到底部")
     }
 
-    // 轮导航侧轨：轮刻度 + 点击跳转（虚拟定位直达未实例化行）
-    TurnNavigator {
-        anchors {
-            right: parent.right
-            rightMargin: Theme.space1
-            verticalCenter: parent.verticalCenter
-        }
-        height: Math.min(parent.height - 24, root.turnRows.length * 20 + 12)
-        turns: root.turnRows
+    // 左侧 user message rail：一人一枚刻度，悬停两段摘要，点击跳转，scroll-spy 高亮。
+    UserMessageRail {
+        x: 12
+        y: 0
+        width: 24
+        height: root.height
+        items: root.railItems
+        activeIndex: root.activeIndex
         onJumpRequested: (rowIndex) => root.jumpToRow(rowIndex)
     }
 

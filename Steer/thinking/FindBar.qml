@@ -90,7 +90,8 @@ Rectangle {
                 placeholderText: qsTr("在会话内查找…")
                 placeholderTextColor: Theme.faint
                 color: Theme.foreground
-                font.pixelSize: Theme.uiSm
+                font.family: ThinkTokens.sans
+                font.pixelSize: ThinkTokens.smSize
                 selectByMouse: true
                 background: null
                 activeFocusOnTab: true
@@ -121,7 +122,8 @@ Rectangle {
                 ? qsTr("%1 / %2").arg(root.current + 1).arg(root.total)
                 : (root.query === "" ? "" : qsTr("无命中"))
             color: root.total > 0 ? Theme.foreground : Theme.faint
-            font.pixelSize: Theme.uiXs
+            font.family: ThinkTokens.sans
+            font.pixelSize: ThinkTokens.xsSize
             textFormat: Text.PlainText
             elide: Text.ElideRight
             anchors.verticalCenter: parent.verticalCenter

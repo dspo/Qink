@@ -1,8 +1,8 @@
-// Emits Steer/GlyphTable.js + Steer/Glyph.qml from the registry: every icon
-// becomes Canvas 2D command arrays in a shared .pragma library table (one
-// allocation for all instances); the QML file is a dumb interpreter.
+// Emits Steer/GlyphTable.json + Steer/Glyph.qml from the registry: every icon
+// becomes Canvas 2D command arrays in a shared JSON resource consumed by the
+// C++ GlyphTable singleton; the QML file is a dumb interpreter.
 // Usage: bun icons/scripts/generate.mjs [--out DIR]
-//   default: <repo>/Steer/;  --out: <DIR>/{GlyphTable.js,Glyph.qml}
+//   default: <repo>/Steer/;  --out: <DIR>/{GlyphTable.json,Glyph.qml}
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,39 +15,25 @@ const outDir = outIdx >= 0 ? resolve(process.argv[outIdx + 1]) : join(repoRoot, 
 
 const fmt = (v) => {
   const r = Math.round(v * 10000) / 10000;
-  return String(Object.is(r, -0) ? 0 : r);
+  return Object.is(r, -0) ? 0 : r;
 };
-const opsLiteral = (ops) => "[" + ops.map((op) => "[" + op.map((v) => (typeof v === "string" ? `"${v}"` : fmt(v))).join(",") + "]").join(",") + "]";
-const pathsLiteral = (paths, indent) =>
-  paths.length === 0
-    ? "[]"
-    : "[\n" + paths.map((d) => indent + "    " + opsLiteral(pathToOps(d))).join(",\n") + "\n" + indent + "]";
+const opsValue = (ops) => ops.map((op) => op.map((v) => (typeof v === "number" ? fmt(v) : v)));
 
 const entries = { ...registry };
 for (const [alias, target] of Object.entries(aliases)) entries[alias] = registry[target];
 
-let icons = "";
+const table = {};
 for (const [name, entry] of Object.entries(entries)) {
-  icons += `    "${name}": {\n`;
-  icons += `        box: ${entry.box},\n`;
-  icons += `        stroke: ${pathsLiteral(entry.stroke, "        ")},\n`;
-  icons += `        fill: ${pathsLiteral(entry.fill, "        ")}\n`;
-  icons += `    },\n`;
+  table[name] = {
+    box: entry.box,
+    stroke: entry.stroke.map((d) => opsValue(pathToOps(d))),
+    fill: entry.fill.map((d) => opsValue(pathToOps(d))),
+  };
 }
-
-const table = `.pragma library
-
-// Generated from @steer/icons (icons/src/registry.ts) — do not edit by hand.
-// Regenerate: bun run gen:design
-// Module-level const in a stateless library: every Glyph instance shares one
-// table allocation instead of re-evaluating a per-instance property binding.
-const glyphs = ({
-${icons}})
-`;
+const json = JSON.stringify(table);
 
 const qml = `pragma ComponentBehavior: Bound
 import QtQuick
-import "GlyphTable.js" as GlyphTable
 
 // Generated from @steer/icons (icons/src/registry.ts) — do not edit by hand.
 // Regenerate: bun run gen:design
@@ -90,7 +76,7 @@ Canvas {
     onPaint: {
         const ctx = getContext("2d")
         ctx.reset()
-        const entry = GlyphTable.glyphs[root.name] ?? GlyphTable.glyphs["file"]
+        const entry = GlyphTable.entry(root.name)
         const box = entry.box
         ctx.scale(width / box, height / box)
         ctx.lineWidth = 1.5 * box / 20
@@ -111,6 +97,6 @@ Canvas {
 `;
 
 mkdirSync(outDir, { recursive: true });
-writeFileSync(join(outDir, "GlyphTable.js"), table);
+writeFileSync(join(outDir, "GlyphTable.json"), json);
 writeFileSync(join(outDir, "Glyph.qml"), qml);
-console.log(`icons: wrote ${join(outDir, "GlyphTable.js")} + ${join(outDir, "Glyph.qml")}`);
+console.log(`icons: wrote ${join(outDir, "GlyphTable.json")} + ${join(outDir, "Glyph.qml")}`);

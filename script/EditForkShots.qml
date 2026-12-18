@@ -1,5 +1,5 @@
 // P3 泳道 I 截图台架（bench 工具，不进应用模块、不过 qmllint 门槛）：
-// RowActions 四动作态（edit 输入态 / 轮头重试 / 分叉菜单 / rewind 确认）。
+// RowActions 四动作态（edit 输入态 / assistant 行动作排 / 分叉菜单 / rewind 确认）。
 // 用法：script/editfork-shots.sh 写 build/bench/editfork-config.json 后
 //   QT_QPA_PLATFORM=offscreen qml -I <bench-copy-dir> script/EditForkShots.qml
 // config: { "step": "buttons|editing|retry|forkmenu|rewind",
@@ -77,10 +77,10 @@ ApplicationWindow {
                 anchors.left: parent.left
                 anchors.leftMargin: 12
                 spacing: 10
-                Text { anchors.verticalCenter: parent.verticalCenter; color: "#888"; font.pixelSize: 12; text: "轮 1 · 已工作 3.2s" }
+                Text { anchors.verticalCenter: parent.verticalCenter; color: "#888"; font.pixelSize: 12; text: "助手行 · 复制/分叉/重试/回卷" }
                 RowActions {
                     id: turnActions
-                    row: ({ kind: "turnHeader", rowId: "turn:1", text: "轮 1", turnId: "1" })
+                    row: ({ kind: "assistant", rowId: "a-turn", text: "助手回答", turnId: "1" })
                     onAction: (cmd, payload) => console.log("CMD", cmd, JSON.stringify(payload))
                 }
             }
@@ -139,7 +139,7 @@ ApplicationWindow {
                 turnActions.overlayHost = board
                 turnActions.openRewindConfirm()
             }
-            // "buttons"（用户行命令排）/ "retry"（轮头重试/回卷排）为默认静态态
+            // "buttons"（用户行动作排）/ "retry"（assistant 行动作排）为默认静态态
             shootTimer.restart()
         }
     }

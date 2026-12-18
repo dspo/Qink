@@ -1,6 +1,6 @@
 #!/bin/sh
 # P2 泳道 N 验收截图：注释矩阵（生产 MarkdownBlocks 块面 × 生产 annotate 组件）+
-# 轮折叠/导航/查找（生产 ThinkingSheet）+ recap chips（生产 tour）。
+# 左侧 user rail / 查找（生产 ThinkingSheet）+ recap chips（生产 tour）。
 # 用法：script/annotate-shots.sh（需先完成一次 cmake 构建）
 # 产物落 build/shots/annotate/：
 #   01-single-block-menu.png  单块跨行选区 + 菜单
@@ -10,8 +10,7 @@
 #   05-anchor-stable.png      锚定稳定性演练（流式追加后引用不变）
 #   06-send-recap.png         发送后 payload + composer 清空
 #   recap.png                 生产 tour 顶部：userQuoted 行 recap chips
-#   fold.png                  生产 stress：第一轮折叠头「已工作 {duration}」
-#   nav.png                   生产 stress：TurnNavigator 侧轨（60 轮刻度）
+#   rail.png                  生产 stress：左侧 user message rail（60 轮刻度）
 #   find.png                  生产 stress：FindBar + 命中环
 # stdout 报 ANCHOR OK/DRIFT（锚定演练断言）。
 set -e
@@ -74,16 +73,15 @@ run_step payload 04-payload.png false
 run_step anchor 05-anchor-stable.png false
 run_step send 06-send-recap.png false
 
-# ---- 生产面（ThinkingBench）：fold / nav / find / recap ----
+# ---- 生产面（ThinkingBench）：rail / find / recap ----
 run_bench() {
     scenario=$1
     shot=$2
-    fold=$3
-    query=$4
-    top=$5
-    echo "== bench $scenario -> $shot (fold=$fold query=$query top=$top)"
-    printf '{"scenario":"%s","shot":"%s","light":false,"perf":false,"top":%s,"fold":%s,"query":"%s"}\n' \
-        "$scenario" "$ROOT/$SHOTS_DIR/$shot" "$top" "$fold" "$query" \
+    query=$3
+    top=$4
+    echo "== bench $scenario -> $shot (query=$query top=$top)"
+    printf '{"scenario":"%s","shot":"%s","light":false,"perf":false,"top":%s,"query":"%s"}\n' \
+        "$scenario" "$ROOT/$SHOTS_DIR/$shot" "$top" "$query" \
         > "$ROOT/$BENCH_DIR/bench-config.json"
     rc=0
     out=$(QT_QPA_PLATFORM=offscreen QT_QUICK_CONTROLS_STYLE=Basic QML_XHR_ALLOW_FILE_READ=1 \
@@ -96,9 +94,8 @@ run_bench() {
     printf '%s\n' "$out" | grep -E "SHOT|BENCH|Error" || true
 }
 
-run_bench stress nav.png false "" false
-run_bench stress fold.png true "" false
-run_bench stress find.png false "模块" false
-run_bench tour recap.png false "" true
+run_bench stress rail.png "" false
+run_bench stress find.png "模块" false
+run_bench tour recap.png "" true
 
 ls -la "$SHOTS_DIR"

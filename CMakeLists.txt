@@ -334,7 +334,8 @@ steer_enable_strict_warnings_directory()
 
 set_source_files_properties(Steer/Theme.qml Steer/ShellStore.qml Steer/WebAppProfile.qml
     Steer/BrowserProfile.qml
-    Steer/PixelGrid.qml Steer/HostNotifier.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE
+    Steer/PixelGrid.qml Steer/HostNotifier.qml
+    Steer/thinking/ThinkTokens.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE
 )
 
 # NativeFolderPicker 的 macOS 分册是 Obj-C++（NSOpenPanel）：.cpp 以
@@ -802,6 +803,7 @@ qt_add_qml_module(Steer
         # 原生转录 body（shell 登记归总装，body 侧零改动互换；契约见
         # thinking sheet UI 方案 §10 / thinkingjs 接线方案 §11）
         Steer/thinking/ThinkingSheet.qml
+        Steer/thinking/ThinkTokens.qml
         Steer/thinking/TranscriptView.qml
         # P3-H 泳道：queue/steer 面板 + subagent 下钻卡 + todo 卡（wave3-H）
         Steer/thinking/QueuePanel.qml
@@ -838,8 +840,8 @@ qt_add_qml_module(Steer
         # 经 ThinkingSheet.modelPickerComp 槽位外挂，ThinkingLink.requestModels
         # 装填、select → ThinkingLink.setModel 运维面）
         Steer/thinking/ModelPicker.qml
-        # P2 泳道 N：注释全链路 + 轮折叠/导航/查找
-        Steer/thinking/TurnNavigator.qml
+        # P2 泳道 N：注释全链路 + 左侧 user rail / 查找
+        Steer/thinking/UserMessageRail.qml
         Steer/thinking/FindBar.qml
         Steer/thinking/annotate/SelectionMenu.qml
         Steer/thinking/annotate/QuoteChip.qml
@@ -2610,6 +2612,7 @@ qt_add_qml_module(mathvisual_shots
     QML_FILES
         script/mathvisual/MathVisualShots.qml
         Steer/Theme.qml
+        Steer/thinking/ThinkTokens.qml
         # MarkdownBlocks 真路径依赖面：md 块分派（code/quote/hr 组件存在但
         # 本页不实例化 code，CodeCard 类型面随带保型）+ math/mermaid 子树
         Steer/thinking/MarkdownBlocks.qml
@@ -2652,6 +2655,13 @@ qt_add_qml_module(mathvisual_shots
         Steer/thinking/hl/Highlight.cpp
 )
 set_source_files_properties(Steer/Theme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
+qt_add_resources(mathvisual_shots "geist-fonts"
+    PREFIX "/steer/pi-app"
+    BASE "${STEER_PI_APP_DIST}"
+    FILES
+        "${STEER_PI_APP_DIST}/geist-latin-wght-normal.woff2"
+        "${STEER_PI_APP_DIST}/geist-mono-latin-wght-normal.woff2"
+)
 qt_add_resources(mathvisual_shots "mermaid-host"
     PREFIX "/mermaid"
     BASE "${CMAKE_CURRENT_SOURCE_DIR}/src/backend/mermaid"
@@ -3019,6 +3029,8 @@ qt_add_qml_module(integrate_shots
         Steer/Glyph.qml
         Steer/StyledMenu.qml
         Steer/StyledMenuItem.qml
+        Steer/ActionButton.qml
+        Steer/thinking/ThinkTokens.qml
         Steer/thinking/ModelPicker.qml
         Steer/thinking/Composer.qml
         Steer/thinking/UsageBubble.qml
@@ -3044,6 +3056,13 @@ target_include_directories(integrate_shots PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking/suggest")
 set_target_properties(integrate_shots PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+)
+qt_add_resources(integrate_shots "geist-fonts"
+    PREFIX "/steer/pi-app"
+    BASE "${STEER_PI_APP_DIST}"
+    FILES
+        "${STEER_PI_APP_DIST}/geist-latin-wght-normal.woff2"
+        "${STEER_PI_APP_DIST}/geist-mono-latin-wght-normal.woff2"
 )
 
 # ---- qmllint 专属目标（docs/cpp-qml-engineering-spec.md §1.4）----

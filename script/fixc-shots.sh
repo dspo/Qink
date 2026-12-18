@@ -7,8 +7,8 @@
 #   QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software ./build/mathvisual_shots fixb
 # 产物落 build/shots/fixb/（默认页用 mathvisual、六图页用 mermaid 同款入口）。
 # 产物落 build/shots/fixc/：
-#   ① 折叠长轮无幽灵空白（D-103 断言 fold_ghost_gap）
-#   ② 查找命中折叠轮自动展开（D-104 断言 find_auto_expand）
+#   ① 生产 stress 转录：左侧 rail 有刻度且隐藏轮头（turn_headers_hidden / rail_items）
+#   ② 查找命中（find_hits / findbar_contained）
 #   ③ FindBar 计数态不溢宿主（I-107 断言 findbar_contained）
 #   ④ queue 芯片收折 +N 与 bottomInset 补偿（I-401/I-402 断言）
 #   ⑤ Composer busy 极档 320/384 容纳断言 + 菜单开态（U3/I-206，controls 同款通路）
@@ -44,6 +44,18 @@ mv "$BENCH_DIR/Steer/qmldir.tmp" "$BENCH_DIR/Steer/qmldir"
 
 QML_BIN=${QML_BIN:-$ROOT/build/steer_qml_runner}
 
+# 台架仅做 shim 的 C++ 单例在 QML 直跑环境不可用（既有已知项）；其余 QML
+# 错误（新单例/组件缺失等）一律 fail，避免 grep 仅看 ASSERT 时静默放过。
+check_qml_errors() {
+    errs=$(printf '%s\n' "$1" | grep -E "ReferenceError|TypeError|is not a type|failed to load component" \
+        | grep -v -E "MermaidService is not defined|AnsiHighlighter is not defined" || true)
+    if [ -n "$errs" ]; then
+        printf '%s\n' "$errs"
+        echo "== fixc QML 错误 ($2)" >&2
+        exit 1
+    fi
+}
+
 # 退出码直通（评审三轮阻断项 5）：qml 工具按 QML 侧 Qt.exit 退出——
 # ASSERT FAIL 累计 failCount → exit 1；旧 `| grep … || true` 吞码。
 runbench() {
@@ -61,6 +73,7 @@ runbench() {
         echo "== fixc qml 非零退出 rc=$rc ($shot)" >&2
         exit "$rc"
     fi
+    check_qml_errors "$out" "$shot"
     printf '%s\n' "$out" | grep -E "ASSERT|FAIL" || true
 }
 
@@ -79,13 +92,14 @@ runqueue() {
         echo "== fixc qml 非零退出 rc=$rc ($shot)" >&2
         exit "$rc"
     fi
+    check_qml_errors "$out" "$shot"
     printf '%s\n' "$out" | grep -E "ASSERT|FAIL" || true
 }
 
-# ① 折叠长轮（stress 多轮：折第一轮）——无幽灵空白断言
-runbench fixc-fold-stress.png ',"fold":true'
-# ② 查找命中折叠轮自动展开（折叠后按命中词检索）
-runbench fixc-find-fold-expand.png ',"fold":true,"query":"边界条件"'
+# ① 生产 stress 转录：rail 刻度存在且隐藏轮头不占可见高度
+runbench fixc-rail-stress.png ''
+# ② 查找命中（命中只落可见行，FindBar 计数在位）
+runbench fixc-find-stress.png ',"query":"边界条件"'
 # ③ FindBar 计数态（多命中计数撑宽不溢宿主）
 runbench fixc-findbar-count.png ',"query":"轮"'
 # ④ queue 芯片收折 +N / bottomInset（tour + 6 条长消息）
@@ -107,6 +121,7 @@ runshot() {
         echo "== integrate_shots 非零退出 rc=$rc ($shot)" >&2
         exit "$rc"
     fi
+    check_qml_errors "$out" "$shot"
     printf '%s\n' "$out" | grep -E "ASSERT|FAIL" || true
 }
 runshot fixc-composer-busy-320.png ',"kind":"contain","width":320,"busy":true'

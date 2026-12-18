@@ -2,33 +2,46 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import Steer
 
-// 用户消息右气泡（单列混排口径：assistant 全宽、user 右缘气泡）。
-// recap chips（引用摘要）由 userQuoted delegate 在气泡下方渲染（槽在本组件外）。
+// 用户消息横幅（pi-app v2）：整宽 muted 底 + 左侧 3px primary 色条 + 4px 圆角 +
+// 8×12 内边距；正文走 Markdown 管线（14/22、breaks 保留换行）；复制与编辑由
+// RowActions 挂载在横幅下方（左起 icon 行），复制口径始终取行模型里的原始 Markdown。
+// 视觉上与助手的引用块（透明底 + 中性竖线 + 次级墨色）刻意区分。
 Rectangle {
     id: root
 
     required property string text
+    property string rowId: "user"
+    readonly property Item markdownBlock: markdown
 
     width: 400
-    height: bubbleText.implicitHeight + 20
+    height: bannerCol.height + 16
 
-    radius: Theme.radiusCard
+    radius: Theme.radiusSmall
     color: Theme.muted
-    border.width: 1
-    border.color: Theme.borderColor
+    border.width: 0
+    clip: true
 
-    Text {
-        id: bubbleText
-        x: 14
-        y: 10
-        width: parent.width - 28
-        text: root.text
-        color: Theme.foreground
-        font.pixelSize: Theme.readingBase
-        font.weight: Theme.weightRegular
-        textFormat: Text.PlainText // I-109：用户纯文本，不富文本解析
-        wrapMode: Text.Wrap
-        lineHeight: 1.6
-        lineHeightMode: Text.ProportionalHeight
+    Rectangle {
+        x: 0
+        y: 0
+        width: 3
+        height: parent.height
+        color: Theme.primary
+    }
+
+    Item {
+        id: bannerCol
+        x: 15
+        y: 8
+        width: parent.width - 15 - 12
+        implicitHeight: markdown.implicitHeight
+        height: implicitHeight
+
+        MarkdownBlocks {
+            id: markdown
+            width: parent.width
+            rowId: root.rowId
+            text: root.text
+        }
     }
 }

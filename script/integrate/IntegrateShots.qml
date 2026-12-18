@@ -14,6 +14,9 @@ import Steer
 ApplicationWindow {
     id: root
 
+    FontLoader { source: "qrc:/steer/pi-app/geist-latin-wght-normal.woff2" }
+    FontLoader { source: "qrc:/steer/pi-app/geist-mono-latin-wght-normal.woff2" }
+
     // 菜单帧抓取约定属性（缺陷返工）：Controls Popup 挂 window overlay，QML 侧
     // contentItem.grabToImage 无 QML engine 抓不了（QQuickRootItem 报错实证，
     // 回调永不触发 → 90s 兜底退出、帧不落盘）——断言完成后置位，由

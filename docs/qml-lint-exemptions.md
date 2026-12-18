@@ -8,7 +8,7 @@ qt-qml-review skill 的 **advisory Python linter**（qt_qml_lint.py）余量族�
 ## BND-1 `property var`（83 处）
 
 豁免理由： thinking 行模型/契约面以 **JSON 快照与函数注入** 为跨 QML↔C++↔JS
-边界载体（`rowSnapshot`、`items`、`quotes`、`keyHandler`、`opLink`、`turns` 等），
+边界载体（`rowSnapshot`、`items`、`quotes`、`keyHandler`、`opLink`、`railItems` 等），
 qmlsc 强类型化会破坏 `QVariantList/QVariantMap` 投影与测试注入缝；逐处改 typed
 property 需为每个 JSON 形状建 Q_GADGET，收益不抵契约 churn。生产面 var 均限于
 快照/注入/投影三类，标量状态一律 typed（int/bool/string/real）。
@@ -17,7 +17,7 @@ property 需为每个 JSON 形状建 Q_GADGET，收益不抵契约 churn。生�
 
 豁免理由： 全部为**有意状态机写点或测试注入**——`hitRing.*`（命中环几何随滚动
 重定位，绑定会自激）、`chipMeasure/glyphMeasure/arrowMeasure.text`（量宽件固定
-文本断绑定环，评审 I-401 根因修）、`actionsSpy.target`/`comp.opLink`/`nav.turns`
+文本断绑定环，评审 I-401 根因修）、`actionsSpy.target`/`comp.opLink`/`rail.items`/`rail.activeIndex`
 （测试注入缝）、`currentIndex`/`query`/`editor.text`/`clipEdit.text`/`badTexBlock.tex`
 （台架/测试驱动写点）。每处写点即语义终点，无需 Qt.binding 恢复。
 

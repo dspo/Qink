@@ -242,7 +242,7 @@ Rectangle {
         colLayout.width < accessNatConst + usageNatConst + modeMenuBtnNat + effortCompactNat
             + modelLayoutConst + sendNat + toolbarGaps + 8
     readonly property bool levelAccessIcon:
-        colLayout.width < accessIconNat + usageIconNat + modeMenuBtnIconNat + effortCompactNat
+        colLayout.width < accessNatConst + usageNatConst + modeMenuBtnIconNat + effortCompactNat
             + modelLayoutConst + sendNat + toolbarGaps + 8
     // I-206 极窄再降一档：effort/模型都转 icon-only；低于 micro 阈值的自然宽
     // 再切工具条 clip 兜底（溢出收容在行内；浮层越卡顶可见，不受裁）
@@ -290,19 +290,22 @@ Rectangle {
     // 键位提示宽测（10px 字号；hintShown 阈值用）
     TextMetrics {
         id: hintMetrics
-        font.pixelSize: Theme.ui2xs
+        font.family: ThinkTokens.sans
+        font.pixelSize: ThinkTokens.xxsSize
         text: qsTr("Enter 发送 · Shift+Enter 换行")
     }
     // effort 折叠级宽测（14/10px 字号与工具条钮字同阶；文本宽 metrics 推，
     // icon 宽是固定 Glyph 盒 effortIconBox，同 caretBox 惯例）
     TextMetrics {
         id: effortPrefixMetrics
-        font.pixelSize: Theme.uiLg
+        font.family: ThinkTokens.sans
+        font.pixelSize: ThinkTokens.uiSize
         text: qsTr("推理力度") + "："
     }
     TextMetrics {
         id: effortValueMetrics
-        font.pixelSize: Theme.uiLg
+        font.family: ThinkTokens.sans
+        font.pixelSize: ThinkTokens.uiSize
         text: root.effortLabel
     }
     // caret-down Glyph box width (fixed by icon size, not font metrics)
@@ -312,42 +315,50 @@ Rectangle {
     // 收拢级宽测（U3）：访问钮 icon-only / 模型钮 icon-only / 模式菜单单钮
     TextMetrics {
         id: accessIconMetrics
-        font.pixelSize: Theme.uiLg
+        font.family: ThinkTokens.sans
+        font.pixelSize: ThinkTokens.uiSize
         text: "▢"
     }
     TextMetrics {
         id: accessLabelMetrics
-        font.pixelSize: Theme.uiLg
+        font.family: ThinkTokens.sans
+        font.pixelSize: ThinkTokens.uiSize
         text: accessBtn.text
     }
     TextMetrics {
         id: modelLabelMetrics
-        font.pixelSize: Theme.uiLg
+        font.family: ThinkTokens.sans
+        font.pixelSize: ThinkTokens.uiSize
         text: root.currentModelName
     }
     TextMetrics {
         id: modelIconMetrics
-        font.pixelSize: Theme.uiLg
+        font.family: ThinkTokens.sans
+        font.pixelSize: ThinkTokens.uiSize
         text: "◈"
     }
     TextMetrics {
         id: modeMenuLabelMetrics
-        font.pixelSize: Theme.uiSm
+        font.family: ThinkTokens.sans
+        font.pixelSize: ThinkTokens.smSize
         text: root.sendModeLabel
     }
     TextMetrics {
         id: modeMenuIconMetrics
-        font.pixelSize: Theme.uiSm
+        font.family: ThinkTokens.sans
+        font.pixelSize: ThinkTokens.smSize
         text: "⇥"
     }
     TextMetrics {
         id: usageIconMetrics
-        font.pixelSize: Theme.uiLg
+        font.family: ThinkTokens.sans
+        font.pixelSize: ThinkTokens.uiSize
         text: "◔"
     }
     TextMetrics {
         id: usageLabelMetrics
-        font.pixelSize: Theme.uiLg
+        font.family: ThinkTokens.sans
+        font.pixelSize: ThinkTokens.uiSize
         text: qsTr("上下文")
     }
 
@@ -460,7 +471,8 @@ Rectangle {
                         anchors.verticalCenter: parent.verticalCenter
                         text: chip.label
                         color: Theme.primary
-                        font.pixelSize: Theme.uiXs
+                        font.family: ThinkTokens.sans
+                        font.pixelSize: ThinkTokens.xsSize
                         textFormat: Text.PlainText // I-109：纯文本 chip 不富文本解析
                         elide: Text.ElideRight
                     }
@@ -559,7 +571,8 @@ Rectangle {
                         id: accessIcon
                         visible: root.levelAccessIcon
                         text: accessBtn.full ? "▢" : "▣"
-                        font.pixelSize: Theme.uiLg
+                        font.family: ThinkTokens.sans
+                        font.pixelSize: ThinkTokens.uiSize
                         color: accessBtn.full ? Theme.warn : Theme.sky
                         anchors.verticalCenter: parent.verticalCenter
                     }
@@ -567,7 +580,8 @@ Rectangle {
                         id: accessLabel
                         visible: !root.levelAccessIcon
                         text: accessBtn.text
-                        font.pixelSize: Theme.uiLg // 原型 fs-base
+                        font.family: ThinkTokens.sans
+                        font.pixelSize: ThinkTokens.uiSize // 原型 fs-base
                         color: accessBtn.full ? Theme.warn : Theme.sky
                         textFormat: Text.PlainText
                         anchors.verticalCenter: parent.verticalCenter
@@ -611,7 +625,8 @@ Rectangle {
                     Text {
                         id: usageGlyph
                         text: "◔"
-                        font.pixelSize: Theme.uiLg
+                        font.family: ThinkTokens.sans
+                        font.pixelSize: ThinkTokens.uiSize
                         color: Theme.mutedForeground
                         anchors.verticalCenter: parent.verticalCenter
                     }
@@ -619,7 +634,8 @@ Rectangle {
                         id: usageLabel
                         visible: !root.levelAccessIcon
                         text: qsTr("上下文")
-                        font.pixelSize: Theme.uiLg
+                        font.family: ThinkTokens.sans
+                        font.pixelSize: ThinkTokens.uiSize
                         color: Theme.mutedForeground
                         textFormat: Text.PlainText
                         anchors.verticalCenter: parent.verticalCenter
@@ -645,7 +661,8 @@ Rectangle {
                 visible: root.hintShown
                 text: hintMetrics.text
                 color: Theme.faint
-                font.pixelSize: Theme.ui2xs
+                font.family: ThinkTokens.sans
+                font.pixelSize: ThinkTokens.xxsSize
                 textFormat: Text.PlainText
                 Layout.alignment: Qt.AlignVCenter
             }
@@ -674,7 +691,8 @@ Rectangle {
                         readonly property bool selected: root.sendMode === modelData.key
 
                         text: modelData.label
-                        font.pixelSize: Theme.uiSm // 原型 fs-sm（模式徽标阶）
+                        font.family: ThinkTokens.sans
+                        font.pixelSize: ThinkTokens.smSize // 原型 fs-sm（模式徽标阶）
                         implicitHeight: 28
                         leftPadding: 8
                         rightPadding: 8
@@ -688,7 +706,8 @@ Rectangle {
                         }
                         contentItem: Text {
                             text: sendModeBtn.text
-                            font.pixelSize: Theme.uiSm
+                            font.family: ThinkTokens.sans
+                            font.pixelSize: ThinkTokens.smSize
                             color: sendModeBtn.selected ? sendModeBtn.modelData.color : Theme.mutedForeground
                             textFormat: Text.PlainText
                             verticalAlignment: Text.AlignVCenter
@@ -735,7 +754,8 @@ Rectangle {
                             id: modeMenuFace
                             visible: !root.levelModeIcon
                             text: root.sendModeLabel
-                            font.pixelSize: Theme.uiSm
+                            font.family: ThinkTokens.sans
+                            font.pixelSize: ThinkTokens.smSize
                             color: Theme.mutedForeground
                             textFormat: Text.PlainText
                             anchors.verticalCenter: parent.verticalCenter
@@ -744,7 +764,8 @@ Rectangle {
                             id: modeMenuGlyph
                             visible: root.levelModeIcon
                             text: "⇥"
-                            font.pixelSize: Theme.uiSm
+                            font.family: ThinkTokens.sans
+                            font.pixelSize: ThinkTokens.smSize
                             color: Theme.mutedForeground
                             anchors.verticalCenter: parent.verticalCenter
                         }
@@ -806,7 +827,8 @@ Rectangle {
                             id: effortPrefix
                             visible: !root.effortCompact
                             text: effortPrefixMetrics.text
-                            font.pixelSize: Theme.uiLg
+                            font.family: ThinkTokens.sans
+                            font.pixelSize: ThinkTokens.uiSize
                             textFormat: Text.PlainText
                             color: Theme.mutedForeground
                             anchors.verticalCenter: parent.verticalCenter
@@ -815,7 +837,8 @@ Rectangle {
                             id: effortValue
                             visible: !root.levelMicro // I-206 极窄档再降：icon-only
                             text: root.effortLabel
-                            font.pixelSize: Theme.uiLg
+                            font.family: ThinkTokens.sans
+                            font.pixelSize: ThinkTokens.uiSize
                             textFormat: Text.PlainText
                             color: Theme.mutedForeground
                             anchors.verticalCenter: parent.verticalCenter
@@ -858,7 +881,7 @@ Rectangle {
                 Layout.minimumWidth: root.levelMicro ? root.modelIconOnlyNat : root.modelMinNat
                 Layout.maximumWidth: Math.max(
                     root.levelMicro ? root.modelIconOnlyNat : root.modelMinNat,
-                    colLayout.width - (accessBtn.implicitWidth
+                    colLayout.width - (accessBtn.implicitWidth + usageBtn.implicitWidth
                         + effortBtn.implicitWidth + root.sendNat + root.busyNat
                         + root.hintW + 4 /* spacer 下限 */ + root.toolbarGaps))
                 background: Rectangle {
@@ -882,7 +905,8 @@ Rectangle {
                         Text {
                             id: modelIcon
                             text: "◈"
-                            font.pixelSize: Theme.uiLg
+                            font.family: ThinkTokens.sans
+                            font.pixelSize: ThinkTokens.uiSize
                             color: Theme.mutedForeground
                             anchors.verticalCenter: parent.verticalCenter
                         }
@@ -896,7 +920,8 @@ Rectangle {
                                   modelBtn.availableWidth - 16 - modelIcon.width
                                   - modelCaret.width - 10)) : 0
                             text: modelBtn.text
-                            font.pixelSize: Theme.uiLg
+                            font.family: ThinkTokens.sans
+                            font.pixelSize: ThinkTokens.uiSize
                             color: Theme.mutedForeground
                             textFormat: Text.PlainText
                             elide: Text.ElideRight

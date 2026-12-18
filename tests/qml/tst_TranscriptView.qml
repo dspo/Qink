@@ -15,6 +15,15 @@ Item {
     width: 720
     height: 600
 
+    function findAll(obj, pred, acc) {
+        const out = acc || []
+        if (pred(obj))
+            out.push(obj)
+        for (let i = 0; i < obj.children.length; i++)
+            findAll(obj.children[i], pred, out)
+        return out
+    }
+
     TranscriptView {
         id: tv
         anchors.fill: parent
@@ -54,27 +63,22 @@ Item {
             tv.reduce({ type: "user", text: "第二问", at: 2001 })
         }
 
-        function test_folded_hit_auto_expands() {
+        function test_find_skips_hidden_turn_header() {
             _seedTurn()
-            // 折叠轮 1（非 latest 可折）：命中行先落 folded
-            tv.toggleTurn("1")
-            compare(tv.rowsModel.get(0).open, false)
-            compare(tv.rowsModel.get(2).folded, true)
             tv.runFind("alpha")
-            // D-104：命中在折叠轮内 → 自动展开后才落 hit（否则空跳）
-            compare(tv.rowsModel.get(0).open, true)
             let hits = 0
             for (let i = 0; i < tv.rowCount; i++) {
                 const r = tv.rowsModel.get(i)
-                if (r.hit === true) {
+                if (r.kind === "turnHeader")
+                    compare(r.hit, false, "查找不命中隐藏轮头行")
+                if (r.hit === true)
                     hits++
-                    compare(r.folded, false, "命中行不得仍在折叠轮内")
-                }
             }
             compare(hits, 1)
             const fb = findChild(tv, "findBar")
             verify(fb !== null, "Object exists")
             compare(fb.total, 1)
+            compare(tv.railItems.length, 2)
         }
 
         function test_open_debounce_fires_once() {
@@ -361,6 +365,69 @@ Item {
             })
         }
 
+        function test_rail_jump_and_scroll_spy_tracks_visible_turn() {
+            _makeView()
+            view.follow = false
+            for (let i = 0; i < 18; i++) {
+                view.reduce({ type: "turn_start", id: String(i + 1), at: 1000 + i * 100 })
+                view.reduce({ type: "user", text: "问题 " + (i + 1), at: 1001 + i * 100 })
+                view.reduce({ type: "message_start", at: 1002 + i * 100 })
+                view.reduce({ type: "message_update", delta: "回答 " + (i + 1), at: 1003 + i * 100 })
+                view.reduce({ type: "message_end", at: 1004 + i * 100 })
+                view.reduce({ type: "turn_end", id: String(i + 1), at: 1005 + i * 100 })
+            }
+            tryVerify(function() { return view.railItems.length === 18 })
+            // 行序：turn i 的隐藏头=3i、user=3i+1、assistant=3i+2
+            view.jumpToRow(3 * 4 + 1)
+            tryVerify(function() { return view.activeIndex === 4 }, 1000)
+            view.jumpToRow(3 * 7 + 2)
+            tryVerify(function() { return view.activeIndex === 7 }, 1000)
+            view.jumpToRow(3 * 9 + 2)
+            tryVerify(function() { return view.activeIndex === 9 }, 1000)
+            _teardownView()
+        }
+
+        function test_rail_skips_streaming_token_rebuild() {
+            _makeView()
+            view.follow = false
+            view.reduce({ type: "turn_start", id: "1", at: 1 })
+            view.reduce({ type: "user", text: "流式提问", at: 2 })
+            view.reduce({ type: "message_start", at: 3 })
+            view.reduce({ type: "message_update", delta: "第一段", at: 4 })
+            tryVerify(function() {
+                return view.railItems.length === 1 && view.railItems[0].assistantReady
+            })
+            const ref = view.railItems
+            view.reduce({ type: "message_update", delta: "第二段", at: 5 })
+            verify(view.railItems === ref, "token 不换结构，不重建 rail items")
+            view.reduce({ type: "message_end", at: 6 })
+            tryVerify(function() { return view.railItems !== ref }, 800)
+            compare(view.railItems[0].assistantText, "第一段第二段")
+            _teardownView()
+        }
+
+        function test_user_row_markdown_attaches_annotation_controller() {
+            _makeView()
+            view.follow = false
+            view.annotationController = mockCtl
+            view.reduce({ type: "turn_start", id: "1", at: 1 })
+            view.reduce({ type: "user", entryId: "u-attach", text: "**加粗** 用户消息", at: 2 })
+            tryVerify(function() {
+                const it = view.listView.itemAtIndex(1)
+                return it !== null && it !== undefined
+                    && root.findAll(it, function(o) {
+                        return o.selectionController !== undefined
+                    }).length > 0
+            })
+            const gate = view.listView.itemAtIndex(1)
+            const blocks = root.findAll(gate, function(o) {
+                return o.selectionController !== undefined
+            })
+            compare(blocks.length, 1)
+            compare(blocks[0].selectionController, mockCtl)
+            _teardownView()
+        }
+
         function test_assistant_gate_reuse_resets_card_blocks_and_anchor() {
             // D-102/D-403/D-101 ListView 级回归：池件复用（上一行手动展开 +
             // 旧增量游标 + 上一行动作锚点残形）后，onReused 必须复位思考卡
@@ -459,9 +526,9 @@ Item {
         }
 
         function test_snapshot_hosts_reinject_after_reuse() {
-            // D-101 mitigation ListView 级回归：四挂载点（轮头×2/user/userQuoted）
-            // 的行快照在池化复用后必须按所服务行重投影——上一行动作锚点残形
-            // 不许跨行泄漏（RowActions.onRowChanged 自复位编辑态依赖此供数）
+            // D-101 ListView 级回归：user / userQuoted 挂载点的行快照在池化复用后
+            // 必须按所服务行重投影（stale-anchor 残形不跨行泄漏）；assistant 池化
+            // 复用由 test_assistant_gate_reuse_resets_card_blocks_and_anchor 覆盖。
             _makeView()
             _seedReuseRows()
             const list = view.listView
@@ -469,60 +536,30 @@ Item {
             const idxUq2 = _indexOfRow("userQuoted", "uq2")
             verify(idxU2 === 3 && idxUq2 === 4)
             _instantiateAll(list)
-            // 捕获行 0..4 的门套与挂载点（两轮头/user 各两件可互换位，按 kind 归组断言）
-            const heads = []
             const users = []
             let uqGate = null
-            for (let i = 0; i <= 4; i++) {
+            for (let i = 3; i <= 4; i++) {
                 const kind = String(view.rowsModel.get(i).kind)
                 const g = list.itemAtIndex(i)
                 verify(g !== null && g !== undefined)
-                let hostName = ""
-                if (kind === "turnHeader") {
-                    hostName = "turnActionsHost"
-                    heads.push(g)
-                } else if (kind === "user") {
-                    hostName = "rowActionsHost"
-                    users.push(g)
-                } else {
-                    hostName = "quotedActionsHost" // userQuoted（行 0..4 无其余 kind）
-                }
+                const hostName = kind === "user" ? "rowActionsHost" : "quotedActionsHost"
                 const host = findChild(g, hostName)
                 verify(host !== null && host.item !== null, kind + " 挂载点已实例化")
                 compare(String(host.item.row.rowId), String(view.rowsModel.get(i).rowId),
                     kind + " onLoaded 注入 sanity（row " + i + "）")
                 host.item.row = { rowId: "stale-anchor", kind: kind }
-                if (i === 4)
-                    uqGate = g
+                if (kind === "user") users.push(g)
+                else uqGate = g
             }
-            // 行 0..4 出池（缓冲下缘越过行底）
             _poolRow(list, 4, uqGate)
-            // 布脏后原位改写行内容（快照随 required 角色重投影）
-            view.rowsModel.setProperty(0, "text", "轮 1 改")
             view.rowsModel.setProperty(idxU2, "rowId", "u2x")
             view.rowsModel.setProperty(idxU2, "text", "第二问改")
             view.rowsModel.setProperty(idxUq2, "rowId", "uq2x")
             view.rowsModel.setProperty(idxUq2, "text", "引用问改")
-            _reacquire(list, [0, idxU2, idxUq2])
-            // 回挂身份：全部来自捕获池件（此后无新实例产生）
-            const g0 = list.itemAtIndex(0)
-            const g2 = list.itemAtIndex(2)
+            _reacquire(list, [idxU2, idxUq2])
             const g3 = list.itemAtIndex(idxU2)
             const g4 = list.itemAtIndex(idxUq2)
-            verify(heads.indexOf(g0) >= 0 && heads.indexOf(g2) >= 0 && g0 !== g2,
-                "轮头池件互益复用")
-            verify(users.indexOf(g3) >= 0, "user 回挂须来自捕获池件")
             verify(g4 === uqGate, "userQuoted 池件唯一，回挂须同件")
-            // 轮头快照重投影：服务行 0 的池件须带「轮 1 改」快照
-            const h0 = findChild(g0, "turnActionsHost")
-            compare(String(h0.item.row.kind), "turnHeader")
-            compare(String(h0.item.row.turnId), "1")
-            compare(String(h0.item.row.rowId), "turn:1")
-            compare(String(h0.item.row.text), "轮 1 改", "轮头快照须随新行重投影")
-            const h2 = findChild(g2, "turnActionsHost")
-            compare(String(h2.item.row.turnId), "2")
-            compare(String(h2.item.row.rowId), "turn:2")
-            // user/userQuoted 快照重投影：stale-anchor 残形被新行快照覆盖
             const u3 = findChild(g3, "rowActionsHost")
             compare(String(u3.item.row.kind), "user")
             compare(String(u3.item.row.rowId), "u2x")

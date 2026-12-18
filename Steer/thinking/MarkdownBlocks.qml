@@ -33,7 +33,7 @@ Column {
     // 重置重算——流式只增不减，翻转回无数学不值得拆缓存实例）
     property bool _mathActive: false
 
-    spacing: Theme.space5
+    spacing: 6
     width: 400
 
     // ORD-1：附着处理器置于子件之前
@@ -145,11 +145,12 @@ Column {
             text: host.bText
             textFormat: Text.MarkdownText
             color: Theme.foreground
-            font.pixelSize: Theme.readingBase
-            font.weight: Theme.weightRegular
             wrapMode: Text.Wrap
-            lineHeight: 1.6
-            lineHeightMode: Text.ProportionalHeight
+            font.family: ThinkTokens.sans
+            font.pixelSize: ThinkTokens.bodySize
+            font.weight: ThinkTokens.regular
+            lineHeightMode: Text.FixedHeight
+            lineHeight: ThinkTokens.bodyLeading
             linkColor: Theme.primary
             onLinkActivated: (link) => Qt.openUrlExternally(link)
         }
@@ -233,8 +234,9 @@ Column {
             text: mdEdit.host.bText
             textFormat: TextEdit.MarkdownText
             color: Theme.foreground
-            font.pixelSize: Theme.readingBase
-            font.weight: Theme.weightRegular
+            font.family: ThinkTokens.sans
+            font.pixelSize: ThinkTokens.bodySize
+            font.weight: ThinkTokens.regular
             wrapMode: TextEdit.Wrap
             // 无 lineHeight/linkColor——TextEdit 没有这两个属性（Text 专属）；
             // 注释模式行距缺失观感由 annotate 泳道按方案 §9.8 以 document
@@ -335,7 +337,7 @@ Column {
             width: parent.width
             tex: host.bText
             displayMode: true
-            fontSize: 14
+            fontSize: ThinkTokens.bodySize
             dark: Theme.dark
         }
     }
@@ -350,7 +352,7 @@ Column {
             property var host: parent
             width: parent.width
             bodyMarkdown: host.bText
-            bodySize: Theme.readingBase
+            bodySize: ThinkTokens.bodySize
             color: Theme.foreground
             dark: Theme.dark
         }
@@ -383,34 +385,34 @@ Column {
     Component {
         id: quoteComp
 
-        Rectangle {
+        // 助手正文里的引用块：透明底 + 3px 中性竖线 + 次级墨色（pi-app blockquote）。
+        // 与 user 横幅（muted 底 + primary 色条 + 前景墨色）刻意区分。
+        Item {
             id: quoteRoot
             property var host: parent
             width: parent.width
-            height: quoteText.implicitHeight + 16
-            radius: Theme.radiusControl
-            color: Theme.inset
+            height: quoteText.implicitHeight
 
             Rectangle {
                 x: 0
                 y: 0
                 width: 3
                 height: parent.height
-                color: Theme.primary
+                color: Theme.line
             }
             Text {
                 id: quoteText
-                x: 14
-                y: 8
-                width: parent.width - 24
+                x: 15
+                width: parent.width - 15
                 text: quoteRoot.host.bText
                 textFormat: Text.MarkdownText
                 color: Theme.mutedForeground
-                font.pixelSize: Theme.readingBase
-                font.weight: Theme.weightRegular
                 wrapMode: Text.Wrap
-                lineHeight: 1.6
-                lineHeightMode: Text.ProportionalHeight
+                font.family: ThinkTokens.sans
+                font.pixelSize: ThinkTokens.bodySize
+                font.weight: ThinkTokens.regular
+                lineHeightMode: Text.FixedHeight
+                lineHeight: ThinkTokens.bodyLeading
             }
         }
     }

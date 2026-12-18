@@ -77,9 +77,10 @@ Item {
                     }
                     contentItem: Text {
                         text: thinkingSourceBtn.text
-                        font.pixelSize: Theme.uiSm
+                        font.family: ThinkTokens.sans
+                        font.pixelSize: ThinkTokens.smSize
                         font.weight: thinkingSourceBtn.selected
-                            ? Theme.weightSemibold : Theme.weightRegular
+                            ? ThinkTokens.semibold : ThinkTokens.regular
                         color: thinkingSourceBtn.selected ? Theme.foreground : Theme.mutedForeground
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
@@ -107,9 +108,10 @@ Item {
                     }
                     contentItem: Text {
                         text: piSourceBtn.text
-                        font.pixelSize: Theme.uiSm
+                        font.family: ThinkTokens.sans
+                        font.pixelSize: ThinkTokens.smSize
                         font.weight: piSourceBtn.selected
-                            ? Theme.weightSemibold : Theme.weightRegular
+                            ? ThinkTokens.semibold : ThinkTokens.regular
                         color: piSourceBtn.selected ? Theme.foreground : Theme.mutedForeground
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
@@ -131,7 +133,9 @@ Item {
             width: parent.width
             height: visible ? 32 : 0
             placeholderText: qsTr("搜索模型")
-            font.pixelSize: Theme.uiLg
+            font.family: ThinkTokens.sans
+            font.pixelSize: ThinkTokens.uiSize
+            font.weight: ThinkTokens.regular
             Accessible.role: Accessible.EditableText
             Accessible.name: qsTr("搜索模型")
             onTextChanged: root.filter = text
@@ -154,8 +158,11 @@ Item {
                 width: parent.width
                 horizontalAlignment: Text.AlignHCenter
                 text: qsTr("没有可用模型")
-                font.pixelSize: Theme.uiBase
-                font.weight: Theme.weightSemibold
+                font.family: ThinkTokens.sans
+                font.pixelSize: ThinkTokens.uiSize
+                font.weight: ThinkTokens.semibold
+                lineHeightMode: Text.FixedHeight
+                lineHeight: ThinkTokens.uiLeading
                 color: Theme.foreground
             }
             Label {
@@ -165,7 +172,10 @@ Item {
                 text: root.source === "pi"
                     ? qsTr("未找到 Pi 模型配置（~/.pi/agent/models.json）。\n安装并登录 Pi 后重开本会话即可看到模型清单。")
                     : qsTr("Thinking 源暂无模型——在输入框发送 /login 登录")
-                font.pixelSize: Theme.uiXs
+                font.family: ThinkTokens.sans
+                font.pixelSize: ThinkTokens.xsSize
+                lineHeightMode: Text.FixedHeight
+                lineHeight: ThinkTokens.xsLeading
                 color: Theme.mutedForeground
                 wrapMode: Text.WordWrap
             }
@@ -203,10 +213,13 @@ Item {
                             topPadding: 6
                             bottomPadding: 2
                             font {
-                                pixelSize: Theme.ui2xs
-                                weight: Theme.weightSemibold
+                                family: ThinkTokens.sans
+                                pixelSize: ThinkTokens.xxsSize
+                                weight: ThinkTokens.semibold
                                 letterSpacing: 0.4
                             }
+                            lineHeightMode: Text.FixedHeight
+                            lineHeight: ThinkTokens.xxsLeading
                         }
 
                         Repeater {
@@ -239,8 +252,12 @@ Item {
 
                                         width: row.width - 70
                                         text: row.modelData.name
-                                        font.pixelSize: Theme.uiLg // 原型 .pop-item fs-base
-                                        font.weight: row.isCurrent ? Theme.weightSemibold : Theme.weightRegular
+                                        font.family: ThinkTokens.sans
+                                        font.pixelSize: ThinkTokens.uiSize // 原型 .pop-item fs-base
+                                        font.weight: row.isCurrent ? ThinkTokens.semibold
+                                            : ThinkTokens.regular
+                                        lineHeightMode: Text.FixedHeight
+                                        lineHeight: ThinkTokens.uiLeading
                                         color: row.isCurrent ? Theme.brand : Theme.foreground
                                         elide: Text.ElideRight
                                     }
@@ -249,7 +266,10 @@ Item {
                                         text: (row.modelData.reasoning === true ? qsTr("reasoning") + " · " : "")
                                               + qsTr("%1 tokens 上下文").arg(ModelPickerLogic.formatTokens(Number(row.modelData.contextWindow ?? 0)))
                                               + (row.modelData.hasKey === false ? " · " + qsTr("未配置凭据") : "")
-                                        font.pixelSize: Theme.uiSm // 原型 .pd fs-sm
+                                        font.family: ThinkTokens.sans
+                                        font.pixelSize: ThinkTokens.smSize // 原型 .pd fs-sm
+                                        lineHeightMode: Text.FixedHeight
+                                        lineHeight: ThinkTokens.smLeading
                                         color: Theme.mutedForeground
                                         elide: Text.ElideRight
                                         width: row.width - 60
@@ -277,20 +297,21 @@ Item {
                                         text: qsTr("当前")
                                         color: Theme.brand
                                         font {
-                                            pixelSize: Theme.ui2xs
-                                            weight: Theme.weightSemibold
+                                            family: ThinkTokens.sans
+                                            pixelSize: ThinkTokens.xxsSize
+                                            weight: ThinkTokens.semibold
                                         }
+                                        lineHeightMode: Text.FixedHeight
+                                        lineHeight: ThinkTokens.xxsLeading
                                     }
                                 }
 
                                 background: Rectangle {
                                     z: -1
                                     radius: Theme.radiusRow
-                                    // 当前/悬停两态才画（透明态不落几何节点）
+                                    // 当前/悬停两态才画（透明态不落几何节点；不用蓝色描边）
                                     visible: row.isCurrent || row.hovered
                                     color: row.isCurrent ? Theme.brandTint : Theme.hover
-                                    border.width: row.isCurrent ? 1 : 0
-                                    border.color: Theme.ring
                                 }
                             }
                         }

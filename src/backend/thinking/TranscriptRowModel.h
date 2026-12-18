@@ -9,6 +9,7 @@
 #include <QString>
 #include <QStringList>
 #include <QVariant>
+#include <QVariantList>
 #include <QVariantMap>
 
 // 转录行模型（原 TranscriptStore.js 使用的 QML ListModel 迁入 C++）。
@@ -32,6 +33,11 @@ public:
     int count() const;
 
     Q_INVOKABLE QVariantMap get(int index) const;
+    // 左侧 user message rail 快照：[{rowIndex,rowId,userText,assistantText,running}]
+    Q_INVOKABLE QVariantList railItems() const;
+    // 轻量结构快照（不含预览正文，流式期每事件比较不拷贝累积文本）：
+    // [{rowIndex,rowId,running,assistantReady}]
+    Q_INVOKABLE QVariantList railStructure() const;
     Q_INVOKABLE void set(int index, const QVariantMap &patch);
     Q_INVOKABLE void setProperty(int index, const QString &property, const QVariant &value);
     Q_INVOKABLE void append(const QVariantMap &row);

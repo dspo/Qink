@@ -116,10 +116,13 @@ Rectangle {
                         text: rowDel.modelData.oldNo
                         color: Theme.faint
                         font {
-                            family: Theme.monoFont
-                            pixelSize: Theme.uiXs
+                            family: ThinkTokens.mono
+                            pixelSize: ThinkTokens.xsSize
+                            weight: ThinkTokens.regular
                             preferShaping: false // I-207：纯数字 gutter 跳过整形
                         }
+                        lineHeightMode: Text.FixedHeight
+                        lineHeight: ThinkTokens.xsLeading
                         horizontalAlignment: Text.AlignRight
                         anchors.verticalCenter: parent.verticalCenter
                     }
@@ -128,10 +131,13 @@ Rectangle {
                         text: rowDel.modelData.newNo
                         color: Theme.faint
                         font {
-                            family: Theme.monoFont
-                            pixelSize: Theme.uiXs
+                            family: ThinkTokens.mono
+                            pixelSize: ThinkTokens.xsSize
+                            weight: ThinkTokens.regular
                             preferShaping: false
                         }
+                        lineHeightMode: Text.FixedHeight
+                        lineHeight: ThinkTokens.xsLeading
                         horizontalAlignment: Text.AlignRight
                         anchors.verticalCenter: parent.verticalCenter
                     }
@@ -142,8 +148,11 @@ Rectangle {
                             : rowDel.modelData.type === "del" ? Theme.destructive
                             : rowDel.modelData.type === "ctx" ? Theme.mutedForeground
                             : Theme.faint
-                        font.family: Theme.monoFont
-                        font.pixelSize: Theme.uiSm
+                        font.family: ThinkTokens.mono
+                        font.pixelSize: ThinkTokens.monoSize
+                        font.weight: ThinkTokens.regular
+                        lineHeightMode: Text.FixedHeight
+                        lineHeight: ThinkTokens.monoLeading
                         elide: Text.ElideRight
                         anchors.verticalCenter: parent.verticalCenter
                     }

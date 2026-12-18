@@ -201,7 +201,8 @@ Item {
                         width: 18
                         text: row.modelData ? row.modelData.icon : ""
                         color: root.cIcon
-                        font.pixelSize: Theme.uiSm
+                        font.family: ThinkTokens.sans
+                        font.pixelSize: ThinkTokens.smSize
                         Accessible.ignored: true
                     }
                     Text {
@@ -212,7 +213,8 @@ Item {
                         text: row.modelData ? row.modelData.rich : ""
                         textFormat: Text.StyledText
                         color: root.cText
-                        font.pixelSize: Theme.uiBase
+                        font.family: ThinkTokens.sans
+                        font.pixelSize: ThinkTokens.uiSize
                         elide: Text.ElideRight
                         Accessible.ignored: true
                     }
@@ -221,7 +223,8 @@ Item {
                         width: Math.min(implicitWidth, parent.width * 0.45)
                         text: row.modelData ? row.modelData.detail : ""
                         color: root.cDetail
-                        font.pixelSize: Theme.uiSm
+                        font.family: ThinkTokens.sans
+                        font.pixelSize: ThinkTokens.smSize
                         elide: Text.ElideMiddle
                         horizontalAlignment: Text.AlignRight
                         Accessible.ignored: true

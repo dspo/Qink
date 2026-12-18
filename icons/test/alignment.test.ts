@@ -1,5 +1,5 @@
 /**
- * Icon alignment guard: the checked-in Glyph.qml + GlyphTable.js must be
+ * Icon alignment guard: the checked-in Glyph.qml + GlyphTable.json must be
  * byte-equal to a fresh generator run, and the registry must stay structurally
  * sound (boxes, aliases, parseable geometry, public QML API surface).
  */
@@ -19,7 +19,7 @@ function regenerate(): { qml: string; table: string } {
     expect(proc.exitCode).toBe(0);
     return {
       qml: readFileSync(join(dir, "Glyph.qml"), "utf8"),
-      table: readFileSync(join(dir, "GlyphTable.js"), "utf8"),
+      table: readFileSync(join(dir, "GlyphTable.json"), "utf8"),
     };
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -27,10 +27,10 @@ function regenerate(): { qml: string; table: string } {
 }
 
 describe("icons alignment", () => {
-  test("checked-in Glyph.qml and GlyphTable.js are byte-equal to a fresh generator run", () => {
+  test("checked-in Glyph.qml and GlyphTable.json are byte-equal to a fresh generator run", () => {
     const fresh = regenerate();
     expect(readFileSync(join(root, "Steer/Glyph.qml"), "utf8")).toBe(fresh.qml);
-    expect(readFileSync(join(root, "Steer/GlyphTable.js"), "utf8")).toBe(fresh.table);
+    expect(readFileSync(join(root, "Steer/GlyphTable.json"), "utf8")).toBe(fresh.table);
   });
 
   test("every entry has a canonical box and parseable non-empty geometry", () => {
@@ -61,24 +61,22 @@ describe("icons alignment", () => {
       "property color tint: Theme.mutedForeground",
       "property real size: 20",
       "Accessible.ignored: true",
-      'import "GlyphTable.js" as GlyphTable',
-      "GlyphTable.glyphs[root.name]",
+      "GlyphTable.entry(root.name)",
       "onPaint:",
       "ctx.scale(width / box, height / box)",
       "ctx.lineWidth = 1.5 * box / 20",
     ]) {
       expect(qml.includes(fragment), `missing ${fragment}`).toBe(true);
     }
-    // The table is a stateless shared library, not a per-instance binding.
+    expect(qml.includes('import "GlyphTable.js"')).toBe(false);
+    // The table is a shared C++ singleton resource, not a per-instance binding.
     expect(qml.includes("readonly property var glyphs")).toBe(false);
   });
 
-  test("GlyphTable.js is a shared library holding every registered name and alias", () => {
-    const table = readFileSync(join(root, "Steer/GlyphTable.js"), "utf8");
-    expect(table.startsWith(".pragma library")).toBe(true);
-    expect(table.includes("const glyphs = ({")).toBe(true);
+  test("GlyphTable.json holds every registered name and alias", () => {
+    const table = JSON.parse(readFileSync(join(root, "Steer/GlyphTable.json"), "utf8"));
     for (const name of [...Object.keys(registry), ...Object.keys(aliases)]) {
-      expect(table.includes(`"${name}": {`), `missing glyph ${name}`).toBe(true);
+      expect(table[name], `missing glyph ${name}`).toBeDefined();
     }
   });
 });

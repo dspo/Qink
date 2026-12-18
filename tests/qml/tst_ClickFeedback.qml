@@ -165,7 +165,7 @@ Item {
             })[0]
             verify(light !== null && light !== undefined)
             const face = root.findAll(light, function(o) {
-                return o.radius === 6
+                return o.radius === 6 || o.radius === Theme.radiusFull
             })[0]
             verify(face !== null && face !== undefined)
             // hover 揭示的符号 Canvas 绝对居中、不占布局槽：灯尺寸 hover 前后恒等

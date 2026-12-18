@@ -71,6 +71,53 @@ int main(int argc, char *argv[]) {
         check(model.count() == 0, "model clear");
     }
 
+    // ---- user message rail 快照 ----
+    {
+        TranscriptRowModel model;
+        TranscriptStore railStore;
+        feed(railStore, model,
+             QVariantMap{{QStringLiteral("type"), QStringLiteral("user")},
+                         {QStringLiteral("id"), QStringLiteral("u1")},
+                         {QStringLiteral("text"), QStringLiteral("第一问")}});
+        feed(railStore, model,
+             QVariantMap{{QStringLiteral("type"), QStringLiteral("message_start")},
+                         {QStringLiteral("id"), QStringLiteral("a1")}});
+        feed(railStore, model,
+             QVariantMap{{QStringLiteral("type"), QStringLiteral("message_update")},
+                         {QStringLiteral("delta"), QStringLiteral("回答一")}});
+        feed(railStore, model,
+             QVariantMap{{QStringLiteral("type"), QStringLiteral("message_end")}});
+        feed(railStore, model,
+             QVariantMap{{QStringLiteral("type"), QStringLiteral("user")},
+                         {QStringLiteral("id"), QStringLiteral("u2")},
+                         {QStringLiteral("text"), QStringLiteral("第二问")}});
+        feed(railStore, model,
+             QVariantMap{{QStringLiteral("type"), QStringLiteral("message_start")},
+                         {QStringLiteral("id"), QStringLiteral("a2")}});
+        feed(railStore, model,
+             QVariantMap{{QStringLiteral("type"), QStringLiteral("message_update")},
+                         {QStringLiteral("delta"), QStringLiteral("流式中")}});
+        const QVariantList rail = model.railItems();
+        check(rail.size() == 2 &&
+                  rail.at(0).toMap().value(QStringLiteral("userText")).toString() ==
+                      QStringLiteral("第一问") &&
+                  rail.at(0).toMap().value(QStringLiteral("assistantText")).toString() ==
+                      QStringLiteral("回答一") &&
+                  !rail.at(0).toMap().value(QStringLiteral("running")).toBool() &&
+                  rail.at(1).toMap().value(QStringLiteral("running")).toBool() &&
+                  rail.at(1).toMap().value(QStringLiteral("assistantText")).toString() ==
+                      QStringLiteral("流式中"),
+              "railItems summarizes user turns and streaming flag");
+        const QVariantList shape = model.railStructure();
+        check(shape.size() == 2 &&
+                  shape.at(0).toMap().value(QStringLiteral("assistantReady")).toBool() &&
+                  !shape.at(0).toMap().value(QStringLiteral("running")).toBool() &&
+                  shape.at(1).toMap().value(QStringLiteral("running")).toBool() &&
+                  shape.at(1).toMap().value(QStringLiteral("assistantReady")).toBool() &&
+                  !shape.at(0).toMap().contains(QStringLiteral("assistantText")),
+              "railStructure exposes lightweight shape without preview text");
+    }
+
     // ---- 轮头、用户、流式消息、回放与工具 ----
     {
         TranscriptRowModel model;
@@ -221,6 +268,70 @@ int main(int argc, char *argv[]) {
                   todoMeta.isObject() &&
                   todoMeta.object().value(QStringLiteral("todos")).toArray().size() == 1,
               "tool_execution_end settles status/meta todos");
+
+        // 真实业务事件形状（agent.ts）：toolName / args / result.{output,details}
+        feed(store, model,
+             QVariantMap{
+                 {QStringLiteral("type"), QStringLiteral("tool_execution_start")},
+                 {QStringLiteral("toolCallId"), QStringLiteral("real-bash")},
+                 {QStringLiteral("toolName"), QStringLiteral("Bash")},
+                 {QStringLiteral("args"), QVariantMap{{QStringLiteral("command"),
+                                                       QStringLiteral("echo hi\necho second")}}}});
+        const int realBash = lastRow(model);
+        feed(store, model,
+             QVariantMap{{QStringLiteral("type"), QStringLiteral("tool_execution_end")},
+                         {QStringLiteral("toolCallId"), QStringLiteral("real-bash")},
+                         {QStringLiteral("toolName"), QStringLiteral("Bash")},
+                         {QStringLiteral("result"),
+                          QVariantMap{{QStringLiteral("output"), QStringLiteral("hi\n")}}},
+                         {QStringLiteral("isError"), false}});
+        check(model.get(realBash).value(QStringLiteral("toolName")).toString() ==
+                      QStringLiteral("Bash") &&
+                  model.get(realBash).value(QStringLiteral("toolKind")).toString() ==
+                      QStringLiteral("execute") &&
+                  model.get(realBash).value(QStringLiteral("text")).toString() ==
+                      QStringLiteral("echo hi") &&
+                  model.get(realBash).value(QStringLiteral("output")).toString() ==
+                      QStringLiteral("hi\n") &&
+                  model.get(realBash).value(QStringLiteral("toolStatus")).toString() ==
+                      QStringLiteral("completed"),
+              "real tool events map toolName/args/result");
+
+        QVariantMap todoArgs;
+        todoArgs.insert(
+            QStringLiteral("todos"),
+            QVariantList{QVariantMap{{QStringLiteral("content"), QStringLiteral("任务")},
+                                     {QStringLiteral("status"), QStringLiteral("pending")}}});
+        feed(store, model,
+             QVariantMap{{QStringLiteral("type"), QStringLiteral("tool_execution_start")},
+                         {QStringLiteral("toolCallId"), QStringLiteral("real-todo")},
+                         {QStringLiteral("toolName"), QStringLiteral("todo_write")},
+                         {QStringLiteral("args"), todoArgs}});
+        const int realTodo = lastRow(model);
+        QVariantMap todoDetails;
+        todoDetails.insert(
+            QStringLiteral("todos"),
+            QVariantList{QVariantMap{{QStringLiteral("content"), QStringLiteral("任务")},
+                                     {QStringLiteral("status"), QStringLiteral("pending")}}});
+        QVariantMap todoResult;
+        todoResult.insert(QStringLiteral("output"), QStringLiteral("updated todo list (1 items)"));
+        todoResult.insert(QStringLiteral("details"), todoDetails);
+        feed(store, model,
+             QVariantMap{{QStringLiteral("type"), QStringLiteral("tool_execution_end")},
+                         {QStringLiteral("toolCallId"), QStringLiteral("real-todo")},
+                         {QStringLiteral("toolName"), QStringLiteral("todo_write")},
+                         {QStringLiteral("result"), todoResult},
+                         {QStringLiteral("isError"), false}});
+        const QJsonDocument realTodoMeta =
+            parseDoc(model.get(realTodo).value(QStringLiteral("metaJson")).toString());
+        check(model.get(realTodo).value(QStringLiteral("toolKind")).toString() ==
+                      QStringLiteral("todo") &&
+                  model.get(realTodo)
+                      .value(QStringLiteral("text"))
+                      .toString()
+                      .contains(QStringLiteral("1 项待办")) &&
+                  realTodoMeta.object().value(QStringLiteral("todos")).toArray().size() == 1,
+              "real todo_write carries preview and details.todos");
 
         feed(store, model,
              QVariantMap{{QStringLiteral("type"), QStringLiteral("control_request")},
@@ -516,6 +627,43 @@ int main(int argc, char *argv[]) {
         check(model.roleNames().values().contains(QByteArrayLiteral("loginState")) &&
                   model.roleNames().values().contains(QByteArrayLiteral("loginError")),
               "row model exposes login roles");
+    }
+
+    // ---- 快照回放：无 turn_start 时 user 行落轮身份，后续行继承（retry/rewind 锚点）----
+    {
+        TranscriptRowModel model;
+        feed(store, model,
+             QVariantMap{{QStringLiteral("type"), QStringLiteral("message")},
+                         {QStringLiteral("rowSeq"), 0},
+                         {QStringLiteral("message"),
+                          QVariantMap{{QStringLiteral("role"), QStringLiteral("user")},
+                                      {QStringLiteral("content"), QStringLiteral("首问")}}}});
+        feed(store, model,
+             QVariantMap{{QStringLiteral("type"), QStringLiteral("message")},
+                         {QStringLiteral("rowSeq"), 1},
+                         {QStringLiteral("message"),
+                          QVariantMap{{QStringLiteral("role"), QStringLiteral("assistant")},
+                                      {QStringLiteral("content"), QStringLiteral("回答")}}}});
+        feed(store, model,
+             QVariantMap{{QStringLiteral("type"), QStringLiteral("message")},
+                         {QStringLiteral("rowSeq"), 2},
+                         {QStringLiteral("message"),
+                          QVariantMap{{QStringLiteral("role"), QStringLiteral("user")},
+                                      {QStringLiteral("content"), QStringLiteral("追问")}}}});
+        feed(store, model,
+             QVariantMap{{QStringLiteral("type"), QStringLiteral("message")},
+                         {QStringLiteral("rowSeq"), 3},
+                         {QStringLiteral("message"),
+                          QVariantMap{{QStringLiteral("role"), QStringLiteral("assistant")},
+                                      {QStringLiteral("content"), QStringLiteral("再答")}}}});
+        check(model.count() == 4 &&
+                  model.get(0).value(QStringLiteral("rowId")).toString() == QStringLiteral("u0") &&
+                  model.get(0).value(QStringLiteral("turnId")).toString() == QStringLiteral("u0") &&
+                  model.get(1).value(QStringLiteral("turnId")).toString() == QStringLiteral("u0") &&
+                  model.get(2).value(QStringLiteral("rowId")).toString() == QStringLiteral("u2") &&
+                  model.get(2).value(QStringLiteral("turnId")).toString() == QStringLiteral("u2") &&
+                  model.get(3).value(QStringLiteral("turnId")).toString() == QStringLiteral("u2"),
+              "snapshot replay tags user rowId as turn identity and inherits downstream");
     }
 
     // ---- 坏载荷/未知事件幂等 ----

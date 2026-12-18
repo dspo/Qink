@@ -68,7 +68,8 @@ Rectangle {
             Text {
                 text: "❝"
                 color: Theme.primary
-                font.pixelSize: Theme.uiSm
+                font.family: ThinkTokens.sans
+                font.pixelSize: ThinkTokens.smSize
                 anchors.top: parent.top
                 anchors.topMargin: 1 // tuned: optical quote-mark alignment
             }
@@ -76,7 +77,8 @@ Rectangle {
                 width: parent.width - 40
                 text: root.quoteText
                 color: Theme.foreground
-                font.pixelSize: Theme.uiSm
+                font.family: ThinkTokens.sans
+                font.pixelSize: ThinkTokens.smSize
                 wrapMode: Text.Wrap
                 maximumLineCount: 3
                 elide: Text.ElideRight
@@ -94,7 +96,8 @@ Rectangle {
             placeholderText: qsTr("写批注（可留空，随引用一起发送）")
             placeholderTextColor: Theme.faint
             color: Theme.foreground
-            font.pixelSize: Theme.uiSm
+            font.family: ThinkTokens.sans
+            font.pixelSize: ThinkTokens.smSize
             wrapMode: TextEdit.Wrap
             selectByMouse: true
             topPadding: 6

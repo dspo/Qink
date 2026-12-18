@@ -3,7 +3,6 @@
 #include <QtQml/qqmlregistration.h>
 
 #include <QHash>
-#include <QJSValue>
 #include <QObject>
 #include <QString>
 #include <QVariantMap>
@@ -21,10 +20,9 @@ public:
     static QObject *create(QQmlEngine *qmlEngine, QJSEngine *jsEngine);
     explicit GlyphTable(QObject *parent = nullptr);
 
-    Q_INVOKABLE QJSValue entry(const QString &name) const;
+    Q_INVOKABLE QVariantMap entry(const QString &name) const;
 
 private:
     void load();
-    QJSEngine *m_engine = nullptr;
     QHash<QString, QVariantMap> m_glyphs;
 };

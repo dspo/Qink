@@ -143,8 +143,9 @@ Rectangle {
             Text {
                 text: qsTr("当前对话上下文")
                 color: Theme.foreground
-                font.pixelSize: Theme.uiLg
-                font.weight: Theme.weightSemibold
+                font.family: ThinkTokens.sans
+                font.pixelSize: ThinkTokens.uiSize
+                font.weight: ThinkTokens.semibold
                 textFormat: Text.PlainText
             }
             Text {
@@ -152,7 +153,8 @@ Rectangle {
                 width: parent.width
                 text: root.contextLine
                 color: root.hasContextUsage ? Theme.foreground : Theme.mutedForeground
-                font.pixelSize: Theme.uiBase
+                font.family: ThinkTokens.sans
+                font.pixelSize: ThinkTokens.uiSize
                 textFormat: Text.PlainText
                 wrapMode: Text.WordWrap
             }
@@ -162,7 +164,8 @@ Rectangle {
                 visible: root.contextModelName !== ""
                 text: qsTr("模型：%1").arg(root.contextModelName)
                 color: Theme.mutedForeground
-                font.pixelSize: Theme.uiXs
+                font.family: ThinkTokens.sans
+                font.pixelSize: ThinkTokens.xsSize
                 textFormat: Text.PlainText
                 elide: Text.ElideRight
             }
@@ -189,12 +192,16 @@ Rectangle {
                     width: parent.width - refreshBtn.width - Theme.space3
                     text: qsTr("OpenCode Go 限额")
                     color: Theme.foreground
-                    font.pixelSize: Theme.uiLg
-                    font.weight: Theme.weightSemibold
+                    font.family: ThinkTokens.sans
+                    font.pixelSize: ThinkTokens.uiSize
+                    font.weight: ThinkTokens.semibold
                     textFormat: Text.PlainText
                     anchors.verticalCenter: parent.verticalCenter
                 }
                 ActionButton {
+                    labelFontFamily: ThinkTokens.sans
+                    labelFontSize: ThinkTokens.smSize
+                    labelFontWeight: ThinkTokens.medium
                     id: refreshBtn
                     objectName: "usageRefreshButton"
                     label: qsTr("刷新")
@@ -227,7 +234,8 @@ Rectangle {
                                     - Theme.space4
                                 text: goRow.modelData.label
                                 color: Theme.mutedForeground
-                                font.pixelSize: Theme.uiSm
+                                font.family: ThinkTokens.sans
+                                font.pixelSize: ThinkTokens.smSize
                                 textFormat: Text.PlainText
                                 anchors.verticalCenter: parent.verticalCenter
                             }
@@ -237,8 +245,9 @@ Rectangle {
                                 visible: goRow.modelData.limited
                                 text: goRow.modelData.statusText
                                 color: Theme.destructive
-                                font.pixelSize: Theme.uiXs
-                                font.weight: Theme.weightSemibold
+                                font.family: ThinkTokens.sans
+                                font.pixelSize: ThinkTokens.xsSize
+                                font.weight: ThinkTokens.semibold
                                 textFormat: Text.PlainText
                                 anchors.verticalCenter: parent.verticalCenter
                             }
@@ -248,8 +257,9 @@ Rectangle {
                                 text: goRow.modelData.percent < 0
                                     ? "—" : Math.round(goRow.modelData.percent) + "%"
                                 color: goRow.modelData.limited ? Theme.destructive : Theme.foreground
-                                font.pixelSize: Theme.uiSm
-                                font.weight: Theme.weightSemibold
+                                font.family: ThinkTokens.sans
+                                font.pixelSize: ThinkTokens.smSize
+                                font.weight: ThinkTokens.semibold
                                 textFormat: Text.PlainText
                                 anchors.verticalCenter: parent.verticalCenter
                             }
@@ -273,7 +283,8 @@ Rectangle {
                             width: parent.width
                             text: goRow.modelData.resetText
                             color: Theme.faint
-                            font.pixelSize: Theme.ui2xs
+                            font.family: ThinkTokens.sans
+                            font.pixelSize: ThinkTokens.xxsSize
                             textFormat: Text.PlainText
                         }
                     }
@@ -287,7 +298,8 @@ Rectangle {
                 text: root.goMessage
                 color: root.goUsageError !== "" && root.goUsageError !== "no_credential"
                     ? Theme.destructive : Theme.mutedForeground
-                font.pixelSize: Theme.uiSm
+                font.family: ThinkTokens.sans
+                font.pixelSize: ThinkTokens.smSize
                 textFormat: Text.PlainText
                 wrapMode: Text.WordWrap
             }

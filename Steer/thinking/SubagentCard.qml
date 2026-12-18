@@ -54,8 +54,11 @@ Rectangle {
                 ? qsTr("子代理转录 · 配对 task %1 · %2 步").arg(root.pairLabel).arg(root.steps.length)
                 : qsTr("子代理转录 · %1 步").arg(root.steps.length)
             color: Theme.mutedForeground
-            font.pixelSize: Theme.uiXs
-            font.weight: Theme.weightSemibold
+            font.family: ThinkTokens.sans
+            font.pixelSize: ThinkTokens.xsSize
+            font.weight: ThinkTokens.semibold
+            lineHeightMode: Text.FixedHeight
+            lineHeight: ThinkTokens.xsLeading
             elide: Text.ElideRight
         }
 
@@ -77,11 +80,15 @@ Rectangle {
                         text: stepRow.isFinal ? "◇" : "T" + (stepRow.modelData.turn || "?")
                         color: root._stepColor(stepRow.isFinal)
                         font {
-                            pixelSize: Theme.ui2xs
+                            family: ThinkTokens.mono
+                            pixelSize: ThinkTokens.xxsSize
+                            weight: ThinkTokens.regular
                             bold: stepRow.isFinal
                             // I-207：ASCII 徽标（T3）跳过复杂整形
                             preferShaping: false
                         }
+                        lineHeightMode: Text.FixedHeight
+                        lineHeight: ThinkTokens.xxsLeading
                     }
                     Text {
                         text: stepRow.isFinal
@@ -90,7 +97,10 @@ Rectangle {
                                 ? (stepRow.modelData.tools || []).join(", ")
                                 : qsTr("（无工具）")
                         color: Theme.faint
-                        font.pixelSize: Theme.ui2xs
+                        font.family: ThinkTokens.sans
+                        font.pixelSize: ThinkTokens.xxsSize
+                        lineHeightMode: Text.FixedHeight
+                        lineHeight: ThinkTokens.xxsLeading
                     }
                 }
                 Text {
@@ -99,7 +109,11 @@ Rectangle {
                     text: String(stepRow.modelData.text || "")
                     visible: text !== ""
                     color: root._stepColor(stepRow.isFinal)
-                    font.pixelSize: Theme.uiSm
+                    font.family: ThinkTokens.sans
+                    font.pixelSize: ThinkTokens.smSize
+                    font.weight: ThinkTokens.regular
+                    lineHeightMode: Text.FixedHeight
+                    lineHeight: ThinkTokens.smLeading
                     textFormat: Text.PlainText
                     wrapMode: Text.WordWrap
                 }
@@ -112,7 +126,10 @@ Rectangle {
             text: qsTr("子会话不落盘：实时下钻看进度，回放快照无转录数据")
             visible: root.steps.length === 0
             color: Theme.faint
-            font.pixelSize: Theme.uiXs
+            font.family: ThinkTokens.sans
+            font.pixelSize: ThinkTokens.xsSize
+            lineHeightMode: Text.FixedHeight
+            lineHeight: ThinkTokens.xsLeading
             wrapMode: Text.WordWrap
         }
     }

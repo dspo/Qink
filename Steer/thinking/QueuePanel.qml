@@ -145,21 +145,24 @@ Rectangle {
         Text {
             id: chipMeasure
             visible: false
-            font.pixelSize: Theme.ui2xs
+            font.family: ThinkTokens.sans
+            font.pixelSize: ThinkTokens.xxsSize
         }
         // 「+N」尾款量宽件（固定文本，预算不回读真实 +N 标签——绑定环断口）
         Text {
             id: plusMeasure
             visible: false
             text: "+999"
-            font.pixelSize: Theme.ui2xs
+            font.family: ThinkTokens.sans
+            font.pixelSize: ThinkTokens.xxsSize
         }
         // ⇥ glyph 量宽件（I-3：与可见面同字体同字号，预算实测不写魔数）
         Text {
             id: glyphMeasure
             visible: false
             text: "⇥"
-            font.pixelSize: Theme.uiSm
+            font.family: ThinkTokens.sans
+            font.pixelSize: ThinkTokens.smSize
         }
 
         Row {
@@ -175,14 +178,16 @@ Rectangle {
             Text {
                 text: "⇥"
                 color: Theme.primary
-                font.pixelSize: Theme.uiSm
+                font.family: ThinkTokens.sans
+                font.pixelSize: ThinkTokens.smSize
                 anchors.verticalCenter: parent.verticalCenter
             }
             Text {
                 id: collapsedCountLabel
                 text: qsTr("待发 %1").arg(root.items.length)
                 color: Theme.mutedForeground
-                font.pixelSize: Theme.uiXs
+                font.family: ThinkTokens.sans
+                font.pixelSize: ThinkTokens.xsSize
                 textFormat: Text.PlainText
                 anchors.verticalCenter: parent.verticalCenter
             }
@@ -212,7 +217,8 @@ Rectangle {
                         anchors.centerIn: parent
                         text: root._chipLabel(chip.modelData)
                         color: root._modeColor(chip.mode)
-                        font.pixelSize: Theme.ui2xs
+                        font.family: ThinkTokens.sans
+                        font.pixelSize: ThinkTokens.xxsSize
                         textFormat: Text.PlainText
                         // 宽帽 160 内 elide（chips 流式排布不挤爆面板）
                         width: Math.min(implicitWidth, 160)
@@ -233,7 +239,8 @@ Rectangle {
                 visible: root.items.length > root.maxChips
                 text: qsTr("+%1").arg(root.items.length - root.maxChips)
                 color: Theme.mutedForeground
-                font.pixelSize: Theme.ui2xs
+                font.family: ThinkTokens.sans
+                font.pixelSize: ThinkTokens.xxsSize
                 textFormat: Text.PlainText
                 anchors.verticalCenter: parent.verticalCenter
             }
@@ -279,7 +286,8 @@ Rectangle {
                 Text {
                     text: "⇥"
                     color: Theme.primary
-                    font.pixelSize: Theme.uiSm
+                    font.family: ThinkTokens.sans
+                    font.pixelSize: ThinkTokens.smSize
                     anchors.verticalCenter: parent.verticalCenter
                 }
                 Text {
@@ -287,8 +295,9 @@ Rectangle {
                         .arg(root.items.length).arg(root.steerCount)
                         .arg(root.items.length - root.steerCount)
                     color: Theme.mutedForeground
-                    font.pixelSize: Theme.uiXs
-                    font.weight: Theme.weightSemibold
+                    font.family: ThinkTokens.sans
+                    font.pixelSize: ThinkTokens.xsSize
+                    font.weight: ThinkTokens.semibold
                     anchors.verticalCenter: parent.verticalCenter
                 }
                 Glyph {
@@ -348,7 +357,8 @@ Rectangle {
                     Text {
                         text: String(queueRow.index + 1)
                         color: Theme.faint
-                        font.pixelSize: Theme.uiXs
+                        font.family: ThinkTokens.sans
+                        font.pixelSize: ThinkTokens.xsSize
                         anchors.verticalCenter: parent.verticalCenter
                     }
                     Rectangle {
@@ -373,7 +383,8 @@ Rectangle {
                                 id: modeLabel
                                 text: root._modeLabel(queueRow.mode)
                                 color: root._modeColor(queueRow.mode)
-                                font.pixelSize: Theme.ui2xs
+                                font.family: ThinkTokens.sans
+                                font.pixelSize: ThinkTokens.xxsSize
                             }
                             Glyph {
                                 name: "caret-down"
@@ -394,7 +405,8 @@ Rectangle {
                         height: implicitHeight
                         text: String(queueRow.modelData.text || "")
                         color: Theme.foreground
-                        font.pixelSize: Theme.uiSm
+                        font.family: ThinkTokens.sans
+                        font.pixelSize: ThinkTokens.smSize
                         textFormat: Text.PlainText
                         wrapMode: Text.Wrap
                         anchors.verticalCenter: parent.verticalCenter
@@ -469,7 +481,8 @@ Rectangle {
                         width: parent.width
                         height: Math.min(96, implicitHeight + 10)
                         wrapMode: TextArea.Wrap
-                        font.pixelSize: Theme.uiSm
+                        font.family: ThinkTokens.sans
+                        font.pixelSize: ThinkTokens.smSize
                         color: Theme.foreground
                         text: String(queueRow.modelData.text || "")
                         activeFocusOnTab: true
@@ -489,6 +502,9 @@ Rectangle {
                         spacing: Theme.space4
 
                         ActionButton {
+                            labelFontFamily: ThinkTokens.sans
+                            labelFontSize: ThinkTokens.smSize
+                            labelFontWeight: ThinkTokens.medium
                             objectName: "queueSaveBtn"
                             label: qsTr("保存")
                             primary: true
@@ -499,6 +515,9 @@ Rectangle {
                             }
                         }
                         ActionButton {
+                            labelFontFamily: ThinkTokens.sans
+                            labelFontSize: ThinkTokens.smSize
+                            labelFontWeight: ThinkTokens.medium
                             label: qsTr("取消")
                             onActivated: root.editingId = ""
                         }

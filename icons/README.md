@@ -19,6 +19,8 @@
   more、sidebar、sort、caret-down、caret-right、chevron-left、chevron-right、
   pulse、pi、check、plus、minus（diff 保留 QML 加减线几何）。
 - gear：lucide「settings」原样（24 盒，见下方许可台账）。
+- 工具种类图标（thinking 工具卡专用，lucide 原样 24 盒）：bot、file-text、
+  file-diff、file-pen、list-checks、wrench（ISC，见下方许可台账）。
 - meerkat-thinking：品牌狐獴「思考中」（24 盒，path d 原样取自
   `resources/brand/mascot/meerkat-thinking.svg`，QML 侧终端占位消费；
   SVG 的 currentColor 在 Image 下被 Qt SVG 兜底成黑，故经 Glyph 取主题色）。
@@ -41,7 +43,7 @@ SVG path d → Canvas 调用序列：M/m L/l H/h V/v C/c S/s Q/q T/t A/a Z/z、
 
 | 来源 | 许可 | 用途 |
 |---|---|---|
-| lucide「settings」图标几何（gear entry，24 盒 path 原样） | ISC | 唯一第三方几何；其余全部自绘 |
+| lucide「settings」+ 工具种类图标几何（gear / bot / file-text / file-diff / file-pen / list-checks / wrench，24 盒 path 原样） | ISC | 第三方几何；其余全部自绘 |
 | react（peer） | MIT | 组件运行时（宿主供给） |
 | typescript / @types/bun / @types/react（dev） | MIT / MIT / MIT | 工具链 |
 
