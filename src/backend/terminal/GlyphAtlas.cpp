@@ -109,6 +109,8 @@ bool GlyphAtlas::growToFit(int neededHeight) {
     p.drawImage(0, 0, m_image);
     p.end();
     m_image = grown;
+    // 已归一化 UV 的分母 atlasSize 变了：旧帧/行缓存实例的 v 必须整体作废。
+    ++m_epoch;
     markDirty(QRect(QPoint(0, 0), size));
     return true;
 }
@@ -148,7 +150,6 @@ void GlyphAtlas::warmCommonGlyphs() {
         int nextCol = 0;
         int nextRow = 0;
         quint64 useCounter = 1;
-        quint64 evictions = 0;
     };
     static QHash<QString, WarmData> s_warmCache;
     const QString cacheKey = QStringLiteral("%1|%2|%3x%4")
@@ -166,7 +167,6 @@ void GlyphAtlas::warmCommonGlyphs() {
             m_nextCol = seed.nextCol;
             m_nextRow = seed.nextRow;
             m_useCounter = seed.useCounter;
-            m_evictions = seed.evictions;
             ++m_version;
             m_dirty.clear();
             clearAsciiCache();
@@ -190,7 +190,6 @@ void GlyphAtlas::warmCommonGlyphs() {
     seed.nextCol = m_nextCol;
     seed.nextRow = m_nextRow;
     seed.useCounter = m_useCounter;
-    seed.evictions = m_evictions;
     if (s_warmCache.size() >= 8) s_warmCache.clear();
     s_warmCache.insert(cacheKey, std::move(seed));
 }
@@ -268,7 +267,7 @@ GlyphAtlas::Rect GlyphAtlas::rasterize(const GlyphKey &key) {
             if (index < 0) return blankRect();  // 空表 + 扩不动：防御（理论不可达）
             m_entries.remove(m_slots[index].key);
             clearAsciiCache();
-            ++m_evictions;
+            ++m_epoch;
             ++m_stats.evictions;
             rect = Rect{m_slots[index].rect.x, m_slots[index].rect.y, slotW, slotH};
             if (rect.x + rect.w > m_image.width())

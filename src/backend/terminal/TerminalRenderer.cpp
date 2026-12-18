@@ -560,7 +560,7 @@ bool drawCellArt(uint32_t cp, qreal x, qreal y, qreal w, qreal h, const QColor &
 
 }  // namespace
 
-static bool buildTerminalFrameImpl(const TerminalSnapshot &snap, GlyphAtlas *atlas,
+static bool buildTerminalFramePass(const TerminalSnapshot &snap, GlyphAtlas *atlas,
                                    TerminalFrameData *out, const TerminalFrameOptions &options,
                                    TerminalRowCache *rowCache, uint64_t snapshotGeneration) {
     assertGuiThread();
@@ -1066,6 +1066,35 @@ static bool buildTerminalFrameImpl(const TerminalSnapshot &snap, GlyphAtlas *atl
             appendRect(&out->overlayBgInstances, caretX, caretY, 1.0, ch, out->cursorColor);
     }
     return true;
+}
+
+// 建帧期间若 atlas 扩容或 LRU 逐出，已写入实例的归一化 UV 立即失效
+//（v = y/atlasH 的分母变了，或槽位像素已被复用）；行缓存里刚存的旧 UV
+// 也一样。清行缓存并用新的 atlas 几何整帧重试，保证输出帧与当帧 atlas
+// 位图同代。至多 4 次覆盖 512→4096 的连续扩容。
+static bool buildTerminalFrameImpl(const TerminalSnapshot &snap, GlyphAtlas *atlas,
+                                   TerminalFrameData *out, const TerminalFrameOptions &options,
+                                   TerminalRowCache *rowCache, uint64_t snapshotGeneration) {
+    assertGuiThread();
+    if (!atlas || !out || atlas->cellWidth() <= 0 || atlas->cellHeight() <= 0) return false;
+    constexpr int kMaxAttempts = 4;
+    for (int attempt = 0; attempt < kMaxAttempts; ++attempt) {
+        const quint64 epochBefore = atlas->epoch();
+        const QSize sizeBefore = atlas->atlasSize();
+        TerminalFrameData candidate;
+        if (!buildTerminalFramePass(snap, atlas, &candidate, options, rowCache,
+                                    snapshotGeneration)) {
+            *out = TerminalFrameData();
+            return false;
+        }
+        const bool stable = atlas->epoch() == epochBefore && atlas->atlasSize() == sizeBefore;
+        if (stable || attempt + 1 == kMaxAttempts) {
+            *out = std::move(candidate);
+            return true;
+        }
+        if (rowCache) rowCache->clear();
+    }
+    return false;
 }
 
 bool buildTerminalFrame(const TerminalSnapshot &snap, GlyphAtlas *atlas, TerminalFrameData *out,

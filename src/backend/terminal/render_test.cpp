@@ -2243,6 +2243,114 @@ void runPixelTests(GlyphAtlas *atlas, const QString &cwd, int requestedDpr) {
     stageRunning = nullptr;  // 全部阶段跑完：守卫只拆除、不留 SKIP
 }
 
+std::shared_ptr<TerminalRow> makeSyntheticGlyphRow(uint64_t idLo,
+                                                   const std::vector<uint32_t> &codepoints) {
+    auto row = std::make_shared<TerminalRow>();
+    row->id = RowId{idLo, 0xfeed};
+    row->ascii_1to1 = false;
+    uint64_t hash = 0xcbf29ce484222325ull;
+    for (uint32_t cp : codepoints) {
+        const bool wide = cp >= 0x2E80;
+        RenderedCell cell;
+        cell.grapheme = Grapheme{cp};
+        cell.width = wide ? 2 : 1;
+        cell.fg = {0xd4, 0xd4, 0xd4};
+        if (wide) cell.flags.set(CellFlags::Wide);
+        row->cells.push_back(cell);
+        if (wide) {
+            RenderedCell tail;
+            tail.flags.set(CellFlags::WideSpacerTail);
+            row->cells.push_back(tail);
+        }
+        hash = (hash ^ static_cast<uint64_t>(cp)) * 1099511628211ull;
+    }
+    row->content_hash = hash;
+    return row;
+}
+
+TerminalSnapshot makeSyntheticSnap(uint16_t cols, uint16_t rows) {
+    TerminalSnapshot snap;
+    snap.cols = cols;
+    snap.rows = rows;
+    snap.fg = {0xd4, 0xd4, 0xd4};
+    snap.bg = {0x19, 0x15, 0x15};
+    snap.cursor_color = {0xd4, 0xd4, 0xd4};
+    snap.cursor.visible = false;
+    return snap;
+}
+
+// 图集扩容（高度翻倍）会改变归一化 UV 的分母；行缓存与在建帧都不得沿用
+// 旧 UV。回归两条路径：跨帧扩容后的缓存命中 + 建帧中途扩容的当帧重试。
+void runAtlasGrowthUvTest() {
+    {
+        GlyphAtlas atlas;
+        atlas.configure(TerminalFont::create(32.0), 1.0);
+        TerminalSnapshot snap = makeSyntheticSnap(24, 2);
+        snap.screen_rows = {
+            makeSyntheticGlyphRow(1, std::vector<uint32_t>(24, 0x2500)),
+            makeSyntheticGlyphRow(2, std::vector<uint32_t>{'H', 'E', 'L', 'L', 'O'}),
+        };
+        TerminalRowCache cache;
+        TerminalFrameData first;
+        const bool firstOk = buildTerminalFrame(snap, &atlas, &first, {}, &cache, 1);
+        const QSize initialSize = atlas.atlasSize();
+        const quint64 initialEpoch = atlas.epoch();
+        const auto st1 = cache.stats();
+        check(firstOk && st1.rebuilds >= 2, "AtlasGrowth：基线行缓存帧构建");
+
+        int next = 0;
+        while (atlas.atlasSize() == initialSize && next < 2000) {
+            atlas.glyph(QString(QChar(static_cast<char16_t>(0x4E00 + next))), false, false, true);
+            ++next;
+        }
+        check(atlas.atlasSize().height() > initialSize.height(),
+              "AtlasGrowth：手动填充触发图集扩容夹具",
+              QStringLiteral("%1x%2 -> %3x%4")
+                  .arg(initialSize.width())
+                  .arg(initialSize.height())
+                  .arg(atlas.atlasSize().width())
+                  .arg(atlas.atlasSize().height()));
+        check(atlas.epoch() != initialEpoch, "AtlasGrowth：扩容递增布局代数（旧 UV 失效）");
+
+        TerminalFrameData cached;
+        TerminalFrameData fresh;
+        const bool cachedOk = buildTerminalFrame(snap, &atlas, &cached, {}, &cache, 2);
+        const bool freshOk = buildTerminalFrame(snap, &atlas, &fresh, {});
+        check(cachedOk && freshOk && frameEqual(cached, fresh),
+              "AtlasGrowth：扩容后 RowCache 复用帧与全量帧逐实例一致（UV 分母更新）");
+        const auto st2 = cache.stats();
+        check(st2.tier1 == 0 && st2.misses >= 2 && st2.rebuilds == st2.misses,
+              "AtlasGrowth：扩容后行缓存整体失效并重建");
+    }
+    {
+        GlyphAtlas atlas;
+        atlas.configure(TerminalFont::create(32.0), 1.0);
+        TerminalSnapshot snap = makeSyntheticSnap(40, 12);
+        for (int r = 0; r < 12; ++r) {
+            std::vector<uint32_t> cps;
+            cps.reserve(20);
+            for (int c = 0; c < 20; ++c) cps.push_back(0x4E00u + static_cast<uint32_t>(r * 20 + c));
+            snap.screen_rows.push_back(makeSyntheticGlyphRow(static_cast<uint64_t>(r) + 1, cps));
+        }
+        TerminalRowCache cache;
+        TerminalFrameData built;
+        TerminalFrameData fresh;
+        const QSize before = atlas.atlasSize();
+        const bool builtOk = buildTerminalFrame(snap, &atlas, &built, {}, &cache, 3);
+        check(builtOk, "AtlasGrowth：建帧中途扩容场景帧构建成功");
+        check(atlas.atlasSize().height() > before.height(),
+              "AtlasGrowth：建帧中途触发图集扩容夹具命中",
+              QStringLiteral("%1x%2 -> %3x%4")
+                  .arg(before.width())
+                  .arg(before.height())
+                  .arg(atlas.atlasSize().width())
+                  .arg(atlas.atlasSize().height()));
+        const bool freshOk = buildTerminalFrame(snap, &atlas, &fresh, {});
+        check(freshOk && frameEqual(built, fresh),
+              "AtlasGrowth：中途扩容重试帧与最终 atlas 全量帧逐实例一致");
+    }
+}
+
 void runRowCacheFrameTest(GlyphAtlas *atlas, const QString &cwd) {
     Q_UNUSED(cwd);
     auto *stream = TerminalSession::spawnStream({}, {}, [] {});
@@ -2919,6 +3027,7 @@ int main(int argc, char **argv) {
     runClipboardShortcutTests();
     runCursorQuadsTests();
     runFrameLogicTests(&atlas, cwd);
+    runAtlasGrowthUvTest();
     runRowCacheFrameTest(&atlas, cwd);
     runInputMethodItemTests();
     runClipboardShortcutIntegration(cwd);

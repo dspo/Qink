@@ -94,9 +94,10 @@ public:
     // 内容代数：任何像素变动 +1（含 configure 重置）。消费者记上次见到的值，
     // 不一致即调 takeDirtyRegions()。
     quint64 version() const { return m_version; }
-    // 配置/槽位复用代数：configure（字体/字号/DPR 变）或 LRU 复用旧槽位
-    // 时递增；行缓存 RowStyleSig 用（旧 UV 会失效）。
-    quint64 epoch() const { return m_epoch + m_evictions; }
+    // 布局代数：configure（字体/字号/DPR 变）、图集扩容（归一化 UV 的
+    // 分母 atlasSize 变化）或 LRU 复用旧槽位时递增；行缓存 RowStyleSig 用
+    // （旧 UV 会失效）。
+    quint64 epoch() const { return m_epoch; }
 
     // 拷走自上次调用以来的全部脏区（子图拷贝发生在调用线程=GUI 线程）。
     // 脏区数量超上限时合并为整图矩形，防 uploads 数组无限膨胀。
@@ -161,8 +162,7 @@ private:
     int m_nextCol = 0;         // 行游标：下一个新槽位的列（像素）
     int m_nextRow = 0;         // 行游标：下一个新槽位的行
     quint64 m_version = 1;     // 任何像素变动 +1（消费者按代数取增量）
-    quint64 m_epoch = 0;       // configure 代数（字体/字号/DPR 重配）
-    quint64 m_evictions = 0;   // LRU 槽位复用代数（旧引用 UV 失效）
+    quint64 m_epoch = 0;       // 布局代数（重配/扩容/槽位复用，旧引用 UV 失效）
     quint64 m_useCounter = 1;
     QList<QRect> m_dirty;
     bool m_configured = false;
