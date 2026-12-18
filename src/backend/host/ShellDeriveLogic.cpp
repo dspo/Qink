@@ -387,3 +387,72 @@ QVariantMap ShellDeriveLogic::reconcileAttention(const QVariant &entries,
     return QVariantMap{{QStringLiteral("dropSheets"), dropSheets},
                        {QStringLiteral("dropAddresses"), dropAddresses}};
 }
+
+QString ShellDeriveLogic::sheetIdForEvent(const QVariant &ev,
+                                          const QVariant &channelSourceMap) const {
+    const QVariantMap event = mapOf(ev);
+    if (event.contains(QStringLiteral("sheetId"))) {
+        const QVariant raw = event.value(QStringLiteral("sheetId"));
+        if (raw.isValid()) {
+            const QString sid = raw.isNull() ? QStringLiteral("null") : raw.toString();
+            if (!sid.isEmpty()) return sid;
+        }
+    }
+    const QString address = event.contains(QStringLiteral("address"))
+                                ? (event.value(QStringLiteral("address")).isNull()
+                                       ? QStringLiteral("null")
+                                       : event.value(QStringLiteral("address")).toString())
+                                : QString();
+    if (address.isEmpty()) return {};
+    const QVariantMap channels = mapOf(channelSourceMap);
+    if (!channels.contains(address)) return {};
+    return mapOf(channels.value(address)).value(QStringLiteral("sheetId")).toString();
+}
+
+QVariantMap ShellDeriveLogic::queueNoticeMap(const QVariant &pending, const QString &sheetId,
+                                             const QString &name, const QVariant &data) const {
+    QVariantMap next = mapOf(pending);
+    QVariantList queued = listOf(next.value(sheetId));
+    queued.append(
+        QVariantMap{{QStringLiteral("name"), name}, {QStringLiteral("data"), normalized(data)}});
+    next.insert(sheetId, queued);
+    return next;
+}
+
+QVariantMap ShellDeriveLogic::takeNotices(const QVariant &pending, const QString &sheetId) const {
+    const QVariantMap current = mapOf(pending);
+    if (!current.contains(sheetId) || !current.value(sheetId).isValid())
+        return QVariantMap{{QStringLiteral("has"), false}};
+    const QVariantList queued = listOf(current.value(sheetId));
+    QVariantMap next = current;
+    next.remove(sheetId);
+    return QVariantMap{{QStringLiteral("has"), true},
+                       {QStringLiteral("queued"), queued},
+                       {QStringLiteral("next"), next}};
+}
+
+QVariantMap ShellDeriveLogic::locateSheetTab(const QVariant &layout, const QString &sheetId) const {
+    const auto visit = [&](const auto &self, const QVariantMap &node) -> QVariantMap {
+        if (node.isEmpty()) return {};
+        if (node.value(QStringLiteral("type")).toString() == QLatin1String("tabs")) {
+            const QVariantList sheets = listOf(node.value(QStringLiteral("sheets")));
+            for (qsizetype i = 0; i < sheets.size(); ++i) {
+                if (sheets.at(i).toString() == sheetId) {
+                    return QVariantMap{
+                        {QStringLiteral("found"), true},
+                        {QStringLiteral("nid"), node.value(QStringLiteral("nid")).toString()},
+                        {QStringLiteral("index"), static_cast<int>(i)}};
+                }
+            }
+            return {};
+        }
+        for (const QVariant &child : listOf(node.value(QStringLiteral("children")))) {
+            const QVariantMap hit = self(self, mapOf(child));
+            if (!hit.isEmpty()) return hit;
+        }
+        return {};
+    };
+    QVariantMap hit = visit(visit, mapOf(layout));
+    if (hit.isEmpty()) return QVariantMap{{QStringLiteral("found"), false}};
+    return hit;
+}

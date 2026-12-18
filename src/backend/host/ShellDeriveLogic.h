@@ -54,6 +54,12 @@ public:
                                                const QVariant &channelSourceMap,
                                                const QJSValue &missingOrFailed) const;
 
+    Q_INVOKABLE QString sheetIdForEvent(const QVariant &ev, const QVariant &channelSourceMap) const;
+    Q_INVOKABLE QVariantMap queueNoticeMap(const QVariant &pending, const QString &sheetId,
+                                           const QString &name, const QVariant &data) const;
+    Q_INVOKABLE QVariantMap takeNotices(const QVariant &pending, const QString &sheetId) const;
+    Q_INVOKABLE QVariantMap locateSheetTab(const QVariant &layout, const QString &sheetId) const;
+
 private:
     QJSEngine *engine() const;
     QVariantMap treeFor(const QString &cid, const QString &activeContainerId,

@@ -1086,13 +1086,7 @@ QtObject {
     // 事件来源 → sheetId：进程内子应用由宿主 facade 填 sheetId；sidecar 事件按
     // 频道地址查登记表。查不到返回 ""
     function sheetIdForEvent(ev) {
-        if (ev.sheetId !== undefined && String(ev.sheetId) !== "")
-            return String(ev.sheetId)
-        const addr = ev.address !== undefined ? String(ev.address) : ""
-        if (addr === "")
-            return ""
-        const e = channelSourceMap[addr]
-        return e !== undefined ? e.sheetId : ""
+        return ShellDeriveLogic.sheetIdForEvent(ev, channelSourceMap)
     }
 
     // ---- 阻塞待答注意力（issues-1207 issue_7；issues-1208 issue_7 迁到事件+登记）----
@@ -1262,25 +1256,21 @@ QtObject {
 
     // 入表并尝试投出（页面活着即投即清）
     function queueNotice(sheetId, name, data) {
-        const queued = pendingNotices[sheetId] || []
-        pendingNotices = Object.assign({}, pendingNotices,
-            {[sheetId]: queued.concat([{ name: name, data: data }])})
+        pendingNotices = ShellDeriveLogic.queueNoticeMap(pendingNotices, sheetId, name, data)
         flushNotices(sheetId)
     }
 
     // 把该 sheet 的待投通知按序全部投出；页面没附着则原样留着，等下一次
     function flushNotices(sheetId) {
-        const queued = pendingNotices[sheetId]
-        if (queued === undefined)
+        const taken = ShellDeriveLogic.takeNotices(pendingNotices, sheetId)
+        if (!taken.has)
             return
         const h = handleFor(sheetId)
         if (!h.pageAttached)
             return
-        const next = Object.assign({}, pendingNotices)
-        delete next[sheetId]
-        pendingNotices = next
-        for (let i = 0; i < queued.length; i++)
-            h.noticeRequested(queued[i].name, queued[i].data)
+        pendingNotices = taken.next
+        for (const n of taken.queued)
+            h.noticeRequested(n.name, n.data)
     }
 
     // 聚焦一个已存在的 sheet 页签：开其所属容器 + 活页签 + 退出占屏缩放；
@@ -1291,21 +1281,13 @@ QtObject {
         const ownCid = String(sheetContainer[sheetId] || "")
         if (ownCid !== "" && ownCid !== activeContainerId)
             openContainer(ownCid)
-        let nid = ""
-        let idx = -1
-        walkTree(layout, function(node) {
-            const at = node.sheets.indexOf(sheetId)
-            if (at >= 0 && nid === "") {
-                nid = node.nid
-                idx = at
-            }
-        })
-        if (nid === "")
+        const tab = ShellDeriveLogic.locateSheetTab(layout, sheetId)
+        if (!tab.found)
             return ""
         // 被别的组缩放占屏时先退缩放，否则目标页签活而不可见
-        if (zoomedNid !== "" && zoomedNid !== nid)
+        if (zoomedNid !== "" && zoomedNid !== tab.nid)
             zoomedNid = ""
-        setActive(nid, idx)
+        setActive(tab.nid, tab.index)
         updateCounts()
         flushPersist()   // 聚焦是明确意图：照 openSubsessionSheet 的落盘纪律
         return sheetId
