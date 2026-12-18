@@ -7,6 +7,7 @@
 #include "MockAgent.h"
 #include "ModelPickerLogic.h"
 #include "SuggestSources.h"
+#include "ThinkingPort.h"
 
 // qml CLI / qmltestrunner 无 C++ 类型注册入口：把迁入 C++ 的 QML 单例以 URI
 // "Steer" 显式注册，和 build/bench、build/testmod 的 QML 模块副本并存。
@@ -33,4 +34,8 @@ inline void registerSteerQmlRunnerTypes() {
                                         [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {
                                             return MockAgent::create(engine, jsEngine);
                                         });
+    qmlRegisterSingletonType<ThinkingPort>(
+        "Steer", 1, 0, "ThinkingPort", [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {
+            return ThinkingPort::create(engine, jsEngine);
+        });
 }

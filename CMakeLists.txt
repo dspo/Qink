@@ -334,7 +334,7 @@ steer_enable_strict_warnings_directory()
 
 set_source_files_properties(Steer/Theme.qml Steer/ShellStore.qml Steer/WebAppProfile.qml
     Steer/BrowserProfile.qml
-    Steer/PixelGrid.qml Steer/HostNotifier.qml Steer/thinking/ThinkingPort.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE
+    Steer/PixelGrid.qml Steer/HostNotifier.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE
 )
 
 # NativeFolderPicker 的 macOS 分册是 Obj-C++（NSOpenPanel）：.cpp 以
@@ -565,6 +565,9 @@ qt_add_qml_module(Steer
         # mock 会话时间线（原 MockAgent.js 迁入 C++）
         Steer/thinking/MockAgent.h
         Steer/thinking/MockAgent.cpp
+        # thinking 会话冻结契约单例（原 ThinkingPort.qml mock 后端迁入 C++）
+        src/backend/ThinkingPort.h
+        src/backend/ThinkingPort.cpp
         src/backend/Workspaces.h
         src/backend/Workspaces.cpp
         # 原生多选目录面板（PR multi-root，进程内 API）：macOS Obj-C++
@@ -768,7 +771,6 @@ qt_add_qml_module(Steer
         # thinking sheet（P1）：冻结 ThinkingPort API 单例 + mock 后端 +
         # 原生转录 body（shell 登记归总装，body 侧零改动互换；契约见
         # thinking sheet UI 方案 §10 / thinkingjs 接线方案 §11）
-        Steer/thinking/ThinkingPort.qml
         Steer/thinking/ThinkingSheet.qml
         Steer/thinking/TranscriptView.qml
         # P3-H 泳道：queue/steer 面板 + subagent 下钻卡 + todo 卡（wave3-H）
@@ -1857,6 +1859,26 @@ set_target_properties(mock_agent_test PROPERTIES
 )
 add_test(NAME mock_agent COMMAND mock_agent_test)
 
+# ---- thinking_port_test：ThinkingPort.qml mock 后端迁入 C++ 后的契约回归 ----
+# 覆盖 commands/files 立即应答、snapshot 定时投递、sendUser 合帧泵、abort/close。
+# 纯 QCoreApplication + 事件循环。
+qt_add_executable(thinking_port_test
+    src/backend/thinking_port_test.cpp
+    src/backend/ThinkingPort.h
+    src/backend/ThinkingPort.cpp
+    Steer/thinking/MockAgent.h
+    Steer/thinking/MockAgent.cpp
+)
+target_include_directories(thinking_port_test PRIVATE src/backend Steer/thinking)
+target_link_libraries(thinking_port_test PRIVATE
+    Qt6::Core
+    Qt6::Qml
+)
+set_target_properties(thinking_port_test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+)
+add_test(NAME thinking_port COMMAND thinking_port_test)
+
 # ---- qml 直跑台架运行器（qml CLI 无 C++ 类型注册；替换 $QML_BIN 默认）----
 # 显式注册迁入 C++ 的 QML 单例（MarkdownSplit / Highlight / SuggestSources）
 # 后加载 QML 文件；与 build/Steer/qmldir 公共 QML 类型并存（Phase 2 迁移基础设施）。
@@ -1873,6 +1895,8 @@ qt_add_executable(steer_qml_runner
     Steer/thinking/ModelPickerLogic.cpp
     Steer/thinking/MockAgent.h
     Steer/thinking/MockAgent.cpp
+    src/backend/ThinkingPort.h
+    src/backend/ThinkingPort.cpp
 )
 target_include_directories(steer_qml_runner PRIVATE
     src/backend Steer/thinking Steer/thinking/hl Steer/thinking/suggest tests/support)
@@ -2651,6 +2675,8 @@ if(TARGET Qt6::QuickTest)
         Steer/thinking/ModelPickerLogic.cpp
         Steer/thinking/MockAgent.h
         Steer/thinking/MockAgent.cpp
+        src/backend/ThinkingPort.h
+        src/backend/ThinkingPort.cpp
     )
     target_include_directories(steer_qmltest_runner PRIVATE
         src/backend Steer/thinking Steer/thinking/hl Steer/thinking/suggest tests/support)
@@ -2682,6 +2708,8 @@ if(TARGET Qt6::QuickTest)
         Steer/thinking/ModelPickerLogic.cpp
         Steer/thinking/MockAgent.h
         Steer/thinking/MockAgent.cpp
+        src/backend/ThinkingPort.h
+        src/backend/ThinkingPort.cpp
     )
     target_link_libraries(ime_guards_runner PRIVATE Qt6::QuickTest Qt6::Qml Qt6::Gui)
     target_include_directories(ime_guards_runner PRIVATE
@@ -2798,6 +2826,8 @@ qt_add_qml_module(integrate_shots
         Steer/thinking/ModelPickerLogic.cpp
         Steer/thinking/MockAgent.h
         Steer/thinking/MockAgent.cpp
+        src/backend/ThinkingPort.h
+        src/backend/ThinkingPort.cpp
     QML_FILES
         script/integrate/IntegrateShots.qml
         Steer/Theme.qml
@@ -2807,7 +2837,6 @@ qt_add_qml_module(integrate_shots
         Steer/StyledMenuItem.qml
         Steer/thinking/ModelPicker.qml
         Steer/thinking/Composer.qml
-        Steer/thinking/ThinkingPort.qml
         Steer/thinking/suggest/SuggestTriggers.qml
         Steer/thinking/suggest/SuggestWidget.qml
         Steer/thinking/editor/EditorInput.qml
