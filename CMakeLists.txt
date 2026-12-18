@@ -568,6 +568,9 @@ qt_add_qml_module(Steer
         # thinking 会话冻结契约单例（原 ThinkingPort.qml mock 后端迁入 C++）
         src/backend/ThinkingPort.h
         src/backend/ThinkingPort.cpp
+        # 引用批注载荷纯逻辑（原 QuoteComposer.qml 内嵌 JS 迁入 C++）
+        Steer/thinking/annotate/QuoteComposerLogic.h
+        Steer/thinking/annotate/QuoteComposerLogic.cpp
         src/backend/Workspaces.h
         src/backend/Workspaces.cpp
         # 原生多选目录面板（PR multi-root，进程内 API）：macOS Obj-C++
@@ -1199,7 +1202,8 @@ set_target_properties(Steer PROPERTIES
 # <AppRegistry.h>/<SheetBridge.h> 进 QML 注册面）
 target_include_directories(Steer PRIVATE src/backend src/backend/browser src/backend/terminal
     src/backend/codespace src/backend/mermaid src/backend/host src/backend/plugins/shell
-    Steer/thinking Steer/thinking/math Steer/thinking/hl Steer/thinking/suggest)
+    Steer/thinking Steer/thinking/annotate Steer/thinking/math Steer/thinking/hl
+    Steer/thinking/suggest)
 # src/backend/plugins/shell：qmltyperegistrar 生成的 steer_qmltyperegistrations.cpp 按基名
 # include（<SidecarChannel.h> 等，受 __has_include 保护）——目录不在包含路径里，插件
 # 三个 QML 类型就会被静默跳过、命名空间解析失败（与 host/ 同目录同款纪律）
@@ -1879,6 +1883,24 @@ set_target_properties(thinking_port_test PROPERTIES
 )
 add_test(NAME thinking_port COMMAND thinking_port_test)
 
+# ---- quote_composer_logic_test：QuoteComposer 内嵌 JS 迁入 C++ 后的语义锁定 ----
+# 覆盖 rowFromQuote、buildQuotes、canFire。纯控制台。
+qt_add_executable(quote_composer_logic_test
+    Steer/thinking/annotate/quote_composer_logic_test.cpp
+    Steer/thinking/annotate/QuoteComposerLogic.h
+    Steer/thinking/annotate/QuoteComposerLogic.cpp
+)
+target_include_directories(quote_composer_logic_test PRIVATE
+    src/backend Steer/thinking/annotate)
+target_link_libraries(quote_composer_logic_test PRIVATE
+    Qt6::Core
+    Qt6::Qml
+)
+set_target_properties(quote_composer_logic_test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+)
+add_test(NAME quote_composer_logic COMMAND quote_composer_logic_test)
+
 # ---- qml 直跑台架运行器（qml CLI 无 C++ 类型注册；替换 $QML_BIN 默认）----
 # 显式注册迁入 C++ 的 QML 单例（MarkdownSplit / Highlight / SuggestSources）
 # 后加载 QML 文件；与 build/Steer/qmldir 公共 QML 类型并存（Phase 2 迁移基础设施）。
@@ -1897,9 +1919,12 @@ qt_add_executable(steer_qml_runner
     Steer/thinking/MockAgent.cpp
     src/backend/ThinkingPort.h
     src/backend/ThinkingPort.cpp
+    Steer/thinking/annotate/QuoteComposerLogic.h
+    Steer/thinking/annotate/QuoteComposerLogic.cpp
 )
 target_include_directories(steer_qml_runner PRIVATE
-    src/backend Steer/thinking Steer/thinking/hl Steer/thinking/suggest tests/support)
+    src/backend Steer/thinking Steer/thinking/annotate Steer/thinking/hl Steer/thinking/suggest
+    tests/support)
 target_link_libraries(steer_qml_runner PRIVATE
     Qt6::Gui
     Qt6::Qml
@@ -2677,9 +2702,12 @@ if(TARGET Qt6::QuickTest)
         Steer/thinking/MockAgent.cpp
         src/backend/ThinkingPort.h
         src/backend/ThinkingPort.cpp
+        Steer/thinking/annotate/QuoteComposerLogic.h
+        Steer/thinking/annotate/QuoteComposerLogic.cpp
     )
     target_include_directories(steer_qmltest_runner PRIVATE
-        src/backend Steer/thinking Steer/thinking/hl Steer/thinking/suggest tests/support)
+        src/backend Steer/thinking Steer/thinking/annotate Steer/thinking/hl
+        Steer/thinking/suggest tests/support)
     target_link_libraries(steer_qmltest_runner PRIVATE
         Qt6::QuickTest
         Qt6::Quick
@@ -2710,12 +2738,15 @@ if(TARGET Qt6::QuickTest)
         Steer/thinking/MockAgent.cpp
         src/backend/ThinkingPort.h
         src/backend/ThinkingPort.cpp
+        Steer/thinking/annotate/QuoteComposerLogic.h
+        Steer/thinking/annotate/QuoteComposerLogic.cpp
     )
     target_link_libraries(ime_guards_runner PRIVATE Qt6::QuickTest Qt6::Qml Qt6::Gui)
     target_include_directories(ime_guards_runner PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/ime"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/support"
         "${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking/annotate"
         "${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking/hl"
         "${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking/suggest"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/backend")

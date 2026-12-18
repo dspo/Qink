@@ -6,6 +6,7 @@
 #include "MarkdownSplit.h"
 #include "MockAgent.h"
 #include "ModelPickerLogic.h"
+#include "QuoteComposerLogic.h"
 #include "SuggestSources.h"
 #include "ThinkingPort.h"
 
@@ -37,5 +38,10 @@ inline void registerSteerQmlRunnerTypes() {
     qmlRegisterSingletonType<ThinkingPort>(
         "Steer", 1, 0, "ThinkingPort", [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {
             return ThinkingPort::create(engine, jsEngine);
+        });
+    qmlRegisterSingletonType<QuoteComposerLogic>(
+        "Steer", 1, 0, "QuoteComposerLogic",
+        [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {
+            return QuoteComposerLogic::create(engine, jsEngine);
         });
 }

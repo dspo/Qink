@@ -41,14 +41,10 @@ Rectangle {
     border.color: Theme.borderColor
 
     function addQuote(info) {
-        if (!info || info.text === undefined)
+        const row = QuoteComposerLogic.rowFromQuote(info || ({}))
+        if (row === undefined)
             return
-        const spans = Array.isArray(info.anchors) ? info.anchors : []
-        quoteStore.append({
-            quoteText: info.text,
-            comment: "",
-            spansJson: JSON.stringify(spans)
-        })
+        quoteStore.append(row)
         // 新 chip 即进编辑态（评审 D-301/D-2）：callLater 等到 Repeater 建好
         // delegate 再置 activeIndex——同步置会在 delegate 创建前翻转
         // startEditing 绑定，chip 侧 changed 信号（聚焦面）两层断
@@ -88,30 +84,17 @@ Rectangle {
     }
 
     function _syncQuotes() {
-        const out = []
+        const rows = []
         for (let i = 0; i < quoteStore.count; i++) {
             const q = quoteStore.get(i)
-            let spans = []
-            try {
-                spans = JSON.parse(q.spansJson || "[]")
-            } catch (e) {
-                spans = []
-            }
-            const source = spans.length > 0
-                ? { rowId: spans[0].rowId, blockId: spans[0].blockId, start: spans[0].start, end: spans[0].end }
-                : { rowId: "", blockId: "", start: 0, end: 0 }
-            const item = { text: q.quoteText, comment: q.comment, source: source }
-            // 跨块引用保留全部锚点；source 仍是首块，兼容单块 schema
-            if (spans.length > 1)
-                item.anchors = spans
-            out.push(item)
+            rows.push({ quoteText: q.quoteText, comment: q.comment, spansJson: q.spansJson })
         }
-        root.quotes = out
+        root.quotes = QuoteComposerLogic.buildQuotes(rows)
     }
 
     function fire() {
         const text = input.text.trim()
-        if (text === "" && root.count === 0)
+        if (!QuoteComposerLogic.canFire(text, root.count))
             return
         root.compose(text, root.quotes)
         root.clearQuotes()
