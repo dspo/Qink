@@ -71,6 +71,11 @@ public:
                                           const QString &sheetId) const;
     Q_INVOKABLE QVariantMap removeEmptyGroupIn(const QVariant &tree, const QString &nid) const;
 
+    Q_INVOKABLE QVariantMap retainTabOnly(const QVariant &tree, const QString &nid,
+                                          const QString &sheetId) const;
+    Q_INVOKABLE QVariantMap setSplitSizes(const QVariant &tree, const QString &nid,
+                                          const QVariant &sizes) const;
+
 private:
     QJSEngine *engine() const;
     QVariantMap treeFor(const QString &cid, const QString &activeContainerId,

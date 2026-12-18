@@ -739,3 +739,23 @@ QVariantMap ShellDeriveLogic::removeEmptyGroupIn(const QVariant &treeValue,
     tree = replaceTreeAt(tree, grandPath, grand);
     return QVariantMap{{QStringLiteral("hasTree"), true}, {QStringLiteral("tree"), tree}};
 }
+
+QVariantMap ShellDeriveLogic::retainTabOnly(const QVariant &treeValue, const QString &nid,
+                                            const QString &sheetId) const {
+    QVariantMap tree = mapOf(cloneDeep(treeValue));
+    QVector<int> path;
+    if (!findTreePath(tree, nid, path)) return tree;
+    QVariantMap node = treeAtPath(tree, path);
+    node.insert(QStringLiteral("sheets"), QVariantList{sheetId});
+    return replaceTreeAt(tree, path, node);
+}
+
+QVariantMap ShellDeriveLogic::setSplitSizes(const QVariant &treeValue, const QString &nid,
+                                            const QVariant &sizes) const {
+    QVariantMap tree = mapOf(cloneDeep(treeValue));
+    QVector<int> path;
+    if (!findTreePath(tree, nid, path)) return tree;
+    QVariantMap node = treeAtPath(tree, path);
+    node.insert(QStringLiteral("sizes"), cloneDeep(sizes));
+    return replaceTreeAt(tree, path, node);
+}

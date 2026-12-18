@@ -169,14 +169,6 @@ QtObject {
         return n
     }
 
-    // 结构变更：整树深拷贝后原地修改，再重赋值触发渲染更新。
-    // fn 可返回替换整棵树的根（如根级 split/置空），返回 undefined 表示仅原地修改。
-    function mutateTree(fn) {
-        let t = cloneTree(layout)
-        let replacement = fn(t)
-        layout = replacement !== undefined ? replacement : t
-    }
-
     // 树中所有 tabs 节点的 sheet 总数；首个 sheet 标题
     function walkTree(tree, fn) {
         if (!tree)
@@ -1399,7 +1391,7 @@ QtObject {
         schedulePersist()
     }
 
-    // ---- sheet 操作（结构变更走 mutateTree）----
+    // ---- sheet 操作（结构变更走 ShellDeriveLogic）----
     // 关闭页签先走终止 drain（在跑时询问用户），settled 后再按 id 摘除。
     // drain busy 时忽略本次关闭（已有终止在跑）
     function closeTab(nid, idx) {
@@ -1427,24 +1419,12 @@ QtObject {
     }
 
     function spliceTab(nid, idx) {
-        let node = nodeByNid(nid)
-        if (!node || idx < 0 || idx >= node.sheets.length)
+        const res = ShellDeriveLogic.takeTabIn(layout, nid, idx, activeMap[nid] || 0)
+        if (!res.found)
             return
-        mutateTree(function(t) {
-            let n = nodeByNidIn(t, nid)
-            let arr = n.sheets
-            arr.splice(idx, 1)
-            if (arr.length > 0) {
-                n.sheets = arr
-                let a = activeMap[nid] || 0
-                if (a >= arr.length)
-                    a = arr.length - 1
-                setActive(nid, a)
-                return
-            }
-            // 空组：连同退化父 split 一起折叠
-            return removeEmptyGroupIn(t, nid)
-        })
+        layout = res.hasTree ? res.tree : null
+        if (res.remains)
+            setActive(nid, res.active)
         if (zoomedNid !== "" && !nodeByNid(zoomedNid))
             zoomedNid = ""
         syncActiveNodeNid()
@@ -1467,9 +1447,7 @@ QtObject {
             })
             if (!found)
                 return
-            mutateTree(function(t) {
-                nodeByNidIn(t, found.nid).sheets = [keep]
-            })
+            layout = ShellDeriveLogic.retainTabOnly(layout, found.nid, keep)
             setActive(found.nid, 0)
             updateCounts()
             flushPersist()
@@ -1666,11 +1644,7 @@ QtObject {
     function commitSplitSizes(nid, arr) {
         if (!arr)
             return
-        mutateTree(function(t) {
-            let node = nodeByNidIn(t, nid)
-            if (node)
-                node.sizes = arr.slice()
-        })
+        layout = ShellDeriveLogic.setSplitSizes(layout, nid, arr)
         schedulePersist()
     }
 
