@@ -802,3 +802,46 @@ bool ShellDeriveLogic::subsessionSegmentOk(const QVariant &segment) const {
         return ch == QLatin1Char(':') || ch == QLatin1Char('/') || ch.isSpace();
     });
 }
+
+void ShellDeriveLogic::dispatchFrameworkEvent(const QVariant &ev,
+                                              const QVariant &channelSourceMap) const {
+    const QVariantMap event = mapOf(ev);
+    const QString name = event.value(QStringLiteral("name")).toString();
+    QQmlEngine *engine = qmlEngine(this);
+    const auto singleton = [engine](const char *typeName) -> QObject * {
+        if (!engine) return nullptr;
+        const int tid = qmlTypeId("Steer", 1, 0, typeName);
+        return tid >= 0 ? engine->singletonInstance<QObject *>(tid) : nullptr;
+    };
+    const auto jsString = [](const QVariant &value) -> QString {
+        if (!value.isValid()) return QStringLiteral("undefined");
+        if (value.isNull()) return QStringLiteral("null");
+        return normalized(value).toString();
+    };
+    const auto addressString = [&event]() -> QString {
+        if (!event.contains(QStringLiteral("address"))) return {};
+        const QVariant value = normalized(event.value(QStringLiteral("address")));
+        if (!value.isValid()) return {};
+        if (value.isNull()) return QStringLiteral("null");
+        return value.toString();
+    };
+    if (name == QLatin1String("steer.attention")) {
+        const QString sid = sheetIdForEvent(ev, channelSourceMap);
+        if (sid.isEmpty()) return;
+        if (QObject *registry = singleton("AttentionRegistry")) {
+            const QString appId = jsString(normalized(event.value(QStringLiteral("appId"))));
+            QMetaObject::invokeMethod(registry, "raise", Qt::DirectConnection,
+                                      Q_ARG(QString, appId), Q_ARG(QString, sid),
+                                      Q_ARG(QString, addressString()));
+        }
+    } else if (name == QLatin1String("steer.attentionCleared")) {
+        if (QObject *registry = singleton("AttentionRegistry")) {
+            const QString sid = sheetIdForEvent(ev, channelSourceMap);
+            QMetaObject::invokeMethod(registry, "clear", Qt::DirectConnection, Q_ARG(QString, sid),
+                                      Q_ARG(QString, addressString()));
+        }
+    }
+    if (QObject *notifier = singleton("HostNotifier"))
+        QMetaObject::invokeMethod(notifier, "onFrameworkEvent", Qt::DirectConnection,
+                                  Q_ARG(QVariantMap, event));
+}

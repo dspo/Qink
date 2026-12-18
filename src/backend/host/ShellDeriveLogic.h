@@ -82,6 +82,9 @@ public:
                                                  const QString &pid) const;
     Q_INVOKABLE bool subsessionSegmentOk(const QVariant &segment) const;
 
+    Q_INVOKABLE void dispatchFrameworkEvent(const QVariant &ev,
+                                            const QVariant &channelSourceMap) const;
+
 private:
     QJSEngine *engine() const;
     QVariantMap treeFor(const QString &cid, const QString &activeContainerId,

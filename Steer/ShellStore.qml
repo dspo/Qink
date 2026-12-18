@@ -1083,19 +1083,7 @@ QtObject {
     // 解析不到 sheet 的 attention 不入登记（无呈现对象、也无法与 cleared 配对；
     // 频道注销后的晚到事件因此不会残留条目）。
     function onFrameworkEvent(ev) {
-        if (ev.name === "steer.attention") {
-            const sid = sheetIdForEvent(ev)
-            if (sid === "")
-                return
-            AttentionRegistry.raise(String(ev.appId), sid,
-                                    ev.address !== undefined ? String(ev.address) : "")
-        } else if (ev.name === "steer.attentionCleared") {
-            AttentionRegistry.clear(sheetIdForEvent(ev),
-                                    ev.address !== undefined ? String(ev.address) : "")
-        }
-        // 系统通知策略消费同一事件（issues-1208 issue_6）：HostNotifier 是 lazy
-        // 单例，经此处转发顺带保证它已实例化（其 Connections 随之生效）
-        HostNotifier.onFrameworkEvent(ev)
+        ShellDeriveLogic.dispatchFrameworkEvent(ev, channelSourceMap)
     }
 
     property Connections eventBusConn: Connections {
