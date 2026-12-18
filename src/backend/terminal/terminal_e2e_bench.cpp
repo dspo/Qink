@@ -36,6 +36,10 @@
 #include <unistd.h>
 #endif
 #include <sys/resource.h>
+#if !defined(Q_OS_WIN)
+#include <signal.h>
+#include <sys/types.h>
+#endif
 
 #include "GlyphAtlas.h"
 #include "TerminalFont.h"
@@ -446,8 +450,11 @@ QJsonObject runFullscreenTui(const QString &cwd, const QString &fixturePath, int
     FrameBench fb;
     fb.configureAtlas();
     auto session = makeBenchSession();
-    const QString cmd = QStringLiteral("sh '%1'").arg(fixturePath);
+    // exec 让 fixture 脚本直接继承 PTY 子进程 pid，便于直接发 SIGWINCH 触发
+    // 整屏重绘（绕开 100ms PaneSizing debounce/resize；resize 不是重绘节拍源）。
+    const QString cmd = QStringLiteral("exec sh '%1'").arg(fixturePath);
     if (!startPty(session.get(), cmd, cwd, 120, 36)) return {};
+    const qint64 childPid = session->pid();
     if (!waitSnapshotContains(session.get(), QStringLiteral("status: ready"), 5000) &&
         !waitSnapshotContains(session.get(), QStringLiteral("fixture"), 5000)) {
         session->terminate(500);
@@ -456,7 +463,7 @@ QJsonObject runFullscreenTui(const QString &cwd, const QString &fixturePath, int
     uint64_t lastGen = session->generation();
     int frames = 0;
     int snapshots = 0;
-    int resizes = 0;
+    int signalsSent = 0;
     Timing buildTiming;
     TerminalFrameData frame;
     const CpuUsage cpu0 = cpuUsage();
@@ -464,15 +471,14 @@ QJsonObject runFullscreenTui(const QString &cwd, const QString &fixturePath, int
     QElapsedTimer wall;
     wall.start();
     const double t0 = nowNs();
-    QElapsedTimer resizeTimer;
-    resizeTimer.start();
-    int toggle = 0;
+    QElapsedTimer signalTimer;
+    signalTimer.start();
     while (wall.elapsed() < durationMs) {
-        if (resizeTimer.elapsed() >= 140) {
-            resizeTimer.restart();
-            toggle = 1 - toggle;
-            session->resize(120 + toggle, 36 + toggle);
-            ++resizes;
+        if (signalTimer.elapsed() >= 16) {
+            signalTimer.restart();
+#if !defined(Q_OS_WIN)
+            if (childPid > 0 && ::kill(static_cast<pid_t>(childPid), SIGWINCH) == 0) ++signalsSent;
+#endif
         }
         QCoreApplication::processEvents(QEventLoop::AllEvents, 2);
         const uint64_t gen = session->generation();
@@ -498,7 +504,7 @@ QJsonObject runFullscreenTui(const QString &cwd, const QString &fixturePath, int
     QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
     QJsonObject o;
     o.insert(QStringLiteral("duration_ms"), elapsedSec * 1000.0);
-    o.insert(QStringLiteral("resizes"), resizes);
+    o.insert(QStringLiteral("sigwinch_sent"), signalsSent);
     o.insert(QStringLiteral("snapshots"), snapshots);
     o.insert(QStringLiteral("frames"), frames);
     o.insert(QStringLiteral("frames_per_s"), elapsedSec > 0 ? frames / elapsedSec : 0.0);
@@ -511,8 +517,8 @@ QJsonObject runFullscreenTui(const QString &cwd, const QString &fixturePath, int
     o.insert(QStringLiteral("rss_start_bytes"), static_cast<qint64>(rssStart));
     o.insert(QStringLiteral("rss_bytes"), static_cast<qint64>(rssEnd));
     std::printf(
-        "E2E %-30s frames=%d fps=%.1f resizes=%d build_p50=%.1fus cpu=%.0f%% rss=%.0fMB\n",
-        "fullscreen_tui", frames, elapsedSec > 0 ? frames / elapsedSec : 0.0, resizes,
+        "E2E %-30s frames=%d fps=%.1f sigwinch=%d build_p50=%.1fus cpu=%.0f%% rss=%.0fMB\n",
+        "fullscreen_tui", frames, elapsedSec > 0 ? frames / elapsedSec : 0.0, signalsSent,
         buildTiming.percentile(0.50) / 1000.0,
         elapsedSec > 0
             ? 100.0 * ((cpu1.userSec + cpu1.sysSec) - (cpu0.userSec + cpu0.sysSec)) / elapsedSec

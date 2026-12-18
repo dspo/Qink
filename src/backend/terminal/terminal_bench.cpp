@@ -658,20 +658,32 @@ Timing benchSnapshotExtract(const char *name, int iterations) {
     TerminalSnapshot snap;
     core.buildSnapshot(&snap);
     std::vector<double> samples;
+    std::vector<double> feedSamples;
+    std::vector<double> buildSamples;
     samples.reserve(static_cast<size_t>(iterations));
     for (int i = 0; i < iterations; ++i) {
         const std::string line =
             "line " + std::to_string(i) + " https://example.com/docs/terminal/rendering?perf=1\r\n";
         const auto t0 = std::chrono::steady_clock::now();
         core.feed(line);
+        const auto tFeed = std::chrono::steady_clock::now();
         const bool ok = core.buildSnapshot(&snap);
         const auto t1 = std::chrono::steady_clock::now();
         if (!ok) break;
         samples.push_back(static_cast<double>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count()));
+        feedSamples.push_back(static_cast<double>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(tFeed - t0).count()));
+        buildSamples.push_back(static_cast<double>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - tFeed).count()));
     }
     const Timing out = summarize(samples);
-    printTiming(name, out);
+    const Timing feed = summarize(feedSamples);
+    const Timing build = summarize(buildSamples);
+    printTiming(name, out,
+                QStringLiteral("feed_p50=%1ns build_p50=%2ns")
+                    .arg(feed.p50, 0, 'f', 0)
+                    .arg(build.p50, 0, 'f', 0));
     return out;
 }
 

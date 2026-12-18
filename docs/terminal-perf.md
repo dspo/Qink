@@ -76,7 +76,8 @@ make perf-terminal-e2e   # 写 build/e2e-bench.json
 
 场景：`startup`（spawn → shell 首帧；分列 `atlas_warm_cold_ns` / `atlas_warm_cached_ns`）、
 `throughput_yes`（`yes` 持续输出，MB/s、fps、CPU%、RSS、建帧耗时）、`throughput_cat`（4MB 文件
-cat）、`fullscreen_tui`（`fixtures/fullscreen_tui.sh` + 每 140ms 交替 resize 触发 SIGWINCH 重绘）、
+cat）、`fullscreen_tui`（`exec sh fixtures/fullscreen_tui.sh` + 每 16ms 直接向 PTY 子进程发
+SIGWINCH 触发真实满屏重绘，绕开 100ms PaneSizing debounce/resize；记录 `sigwinch_sent`）、
 `input_latency_under_flood`（后台约 2000 行/s 输出 + 前台 cat；写标记 → PTY 回显 → 快照 →
 建帧就绪 p50/p95，不用 rawOutput tap 避免观测本身改变路径）。
 
@@ -121,7 +122,11 @@ cat）、`fullscreen_tui`（`fixtures/fullscreen_tui.sh` + 每 140ms 交替 resi
   `STEER_TERMINAL_TRACE=1` 时打印诊断日志（当前未限流，仅诊断用）。
 - 渲染基准/端到端 JSON 均带 `profile`，可直接看建帧、冷 shaping、行缓存重建占比。
 
-### 2.5 P2：hover 热路径与 RowCache 滚动修正（本轮）
+### 2.5 P1：VtCore/RenderExtract snapshot 抽取快路径（本轮）
+- `RenderExtract::extractRow`：对无 grapheme/styling/hyperlink 的纯文本行，用 `ghostty_row_get_multi` 一次取行标志 + `GHOSTTY_RENDER_STATE_ROW_DATA_CELLS_RAW`（`GhosttyCellsView` 整行 view）+ 每格一次 `ghostty_cell_get_multi`（codepoint/wide/content_tag），免去逐格多次 FFI 颜色/样式/簇缓冲查询；遇 styled/grapheme/hyperlink/bg-color-tag 格子自动清 scratch 回退原通用抽取，语义/哈希/选区 span 与原路径一致。
+- 基准 80×24 滚动单行 snapshot 提取 457 µs → **343 µs（-25%）**；常规划分（feed 0.54 µs + build 343 µs）。
+
+### 2.6 P2：hover 热路径与 RowCache 滚动修正（本轮）
 - `HoverSpanCache`：key 改为逻辑行链（cols/rowCount/firstRow + 128-bit 行 hash），零堆分配；
   同一链接内横向移动命中已缓存 run；移除每次查询复制 `Slot/vector` 的 `m_lastSlot`。
 - `TerminalItem::updateHover`：非 OSC8 的 plain-stop 格先做 `cellIsPlainStop` 廉价拒绝（不构造
@@ -153,7 +158,7 @@ cat）、`fullscreen_tui`（`fixtures/fullscreen_tui.sh` + 每 140ms 交替 resi
 | hover cache ASCII 80 / 长行 200 / 中文前缀 | 0.33 µs | 稳态 hit；同链接移动不 miss |
 | hover span ASCII 80 / 长行 200 / 中文前缀 | 3.1 / 1.0 / 22.4 µs | UTF-8 逻辑行拼接较慢 |
 | plain-stop reject | 42 ns | |
-| snapshot 提取（VtCore feed+buildSnapshot 80×24） | 457 µs | worker 线程路径 |
+| snapshot 提取（VtCore feed+buildSnapshot 80×24） | 343 µs | worker 路径（feed 0.54 µs + build 343 µs；纯文本快路径 -25%） |
 | cold atlas shaping（dense 80×24，80 miss） | 1.32 ms | raster 0.75 ms（57.0% 占比；绝对冷建帧已降） |
 | 节点单行变更同步（120×40，5 带） | 12.3 µs | 仅重建 1 个行带（bandRebuilds 244） |
 | 节点全行变更同步（120×40，5 带） | 61.8 µs | 重建全部 5 带（bandRebuilds 1200） |
@@ -185,11 +190,11 @@ GPU p50 均为个位数毫秒（4K@DPR2 2.5ms）；p95 受 PTY 批量投递/系�
 |---|---:|
 | atlas 预热冷启动 / 进程内 warm cache | 60.6 ms / 0.15 ms |
 | spawn → shell 首帧 p50 / p95 | 7.94 ms / 8.60 ms |
-| `yes` 吞吐 / 帧率 / 建帧 p50 / CPU / 进程峰值 RSS | 69.1 MB/s / 46.0 fps / 1.62 ms / 242% / 126 MB |
-| `cat` 4MB 文件 / 建帧 p50 / CPU / 进程峰值 RSS | 3.16 MB in 41.0 MB/s（11 帧，走合并）/ 1.06 ms / 229% / 126 MB |
-| `fullscreen_tui.sh`（10 次 SIGWINCH 重绘） | 21 帧 / 14 fps / 建帧 p50 1.18 ms / CPU 6% / 峰值 RSS 126 MB |
-| 后台洪泛下输入：PTY 回显 p50 / p95 | 4.33 ms / 5.29 ms |
-| 后台洪泛下输入：帧就绪 p50 / p95 | 4.42 ms / 5.70 ms |
+| `yes` 吞吐 / 帧率 / 建帧 p50 / CPU / 进程峰值 RSS | 106.1 MB/s / 32.7 fps / 0.56 ms / 246% / 122 MB |
+| `cat` 4MB 文件 / 建帧 p50 / CPU / 进程峰值 RSS | 3.23 MB in 41.1 MB/s（8 帧，走合并）/ 0.80 ms / 188% / 129 MB |
+| `fullscreen_tui.sh`（91 次 SIGWINCH 重绘） | **91 帧 / 60.6 fps** / 建帧 p50 **46.7 µs** / CPU 14% / 峰值 RSS 129 MB |
+| 后台洪泛下输入：PTY 回显 p50 / p95 | 2.50 ms / 3.89 ms |
+| 后台洪泛下输入：帧就绪 p50 / p95 | 2.58 ms / 4.05 ms |
 
 > 端到端为 report-only，且受并发构建/后台负载影响明显：ASCII 快路径空载复测时 `yes` 建帧 p50 曾降至 **0.53 ms**（约 2.4× 加速）、回显/帧就绪 p50 约 2.3–2.8 ms；上表为写入证据文件的最新一次运行（有并发负载）。
 

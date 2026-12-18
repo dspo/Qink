@@ -118,6 +118,155 @@ std::shared_ptr<TerminalRow> RenderExtract::extractRow(
     m_cellsScratch.reserve(cols);
     m_textScratch.reserve(cols);
 
+    GhosttyRow rawRow = 0;
+    bool wrapped = false;
+    const bool hasRaw = ghostty_render_state_row_get(iter, GHOSTTY_RENDER_STATE_ROW_DATA_RAW,
+                                                     &rawRow) == GHOSTTY_SUCCESS &&
+                        rawRow != 0;
+    if (hasRaw) {
+        bool rowGrapheme = true;
+        bool rowStyled = true;
+        bool rowHyperlink = true;
+        const GhosttyRowData rkeys[] = {GHOSTTY_ROW_DATA_WRAP, GHOSTTY_ROW_DATA_GRAPHEME,
+                                        GHOSTTY_ROW_DATA_STYLED, GHOSTTY_ROW_DATA_HYPERLINK};
+        void *rvals[] = {&wrapped, &rowGrapheme, &rowStyled, &rowHyperlink};
+        if (ghostty_row_get_multi(rawRow, 4, rkeys, rvals, nullptr) != GHOSTTY_SUCCESS) {
+            rowGrapheme = rowStyled = rowHyperlink = true;
+        }
+        GhosttyCellsView view{};
+        if (!rowGrapheme && !rowStyled && !rowHyperlink &&
+            ghostty_render_state_row_get(iter, GHOSTTY_RENDER_STATE_ROW_DATA_CELLS_RAW, &view) ==
+                GHOSTTY_SUCCESS &&
+            view.ptr && view.len > 0) {
+            // 纯文本行快路径（无 styling/grapheme/hyperlink）：一次 bulk view +
+            // 每格一次 ghostty_cell_get_multi，不逐项查颜色/样式/簇缓冲。
+            bool fastOk = true;
+            uint64_t fastHash = 0xcbf29ce484222325ull;
+            size_t fastUsedCells = 0;
+            size_t fastUsedTextLen = 0;
+            bool fastAscii = true;
+            uint16_t fastCol = 0;
+            m_cellsScratch.reserve(view.len);
+            m_textScratch.reserve(view.len);
+            static constexpr GhosttyCellData kCellKeys[] = {
+                GHOSTTY_CELL_DATA_CODEPOINT, GHOSTTY_CELL_DATA_WIDE, GHOSTTY_CELL_DATA_CONTENT_TAG};
+            for (size_t i = 0; i < view.len; ++i) {
+                const auto selected = rowSelected && fastCol >= selStart && fastCol <= selEnd;
+                uint32_t codepoint = 0;
+                GhosttyCellWide wide = GHOSTTY_CELL_WIDE_NARROW;
+                GhosttyCellContentTag tag = GHOSTTY_CELL_CONTENT_CODEPOINT;
+                void *cvals[] = {&codepoint, &wide, &tag};
+                if (ghostty_cell_get_multi(view.ptr[i], 3, kCellKeys, cvals, nullptr) !=
+                        GHOSTTY_SUCCESS ||
+                    tag != GHOSTTY_CELL_CONTENT_CODEPOINT) {
+                    fastOk = false;
+                    break;
+                }
+                CellFlags flags;
+                if (wide == GHOSTTY_CELL_WIDE_WIDE)
+                    flags.set(CellFlags::Wide);
+                else if (wide == GHOSTTY_CELL_WIDE_SPACER_TAIL ||
+                         wide == GHOSTTY_CELL_WIDE_SPACER_HEAD)
+                    flags.set(CellFlags::WideSpacerTail);
+                const size_t textStart = m_textScratch.size();
+                Grapheme grapheme;
+                const bool spacer = flags.contains(CellFlags::WideSpacerTail);
+                if (!spacer) {
+                    if (codepoint != 0) {
+                        char buf[4];
+                        size_t n = 1;
+                        if (codepoint < 0x80) {
+                            buf[0] = static_cast<char>(codepoint);
+                        } else if (codepoint < 0x800) {
+                            buf[0] = static_cast<char>(0xC0 | (codepoint >> 6));
+                            buf[1] = static_cast<char>(0x80 | (codepoint & 0x3F));
+                            n = 2;
+                        } else if (codepoint < 0x10000) {
+                            buf[0] = static_cast<char>(0xE0 | (codepoint >> 12));
+                            buf[1] = static_cast<char>(0x80 | ((codepoint >> 6) & 0x3F));
+                            buf[2] = static_cast<char>(0x80 | (codepoint & 0x3F));
+                            n = 3;
+                        } else {
+                            buf[0] = static_cast<char>(0xF0 | (codepoint >> 18));
+                            buf[1] = static_cast<char>(0x80 | ((codepoint >> 12) & 0x3F));
+                            buf[2] = static_cast<char>(0x80 | ((codepoint >> 6) & 0x3F));
+                            buf[3] = static_cast<char>(0x80 | (codepoint & 0x3F));
+                            n = 4;
+                        }
+                        for (size_t k = 0; k < n; ++k)
+                            fastHash = hashMix(fastHash, static_cast<unsigned char>(buf[k]));
+                        m_textScratch.append(buf, n);
+                        grapheme = Grapheme::fromRowSlice(m_textScratch, textStart, n);
+                    } else {
+                        m_textScratch.push_back(' ');
+                        fastHash = hashMix(fastHash, 0x20);
+                    }
+                }
+                const uint8_t width = flags.contains(CellFlags::Wide) ? 2 : (spacer ? 0 : 1);
+                if (fastAscii) {
+                    const bool ok = !flags.contains(CellFlags::Wide) &&
+                                    !flags.contains(CellFlags::WideSpacerTail) && width == 1 &&
+                                    !grapheme.isSlice() && m_textScratch.size() == textStart + 1 &&
+                                    static_cast<unsigned char>(m_textScratch[textStart]) < 0x80 &&
+                                    (!grapheme.isEmpty() || m_textScratch[textStart] == ' ');
+                    if (!ok) fastAscii = false;
+                }
+                const uint64_t cellMix = (static_cast<uint64_t>(defaultFg.r) << 40) |
+                                         (static_cast<uint64_t>(defaultFg.g) << 32) |
+                                         (static_cast<uint64_t>(defaultFg.b) << 24) |
+                                         (static_cast<uint64_t>(flagBits(flags)) << 8) |
+                                         static_cast<uint64_t>(selected ? 1 : 0);
+                fastHash = hashMix(fastHash, cellMix);
+                const uint16_t nextCol = static_cast<uint16_t>(fastCol + 1);
+                if (selected) {
+                    if (!m_bgScratch.empty()) {
+                        BgSpan &last = m_bgScratch.back();
+                        if (last.end_col == fastCol && !last.color && last.selected) {
+                            last.end_col = nextCol;
+                        } else {
+                            m_bgScratch.push_back(BgSpan{fastCol, nextCol, std::nullopt, true});
+                        }
+                    } else {
+                        m_bgScratch.push_back(BgSpan{fastCol, nextCol, std::nullopt, true});
+                    }
+                }
+                RenderedCell cell;
+                cell.grapheme = grapheme;
+                cell.flags = flags;
+                cell.fg = defaultFg;
+                cell.width = width;
+                cell.selected = selected;
+                m_cellsScratch.push_back(cell);
+                const bool isDefaultBlank =
+                    (grapheme.isEmpty() ||
+                     (grapheme.singleChar() && *grapheme.singleChar() == ' ')) &&
+                    !selected && flags.bits == 0;
+                if (!isDefaultBlank) {
+                    fastUsedCells = m_cellsScratch.size();
+                    fastUsedTextLen = m_textScratch.size();
+                }
+                fastCol = nextCol;
+            }
+            if (fastOk) {
+                m_cellsScratch.resize(fastUsedCells);
+                m_textScratch.resize(fastUsedTextLen);
+                *ascii1to1 = fastAscii && m_textScratch.size() == m_cellsScratch.size();
+                fastHash = hashMix(fastHash, wrapped ? 1 : 0);
+                row->wrapped = wrapped;
+                row->content_hash = fastHash;
+                row->ascii_1to1 = *ascii1to1;
+                row->cells = m_cellsScratch;
+                row->bg_spans = m_bgScratch;
+                row->text = m_textScratch;
+                return row;
+            }
+            // 发现非纯文本格子：清 scratch 回退通用抽取
+            m_cellsScratch.clear();
+            m_bgScratch.clear();
+            m_textScratch.clear();
+        }
+    }
+
     GhosttyRenderStateRowCells cells = m_rowCells;
     if (ghostty_render_state_row_get(iter, GHOSTTY_RENDER_STATE_ROW_DATA_CELLS,
                                      static_cast<void *>(&cells)) != GHOSTTY_SUCCESS)
@@ -322,16 +471,8 @@ std::shared_ptr<TerminalRow> RenderExtract::extractRow(
     m_textScratch.resize(usedTextLen);
     *ascii1to1 = *ascii1to1 && m_textScratch.size() == m_cellsScratch.size();
 
-    uint8_t wrapped = 0;
-    // wrapepd 由 RAW row（GhosttyRow）+ ghostty_row_get 查询。
-    GhosttyRow rawRow = 0;
-    if (ghostty_render_state_row_get(iter, GHOSTTY_RENDER_STATE_ROW_DATA_RAW, &rawRow) ==
-            GHOSTTY_SUCCESS &&
-        rawRow) {
-        ghostty_row_get(rawRow, GHOSTTY_ROW_DATA_WRAP, &wrapped);
-    }
-    hash = hashMix(hash, wrapped);
-    row->wrapped = wrapped != 0;
+    hash = hashMix(hash, wrapped ? 1 : 0);
+    row->wrapped = wrapped;
     row->content_hash = hash;
     row->ascii_1to1 = *ascii1to1;
     row->cells = m_cellsScratch;
