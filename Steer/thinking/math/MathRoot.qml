@@ -2,7 +2,6 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import Steer
-import "vendor/metrics-lookup.js" as FontMetrics
 
 // mroot：左侧小号次数 + 根号主体。被开方内容使用 cramped style。
 // P2 grab 必修：根号非变换绘制（同 MathSqrt——Scale 变换子树离屏抓图黑图）。
@@ -25,7 +24,7 @@ Item {
     readonly property real gap: fontSize * 0.10
     readonly property real targetHeight: radicand.implicitHeight + gap + ruleHeight
     readonly property string radicalFamily: familyFor(targetHeight)
-    readonly property var radicalMetrics: FontMetrics.glyph(radicalFamily, "\u221a", false)
+    readonly property var radicalMetrics: MathMetrics.glyph(radicalFamily, "\u221a", false)
     readonly property real radicalEmHeight: radicalMetrics !== null
         ? radicalMetrics[0] + radicalMetrics[1] : 0
     readonly property real radicalPixelSize: radicalEmHeight > 0

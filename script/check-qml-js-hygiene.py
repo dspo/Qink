@@ -27,9 +27,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 ALLOWED_STEER_JS = {
     "Steer/GlyphTable.js",
     "Steer/thinking/math/mathml-parse.js",
-    "Steer/thinking/math/vendor/fontMetrics.js",
     "Steer/thinking/math/vendor/katex-qml.js",
-    "Steer/thinking/math/vendor/metrics-lookup.js",
     "Steer/thinking/mermaid/mermaid-layout.js",
     "Steer/thinking/mermaid/mermaid-parse.js",
 }

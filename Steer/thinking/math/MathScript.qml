@@ -2,7 +2,6 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import Steer
-import "vendor/metrics-lookup.js" as FontMetrics
 
 // msup / msub / msubsup：
 // - 字号随脚本层深：textstyle 0.7×，scriptstyle 起 0.5×（相对 textstyle）；
@@ -40,27 +39,27 @@ Item {
     readonly property real supX: base.implicitWidth + scriptSpace
     readonly property real subX: Math.max(0, base.implicitWidth + scriptSpace - base.mathItalic)
 
-    readonly property real minSupShift: (displayMode ? FontMetrics.sigma("sup1", styleIndex)
-        : cramped ? FontMetrics.sigma("sup3", styleIndex)
-        : FontMetrics.sigma("sup2", styleIndex)) * fontSize
+    readonly property real minSupShift: (displayMode ? MathMetrics.sigma("sup1", styleIndex)
+        : cramped ? MathMetrics.sigma("sup3", styleIndex)
+        : MathMetrics.sigma("sup2", styleIndex)) * fontSize
     readonly property real supShift: {
         let shift = minSupShift
         if (tallBase)
             shift = Math.max(shift, base.mathBaseline
-                - FontMetrics.sigma("supDrop", styleIndex) * fontSize)
+                - MathMetrics.sigma("supDrop", styleIndex) * fontSize)
         else
             shift = Math.max(shift, sup.mathInkDescent
-                + 0.25 * FontMetrics.sigma("xHeight", styleIndex) * fontSize)
+                + 0.25 * MathMetrics.sigma("xHeight", styleIndex) * fontSize)
         return shift
     }
     readonly property real subShift: {
-        let shift = FontMetrics.sigma("sub1", styleIndex) * fontSize
+        let shift = MathMetrics.sigma("sub1", styleIndex) * fontSize
         shift = Math.max(shift, sub.mathInkAscent
-            - 0.8 * FontMetrics.sigma("xHeight", styleIndex) * fontSize)
-        shift = Math.max(shift, base.mathInkDescent + FontMetrics.sigma("subDrop", styleIndex) * fontSize)
+            - 0.8 * MathMetrics.sigma("xHeight", styleIndex) * fontSize)
+        shift = Math.max(shift, base.mathInkDescent + MathMetrics.sigma("subDrop", styleIndex) * fontSize)
         if (tallBase)
             shift = Math.max(shift, base.implicitHeight - base.mathBaseline
-                + FontMetrics.sigma("subDrop", styleIndex) * fontSize)
+                + MathMetrics.sigma("subDrop", styleIndex) * fontSize)
         return shift
     }
 

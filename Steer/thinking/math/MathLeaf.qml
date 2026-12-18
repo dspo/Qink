@@ -3,7 +3,6 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import Steer
 import "mathml-parse.js" as MathML
-import "vendor/metrics-lookup.js" as FontMetrics
 
 // 叶子：mi/mn/mo/mtext/ms/mspace。负责字体选择、墨迹度量与上下标/重音
 // 需要的 italic correction、skew。
@@ -50,7 +49,7 @@ Item {
     }
 
     readonly property var glyphMetrics: text.length === 1
-        ? FontMetrics.glyph(family, text, bold) : null
+        ? MathMetrics.glyph(family, text, bold) : null
 
     readonly property real naturalHeight: textItem.implicitHeight
     readonly property real naturalBaseline: textItem.baselineOffset

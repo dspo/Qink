@@ -8,6 +8,7 @@
 #include "HostNotifier.h"
 #include "LayoutLogic.h"
 #include "MarkdownSplit.h"
+#include "MathMetrics.h"
 #include "MockAgent.h"
 #include "ModelPickerLogic.h"
 #include "QuoteComposerLogic.h"
@@ -32,19 +33,10 @@ inline void registerSteerQmlRunnerTypes() {
         "Steer", 1, 0, "HostNotifier", [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {
             return HostNotifier::create(engine, jsEngine);
         });
-    qmlRegisterSingletonType<ShellDeriveLogic>(
-        "Steer", 1, 0, "ShellDeriveLogic",
-        [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {
-            return ShellDeriveLogic::create(engine, jsEngine);
-        });
-    qmlRegisterSingletonType<LayoutLogic>("Steer", 1, 0, "LayoutLogic",
+    qmlRegisterSingletonType<MathMetrics>("Steer", 1, 0, "MathMetrics",
                                           [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {
-                                              return LayoutLogic::create(engine, jsEngine);
+                                              return MathMetrics::create(engine, jsEngine);
                                           });
-    qmlRegisterSingletonType<CanvasGeometry>(
-        "Steer", 1, 0, "CanvasGeometry", [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {
-            return CanvasGeometry::create(engine, jsEngine);
-        });
     qmlRegisterSingletonType<ShellDeriveLogic>(
         "Steer", 1, 0, "ShellDeriveLogic",
         [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {

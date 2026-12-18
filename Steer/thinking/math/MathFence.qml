@@ -1,8 +1,8 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import Steer
 import "mathml-parse.js" as MathML
-import "vendor/metrics-lookup.js" as FontMetrics
 
 // 可伸缩围栏：TeX 式多段拼接。
 // 1) 先按 KaTeX 的 Size1..4 单字形高度选最小可覆盖目标高度者；
@@ -29,7 +29,7 @@ Item {
     property real fenceHeight: 0
 
     readonly property string text: node ? MathML.textOf(node) : ""
-    readonly property real axisHeight: FontMetrics.sigma("axisHeight", 0) * fontSize
+    readonly property real axisHeight: MathMetrics.sigma("axisHeight", 0) * fontSize
     readonly property var layoutModel: computeLayout()
 
     implicitWidth: layoutModel.width
@@ -56,7 +56,7 @@ Item {
         }
     }
 
-    // 定界符 -> 四段字形。family 为 KaTeX 字体族名（metrics-lookup 映射到
+    // 定界符 -> 四段字形。family 为 KaTeX 字体族名（MathMetrics 映射到
     // fontMetrics.json 的字体键）。
     function pieceMap(value) {
         switch (value) {
@@ -87,7 +87,7 @@ Item {
     }
 
     function metricsFor(family, ch) {
-        return FontMetrics.glyph(family, ch, false)
+        return MathMetrics.glyph(family, ch, false)
     }
 
     function totalHeight(metrics) {

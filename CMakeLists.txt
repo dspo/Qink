@@ -717,6 +717,8 @@ qt_add_qml_module(Steer
         # 同目录同模块）
         Steer/thinking/math/MathDoc.h
         Steer/thinking/math/MathDoc.cpp
+        Steer/thinking/math/MathMetrics.h
+        Steer/thinking/math/MathMetrics.cpp
         # thinking 高亮 C++ 类型（P2）：TsHighlighter = tree-sitter 解析 +
         # highlights.scm 谓词求值（#eq?/#match?/#any-of? 自实现）→ Theme token
         # 彩色 span HTML，按 (hash, lang, theme) 缓存（U1 词法器缓存键同构）；
@@ -1195,8 +1197,7 @@ qt_add_resources(Steer "math-vendor-js"
     BASE "${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking/math/vendor"
     FILES
         ${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking/math/vendor/katex-qml.js
-        ${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking/math/vendor/fontMetrics.js
-        ${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking/math/vendor/metrics-lookup.js
+        ${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking/math/vendor/fontMetrics.json
 )
 
 # tree-sitter highlights.scm 查询（P2）：TsHighlighter 按 :/ts-queries/<lang>.scm 加载
@@ -1978,10 +1979,13 @@ qt_add_executable(steer_qml_runner
     src/backend/host/LayoutLogic.cpp
     src/backend/host/ShellDeriveLogic.h
     src/backend/host/ShellDeriveLogic.cpp
+    Steer/thinking/math/MathMetrics.h
+    Steer/thinking/math/MathMetrics.cpp
 )
 target_include_directories(steer_qml_runner PRIVATE
     src/backend src/backend/host src/backend/thinking Steer/thinking
-    Steer/thinking/annotate Steer/thinking/hl Steer/thinking/suggest tests/support)
+    Steer/thinking/math Steer/thinking/annotate Steer/thinking/hl
+    Steer/thinking/suggest tests/support)
 target_link_libraries(steer_qml_runner PRIVATE
     Qt6::Gui
     Qt6::Qml
@@ -2500,6 +2504,8 @@ qt_add_qml_module(render2_shots
         src/backend/mermaid/MermaidService.cpp
         Steer/thinking/math/MathDoc.h
         Steer/thinking/math/MathDoc.cpp
+        Steer/thinking/math/MathMetrics.h
+        Steer/thinking/math/MathMetrics.cpp
         Steer/thinking/MarkdownSplit.h
         Steer/thinking/MarkdownSplit.cpp
 )
@@ -2533,8 +2539,7 @@ qt_add_resources(render2_shots "math-vendor-js-bench"
     BASE "${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking/math/vendor"
     FILES
         ${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking/math/vendor/katex-qml.js
-        ${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking/math/vendor/fontMetrics.js
-        ${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking/math/vendor/metrics-lookup.js
+        ${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking/math/vendor/fontMetrics.json
 )
 target_link_libraries(render2_shots PRIVATE
     Qt6::Quick
@@ -2615,6 +2620,8 @@ qt_add_qml_module(mathvisual_shots
         src/backend/mermaid/MermaidService.cpp
         Steer/thinking/math/MathDoc.h
         Steer/thinking/math/MathDoc.cpp
+        Steer/thinking/math/MathMetrics.h
+        Steer/thinking/math/MathMetrics.cpp
         Steer/thinking/MarkdownSplit.h
         Steer/thinking/MarkdownSplit.cpp
         Steer/thinking/hl/Highlight.h
@@ -2648,8 +2655,7 @@ qt_add_resources(mathvisual_shots "math-vendor-js-bench"
     BASE "${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking/math/vendor"
     FILES
         ${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking/math/vendor/katex-qml.js
-        ${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking/math/vendor/fontMetrics.js
-        ${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking/math/vendor/metrics-lookup.js
+        ${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking/math/vendor/fontMetrics.json
 )
 target_link_libraries(mathvisual_shots PRIVATE
     Qt6::Quick
@@ -2781,10 +2787,13 @@ if(TARGET Qt6::QuickTest)
         src/backend/host/LayoutLogic.cpp
         src/backend/host/ShellDeriveLogic.h
         src/backend/host/ShellDeriveLogic.cpp
+        Steer/thinking/math/MathMetrics.h
+        Steer/thinking/math/MathMetrics.cpp
     )
     target_include_directories(steer_qmltest_runner PRIVATE
         src/backend src/backend/host src/backend/thinking Steer/thinking
-        Steer/thinking/annotate Steer/thinking/hl Steer/thinking/suggest tests/support)
+        Steer/thinking/math Steer/thinking/annotate Steer/thinking/hl
+        Steer/thinking/suggest tests/support)
     target_link_libraries(steer_qmltest_runner PRIVATE
         Qt6::QuickTest
         Qt6::Quick
@@ -2837,6 +2846,8 @@ if(TARGET Qt6::QuickTest)
         src/backend/host/LayoutLogic.cpp
         src/backend/host/ShellDeriveLogic.h
         src/backend/host/ShellDeriveLogic.cpp
+        Steer/thinking/math/MathMetrics.h
+        Steer/thinking/math/MathMetrics.cpp
     )
     target_link_libraries(ime_guards_runner PRIVATE
         Qt6::QuickTest
@@ -2847,6 +2858,7 @@ if(TARGET Qt6::QuickTest)
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/ime"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/support"
         "${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking/math"
         "${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking/annotate"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/backend/thinking"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/backend/host"

@@ -2,7 +2,6 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import Steer
-import "vendor/metrics-lookup.js" as FontMetrics
 
 // msqrt：按被开方内容高度选择 KaTeX Size 字体根号字形，并加内容上划线。
 // 被开方内容使用 cramped style。
@@ -27,7 +26,7 @@ Item {
     readonly property real gap: fontSize * 0.10
     readonly property real targetHeight: radicand.implicitHeight + gap + ruleHeight
     readonly property string radicalFamily: familyFor(targetHeight)
-    readonly property var radicalMetrics: FontMetrics.glyph(radicalFamily, "\u221a", false)
+    readonly property var radicalMetrics: MathMetrics.glyph(radicalFamily, "\u221a", false)
     readonly property real radicalEmHeight: radicalMetrics !== null
         ? radicalMetrics[0] + radicalMetrics[1] : 0
     readonly property real radicalPixelSize: radicalEmHeight > 0
