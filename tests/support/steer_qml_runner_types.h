@@ -9,11 +9,14 @@
 #include "QuoteComposerLogic.h"
 #include "SuggestSources.h"
 #include "ThinkingPort.h"
+#include "TranscriptRowModel.h"
+#include "TranscriptStore.h"
 
 // qml CLI / qmltestrunner 无 C++ 类型注册入口：把迁入 C++ 的 QML 单例以 URI
 // "Steer" 显式注册，和 build/bench、build/testmod 的 QML 模块副本并存。
 // 后续 Phase 2 迁移的纯逻辑类型统一加在这里。
 inline void registerSteerQmlRunnerTypes() {
+    qmlRegisterType<TranscriptRowModel>("Steer", 1, 0, "TranscriptRowModel");
     qmlRegisterSingletonType<MarkdownSplit>(
         "Steer", 1, 0, "MarkdownSplit", [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {
             return MarkdownSplit::create(engine, jsEngine);
@@ -43,5 +46,9 @@ inline void registerSteerQmlRunnerTypes() {
         "Steer", 1, 0, "QuoteComposerLogic",
         [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {
             return QuoteComposerLogic::create(engine, jsEngine);
+        });
+    qmlRegisterSingletonType<TranscriptStore>(
+        "Steer", 1, 0, "TranscriptStore", [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {
+            return TranscriptStore::create(engine, jsEngine);
         });
 }

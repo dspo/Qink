@@ -8,8 +8,8 @@ import "annotate"
 // lifecycle），总装时 ShellStore/AppRegistry.surfaceSpec 按注册表装配即可，body 零改动。
 //
 // 数据面：冻结契约单例 ThinkingPort（P1 mock，总装后 C++ ThinkingLink 同 API 互换）。
-// 转录行模型在 TranscriptView（QML ListModel，P1 决策）；实时事件与回放快照
-// 同走 TranscriptStore.reduce 单出口（接线篇 §6）。
+// 转录行模型在 TranscriptView（C++ TranscriptRowModel）；实时事件与回放快照
+// 同走 C++ TranscriptStore.reduce 单出口（接线篇 §6）。
 Item {
     id: root
 
@@ -53,15 +53,12 @@ Item {
     readonly property var _queueLink: ThinkingPort.mockMode ? null : ThinkingLink
 
     // ---- wave3 冻结契约槽位 ----
-    // I 泳道 RowActions.qml：经 rowActionsComp 注入 TranscriptView 行 delegate
-    // （用户行编辑/重试等动作面）。
+    // I 泳道 RowActions.qml：经声明式 rowActionsComp 注入 TranscriptView 行
+    // delegate（用户行编辑/重试等动作面；组件由 QML 树强持有）。
     // K 泳道 ModelPicker 自持于 Composer 工具条（装填/接线随 K 组件内聚），
     // sheet 头部 Loader 与镜像已移除。
     Component.onCompleted: {
         composer.quoteComposer = quoteComposerComp
-        const rowActions = Qt.createComponent(Qt.resolvedUrl("RowActions.qml"))
-        transcript.rowActionsComp =
-            rowActions !== null && rowActions.status === Component.Ready ? rowActions : null
         if (root.autoOpen)
             root.begin()
     }
@@ -287,8 +284,17 @@ Item {
         color: Theme.background
     }
 
+    // RowActions 声明式组件（动态 Qt.createComponent 的 JS 所有权会被 GC 回收；
+    // 声明式 Component 由 QML 树强持有，注入槽位恒有效）
+    Component {
+        id: rowActionsComponent
+
+        RowActions {}
+    }
+
     TranscriptView {
         id: transcript
+        rowActionsComp: rowActionsComponent
         anchors {
             top: parent.top
             bottom: composer.top

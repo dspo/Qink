@@ -7,7 +7,7 @@
 // 行快照由各 delegate 经 Loader onLoaded/onReused 注入 row 属性。
 //
 // 冻结跨泳道契约（泳道 I 交付面）：
-//   property var row                    —— 行模型角色快照（TranscriptStore.makeRow
+//   property var row                    —— 行模型角色快照（TranscriptRowModel::makeRow
 //                                          形状；kind 按挂载点三选一）
 //   signal action(string cmd, var payload)
 //       cmd ∈ "edit_user" | "retry_turn" | "fork_session" | "rewind_files"

@@ -1,9 +1,8 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import Steer
-import "TranscriptStore.js" as TranscriptStore
 
-// 转录视图：QML ListModel（P1 行模型决策）+ DelegateChooser 分派 + 复用池 +
+// 转录视图：C++ TranscriptRowModel + DelegateChooser 分派 + 复用池 +
 // 滚动权状态机。行状态（开合、文本）全部存行模型，delegate 无自由可变状态——
 // 复用池回收/重挂安全。
 //
@@ -12,8 +11,8 @@ import "TranscriptStore.js" as TranscriptStore
 Item {
     id: root
 
-    // 行模型（QML ListModel，P1 决策；Sidebar 同款 typed property 惯例）
-    property ListModel rowsModel: ListModel {}
+    // 行模型（C++ TranscriptRowModel，保留 ListModel get/setProperty/count 消费面）
+    property TranscriptRowModel rowsModel: TranscriptRowModel {}
     readonly property int rowCount: rowsModel.count
 
     // 跟随权在手：内容生长时程序化贴底（不夺权）

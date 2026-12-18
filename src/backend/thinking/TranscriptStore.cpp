@@ -1,0 +1,827 @@
+#include "TranscriptStore.h"
+
+#include <QDateTime>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QStringList>
+#include <QVariantList>
+#include <algorithm>
+#include <cmath>
+#include <optional>
+
+#include "TranscriptRowModel.h"
+#include "boundary/qt_ownership.h"
+
+namespace {
+
+QString compactJson(const QVariant &value);
+
+QString numberToString(double value) {
+    if (std::isnan(value)) return QStringLiteral("NaN");
+    if (std::isinf(value))
+        return value > 0 ? QStringLiteral("Infinity") : QStringLiteral("-Infinity");
+    if (std::floor(value) == value && std::abs(value) < 9007199254740992.0)
+        return QString::number(static_cast<qlonglong>(value));
+    return QString::number(value, 'g', 15);
+}
+
+QString variantString(const QVariant &value) {
+    if (!value.isValid()) return QStringLiteral("undefined");
+    if (value.isNull()) return QStringLiteral("null");
+    if (value.typeId() == QMetaType::Bool)
+        return value.toBool() ? QStringLiteral("true") : QStringLiteral("false");
+    if (value.typeId() == QMetaType::Double || value.typeId() == QMetaType::Float)
+        return numberToString(value.toDouble());
+    if (value.typeId() == QMetaType::Int || value.typeId() == QMetaType::UInt ||
+        value.typeId() == QMetaType::LongLong || value.typeId() == QMetaType::ULongLong)
+        return QString::number(value.toLongLong());
+    if (value.typeId() == QMetaType::QString) return value.toString();
+    if (value.typeId() == QMetaType::QVariantMap) return QStringLiteral("[object Object]");
+    if (value.typeId() == QMetaType::QVariantList) {
+        QStringList parts;
+        const QVariantList list = value.toList();
+        for (const QVariant &item : list) {
+            if (!item.isValid() || item.isNull()) {
+                parts.append(QString());
+            } else if (item.typeId() == QMetaType::QVariantMap) {
+                parts.append(QStringLiteral("[object Object]"));
+            } else if (item.typeId() == QMetaType::QVariantList) {
+                parts.append(variantString(item));
+            } else if (item.typeId() == QMetaType::Bool) {
+                parts.append(item.toBool() ? QStringLiteral("true") : QStringLiteral("false"));
+            } else if (item.typeId() == QMetaType::Double || item.typeId() == QMetaType::Float) {
+                parts.append(numberToString(item.toDouble()));
+            } else {
+                parts.append(item.toString());
+            }
+        }
+        return parts.join(QLatin1Char(','));
+    }
+    return value.toString();
+}
+
+bool truthy(const QVariant &value) {
+    if (!value.isValid() || value.isNull()) return false;
+    if (value.typeId() == QMetaType::Bool) return value.toBool();
+    if (value.typeId() == QMetaType::QString) return !value.toString().isEmpty();
+    if (value.typeId() == QMetaType::Double || value.typeId() == QMetaType::Float) {
+        const double d = value.toDouble();
+        return d != 0.0 && !std::isnan(d);
+    }
+    if (value.typeId() == QMetaType::Int || value.typeId() == QMetaType::UInt ||
+        value.typeId() == QMetaType::LongLong || value.typeId() == QMetaType::ULongLong)
+        return value.toLongLong() != 0;
+    if (value.typeId() == QMetaType::QVariantList || value.typeId() == QMetaType::QVariantMap)
+        return true;
+    return true;
+}
+
+QString truthyString(const QVariant &value) {
+    return truthy(value) ? variantString(value) : QString();
+}
+
+QString compactJson(const QVariant &value) {
+    const QJsonDocument doc = QJsonDocument::fromVariant(value);
+    if (doc.isNull()) return QStringLiteral("null");
+    return QString::fromUtf8(doc.toJson(QJsonDocument::Compact).trimmed());
+}
+
+QVariant parseJsonOr(const QString &text, const QVariant &fallback) {
+    if (text.isEmpty()) return fallback;
+    const QJsonDocument doc = QJsonDocument::fromJson(text.toUtf8());
+    if (doc.isNull()) return fallback;
+    if (doc.isArray()) return doc.array().toVariantList();
+    if (doc.isObject()) return doc.object().toVariantMap();
+    return doc.toVariant();
+}
+
+QVariantList parseArrayOrEmpty(const QString &text) {
+    const QVariant parsed = parseJsonOr(text, QVariantList{});
+    return parsed.typeId() == QMetaType::QVariantList ? parsed.toList() : QVariantList{};
+}
+
+QVariantMap parseObjectOrEmpty(const QString &text) {
+    const QVariant parsed = parseJsonOr(text, QVariantMap{});
+    return parsed.typeId() == QMetaType::QVariantMap ? parsed.toMap() : QVariantMap{};
+}
+
+QString jsonStringifyOr(const QVariant &value, const QString &fallback) {
+    return truthy(value) ? compactJson(value) : fallback;
+}
+
+double eventAt(const QVariantMap &ev) {
+    if (ev.contains(QStringLiteral("at")) && ev.value(QStringLiteral("at")).isValid())
+        return ev.value(QStringLiteral("at")).toDouble();
+    return static_cast<double>(QDateTime::currentMSecsSinceEpoch());
+}
+
+QString nowString() {
+    return numberToString(static_cast<double>(QDateTime::currentMSecsSinceEpoch()));
+}
+
+QVariantMap makeRow(const QString &kind, const QVariantMap &extra = {}) {
+    QVariantMap row{
+        {QStringLiteral("kind"), kind},
+        {QStringLiteral("rowId"), QString()},
+        {QStringLiteral("text"), QString()},
+        {QStringLiteral("thoughts"), QString()},
+        {QStringLiteral("toolName"), QString()},
+        {QStringLiteral("toolKind"), QString()},
+        {QStringLiteral("toolStatus"), QString()},
+        {QStringLiteral("output"), QString()},
+        {QStringLiteral("diffText"), QString()},
+        {QStringLiteral("metaJson"), QString()},
+        {QStringLiteral("childrenJson"), QString()},
+        {QStringLiteral("severity"), QString()},
+        {QStringLiteral("pendingApproval"), false},
+        {QStringLiteral("approvalId"), QString()},
+        {QStringLiteral("approvalMode"), QString()},
+        {QStringLiteral("streaming"), false},
+        {QStringLiteral("open"), false},
+        {QStringLiteral("turnId"), QString()},
+        {QStringLiteral("folded"), false},
+        {QStringLiteral("pending"), false},
+        {QStringLiteral("hit"), false},
+        {QStringLiteral("hitSeq"), -1},
+        {QStringLiteral("latest"), false},
+        {QStringLiteral("startAt"), -1.0},
+        {QStringLiteral("durationMs"), -1.0},
+    };
+    for (auto it = extra.constBegin(); it != extra.constEnd(); ++it)
+        row.insert(it.key(), it.value());
+    return row;
+}
+
+QString lastTurnId(const TranscriptRowModel &model) {
+    if (model.count() == 0) return {};
+    return model.rowAt(model.count() - 1).value(QStringLiteral("turnId")).toString();
+}
+
+int openHeaderIndex(const TranscriptRowModel &model) {
+    for (int i = model.count() - 1; i >= 0; --i) {
+        const QVariantMap r = model.rowAt(i);
+        if (r.value(QStringLiteral("kind")).toString() == QLatin1String("turnHeader"))
+            return r.value(QStringLiteral("durationMs")).toDouble() < 0 ? i : -1;
+    }
+    return -1;
+}
+
+QString turnIdentityOf(const QVariantMap &ev) {
+    const QVariant id = ev.contains(QStringLiteral("id")) ? ev.value(QStringLiteral("id"))
+                                                          : ev.value(QStringLiteral("turn"));
+    if (!id.isValid() || id.isNull()) return {};
+    return variantString(id);
+}
+
+QString firstNonEmpty(const QString &a, const QVariant &b, const QString &fallback) {
+    if (!a.isEmpty()) return a;
+    const QString s = truthyString(b);
+    return s.isEmpty() ? fallback : s;
+}
+
+int countHeaders(const TranscriptRowModel &model) {
+    int n = 0;
+    for (int i = 0; i < model.count(); ++i)
+        if (model.rowAt(i).value(QStringLiteral("kind")).toString() == QLatin1String("turnHeader"))
+            ++n;
+    return n;
+}
+
+void closeOpenTurn(TranscriptRowModel &model, double at) {
+    for (int i = model.count() - 1; i >= 0; --i) {
+        const QVariantMap r = model.rowAt(i);
+        if (r.value(QStringLiteral("kind")).toString() == QLatin1String("turnHeader") &&
+            r.value(QStringLiteral("durationMs")).toDouble() < 0) {
+            model.setRowValue(i, QStringLiteral("durationMs"),
+                              std::max(0.0, at - r.value(QStringLiteral("startAt")).toDouble()));
+            model.setRowValue(i, QStringLiteral("latest"), false);
+            return;
+        }
+    }
+}
+
+void closeTurn(TranscriptRowModel &model, const QVariantMap &ev,
+               const std::optional<QString> &turnId) {
+    const double at = eventAt(ev);
+    for (int i = model.count() - 1; i >= 0; --i) {
+        const QVariantMap r = model.rowAt(i);
+        if (r.value(QStringLiteral("kind")).toString() != QLatin1String("turnHeader")) continue;
+        if (turnId && r.value(QStringLiteral("turnId")).toString() != *turnId) continue;
+        if (r.value(QStringLiteral("durationMs")).toDouble() < 0)
+            model.setRowValue(i, QStringLiteral("durationMs"),
+                              std::max(0.0, at - r.value(QStringLiteral("startAt")).toDouble()));
+        model.setRowValue(i, QStringLiteral("latest"), false);
+        if (turnId) break;
+    }
+}
+
+std::optional<QString> turnIdForEnd(const QVariantMap &ev) {
+    const QString key =
+        ev.contains(QStringLiteral("id")) ? QStringLiteral("id") : QStringLiteral("turn");
+    if (!ev.contains(key)) return std::nullopt;
+    const QVariant value = ev.value(key);
+    if (!value.isValid() || value.isNull()) return std::nullopt;
+    return variantString(value);
+}
+
+void openTurn(TranscriptRowModel &model, const QVariantMap &ev, const QString &label) {
+    const QString wantId = turnIdentityOf(ev);
+    const int at = openHeaderIndex(model);
+    if (at >= 0) {
+        const QVariantMap head = model.rowAt(at);
+        const QString headId = head.value(QStringLiteral("turnId")).toString();
+        if (wantId.isEmpty() || headId == wantId) return;
+        if (head.value(QStringLiteral("pending")).toBool()) {
+            model.setRowValue(at, QStringLiteral("turnId"), wantId);
+            model.setRowValue(at, QStringLiteral("rowId"), QStringLiteral("turn:") + wantId);
+            model.setRowValue(at, QStringLiteral("text"),
+                              firstNonEmpty(label, ev.value(QStringLiteral("label")),
+                                            QStringLiteral("轮 ") + wantId));
+            model.setRowValue(at, QStringLiteral("pending"), false);
+            for (int i = at + 1; i < model.count(); ++i) {
+                const QVariantMap r = model.rowAt(i);
+                if (r.value(QStringLiteral("kind")).toString() == QLatin1String("turnHeader"))
+                    break;
+                model.setRowValue(i, QStringLiteral("turnId"), wantId);
+            }
+            return;
+        }
+        closeOpenTurn(model, eventAt(ev));
+    }
+    const QString id =
+        !wantId.isEmpty() ? wantId : QStringLiteral("T") + QString::number(countHeaders(model) + 1);
+    model.append(makeRow(
+        QStringLiteral("turnHeader"),
+        QVariantMap{
+            {QStringLiteral("rowId"), QStringLiteral("turn:") + id},
+            {QStringLiteral("turnId"), id},
+            {QStringLiteral("text"),
+             firstNonEmpty(label, ev.value(QStringLiteral("label")), QStringLiteral("轮 ") + id)},
+            {QStringLiteral("startAt"), eventAt(ev)},
+            {QStringLiteral("open"), true},
+            {QStringLiteral("latest"), true},
+            {QStringLiteral("pending"), wantId.isEmpty()},
+        }));
+}
+
+QString toolKindOf(const QString &name) {
+    if (name.startsWith(QStringLiteral("todo_"))) return QStringLiteral("todo");
+    if (name.startsWith(QStringLiteral("task"))) return QStringLiteral("agent");
+    if (name.contains(QStringLiteral("bash")) || name.contains(QStringLiteral("execute")) ||
+        name.contains(QStringLiteral("shell")))
+        return QStringLiteral("execute");
+    if (name.startsWith(QStringLiteral("read"))) return QStringLiteral("read");
+    if (name.contains(QStringLiteral("edit"))) return QStringLiteral("edit");
+    if (name.contains(QStringLiteral("write"))) return QStringLiteral("write");
+    if (name.contains(QStringLiteral("grep")) || name.contains(QStringLiteral("find")) ||
+        name.contains(QStringLiteral("ls")) || name.contains(QStringLiteral("glob")) ||
+        name.contains(QStringLiteral("search")))
+        return QStringLiteral("search");
+    return QStringLiteral("default");
+}
+
+int draftIndex(const TranscriptRowModel &model) {
+    for (int i = model.count() - 1; i >= 0; --i) {
+        const QVariantMap r = model.rowAt(i);
+        if (r.value(QStringLiteral("kind")).toString() == QLatin1String("assistant") &&
+            r.value(QStringLiteral("streaming")).toBool())
+            return i;
+    }
+    return -1;
+}
+
+int toolIndex(const TranscriptRowModel &model, const QVariant &id) {
+    if (!id.isValid() || id.isNull()) return -1;
+    const QString wanted = variantString(id);
+    for (int i = model.count() - 1; i >= 0; --i) {
+        const QVariantMap r = model.rowAt(i);
+        if (r.value(QStringLiteral("kind")).toString() == QLatin1String("tool") &&
+            r.value(QStringLiteral("rowId")).toString() == wanted)
+            return i;
+    }
+    return -1;
+}
+
+int subagentIndex(const TranscriptRowModel &model, const QVariant &id) {
+    if (!id.isValid() || id.isNull()) return -1;
+    const QString wanted = variantString(id);
+    for (int i = model.count() - 1; i >= 0; --i) {
+        const QVariantMap r = model.rowAt(i);
+        if (r.value(QStringLiteral("kind")).toString() == QLatin1String("subagent") &&
+            r.value(QStringLiteral("rowId")).toString() == wanted)
+            return i;
+    }
+    return -1;
+}
+
+int lastToolRowByName(const TranscriptRowModel &model, const QString &name) {
+    for (int i = model.count() - 1; i >= 0; --i) {
+        const QVariantMap r = model.rowAt(i);
+        if (r.value(QStringLiteral("kind")).toString() == QLatin1String("tool") &&
+            r.value(QStringLiteral("toolName")).toString() == name)
+            return i;
+    }
+    return -1;
+}
+
+void appendSubStep(TranscriptRowModel &model, int idx, const QVariantMap &step) {
+    const QVariantList steps = [&] {
+        const QVariant parsed = parseJsonOr(
+            model.rowAt(idx).value(QStringLiteral("childrenJson")).toString(), QVariantList{});
+        if (parsed.typeId() != QMetaType::QVariantList) return QVariantList{};
+        return parsed.toList();
+    }();
+    QVariantList next = steps;
+    while (next.size() >= 50) next.removeFirst();
+    next.append(step);
+    model.setRowValue(idx, QStringLiteral("childrenJson"), compactJson(next));
+}
+
+QString contentText(const QVariant &content) {
+    if (content.typeId() == QMetaType::QString) return content.toString();
+    if (content.typeId() != QMetaType::QVariantList) return {};
+    QStringList texts;
+    for (const QVariant &b : content.toList()) {
+        if (b.typeId() != QMetaType::QVariantMap) continue;
+        const QVariantMap map = b.toMap();
+        if (map.value(QStringLiteral("type")).toString() == QLatin1String("text"))
+            texts.append(truthyString(map.value(QStringLiteral("text"))));
+    }
+    return texts.join(QLatin1Char('\n'));
+}
+
+int todoRowIndex(const TranscriptRowModel &model) {
+    for (int i = model.count() - 1; i >= 0; --i) {
+        const QVariantMap r = model.rowAt(i);
+        if (r.value(QStringLiteral("kind")).toString() == QLatin1String("todo") &&
+            r.value(QStringLiteral("rowId")).toString() == QLatin1String("todo:latest"))
+            return i;
+    }
+    return -1;
+}
+
+QString rowIdOr(const QVariantMap &ev, const QString &fallbackPrefix) {
+    const QVariant entryId = ev.value(QStringLiteral("entryId"));
+    if (truthy(entryId)) return variantString(entryId);
+    const QVariant id = ev.value(QStringLiteral("id"));
+    if (truthy(id)) return variantString(id);
+    return fallbackPrefix + nowString();
+}
+
+void reduceEvent(TranscriptRowModel &model, const QVariantMap &ev) {
+    const QString type = ev.value(QStringLiteral("type")).toString();
+    if (type == QLatin1String("turn_start")) {
+        openTurn(model, ev, QString());
+        return;
+    }
+    if (type == QLatin1String("turn_end")) {
+        closeTurn(model, ev, turnIdForEnd(ev));
+        return;
+    }
+    if (type == QLatin1String("agent_end")) {
+        closeTurn(model, ev, std::nullopt);
+        return;
+    }
+    if (type == QLatin1String("aborted")) {
+        closeTurn(model, ev, std::nullopt);
+        const QString reason = truthyString(ev.value(QStringLiteral("reason")));
+        model.append(makeRow(
+            QStringLiteral("note"),
+            QVariantMap{
+                {QStringLiteral("rowId"), QStringLiteral("abort:") + numberToString(eventAt(ev))},
+                {QStringLiteral("text"),
+                 reason.isEmpty() ? QStringLiteral("已中止") : QStringLiteral("已中止：") + reason},
+                {QStringLiteral("severity"), QStringLiteral("warn")},
+                {QStringLiteral("turnId"), lastTurnId(model)},
+            }));
+        return;
+    }
+    if (type == QLatin1String("error") || type == QLatin1String("fatal") ||
+        type == QLatin1String("link_error")) {
+        closeTurn(model, ev, std::nullopt);
+        const QVariant message = ev.value(QStringLiteral("message"));
+        const QString text =
+            ev.contains(QStringLiteral("message")) && message.isValid() && !message.isNull()
+                ? variantString(message)
+                : QStringLiteral("本轮以错误结束");
+        model.append(makeRow(
+            QStringLiteral("note"),
+            QVariantMap{
+                {QStringLiteral("rowId"), QStringLiteral("err:") + numberToString(eventAt(ev))},
+                {QStringLiteral("text"), text},
+                {QStringLiteral("severity"), QStringLiteral("error")},
+                {QStringLiteral("turnId"), lastTurnId(model)},
+            }));
+        return;
+    }
+    if (type == QLatin1String("user")) {
+        QVariantMap synth;
+        if (ev.contains(QStringLiteral("at")))
+            synth.insert(QStringLiteral("at"), ev.value(QStringLiteral("at")));
+        openTurn(model, synth, QString());
+        const QString quotesJson = ev.value(QStringLiteral("quotesJson")).toString();
+        const bool quoted = !parseArrayOrEmpty(quotesJson).isEmpty();
+        model.append(
+            makeRow(quoted ? QStringLiteral("userQuoted") : QStringLiteral("user"),
+                    QVariantMap{
+                        {QStringLiteral("rowId"), rowIdOr(ev, QStringLiteral("u"))},
+                        {QStringLiteral("text"), truthyString(ev.value(QStringLiteral("text")))},
+                        {QStringLiteral("metaJson"), quoted ? quotesJson : QString()},
+                        {QStringLiteral("turnId"), lastTurnId(model)},
+                    }));
+        return;
+    }
+    if (type == QLatin1String("message_start")) {
+        model.append(makeRow(QStringLiteral("assistant"),
+                             QVariantMap{
+                                 {QStringLiteral("rowId"), rowIdOr(ev, QStringLiteral("a"))},
+                                 {QStringLiteral("streaming"), true},
+                                 {QStringLiteral("turnId"), lastTurnId(model)},
+                             }));
+        return;
+    }
+    if (type == QLatin1String("message")) {
+        const bool hasRowSeq =
+            ev.contains(QStringLiteral("rowSeq")) && ev.value(QStringLiteral("rowSeq")).isValid();
+        const QString seq =
+            hasRowSeq ? variantString(ev.value(QStringLiteral("rowSeq"))) : nowString();
+        const QVariant messageValue = ev.value(QStringLiteral("message"));
+        const bool nested = ev.contains(QStringLiteral("message")) && messageValue.isValid() &&
+                            messageValue.typeId() == QMetaType::QVariantMap;
+        const QVariantMap message = nested ? messageValue.toMap() : QVariantMap{};
+        const QString role = nested ? truthyString(message.value(QStringLiteral("role")))
+                                    : truthyString(ev.value(QStringLiteral("role")));
+        const QString text = nested ? contentText(message.value(QStringLiteral("content")))
+                                    : truthyString(ev.value(QStringLiteral("text")));
+        const QString toolName = nested && truthy(message.value(QStringLiteral("toolName")))
+                                     ? variantString(message.value(QStringLiteral("toolName")))
+                                     : QString();
+        if (role == QLatin1String("user")) {
+            model.append(makeRow(QStringLiteral("user"),
+                                 QVariantMap{{QStringLiteral("rowId"), QStringLiteral("u") + seq},
+                                             {QStringLiteral("text"), text},
+                                             {QStringLiteral("turnId"), lastTurnId(model)}}));
+        } else if (role == QLatin1String("assistant")) {
+            model.append(makeRow(QStringLiteral("assistant"),
+                                 QVariantMap{{QStringLiteral("rowId"), QStringLiteral("a") + seq},
+                                             {QStringLiteral("text"), text},
+                                             {QStringLiteral("turnId"), lastTurnId(model)}}));
+        } else if (role == QLatin1String("toolResult")) {
+            const bool isError =
+                nested && message.value(QStringLiteral("isError")).typeId() == QMetaType::Bool &&
+                message.value(QStringLiteral("isError")).toBool();
+            model.append(
+                makeRow(QStringLiteral("tool"),
+                        QVariantMap{
+                            {QStringLiteral("rowId"), QStringLiteral("t") + seq},
+                            {QStringLiteral("text"), toolName},
+                            {QStringLiteral("toolName"), toolName},
+                            {QStringLiteral("toolKind"), toolKindOf(toolName)},
+                            {QStringLiteral("toolStatus"),
+                             isError ? QStringLiteral("failed") : QStringLiteral("completed")},
+                            {QStringLiteral("output"), text},
+                            {QStringLiteral("streaming"), false},
+                            {QStringLiteral("turnId"), lastTurnId(model)},
+                        }));
+        }
+        return;
+    }
+    if (type == QLatin1String("message_update") || type == QLatin1String("reasoning_update")) {
+        const int idx = draftIndex(model);
+        if (idx < 0) return;
+        QVariantMap ae;
+        const QVariant aeValue = ev.value(QStringLiteral("assistantMessageEvent"));
+        if (truthy(aeValue) && aeValue.typeId() == QMetaType::QVariantMap) {
+            ae = aeValue.toMap();
+        } else if (ev.contains(QStringLiteral("delta")) &&
+                   ev.value(QStringLiteral("delta")).isValid()) {
+            ae = QVariantMap{
+                {QStringLiteral("type"), type == QLatin1String("reasoning_update")
+                                             ? QStringLiteral("thinking_delta")
+                                             : QStringLiteral("text_delta")},
+                {QStringLiteral("delta"), ev.value(QStringLiteral("delta"))},
+            };
+        }
+        const QVariantMap row = model.rowAt(idx);
+        QVariantMap patch;
+        const QString aeType = ae.value(QStringLiteral("type")).toString();
+        if (aeType == QLatin1String("text_delta")) {
+            patch.insert(QStringLiteral("text"),
+                         row.value(QStringLiteral("text")).toString() +
+                             truthyString(ae.value(QStringLiteral("delta"))));
+            if (truthy(ae.value(QStringLiteral("thinkingDelta"))))
+                patch.insert(QStringLiteral("thoughts"),
+                             row.value(QStringLiteral("thoughts")).toString() +
+                                 variantString(ae.value(QStringLiteral("thinkingDelta"))));
+        } else if (aeType == QLatin1String("thinking_delta")) {
+            patch.insert(QStringLiteral("thoughts"),
+                         row.value(QStringLiteral("thoughts")).toString() +
+                             truthyString(ae.value(QStringLiteral("delta"))));
+        }
+        if (!patch.isEmpty()) model.set(idx, patch);
+        return;
+    }
+    if (type == QLatin1String("message_end")) {
+        const int idx = draftIndex(model);
+        if (idx < 0) return;
+        model.setRowValue(idx, QStringLiteral("streaming"), false);
+        const QVariant entry = ev.value(QStringLiteral("entryId"));
+        if (ev.contains(QStringLiteral("entryId")) && entry.isValid() && !entry.isNull() &&
+            !variantString(entry).isEmpty())
+            model.setRowValue(idx, QStringLiteral("rowId"), variantString(entry));
+        return;
+    }
+    if (type == QLatin1String("tool_execution_start")) {
+        const QString name = truthyString(ev.value(QStringLiteral("name")));
+        const int idx = toolIndex(model, ev.value(QStringLiteral("toolCallId")));
+        if (idx >= 0) {
+            model.set(idx, QVariantMap{
+                               {QStringLiteral("toolName"), name},
+                               {QStringLiteral("toolKind"), toolKindOf(name)},
+                               {QStringLiteral("toolStatus"), QStringLiteral("in_progress")},
+                               {QStringLiteral("streaming"), true},
+                               {QStringLiteral("pendingApproval"), false},
+                           });
+            return;
+        }
+        const QVariant toolCallId = ev.value(QStringLiteral("toolCallId"));
+        const QString toolId =
+            truthy(toolCallId) ? variantString(toolCallId) : QStringLiteral("t") + nowString();
+        const QString title = truthyString(ev.value(QStringLiteral("title")));
+        model.append(
+            makeRow(QStringLiteral("tool"),
+                    QVariantMap{
+                        {QStringLiteral("rowId"), toolId},
+                        {QStringLiteral("text"), title.isEmpty() ? name : title},
+                        {QStringLiteral("toolName"), name},
+                        {QStringLiteral("toolKind"), toolKindOf(name)},
+                        {QStringLiteral("toolStatus"), QStringLiteral("in_progress")},
+                        {QStringLiteral("streaming"), true},
+                        {QStringLiteral("approvalMode"),
+                         ev.value(QStringLiteral("approval")).toString() == QLatin1String("ask")
+                             ? QStringLiteral("ask")
+                             : QString()},
+                        {QStringLiteral("turnId"), lastTurnId(model)},
+                    }));
+        return;
+    }
+    if (type == QLatin1String("tool_execution_update")) {
+        const int idx = toolIndex(model, ev.value(QStringLiteral("toolCallId")));
+        if (idx >= 0)
+            model.setRowValue(idx, QStringLiteral("output"),
+                              model.rowAt(idx).value(QStringLiteral("output")).toString() +
+                                  truthyString(ev.value(QStringLiteral("delta"))));
+        return;
+    }
+    if (type == QLatin1String("tool_execution_end")) {
+        const int idx = toolIndex(model, ev.value(QStringLiteral("toolCallId")));
+        if (idx < 0) return;
+        const bool isError = ev.value(QStringLiteral("isError")).typeId() == QMetaType::Bool &&
+                             ev.value(QStringLiteral("isError")).toBool();
+        const QString status =
+            truthy(ev.value(QStringLiteral("status")))
+                ? variantString(ev.value(QStringLiteral("status")))
+                : (isError ? QStringLiteral("failed") : QStringLiteral("completed"));
+        model.setRowValue(idx, QStringLiteral("toolStatus"), status);
+        model.setRowValue(idx, QStringLiteral("streaming"), false);
+        model.setRowValue(idx, QStringLiteral("pendingApproval"), false);
+        if (ev.contains(QStringLiteral("output")) && ev.value(QStringLiteral("output")).isValid())
+            model.setRowValue(idx, QStringLiteral("output"), ev.value(QStringLiteral("output")));
+        if (ev.contains(QStringLiteral("diffText")) &&
+            ev.value(QStringLiteral("diffText")).isValid())
+            model.setRowValue(idx, QStringLiteral("diffText"),
+                              ev.value(QStringLiteral("diffText")));
+
+        const QVariant resultValue = ev.value(QStringLiteral("result"));
+        const QVariantMap resultMap =
+            resultValue.typeId() == QMetaType::QVariantMap ? resultValue.toMap() : QVariantMap{};
+        const QVariant metaValue = ev.value(QStringLiteral("meta"));
+        const QVariantMap metaMap =
+            metaValue.typeId() == QMetaType::QVariantMap ? metaValue.toMap() : QVariantMap{};
+        QVariantMap details;
+        bool hasDetails = false;
+        if (truthy(resultMap.value(QStringLiteral("details"))) &&
+            resultMap.value(QStringLiteral("details")).typeId() == QMetaType::QVariantMap) {
+            details = resultMap.value(QStringLiteral("details")).toMap();
+            hasDetails = true;
+        } else if (truthy(metaMap.value(QStringLiteral("todos")))) {
+            details = metaMap;
+            hasDetails = true;
+        }
+        QVariantList todos;
+        bool hasTodos = false;
+        if (hasDetails) {
+            const QVariant todosValue = details.value(QStringLiteral("todos"));
+            if (todosValue.typeId() == QMetaType::QVariantList) {
+                todos = todosValue.toList();
+                hasTodos = true;
+            }
+        }
+        if (truthy(metaValue) && !hasTodos)
+            model.setRowValue(idx, QStringLiteral("metaJson"), compactJson(metaValue));
+        if (hasTodos)
+            model.setRowValue(idx, QStringLiteral("metaJson"),
+                              compactJson(QVariantMap{{QStringLiteral("todos"), todos}}));
+        return;
+    }
+    if (type == QLatin1String("control_request")) {
+        if (ev.value(QStringLiteral("kind")).toString() != QLatin1String("permission")) return;
+        const QString toolName = truthyString(ev.value(QStringLiteral("tool")));
+        const QVariant idValue = ev.value(QStringLiteral("id"));
+        const QString id = truthy(idValue) ? variantString(idValue) : QString();
+        QVariantMap patch{
+            {QStringLiteral("toolName"), toolName},
+            {QStringLiteral("toolKind"), toolKindOf(toolName)},
+            {QStringLiteral("toolStatus"), QStringLiteral("in_progress")},
+            {QStringLiteral("streaming"), true},
+            {QStringLiteral("pendingApproval"), true},
+            {QStringLiteral("approvalId"), id},
+            {QStringLiteral("approvalMode"), QStringLiteral("ask")},
+        };
+        if (truthy(ev.value(QStringLiteral("summary"))))
+            patch.insert(QStringLiteral("text"), ev.value(QStringLiteral("summary")));
+        const int idx = toolIndex(model, idValue);
+        if (idx >= 0) {
+            model.set(idx, patch);
+        } else {
+            patch.insert(QStringLiteral("rowId"),
+                         id.isEmpty() ? QStringLiteral("t") + nowString() : id);
+            patch.insert(QStringLiteral("turnId"), lastTurnId(model));
+            model.append(makeRow(QStringLiteral("tool"), patch));
+        }
+        return;
+    }
+    if (type == QLatin1String("subagent")) {
+        const QVariant idValue = ev.value(QStringLiteral("id"));
+        const QString id =
+            truthy(idValue) ? variantString(idValue) : QStringLiteral("s") + nowString();
+        model.append(makeRow(
+            QStringLiteral("subagent"),
+            QVariantMap{
+                {QStringLiteral("rowId"), id},
+                {QStringLiteral("text"), truthyString(ev.value(QStringLiteral("name")))},
+                {QStringLiteral("childrenJson"),
+                 jsonStringifyOr(ev.value(QStringLiteral("children")), QStringLiteral("[]"))},
+                {QStringLiteral("toolStatus"),
+                 truthy(ev.value(QStringLiteral("status")))
+                     ? variantString(ev.value(QStringLiteral("status")))
+                     : QStringLiteral("completed")},
+                {QStringLiteral("turnId"), lastTurnId(model)},
+            }));
+        return;
+    }
+    if (type == QLatin1String("subagent_start")) {
+        const QVariant childValue = ev.value(QStringLiteral("childSessionId"));
+        const QString childId =
+            truthy(childValue) ? variantString(childValue) : QStringLiteral("s") + nowString();
+        const int taskIdx = lastToolRowByName(model, QStringLiteral("task"));
+        if (taskIdx >= 0) {
+            QVariantMap tm = parseObjectOrEmpty(
+                model.rowAt(taskIdx).value(QStringLiteral("metaJson")).toString());
+            tm.insert(QStringLiteral("subagentId"), childId);
+            model.setRowValue(taskIdx, QStringLiteral("metaJson"), compactJson(tm));
+        }
+        const QString excerpt = truthyString(ev.value(QStringLiteral("promptExcerpt")));
+        const QString subagentType = truthyString(ev.value(QStringLiteral("subagentType")));
+        model.append(makeRow(
+            QStringLiteral("subagent"),
+            QVariantMap{
+                {QStringLiteral("rowId"), childId},
+                {QStringLiteral("text"),
+                 !excerpt.isEmpty()
+                     ? excerpt
+                     : (!subagentType.isEmpty() ? subagentType : QStringLiteral("subagent"))},
+                {QStringLiteral("toolName"), subagentType},
+                {QStringLiteral("toolStatus"), QStringLiteral("in_progress")},
+                {QStringLiteral("childrenJson"), QStringLiteral("[]")},
+                {QStringLiteral("metaJson"),
+                 taskIdx >= 0 ? compactJson(QVariantMap{
+                                    {QStringLiteral("pairToolCallId"),
+                                     model.rowAt(taskIdx).value(QStringLiteral("rowId"))}})
+                              : QString()},
+                {QStringLiteral("turnId"), lastTurnId(model)},
+            }));
+        return;
+    }
+    if (type == QLatin1String("subagent_progress")) {
+        const int idx = ev.contains(QStringLiteral("childSessionId")) &&
+                                ev.value(QStringLiteral("childSessionId")).isValid()
+                            ? subagentIndex(model, ev.value(QStringLiteral("childSessionId")))
+                            : -1;
+        if (idx < 0) return;
+        QVariantMap step{
+            {QStringLiteral("tools"),
+             ev.value(QStringLiteral("tools")).typeId() == QMetaType::QVariantList
+                 ? ev.value(QStringLiteral("tools")).toList()
+                 : QVariantList{}},
+            {QStringLiteral("text"), truthyString(ev.value(QStringLiteral("textExcerpt")))}};
+        if (ev.contains(QStringLiteral("turn")))
+            step.insert(QStringLiteral("turn"), ev.value(QStringLiteral("turn")));
+        appendSubStep(model, idx, step);
+        return;
+    }
+    if (type == QLatin1String("subagent_end")) {
+        const int idx = ev.contains(QStringLiteral("childSessionId")) &&
+                                ev.value(QStringLiteral("childSessionId")).isValid()
+                            ? subagentIndex(model, ev.value(QStringLiteral("childSessionId")))
+                            : -1;
+        if (idx < 0) return;
+        const bool isError = ev.value(QStringLiteral("isError")).typeId() == QMetaType::Bool &&
+                             ev.value(QStringLiteral("isError")).toBool();
+        model.setRowValue(idx, QStringLiteral("toolStatus"),
+                          isError ? QStringLiteral("failed") : QStringLiteral("completed"));
+        QVariantMap step{
+            {QStringLiteral("tools"), QVariantList{}},
+            {QStringLiteral("text"), truthyString(ev.value(QStringLiteral("summary")))},
+            {QStringLiteral("final"), true}};
+        if (ev.contains(QStringLiteral("turns")))
+            step.insert(QStringLiteral("turn"), ev.value(QStringLiteral("turns")));
+        appendSubStep(model, idx, step);
+        const QVariantMap subRow = model.rowAt(idx);
+        const QVariantMap pm =
+            parseObjectOrEmpty(subRow.value(QStringLiteral("metaJson")).toString());
+        if (pm.contains(QStringLiteral("pairToolCallId"))) {
+            const int pi = toolIndex(model, pm.value(QStringLiteral("pairToolCallId")));
+            if (pi >= 0) {
+                QVariantMap tm = parseObjectOrEmpty(
+                    model.rowAt(pi).value(QStringLiteral("metaJson")).toString());
+                tm.insert(QStringLiteral("pairSteps"),
+                          parseJsonOr(subRow.value(QStringLiteral("childrenJson")).toString(),
+                                      QVariantList{}));
+                model.setRowValue(pi, QStringLiteral("metaJson"), compactJson(tm));
+            }
+        }
+        return;
+    }
+    if (type == QLatin1String("workflow")) {
+        const QVariant idValue = ev.value(QStringLiteral("id"));
+        const QString id =
+            truthy(idValue) ? variantString(idValue) : QStringLiteral("w") + nowString();
+        model.append(
+            makeRow(QStringLiteral("workflow"),
+                    QVariantMap{
+                        {QStringLiteral("rowId"), id},
+                        {QStringLiteral("text"), truthyString(ev.value(QStringLiteral("name")))},
+                        {QStringLiteral("childrenJson"),
+                         jsonStringifyOr(ev.value(QStringLiteral("nodes")), QStringLiteral("[]"))},
+                        {QStringLiteral("turnId"), lastTurnId(model)},
+                    }));
+        return;
+    }
+    if (type == QLatin1String("note")) {
+        const QVariant idValue = ev.value(QStringLiteral("id"));
+        const QString id =
+            truthy(idValue) ? variantString(idValue) : QStringLiteral("n") + nowString();
+        model.append(
+            makeRow(QStringLiteral("note"),
+                    QVariantMap{
+                        {QStringLiteral("rowId"), id},
+                        {QStringLiteral("text"), truthyString(ev.value(QStringLiteral("text")))},
+                        {QStringLiteral("severity"),
+                         truthy(ev.value(QStringLiteral("severity")))
+                             ? variantString(ev.value(QStringLiteral("severity")))
+                             : QStringLiteral("info")},
+                        {QStringLiteral("turnId"), lastTurnId(model)},
+                    }));
+        return;
+    }
+    if (type == QLatin1String("custom")) {
+        if (ev.value(QStringLiteral("customType")).toString() != QLatin1String("todo")) return;
+        QVariantList items;
+        const QVariant dataValue = ev.value(QStringLiteral("data"));
+        if (dataValue.typeId() == QMetaType::QVariantMap) {
+            const QVariant itemsValue = dataValue.toMap().value(QStringLiteral("items"));
+            if (itemsValue.typeId() == QMetaType::QVariantList) items = itemsValue.toList();
+        }
+        const QString payload = compactJson(items);
+        const int tIdx = todoRowIndex(model);
+        if (tIdx >= 0) {
+            model.setRowValue(tIdx, QStringLiteral("childrenJson"), payload);
+        } else {
+            model.append(
+                makeRow(QStringLiteral("todo"),
+                        QVariantMap{{QStringLiteral("rowId"), QStringLiteral("todo:latest")},
+                                    {QStringLiteral("text"), QString()},
+                                    {QStringLiteral("childrenJson"), payload},
+                                    {QStringLiteral("turnId"), lastTurnId(model)}}));
+        }
+        return;
+    }
+}
+
+}  // namespace
+
+QObject *TranscriptStore::create(QQmlEngine *qmlEngine, QJSEngine *jsEngine) {
+    Q_UNUSED(qmlEngine)
+    Q_UNUSED(jsEngine)
+    return steer::boundary::qt::createQt<TranscriptStore>();
+}
+
+TranscriptStore::TranscriptStore(QObject *parent) : QObject(parent) {}
+
+void TranscriptStore::reduce(QObject *modelObject, const QVariantMap &event) const {
+    auto *model = qobject_cast<TranscriptRowModel *>(modelObject);
+    if (!model) return;
+    reduceEvent(*model, event);
+}
