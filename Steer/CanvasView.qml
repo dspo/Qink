@@ -26,25 +26,11 @@ Item {
     property bool sepDragging: false
 
     // ---- 结构化扁平投影（不含几何；几何走函数绑定，分隔柄拖拽不重建委托）----
-    readonly property var flat: buildFlat()
-
-    function buildFlat() {
-        let nodes = [], seps = []
-        function walk(node) {
-            if (node.type === "tabs") {
-                nodes.push({ nid: node.nid, node: node })
-                return
-            }
-            for (let i = 0; i < node.children.length; i++) {
-                walk(node.children[i])
-                if (i < node.children.length - 1)
-                    seps.push({ nid: node.nid, axis: node.axis, child: i })
-            }
-        }
-        if (root)
-            walk(root)
-        return { nodes: nodes, seps: seps }
+    readonly property var flat: {
+        const r = root
+        return r ? CanvasGeometry.buildFlat(canvasView) : { nodes: [], seps: [] }
     }
+
 
     // ---- 设备像素网格（WebEngine 文本发糊的治本吸附）----
     // 网格数学归 PixelGrid 单例（WebSheet 内嵌偏移、侧栏落点同源）；dpr
@@ -55,36 +41,19 @@ Item {
     readonly property real dpr: PixelGrid.dpr
     readonly property real snapUnit: PixelGrid.snapUnit
     function snap(v) {
-        // 拖拽期间 1/dpr 细网格跟手（body 本就冻结节流步进），落定归整单元
-        return sepDragging ? Math.round(v * dpr) / dpr : PixelGrid.snap(v)
+        const _deps = [sepDragging, dpr, snapUnit]
+        if (_deps.length < 0)
+            return v
+        return CanvasGeometry.snap(canvasView, v)
     }
 
-    // ---- 几何（按 nid 求矩形；读取 sizeOverrides/layout/尺寸，绑定随动）----
+    // ---- 几何（按 nid 求矩形；CanvasGeometry 读取 sizeOverrides/layout/尺寸）----
     function nodeGeom(nid) {
-        let res = { x: 0, y: 0, w: 0, h: 0 }
-        let dataVersion = ShellStore.dataVersion
-        let overrides = sizeOverrides
-        let W = width
-        let H = height
-        let r = root
-        function walk(node, x, y, w, h) {
-            if (node.nid === nid) {
-                res = { x: x, y: y, w: w, h: h }
-                return true
-            }
-            if (node.type === "split") {
-                let sizes = sizesFor(node)
-                for (let i = 0; i < node.children.length; i++) {
-                    let cg = childGeom(node, i, x, y, w, h, sizes)
-                    if (walk(node.children[i], cg.x, cg.y, cg.w, cg.h))
-                        return true
-                }
-            }
-            return false
-        }
-        if (r)
-            walk(r, 0, 0, snap(W), snap(H))
-        return res
+        const _deps = [root, sizeOverrides, width, height, sepDragging, dpr, snapUnit,
+                       ShellStore.dataVersion]
+        if (_deps.length < 0)
+            return null
+        return CanvasGeometry.nodeGeom(canvasView, nid)
     }
 
     function nodeX(nid) { return nodeGeom(nid).x }
@@ -93,53 +62,21 @@ Item {
     function nodeH(nid) { return nodeGeom(nid).h }
 
     function childGeom(node, index, nx, ny, nw, nh, sizes) {
-        const n = node.children.length
-        const horizontal = node.axis === "h"
-        const span = snap(horizontal ? nw : nh)
-        const total = span - (n - 1) * 1
-        const origin = horizontal ? nx : ny
-        let off = 0
-        for (let i = 0; i < index; i++)
-            off += total * sizes[i] + 1
-        // 起止两条边界各自吸附：原始边界差 1 逻辑像素，吸附后缝隙为 0 或一个
-        // 吸附单元（相位决定；单元 ≥2 时面板可能紧贴，柄线仍压在其上）；末块
-        // 终点 = origin + span 恰贴父级末端，误差不累积
-        const start = snap(origin + off)
-        const end = snap(origin + off + total * sizes[index])
-        return horizontal
-            ? { x: start, y: ny, w: end - start, h: nh }
-            : { x: nx, y: start, w: nw, h: end - start }
+        const _deps = [sepDragging, dpr, snapUnit]
+        if (_deps.length < 0)
+            return null
+        return CanvasGeometry.childGeom(canvasView, node, index, nx, ny, nw, nh, sizes)
     }
 
     // sizes 按 Zed flex 语义消费：只作相对权重，读取时归一化——
     // N 元增删成员后残留份额自动摊平，不再依赖调用方维护归一
-    function normalized(arr) {
-        let sum = 0
-        for (let i = 0; i < arr.length; i++)
-            sum += arr[i]
-        if (sum <= 0)
-            return equalSizes(arr.length)
-        let out = []
-        for (let j = 0; j < arr.length; j++)
-            out.push(arr[j] / sum)
-        return out
-    }
 
-    function equalSizes(n) {
-        let eq = []
-        let each = 1 / n
-        for (let i = 0; i < n; i++)
-            eq.push(each)
-        return eq
-    }
 
     function sizesFor(node) {
-        let o = sizeOverrides[node.nid]
-        if (o && o.length === node.children.length)
-            return normalized(o)
-        if (node.sizes && node.sizes.length === node.children.length)
-            return normalized(node.sizes)
-        return equalSizes(node.children.length)
+        const _deps = [sizeOverrides]
+        if (_deps.length < 0)
+            return []
+        return CanvasGeometry.sizesFor(canvasView, node)
     }
 
     function setOverride(nid, arr) {
@@ -165,83 +102,25 @@ Item {
 
     // 页签宽度：均分、上限 240、下限 72（自左排布）
     function tabWidthFor(trackW, n) {
-        let inner = trackW - 2 * Theme.swContentInset - Theme.swPlus
-        let w = Math.max(Theme.swMinTab, (inner - Theme.swGap * Math.max(0, n - 1)) / Math.max(1, n))
-        return Math.min(w, 240)
+        const _deps = [Theme.swContentInset, Theme.swPlus, Theme.swMinTab, Theme.swGap]
+        if (_deps.length < 0)
+            return 0
+        return CanvasGeometry.tabWidthFor(canvasView, trackW, n)
     }
 
-    // ---- 拖拽落点计算 ----
-    // fromIdx ≥ 0 表示同组拖拽：插入槽按“摘走源页签后的活口”显示
-    function barIndexAt(hit, node, fromIdx) {
-        let n = node.sheets.length
-        let tw = tabWidthFor(hit.w - Theme.swMargin, n)
-        let rel = hit.px - hit.x - tabBaseX
-        let slot = tw + Theme.swGap
-        let i = Math.floor((rel + Theme.swGap / 2) / slot + 0.5)
-        i = Math.max(0, Math.min(n, i))
-        let hole = (fromIdx >= 0 && i > fromIdx) ? i - 1 : i
-        return { index: i,
-                 lineX: hit.x + tabBaseX + hole * slot - Theme.swGap / 2 - 1 }
-    }
+    // ---- 拖拽落点计算（CanvasGeometry 单例，C++ 几何）----
 
     // 递归命中最深的 tabs 节点；返回 {nid, x, y, w, h, px, py}
-    function hitTabs(node, x, y, w, h, px, py) {
-        if (node.type === "tabs")
-            return (px >= x && px <= x + w && py >= y && py <= y + h)
-                ? { nid: node.nid, x: x, y: y, w: w, h: h, px: px, py: py } : null
-        let sizes = sizesFor(node)
-        for (let i = 0; i < node.children.length; i++) {
-            let r = childGeom(node, i, x, y, w, h, sizes)
-            let inX = px >= r.x - 0.5 && px <= r.x + r.w + 0.5
-            let inY = py >= r.y - 0.5 && py <= r.y + r.h + 0.5
-            let hitChild = node.axis === "h" ? (inX && py >= y && py <= y + h)
-                : (inY && px >= x && px <= x + w)
-            if (hitChild) {
-                let res = hitTabs(node.children[i], r.x, r.y, r.w, r.h, px, py)
-                if (res)
-                    return res
-            }
-        }
-        return null
-    }
 
     function computeDrop(px, py) {
-        if (px < 0 || py < 0 || px > width || py > height)
+        const _deps = [root, sizeOverrides, width, height, sepDragging, dpr, snapUnit, drag]
+        if (_deps.length < 0)
             return null
-        if (!hasContent)
-            return null
-        let hit = hitTabs(root, 0, 0, width, height, px, py)
-        if (!hit)
-            return null
-        if (py < hit.y + 38) {
-            let node = ShellStore.nodeByNid(hit.nid)
-            let fi = (drag != null && drag.fromNid === hit.nid) ? drag.fromIdx : -1
-            let b = barIndexAt(hit, node, fi)
-            let spec = { mode: "bar", nid: hit.nid, index: b.index, rect: hit }
-            spec.lineX = b.lineX
-            return spec
-        }
-        // 悬停组四缘 25% 区域即触发停靠（方案 A，nsh/VS Code 语义）；页签条
-        // （顶部 38pt）优先按 bar 插入处理，故纵向热区从条底起算
-        let ex = hit.w * 0.25
-        let ey = (hit.h - 38) * 0.25
-        if (px - hit.x < ex)
-            return { mode: "split", side: "left", nid: hit.nid, rect: hit }
-        if (hit.x + hit.w - px < ex)
-            return { mode: "split", side: "right", nid: hit.nid, rect: hit }
-        if (py - (hit.y + 38) < ey)
-            return { mode: "split", side: "top", nid: hit.nid, rect: hit }
-        if (hit.y + hit.h - py < ey)
-            return { mode: "split", side: "bottom", nid: hit.nid, rect: hit }
-        return { mode: "center", nid: hit.nid, rect: hit }
+        return CanvasGeometry.computeDrop(canvasView, px, py)
     }
 
     function performDrop() {
-        if (!drag || !dropSpec) {
-            clearDrag()
-            return
-        }
-        ShellStore.performDrop(drag.fromNid, drag.fromIdx, dropSpec)
+        CanvasGeometry.performDrop(canvasView)
         clearDrag()
     }
 
@@ -275,45 +154,14 @@ Item {
     }
 
     // ---- SheetHost 投影：sheet 在活动画布中的 frame 矩形与滑动位移 ----
-    function findSheetProj(node, x, y, w, h, sheetId) {
-        // 关掉最后一个页签后布局是 null，而 sheet 的 frame 还没被摘掉：
-        // 此时查不到投影，走 projectionFor 的「不可见」分支
-        if (!node)
-            return null
-        if (node.type === "tabs") {
-            let idx = node.sheets.indexOf(sheetId)
-            if (idx < 0)
-                return null
-            let place = idx - ShellStore.activeFor(node.nid)
-            return { x: x, y: y, w: w, h: h, place: place }
-        }
-        let sizes = sizesFor(node)
-        for (let i = 0; i < node.children.length; i++) {
-            let r = childGeom(node, i, x, y, w, h, sizes)
-            let res = findSheetProj(node.children[i], r.x, r.y, r.w, r.h, sheetId)
-            if (res)
-                return res
-        }
-        return null
-    }
 
     function projectionFor(sheetId) {
-        let cid = ShellStore.sheetContainer[sheetId] || ""
-        if (cid !== ShellStore.activeContainerId)
-            return { x: 0, y: 0, w: snap(width), h: snap(height), offset: 0, place: 0, near: false, shown: false, live: false }
-        let found = findSheetProj(root, 0, 0, snap(width), snap(height), sheetId)
-        if (!found)
-            return { x: 0, y: 0, w: snap(width), h: snap(height), offset: 0, place: 0, near: false, shown: false, live: false }
-        // 38pt 页签条带是整数逻辑值，分数 dpr 下自身不落在设备网格：顶/底
-        // 各自吸附，底边由吸附后的节点底导出，保证 sheet 仍贴齐节点末端
-        const top = snap(found.y + 38)
-        const bottom = snap(found.y + found.h)
-        return {
-            x: found.x, y: top, w: found.w, h: bottom - top,
-            offset: found.place * found.w, place: found.place,
-            near: Math.abs(found.place) <= 1, shown: found.place === 0,
-            live: true
-        }
+        const _deps = [root, sizeOverrides, width, height, sepDragging, dpr, snapUnit,
+                       ShellStore.sheetContainer, ShellStore.activeContainerId, ShellStore.activeMap,
+                       ShellStore.dataVersion, ShellStore.zoomedNid]
+        if (_deps.length < 0)
+            return null
+        return CanvasGeometry.projectionFor(canvasView, sheetId)
     }
 
     // ---- 空态 ----

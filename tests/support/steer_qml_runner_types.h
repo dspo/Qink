@@ -2,6 +2,7 @@
 
 #include <QtQml/qqml.h>
 
+#include "CanvasGeometry.h"
 #include "ContainerDrain.h"
 #include "Highlight.h"
 #include "HostNotifier.h"
@@ -28,6 +29,14 @@ inline void registerSteerQmlRunnerTypes() {
     qmlRegisterSingletonType<HostNotifier>(
         "Steer", 1, 0, "HostNotifier", [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {
             return HostNotifier::create(engine, jsEngine);
+        });
+    qmlRegisterSingletonType<CanvasGeometry>(
+        "Steer", 1, 0, "CanvasGeometry", [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {
+            return CanvasGeometry::create(engine, jsEngine);
+        });
+    qmlRegisterSingletonType<CanvasGeometry>(
+        "Steer", 1, 0, "CanvasGeometry", [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {
+            return CanvasGeometry::create(engine, jsEngine);
         });
     qmlRegisterSingletonType<SidebarLogic>(
         "Steer", 1, 0, "SidebarLogic", [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {
