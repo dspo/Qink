@@ -101,21 +101,7 @@ QtObject {
     // 两项都未声明的 kind（如 wasm）不入表，调用方的 id 前缀 base + "file"
     // glyph 兜底路径逐字保持。各 kind 决策理由注释随 manifest 声明。旧表以
     // qsTr 包源串：仓库无翻译管线（无 .ts 文件），qsTr 返回源串，直读等价。
-    readonly property var kindSpecs: {
-        const specs = {}
-        const apps = AppRegistry.apps()
-        for (const app of apps) {
-            for (const surface of app.surfaces) {
-                if (surface.title === undefined && surface.glyph === undefined)
-                    continue
-                specs[surface.kind] = {
-                    base: surface.title !== undefined ? surface.title : surface.kind,
-                    glyph: surface.glyph !== undefined ? surface.glyph : "file"
-                }
-            }
-        }
-        return specs
-    }
+    readonly property var kindSpecs: ShellDeriveLogic.kindSpecs
 
     // ---- nid / 树工具 ----
     function newNid() {
@@ -1087,8 +1073,7 @@ QtObject {
     // 活动容器读活树、搁置容器读快照；切容器中途的中间态由 transitioning
     // 挂起 syncOpenSheets/persistContainer 免疫（见 openContainer）
     function collectSheetsOf(cid) {
-        const tree = cid === activeContainerId ? layout : ((layouts[cid] || {}).root || null)
-        return ShellDeriveLogic.collectSheets(tree)
+        return ShellDeriveLogic.collectSheetsFor(layouts, activeContainerId, layout, [cid])
     }
 
     function syncOpenSheets() {

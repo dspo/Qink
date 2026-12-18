@@ -849,12 +849,46 @@ void ShellDeriveLogic::dispatchFrameworkEvent(const QVariant &ev,
                                   Q_ARG(QVariantMap, event));
 }
 
-QVariantMap ShellDeriveLogic::surfaceSpec(const QString &kind) const {
+QObject *ShellDeriveLogic::engineSingleton(const char *name) const {
     QQmlEngine *qml = qmlEngine(this);
-    if (!qml) return {};
-    const int tid = qmlTypeId("Steer", 1, 0, "AppRegistry");
-    if (tid < 0) return {};
-    QObject *registry = qml->singletonInstance<QObject *>(tid);
+    if (!qml) return nullptr;
+    const int tid = qmlTypeId("Steer", 1, 0, name);
+    if (tid < 0) return nullptr;
+    return qml->singletonInstance<QObject *>(tid);
+}
+
+QVariantMap ShellDeriveLogic::kindSpecs() const {
+    QVariantMap specs;
+    QObject *registry = engineSingleton("AppRegistry");
+    if (!registry) return specs;
+    QVariantList apps;
+    if (!QMetaObject::invokeMethod(registry, "apps", Qt::DirectConnection,
+                                   Q_RETURN_ARG(QVariantList, apps)))
+        return specs;
+    for (const QVariant &appValue : apps) {
+        const QVariantMap app = mapOf(appValue);
+        for (const QVariant &surfaceValue : listOf(app.value(QStringLiteral("surfaces")))) {
+            const QVariantMap surface = mapOf(surfaceValue);
+            const bool hasTitle = surface.contains(QStringLiteral("title")) &&
+                                  surface.value(QStringLiteral("title")).isValid();
+            const bool hasGlyph = surface.contains(QStringLiteral("glyph")) &&
+                                  surface.value(QStringLiteral("glyph")).isValid();
+            if (!hasTitle && !hasGlyph) continue;
+            const QString kind = surface.value(QStringLiteral("kind")).toString();
+            specs.insert(
+                kind,
+                QVariantMap{
+                    {QStringLiteral("base"),
+                     hasTitle ? surface.value(QStringLiteral("title")) : QVariant(kind)},
+                    {QStringLiteral("glyph"), hasGlyph ? surface.value(QStringLiteral("glyph"))
+                                                       : QVariant(QStringLiteral("file"))}});
+        }
+    }
+    return specs;
+}
+
+QVariantMap ShellDeriveLogic::surfaceSpec(const QString &kind) const {
+    QObject *registry = engineSingleton("AppRegistry");
     if (!registry) return {};
     QVariantMap spec;
     if (!QMetaObject::invokeMethod(registry, "surfaceSpec", Qt::DirectConnection,

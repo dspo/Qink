@@ -19,11 +19,13 @@ class ShellDeriveLogic : public QObject {
     Q_OBJECT
     QML_ELEMENT
     QML_SINGLETON
+    Q_PROPERTY(QVariantMap kindSpecs READ kindSpecs CONSTANT)
 
 public:
     static QObject *create(QQmlEngine *qmlEngine, QJSEngine *jsEngine);
     explicit ShellDeriveLogic(QObject *parent = nullptr);
 
+    QVariantMap kindSpecs() const;
     Q_INVOKABLE QVariantList collectSheets(const QVariant &tree) const;
     Q_INVOKABLE QVariantMap planOpenSheets(const QString &activeContainerId,
                                            const QVariant &activeLayout,
@@ -149,6 +151,7 @@ public:
                                            const QString &cid) const;
 
 private:
+    QObject *engineSingleton(const char *name) const;
     QVariantMap surfaceSpec(const QString &kind) const;
     QString restoreForKind(const QString &kind) const;
     QString kindBase(const QString &kind, const QString &fallbackPrefix) const;
