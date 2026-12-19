@@ -225,6 +225,9 @@ public:
                                                   const QJSValue &newNid,
                                                   const QJSValue &appendRowCallback) const;
 
+    Q_INVOKABLE void persistContainerState(const QVariant &cid, const QJSValue &sheetHandles,
+                                           const QJSValue &sheetContainer) const;
+
 private:
     QObject *engineSingleton(const char *name) const;
     QVariantMap surfaceSpec(const QString &kind) const;

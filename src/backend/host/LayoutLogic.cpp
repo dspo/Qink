@@ -24,7 +24,8 @@ QVariantMap mapOf(const QVariant &value) { return normalized(value).toMap(); }
 
 QVariantList listOf(const QVariant &value) { return normalized(value).toList(); }
 
-QVariantMap projectTree(const QVariantMap &node, const QJSValue &descriptorFor) {
+QVariantMap projectTree(const QVariantMap &node,
+                        const std::function<QVariantMap(const QString &)> &descriptorFor) {
     if (node.isEmpty()) return {};
     const QString type = node.value(QStringLiteral("type")).toString();
     if (type == QLatin1String("tabs")) {
@@ -33,15 +34,10 @@ QVariantMap projectTree(const QVariantMap &node, const QJSValue &descriptorFor) 
         for (const QVariant &idValue : ids) {
             const QString id = idValue.toString();
             bool keep = true;
-            if (descriptorFor.isCallable()) {
-                const QJSValue arg = QJSValue(id);
-                const QJSValue verdict = descriptorFor.call(QJSValueList{arg});
-                const QVariantMap descriptor = verdict.toVariant().toMap();
-                if (!descriptor.isEmpty() &&
-                    descriptor.value(QStringLiteral("restore")).toString() ==
-                        QLatin1String("never"))
-                    keep = false;
-            }
+            const QVariantMap descriptor = descriptorFor(id);
+            if (!descriptor.isEmpty() &&
+                descriptor.value(QStringLiteral("restore")).toString() == QLatin1String("never"))
+                keep = false;
             if (keep) sheets.append(id);
         }
         if (sheets.isEmpty()) return {};
@@ -78,9 +74,10 @@ bool containsNode(const QVariantMap &node, const QString &nid) {
 }
 
 void collectActiveAndSheets(const QVariantMap &node, const QVariantMap &activeMap,
-                            const QJSValue &descriptorFor, const QJSValue &synthesizeFor,
-                            const QJSValue &sheetTitleFor, QVariantMap &active,
-                            QVariantMap &sheets) {
+                            const std::function<QVariantMap(const QString &)> &descriptorFor,
+                            const std::function<QVariantMap(const QString &)> &synthesizeFor,
+                            const std::function<QVariant(const QString &)> &sheetTitleFor,
+                            QVariantMap &active, QVariantMap &sheets) {
     if (node.isEmpty()) return;
     if (node.value(QStringLiteral("type")).toString() == QLatin1String("tabs")) {
         const QVariantList ids = listOf(node.value(QStringLiteral("sheets")));
@@ -91,18 +88,11 @@ void collectActiveAndSheets(const QVariantMap &node, const QVariantMap &activeMa
                           std::min(activeMap.value(nid).toInt(), static_cast<int>(ids.size()) - 1));
         for (const QVariant &idValue : ids) {
             const QString id = idValue.toString();
-            QVariantMap descriptor;
-            if (descriptorFor.isCallable()) {
-                descriptor = descriptorFor.call(QJSValueList{QJSValue(id)}).toVariant().toMap();
-            }
-            if (descriptor.isEmpty() && synthesizeFor.isCallable()) {
-                descriptor = synthesizeFor.call(QJSValueList{QJSValue(id)}).toVariant().toMap();
-            }
-            if (sheetTitleFor.isCallable()) {
-                const QJSValue title = sheetTitleFor.call(QJSValueList{QJSValue(id)});
-                if (!title.isUndefined() && !title.isNull())
-                    descriptor.insert(QStringLiteral("titleCache"), title.toString());
-            }
+            QVariantMap descriptor = descriptorFor(id);
+            if (descriptor.isEmpty()) descriptor = synthesizeFor(id);
+            const QVariant title = sheetTitleFor(id);
+            if (title.isValid() && !title.isNull())
+                descriptor.insert(QStringLiteral("titleCache"), title.toString());
             sheets.insert(id, descriptor);
         }
         return;
@@ -128,10 +118,11 @@ QJSEngine *LayoutLogic::engine() const {
     return qmlEngine(this);
 }
 
-QVariantMap LayoutLogic::buildPersistPayload(const QVariant &rootTree, const QVariant &activeMap,
-                                             const QString &zoom, const QJSValue &descriptorFor,
-                                             const QJSValue &synthesizeFor,
-                                             const QJSValue &sheetTitleFor) const {
+QVariantMap LayoutLogic::buildPersistPayloadWith(
+    const QVariant &rootTree, const QVariant &activeMap, const QString &zoom,
+    const std::function<QVariantMap(const QString &)> &descriptorFor,
+    const std::function<QVariantMap(const QString &)> &synthesizeFor,
+    const std::function<QVariant(const QString &)> &sheetTitleFor) const {
     const QVariantMap root = mapOf(rootTree);
     const QVariantMap activeSrc = mapOf(activeMap);
     QVariantMap projected;
@@ -153,6 +144,28 @@ QVariantMap LayoutLogic::buildPersistPayload(const QVariant &rootTree, const QVa
         {QStringLiteral("zoom"), outZoom},
         {QStringLiteral("sheets"), sheets},
     };
+}
+
+QVariantMap LayoutLogic::buildPersistPayload(const QVariant &rootTree, const QVariant &activeMap,
+                                             const QString &zoom, const QJSValue &descriptorFor,
+                                             const QJSValue &synthesizeFor,
+                                             const QJSValue &sheetTitleFor) const {
+    const auto descriptorForCpp = [&descriptorFor](const QString &id) -> QVariantMap {
+        if (!descriptorFor.isCallable()) return {};
+        return descriptorFor.call(QJSValueList{QJSValue(id)}).toVariant().toMap();
+    };
+    const auto synthesizeForCpp = [&synthesizeFor](const QString &id) -> QVariantMap {
+        if (!synthesizeFor.isCallable()) return {};
+        return synthesizeFor.call(QJSValueList{QJSValue(id)}).toVariant().toMap();
+    };
+    const auto sheetTitleForCpp = [&sheetTitleFor](const QString &id) -> QVariant {
+        if (!sheetTitleFor.isCallable()) return {};
+        const QJSValue title = sheetTitleFor.call(QJSValueList{QJSValue(id)});
+        if (title.isUndefined() || title.isNull()) return {};
+        return QVariant(title.toString());
+    };
+    return buildPersistPayloadWith(rootTree, activeMap, zoom, descriptorForCpp, synthesizeForCpp,
+                                   sheetTitleForCpp);
 }
 
 QVariantMap LayoutLogic::adoptLayout(const QVariant &payload, const QJSValue &newNid,

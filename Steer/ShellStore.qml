@@ -359,24 +359,7 @@ QtObject {
     // 语义，作用在投影上、不动活树）；描述符按树可达收集（关闭/删除的 GC
     // 同步发生），titleCache 从活 handle 刷新。落盘经 Workspaces（QSaveFile 原子写）
     function persistContainer(cid) {
-        if (transitioning)
-            return
-        // 从未装载且非活动的容器没有内存态可投影——此时落盘会把磁盘上真实的
-        // 布局抹成空画布（如归档一个本轮从未打开的容器），必须拒绝
-        const input = ShellDeriveLogic.persistContainerInput(cid, activeContainerId,
-                                                              layout, layouts, zoomedNid)
-        if (!input.persist)
-            return
-        // 空画布也要写：root null 的 v1 是合法态——全关后重启不得复活旧布局
-        const built = LayoutLogic.buildPersistPayload(
-            input.rootTree, activeMap, input.zoom,
-            function(id) { return descriptorFor(id) },
-            function(id) { return ShellDeriveLogic.synthesizeDescriptor(id, "") },
-            function(id) { return sheetHandles[id] ? sheetHandles[id].title : undefined })
-        Workspaces.saveContainerLayout(cid, {
-            v: 1, root: built.rootValid ? built.root : null, active: built.active,
-            zoom: built.zoom, sheets: built.sheets
-        })
+        ShellDeriveLogic.persistContainerState(cid, sheetHandles, sheetContainer)
     }
 
     // ---- 布局装载/保存 ----

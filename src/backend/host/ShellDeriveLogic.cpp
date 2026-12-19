@@ -14,6 +14,7 @@
 #include <cmath>
 #include <limits>
 
+#include "LayoutLogic.h"
 #include "boundary/qt_ownership.h"
 
 namespace {
@@ -2363,4 +2364,54 @@ void ShellDeriveLogic::createContainerWithPageState(const QVariant &projectId, c
     QMetaObject::invokeMethod(shell, "openContainer", Qt::DirectConnection,
                               Q_ARG(QVariant, QVariant(cid)));
     QMetaObject::invokeMethod(shell, "flushPersist", Qt::DirectConnection);
+}
+
+void ShellDeriveLogic::persistContainerState(const QVariant &cid, const QJSValue &sheetHandles,
+                                             const QJSValue &sheetContainer) const {
+    QObject *shell = engineSingleton("ShellStore");
+    if (!shell) return;
+    if (shell->property("transitioning").toBool()) return;
+    const QString cidText = normalized(cid).toString();
+    if (cidText.isEmpty()) return;
+    const QVariantMap input = persistContainerInput(
+        cidText, shell->property("activeContainerId").toString(), shell->property("layout"),
+        shell->property("layouts"), shell->property("zoomedNid").toString());
+    if (!truthy(input.value(QStringLiteral("persist")))) return;
+    LayoutLogic *layoutLogic = qobject_cast<LayoutLogic *>(engineSingleton("LayoutLogic"));
+    if (!layoutLogic) return;
+    const QVariant layouts = shell->property("layouts");
+    const QVariant containerMap = QVariant::fromValue(sheetContainer);
+    const auto descriptorForCpp = [this, &layouts,
+                                   &containerMap](const QString &id) -> QVariantMap {
+        const QVariantMap res = descriptorFor(layouts, containerMap, id);
+        if (!truthy(res.value(QStringLiteral("found")))) return {};
+        return mapOf(res.value(QStringLiteral("descriptor")));
+    };
+    const auto synthesizeForCpp = [this](const QString &id) -> QVariantMap {
+        return synthesizeDescriptor(id, QString());
+    };
+    const auto sheetTitleForCpp = [&sheetHandles](const QString &id) -> QVariant {
+        if (!sheetHandles.isObject()) return {};
+        const QJSValue handle = sheetHandles.property(id);
+        if (handle.isUndefined() || handle.isNull() || (!handle.isObject() && !handle.toBool()))
+            return {};
+        const QJSValue title = handle.property(QStringLiteral("title"));
+        if (title.isUndefined() || title.isNull()) return {};
+        return QVariant(title.toString());
+    };
+    const QVariantMap built = layoutLogic->buildPersistPayloadWith(
+        input.value(QStringLiteral("rootTree")), shell->property("activeMap"),
+        input.value(QStringLiteral("zoom")).toString(), descriptorForCpp, synthesizeForCpp,
+        sheetTitleForCpp);
+    const QVariant root = truthy(built.value(QStringLiteral("rootValid")))
+                              ? built.value(QStringLiteral("root"))
+                              : QVariant();
+    const QVariantMap payload{{QStringLiteral("v"), 1},
+                              {QStringLiteral("root"), root},
+                              {QStringLiteral("active"), built.value(QStringLiteral("active"))},
+                              {QStringLiteral("zoom"), built.value(QStringLiteral("zoom"))},
+                              {QStringLiteral("sheets"), built.value(QStringLiteral("sheets"))}};
+    if (QObject *workspaces = engineSingleton("Workspaces"))
+        QMetaObject::invokeMethod(workspaces, "saveContainerLayout", Qt::DirectConnection,
+                                  Q_ARG(QString, cidText), Q_ARG(QVariantMap, payload));
 }

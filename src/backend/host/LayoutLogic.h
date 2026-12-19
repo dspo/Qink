@@ -7,6 +7,7 @@
 #include <QString>
 #include <QVariant>
 #include <QVariantMap>
+#include <functional>
 
 class QQmlEngine;
 class QJSEngine;
@@ -23,6 +24,11 @@ public:
     static QObject *create(QQmlEngine *qmlEngine, QJSEngine *jsEngine);
     explicit LayoutLogic(QObject *parent = nullptr);
 
+    QVariantMap buildPersistPayloadWith(
+        const QVariant &rootTree, const QVariant &activeMap, const QString &zoom,
+        const std::function<QVariantMap(const QString &)> &descriptorFor,
+        const std::function<QVariantMap(const QString &)> &synthesizeFor,
+        const std::function<QVariant(const QString &)> &sheetTitleFor) const;
     Q_INVOKABLE QVariantMap buildPersistPayload(const QVariant &rootTree, const QVariant &activeMap,
                                                 const QString &zoom, const QJSValue &descriptorFor,
                                                 const QJSValue &synthesizeFor,
