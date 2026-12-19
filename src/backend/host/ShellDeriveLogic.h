@@ -194,6 +194,8 @@ public:
                                                    const QVariant &layouts, const QString &id,
                                                    const QVariant &patch) const;
 
+    Q_INVOKABLE bool loadLayoutState(const QString &cid, const QJSValue &newNid) const;
+
 private:
     QObject *engineSingleton(const char *name) const;
     QVariantMap surfaceSpec(const QString &kind) const;

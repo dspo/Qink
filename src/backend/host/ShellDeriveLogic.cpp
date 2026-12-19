@@ -5,6 +5,8 @@
 #include <QCoreApplication>
 #include <QJSEngine>
 #include <QJSValueIterator>
+#include <QJsonDocument>
+#include <QJsonParseError>
 #include <QQmlEngine>
 #include <QSet>
 #include <algorithm>
@@ -1859,4 +1861,74 @@ QVariantMap ShellDeriveLogic::updateSheetParamsState(const QJSValue &sheetContai
         return QVariantMap{{QStringLiteral("changed"), false},
                            {QStringLiteral("layouts"), mapOf(layouts)}};
     return patchSheetParams(layouts, cid, id, patch);
+}
+
+bool ShellDeriveLogic::loadLayoutState(const QString &cid, const QJSValue &newNid) const {
+    QObject *shell = engineSingleton("ShellStore");
+    if (!shell) return false;
+    const QVariantMap layouts = mapOf(shell->property("layouts"));
+    const auto setNullLayout = [shell]() {
+        shell->setProperty("layout", QVariant::fromValue(QJSValue(QJSValue::NullValue)));
+    };
+    if (layouts.contains(cid) && truthy(layouts.value(cid))) {
+        const QVariantMap snap = loadLayoutSnapshot(layouts, cid);
+        if (truthy(snap.value(QStringLiteral("hasRoot"))))
+            shell->setProperty("layout", snap.value(QStringLiteral("layout")));
+        else
+            setNullLayout();
+        shell->setProperty("zoomedNid", snap.value(QStringLiteral("zoom")));
+        QMetaObject::invokeMethod(shell, "syncActiveNodeNid", Qt::DirectConnection);
+        return true;
+    }
+    if (QObject *workspaces = engineSingleton("Workspaces")) {
+        QVariantMap payload;
+        if (QMetaObject::invokeMethod(workspaces, "loadContainerLayout", Qt::DirectConnection,
+                                      Q_RETURN_ARG(QVariantMap, payload), Q_ARG(QString, cid)) &&
+            truthy(payload.value(QStringLiteral("v"))) &&
+            payload.value(QStringLiteral("v")).toInt() == 1) {
+            QMetaObject::invokeMethod(shell, "adoptLayout", Qt::DirectConnection,
+                                      Q_ARG(QVariant, QVariant(cid)),
+                                      Q_ARG(QVariant, QVariant(payload)));
+            return true;
+        }
+    }
+    QVariant containerVar;
+    QMetaObject::invokeMethod(shell, "containerOf", Qt::DirectConnection,
+                              Q_RETURN_ARG(QVariant, containerVar), Q_ARG(QVariant, QVariant(cid)));
+    const QVariantMap container = mapOf(containerVar);
+    QVariantList panels;
+    const QString panelsJson = container.value(QStringLiteral("panelsJson")).toString();
+    if (!panelsJson.isEmpty()) {
+        QJsonParseError error;
+        const QJsonDocument doc = QJsonDocument::fromJson(panelsJson.toUtf8(), &error);
+        if (error.error == QJsonParseError::NoError) panels = listOf(doc.toVariant());
+    }
+    if (!panels.isEmpty()) {
+        const int layoutActive = truthy(container.value(QStringLiteral("layoutActive")))
+                                     ? container.value(QStringLiteral("layoutActive")).toInt()
+                                     : 0;
+        const QVariantMap plan = legacyPanelsLayout(panels, layoutActive, newNid);
+        const QVariantMap planLayout = mapOf(plan.value(QStringLiteral("layout")));
+        QVariantMap nextActive = mapOf(shell->property("activeMap"));
+        const QVariantMap planActive = mapOf(plan.value(QStringLiteral("active")));
+        for (auto it = planActive.constBegin(); it != planActive.constEnd(); ++it)
+            nextActive.insert(it.key(), it.value());
+        shell->setProperty("layout", planLayout);
+        shell->setProperty("activeMap", nextActive);
+        shell->setProperty("zoomedNid", QString());
+        shell->setProperty("activeNodeNid", planLayout.value(QStringLiteral("nid")).toString());
+        QVariantMap nextLayouts = layouts;
+        nextLayouts.insert(
+            cid, QVariantMap{{QStringLiteral("zoom"), QString()},
+                             {QStringLiteral("root"), planLayout},
+                             {QStringLiteral("sheets"), plan.value(QStringLiteral("sheets"))}});
+        shell->setProperty("layouts", nextLayouts);
+        QMetaObject::invokeMethod(shell, "registerSheets", Qt::DirectConnection,
+                                  Q_ARG(QVariant, QVariant(cid)));
+        return true;
+    }
+    setNullLayout();
+    shell->setProperty("zoomedNid", QString());
+    shell->setProperty("activeNodeNid", QString());
+    return false;
 }

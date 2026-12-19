@@ -387,43 +387,7 @@ QtObject {
     }
 
     function loadLayout(cid) {
-        // 1) 本轮内存快照：搁置画布回场（body 与句柄常驻不重生，恢复门状态
-        // 原样保留，已解除的不再挂）
-        const entry = layouts[cid]
-        if (entry) {
-            const snap = ShellDeriveLogic.loadLayoutSnapshot(layouts, cid)
-            layout = snap.hasRoot ? snap.layout : null
-            zoomedNid = snap.zoom
-            syncActiveNodeNid()
-            return
-        }
-        // 2) 磁盘 v1：投影树 + 描述符（restore 策略在这里裁决形态）
-        let payload = Workspaces.loadContainerLayout(cid)
-        if (payload && payload.v === 1) {
-            adoptLayout(cid, payload)
-            return
-        }
-        // 3) 旧版扁平 panels（Zu/）：单组重建 + 合成描述符，首次保存即升级 v1
-        let ci = containerIndexOf(cid)
-        let c = ci >= 0 ? containersModel.get(ci) : null
-        let panels = c && c.panelsJson ? JSON.parse(c.panelsJson) : []
-        if (panels.length > 0) {
-            const plan = ShellDeriveLogic.legacyPanelsLayout(panels, c.layoutActive || 0,
-                                                              function() { return newNid() })
-            layout = plan.layout
-            activeMap = Object.assign({}, activeMap, plan.active)
-            zoomedNid = ""
-            activeNodeNid = layout.nid
-            let l = Object.assign({}, layouts)
-            l[cid] = { zoom: zoomedNid, root: layout, sheets: plan.sheets }
-            layouts = l
-            registerSheets(cid)
-            return
-        }
-        // 4) 无持久布局：空画布（空态提供实例化入口）
-        layout = null
-        zoomedNid = ""
-        activeNodeNid = ""
+        return ShellDeriveLogic.loadLayoutState(String(cid), function() { return newNid() })
     }
 
     // 磁盘 v1 采用：nid 重铸（不同容器的落盘 nid 可能撞号，重铸顺带消除），
@@ -468,7 +432,7 @@ QtObject {
             markParked(activeContainerId)
         }
         transitioning = true
-        loadLayout(cid)
+        const loaded = loadLayout(cid)
         activeContainerId = cid
         let i = containerIndexOf(cid)
         if (i >= 0) {
@@ -477,6 +441,9 @@ QtObject {
             Workspaces.touchContainer(cid)
         }
         transitioning = false
+        // 全新容器（无内存/磁盘布局）默认打开 QuickIdea（一项目一 Sheet 的默认入口）
+        if (!loaded)
+            instantiate("quickidea", "", { root: containerOf(cid).cwd || "" })
         updateCounts()
     }
 
