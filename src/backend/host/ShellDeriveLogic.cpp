@@ -2290,3 +2290,77 @@ void ShellDeriveLogic::finalizeProjectRemovalState(const QVariant &req,
     }
     QMetaObject::invokeMethod(shell, "updateCounts", Qt::DirectConnection);
 }
+
+void ShellDeriveLogic::createContainerWithPageState(const QVariant &projectId, const QString &kind,
+                                                    const QString &sheetIdOverride,
+                                                    const QVariantList &projectRows,
+                                                    const QJSValue &newNid,
+                                                    const QJSValue &appendRowCallback) const {
+    QObject *shell = engineSingleton("ShellStore");
+    if (!shell) return;
+    QString pid = normalized(projectId).toString();
+    if (pid == QLatin1String("__chats__")) pid.clear();
+    QString cwd = QStringLiteral("~/.steer/__chat__");
+    for (const QVariant &rowValue : projectRows) {
+        const QVariantMap row = mapOf(rowValue);
+        if (row.value(QStringLiteral("id")).toString() == pid)
+            cwd = row.value(QStringLiteral("path")).toString();
+    }
+    QObject *workspaces = engineSingleton("Workspaces");
+    QVariantMap rec;
+    if (!workspaces ||
+        !QMetaObject::invokeMethod(workspaces, "createContainer", Qt::DirectConnection,
+                                   Q_RETURN_ARG(QVariantMap, rec), Q_ARG(QString, pid),
+                                   Q_ARG(QString, cwd)) ||
+        truthy(rec.value(QStringLiteral("error"))))
+        return;
+    const QString cid = rec.value(QStringLiteral("id")).toString();
+    QString sid = sheetIdOverride;
+    if (sid.isEmpty()) {
+        if (kind == QLatin1String("session")) {
+            QVariant sidVar;
+            if (QMetaObject::invokeMethod(
+                    shell, "castSheetId", Qt::DirectConnection, Q_RETURN_ARG(QVariant, sidVar),
+                    Q_ARG(QVariant, QVariant(kind)), Q_ARG(QVariant, QVariant(cid))))
+                sid = sidVar.toString();
+        } else {
+            sid = kind + QLatin1Char(':') + cid + QStringLiteral("-1");
+        }
+    }
+    const QString base = kindBase(kind, kind);
+    const QString glyph = kindGlyph(kind);
+    QMetaObject::invokeMethod(shell, "ensureSheet", Qt::DirectConnection,
+                              Q_ARG(QVariant, QVariant(sid)), Q_ARG(QVariant, QVariant(kind)),
+                              Q_ARG(QVariant, QVariant(base)), Q_ARG(QVariant, QVariant(glyph)),
+                              Q_ARG(QVariant, QVariant(cid)));
+    const QVariant updatedAt =
+        rec.contains(QStringLiteral("updatedAt")) && truthy(rec.value(QStringLiteral("updatedAt")))
+            ? QVariant(normalized(rec.value(QStringLiteral("updatedAt"))))
+            : QVariant(QDateTime::currentMSecsSinceEpoch());
+    const QVariantMap row{{QStringLiteral("id"), cid},
+                          {QStringLiteral("projectId"), pid},
+                          {QStringLiteral("name"), QString()},
+                          {QStringLiteral("title"), QString()},
+                          {QStringLiteral("cwd"), cwd},
+                          {QStringLiteral("branch"), QString()},
+                          {QStringLiteral("updatedAt"), updatedAt},
+                          {QStringLiteral("sheetCount"), 1},
+                          {QStringLiteral("panelsJson"), QStringLiteral("[]")},
+                          {QStringLiteral("layoutActive"), 0},
+                          {QStringLiteral("runningCount"), 0},
+                          {QStringLiteral("waitingCount"), 0},
+                          {QStringLiteral("unreadCount"), 0},
+                          {QStringLiteral("errorCount"), 0},
+                          {QStringLiteral("lastActiveAt"), 0}};
+    if (appendRowCallback.isCallable()) {
+        QJSEngine *eng = engine();
+        const QJSValue rowJs =
+            eng ? eng->toScriptValue(QVariant(row)) : QJSValue(QJSValue::NullValue);
+        appendRowCallback.call(QJSValueList{rowJs});
+    }
+    shell->setProperty("layouts",
+                       newContainerLayout(shell->property("layouts"), cid, kind, sid, cwd, newNid));
+    QMetaObject::invokeMethod(shell, "openContainer", Qt::DirectConnection,
+                              Q_ARG(QVariant, QVariant(cid)));
+    QMetaObject::invokeMethod(shell, "flushPersist", Qt::DirectConnection);
+}

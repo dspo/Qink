@@ -219,6 +219,12 @@ public:
     Q_INVOKABLE void finalizeProjectRemovalState(const QVariant &req,
                                                  const QJSValue &updateModelsCallback) const;
 
+    Q_INVOKABLE void createContainerWithPageState(const QVariant &projectId, const QString &kind,
+                                                  const QString &sheetIdOverride,
+                                                  const QVariantList &projectRows,
+                                                  const QJSValue &newNid,
+                                                  const QJSValue &appendRowCallback) const;
+
 private:
     QObject *engineSingleton(const char *name) const;
     QVariantMap surfaceSpec(const QString &kind) const;

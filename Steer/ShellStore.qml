@@ -553,7 +553,7 @@ QtObject {
         const out = []
         for (let i = 0; i < projectsModel.count; i++) {
             const p = projectsModel.get(i)
-            out.push({ id: p.id, deleted: p.deleted === true })
+            out.push({ id: p.id, path: p.path, deleted: p.deleted === true })
         }
         return out
     }
@@ -1141,36 +1141,9 @@ QtObject {
     // 再在其中实例化页面。「聊天」分组在侧栏里的伪 id 是 "__chats__"，
     // 落 registry 时回归「membership 缺席即聊天」的约定
     function createContainerWithPage(projectId, kind, sheetIdOverride) {
-        let pid = projectId === "__chats__" ? "" : projectId
-        let cwd = "~/.steer/__chat__"
-        for (let i = 0; i < projectsModel.count; i++) {
-            let p = projectsModel.get(i)
-            if (p.id === pid)
-                cwd = p.path
-        }
-        let rec = Workspaces.createContainer(pid, cwd)
-        if (!rec || rec.error)
-            return
-        let cid = rec.id
-
-        const meta = ShellDeriveLogic.sheetKindMeta(kind)
-        const sid = sheetIdOverride || (kind === "session"
-            ? castSheetId(kind, cid)
-            : kind + ":" + cid + "-1")
-        ensureSheet(sid, kind, meta.base, meta.glyph, cid)
-
-        containersModel.append({
-            id: cid, projectId: pid, name: "", title: "",
-            cwd: cwd, branch: "", updatedAt: rec.updatedAt || Date.now(), sheetCount: 1,
-            panelsJson: "[]", layoutActive: 0,
-            runningCount: 0, waitingCount: 0, unreadCount: 0, errorCount: 0, lastActiveAt: 0
-        })
-
-        layouts = ShellDeriveLogic.newContainerLayout(layouts, cid, kind, sid, cwd,
-                                                        function() { return newNid() })
-
-        openContainer(cid)
-        flushPersist()
+        ShellDeriveLogic.createContainerWithPageState(projectId, String(kind),
+            String(sheetIdOverride || ""), projectRows(),
+            function() { return newNid() }, function(row) { containersModel.append(row) })
     }
 
     // ---- 页签拖拽停靠 ----
