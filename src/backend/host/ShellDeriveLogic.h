@@ -216,6 +216,9 @@ public:
     Q_INVOKABLE void finalizeArchiveState(const QString &cid,
                                           const QJSValue &removeRowCallback) const;
 
+    Q_INVOKABLE void finalizeProjectRemovalState(const QVariant &req,
+                                                 const QJSValue &updateModelsCallback) const;
+
 private:
     QObject *engineSingleton(const char *name) const;
     QVariantMap surfaceSpec(const QString &kind) const;

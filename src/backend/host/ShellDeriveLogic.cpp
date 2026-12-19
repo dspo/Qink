@@ -2205,3 +2205,88 @@ void ShellDeriveLogic::finalizeArchiveState(const QString &cid,
     }
     QMetaObject::invokeMethod(shell, "updateCounts", Qt::DirectConnection);
 }
+
+void ShellDeriveLogic::finalizeProjectRemovalState(const QVariant &req,
+                                                   const QJSValue &updateModelsCallback) const {
+    QObject *shell = engineSingleton("ShellStore");
+    if (!shell) return;
+    const QVariantMap request = mapOf(req);
+    const QString pid = request.value(QStringLiteral("id")).toString();
+    const QVariantList cids = listOf(request.value(QStringLiteral("containerIds")));
+    for (const QVariant &cidValue : cids) {
+        QMetaObject::invokeMethod(shell, "persistContainer", Qt::DirectConnection,
+                                  Q_ARG(QVariant, QVariant(cidValue.toString())));
+    }
+    QObject *workspaces = engineSingleton("Workspaces");
+    QVariantMap rec;
+    const bool deleteOk = workspaces && QMetaObject::invokeMethod(
+                                            workspaces, "deleteProject", Qt::DirectConnection,
+                                            Q_RETURN_ARG(QVariantMap, rec), Q_ARG(QString, pid));
+    if (!deleteOk || truthy(rec.value(QStringLiteral("error")))) {
+        const QVariant error = rec.value(QStringLiteral("error"));
+        const QString message = deleteOk && truthy(error)
+                                    ? error.toString()
+                                    : QCoreApplication::translate("ShellStore", "无法移除项目。");
+        shell->setProperty("projectRemovalError", message);
+        return;
+    }
+    const QVariantMap plan =
+        planProjectRemoval(shell->property("layouts"), shell->property("restoredGates"),
+                           shell->property("sheetContainer"), shell->property("parkedOrder"), cids);
+    const QString active = shell->property("activeContainerId").toString();
+    const bool wasActive = std::ranges::any_of(
+        cids, [&active](const QVariant &cid) { return cid.toString() == active; });
+    QVariantList rows;
+    for (const QVariant &cidValue : cids) {
+        const QString cid = cidValue.toString();
+        QVariant indexVar;
+        if (!QMetaObject::invokeMethod(shell, "containerIndexOf", Qt::DirectConnection,
+                                       Q_RETURN_ARG(QVariant, indexVar),
+                                       Q_ARG(QVariant, QVariant(cid))) ||
+            indexVar.toInt() < 0)
+            continue;
+        QVariant archivedVar;
+        const bool archivedOk = QMetaObject::invokeMethod(
+            shell, "archivedIndexOf", Qt::DirectConnection, Q_RETURN_ARG(QVariant, archivedVar),
+            Q_ARG(QVariant, QVariant(cid)));
+        if (!archivedOk || archivedVar.toInt() < 0) {
+            QVariant containerVar;
+            if (QMetaObject::invokeMethod(shell, "containerOf", Qt::DirectConnection,
+                                          Q_RETURN_ARG(QVariant, containerVar),
+                                          Q_ARG(QVariant, QVariant(cid))))
+                rows.append(archiveRow(cid, mapOf(containerVar),
+                                       static_cast<qreal>(QDateTime::currentMSecsSinceEpoch())));
+        }
+    }
+    QVariant projectIndexVar;
+    const bool projectIndexOk = QMetaObject::invokeMethod(
+        shell, "projectIndexOf", Qt::DirectConnection, Q_RETURN_ARG(QVariant, projectIndexVar),
+        Q_ARG(QVariant, QVariant(pid)));
+    const int projectIndex = projectIndexOk ? projectIndexVar.toInt() : -1;
+    QString nextCid;
+    if (updateModelsCallback.isCallable()) {
+        QJSEngine *eng = engine();
+        const QJSValue rowsJs =
+            eng ? eng->toScriptValue(QVariant(rows)) : QJSValue(QJSValue::NullValue);
+        const QJSValue result =
+            updateModelsCallback.call(QJSValueList{rowsJs, QJSValue(projectIndex)});
+        if (!result.isUndefined() && !result.isNull()) nextCid = result.toString();
+    }
+    shell->setProperty("layouts", plan.value(QStringLiteral("layouts")));
+    shell->setProperty("parkedOrder", plan.value(QStringLiteral("parkedOrder")));
+    if (truthy(plan.value(QStringLiteral("gatesChanged"))))
+        shell->setProperty("restoredGates", plan.value(QStringLiteral("gates")));
+    if (wasActive) {
+        shell->setProperty("activeContainerId", QString());
+        shell->setProperty("layout", QVariant::fromValue(QJSValue(QJSValue::NullValue)));
+        shell->setProperty("zoomedNid", QString());
+        shell->setProperty("activeNodeNid", QString());
+        if (!nextCid.isEmpty())
+            QMetaObject::invokeMethod(shell, "openContainer", Qt::DirectConnection,
+                                      Q_ARG(QVariant, QVariant(nextCid)));
+        else if (workspaces)
+            QMetaObject::invokeMethod(workspaces, "setActiveContainer", Qt::DirectConnection,
+                                      Q_ARG(QString, QString()));
+    }
+    QMetaObject::invokeMethod(shell, "updateCounts", Qt::DirectConnection);
+}

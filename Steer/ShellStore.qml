@@ -512,50 +512,19 @@ QtObject {
     // 全部 settled 后：逐容器落盘（布局保留可回溯）→ 后端软删除 → 本地摘行/
     // 归档数据补行/恢复门清算/活动容器一次性切换。后端失败则 UI 原样并报错。
     function finalizeProjectRemoval(req) {
-        req.containerIds.forEach(function(cid) {
-            persistContainer(cid)
-        })
-        let rec = Workspaces.deleteProject(req.id)
-        if (!rec || rec.error) {
-            projectRemovalError = rec && rec.error
-                ? String(rec.error) : qsTr("无法移除项目。")
-            return
-        }
-        const cids = req.containerIds || []
-        const plan = ShellDeriveLogic.planProjectRemoval(layouts, restoredGates,
-            sheetContainer, parkedOrder, cids)
-        const wasActive = cids.indexOf(activeContainerId) >= 0
-        for (const cid of cids) {
-            const ci = containerIndexOf(cid)
-            if (ci >= 0) {
-                const c = containersModel.get(ci)
-                if (archivedIndexOf(cid) < 0)
-                    archivedModel.append(ShellDeriveLogic.archiveRow(cid, c, Date.now()))
-                containersModel.remove(ci)
+        ShellDeriveLogic.finalizeProjectRemovalState(req, function(rows, projectIndex) {
+            for (const row of rows) archivedModel.append(row)
+            for (const cid of req.containerIds) {
+                const ci = containerIndexOf(cid)
+                if (ci >= 0) containersModel.remove(ci)
             }
-        }
-        layouts = plan.layouts
-        parkedOrder = plan.parkedOrder
-        if (plan.gatesChanged)
-            restoredGates = plan.gates
-        if (wasActive) {
-            activeContainerId = ""
-            layout = null
-            zoomedNid = ""
-            activeNodeNid = ""
-            let next = containersModel.count > 0 ? containersModel.get(0).id : ""
-            if (next !== "")
-                openContainer(next)
-            else
-                Workspaces.setActiveContainer("")
-        }
-        let pi = projectIndexOf(req.id)
-        if (pi >= 0) {
-            projectsModel.setProperty(pi, "deleted", true)
-            projectsModel.setProperty(pi, "deletedAt", Date.now())
-            projectsModel.setProperty(pi, "count", 0)
-        }
-        updateCounts()
+            if (projectIndex >= 0) {
+                projectsModel.setProperty(projectIndex, "deleted", true)
+                projectsModel.setProperty(projectIndex, "deletedAt", Date.now())
+                projectsModel.setProperty(projectIndex, "count", 0)
+            }
+            return containersModel.count > 0 ? containersModel.get(0).id : ""
+        })
     }
 
     // ---- 退出 drain ----
