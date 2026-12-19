@@ -768,17 +768,7 @@ QtObject {
     }
 
     function spliceTab(nid, idx) {
-        const res = ShellDeriveLogic.takeTabIn(layout, nid, idx, activeMap[nid] || 0)
-        if (!res.found)
-            return
-        layout = res.hasTree ? res.tree : null
-        if (res.remains)
-            setActive(nid, res.active)
-        if (zoomedNid !== "" && !nodeByNid(zoomedNid))
-            zoomedNid = ""
-        syncActiveNodeNid()
-        updateCounts()
-        flushPersist()   // 关闭是明确意图：立即落盘，崩溃不留复活
+        ShellDeriveLogic.spliceTabState(String(nid), idx)
     }
 
     function closeOtherTabs(nid, idx) {
@@ -913,18 +903,7 @@ QtObject {
     // split 先于 move（对齐 Zed）：先靠边插好空组，再搬页签——源组消散时，
     // 剩余兄弟按份额继承空间，新组位置不受折叠影响
     function performDrop(fromNid, fromIdx, spec) {
-        const plan = ShellDeriveLogic.performDropPlan(String(fromNid), fromIdx, spec, layout,
-            activeMap, activeNodeNid, zoomedNid, function() { return newNid() })
-        if (plan.noop)
-            return
-        layout = plan.hasTree ? plan.layout : null
-        activeMap = plan.activeMap
-        activeNodeNid = plan.activeNodeNid
-        zoomedNid = plan.zoomedNid
-        if (!plan.completed)
-            return
-        zoomedNid = ""
-        updateCounts()
-        flushPersist()   // 拖拽落子是明确意图：立即落盘
+        ShellDeriveLogic.performDropState(String(fromNid), fromIdx, spec,
+                                           function() { return newNid() })
     }
 }

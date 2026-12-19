@@ -2995,3 +2995,52 @@ void ShellDeriveLogic::removeProjectState(const QString &pid, const QJSValue &co
                     {QStringLiteral("containerIds"), cids},
                     {QStringLiteral("sheetIds"), uniq}});
 }
+
+void ShellDeriveLogic::spliceTabState(const QString &nid, int idx) const {
+    QObject *shell = engineSingleton("ShellStore");
+    if (!shell) return;
+    const QVariantMap activeMap = mapOf(shell->property("activeMap"));
+    const QVariantMap taken =
+        takeTabIn(shell->property("layout"), nid, idx, activeMap.value(nid).toInt());
+    if (!truthy(taken.value(QStringLiteral("found")))) return;
+    if (truthy(taken.value(QStringLiteral("hasTree"))))
+        shell->setProperty("layout", taken.value(QStringLiteral("tree")));
+    else
+        shell->setProperty("layout", QVariant::fromValue(QJSValue(QJSValue::NullValue)));
+    if (truthy(taken.value(QStringLiteral("remains")))) {
+        QMetaObject::invokeMethod(shell, "setActive", Qt::DirectConnection,
+                                  Q_ARG(QVariant, QVariant(nid)),
+                                  Q_ARG(QVariant, taken.value(QStringLiteral("active"))));
+    }
+    const QString zoomed = shell->property("zoomedNid").toString();
+    if (!zoomed.isEmpty()) {
+        QVector<int> zoomPath;
+        if (!findTreePath(mapOf(shell->property("layout")), zoomed, zoomPath))
+            shell->setProperty("zoomedNid", QString());
+    }
+    QMetaObject::invokeMethod(shell, "syncActiveNodeNid", Qt::DirectConnection);
+    QMetaObject::invokeMethod(shell, "updateCounts", Qt::DirectConnection);
+    QMetaObject::invokeMethod(shell, "flushPersist", Qt::DirectConnection);
+}
+
+void ShellDeriveLogic::performDropState(const QString &fromNid, int fromIdx, const QVariant &spec,
+                                        const QJSValue &newNid) const {
+    QObject *shell = engineSingleton("ShellStore");
+    if (!shell) return;
+    const QVariantMap plan =
+        performDropPlan(fromNid, fromIdx, spec, shell->property("layout"),
+                        shell->property("activeMap"), shell->property("activeNodeNid").toString(),
+                        shell->property("zoomedNid").toString(), newNid);
+    if (truthy(plan.value(QStringLiteral("noop")))) return;
+    if (truthy(plan.value(QStringLiteral("hasTree"))))
+        shell->setProperty("layout", plan.value(QStringLiteral("layout")));
+    else
+        shell->setProperty("layout", QVariant::fromValue(QJSValue(QJSValue::NullValue)));
+    shell->setProperty("activeMap", plan.value(QStringLiteral("activeMap")));
+    shell->setProperty("activeNodeNid", plan.value(QStringLiteral("activeNodeNid")));
+    shell->setProperty("zoomedNid", plan.value(QStringLiteral("zoomedNid")));
+    if (!truthy(plan.value(QStringLiteral("completed")))) return;
+    shell->setProperty("zoomedNid", QString());
+    QMetaObject::invokeMethod(shell, "updateCounts", Qt::DirectConnection);
+    QMetaObject::invokeMethod(shell, "flushPersist", Qt::DirectConnection);
+}

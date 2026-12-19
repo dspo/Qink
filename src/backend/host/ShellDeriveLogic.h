@@ -276,6 +276,10 @@ public:
     Q_INVOKABLE void removeProjectState(const QString &pid, const QJSValue &containersModel,
                                         const QJSValue &projectsModel) const;
 
+    Q_INVOKABLE void spliceTabState(const QString &nid, int idx) const;
+    Q_INVOKABLE void performDropState(const QString &fromNid, int fromIdx, const QVariant &spec,
+                                      const QJSValue &newNid) const;
+
 private:
     QVariantList modelRows(const QJSValue &model) const;
     int hostToastIndexIn(const QJSValue &hostToasts, const QString &key) const;
