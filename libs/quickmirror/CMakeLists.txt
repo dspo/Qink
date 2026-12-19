@@ -1,4 +1,4 @@
-# QuickMirror — Qt Quick 编辑器底座（从 ~/projects/dspo/quickmirror commit
+# QuickMirror — Qt Quick 编辑器底座（从内部 QuickMirror 母仓 commit
 # f6fe78c 拷入树内，Apache-2.0；出处与许可见 README.md / LICENSE / NOTICE）。
 # 分层与母仓一致：Core（不可变状态/事务/历史）→ Syntax（tree-sitter 语法层）
 # → View（DisplayMap）→ Editor（EditorView QQuickItem + QML 模块 QuickMirror.Editor）。

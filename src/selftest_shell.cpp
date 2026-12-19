@@ -509,13 +509,18 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
               "F3h：缝隙有界（0…单元），末组贴齐画布末端");
         const QString sid0 =
             root["children"].toArray().at(0).toObject()["sheets"].toArray().at(0).toString();
+        const QObject *theme = engineSingleton(canvas, "Theme");
+        const qreal sheetInset =
+            theme ? theme->property("swLift").toDouble() + theme->property("swHeight").toDouble()
+                  : 0.0;
         const QVariantMap p0 = call(canvas, "projectionFor", sid0, {}, 1).toMap();
         check(aligned(p0["x"].toReal()) && aligned(p0["y"].toReal()) && aligned(p0["w"].toReal()) &&
                   aligned(p0["h"].toReal()) &&
-                  qAbs(p0["y"].toReal() - snapv(g0["y"].toReal() + 38)) < 1e-6 &&
+                  qAbs(p0["y"].toReal() - snapv(g0["y"].toReal() + sheetInset)) < 1e-6 &&
                   qAbs(p0["y"].toReal() + p0["h"].toReal() -
                        snapv(g0["y"].toReal() + g0["h"].toReal())) < 1e-6,
-              "F3h：sheet 投影（含 38pt 页签条带）设备对齐且贴齐节点底");
+              QStringLiteral("F3h：sheet 投影（含 %1pt 页签条带）设备对齐且贴齐节点底")
+                  .arg(sheetInset));
 
         // v 轴：右组补一页后拖到下缘 → 嵌套 split v，同法注入小数权重
         call(selfTest, "addSheetTo", nid1, QVariant(), 1);

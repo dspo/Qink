@@ -117,13 +117,13 @@
 
 | 边界 ID | 隔离位置 | 允许项 | 对外形态 |
 | --- | --- | --- | --- |
-| BND-SYS | `src/thinking/src/harness/boundary/`（及未来 `src/backend/boundary/`）下的 `*_system.{h,cpp}` | `try/catch` 包裹标准库/第三方可能抛异常构造（`std::thread`、`std::jthread`、`std::future::get`、simdjson 等）；`std::system_error` / `std::future_error` 转换 | 返回 `std::expected<T, E>` 或 `bool` + 错误枚举；头文件不暴露异常细节 |
+| BND-SYS | `src/thinking/src/harness/boundary/` 与 `src/backend/boundary/system.h`（QuickIdea 应用侧） | `try/catch` 包裹标准库/第三方可能抛异常构造（`std::thread`、`std::jthread`、`std::future::get`、simdjson 等）；`std::system_error` / `std::future_error` 转换 | 返回 `std::expected<T, E>` 或 `bool` + 错误枚举；头文件不暴露异常细节 |
 | BND-FFI | 与 C/QuickJS/OS ABI 直接交接的适配器文件（如 QuickJS opaque/finalizer 封装、`reinterpret_cast` 到 C 缓冲/ghostty-vt 适配） | `reinterpret_cast`、与 FFI 生命周期绑定的裸 `new`/`delete`、`JS_SetOpaque`/finalizer 释放 | 对上层只暴露 RAII 句柄/回调/`std::expected`；文件或函数标注 `BND-FFI` 注释 |
 | BND-QT-OVERRIDE | `src/backend/terminal/TerminalRenderer.cpp` 等实现 Qt 虚函数的适配类 | 非 const 引用参数（必须带 `override` 且签名由 Qt 决定） | 仅 override 签名本身；内部 helper 不用 `T&` 输出参数 |
 | BND-LOG | Qt 日志适配处 | `std::print` 不在 Qt 应用代码直接使用；工具链支持 `<print>` 的纯 C++ CLI 目标可用 | Qt 层用 `qCDebug`/`qCWarning`；纯 C++ 层用 `std::format` |
 | BND-QT-OWNERSHIP | `src/backend/boundary/qt_ownership.h`（`createQt<T>(args...)`） | Qt/QML 以裸所有权指针交接的创建面：QObject 父子节点、QML 单例 `create` 返回、QAccessible 工厂、QSG 场景图节点/材质/着色器/几何、QMimeData 剪贴板交接 | 业务代码只调用 `createQt<T>`；非 Qt 所有权成员一律 `std::unique_ptr` / `std::make_unique`（如 `SystemNotifier::Impl`、`SidecarProcess::m_runtime`、`TerminalFrameNode` 材质） |
 
-BND-SYS 的落地载体是 `src/thinking/src/harness/boundary/system.{h,cpp}`：`invokeCatching` 把异常转换为 `std::expected`，`invokeNoThrow` 用于 C/JS/Qt 回调边界，`startThread` 包装 `std::thread`/`std::jthread` 创建失败。
+BND-SYS 的落地载体是 `src/thinking/src/harness/boundary/system.{h,cpp}` 与 `src/backend/boundary/system.h`：`invokeCatching` 把异常转换为 `std::expected`（两处独立静态库各自收口同一模板），`invokeNoThrow` 用于 C/JS/Qt 回调边界，`startThread` 包装 `std::thread`/`jthread` 创建失败。
 
 BND-FFI 当前落地载体：`src/thinking/src/harness/boundary/qjs.h`（QuickJS opaque / runtime opaque / context opaque 仅经此访问，unique_ptr/shared_ptr 所有权在边界内移交与回收）与 `src/thinking/src/harness/boundary/uv.h`（libuv handle userdata 的 unique_ptr 移交/回收、JS 整数句柄编解码与 `uv_handle_t` 转换）。pthread trampoline 等 C ABI 所有权路径同样用 `unique_ptr::release()` 配对档案回收，不在业务函数散落裸 `new/delete`。
 

@@ -190,6 +190,12 @@ Rectangle {
         objectName: "newSheetMenu.sidebar"
 
         StyledMenuItem {
+            objectName: "newSheetMenu.sidebar.quickidea"
+            text: qsTr("QuickIdea")
+            onTriggered: ShellStore.createContainerWithPage(
+                sidebarRoot.headerPlusAnchorPath, "quickidea")
+        }
+        StyledMenuItem {
             text: qsTr("Web 浏览器")
             onTriggered: ShellStore.createContainerWithPage(
                 sidebarRoot.headerPlusAnchorPath, "web")

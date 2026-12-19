@@ -246,6 +246,9 @@ public:
 
     Q_INVOKABLE QString focusSheetState(const QString &sheetId, const QJSValue &sheetHandles,
                                         const QJSValue &sheetContainer) const;
+    Q_INVOKABLE QString findOpenSheetState(const QVariant &layouts, const QVariant &sheetContainer,
+                                           const QJSValue &openSheetsModel, const QString &kind,
+                                           const QString &root) const;
 
     Q_INVOKABLE QVariantMap showHostToastState(const QJSValue &hostToasts, const QVariant &options,
                                                int currentSeq, const QVariant &actions,

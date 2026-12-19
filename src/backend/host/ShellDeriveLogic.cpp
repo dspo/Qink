@@ -4,6 +4,8 @@
 
 #include <QCoreApplication>
 #include <QDateTime>
+#include <QDir>
+#include <QFileInfo>
 #include <QJSEngine>
 #include <QJSValueIterator>
 #include <QJsonDocument>
@@ -1359,7 +1361,7 @@ QVariantMap ShellDeriveLogic::newContainerLayout(const QVariant &layouts, const 
     const QString nid = callNewNid(newNid);
     const QString base = kindBase(kind, kind);
     QVariantMap params;
-    if (kind == QLatin1String("codespace"))
+    if (kind == QLatin1String("codespace") || kind == QLatin1String("quickidea"))
         params.insert(QStringLiteral("root"), cwd);
     else if (kind == QLatin1String("thinking"))
         params.insert(QStringLiteral("workspaceRoot"), cwd);
@@ -2510,6 +2512,39 @@ QString ShellDeriveLogic::focusSheetState(const QString &sheetId, const QJSValue
     QMetaObject::invokeMethod(shell, "updateCounts", Qt::DirectConnection);
     QMetaObject::invokeMethod(shell, "flushPersist", Qt::DirectConnection);
     return sheetId;
+}
+
+QString ShellDeriveLogic::findOpenSheetState(const QVariant &layouts,
+                                             const QVariant &sheetContainer,
+                                             const QJSValue &openSheetsModel, const QString &kind,
+                                             const QString &root) const {
+    if (!openSheetsModel.isObject() || kind.isEmpty() || root.isEmpty()) return {};
+    const QJSValue countValue = openSheetsModel.property(QStringLiteral("count"));
+    const QJSValue get = openSheetsModel.property(QStringLiteral("get"));
+    if (!countValue.isNumber() || !get.isCallable()) return {};
+    const int count = countValue.toInt();
+    if (count <= 0) return {};
+    const auto canonicalRoot = [](const QString &path) {
+        const QFileInfo info(path);
+        const QString canonical = info.canonicalFilePath();
+        return canonical.isEmpty() ? QDir::cleanPath(info.absoluteFilePath()) : canonical;
+    };
+    const QString targetRoot = canonicalRoot(root);
+    if (targetRoot.isEmpty()) return {};
+    for (int i = 0; i < count; ++i) {
+        const QJSValue row = get.callWithInstance(openSheetsModel, QJSValueList{QJSValue(i)});
+        const QString id = row.property(QStringLiteral("sheetId")).toString();
+        if (id.isEmpty()) continue;
+        const QVariantMap found = descriptorFor(layouts, sheetContainer, id);
+        if (!found.value(QStringLiteral("found")).toBool()) continue;
+        const QVariantMap descriptor = mapOf(found.value(QStringLiteral("descriptor")));
+        if (descriptor.value(QStringLiteral("kind")).toString() != kind) continue;
+        const QVariantMap params = mapOf(descriptor.value(QStringLiteral("params")));
+        const QString candidate = params.value(QStringLiteral("root")).toString();
+        if (candidate.isEmpty()) continue;
+        if (canonicalRoot(candidate) == targetRoot) return id;
+    }
+    return {};
 }
 
 int ShellDeriveLogic::hostToastIndexIn(const QJSValue &hostToasts, const QString &key) const {

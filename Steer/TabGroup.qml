@@ -355,6 +355,12 @@ Item {
         objectName: "newSheetMenu.tabGroup"
 
         StyledMenuItem {
+            objectName: "newSheetMenu.tabGroup.quickidea"
+            text: qsTr("QuickIdea")
+            onTriggered: ShellStore.instantiate("quickidea", groupRoot.node.nid,
+                { root: ShellStore.containerOf(ShellStore.activeContainerId).cwd })
+        }
+        StyledMenuItem {
             text: qsTr("Web 浏览器")
             onTriggered: ShellStore.instantiate("web", groupRoot.node.nid)
         }

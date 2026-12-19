@@ -525,6 +525,7 @@ qt_add_executable(Steer
     src/selftest_shell.cpp
     src/selftest_terminal.cpp
     src/selftest_thinking.cpp
+    src/selftest_quickidea.cpp
     ${STEER_ICON_MACOS}
     ${STEER_ICON_WINDOWS}
     # OFL-1.1 requires the license text to travel with the fonts (macOS
@@ -672,6 +673,58 @@ qt_add_qml_module(Steer
         src/backend/host/HostNotifier.cpp
         src/backend/host/SheetLifecycle.h
         src/backend/host/SheetLifecycle.cpp
+        # QuickIdea 子应用（正式移植）：sidecar 多 window 宿主 / 每 Sheet 控制器 /
+        # 编辑器布局 / 文件树 / 搜索 / 代码洞察 / Git / Markdown。应用层不进入
+        # 宿主核心，host 边界守卫不覆盖本目录。
+        src/backend/quickidea/ide_types.h
+        src/backend/quickidea/vcs_commands.h
+        src/backend/quickidea/ide_server_path.h
+        src/backend/quickidea/ide_server_path.cpp
+        src/backend/quickidea/ide_server_host.h
+        src/backend/quickidea/ide_server_host.cpp
+        src/backend/quickidea/ide_window_session.h
+        src/backend/quickidea/ide_window_session.cpp
+        src/backend/quickidea/QuickIdeaEditorLayout.h
+        src/backend/quickidea/QuickIdeaEditorLayout.cpp
+        src/backend/quickidea/quick_idea_controller.h
+        src/backend/quickidea/quick_idea_controller.cpp
+        src/backend/quickidea/changeset_json.h
+        src/backend/quickidea/changeset_json.cpp
+        src/backend/quickidea/lsp_client.h
+        src/backend/quickidea/lsp_client.cpp
+        src/backend/quickidea/vcs_client.h
+        src/backend/quickidea/vcs_client.cpp
+        src/backend/quickidea/git_changes_model.h
+        src/backend/quickidea/git_changes_model.cpp
+        src/backend/quickidea/git_controller.h
+        src/backend/quickidea/git_controller.cpp
+        src/backend/quickidea/markdown_document.h
+        src/backend/quickidea/markdown_document.cpp
+        src/backend/quickidea/file_tree_model.h
+        src/backend/quickidea/file_tree_model.cpp
+        src/backend/quickidea/search_results_model.h
+        src/backend/quickidea/search_results_model.cpp
+        src/backend/quickidea/completion_model.h
+        src/backend/quickidea/completion_model.cpp
+        src/backend/quickidea/completion_edit.h
+        src/backend/quickidea/completion_edit.cpp
+        src/backend/quickidea/completion_controller.h
+        src/backend/quickidea/completion_controller.cpp
+        src/backend/quickidea/hover_controller.h
+        src/backend/quickidea/hover_controller.cpp
+        src/backend/quickidea/insight_controller.h
+        src/backend/quickidea/insight_controller.cpp
+        src/backend/quickidea/diagnostics_model.h
+        src/backend/quickidea/diagnostics_model.cpp
+        src/backend/quickidea/editor_assist_controller.h
+        src/backend/quickidea/editor_assist_controller.cpp
+        src/backend/quickidea/lexical_highlighter.h
+        src/backend/quickidea/lexical_highlighter.cpp
+        src/backend/quickidea/location_model.h
+        src/backend/quickidea/location_model.cpp
+        src/backend/quickidea/navigation_controller.h
+        src/backend/quickidea/navigation_controller.cpp
+        src/backend/quickidea/text_positions.h
         src/backend/host/SidebarLogic.h
         src/backend/host/SidebarLogic.cpp
         src/backend/host/CanvasGeometry.h
@@ -795,6 +848,7 @@ qt_add_qml_module(Steer
         # 列分区，五控件映射，读写经 SettingsStore（宿主统一渲染）
         Steer/SettingsWindow.qml
         Steer/SettingsField.qml
+        Steer/DoubleSpinBox.qml
         # 宿主外观权威：host.appearance（浅色/深色/跟随系统）→ Theme.dark 派生
         Steer/AppearanceController.qml
         Steer/Glyph.qml
@@ -913,6 +967,34 @@ qt_add_qml_module(Steer
         Steer/thinking/math/MathRichText.qml
         Steer/thinking/math/MathRenderItem.qml
         Steer/thinking/math/MathCache.qml
+        # QuickIdea 子应用 QML Sheet：文件浏览器 / 编辑区 / 侧面板 / 状态栏 /
+        # 弹层（由 QuickIdeaController 驱动，接真实 sidecar 与后端模型）。
+        Steer/quickidea/QuickIdeaSheet.qml
+        Steer/quickidea/QuickIdeaExplorer.qml
+        Steer/quickidea/QuickIdeaEditorPane.qml
+        Steer/quickidea/QuickIdeaSidePanel.qml
+        Steer/quickidea/QuickIdeaStatusBar.qml
+        Steer/quickidea/QuickIdeaSmallButton.qml
+        Steer/quickidea/QuickIdeaFileIcon.qml
+        Steer/quickidea/QuickIdeaFindBar.qml
+        Steer/quickidea/QuickIdeaTextField.qml
+        Steer/quickidea/QuickIdeaEditorGroup.qml
+        Steer/quickidea/QuickIdeaSearchPanel.qml
+        Steer/quickidea/QuickIdeaGitPanel.qml
+        Steer/quickidea/QuickIdeaProblemsPanel.qml
+        Steer/quickidea/QuickIdeaNavigationPanel.qml
+        Steer/quickidea/QuickIdeaDiffViewer.qml
+        Steer/quickidea/QuickIdeaMarkdownPreview.qml
+        Steer/quickidea/QuickIdeaCompletionPopup.qml
+        Steer/quickidea/QuickIdeaHoverPopup.qml
+        Steer/quickidea/QuickIdeaSignaturePopup.qml
+        Steer/quickidea/QuickIdeaCodeActionPopup.qml
+        Steer/quickidea/QuickIdeaInlineGhost.qml
+        Steer/quickidea/QuickIdeaRenameDialog.qml
+        Steer/quickidea/QuickIdeaRenamePreviewDialog.qml
+        Steer/quickidea/QuickIdeaRenameFileDialog.qml
+        Steer/quickidea/QuickIdeaConflictDialog.qml
+        Steer/quickidea/QuickIdeaSearchEverywhere.qml
     IMPORTS
         TARGET quickmirror_editor
 )
@@ -1269,13 +1351,31 @@ set_target_properties(Steer PROPERTIES
     # 事实源段随 STEER_VERSION_OVERRIDE 同源设置，不在这里硬编码
 )
 
+# ---- QuickIdea 外部 sidecar：显式 opt-in 构建目标（不阻断 Steer 默认构建）----
+# 外部依赖（不随仓、不随包），默认 OFF：不挂入默认构建/Steer 链接，脚本失败只让
+# QuickIdea Sheet 显示不可用。需要随构建产出时显式 `make quickidea-sidecar` /
+# `cmake --build build --target quickidea-sidecar`，或配置
+# -DSTEER_BUILD_QUICKIDEA_SIDECAR=ON 让 Steer 依赖该目标；CI 用单独显式步骤构建。
+# 仅 macOS arm64 在验收范围内；其他平台盲写编译并由 Sheet 给出不可用提示。
+option(STEER_BUILD_QUICKIDEA_SIDECAR
+    "Build external QuickIdea openidea-server sidecar as part of the default Steer build" OFF)
+add_custom_target(quickidea-sidecar
+    COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/script/quickidea/build-sidecar.sh"
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    COMMENT "QuickIdea: ensure external openidea-server sidecar artifact"
+    VERBATIM
+)
+if(STEER_BUILD_QUICKIDEA_SIDECAR)
+    add_dependencies(Steer quickidea-sidecar)
+endif()
+
 # terminal/ 也要进 include 路径：qmltyperegistration 生成的注册代码按
 # <Pty.h> 角括号找头文件（与其余 backend 头同等待遇）；hl/ 同理
 # （<TsHighlighter.h>/<AnsiHighlighter.h>）；host/ 同理（任务 2b 起
 # <AppRegistry.h>/<SheetBridge.h> 进 QML 注册面）
 target_include_directories(Steer PRIVATE src/backend src/backend/browser src/backend/terminal
     src/backend/codespace src/backend/mermaid src/backend/host src/backend/plugins/shell
-    src/backend/thinking src/backend/update Steer/thinking Steer/thinking/annotate
+    src/backend/thinking src/backend/update src/backend/quickidea Steer/thinking Steer/thinking/annotate
     Steer/thinking/math Steer/thinking/hl Steer/thinking/suggest)
 # src/backend/plugins/shell：qmltyperegistrar 生成的 steer_qmltyperegistrations.cpp 按基名
 # include（<SidecarChannel.h> 等，受 __has_include 保护）——目录不在包含路径里，插件
@@ -1441,6 +1541,9 @@ target_link_libraries(Steer PRIVATE
     # 集成终端核心（PTY/探针/仿真/渲染/字体，复杂度隔离施工第四项；
     # ghostty-vt 经其 PUBLIC 传递，不再直链）
     steer-terminal
+    # QuickIdea 应用层消费树内 QuickMirror（EditorView / SharedEditorState /
+    # ChangeSet）——经公开头与静态库链接，不引入第二份编辑器底座。
+    QuickMirror::Editor
     # thinking.js 引擎（src/thinking）：headless harness 静态库，经 M17 seam
     # 注入宿主能力；其 PUBLIC 头/依赖（quickjs/libuv/simdjson/xxhash/libcurl）
     # 随目标传播，见 src/thinking/CMakeLists.txt
@@ -1794,6 +1897,49 @@ set_target_properties(app_registry_test PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
 )
 add_test(NAME app_registry COMMAND app_registry_test)
+
+# ---- quickidea_editor_layout_test：QuickIdea 编辑器分屏/页签布局 headless 回归 ----
+qt_add_executable(quickidea_editor_layout_test
+    src/backend/quickidea/quickidea_editor_layout_test.cpp
+    src/backend/quickidea/QuickIdeaEditorLayout.cpp
+)
+target_include_directories(quickidea_editor_layout_test PRIVATE
+    src/backend src/backend/quickidea)
+target_link_libraries(quickidea_editor_layout_test PRIVATE
+    Qt6::Core
+    Qt6::Qml
+)
+set_target_properties(quickidea_editor_layout_test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+    AUTOMOC ON
+)
+add_test(NAME quickidea_editor_layout COMMAND quickidea_editor_layout_test)
+
+# ---- quickidea_server_test：QuickIdea sidecar 多 window 宿主/会话 headless 回归
+# 假 server 为 tests/quickidea/fake_server.py（python3 启动，经 shebang 可执行）；
+# 覆盖握手协议/命令缺失/可执行缺失/多 window 请求/事件/通道隔离/取消/错误映射/
+# 崩溃恢复/最后窗口释放停进程。
+qt_add_executable(quickidea_server_test
+    src/backend/quickidea/quickidea_server_test.cpp
+    src/backend/quickidea/ide_server_host.cpp
+    src/backend/quickidea/ide_window_session.cpp
+    src/backend/quickidea/ide_server_path.cpp
+    src/backend/host/StateRoot.cpp
+)
+target_include_directories(quickidea_server_test PRIVATE
+    src/backend src/backend/quickidea src/backend/host)
+target_compile_definitions(quickidea_server_test PRIVATE
+    QUICKIDEA_FAKE_SERVER="${CMAKE_CURRENT_SOURCE_DIR}/tests/quickidea/fake_server.py"
+)
+target_link_libraries(quickidea_server_test PRIVATE
+    Qt6::Core
+    Qt6::Qml
+)
+set_target_properties(quickidea_server_test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+    AUTOMOC ON
+)
+add_test(NAME quickidea_server COMMAND quickidea_server_test)
 
 # ---- event_bus_test：宿主事件/事实面（EventBus）headless 回归
 #（issues-1208 issue_7，docs/subapp-framework.md §5.8）----

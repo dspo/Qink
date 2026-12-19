@@ -19,6 +19,7 @@ sh script/check-host-boundary.sh
 LINT_DIR=build/lint/Steer
 rm -rf "$LINT_DIR"
 mkdir -p "$LINT_DIR/thinking/suggest" "$LINT_DIR/thinking/annotate" "$LINT_DIR/thinking/editor"
+mkdir -p "$LINT_DIR/quickidea"
 
 cp build/Steer/qmldir "$LINT_DIR/qmldir"
 cp build/Steer/Steer.qmltypes "$LINT_DIR/Steer.qmltypes"
@@ -35,6 +36,8 @@ cp -R Steer/thinking/mermaid "$LINT_DIR/thinking/mermaid"
 cp Steer/thinking/annotate/*.qml "$LINT_DIR/thinking/annotate/"
 # thinking/editor/ 子目录同构拷贝（Composer 输入区 EditorInput 包装面）
 cp Steer/thinking/editor/*.qml "$LINT_DIR/thinking/editor/"
+# quickidea/ 子目录同构拷贝（QuickIdea 原型 Sheet 组件）
+cp Steer/quickidea/*.qml "$LINT_DIR/quickidea/"
 
 # 源码路径改写：去掉版本号与 Steer/ 前缀（保留 typeinfo，它声明 C++ singleton）
 sed -e '/^prefer /d' -e 's/ 1\.0 / /' -e 's| Steer/| |g' "$LINT_DIR/qmldir" > "$LINT_DIR/qmldir.tmp"
@@ -51,7 +54,7 @@ rc=0
 OUT=$(qmllint -I "$ROOT/build" -i "$LINT_DIR/qmldir" "$LINT_DIR"/*.qml "$LINT_DIR"/thinking/*.qml \
     "$LINT_DIR"/thinking/suggest/*.qml "$LINT_DIR"/thinking/math/*.qml \
     "$LINT_DIR"/thinking/mermaid/*.qml "$LINT_DIR"/thinking/annotate/*.qml \
-    "$LINT_DIR"/thinking/editor/*.qml 2>&1) || rc=$?
+    "$LINT_DIR"/thinking/editor/*.qml "$LINT_DIR"/quickidea/*.qml 2>&1) || rc=$?
 if [ -n "$OUT" ]; then
     echo "$OUT"
 elif [ "$rc" -ne 0 ]; then

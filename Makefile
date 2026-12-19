@@ -1,7 +1,7 @@
 BUILD_DIR := build
 APP_BIN   := $(BUILD_DIR)/Steer.app/Contents/MacOS/Steer
 
-.PHONY: dev selftest selftest-all terminal-tests perf-terminal perf-terminal-render perf-terminal-e2e lint lint-cpp hooks audit-main conformance conformance-gate clean
+.PHONY: dev selftest selftest-all quickidea-sidecar terminal-tests perf-terminal perf-terminal-render perf-terminal-e2e lint lint-cpp hooks audit-main conformance conformance-gate clean
 
 dev:
 	@[ -f $(BUILD_DIR)/CMakeCache.txt ] || cmake --preset macos
@@ -13,6 +13,12 @@ selftest:
 	@[ -f $(BUILD_DIR)/CMakeCache.txt ] || cmake --preset macos
 	cmake --build $(BUILD_DIR)
 	STEER_SELFTEST=1 ./$(APP_BIN)
+
+# QuickIdea 外部 sidecar 显式构建（不随默认 build 自动 cargo；本地已有制品按
+# CHECKSUMS 跳过，--force/CI 走完整构建并校验源码 pin；需要 Rust/cargo）。
+quickidea-sidecar:
+	@[ -f $(BUILD_DIR)/CMakeCache.txt ] || cmake --preset macos
+	cmake --build $(BUILD_DIR) --target quickidea-sidecar
 
 # 一条命令跑全部自检组合，任何一种退出码非 0 即失败：
 # **各组合一律串行**（同机也不要并行跑多份 selftest / selftest-all）：剪贴板、
@@ -88,6 +94,7 @@ selftest-all:
 	QT_QPA_PLATFORM=offscreen STEER_SELFTEST=1 STEER_SELFTEST_EVENTS=1 ./$(APP_BIN)
 	QT_QPA_PLATFORM=offscreen STEER_SELFTEST=1 STEER_SELFTEST_NOTIFY=1 ./$(APP_BIN)
 	QT_QPA_PLATFORM=offscreen STEER_SELFTEST=1 STEER_SELFTEST_BADGE=1 ./$(APP_BIN)
+	QT_QPA_PLATFORM=offscreen STEER_SELFTEST=1 STEER_SELFTEST_QUICKIDEA=1 ./$(APP_BIN)
 	STEER_SELFTEST=1 STEER_SELFTEST_REAL_HARNESS=1 ./$(APP_BIN)
 	STEER_SELFTEST=1 STEER_SELFTEST_REAL_HARNESS=1 STEER_SELFTEST_QUIT_OPEN=1 ./$(APP_BIN)
 

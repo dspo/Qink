@@ -285,6 +285,21 @@ void HostNotifier::onFrameworkEvent(const QVariantMap &ev) {
     }
 }
 
+void HostNotifier::notifyShutdownFailure(const QString &message) {
+    ensureAttached();
+    if (message.isEmpty()) return;
+    const QVariantMap options{{QStringLiteral("key"), QStringLiteral("quickidea-shutdown-failure")},
+                              {QStringLiteral("message"), message},
+                              {QStringLiteral("severity"), QStringLiteral("warn")},
+                              {QStringLiteral("sticky"), true},
+                              {QStringLiteral("dismissible"), true}};
+    callShellVoid1("showHostToast", QVariant(options));
+    if (!shellWindowActive()) {
+        systemNotify(QStringLiteral("quickidea:shutdown-failure"), titleFor(QString()), message,
+                     false);
+    }
+}
+
 void HostNotifier::notifyTerminal(const QString &sheetId, const QString &title,
                                   const QString &body) {
     ensureAttached();

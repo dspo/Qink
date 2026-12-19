@@ -36,6 +36,7 @@ public:
     Q_INVOKABLE void onFrameworkEvent(const QVariantMap &ev);
     Q_INVOKABLE void notifyTerminal(const QString &sheetId, const QString &title,
                                     const QString &body);
+    Q_INVOKABLE void notifyShutdownFailure(const QString &message);
     Q_INVOKABLE void reconcile();
     Q_INVOKABLE void dropSheet(const QString &sheetId);
 

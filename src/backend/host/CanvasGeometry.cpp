@@ -43,6 +43,11 @@ qreal themeValue(QObject *context, const char *name) {
     return theme ? theme->property(name).toDouble() : 0.0;
 }
 
+// sheet 内容起点 = TabGroup 轨道底（swLift + swHeight），随 Theme 变化而非硬编码。
+qreal sheetTopInset(QObject *canvas) {
+    return themeValue(canvas, "swLift") + themeValue(canvas, "swHeight");
+}
+
 QStringList sheetIdsOf(const QVariantMap &node) {
     QStringList out;
     for (const QVariant &entry : listOf(node.value(QStringLiteral("sheets"))))
@@ -363,7 +368,8 @@ QVariant CanvasGeometry::computeDrop(QObject *canvas, qreal px, qreal py) const 
     if (hit.isEmpty()) return {};
     const qreal hitY = hit.value(QStringLiteral("y")).toDouble();
     const qreal hitH = hit.value(QStringLiteral("h")).toDouble();
-    if (py < hitY + 38.0) {
+    const qreal topInset = sheetTopInset(canvas);
+    if (py < hitY + topInset) {
         const QString nid = hit.value(QStringLiteral("nid")).toString();
         const QVariantMap node = nodeByNid(canvas, nid);
         const QVariantMap drag = mapOf(canvas->property("drag"));
@@ -381,7 +387,7 @@ QVariant CanvasGeometry::computeDrop(QObject *canvas, qreal px, qreal py) const 
     const qreal hitX = hit.value(QStringLiteral("x")).toDouble();
     const qreal hitW = hit.value(QStringLiteral("w")).toDouble();
     const qreal ex = hitW * 0.25;
-    const qreal ey = (hitH - 38.0) * 0.25;
+    const qreal ey = (hitH - topInset) * 0.25;
     if (px - hitX < ex) {
         return QVariantMap{{QStringLiteral("mode"), QStringLiteral("split")},
                            {QStringLiteral("side"), QStringLiteral("left")},
@@ -394,7 +400,7 @@ QVariant CanvasGeometry::computeDrop(QObject *canvas, qreal px, qreal py) const 
                            {QStringLiteral("nid"), hit.value(QStringLiteral("nid"))},
                            {QStringLiteral("rect"), hit}};
     }
-    if (py - (hitY + 38.0) < ey) {
+    if (py - (hitY + topInset) < ey) {
         return QVariantMap{{QStringLiteral("mode"), QStringLiteral("split")},
                            {QStringLiteral("side"), QStringLiteral("top")},
                            {QStringLiteral("nid"), hit.value(QStringLiteral("nid"))},
@@ -436,7 +442,8 @@ QVariantMap CanvasGeometry::projectionFor(QObject *canvas, const QString &sheetI
     const qreal height = snapValue(canvas, propReal(canvas, "height"));
     const QVariantMap found = findSheetProj(canvas, rootOf(canvas), 0, 0, width, height, sheetId);
     if (found.isEmpty()) return invisibleProjection(canvas);
-    const qreal top = snapValue(canvas, found.value(QStringLiteral("y")).toDouble() + 38.0);
+    const qreal top =
+        snapValue(canvas, found.value(QStringLiteral("y")).toDouble() + sheetTopInset(canvas));
     const qreal bottom = snapValue(canvas, found.value(QStringLiteral("y")).toDouble() +
                                                found.value(QStringLiteral("h")).toDouble());
     const int place = found.value(QStringLiteral("place")).toInt();

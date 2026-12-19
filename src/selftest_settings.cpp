@@ -180,6 +180,27 @@ int runSettings(QQuickWindow *window, QQuickItem *selfTest) {
     check(allBoxesPresent, "SETTINGS：六扩展复选框全在场（enumValues 驱动）");
     check(allUnchecked, "SETTINGS：default 空集 → 复选框全不勾");
 
+    // ---- number 字段：DoubleSpinBox 控件契约（decimals/stepSize/valueModified）----
+    auto *lineHeightSpin = qobject_cast<QQuickItem *>(
+        findNamedObject(settingsWin, QStringLiteral("settingsControl.quickidea.editorLineHeight")));
+    check(
+        lineHeightSpin != nullptr &&
+            qFuzzyCompare(lineHeightSpin->property("value").toDouble(), 1.55) &&
+            lineHeightSpin->property("decimals").toInt() == 2 &&
+            qFuzzyCompare(lineHeightSpin->property("stepSize").toDouble(), 0.05),
+        "SETTINGS：number 字段 DoubleSpinBox 渲染并显示 quickidea 行高 1.55/decimals=2/step=0.05");
+    if (lineHeightSpin) {
+        lineHeightSpin->setProperty("value", 1.7);
+        QMetaObject::invokeMethod(lineHeightSpin, "valueModified");
+        pump(40);
+        QVariantMap qi = QVariantMap{};
+        QMetaObject::invokeMethod(store, "get", Q_RETURN_ARG(QVariantMap, qi),
+                                  Q_ARG(QString, QStringLiteral("quickidea")));
+        check(qFuzzyCompare(qi.value(QStringLiteral("editorLineHeight")).toDouble(), 1.7),
+              "SETTINGS：DoubleSpinBox valueModified 写回 SettingsStore "
+              "quickidea.editorLineHeight=1.7");
+    }
+
     // ---- 写者直写：set → 根键落盘（topLevel 提升）→ get 回读 → 渲染器回流 ----
     check(setDisabledExtensions(store, {QStringLiteral("title")}),
           "SETTINGS：set(\"pi\",{disabledExtensions:[title]}) 成功");

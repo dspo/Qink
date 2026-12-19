@@ -4,13 +4,13 @@ import QtQuick.Controls.Basic
 
 // 通用 schema 字段渲染器（docs/subapp-framework.md §10.1/§10.2）：宿主统一渲染，
 // 子应用不自画配置页。五种控件映射——boolean→Switch、enum→ComboBox（enumValues）、
-// number→SpinBox（min/max）、string→TextField、string-set→复选组（值=字符串数组）。
+// number→DoubleSpinBox（min/max/decimals/step）、string→TextField、string-set→复选组（值=字符串数组）。
 // 受控组件纪律：控件现值恒跟 SettingsStore.get 的权威快照（value 由 SettingsWindow
 // 喂入，settingsChanged → 刷新）；用户变更经 commit → SettingsStore.set（schema
 // 校验 + 原子写 + topLevel 提升）→ settingsChanged → value 回流，Binding 重写控件。
 // 写入被拒（校验/IO 失败）时控件显式回滚到权威现值，不留假态。
 // （定制了 indicator/background/contentItem，按规范使用 style 专属导入，
-//   StyledMenuItem 同款纪律；ComboBox/SpinBox/TextField 经 palette 随 Theme，
+//   StyledMenuItem 同款纪律；ComboBox/TextField 经 palette 随 Theme，DoubleSpinBox 自带 Theme 样式，
 //   弹层与委托同链着色）
 Column {
     id: fieldRoot
@@ -24,6 +24,14 @@ Column {
     readonly property string fieldKey: String(fieldRoot.field.key)
     readonly property string fieldDescription: fieldRoot.field.description !== undefined
         ? String(fieldRoot.field.description) : ""
+    readonly property bool fractionalNumber: fieldRoot.fieldType === "number" && (
+        fieldRoot.field.decimals !== undefined ? Number(fieldRoot.field.decimals) > 0
+        : fieldRoot.field.step !== undefined ? !Number.isInteger(Number(fieldRoot.field.step))
+        : !Number.isInteger(Number(fieldRoot.field.default)))
+    readonly property int decimalPlaces: fieldRoot.field.decimals !== undefined
+        ? Number(fieldRoot.field.decimals) : (fieldRoot.fractionalNumber ? 2 : 0)
+    readonly property real numberStep: fieldRoot.field.step !== undefined
+        ? Number(fieldRoot.field.step) : (fieldRoot.fractionalNumber ? 0.05 : 1)
 
     spacing: Theme.space3
 
@@ -246,46 +254,35 @@ Column {
         }
     }
 
-    // ---- number → SpinBox（min/max 声明了才约束，缺省 0..100）----
+    // ---- number → DoubleSpinBox（min/max 声明了才约束，缺省 0..100）----
     Component {
         id: numberComp
 
-        SpinBox {
+        DoubleSpinBox {
             id: spin
             objectName: "settingsControl." + fieldRoot.appId + "." + fieldRoot.fieldKey
             Accessible.name: String(fieldRoot.field.label)
             Accessible.description: fieldRoot.fieldDescription
             from: fieldRoot.field.min !== undefined ? Number(fieldRoot.field.min) : 0
             to: fieldRoot.field.max !== undefined ? Number(fieldRoot.field.max) : 100
+            decimals: fieldRoot.decimalPlaces
+            stepSize: fieldRoot.numberStep
             font.pixelSize: Theme.uiSm
             implicitWidth: 120
-
-            palette.base: Theme.background
-            palette.text: Theme.foreground
-            palette.button: Theme.hover
-            palette.buttonText: Theme.mutedForeground
-            palette.mid: Theme.borderColor
-            palette.highlight: Theme.primary
-            palette.highlightedText: Theme.primaryForeground
 
             Binding {
                 target: spin
                 property: "value"
                 value: {
                     const n = Number(fieldRoot.value)
-                    return isFinite(n) ? Math.round(n) : spin.from
+                    if (!isFinite(n))
+                        return spin.from
+                    return fieldRoot.fractionalNumber ? n : Math.round(n)
                 }
             }
             onValueModified: {
                 if (!fieldRoot.commit(spin.value))
-                    spin.value = Math.round(Number(fieldRoot.value))
-            }
-
-            background: Rectangle {
-                radius: Theme.radiusControl
-                color: Theme.background
-                border.width: 1
-                border.color: spin.visualFocus ? Theme.primary : Theme.borderColor
+                    spin.value = Number(fieldRoot.value)
             }
         }
     }

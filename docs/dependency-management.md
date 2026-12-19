@@ -91,6 +91,8 @@ preset 不设 `CMAKE_BUILD_TYPE`，与改造前 `cmake -B build -G Ninja` 的开
 | tree-sitter core | v0.27.2 | 第 3 层例外 D2 | 根 CMakeLists FetchContent | MIT |
 | tree-sitter 语法库 ×10 | 见根 CMakeLists 白名单注释 | 第 3 层例外 D2 | 根 CMakeLists FetchContent | MIT（逐仓实证） |
 | QuickMirror（in-tree） | 母仓 commit f6fe78c | 树内拷贝（libs/quickmirror） | 随主仓源码；README/LICENSE/NOTICE 同目录 | Apache-2.0（含 CM6 MIT 移植与 tree-sitter 出处声明；LICENSE + NOTICE 随分发） |
+| QuickIdea（in-tree 子应用） | 0.1.0（随主仓） | 树内子应用（随主仓源码；后端复用外部 `openidea-server` 依赖，见下） | 落点：`subapps/quickidea.ts` + `src/backend/quickidea/` + `Steer/quickidea/`；manifest `id: "quickidea"`；原生 QML Sheet + C++ 后端；不另引 QSettings | 随主仓（QuickMirror 共享底座另列；sidecar 许可见下） |
+| OpenIDEA `openidea-server`（外部依赖） | 0.1.36（commit `2760c91bde913257e0853d7f906bca9aa05bcc59`） | 外部 cargo 构建依赖（不入 Git、不随仓内嵌；third_party/openidea-server 只留说明/CHECKSUMS/忽略规则） | CMake opt-in `quickidea-sidecar` 目标（默认 OFF、不阻断 Steer）调用 `script/quickidea/build-sidecar.sh`：本地已有制品按 `CHECKSUMS` 跳过、CI（`CI` 非空）钉定 Rust 1.100.1 强制 `cargo build --release --locked -p ide-host --bin openidea-server` 并校验源码 pin（commit+Cargo.lock）；`CHECKSUMS` 用于缓存跳过/分发包校验，新构建不比对 sha256 | Apache-2.0（`package-sidecar.sh` 产出二进制 + `licenses/` 完整目录供分发携带，仓库不存许可文本） |
 | ghostty-vt | vt-1.4.0（pin 83fb9562…，ABI `0.1.0-dev`） | 第 3 层例外 D3（三平台 vendored 安装树） | third_party/ghostty-vt/README.md + 胶水 CMakeLists | MIT + 内置件 LICENSES/（simdutf/highway/wuffs/uucode/terminfo） |
 
 ### SHA256 双锚纪律（第 3 层通用）
@@ -144,6 +146,32 @@ bump 复核清单：除 `third_party/ghostty-vt/README.md` 升级流程外，必
 的 formatter 布局 `static_assert` 失败/头文件新增 extra 字段即触发）并跑
 `terminal_core_test` 的 checkpoint 回归。
 
+### OpenIDEA sidecar（QuickIdea 外部依赖）
+
+- 定位：QuickIdea 是 Steer 的原生子应用，后端复用外部 `openidea-server` 依赖
+  （不重新内置 OpenIDEA 应用；仓内不提供二进制与许可）：
+  `third_party/openidea-server/` 仅保留 README、`CHECKSUMS` 与 `.gitignore`，
+  制品/许可/源码缓存全部 ignored。
+- 构建链：根 `CMakeLists.txt` 提供 opt-in 的 `quickidea-sidecar` 目标
+  （`STEER_BUILD_QUICKIDEA_SIDECAR` 默认 OFF，不挂 ALL、Steer 不依赖，脚本失败不阻断
+  Steer）；显式 `make quickidea-sidecar` 或 CI macOS 腿单独步骤调用
+  `script/quickidea/build-sidecar.sh`。本地已有
+  `third_party/openidea-server/<os>-<arch>/openidea-server` 按 `CHECKSUMS` 校验后跳过
+  cargo；CI（`CI` 非空）用钉定 Rust `1.100.1` 强制完整 cargo 构建，源码只认
+  `OPENIDEA_SOURCE_DIR` 或按 commit 浅克隆/更新的 ignored `.source/`（`.source/.pin`
+  跟踪 pin，无旧仓绝对路径默认值）。
+- 校验：构建前校验源码 pin（`git rev-parse HEAD == OPENIDEA_COMMIT` 且 `Cargo.lock`
+  干净存在），输出先写 `.tmp` 再原子替换；新构建产物不比对 `CHECKSUMS` sha256，
+  `CHECKSUMS` 只用于已有缓存跳过与 `package-sidecar.sh --verify` 分发包校验；
+  `package-sidecar.sh` 默认拒绝不一致输入，升级需显式 `--update-checksums` 更新 pin
+  并重跑真 sidecar 验收。
+- 打包/分发：应用包不把 sidecar 内嵌进仓库；`package-sidecar.sh` 从
+  `OPENIDEA_SOURCE_DIR` 或 `.source` 读取上游许可证，在
+  `third_party/openidea-server/<os>-<arch>/` 产出二进制 + `licenses/` 完整分发目录，
+  分发者整体放入 `Contents/Resources/quickidea/` 以履行 Apache-2.0 §4；缺许可来源
+  明确失败。平台验收范围 macOS arm64；Linux/Windows 盲写编译，缺省给出明确不可用
+  提示，可经 `STEER_QUICKIDEA_SIDECAR` 指定外部二进制。
+
 ## 例行刷新 SOP
 
 ### vcpkg baseline 前进（月度或需要某端口更新时）
@@ -172,6 +200,11 @@ FetchContent 版本一致（libuv 1.53.0 / simdjson 3.13.0 / xxhash 0.8.4），
 
 ## 历史决策存档
 
+- 2026-12（QuickIdea 子应用）：新增 QuickIdea 原生 QML Sheet 子应用，复用树内
+  QuickMirror；后端复用外部依赖 OpenIDEA 0.1.36 `openidea-server`（Apache-2.0，
+  CMake opt-in 目标 + CI 显式钉定 Rust 构建、本地缓存按 CHECKSUMS 跳过、新构建校验
+  源码 pin，不入仓不内嵌）。不复用已移除的 OpenIDEA WebUI 整窗集成（见
+  docs/openidea-removal.md）与旧胶水/资产。
 - 2026-12（编辑器换装）：Composer 输入区编辑引擎换为树内拷贝的 QuickMirror
   （`libs/quickmirror/`，Apache-2.0，复用既有 tree-sitter 核心与 cpp grammar）；
   原 Scintilla 引擎及其 FetchContent/胶水/许可随包链路整体移除，新增

@@ -159,6 +159,14 @@ Item {
             color: Theme.mutedForeground
         }
         ActionButton {
+            objectName: "newSheetMenu.emptyState.quickidea"
+            visible: ShellStore.activeContainerId !== ""
+            anchors.horizontalCenter: parent.horizontalCenter
+            label: qsTr("打开 QuickIdea")
+            onActivated: ShellStore.instantiate("quickidea", ShellStore.activeNodeNid,
+                { root: ShellStore.containerOf(ShellStore.activeContainerId).cwd })
+        }
+        ActionButton {
             visible: ShellStore.activeContainerId !== ""
             anchors.horizontalCenter: parent.horizontalCenter
             label: qsTr("打开 Web 浏览器")

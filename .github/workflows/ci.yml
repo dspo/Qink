@@ -13,8 +13,9 @@ name: ci
 #     bun 侧测试与类型检查只跑这条腿（纯 Node 语义，跑两遍是浪费）；
 #     Linux 独有价值是 glibc / GCC / apt 的 Qt WebEngine 运行时链接面。
 #   verify (macOS arm64, macos-26):      产 sidecar（bun --compile darwin-arm64
-#                                        + 随包技能）→ smoke:dist → make
-#                                        selftest-all（六种组合全跑，含真实后端）
+#                                        + 随包技能）→ smoke:dist → 显式构建
+#                                        QuickIdea sidecar → make selftest-all
+#                                        （全量组合，含真实后端/QuickIdea 真 sidecar）
 #     REAL_HARNESS 自检与 smoke:dist 只能跑这条腿：pi-harness 的编译目标硬编码
 #     bun-darwin-arm64（sidecar 就该以 darwin 产物验证），Linux 腿拿到也执行不了。
 #
@@ -35,6 +36,8 @@ name: ci
 #                 同源双锚；包版本 overrides 一并列在 vcpkg.json，政策见
 #                 docs/dependency-management.md）
 #   Node        = runner 镜像自带（自检桩以 `#!/usr/bin/env node` 拉起）
+#   Rust 1.100.1 = QuickIdea 外部 openidea-server sidecar 构建工具链（CI 钉定，
+#                  macOS 腿显式构建；来源 pin 见 third_party/openidea-server/README.md）
 #
 # checks_pass 是分支保护要求的 check 之一：always() fan-in，skipped 算绿，
 # 之后加腿、拆腿、改名都不用动仓库设置。另一条 required check 是独立的
@@ -262,10 +265,17 @@ jobs:
           fi
           LINT_CPP_BASE="$base" python3 script/check-qml-js-hygiene.py --base "$base"
 
-      - name: Install build tools (ninja / cmake / llvm@22)
+      - name: Install build tools (ninja / cmake / llvm@22 / clangd)
         # README 开发环境同款；Qt 不再来自 brew（漂浮来源已淘汰），走下方
         # install-qt-action 官方二进制。镜像可能已带其中若干，brew 幂等。
-        run: brew install ninja cmake llvm@22
+        # llvm@22 同时提供 clangd（QuickIdea 真 sidecar 自检 lspReady 硬断言需要）；
+        # 加入 PATH，缺失即 CI 失败而非跳过。
+        run: |
+          set -euo pipefail
+          brew install ninja cmake llvm@22
+          echo "$(brew --prefix llvm@22)/bin" >> "$GITHUB_PATH"
+          "$(brew --prefix llvm@22)/bin/clangd" --version >/dev/null
+          git --version
 
       - name: Install bun
         uses: oven-sh/setup-bun@v2
@@ -316,11 +326,28 @@ jobs:
       - name: smoke:dist
         run: bun run smoke:dist
 
-      # 六种组合一条命令（含 REAL_HARNESS 与 RESTORE 重启环，判据含退出码）；
-      # make 会先 cmake --preset macos（vcpkg 工具链 + QT_ROOT_DIR 已在环境里）
-      # 再 build，然后跑自检。组合必须串行（同机并行会因剪贴板/输入焦点等
-      # OS 级共享资源互扰而产生假失败，issues-1209 issue_5）；勿拆成并行 step。
-      - name: Selftest (all six combinations)
+      - name: Install Rust toolchain (pinned 1.100.1)
+        # QuickIdea 外部 sidecar（openidea-server）构建工具链；rustup 随 runner 预装。
+        # 显式钉定版本，避免浮动 stable 改变构建行为。
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+          rustc --version
+          cargo --version
+
+      - name: Build QuickIdea external sidecar (openidea-server)
+        # 显式 opt-in 构建步骤（CMake 默认不挂 Steer 依赖，脚本失败不阻断 Steer）。
+        # CI 非空强制 cargo 完整构建；源码按 OPENIDEA_COMMIT 浅克隆/更新到 .source，
+        # 新构建产物校验源码 pin（commit + Cargo.lock）而非逐字节比对 CHECKSUMS。
+        # QuickIdea 真 sidecar 自检还依赖 PATH 上的 git 与 clangd（llvm@22 已入 PATH，
+        # 缺失时该自检硬失败）；组合必须串行，禁止拆成并行 step。
+        run: sh script/quickidea/build-sidecar.sh
+
+      # make selftest-all 串行跑全量组合（含 REAL_HARNESS、RESTORE 重启环与
+      # QUICKIDEA 真 sidecar；判据含退出码）；make 会先 cmake --preset macos
+      # （vcpkg 工具链 + QT_ROOT_DIR 已在环境里）再 build，然后跑自检。
+      - name: Selftest (all combinations)
         run: make selftest-all
 
       - name: C++ lint (changed files)

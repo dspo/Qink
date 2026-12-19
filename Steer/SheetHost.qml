@@ -46,7 +46,8 @@ Item {
                 web: webC,
                 wasm: webC,
                 terminal: terminalC,
-                thinking: thinkingC
+                thinking: thinkingC,
+                quickidea: quickIdeaC
             })
 
             // ---- 换页签滑动 ----
@@ -204,6 +205,8 @@ Item {
             // SheetHandle/SheetLifecycle（后者已迁 C++ QML_ELEMENT）；多文件
             // lint 下子目录 import 与根局部类型解析不同步（运行时同一类型，
             // thinking 总装自检全绿）——工具局限，局部豁免
+            // 子目录 QML 组件在 qmllint 6.12.1 多文件检查下的属性类型解析局限：
+            // 需同时豁免 incompatible-type 与 missing-type（两组件共用此配对区间）。
             // qmllint disable incompatible-type
             // qmllint disable missing-type
             Component {
@@ -215,6 +218,22 @@ Item {
                     handle: frame.handle
                     lifecycle: frame.lifecycle
                     workspaceRoot: frame.seed.workspaceRoot || ""
+                }
+            }
+
+            // QuickIdea 子应用：原生 QML Sheet + C++ 后端（单 sidecar 多 window）。
+            // seed.root / seed.worktree 作为初始化根与工作树标签种子注入。
+            // QuickIdeaSheet 在 quickidea/ 子目录经 import Steer 解析，与 thinking 块同款
+            // 局部类型解析局限（运行时同一类型），共用上方豁免区间。
+            Component {
+                id: quickIdeaC
+                QuickIdeaSheet {
+                    sheetId: frame.sheetId
+                    shown: frame.proj.shown
+                    handle: frame.handle
+                    lifecycle: frame.lifecycle
+                    initialRoot: frame.seed.root || ""
+                    initialWorktree: frame.seed.worktreeName || frame.seed.worktree || ""
                 }
             }
             // qmllint enable missing-type

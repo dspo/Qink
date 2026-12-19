@@ -8,6 +8,8 @@ Item {
 
     required property var canvasRef
 
+    readonly property real sheetTopInset: Theme.swLift + Theme.swHeight
+
     anchors.fill: parent
     z: 200
 
@@ -34,9 +36,11 @@ Item {
         border.color: Theme.brand
         color: Theme.brandTint
         x: overlay.canvasRef.dropSpec ? overlay.canvasRef.dropSpec.rect.x : 0
-        y: overlay.canvasRef.dropSpec ? overlay.canvasRef.dropSpec.rect.y + 38 : 0
+        y: overlay.canvasRef.dropSpec
+            ? overlay.canvasRef.dropSpec.rect.y + overlay.sheetTopInset : 0
         width: overlay.canvasRef.dropSpec ? overlay.canvasRef.dropSpec.rect.w : 0
-        height: overlay.canvasRef.dropSpec ? overlay.canvasRef.dropSpec.rect.h - 38 : 0
+        height: overlay.canvasRef.dropSpec
+            ? overlay.canvasRef.dropSpec.rect.h - overlay.sheetTopInset : 0
     }
 
     // 四向停靠：各半块
@@ -49,9 +53,9 @@ Item {
 
         readonly property var spec: overlay.canvasRef.dropSpec
         readonly property real cx: spec ? spec.rect.x : 0
-        readonly property real cy: spec ? spec.rect.y + 38 : 0
+        readonly property real cy: spec ? spec.rect.y + overlay.sheetTopInset : 0
         readonly property real cw: spec ? spec.rect.w : 0
-        readonly property real ch: spec ? spec.rect.h - 38 : 0
+        readonly property real ch: spec ? spec.rect.h - overlay.sheetTopInset : 0
 
         x: spec && spec.side === "left" ? cx : (spec && spec.side === "right" ? cx + cw / 2 : cx)
         y: spec && spec.side === "top" ? cy : (spec && spec.side === "bottom" ? cy + ch / 2 : cy)

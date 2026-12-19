@@ -28,6 +28,8 @@
 | [terminal-ref-build-test.md](terminal-ref-build-test.md) | libghostty-vt 1.4.0 vendoring、构建与三平台测试/conformance 口径 |
 | [terminal-ui-parity-gaps.md](terminal-ui-parity-gaps.md) | 终端 UI 长尾与 OpenCode Rune 表现层差距盘点及处置 |
 | [openidea-removal.md](openidea-removal.md) | OpenIDEA 集成全量移除的决策记录：为什么删、实测事实归档、用户自配 IDE MCP 配方 |
+| [quickidea-architecture.md](quickidea-architecture.md) | QuickIdea 子应用架构（as-built）：Sheet/多 window sidecar/即时保存/分屏搜索 Git worktree/设置持久化/打包许可 |
+| [quickidea-acceptance.md](quickidea-acceptance.md) | QuickIdea 验收清单、自动化门禁记录与真机目视验收入口 |
 | [subapp-framework.md](subapp-framework.md) | sub-app 框架详设（已落地：PR1–PR3 + 监视器切片 + qink-plugin-shell 插件 + Pi 原生对接）：Surface/Runtime/Capability/Manifest 四概念、宿主 C++ 底座、SDK 边界、设置写者（topLevel 规则）、指标面随消费方交付、插件与两级句柄、迁移序列；评审证据见 [reviews/](reviews/) |
 | [design-language.md](design-language.md) | 全端视觉统一规范：Zu 设计性格、token 三层与单源生成、图标正典裁决、spinner taxonomy、阅读语域与可达性裁决、护栏门禁 |
 | [linux-dev-env.md](linux-dev-env.md) | Linux 开发环境怎么搭：工具链清单与来源、Qt 6.12 WebEngine 的坑、glibc 断层为什么决定打包必须在沙箱内、宿主 dev 构建的 cmake 形态 |
@@ -55,6 +57,7 @@
 | 设计语言单源（token / 图标 / 共享组件）与生成产物 | `theme/`、`icons/`、`ui/`；`Steer/Theme.qml`、`Steer/Glyph.qml`、`theme/theme.css`（生成，`bun run gen:design`） |
 | pi-app v2 的设计样板页（仅开发可见；可交互的会话页跑在页面进程内的脚本化后端上） | `pi-app/dev/gallery.html`、`pi-app/dev/live.html`、`pi-app/src/dev/` |
 | 外观设置与视觉门禁 | `Steer/AppearanceController.qml`、`src/backend/host/AppRegistry.cpp`（host 分区）、`script/design-lint.sh`、`script/theme-token-sync.test.mjs` |
+| QuickIdea 原生 IDE Sheet（QML + C++ 后端 + 外部 openidea-server sidecar） | `subapps/quickidea.ts`、`Steer/quickidea/`、`src/backend/quickidea/`、`third_party/openidea-server/`；架构/验收见 [quickidea-architecture.md](quickidea-architecture.md)、[quickidea-acceptance.md](quickidea-acceptance.md) |
 
 ```sh
 bun test && bun run typecheck && bun run smoke:dist   # 后端

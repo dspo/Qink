@@ -776,6 +776,18 @@ QtObject {
                                                         String(kind), String(cid))
     }
 
+    // 通用「同 root 已打开则聚焦，否则实例化」入口（QuickIdea worktree「新 Sheet」等）。
+    function focusOrInstantiate(kind, extraParams) {
+        const root = extraParams && extraParams.root ? String(extraParams.root) : ""
+        const existing = ShellDeriveLogic.findOpenSheetState(layouts, sheetContainer,
+            openSheetsModel, String(kind || ""), root)
+        if (existing.length > 0) {
+            focusSheet(existing)
+            return existing
+        }
+        return instantiate(kind, activeNodeNid, extraParams || {})
+    }
+
     // 页面实例化：kind → 新 sheet 追加到目标 tabs 节点并显示（每次按下都新建
     // 实例）。extraParams 作描述符 params 种子（终端的 shell 覆盖等）；返回新
     // sheet id（菜单与自检的探针落点）

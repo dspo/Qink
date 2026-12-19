@@ -29,13 +29,14 @@ Item {
             web: webC,
             wasm: webC,
             terminal: terminalC,
-            thinking: thinkingC
+            thinking: thinkingC,
+            quickidea: quickIdeaC
         })
     }
 }
 `;
 
-const KINDS = ["session", "subsession", "codespace", "web", "wasm", "terminal", "thinking"];
+const KINDS = ["session", "subsession", "codespace", "web", "wasm", "terminal", "thinking", "quickidea"];
 
 // 夹具 hosting 逐字对齐 DISPATCH_EXPECTATIONS（monitor 是漂移负例用的未知 kind）
 const FIXTURE_HOSTING: Record<string, string> = {
@@ -46,6 +47,7 @@ const FIXTURE_HOSTING: Record<string, string> = {
   wasm: "web",
   terminal: "qml",
   thinking: "qml",
+  quickidea: "qml",
   monitor: "qml",
 };
 
@@ -98,10 +100,13 @@ describe("check-surface-dispatch 守卫", () => {
   });
 
   test("反例：分派表缺一个 kind → 红", () => {
-    const qml = FIXTURE_QML.replace("thinking: thinkingC\n", "");
+    const qml = FIXTURE_QML.replace(
+      "thinking: thinkingC,\n            quickidea: quickIdeaC",
+      "thinking: thinkingC",
+    );
     const result = checkDispatch(qml, fixtureManifest(KINDS));
     expect(result.ok).toBe(false);
-    expect(result.onlyInManifest).toEqual(["thinking"]);
+    expect(result.onlyInManifest).toEqual(["quickidea"]);
   });
 
   test("反例：hosting 改错（session web-app→qml）而 body 仍 webAppC → 红（评审 th_W5G58D）", () => {

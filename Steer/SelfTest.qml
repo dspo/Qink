@@ -294,6 +294,13 @@ Item {
         return ShellStore.instantiate("codespace", ShellStore.activeNodeNid, { root: String(root) })
     }
 
+    // QuickIdea 自检夹具：无初始页容器 + 指定 root 的真 sheet（真实 controller/sidecar）
+    function setupQuickIdea(root) {
+        setupTerminalContainer()
+        return ShellStore.instantiate("quickidea", ShellStore.activeNodeNid,
+            { root: String(root) })
+    }
+
     // kind 注册元数据探针（hosting/restore/termination/graceMs 断言）
     function sheetSpecJson(kind) { return JSON.stringify(AppRegistry.surfaceSpec(kind)) }
 

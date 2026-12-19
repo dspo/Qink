@@ -262,6 +262,9 @@ int runNotify(QQuickWindow *window, QQuickItem *selfTest);
 // BADGE 组合入口（定义见 selftest_badge.cpp；同款所有权纪律）
 int runBadge(QQuickWindow *window, QQuickItem *selfTest);
 
+// QUICKIDEA 组合入口（定义见 selftest_quickidea.cpp）
+int runQuickIdea(QQuickWindow *window, QQuickItem *selfTest);
+
 int run(QQmlApplicationEngine *engine) {
     // 注：自检串行锁在 main.cpp 装载 Main QML（建窗/抢焦点）之前就已取得，
     // 持有到进程退出（issues-1209 issue_5；锁不在此处，免得建窗后才串行化）。
@@ -301,6 +304,8 @@ int run(QQmlApplicationEngine *engine) {
     if (qEnvironmentVariableIsSet("STEER_SELFTEST_EVENTS")) return runEvents(window, selfTest);
     if (qEnvironmentVariableIsSet("STEER_SELFTEST_NOTIFY")) return runNotify(window, selfTest);
     if (qEnvironmentVariableIsSet("STEER_SELFTEST_BADGE")) return runBadge(window, selfTest);
+    if (qEnvironmentVariableIsSet("STEER_SELFTEST_QUICKIDEA"))
+        return runQuickIdea(window, selfTest);
 
     runShellGroups(window, selfTest, canvas);
     return runPiGroups(window, selfTest);

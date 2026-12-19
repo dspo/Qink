@@ -201,14 +201,21 @@ int main(int argc, char *argv[]) {
     // 下文各例按 appId 寻址 pi，其余分区在场不参与这些断言。
     const AppRegistry reg;
     const QVariantList realSections = reg.settingsSections();
-    check(realSections.size() == 4,
-          QStringLiteral("真实 schema：host + browser + pi + terminal 四分区（qrc 同源）"));
+    check(realSections.size() == 5,
+          QStringLiteral(
+              "真实 schema：host + browser + pi + quickidea + terminal 五分区（qrc 同源）"));
     {
         SettingsStore probe(realSections,
                             QDir::tempPath() + QStringLiteral("/steer-settings-probe-nonexistent"));
         check(probe.get(QStringLiteral("terminal")) ==
                   QVariantMap{{QStringLiteral("marks"), QVariantList{}}},
               QStringLiteral("真实 schema：terminal.marks 默认空 string-set"));
+        const QVariantMap qiDefaults = probe.get(QStringLiteral("quickidea"));
+        check(qiDefaults.value(QStringLiteral("editorFontSize")).toInt() == 13 &&
+                  qiDefaults.value(QStringLiteral("editorLineHeight")).toDouble() == 1.55 &&
+                  qiDefaults.value(QStringLiteral("binding.goto.definition")).toString() ==
+                      QStringLiteral("F12"),
+              QStringLiteral("真实 schema：quickidea 默认字号 13 / 行高 1.55 / 快捷键默认值"));
     }
     const QVariantList demo = demoSections();
     check(demo.size() == 1 &&

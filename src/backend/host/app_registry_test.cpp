@@ -176,6 +176,10 @@ int main(int argc, char *argv[]) {
     checkSpec(reg, QStringLiteral("thinking"), QStringLiteral("qml"), QStringLiteral("auto"),
               QStringLiteral("graceful"), 8000, QStringLiteral("Thinking"), QStringLiteral("pulse"),
               QStringLiteral("thinking"));
+    // QuickIdea 正式：qml 承载 / auto 恢复 / graceful 2000（flush 自动保存后释放）
+    checkSpec(reg, QStringLiteral("quickidea"), QStringLiteral("qml"), QStringLiteral("auto"),
+              QStringLiteral("graceful"), 2000, QStringLiteral("QuickIdea"),
+              QStringLiteral("braces"), QStringLiteral("quickidea"));
 
     // 未知 kind 兜底：逐字等于现 SheetRegistry.qml default 分支（5 键，无 title/glyph/appId）
     const QVariantMap fallback = reg.surfaceSpec(QStringLiteral("no-such-kind"));
@@ -212,11 +216,11 @@ int main(int argc, char *argv[]) {
             if (spec.value(QStringLiteral("appId")).toString() != appId) crossOk = false;
         }
     }
-    check(crossChecked == 7 && crossOk, QStringLiteral("7 kind 对 qrc JSON 逐字段交叉核对"));
+    check(crossChecked == 8 && crossOk, QStringLiteral("8 kind 对 qrc JSON 逐字段交叉核对"));
 
     // ---- 3. app()/apps()/settingsSections()/metricDecls() ----
     const QVariantList apps = reg.apps();
-    check(apps.size() == 6, QStringLiteral("apps() 共 6 应用"));
+    check(apps.size() == 7, QStringLiteral("apps() 共 7 应用"));
     check(reg.app(QStringLiteral("pi"))
                   .value(QStringLiteral("runtime"))
                   .toMap()
@@ -247,8 +251,8 @@ int main(int argc, char *argv[]) {
     const QVariantList sections = reg.settingsSections();
     // Host appearance section is built in (appId host, host-first ordering);
     // app sections follow in manifest file order (browser before pi).
-    check(sections.size() == 4,
-          QStringLiteral("settingsSections() host + browser + pi + terminal 四分区"));
+    check(sections.size() == 5,
+          QStringLiteral("settingsSections() host + browser + pi + quickidea + terminal 五分区"));
     QStringList sectionAppIds;
     QVariantMap section;
     QVariantMap hostSection;
@@ -261,9 +265,10 @@ int main(int argc, char *argv[]) {
         if (appId == QStringLiteral("host")) hostSection = candidate;
         if (appId == QStringLiteral("terminal")) terminalSection = candidate;
     }
-    check(sectionAppIds == QStringList({QStringLiteral("host"), QStringLiteral("browser"),
-                                        QStringLiteral("pi"), QStringLiteral("terminal")}),
-          QStringLiteral("分区 appId 集合 == host + browser + pi + terminal"));
+    check(sectionAppIds ==
+              QStringList({QStringLiteral("host"), QStringLiteral("browser"), QStringLiteral("pi"),
+                           QStringLiteral("quickidea"), QStringLiteral("terminal")}),
+          QStringLiteral("分区 appId 集合 == host + browser + pi + quickidea + terminal"));
     {
         const QVariantList fields = terminalSection.value(QStringLiteral("fields")).toList();
         const QVariantMap marks = fields.value(0).toMap();
@@ -280,6 +285,38 @@ int main(int argc, char *argv[]) {
                                         QStringLiteral("cmd"), QStringLiteral("gitbash"),
                                         QStringLiteral("wsl")}),
             QStringLiteral("terminal 分区只含 terminal.marks string-set（5 壳枚举，默认空）"));
+    }
+    {
+        QVariantMap quickideaSection;
+        for (const QVariant &entry : sections) {
+            if (entry.toMap().value(QStringLiteral("appId")).toString() ==
+                QStringLiteral("quickidea")) {
+                quickideaSection = entry.toMap();
+            }
+        }
+        const QVariantList quickFields = quickideaSection.value(QStringLiteral("fields")).toList();
+        int bindingCount = 0;
+        bool fontSizeOk = false;
+        bool lineHeightOk = false;
+        for (const QVariant &fieldValue : quickFields) {
+            const QVariantMap fieldMap = fieldValue.toMap();
+            const QString key = fieldMap.value(QStringLiteral("key")).toString();
+            if (key.startsWith(QStringLiteral("binding."))) ++bindingCount;
+            if (key == QStringLiteral("editorFontSize")) {
+                fontSizeOk =
+                    fieldMap.value(QStringLiteral("type")).toString() == QStringLiteral("number") &&
+                    fieldMap.value(QStringLiteral("default")).toInt() == 13;
+            }
+            if (key == QStringLiteral("editorLineHeight")) {
+                lineHeightOk =
+                    fieldMap.value(QStringLiteral("type")).toString() == QStringLiteral("number") &&
+                    fieldMap.value(QStringLiteral("default")).toDouble() == 1.55;
+            }
+        }
+        check(quickideaSection.value(QStringLiteral("id")).toString() ==
+                      QStringLiteral("quickidea") &&
+                  quickFields.size() == 27 && bindingCount == 18 && fontSizeOk && lineHeightOk,
+              QStringLiteral("quickidea 分区 27 字段（9 设置 + 18 静态快捷键绑定）"));
     }
     const QVariantList hostFields = hostSection.value(QStringLiteral("fields")).toList();
     const QVariantMap appearance = hostFields.value(0).toMap();
