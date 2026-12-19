@@ -118,9 +118,12 @@ public:
                                             const QVariant &activeLayout,
                                             const QVariant &parkedOrder,
                                             const QVariant &layouts) const;
-    Q_INVOKABLE QVariantMap planActivityTouch(const QString &cid, qreal lastActiveAt, qreal now,
-                                              const QVariant &activityTouchAt,
-                                              const QVariant &activityTouchStamp) const;
+    Q_INVOKABLE QVariantMap planStatusUpdate(const QVariantList &containers,
+                                             const QString &activeContainerId,
+                                             const QVariant &activeLayout, const QVariant &layouts,
+                                             const QJSValue &statusFor, qreal now,
+                                             const QVariant &activityTouchAt,
+                                             const QVariant &activityTouchStamp) const;
 
     Q_INVOKABLE QVariantMap archiveRow(const QString &cid, const QVariant &container,
                                        qreal now) const;

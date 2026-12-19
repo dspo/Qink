@@ -1233,23 +1233,6 @@ QVariantList ShellDeriveLogic::prepareQuitIds(const QString &activeContainerId,
     return uniq;
 }
 
-QVariantMap ShellDeriveLogic::planActivityTouch(const QString &cid, qreal lastActiveAt, qreal now,
-                                                const QVariant &activityTouchAt,
-                                                const QVariant &activityTouchStamp) const {
-    if (cid.isEmpty() || lastActiveAt <= 0.0) return QVariantMap{{QStringLiteral("touch"), false}};
-    const qreal stamp = mapOf(activityTouchStamp).value(cid).toDouble();
-    if (lastActiveAt <= stamp) return QVariantMap{{QStringLiteral("touch"), false}};
-    const qreal lastTouch = mapOf(activityTouchAt).value(cid).toDouble();
-    if (now - lastTouch < 10000.0) return QVariantMap{{QStringLiteral("touch"), false}};
-    QVariantMap nextTouch = mapOf(activityTouchAt);
-    nextTouch.insert(cid, now);
-    QVariantMap nextStamp = mapOf(activityTouchStamp);
-    nextStamp.insert(cid, lastActiveAt);
-    return QVariantMap{{QStringLiteral("touch"), true},
-                       {QStringLiteral("touchAt"), nextTouch},
-                       {QStringLiteral("stamp"), nextStamp}};
-}
-
 QVariantMap ShellDeriveLogic::archiveRow(const QString &cid, const QVariant &container,
                                          qreal now) const {
     const QVariantMap c = mapOf(container);
@@ -1732,4 +1715,64 @@ QVariantMap ShellDeriveLogic::removeHostToastAction(const QVariant &actions,
                            {QStringLiteral("actions"), current}};
     current.remove(key);
     return QVariantMap{{QStringLiteral("changed"), true}, {QStringLiteral("actions"), current}};
+}
+
+QVariantMap ShellDeriveLogic::planStatusUpdate(const QVariantList &containers,
+                                               const QString &activeContainerId,
+                                               const QVariant &activeLayout,
+                                               const QVariant &layouts, const QJSValue &statusFor,
+                                               qreal now, const QVariant &activityTouchAt,
+                                               const QVariant &activityTouchStamp) const {
+    const QVariantMap status =
+        computeStatusCounts(containers, activeContainerId, activeLayout, layouts, statusFor);
+    const QVariantList rows = listOf(status.value(QStringLiteral("rows")));
+    QVariantList updates;
+    bool countsDirty = false;
+    bool activityChanged = false;
+    QVariantMap nextTouchAt = mapOf(activityTouchAt);
+    QVariantMap nextTouchStamp = mapOf(activityTouchStamp);
+    QVariantList touches;
+    for (const QVariant &rowValue : rows) {
+        const QVariantMap row = mapOf(rowValue);
+        const int index = row.value(QStringLiteral("index")).toInt();
+        const QString id = row.value(QStringLiteral("id")).toString();
+        const auto appendUpdate = [&updates, index](const QString &field, const QVariant &value) {
+            updates.append(QVariantMap{{QStringLiteral("index"), index},
+                                       {QStringLiteral("field"), field},
+                                       {QStringLiteral("value"), value}});
+        };
+        if (truthy(row.value(QStringLiteral("runningChanged")))) {
+            appendUpdate(QStringLiteral("runningCount"), row.value(QStringLiteral("runningCount")));
+            countsDirty = true;
+        }
+        if (truthy(row.value(QStringLiteral("waitingChanged")))) {
+            appendUpdate(QStringLiteral("waitingCount"), row.value(QStringLiteral("waitingCount")));
+            countsDirty = true;
+        }
+        if (truthy(row.value(QStringLiteral("unreadChanged")))) {
+            appendUpdate(QStringLiteral("unreadCount"), row.value(QStringLiteral("unreadCount")));
+            countsDirty = true;
+        }
+        if (truthy(row.value(QStringLiteral("errorChanged")))) {
+            appendUpdate(QStringLiteral("errorCount"), row.value(QStringLiteral("errorCount")));
+            countsDirty = true;
+        }
+        if (truthy(row.value(QStringLiteral("activityChanged")))) {
+            appendUpdate(QStringLiteral("lastActiveAt"), row.value(QStringLiteral("lastActiveAt")));
+            activityChanged = true;
+        }
+        const qreal last = row.value(QStringLiteral("lastActiveAt")).toDouble();
+        if (id.isEmpty() || last <= 0.0) continue;
+        if (last <= nextTouchStamp.value(id).toDouble()) continue;
+        if (now - nextTouchAt.value(id).toDouble() < 10000.0) continue;
+        nextTouchAt.insert(id, now);
+        nextTouchStamp.insert(id, last);
+        touches.append(id);
+    }
+    return QVariantMap{{QStringLiteral("updates"), updates},
+                       {QStringLiteral("countsDirty"), countsDirty},
+                       {QStringLiteral("activityChanged"), activityChanged},
+                       {QStringLiteral("touches"), touches},
+                       {QStringLiteral("activityTouchAt"), nextTouchAt},
+                       {QStringLiteral("activityTouchStamp"), nextTouchStamp}};
 }

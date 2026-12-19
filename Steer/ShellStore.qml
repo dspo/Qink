@@ -708,40 +708,24 @@ QtObject {
     property var activityTouchAt: ({})     // cid → 上次写盘时刻
     property var activityTouchStamp: ({})  // cid → 上次写盘覆盖的 lastActiveAt
 
-    function maybeTouchActivity(cid, lastActiveAt) {
-        const plan = ShellDeriveLogic.planActivityTouch(cid, lastActiveAt, Date.now(),
-                                                        activityTouchAt, activityTouchStamp)
-        if (!plan.touch)
-            return
-        activityTouchAt = plan.touchAt
-        activityTouchStamp = plan.stamp
-        Workspaces.touchActivity(cid)
-    }
-
     function updateStatusCounts() {
-        const result = ShellDeriveLogic.computeStatusCounts(containerRows(), activeContainerId,
+        const result = ShellDeriveLogic.planStatusUpdate(containerRows(), activeContainerId,
             layout, layouts, function(id) {
                 const h = handleFor(id)
                 return { failed: h.failed, waiting: h.waiting, busy: h.busy, unread: h.unread,
                          lastActiveAt: h.lastActiveAt }
-            })
-        let countsDirty = false
-        let activityChanged = false
-        for (const r of result.rows) {
-            const idx = r.index
-            if (r.runningChanged) { containersModel.setProperty(idx, "runningCount", r.runningCount); countsDirty = true }
-            if (r.waitingChanged) { containersModel.setProperty(idx, "waitingCount", r.waitingCount); countsDirty = true }
-            if (r.unreadChanged) { containersModel.setProperty(idx, "unreadCount", r.unreadCount); countsDirty = true }
-            if (r.errorChanged) { containersModel.setProperty(idx, "errorCount", r.errorCount); countsDirty = true }
-            if (r.activityChanged) {
-                containersModel.setProperty(idx, "lastActiveAt", r.lastActiveAt)
-                activityChanged = true
-            }
-            maybeTouchActivity(r.id, r.lastActiveAt)
+            }, Date.now(), activityTouchAt, activityTouchStamp)
+        for (const u of result.updates)
+            containersModel.setProperty(u.index, u.field, u.value)
+        if (result.touches.length > 0) {
+            activityTouchAt = result.activityTouchAt
+            activityTouchStamp = result.activityTouchStamp
+            for (const cid of result.touches)
+                Workspaces.touchActivity(cid)
         }
-        if (countsDirty)
+        if (result.countsDirty)
             statusVersion++
-        if (activityChanged) {
+        if (result.activityChanged) {
             const now = Date.now()
             if (now - activityVersionAt >= 30000) {
                 activityVersionAt = now
