@@ -1971,3 +1971,83 @@ QString ShellDeriveLogic::instantiateSheet(const QString &kind, const QString &n
     QMetaObject::invokeMethod(shell, "flushPersist", Qt::DirectConnection);
     return id;
 }
+
+QString ShellDeriveLogic::openSubsessionSheet(const QVariant &captainId, const QVariant &runId,
+                                              const QVariant &title, const QJSValue &sheetHandles,
+                                              const QJSValue &sheetContainer,
+                                              const QJSValue &newNid) const {
+    if (!subsessionSegmentOk(captainId) || !subsessionSegmentOk(runId)) return {};
+    QObject *shell = engineSingleton("ShellStore");
+    if (!shell) return {};
+    const QString captain = normalized(captainId).toString();
+    const QString run = normalized(runId).toString();
+    QString id = QStringLiteral("subsession:") + captain + QLatin1Char('/') + run;
+    const QString caption =
+        title.isValid() && !title.isNull() ? normalized(title).toString() : QString();
+    const auto sheetContainerOf = [&sheetContainer](const QString &sid) -> QString {
+        if (!sheetContainer.isObject()) return {};
+        const QJSValue value = sheetContainer.property(sid);
+        if (value.isUndefined() || value.isNull()) return {};
+        return value.toString();
+    };
+    const auto activeContainer = [shell]() -> QString {
+        return shell->property("activeContainerId").toString();
+    };
+    const auto invokeVoid = [shell](const char *method, const QVariant &a0, const QVariant &a1) {
+        QMetaObject::invokeMethod(shell, method, Qt::DirectConnection, Q_ARG(QVariant, a0),
+                                  Q_ARG(QVariant, a1));
+    };
+    const auto invokeOne = [shell](const char *method, const QVariant &a0) {
+        QMetaObject::invokeMethod(shell, method, Qt::DirectConnection, Q_ARG(QVariant, a0));
+    };
+    const QJSValue existing = sheetHandles.isObject() ? sheetHandles.property(id) : QJSValue();
+    const bool hasExisting =
+        !existing.isUndefined() && !existing.isNull() && (existing.isObject() || existing.toBool());
+    if (hasExisting) {
+        const QString ownCid = sheetContainerOf(id);
+        if (!ownCid.isEmpty() && ownCid != activeContainer())
+            invokeOne("openContainer", QVariant(ownCid));
+        const QVariantMap found = locateSheetTab(shell->property("layout"), id);
+        if (truthy(found.value(QStringLiteral("found"))))
+            invokeVoid("setActive", found.value(QStringLiteral("nid")),
+                       found.value(QStringLiteral("index")));
+        if (!caption.isEmpty()) invokeVoid("setSheetTitle", QVariant(id), QVariant(caption));
+        QMetaObject::invokeMethod(shell, "updateCounts", Qt::DirectConnection);
+        QMetaObject::invokeMethod(shell, "flushPersist", Qt::DirectConnection);
+        return id;
+    }
+    const QString captainSheetId = QStringLiteral("session:") + captain;
+    const QString cid = sheetContainerOf(captainSheetId);
+    if (cid.isEmpty()) return {};
+    if (cid != activeContainer()) invokeOne("openContainer", QVariant(cid));
+    const QVariantMap currentLayout = mapOf(shell->property("layout"));
+    const QVariantMap captainTab = locateSheetTab(currentLayout, captainSheetId);
+    QString targetNid = truthy(captainTab.value(QStringLiteral("found")))
+                            ? captainTab.value(QStringLiteral("nid")).toString()
+                            : QString();
+    QVector<int> targetPath;
+    if (targetNid.isEmpty() || !findTreePath(currentLayout, targetNid, targetPath))
+        targetNid = shell->property("activeNodeNid").toString();
+    const QString initialTitle =
+        caption.isEmpty() ? kindBase(QStringLiteral("subsession"), QStringLiteral("subsession"))
+                          : caption;
+    const QString glyph = kindGlyph(QStringLiteral("subsession"));
+    QMetaObject::invokeMethod(shell, "ensureSheet", Qt::DirectConnection,
+                              Q_ARG(QVariant, QVariant(id)),
+                              Q_ARG(QVariant, QVariant(QStringLiteral("subsession"))),
+                              Q_ARG(QVariant, QVariant(initialTitle)),
+                              Q_ARG(QVariant, QVariant(glyph)), Q_ARG(QVariant, QVariant(cid)));
+    const QVariantMap params{{QStringLiteral("captainId"), captain},
+                             {QStringLiteral("runId"), run}};
+    QMetaObject::invokeMethod(
+        shell, "addSheetDescriptor", Qt::DirectConnection, Q_ARG(QVariant, QVariant(cid)),
+        Q_ARG(QVariant, QVariant(id)), Q_ARG(QVariant, QVariant(QStringLiteral("subsession"))),
+        Q_ARG(QVariant, QVariant(initialTitle)), Q_ARG(QVariant, QVariant(params)));
+    const QVariantMap placed = appendSheetOrRoot(shell->property("layout"), targetNid, id, newNid);
+    shell->setProperty("layout", placed.value(QStringLiteral("layout")));
+    invokeVoid("setActive", placed.value(QStringLiteral("nid")),
+               placed.value(QStringLiteral("index")));
+    QMetaObject::invokeMethod(shell, "updateCounts", Qt::DirectConnection);
+    QMetaObject::invokeMethod(shell, "flushPersist", Qt::DirectConnection);
+    return id;
+}

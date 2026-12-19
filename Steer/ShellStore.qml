@@ -1184,54 +1184,8 @@ QtObject {
     // 落点：captain 页签所在容器的同一个 tabs 组（查不到归属容器就返回 ""，不猜
     // 活动容器——查看器开在被查看者旁边才是语义）。返回页签 id（"" = 未打开）
     function openSubsessionSheet(captainId, runId, title) {
-        if (!subsessionSegmentOk(captainId) || !subsessionSegmentOk(runId))
-            return ""
-        const id = "subsession:" + String(captainId) + "/" + String(runId)
-        const meta = ShellDeriveLogic.sheetKindMeta("subsession")
-        const caption = String(title === undefined || title === null ? "" : title)
-
-        // 已有页签：激活它（必要时先开它所在容器），不新建
-        if (sheetHandles[id]) {
-            let ownCid = String(sheetContainer[id] || "")
-            if (ownCid !== "" && ownCid !== activeContainerId)
-                openContainer(ownCid)
-            const found = ShellDeriveLogic.locateSheetTab(layout, id)
-            if (found.found)
-                setActive(found.nid, found.index)
-            // 「最新非空 title 同步」：空值维持上一值（属性上报协议 §4 的写侧语义）
-            if (caption !== "")
-                setSheetTitle(id, caption)
-            updateCounts()
-            flushPersist()   // 与新建同规格：明确意图立即落盘
-            return id
-        }
-
-        // 新建：目标容器 = captain 的容器，目标节点 = 装着 captain 页签的 tabs 组
-        let captainSheetId = "session:" + String(captainId)
-        let cid = String(sheetContainer[captainSheetId] || "")
-        if (cid === "")
-            return ""
-        if (cid !== activeContainerId)
-            openContainer(cid)
-        const captainTab = ShellDeriveLogic.locateSheetTab(layout, captainSheetId)
-        let targetNid = captainTab.found ? captainTab.nid : ""
-        if (targetNid === "" || !nodeByNid(targetNid))
-            targetNid = activeNodeNid
-
-        const initialTitle = caption !== "" ? caption : meta.base
-        ensureSheet(id, "subsession", initialTitle, meta.glyph, cid)
-        // params 带两段 id：restore never 使它们不落盘，但运行期内存里仍在（B3 的
-        // 只读形态可直接读 seed.captainId/runId）；权威仍是 id 本身
-        addSheetDescriptor(cid, id, "subsession", initialTitle,
-            { captainId: String(captainId), runId: String(runId) })
-
-        const placed = ShellDeriveLogic.appendSheetOrRoot(layout, targetNid, id,
-            function() { return newNid() })
-        layout = placed.layout
-        setActive(placed.nid, placed.index)
-        updateCounts()
-        flushPersist()   // 开页签是明确意图：照 instantiate 的落盘纪律
-        return id
+        return ShellDeriveLogic.openSubsessionSheet(captainId, runId, title, sheetHandles,
+                                                     sheetContainer, function() { return newNid() })
     }
 
     // 分隔柄拖完：把最终份额写回树（flex 语义，读取端归一化）

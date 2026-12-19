@@ -201,6 +201,11 @@ public:
                                          const QJSValue &sheetContainer,
                                          const QJSValue &newNid) const;
 
+    Q_INVOKABLE QString openSubsessionSheet(const QVariant &captainId, const QVariant &runId,
+                                            const QVariant &title, const QJSValue &sheetHandles,
+                                            const QJSValue &sheetContainer,
+                                            const QJSValue &newNid) const;
+
 private:
     QObject *engineSingleton(const char *name) const;
     QVariantMap surfaceSpec(const QString &kind) const;
