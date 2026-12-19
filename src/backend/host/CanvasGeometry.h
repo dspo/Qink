@@ -29,6 +29,9 @@ public:
     Q_INVOKABLE QVariantMap childGeom(QObject *canvas, const QVariant &node, int index, qreal nx,
                                       qreal ny, qreal nw, qreal nh, const QVariant &sizes) const;
     Q_INVOKABLE QVariantList sizesFor(QObject *canvas, const QVariant &node) const;
+    Q_INVOKABLE void setSizeOverride(QObject *canvas, const QString &nid,
+                                     const QVariant &arr) const;
+    Q_INVOKABLE void commitSizeOverride(QObject *canvas, const QString &nid) const;
     Q_INVOKABLE qreal tabWidthFor(QObject *canvas, qreal trackW, int n) const;
     Q_INVOKABLE QVariant computeDrop(QObject *canvas, qreal px, qreal py) const;
     Q_INVOKABLE void performDrop(QObject *canvas) const;

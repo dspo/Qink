@@ -103,11 +103,11 @@ Item {
                     pair[child + 1] = 0.12
                     pair[child] = pressSizes[child] + pressSizes[child + 1] - 0.12
                 }
-                handles.canvasRef.setOverride(modelData.nid, pair)
+                CanvasGeometry.setSizeOverride(handles.canvasRef, modelData.nid, pair)
             }
             onReleased: {
                 handles.canvasRef.sepDragging = false
-                handles.canvasRef.commitSplitSizes(modelData.nid, handles.canvasRef.overrideFor(modelData.nid))
+                CanvasGeometry.commitSizeOverride(handles.canvasRef, modelData.nid)
             }
             onCanceled: handles.canvasRef.sepDragging = false
         }

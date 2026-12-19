@@ -451,3 +451,25 @@ QVariantMap CanvasGeometry::projectionFor(QObject *canvas, const QString &sheetI
                        {QStringLiteral("shown"), place == 0},
                        {QStringLiteral("live"), true}};
 }
+
+void CanvasGeometry::setSizeOverride(QObject *canvas, const QString &nid,
+                                     const QVariant &arr) const {
+    if (!canvas) return;
+    QVariantMap overrides = mapOf(canvas->property("sizeOverrides"));
+    overrides.insert(nid, normalized(arr));
+    canvas->setProperty("sizeOverrides", overrides);
+}
+
+void CanvasGeometry::commitSizeOverride(QObject *canvas, const QString &nid) const {
+    if (!canvas) return;
+    const QVariantMap overrides = mapOf(canvas->property("sizeOverrides"));
+    const QVariant arr = overrides.value(nid);
+    if (!arr.isValid() || arr.isNull()) return;
+    if (QObject *shell = engineSingleton(canvas, "ShellStore")) {
+        QMetaObject::invokeMethod(shell, "commitSplitSizes", Qt::DirectConnection,
+                                  Q_ARG(QVariant, QVariant(nid)), Q_ARG(QVariant, normalized(arr)));
+    }
+    QVariantMap next = overrides;
+    next.remove(nid);
+    canvas->setProperty("sizeOverrides", next);
+}

@@ -68,23 +68,6 @@ Item {
         return CanvasGeometry.sizesFor(canvasView, node)
     }
 
-    function setOverride(nid, arr) {
-        sizeOverrides = Object.assign({}, sizeOverrides, {[nid]: arr})
-    }
-
-    function overrideFor(nid) {
-        return sizeOverrides[nid]
-    }
-
-    function commitSplitSizes(nid, arr) {
-        if (!arr)
-            return
-        ShellStore.commitSplitSizes(nid, arr)
-        let o = Object.assign({}, sizeOverrides)
-        delete o[nid]
-        sizeOverrides = o
-    }
-
     // 页签内容起点：轨道左缘(margin) + 边框内距(contentInset)。药丸、页签、
     // 拖拽命中判定共用这一个值——各写各的必然漂移（上一版左侧紧贴轨道边框即此）
     readonly property real tabBaseX: Theme.swMargin + Theme.swContentInset
