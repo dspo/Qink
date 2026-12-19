@@ -210,6 +210,9 @@ public:
                                        const QJSValue &sheetHandles, const QJSValue &sheetContainer,
                                        const QJSValue &newNid) const;
 
+    Q_INVOKABLE void openContainerState(const QVariant &cid,
+                                        const QJSValue &updateRowCallback) const;
+
 private:
     QObject *engineSingleton(const char *name) const;
     QVariantMap surfaceSpec(const QString &kind) const;

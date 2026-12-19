@@ -2092,3 +2092,54 @@ void ShellDeriveLogic::splitWithNewSheet(const QString &nid, const QString &side
     QMetaObject::invokeMethod(shell, "updateCounts", Qt::DirectConnection);
     QMetaObject::invokeMethod(shell, "flushPersist", Qt::DirectConnection);
 }
+
+void ShellDeriveLogic::openContainerState(const QVariant &cid,
+                                          const QJSValue &updateRowCallback) const {
+    if (!cid.isValid() || cid.isNull()) return;
+    QObject *shell = engineSingleton("ShellStore");
+    if (!shell) return;
+    const QString cidText = normalized(cid).toString();
+    const QString active = shell->property("activeContainerId").toString();
+    if (cidText == active) return;
+    const auto invokeOne = [shell](const char *method, const QVariant &arg) {
+        QMetaObject::invokeMethod(shell, method, Qt::DirectConnection, Q_ARG(QVariant, arg));
+    };
+    if (!active.isEmpty()) {
+        invokeOne("saveLayout", QVariant(active));
+        invokeOne("persistContainer", QVariant(active));
+        invokeOne("markParked", QVariant(active));
+    }
+    shell->setProperty("transitioning", true);
+    QVariant loadedVar;
+    const bool loadedOk = QMetaObject::invokeMethod(shell, "loadLayout", Qt::DirectConnection,
+                                                    Q_RETURN_ARG(QVariant, loadedVar),
+                                                    Q_ARG(QVariant, QVariant(cidText)));
+    const bool loaded = loadedOk && loadedVar.toBool();
+    shell->setProperty("activeContainerId", cidText);
+    QVariant indexVar;
+    const bool indexOk = QMetaObject::invokeMethod(shell, "containerIndexOf", Qt::DirectConnection,
+                                                   Q_RETURN_ARG(QVariant, indexVar),
+                                                   Q_ARG(QVariant, QVariant(cidText)));
+    const bool hasContainer = indexOk && indexVar.toInt() >= 0;
+    if (hasContainer) {
+        if (updateRowCallback.isCallable())
+            updateRowCallback.call(QJSValueList{QJSValue(indexVar.toInt())});
+        if (QObject *workspaces = engineSingleton("Workspaces"))
+            QMetaObject::invokeMethod(workspaces, "touchContainer", Qt::DirectConnection,
+                                      Q_ARG(QString, cidText));
+    }
+    shell->setProperty("transitioning", false);
+    if (!loaded) {
+        QVariant containerVar;
+        QMetaObject::invokeMethod(shell, "containerOf", Qt::DirectConnection,
+                                  Q_RETURN_ARG(QVariant, containerVar),
+                                  Q_ARG(QVariant, QVariant(cidText)));
+        const QString cwd = mapOf(containerVar).value(QStringLiteral("cwd")).toString();
+        const QVariantMap extra{{QStringLiteral("root"), cwd}};
+        QMetaObject::invokeMethod(shell, "instantiate", Qt::DirectConnection,
+                                  Q_ARG(QVariant, QVariant(QStringLiteral("quickidea"))),
+                                  Q_ARG(QVariant, QVariant(QString())),
+                                  Q_ARG(QVariant, QVariant(extra)));
+    }
+    QMetaObject::invokeMethod(shell, "updateCounts", Qt::DirectConnection);
+}

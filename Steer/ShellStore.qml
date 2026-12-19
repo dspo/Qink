@@ -422,29 +422,9 @@ QtObject {
     }
 
     function openContainer(cid) {
-        if (cid === undefined)
-            return
-        if (cid === activeContainerId)
-            return
-        if (activeContainerId !== "") {
-            saveLayout(activeContainerId)        // 内存快照（回场保 body）
-            persistContainer(activeContainerId)  // 磁盘投影（切走立即落盘）
-            markParked(activeContainerId)
-        }
-        transitioning = true
-        const loaded = loadLayout(cid)
-        activeContainerId = cid
-        let i = containerIndexOf(cid)
-        if (i >= 0) {
-            containersModel.setProperty(i, "updatedAt", Date.now())
-            // 开合写穿：registry 的 updatedAt 与 activeContainerId 一次写出
-            Workspaces.touchContainer(cid)
-        }
-        transitioning = false
-        // 全新容器（无内存/磁盘布局）默认打开 QuickIdea（一项目一 Sheet 的默认入口）
-        if (!loaded)
-            instantiate("quickidea", "", { root: containerOf(cid).cwd || "" })
-        updateCounts()
+        ShellDeriveLogic.openContainerState(cid, function(index) {
+            containersModel.setProperty(index, "updatedAt", Date.now())
+        })
     }
 
     // ---- 归档容器 ----
