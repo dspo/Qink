@@ -238,6 +238,10 @@ public:
                                                   const QVariant &actions) const;
     Q_INVOKABLE bool hasHostToastRow(const QJSValue &hostToasts, const QString &key) const;
 
+    Q_INVOKABLE void syncOpenSheetsState(const QJSValue &openSheetsModel,
+                                         const QJSValue &sheetHandles,
+                                         const QJSValue &sheetLifecycles) const;
+
 private:
     int hostToastIndexIn(const QJSValue &hostToasts, const QString &key) const;
     QObject *engineSingleton(const char *name) const;

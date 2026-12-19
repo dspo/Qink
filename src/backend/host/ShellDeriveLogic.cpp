@@ -2524,3 +2524,99 @@ QVariantMap ShellDeriveLogic::dismissHostToastState(const QJSValue &hostToasts, 
         {QStringLiteral("actionsChanged"), truthy(updated.value(QStringLiteral("changed")))},
         {QStringLiteral("actions"), updated.value(QStringLiteral("actions"))}};
 }
+
+void ShellDeriveLogic::syncOpenSheetsState(const QJSValue &openSheetsModel,
+                                           const QJSValue &sheetHandles,
+                                           const QJSValue &sheetLifecycles) const {
+    QObject *shell = engineSingleton("ShellStore");
+    if (!shell || shell->property("transitioning").toBool()) return;
+    QJSEngine *eng = engine();
+    const QJSValue countValue = openSheetsModel.property(QStringLiteral("count"));
+    const QJSValue get = openSheetsModel.property(QStringLiteral("get"));
+    if (!openSheetsModel.isObject() || !eng || !get.isCallable() || !countValue.isNumber()) return;
+    const int before = countValue.toInt();
+    QVariantList openIds;
+    for (int i = 0; i < before; ++i) {
+        const QJSValue row = get.callWithInstance(openSheetsModel, QJSValueList{QJSValue(i)});
+        openIds.append(row.property(QStringLiteral("sheetId")).toString());
+    }
+    const QVariantMap plan =
+        planOpenSheets(shell->property("activeContainerId").toString(), shell->property("layout"),
+                       shell->property("parkedOrder"), shell->property("layouts"), openIds);
+    const QVariantList removeIds = listOf(plan.value(QStringLiteral("remove")));
+    const QVariantList appendIds = listOf(plan.value(QStringLiteral("append")));
+    const auto shouldRemove = [&removeIds](const QString &sid) {
+        return std::ranges::any_of(removeIds,
+                                   [&sid](const QVariant &id) { return id.toString() == sid; });
+    };
+    QJSValue removeFn = openSheetsModel.property(QStringLiteral("remove"));
+    QObject *attention = engineSingleton("AttentionRegistry");
+    QObject *notifier = engineSingleton("HostNotifier");
+    QSet<QString> removedHandles;
+    QSet<QString> removedLifecycles;
+    QVariantMap gates = mapOf(shell->property("restoredGates"));
+    QVariantMap notices = mapOf(shell->property("pendingNotices"));
+    bool gatesChanged = false;
+    bool noticesChanged = false;
+    for (int i = before - 1; i >= 0; --i) {
+        const QJSValue row = get.callWithInstance(openSheetsModel, QJSValueList{QJSValue(i)});
+        const QString sid = row.property(QStringLiteral("sheetId")).toString();
+        if (!shouldRemove(sid)) continue;
+        if (removeFn.isCallable())
+            removeFn.callWithInstance(openSheetsModel, QJSValueList{QJSValue(i)});
+        const QJSValue handle = sheetHandles.property(sid);
+        if (!handle.isUndefined() && !handle.isNull() && (handle.isObject() || handle.toBool())) {
+            const QJSValue destroy = handle.property(QStringLiteral("destroy"));
+            if (destroy.isCallable()) destroy.callWithInstance(handle, QJSValueList{});
+            removedHandles.insert(sid);
+        }
+        const QJSValue lifecycle = sheetLifecycles.property(sid);
+        if (!lifecycle.isUndefined() && !lifecycle.isNull() &&
+            (lifecycle.isObject() || lifecycle.toBool())) {
+            const QJSValue destroy = lifecycle.property(QStringLiteral("destroy"));
+            if (destroy.isCallable()) destroy.callWithInstance(lifecycle, QJSValueList{});
+            removedLifecycles.insert(sid);
+        }
+        if (gates.contains(sid)) {
+            gates.remove(sid);
+            gatesChanged = true;
+        }
+        if (notices.contains(sid)) {
+            notices.remove(sid);
+            noticesChanged = true;
+        }
+        if (attention)
+            QMetaObject::invokeMethod(attention, "dropSheet", Qt::DirectConnection,
+                                      Q_ARG(QString, sid));
+        QMetaObject::invokeMethod(shell, "dismissWaitingAttention", Qt::DirectConnection,
+                                  Q_ARG(QVariant, QVariant(sid)));
+        if (notifier)
+            QMetaObject::invokeMethod(notifier, "dropSheet", Qt::DirectConnection,
+                                      Q_ARG(QString, sid));
+    }
+    const auto copyWithout = [eng](const QJSValue &source, const QSet<QString> &removed) {
+        QJSValue next = eng->newObject();
+        QJSValueIterator it(source);
+        while (it.hasNext()) {
+            it.next();
+            if (!removed.contains(it.name())) next.setProperty(it.name(), it.value());
+        }
+        return next;
+    };
+    if (!removedHandles.isEmpty())
+        shell->setProperty("sheetHandles",
+                           QVariant::fromValue(copyWithout(sheetHandles, removedHandles)));
+    if (!removedLifecycles.isEmpty())
+        shell->setProperty("sheetLifecycles",
+                           QVariant::fromValue(copyWithout(sheetLifecycles, removedLifecycles)));
+    if (gatesChanged) shell->setProperty("restoredGates", gates);
+    if (noticesChanged) shell->setProperty("pendingNotices", notices);
+    const QJSValue append = openSheetsModel.property(QStringLiteral("append"));
+    if (append.isCallable()) {
+        for (const QVariant &idValue : appendIds) {
+            QJSValue row = eng->newObject();
+            row.setProperty(QStringLiteral("sheetId"), QJSValue(idValue.toString()));
+            append.callWithInstance(openSheetsModel, QJSValueList{row});
+        }
+    }
+}

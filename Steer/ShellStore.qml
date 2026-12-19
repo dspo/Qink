@@ -844,68 +844,7 @@ QtObject {
     }
 
     function syncOpenSheets() {
-        if (transitioning)
-            return
-        const before = openSheetsModel.count
-        const openIds = []
-        for (let k = 0; k < openSheetsModel.count; k++)
-            openIds.push(openSheetsModel.get(k).sheetId)
-        const plan = ShellDeriveLogic.planOpenSheets(activeContainerId, layout, parkedOrder,
-                                                     layouts, openIds)
-        let i = 0
-        while (i < openSheetsModel.count) {
-            let cur = openSheetsModel.get(i).sheetId
-            if (plan.remove.indexOf(cur) >= 0) {
-                // 移出常驻集合 = sheet 被真正关闭（页签关闭/容器归档/项目移除）：
-                // 终止已由 drain 优雅释放（busy 询问用户），这里只回收 body 与
-                // 句柄。视图管理（容器切换）永不终止工作——没有逐出捷径。
-                // subsession 同理：镜像表项只由显式 close 释放（Q46），body 常驻
-                // 不再被逐出，故无需在此补一条 close
-                openSheetsModel.remove(i)
-                // body 卸载后销毁句柄：同一生命周期终点（docs/sheet-handle-protocol.md §3）
-                let gone = sheetHandles[cur]
-                if (gone) {
-                    let m = Object.assign({}, sheetHandles)
-                    delete m[cur]
-                    sheetHandles = m
-                    gone.destroy()
-                }
-                // 终止契约对象与句柄同终点销毁
-                let goneLc = sheetLifecycles[cur]
-                if (goneLc) {
-                    let lm = Object.assign({}, sheetLifecycles)
-                    delete lm[cur]
-                    sheetLifecycles = lm
-                    goneLc.destroy()
-                }
-                // 门条目随真关闭消亡（仍挂的门靠条目原样补回门体，已解除的
-                // 条目已删，不会误挂）
-                if (restoredGates[cur] !== undefined) {
-                    let g = Object.assign({}, restoredGates)
-                    delete g[cur]
-                    restoredGates = g
-                }
-                // 待投通知随真关闭消亡（页都没了，投无可投）
-                if (pendingNotices[cur] !== undefined) {
-                    let n = Object.assign({}, pendingNotices)
-                    delete n[cur]
-                    pendingNotices = n
-                }
-                // 注意力登记 / toast / 系统通知随真关闭消亡
-                AttentionRegistry.dropSheet(cur)
-                dismissWaitingAttention(cur)
-                HostNotifier.dropSheet(cur)
-                continue
-            }
-            i++
-        }
-        plan.append.forEach(function(id) {
-            openSheetsModel.append({ sheetId: id })
-        })
-        // 内存观测（轻量诊断）：常驻 body 无上限增长，harness runtime 按空闲
-        // 休眠收敛；真出现压力时再引入压力驱动的视图回收（只丢视图不丢工作）
-        if (openSheetsModel.count > before)
-            console.debug("SheetHost 常驻 body:", openSheetsModel.count, "（容器", containersModel.count, "）")
+        ShellDeriveLogic.syncOpenSheetsState(openSheetsModel, sheetHandles, sheetLifecycles)
     }
 
     // ---- 页签激活（不改树结构，保住滑动动画）----
