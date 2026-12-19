@@ -1198,20 +1198,9 @@ QtObject {
 
     // 页签右键「向右拆分」：新 split 组实例化 Web 浏览器
     function splitWithNew(nid, side, kind) {
-        const cid = activeContainerId
-        const meta = ShellDeriveLogic.sheetKindMeta(kind)
-        const id = castSheetId(kind, cid)
-        const n = kindCountInContainer(kind, cid)
-        const title = qsTr("%1 %2").arg(meta.base, String(n + 1))
-        ensureSheet(id, kind, title, meta.glyph, cid)
-        addSheetDescriptor(cid, id, kind, title)
-        let nn = splitNode(nid, side)
-        if (nn) {
-            layout = ShellDeriveLogic.appendSheet(layout, nn, id)
-            setActive(nn, 0)
-        }
-        updateCounts()
-        flushPersist()
+        ShellDeriveLogic.splitWithNewSheet(String(nid), String(side), String(kind),
+                                            sheetHandles, sheetContainer,
+                                            function() { return newNid() })
     }
 
     // 把 nid 组沿 side 方向分屏（对齐 Zed PaneGroup::split 的 N 元模型）：

@@ -2051,3 +2051,44 @@ QString ShellDeriveLogic::openSubsessionSheet(const QVariant &captainId, const Q
     QMetaObject::invokeMethod(shell, "flushPersist", Qt::DirectConnection);
     return id;
 }
+
+void ShellDeriveLogic::splitWithNewSheet(const QString &nid, const QString &side,
+                                         const QString &kind, const QJSValue &sheetHandles,
+                                         const QJSValue &sheetContainer,
+                                         const QJSValue &newNid) const {
+    QObject *shell = engineSingleton("ShellStore");
+    if (!shell) return;
+    const QString cid = shell->property("activeContainerId").toString();
+    QVariant idVar;
+    if (!QMetaObject::invokeMethod(shell, "castSheetId", Qt::DirectConnection,
+                                   Q_RETURN_ARG(QVariant, idVar), Q_ARG(QVariant, QVariant(kind)),
+                                   Q_ARG(QVariant, QVariant(cid))))
+        return;
+    const QString id = idVar.toString();
+    const int count = countSheetsInContainer(sheetHandles, sheetContainer, kind, cid);
+    const QString base = kindBase(kind, kind);
+    const QString glyph = kindGlyph(kind);
+    const QString title =
+        QCoreApplication::translate("ShellStore", "%1 %2").arg(base, QString::number(count + 1));
+    QMetaObject::invokeMethod(shell, "ensureSheet", Qt::DirectConnection,
+                              Q_ARG(QVariant, QVariant(id)), Q_ARG(QVariant, QVariant(kind)),
+                              Q_ARG(QVariant, QVariant(title)), Q_ARG(QVariant, QVariant(glyph)),
+                              Q_ARG(QVariant, QVariant(cid)));
+    QMetaObject::invokeMethod(shell, "addSheetDescriptor", Qt::DirectConnection,
+                              Q_ARG(QVariant, QVariant(cid)), Q_ARG(QVariant, QVariant(id)),
+                              Q_ARG(QVariant, QVariant(kind)), Q_ARG(QVariant, QVariant(title)),
+                              Q_ARG(QVariant, QVariant(QVariantMap{})));
+    const QVariantMap split = splitNodeIn(shell->property("layout"), nid, side, newNid);
+    const QString target = split.value(QStringLiteral("created")).toString();
+    QVariantMap nextLayout = mapOf(split.value(QStringLiteral("tree")));
+    if (!target.isEmpty()) {
+        nextLayout = appendSheet(nextLayout, target, id);
+        shell->setProperty("layout", nextLayout);
+        QMetaObject::invokeMethod(shell, "setActive", Qt::DirectConnection,
+                                  Q_ARG(QVariant, QVariant(target)), Q_ARG(QVariant, QVariant(0)));
+    } else {
+        shell->setProperty("layout", nextLayout);
+    }
+    QMetaObject::invokeMethod(shell, "updateCounts", Qt::DirectConnection);
+    QMetaObject::invokeMethod(shell, "flushPersist", Qt::DirectConnection);
+}
