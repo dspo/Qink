@@ -270,6 +270,12 @@ public:
     Q_INVOKABLE void updateStatusCountsState(const QJSValue &containersModel,
                                              const QJSValue &sheetHandles) const;
 
+    Q_INVOKABLE void applyStoreState(const QVariant &state, const QJSValue &projectsModel,
+                                     const QJSValue &containersModel,
+                                     const QJSValue &archivedModel) const;
+    Q_INVOKABLE void removeProjectState(const QString &pid, const QJSValue &containersModel,
+                                        const QJSValue &projectsModel) const;
+
 private:
     QVariantList modelRows(const QJSValue &model) const;
     int hostToastIndexIn(const QJSValue &hostToasts, const QString &key) const;

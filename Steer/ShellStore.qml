@@ -218,25 +218,8 @@ QtObject {
         return -1
     }
 
-    function modelIds(model) {
-        const ids = []
-        for (let i = 0; i < model.count; i++) ids.push(model.get(i).id)
-        return ids
-    }
-
     function applyState(state) {
-        const plan = ShellDeriveLogic.planStateRows(state, modelIds(projectsModel),
-            modelIds(containersModel), modelIds(archivedModel))
-        for (const row of plan.projects) projectsModel.append(row)
-        for (const row of plan.containers) containersModel.append(row)
-        for (const row of plan.archived) archivedModel.append(row)
-        updateCounts()
-        if (activeContainerId === "") {
-            let target = state.activeContainerId
-            if (containerIndexOf(target) < 0)
-                target = containersModel.count > 0 ? containersModel.get(0).id : ""
-            openContainer(target)
-        }
+        ShellDeriveLogic.applyStoreState(state, projectsModel, containersModel, archivedModel)
     }
 
     Component.onCompleted: {
@@ -433,30 +416,8 @@ QtObject {
     // registry 归档 + projects.json 标记 deleted；membership 与布局文件保留，
     // 归档数据进 archivedModel 供未来设置页。确认框在 drain 之前——用户没确认
     // 不动任何资源；drain 已忙时忽略请求（一次只有一个终止在跑）。
-    function projectContainerIds(pid) {
-        const rows = []
-        for (let i = 0; i < containersModel.count; i++) {
-            const c = containersModel.get(i)
-            rows.push({ id: c.id, projectId: c.projectId })
-        }
-        return ShellDeriveLogic.projectContainerIds(rows, pid)
-    }
-
     function removeProject(pid) {
-        if (drain.phase !== "idle")
-            return
-        let pi = projectIndexOf(pid)
-        if (pi < 0)
-            return
-        let p = projectsModel.get(pi)
-        if (p.deleted === true)
-            return
-        const cids = projectContainerIds(pid)
-        const uniq = ShellDeriveLogic.collectSheetsFor(layouts, activeContainerId, layout, cids)
-        pendingProjectRemoval = {
-            id: pid, name: p.name, path: p.path,
-            containerIds: cids, sheetIds: uniq
-        }
+        ShellDeriveLogic.removeProjectState(String(pid), containersModel, projectsModel)
     }
 
     function cancelProjectRemoval() {

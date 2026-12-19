@@ -2911,3 +2911,87 @@ void ShellDeriveLogic::updateStatusCountsState(const QJSValue &containersModel,
     QMetaObject::invokeMethod(shell, "reconcileHostToasts", Qt::DirectConnection);
     QMetaObject::invokeMethod(shell, "updateAttentionBadge", Qt::DirectConnection);
 }
+
+void ShellDeriveLogic::applyStoreState(const QVariant &state, const QJSValue &projectsModel,
+                                       const QJSValue &containersModel,
+                                       const QJSValue &archivedModel) const {
+    QObject *shell = engineSingleton("ShellStore");
+    QJSEngine *eng = engine();
+    if (!shell || !eng) return;
+    const auto modelIds = [this](const QJSValue &model) {
+        QVariantList ids;
+        for (const QVariant &row : modelRows(model))
+            ids.append(mapOf(row).value(QStringLiteral("id")));
+        return ids;
+    };
+    const QVariantMap plan = planStateRows(state, modelIds(projectsModel),
+                                           modelIds(containersModel), modelIds(archivedModel));
+    const auto appendRows = [eng](const QJSValue &model, const QVariant &rowsValue) {
+        const QJSValue append = model.property(QStringLiteral("append"));
+        if (!append.isCallable()) return;
+        for (const QVariant &row : listOf(rowsValue)) {
+            append.callWithInstance(model, QJSValueList{eng->toScriptValue(QVariant(mapOf(row)))});
+        }
+    };
+    appendRows(projectsModel, plan.value(QStringLiteral("projects")));
+    appendRows(containersModel, plan.value(QStringLiteral("containers")));
+    appendRows(archivedModel, plan.value(QStringLiteral("archived")));
+    QMetaObject::invokeMethod(shell, "updateCounts", Qt::DirectConnection);
+    if (shell->property("activeContainerId").toString().isEmpty()) {
+        QString target = mapOf(state).value(QStringLiteral("activeContainerId")).toString();
+        QVariant indexVar;
+        const bool indexOk = QMetaObject::invokeMethod(
+            shell, "containerIndexOf", Qt::DirectConnection, Q_RETURN_ARG(QVariant, indexVar),
+            Q_ARG(QVariant, QVariant(target)));
+        if (!indexOk || indexVar.toInt() < 0) {
+            const QJSValue countValue = containersModel.property(QStringLiteral("count"));
+            const QJSValue get = containersModel.property(QStringLiteral("get"));
+            target.clear();
+            if (countValue.isNumber() && countValue.toInt() > 0 && get.isCallable()) {
+                const QJSValue row =
+                    get.callWithInstance(containersModel, QJSValueList{QJSValue(0)});
+                target = row.property(QStringLiteral("id")).toString();
+            }
+        }
+        QMetaObject::invokeMethod(shell, "openContainer", Qt::DirectConnection,
+                                  Q_ARG(QVariant, QVariant(target)));
+    }
+}
+
+void ShellDeriveLogic::removeProjectState(const QString &pid, const QJSValue &containersModel,
+                                          const QJSValue &projectsModel) const {
+    QObject *shell = engineSingleton("ShellStore");
+    if (!shell) return;
+    const QVariant drainValue = shell->property("drain");
+    if (drainValue.metaType().flags().testFlag(QMetaType::PointerToQObject)) {
+        QObject *drain = drainValue.value<QObject *>();
+        if (drain && drain->property("phase").toString() != QLatin1String("idle")) return;
+    }
+    QVariantMap project;
+    for (const QVariant &rowValue : modelRows(projectsModel)) {
+        const QVariantMap row = mapOf(rowValue);
+        if (row.value(QStringLiteral("id")).toString() == pid) {
+            project = row;
+            break;
+        }
+    }
+    if (project.isEmpty()) return;
+    const QVariant deleted = project.value(QStringLiteral("deleted"));
+    if (deleted.metaType().id() == QMetaType::Bool && deleted.toBool()) return;
+    QVariantList cids;
+    for (const QVariant &rowValue : modelRows(containersModel)) {
+        const QVariantMap row = mapOf(rowValue);
+        if (row.value(QStringLiteral("projectId")).toString() == pid)
+            cids.append(row.value(QStringLiteral("id")).toString());
+    }
+    const QVariantList uniq = collectSheetsFor(shell->property("layouts"),
+                                               shell->property("activeContainerId").toString(),
+                                               shell->property("layout"), cids);
+    shell->setProperty(
+        "pendingProjectRemoval",
+        QVariantMap{{QStringLiteral("id"), pid},
+                    {QStringLiteral("name"), project.value(QStringLiteral("name")).toString()},
+                    {QStringLiteral("path"), project.value(QStringLiteral("path")).toString()},
+                    {QStringLiteral("containerIds"), cids},
+                    {QStringLiteral("sheetIds"), uniq}});
+}
