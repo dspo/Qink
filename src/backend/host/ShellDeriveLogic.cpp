@@ -2684,3 +2684,60 @@ void ShellDeriveLogic::flushNoticesState(const QString &sheetId,
         }
     }
 }
+
+void ShellDeriveLogic::unarchiveContainerState(const QString &cid, const QJSValue &archivedModel,
+                                               const QJSValue &containersModel) const {
+    QObject *shell = engineSingleton("ShellStore");
+    QJSEngine *eng = engine();
+    if (!shell || !eng || !archivedModel.isObject() || !containersModel.isObject()) return;
+    const QJSValue archivedGet = archivedModel.property(QStringLiteral("get"));
+    const QJSValue archivedCount = archivedModel.property(QStringLiteral("count"));
+    if (!archivedGet.isCallable() || !archivedCount.isNumber()) return;
+    int archiveIndex = -1;
+    QVariant archivedRow;
+    for (int i = 0; i < archivedCount.toInt(); ++i) {
+        const QJSValue row = archivedGet.callWithInstance(archivedModel, QJSValueList{QJSValue(i)});
+        if (row.property(QStringLiteral("id")).toString() == cid) {
+            archiveIndex = i;
+            archivedRow = row.toVariant();
+            break;
+        }
+    }
+    QObject *workspaces = engineSingleton("Workspaces");
+    QVariantMap rec;
+    if (!workspaces ||
+        !QMetaObject::invokeMethod(workspaces, "unarchiveContainer", Qt::DirectConnection,
+                                   Q_RETURN_ARG(QVariantMap, rec), Q_ARG(QString, cid)) ||
+        truthy(rec.value(QStringLiteral("error"))))
+        return;
+    if (archiveIndex >= 0) {
+        const QJSValue remove = archivedModel.property(QStringLiteral("remove"));
+        if (remove.isCallable())
+            remove.callWithInstance(archivedModel, QJSValueList{QJSValue(archiveIndex)});
+    }
+    const QJSValue containersGet = containersModel.property(QStringLiteral("get"));
+    const QJSValue containersCount = containersModel.property(QStringLiteral("count"));
+    bool exists = false;
+    if (containersGet.isCallable() && containersCount.isNumber()) {
+        for (int i = 0; i < containersCount.toInt(); ++i) {
+            const QJSValue row =
+                containersGet.callWithInstance(containersModel, QJSValueList{QJSValue(i)});
+            if (row.property(QStringLiteral("id")).toString() == cid) {
+                exists = true;
+                break;
+            }
+        }
+    }
+    if (!exists) {
+        const QJSValue append = containersModel.property(QStringLiteral("append"));
+        if (append.isCallable()) {
+            const QVariantMap row = unarchivedContainerRow(
+                cid, archivedRow, static_cast<qreal>(QDateTime::currentMSecsSinceEpoch()));
+            append.callWithInstance(containersModel,
+                                    QJSValueList{eng->toScriptValue(QVariant(row))});
+        }
+    }
+    QMetaObject::invokeMethod(shell, "openContainer", Qt::DirectConnection,
+                              Q_ARG(QVariant, QVariant(cid)));
+    QMetaObject::invokeMethod(shell, "updateCounts", Qt::DirectConnection);
+}

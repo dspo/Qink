@@ -206,17 +206,7 @@ QtObject {
     // 取消归档：registry 清位（C++），重 append 活动行并打开（loadLayout 从磁盘
     // 重建原布局），摘已归档行。归档时布局文件保留，故恢复即原样
     function unarchiveContainer(cid) {
-        let ai = archivedIndexOf(cid)
-        let row = ai >= 0 ? archivedModel.get(ai) : null
-        let rec = Workspaces.unarchiveContainer(cid)
-        if (!rec || rec.error)
-            return
-        if (ai >= 0)
-            archivedModel.remove(ai)
-        if (containerIndexOf(cid) < 0)
-            containersModel.append(ShellDeriveLogic.unarchivedContainerRow(cid, row, Date.now()))
-        openContainer(cid)
-        updateCounts()
+        ShellDeriveLogic.unarchiveContainerState(String(cid), archivedModel, containersModel)
     }
 
     // ---- 真实数据装载（异步，随 Workspaces.stateReady 流入；按 id 增量合并）----

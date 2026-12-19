@@ -246,6 +246,9 @@ public:
     Q_INVOKABLE void onAttentionClearedState(const QVariant &entry) const;
     Q_INVOKABLE void flushNoticesState(const QString &sheetId, const QJSValue &sheetHandles) const;
 
+    Q_INVOKABLE void unarchiveContainerState(const QString &cid, const QJSValue &archivedModel,
+                                             const QJSValue &containersModel) const;
+
 private:
     int hostToastIndexIn(const QJSValue &hostToasts, const QString &key) const;
     QObject *engineSingleton(const char *name) const;
