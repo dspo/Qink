@@ -796,12 +796,14 @@ QtObject {
         } else {
             hostToasts.append(row)
         }
-        if (typeof opts.action === "function")
-            hostToastActions = Object.assign({}, hostToastActions, {[key]: opts.action})
-        else if (hostToastActions[key] !== undefined) {
-            const next = Object.assign({}, hostToastActions)
-            delete next[key]
-            hostToastActions = next
+        if (typeof opts.action === "function") {
+            const res = ShellDeriveLogic.setHostToastAction(hostToastActions, key, opts.action)
+            if (res.changed)
+                hostToastActions = res.actions
+        } else {
+            const res = ShellDeriveLogic.removeHostToastAction(hostToastActions, key)
+            if (res.changed)
+                hostToastActions = res.actions
         }
         return key
     }
@@ -812,11 +814,9 @@ QtObject {
         if (at < 0)
             return
         hostToasts.remove(at)
-        if (hostToastActions[k] !== undefined) {
-            const next = Object.assign({}, hostToastActions)
-            delete next[k]
-            hostToastActions = next
-        }
+        const res = ShellDeriveLogic.removeHostToastAction(hostToastActions, k)
+        if (res.changed)
+            hostToastActions = res.actions
     }
 
     // 点击主操作：先撤再执行（回调里可能再弹一条，如撤销被拒后的提示）
@@ -943,21 +943,12 @@ QtObject {
     }
 
     function showWaitingAttention(sheetId) {
-        const h = sheetHandles[sheetId]
-        if (h === undefined || h.failed)
+        const plan = ShellDeriveLogic.attentionToastPlan(sheetHandles, String(sheetId))
+        if (!plan.show)
             return
-        const title = h.title !== "" ? h.title : sheetId
-        const key = "attention:" + sheetId
-        trimAttentionToastsForNew(key)
-        showHostToast({
-            key: key,
-            message: qsTr("会话「%1」待你回答").arg(title),
-            actionLabel: qsTr("去回答"),
-            severity: "warn",
-            sticky: true,
-            dismissible: true,
-            action: function() { focusAttentionSheet(sheetId) }
-        })
+        trimAttentionToastsForNew(plan.key)
+        plan.options.action = function() { focusAttentionSheet(String(sheetId)) }
+        showHostToast(plan.options)
     }
 
     function dismissWaitingAttention(sheetId) {

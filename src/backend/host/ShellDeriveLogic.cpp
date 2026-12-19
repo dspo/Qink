@@ -1690,3 +1690,46 @@ QVariantMap ShellDeriveLogic::performDropPlan(const QString &fromNid, int fromId
                        {QStringLiteral("activeNodeNid"), nodeNid},
                        {QStringLiteral("zoomedNid"), zoom}};
 }
+
+QVariantMap ShellDeriveLogic::attentionToastPlan(const QJSValue &sheetHandles,
+                                                 const QString &sheetId) const {
+    if (sheetId.isEmpty() || !sheetHandles.isObject())
+        return QVariantMap{{QStringLiteral("show"), false}};
+    const QJSValue handle = sheetHandles.property(sheetId);
+    if (handle.isUndefined() || handle.isNull())
+        return QVariantMap{{QStringLiteral("show"), false}};
+    if (handle.property(QStringLiteral("failed")).toBool())
+        return QVariantMap{{QStringLiteral("show"), false}};
+    QString title = handle.property(QStringLiteral("title")).toString();
+    if (title.isEmpty()) title = sheetId;
+    const QString key = QStringLiteral("attention:") + sheetId;
+    const QString message =
+        QCoreApplication::translate("ShellStore", "会话「%1」待你回答").arg(title);
+    const QString actionLabel = QCoreApplication::translate("ShellStore", "去回答");
+    const QVariantMap options{{QStringLiteral("key"), key},
+                              {QStringLiteral("message"), message},
+                              {QStringLiteral("actionLabel"), actionLabel},
+                              {QStringLiteral("severity"), QStringLiteral("warn")},
+                              {QStringLiteral("sticky"), true},
+                              {QStringLiteral("dismissible"), true}};
+    return QVariantMap{{QStringLiteral("show"), true},
+                       {QStringLiteral("key"), key},
+                       {QStringLiteral("options"), options}};
+}
+
+QVariantMap ShellDeriveLogic::setHostToastAction(const QVariant &actions, const QString &key,
+                                                 const QJSValue &action) const {
+    QVariantMap next = mapOf(actions);
+    next.insert(key, QVariant::fromValue(action));
+    return QVariantMap{{QStringLiteral("changed"), true}, {QStringLiteral("actions"), next}};
+}
+
+QVariantMap ShellDeriveLogic::removeHostToastAction(const QVariant &actions,
+                                                    const QString &key) const {
+    QVariantMap current = mapOf(actions);
+    if (!current.contains(key))
+        return QVariantMap{{QStringLiteral("changed"), false},
+                           {QStringLiteral("actions"), current}};
+    current.remove(key);
+    return QVariantMap{{QStringLiteral("changed"), true}, {QStringLiteral("actions"), current}};
+}

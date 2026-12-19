@@ -173,6 +173,13 @@ public:
                                             const QVariant &activeMap, const QString &activeNodeNid,
                                             const QString &zoomedNid, const QJSValue &newNid) const;
 
+    Q_INVOKABLE QVariantMap attentionToastPlan(const QJSValue &sheetHandles,
+                                               const QString &sheetId) const;
+    Q_INVOKABLE QVariantMap setHostToastAction(const QVariant &actions, const QString &key,
+                                               const QJSValue &action) const;
+    Q_INVOKABLE QVariantMap removeHostToastAction(const QVariant &actions,
+                                                  const QString &key) const;
+
 private:
     QObject *engineSingleton(const char *name) const;
     QVariantMap surfaceSpec(const QString &kind) const;
