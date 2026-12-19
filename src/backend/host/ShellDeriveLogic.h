@@ -228,11 +228,12 @@ public:
     Q_INVOKABLE void openContainerState(const QVariant &cid,
                                         const QJSValue &updateRowCallback) const;
 
-    Q_INVOKABLE void finalizeArchiveState(const QString &cid,
-                                          const QJSValue &removeRowCallback) const;
+    Q_INVOKABLE void finalizeArchiveState(const QString &cid, const QJSValue &archivedModel,
+                                          const QJSValue &containersModel) const;
 
-    Q_INVOKABLE void finalizeProjectRemovalState(const QVariant &req,
-                                                 const QJSValue &updateModelsCallback) const;
+    Q_INVOKABLE void finalizeProjectRemovalState(const QVariant &req, const QJSValue &archivedModel,
+                                                 const QJSValue &containersModel,
+                                                 const QJSValue &projectsModel) const;
 
     Q_INVOKABLE void createContainerWithPageState(const QVariant &projectId, const QString &kind,
                                                   const QString &sheetIdOverride,

@@ -2180,10 +2180,11 @@ void ShellDeriveLogic::openContainerState(const QVariant &cid,
     QMetaObject::invokeMethod(shell, "updateCounts", Qt::DirectConnection);
 }
 
-void ShellDeriveLogic::finalizeArchiveState(const QString &cid,
-                                            const QJSValue &removeRowCallback) const {
+void ShellDeriveLogic::finalizeArchiveState(const QString &cid, const QJSValue &archivedModel,
+                                            const QJSValue &containersModel) const {
     QObject *shell = engineSingleton("ShellStore");
-    if (!shell) return;
+    QJSEngine *eng = engine();
+    if (!shell || !eng) return;
     QObject *workspaces = engineSingleton("Workspaces");
     QVariantMap rec;
     if (!workspaces ||
@@ -2196,33 +2197,43 @@ void ShellDeriveLogic::finalizeArchiveState(const QString &cid,
     const QVariantMap plan = planProjectRemoval(
         shell->property("layouts"), shell->property("restoredGates"),
         shell->property("sheetContainer"), shell->property("parkedOrder"), QVariantList{cid});
-    QVariantMap row;
-    QVariant indexVar;
-    if (QMetaObject::invokeMethod(shell, "containerIndexOf", Qt::DirectConnection,
-                                  Q_RETURN_ARG(QVariant, indexVar),
-                                  Q_ARG(QVariant, QVariant(cid))) &&
-        indexVar.toInt() >= 0) {
-        QVariant archivedVar;
-        const bool archivedOk = QMetaObject::invokeMethod(
-            shell, "archivedIndexOf", Qt::DirectConnection, Q_RETURN_ARG(QVariant, archivedVar),
-            Q_ARG(QVariant, QVariant(cid)));
-        if (!archivedOk || archivedVar.toInt() < 0) {
-            QVariant containerVar;
-            if (QMetaObject::invokeMethod(shell, "containerOf", Qt::DirectConnection,
-                                          Q_RETURN_ARG(QVariant, containerVar),
-                                          Q_ARG(QVariant, QVariant(cid))))
-                row = archiveRow(cid, mapOf(containerVar),
-                                 static_cast<qreal>(QDateTime::currentMSecsSinceEpoch()));
+    const QVariantList containerRows = modelRows(containersModel);
+    int containerIndex = -1;
+    QVariantMap containerRow;
+    for (int i = 0; i < containerRows.size(); ++i) {
+        const QVariantMap row = mapOf(containerRows.at(i));
+        if (row.value(QStringLiteral("id")).toString() == cid) {
+            containerIndex = i;
+            containerRow = row;
+            break;
         }
     }
-    QString nextCid;
-    if (removeRowCallback.isCallable()) {
-        QJSEngine *eng = engine();
-        const QJSValue rowJs =
-            eng ? eng->toScriptValue(QVariant(row)) : QJSValue(QJSValue::NullValue);
-        const QJSValue result = removeRowCallback.call(QJSValueList{rowJs});
-        if (!result.isUndefined() && !result.isNull()) nextCid = result.toString();
+    if (containerIndex >= 0) {
+        bool archivedExists = false;
+        for (const QVariant &archivedValue : modelRows(archivedModel)) {
+            if (mapOf(archivedValue).value(QStringLiteral("id")).toString() == cid) {
+                archivedExists = true;
+                break;
+            }
+        }
+        if (!archivedExists) {
+            const QJSValue append = archivedModel.property(QStringLiteral("append"));
+            if (append.isCallable()) {
+                const QVariantMap row = archiveRow(
+                    cid, containerRow, static_cast<qreal>(QDateTime::currentMSecsSinceEpoch()));
+                append.callWithInstance(archivedModel,
+                                        QJSValueList{eng->toScriptValue(QVariant(row))});
+            }
+        }
+        const QJSValue remove = containersModel.property(QStringLiteral("remove"));
+        if (remove.isCallable())
+            remove.callWithInstance(containersModel, QJSValueList{QJSValue(containerIndex)});
     }
+    const QVariantList remainingContainers = modelRows(containersModel);
+    const QString nextCid =
+        remainingContainers.isEmpty()
+            ? QString()
+            : mapOf(remainingContainers.at(0)).value(QStringLiteral("id")).toString();
     shell->setProperty("parkedOrder", plan.value(QStringLiteral("parkedOrder")));
     shell->setProperty("layouts", plan.value(QStringLiteral("layouts")));
     if (truthy(plan.value(QStringLiteral("gatesChanged"))))
@@ -2242,9 +2253,12 @@ void ShellDeriveLogic::finalizeArchiveState(const QString &cid,
 }
 
 void ShellDeriveLogic::finalizeProjectRemovalState(const QVariant &req,
-                                                   const QJSValue &updateModelsCallback) const {
+                                                   const QJSValue &archivedModel,
+                                                   const QJSValue &containersModel,
+                                                   const QJSValue &projectsModel) const {
     QObject *shell = engineSingleton("ShellStore");
-    if (!shell) return;
+    QJSEngine *eng = engine();
+    if (!shell || !eng) return;
     const QVariantMap request = mapOf(req);
     const QString pid = request.value(QStringLiteral("id")).toString();
     const QVariantList cids = listOf(request.value(QStringLiteral("containerIds")));
@@ -2271,42 +2285,62 @@ void ShellDeriveLogic::finalizeProjectRemovalState(const QVariant &req,
     const QString active = shell->property("activeContainerId").toString();
     const bool wasActive = std::ranges::any_of(
         cids, [&active](const QVariant &cid) { return cid.toString() == active; });
-    QVariantList rows;
-    for (const QVariant &cidValue : cids) {
-        const QString cid = cidValue.toString();
-        QVariant indexVar;
-        if (!QMetaObject::invokeMethod(shell, "containerIndexOf", Qt::DirectConnection,
-                                       Q_RETURN_ARG(QVariant, indexVar),
-                                       Q_ARG(QVariant, QVariant(cid))) ||
-            indexVar.toInt() < 0)
-            continue;
-        QVariant archivedVar;
-        const bool archivedOk = QMetaObject::invokeMethod(
-            shell, "archivedIndexOf", Qt::DirectConnection, Q_RETURN_ARG(QVariant, archivedVar),
-            Q_ARG(QVariant, QVariant(cid)));
-        if (!archivedOk || archivedVar.toInt() < 0) {
-            QVariant containerVar;
-            if (QMetaObject::invokeMethod(shell, "containerOf", Qt::DirectConnection,
-                                          Q_RETURN_ARG(QVariant, containerVar),
-                                          Q_ARG(QVariant, QVariant(cid))))
-                rows.append(archiveRow(cid, mapOf(containerVar),
-                                       static_cast<qreal>(QDateTime::currentMSecsSinceEpoch())));
+    QSet<QString> removedCids;
+    for (const QVariant &cid : cids) removedCids.insert(cid.toString());
+    QSet<QString> archivedIds;
+    for (const QVariant &row : modelRows(archivedModel))
+        archivedIds.insert(mapOf(row).value(QStringLiteral("id")).toString());
+    const QVariantList containerRows = modelRows(containersModel);
+    const QJSValue archivedAppend = archivedModel.property(QStringLiteral("append"));
+    for (const QVariant &rowValue : containerRows) {
+        const QVariantMap row = mapOf(rowValue);
+        const QString cid = row.value(QStringLiteral("id")).toString();
+        if (!removedCids.contains(cid) || archivedIds.contains(cid)) continue;
+        if (archivedAppend.isCallable()) {
+            const QVariantMap archivedRow =
+                archiveRow(cid, row, static_cast<qreal>(QDateTime::currentMSecsSinceEpoch()));
+            archivedAppend.callWithInstance(
+                archivedModel, QJSValueList{eng->toScriptValue(QVariant(archivedRow))});
+        }
+        archivedIds.insert(cid);
+    }
+    const QJSValue containerRemove = containersModel.property(QStringLiteral("remove"));
+    if (containerRemove.isCallable()) {
+        for (int i = static_cast<int>(containerRows.size()) - 1; i >= 0; --i) {
+            const QVariantMap row = mapOf(containerRows.at(i));
+            if (removedCids.contains(row.value(QStringLiteral("id")).toString())) {
+                containerRemove.callWithInstance(containersModel, QJSValueList{QJSValue(i)});
+            }
         }
     }
-    QVariant projectIndexVar;
-    const bool projectIndexOk = QMetaObject::invokeMethod(
-        shell, "projectIndexOf", Qt::DirectConnection, Q_RETURN_ARG(QVariant, projectIndexVar),
-        Q_ARG(QVariant, QVariant(pid)));
-    const int projectIndex = projectIndexOk ? projectIndexVar.toInt() : -1;
-    QString nextCid;
-    if (updateModelsCallback.isCallable()) {
-        QJSEngine *eng = engine();
-        const QJSValue rowsJs =
-            eng ? eng->toScriptValue(QVariant(rows)) : QJSValue(QJSValue::NullValue);
-        const QJSValue result =
-            updateModelsCallback.call(QJSValueList{rowsJs, QJSValue(projectIndex)});
-        if (!result.isUndefined() && !result.isNull()) nextCid = result.toString();
+    const QVariantList projectRows = modelRows(projectsModel);
+    int projectIndex = -1;
+    for (int i = 0; i < projectRows.size(); ++i) {
+        if (mapOf(projectRows.at(i)).value(QStringLiteral("id")).toString() == pid) {
+            projectIndex = i;
+            break;
+        }
     }
+    if (projectIndex >= 0) {
+        const QJSValue setProperty = projectsModel.property(QStringLiteral("setProperty"));
+        if (setProperty.isCallable()) {
+            setProperty.callWithInstance(
+                projectsModel, QJSValueList{QJSValue(projectIndex),
+                                            QJSValue(QStringLiteral("deleted")), QJSValue(true)});
+            setProperty.callWithInstance(
+                projectsModel,
+                QJSValueList{QJSValue(projectIndex), QJSValue(QStringLiteral("deletedAt")),
+                             QJSValue(static_cast<double>(QDateTime::currentMSecsSinceEpoch()))});
+            setProperty.callWithInstance(
+                projectsModel, QJSValueList{QJSValue(projectIndex),
+                                            QJSValue(QStringLiteral("count")), QJSValue(0)});
+        }
+    }
+    const QVariantList remainingContainers = modelRows(containersModel);
+    const QString nextCid =
+        remainingContainers.isEmpty()
+            ? QString()
+            : mapOf(remainingContainers.at(0)).value(QStringLiteral("id")).toString();
     shell->setProperty("layouts", plan.value(QStringLiteral("layouts")));
     shell->setProperty("parkedOrder", plan.value(QStringLiteral("parkedOrder")));
     if (truthy(plan.value(QStringLiteral("gatesChanged"))))

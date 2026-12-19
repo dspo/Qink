@@ -403,12 +403,7 @@ QtObject {
     // registry 置位（C++ 写回），客户端摘列表行/搁置画布/内存布局；
     // layouts/<cid>.json 保留（归档可逆）。归档的是活动容器 → 切到下一个或空
     function finalizeArchive(cid) {
-        ShellDeriveLogic.finalizeArchiveState(String(cid), function(row) {
-            if (row.id !== undefined) archivedModel.append(row)
-            const i = containerIndexOf(cid)
-            if (i >= 0) containersModel.remove(i)
-            return containersModel.count > 0 ? containersModel.get(0).id : ""
-        })
+        ShellDeriveLogic.finalizeArchiveState(String(cid), archivedModel, containersModel)
     }
 
     // ---- 项目软删除（侧栏项目头右键「移除项目…」）----
@@ -446,19 +441,8 @@ QtObject {
     // 全部 settled 后：逐容器落盘（布局保留可回溯）→ 后端软删除 → 本地摘行/
     // 归档数据补行/恢复门清算/活动容器一次性切换。后端失败则 UI 原样并报错。
     function finalizeProjectRemoval(req) {
-        ShellDeriveLogic.finalizeProjectRemovalState(req, function(rows, projectIndex) {
-            for (const row of rows) archivedModel.append(row)
-            for (const cid of req.containerIds) {
-                const ci = containerIndexOf(cid)
-                if (ci >= 0) containersModel.remove(ci)
-            }
-            if (projectIndex >= 0) {
-                projectsModel.setProperty(projectIndex, "deleted", true)
-                projectsModel.setProperty(projectIndex, "deletedAt", Date.now())
-                projectsModel.setProperty(projectIndex, "count", 0)
-            }
-            return containersModel.count > 0 ? containersModel.get(0).id : ""
-        })
+        ShellDeriveLogic.finalizeProjectRemovalState(req, archivedModel, containersModel,
+                                                     projectsModel)
     }
 
     // ---- 退出 drain ----
