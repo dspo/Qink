@@ -41,3 +41,6 @@ ctest --test-dir build --output-on-failure -j 4
 make lint
 # 相关台架（按模块）：script/ts-shots.sh / script/thinking-shots.sh / script/render2-shots.sh 等
 ```
+
+
+最终边界审计与全目标验收记录见 [`qml-migration-audit.md`](qml-migration-audit.md)。
