@@ -1575,3 +1575,118 @@ QVariantMap ShellDeriveLogic::unregisterChannelSourceMap(const QVariant &sourceM
     current.remove(address);
     return QVariantMap{{QStringLiteral("changed"), true}, {QStringLiteral("map"), current}};
 }
+
+QVariantMap ShellDeriveLogic::performDropPlan(const QString &fromNid, int fromIdx,
+                                              const QVariant &spec, const QVariant &layout,
+                                              const QVariant &activeMap,
+                                              const QString &activeNodeNid,
+                                              const QString &zoomedNid,
+                                              const QJSValue &newNid) const {
+    const QVariantMap specMap = mapOf(spec);
+    const QString mode = specMap.value(QStringLiteral("mode")).toString();
+    QVariantMap tree = mapOf(layout);
+    QVariantMap active = mapOf(activeMap);
+    QString nodeNid = activeNodeNid;
+    QString zoom = zoomedNid;
+
+    QVector<int> fromPath;
+    if (findTreePath(tree, fromNid, fromPath)) {
+        const QVariantMap fromNode = treeAtPath(tree, fromPath);
+        const int sheetCount =
+            static_cast<int>(listOf(fromNode.value(QStringLiteral("sheets"))).size());
+        if (sheetCount == 1 && specMap.value(QStringLiteral("nid")).toString() == fromNid)
+            return QVariantMap{{QStringLiteral("noop"), true}};
+    }
+
+    QString target;
+    if (mode == QLatin1String("split")) {
+        const QVariantMap split =
+            splitNodeIn(tree, specMap.value(QStringLiteral("nid")).toString(),
+                        specMap.value(QStringLiteral("side")).toString(), newNid);
+        target = split.value(QStringLiteral("created")).toString();
+        tree = mapOf(split.value(QStringLiteral("tree")));
+        if (target.isEmpty()) return QVariantMap{{QStringLiteral("noop"), true}};
+    }
+
+    const QVariantMap taken = takeTabIn(tree, fromNid, fromIdx, active.value(fromNid).toInt());
+    tree = truthy(taken.value(QStringLiteral("hasTree")))
+               ? mapOf(taken.value(QStringLiteral("tree")))
+               : QVariantMap{};
+    if (truthy(taken.value(QStringLiteral("remains")))) {
+        active.insert(fromNid, taken.value(QStringLiteral("active")));
+        nodeNid = fromNid;
+    }
+    if (!zoom.isEmpty()) {
+        QVector<int> zoomPath;
+        if (!findTreePath(tree, zoom, zoomPath)) zoom.clear();
+    }
+    {
+        QVector<int> activePath;
+        if (nodeNid.isEmpty() || !findTreePath(tree, nodeNid, activePath))
+            nodeNid = firstTabNid(tree);
+    }
+
+    const QString sheetId = taken.value(QStringLiteral("id")).toString();
+    if (sheetId.isEmpty()) {
+        if (!target.isEmpty()) {
+            const QVariantMap pruned = removeEmptyGroupIn(tree, target);
+            const bool hasTree = truthy(pruned.value(QStringLiteral("hasTree")));
+            tree = hasTree ? mapOf(pruned.value(QStringLiteral("tree"))) : QVariantMap{};
+        }
+        return QVariantMap{{QStringLiteral("noop"), false},
+                           {QStringLiteral("completed"), false},
+                           {QStringLiteral("hasTree"), !tree.isEmpty()},
+                           {QStringLiteral("layout"), tree},
+                           {QStringLiteral("activeMap"), active},
+                           {QStringLiteral("activeNodeNid"), nodeNid},
+                           {QStringLiteral("zoomedNid"), zoom}};
+    }
+
+    const QString specNid = specMap.value(QStringLiteral("nid")).toString();
+    if (!target.isEmpty()) {
+        tree = appendSheet(tree, target, sheetId);
+        active.insert(target, 0);
+        nodeNid = target;
+    } else if (mode == QLatin1String("bar")) {
+        int idx = specMap.value(QStringLiteral("index")).toInt();
+        if (specNid == fromNid && idx > fromIdx) --idx;
+        QVector<int> path;
+        int len = 0;
+        if (findTreePath(tree, specNid, path))
+            len = static_cast<int>(
+                listOf(treeAtPath(tree, path).value(QStringLiteral("sheets"))).size());
+        idx = std::clamp(idx, 0, len);
+        tree = insertSheetAt(tree, specNid, idx, sheetId);
+        active.insert(specNid, idx);
+        nodeNid = specNid;
+    } else if (mode == QLatin1String("center")) {
+        if (specNid == fromNid) {
+            QVector<int> path;
+            int len = 0;
+            if (findTreePath(tree, specNid, path))
+                len = static_cast<int>(
+                    listOf(treeAtPath(tree, path).value(QStringLiteral("sheets"))).size());
+            const int back = std::clamp(fromIdx, 0, len);
+            tree = insertSheetAt(tree, specNid, back, sheetId);
+            active.insert(specNid, fromIdx);
+            nodeNid = specNid;
+        } else {
+            tree = appendSheet(tree, specNid, sheetId);
+            QVector<int> path;
+            int len = 0;
+            if (findTreePath(tree, specNid, path))
+                len = static_cast<int>(
+                    listOf(treeAtPath(tree, path).value(QStringLiteral("sheets"))).size());
+            active.insert(specNid, len - 1);
+            nodeNid = specNid;
+        }
+    }
+    zoom.clear();
+    return QVariantMap{{QStringLiteral("noop"), false},
+                       {QStringLiteral("completed"), true},
+                       {QStringLiteral("hasTree"), !tree.isEmpty()},
+                       {QStringLiteral("layout"), tree},
+                       {QStringLiteral("activeMap"), active},
+                       {QStringLiteral("activeNodeNid"), nodeNid},
+                       {QStringLiteral("zoomedNid"), zoom}};
+}

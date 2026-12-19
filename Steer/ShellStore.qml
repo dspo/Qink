@@ -1430,47 +1430,16 @@ QtObject {
     // split 先于 move（对齐 Zed）：先靠边插好空组，再搬页签——源组消散时，
     // 剩余兄弟按份额继承空间，新组位置不受折叠影响
     function performDrop(fromNid, fromIdx, spec) {
-        // 唯一页签落回自身组：组会随摘除而消散，一律取消落子（页签原地不动，
-        // 其余面板不受扰——曾经的兜底会在此重建单页签根，清空整个画布）
-        let fromNode = nodeByNid(fromNid)
-        if (fromNode && fromNode.sheets.length === 1 && spec.nid === fromNid)
+        const plan = ShellDeriveLogic.performDropPlan(String(fromNid), fromIdx, spec, layout,
+            activeMap, activeNodeNid, zoomedNid, function() { return newNid() })
+        if (plan.noop)
             return
-        let target = ""
-        if (spec.mode === "split") {
-            target = splitNode(spec.nid, spec.side)
-            if (!target)
-                return
-        }
-        let id = takeTab(fromNid, fromIdx)
-        if (!id) {
-            if (target) {
-                // 无页签可搬：撤掉刚插的空组
-                const pruned = ShellDeriveLogic.removeEmptyGroupIn(layout, target)
-                layout = pruned.hasTree ? pruned.tree : null
-            }
+        layout = plan.hasTree ? plan.layout : null
+        activeMap = plan.activeMap
+        activeNodeNid = plan.activeNodeNid
+        zoomedNid = plan.zoomedNid
+        if (!plan.completed)
             return
-        }
-        if (target) {
-            layout = ShellDeriveLogic.appendSheet(layout, target, id)
-            setActive(target, 0)
-        } else if (spec.mode === "bar") {
-            let idx = spec.index
-            if (spec.nid === fromNid && idx > fromIdx)
-                idx--
-            idx = Math.max(0, Math.min(idx, nodeByNid(spec.nid).sheets.length))
-            layout = ShellDeriveLogic.insertSheetAt(layout, spec.nid, idx, id)
-            setActive(spec.nid, idx)
-        } else if (spec.mode === "center") {
-            if (spec.nid === fromNid) {
-                // 落回源组中央：按原下标放回原位（组尾跳变是误拖感的主要来源）
-                const back = Math.max(0, Math.min(fromIdx, nodeByNid(spec.nid).sheets.length))
-                layout = ShellDeriveLogic.insertSheetAt(layout, spec.nid, back, id)
-                setActive(spec.nid, fromIdx)
-            } else {
-                layout = ShellDeriveLogic.appendSheet(layout, spec.nid, id)
-                setActive(spec.nid, nodeByNid(spec.nid).sheets.length - 1)
-            }
-        }
         zoomedNid = ""
         updateCounts()
         flushPersist()   // 拖拽落子是明确意图：立即落盘

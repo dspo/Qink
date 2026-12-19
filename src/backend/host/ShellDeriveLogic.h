@@ -168,6 +168,11 @@ public:
                                                        const QString &address,
                                                        const QJSValue &token) const;
 
+    Q_INVOKABLE QVariantMap performDropPlan(const QString &fromNid, int fromIdx,
+                                            const QVariant &spec, const QVariant &layout,
+                                            const QVariant &activeMap, const QString &activeNodeNid,
+                                            const QString &zoomedNid, const QJSValue &newNid) const;
+
 private:
     QObject *engineSingleton(const char *name) const;
     QVariantMap surfaceSpec(const QString &kind) const;
