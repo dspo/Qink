@@ -1152,21 +1152,8 @@ QtObject {
     // 实例）。extraParams 作描述符 params 种子（终端的 shell 覆盖等）；返回新
     // sheet id（菜单与自检的探针落点）
     function instantiate(kind, nodeNid, extraParams) {
-        const cid = activeContainerId
-        const meta = ShellDeriveLogic.sheetKindMeta(kind)
-        const id = castSheetId(kind, cid)
-        const n = kindCountInContainer(kind, cid)
-        const title = qsTr("%1 %2").arg(meta.base, String(n + 1))
-        ensureSheet(id, kind, title, meta.glyph, cid)
-        addSheetDescriptor(cid, id, kind, title, extraParams || {})
-
-        const placed = ShellDeriveLogic.appendSheetOrRoot(layout, nodeNid, id,
-            function() { return newNid() })
-        layout = placed.layout
-        setActive(placed.nid, placed.index)
-        updateCounts()
-        flushPersist()   // 实例化是明确意图：立即落盘
-        return id
+        return ShellDeriveLogic.instantiateSheet(String(kind), String(nodeNid || ""),
+            extraParams || {}, sheetHandles, sheetContainer, function() { return newNid() })
     }
 
     // 外壳通道（Q37）的落点：在活动容器的活动组新开一个浏览器页并装载 url。
@@ -1176,22 +1163,8 @@ QtObject {
     function openBrowserWithUrl(url) {
         if (activeContainerId === "")
             return ""
-        const cid = activeContainerId
-        const meta = ShellDeriveLogic.sheetKindMeta("web")
-        const id = castSheetId("web", cid)
-        const n = kindCountInContainer("web", cid)
-        const title = qsTr("%1 %2").arg(meta.base, String(n + 1))
-        ensureSheet(id, "web", title, meta.glyph, cid)
-        addSheetDescriptor(cid, id, "web", title)
-        updateSheetParams(id, { url: String(url) })
-
-        const placed = ShellDeriveLogic.appendSheetOrRoot(layout, activeNodeNid, id,
-            function() { return newNid() })
-        layout = placed.layout
-        setActive(placed.nid, placed.index)
-        updateCounts()
-        flushPersist()   // 打开浏览器页是明确意图：立即落盘
-        return id
+        return ShellDeriveLogic.instantiateSheet("web", String(activeNodeNid || ""),
+            { url: String(url) }, sheetHandles, sheetContainer, function() { return newNid() })
     }
 
     // ---- 子代理只读页签（docs/pi-harness-decisions.md Q46）----

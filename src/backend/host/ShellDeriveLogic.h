@@ -196,6 +196,11 @@ public:
 
     Q_INVOKABLE bool loadLayoutState(const QString &cid, const QJSValue &newNid) const;
 
+    Q_INVOKABLE QString instantiateSheet(const QString &kind, const QString &nodeNid,
+                                         const QVariant &extraParams, const QJSValue &sheetHandles,
+                                         const QJSValue &sheetContainer,
+                                         const QJSValue &newNid) const;
+
 private:
     QObject *engineSingleton(const char *name) const;
     QVariantMap surfaceSpec(const QString &kind) const;
