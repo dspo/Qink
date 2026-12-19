@@ -692,23 +692,10 @@ QtObject {
     }
 
     function onAttentionRaised(entry) {
-        const sid = String(entry.sheetId || "")
-        if (sid === "")
-            return
-        // 后台 + 系统通知落地可用（macOS）：交 HostNotifier 发系统通知，不弹 toast
-        //（同一事实不双弹，issues-1208 issue_6）；其余（前台 / 非 macOS）按现状弹 toast
-        if (!windowActive && SystemNotifier.supported)
-            return
-        if (!sheetAttentionVisibleActive(sid)) {
-            showWaitingAttention(sid)
-            // 本轮已弹过 toast：窗口活跃态来回切换不再由 HostNotifier 补弹（手动关闭不重弹）
-            HostNotifier.markToastShown(sid)
-        }
+        ShellDeriveLogic.onAttentionRaisedState(entry)
     }
     function onAttentionCleared(entry) {
-        const sid = String(entry.sheetId || "")
-        if (sid !== "")
-            dismissWaitingAttention(sid)
+        ShellDeriveLogic.onAttentionClearedState(entry)
     }
 
     property Connections attentionConn: Connections {
@@ -809,15 +796,7 @@ QtObject {
 
     // 把该 sheet 的待投通知按序全部投出；页面没附着则原样留着，等下一次
     function flushNotices(sheetId) {
-        const taken = ShellDeriveLogic.takeNotices(pendingNotices, sheetId)
-        if (!taken.has)
-            return
-        const h = handleFor(sheetId)
-        if (!h.pageAttached)
-            return
-        pendingNotices = taken.next
-        for (const n of taken.queued)
-            h.noticeRequested(n.name, n.data)
+        ShellDeriveLogic.flushNoticesState(String(sheetId), sheetHandles)
     }
 
     // 聚焦一个已存在的 sheet 页签：开其所属容器 + 活页签 + 退出占屏缩放；

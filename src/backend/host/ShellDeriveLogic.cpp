@@ -2620,3 +2620,67 @@ void ShellDeriveLogic::syncOpenSheetsState(const QJSValue &openSheetsModel,
         }
     }
 }
+
+void ShellDeriveLogic::onAttentionRaisedState(const QVariant &entry) const {
+    const QVariantMap map = mapOf(entry);
+    const QVariant rawSid = map.value(QStringLiteral("sheetId"));
+    const QString sid = truthy(rawSid) ? rawSid.toString() : QString();
+    if (sid.isEmpty()) return;
+    QObject *shell = engineSingleton("ShellStore");
+    if (!shell) return;
+    QObject *system = engineSingleton("SystemNotifier");
+    const bool windowActive = shell->property("windowActive").toBool();
+    const bool systemSupported = system && system->property("supported").toBool();
+    if (!windowActive && systemSupported) return;
+    bool visible = false;
+    if (windowActive) {
+        visible = sheetShownInActiveCanvas(sid, shell->property("sheetContainer"),
+                                           shell->property("activeContainerId").toString(),
+                                           shell->property("zoomedNid").toString(),
+                                           shell->property("layout"), shell->property("activeMap"));
+    }
+    if (!visible) {
+        QMetaObject::invokeMethod(shell, "showWaitingAttention", Qt::DirectConnection,
+                                  Q_ARG(QVariant, QVariant(sid)));
+        if (QObject *notifier = engineSingleton("HostNotifier"))
+            QMetaObject::invokeMethod(notifier, "markToastShown", Qt::DirectConnection,
+                                      Q_ARG(QString, sid));
+    }
+}
+
+void ShellDeriveLogic::onAttentionClearedState(const QVariant &entry) const {
+    const QVariantMap map = mapOf(entry);
+    const QVariant rawSid = map.value(QStringLiteral("sheetId"));
+    const QString sid = truthy(rawSid) ? rawSid.toString() : QString();
+    if (sid.isEmpty()) return;
+    if (QObject *shell = engineSingleton("ShellStore"))
+        QMetaObject::invokeMethod(shell, "dismissWaitingAttention", Qt::DirectConnection,
+                                  Q_ARG(QVariant, QVariant(sid)));
+}
+
+void ShellDeriveLogic::flushNoticesState(const QString &sheetId,
+                                         const QJSValue &sheetHandles) const {
+    QObject *shell = engineSingleton("ShellStore");
+    if (!shell) return;
+    const QVariantMap taken = takeNotices(shell->property("pendingNotices"), sheetId);
+    if (!truthy(taken.value(QStringLiteral("has")))) return;
+    const QJSValue handle = sheetHandles.isObject() ? sheetHandles.property(sheetId) : QJSValue();
+    if (handle.isUndefined() || handle.isNull() || (!handle.isObject() && !handle.toBool())) return;
+    if (!handle.property(QStringLiteral("pageAttached")).toBool()) return;
+    shell->setProperty("pendingNotices", taken.value(QStringLiteral("next")));
+    QObject *handleObject = handle.toQObject();
+    for (const QVariant &queuedValue : listOf(taken.value(QStringLiteral("queued")))) {
+        const QVariantMap notice = mapOf(queuedValue);
+        const QString name = notice.value(QStringLiteral("name")).toString();
+        const QVariant data = notice.value(QStringLiteral("data"));
+        if (handleObject) {
+            QMetaObject::invokeMethod(handleObject, "noticeRequested", Qt::DirectConnection,
+                                      Q_ARG(QString, name), Q_ARG(QVariant, data));
+        } else if (QJSEngine *eng = engine()) {
+            const QJSValue noticeRequested = handle.property(QStringLiteral("noticeRequested"));
+            if (noticeRequested.isCallable())
+                noticeRequested.callWithInstance(
+                    handle, QJSValueList{QJSValue(name), eng->toScriptValue(data)});
+        }
+    }
+}

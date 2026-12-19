@@ -242,6 +242,10 @@ public:
                                          const QJSValue &sheetHandles,
                                          const QJSValue &sheetLifecycles) const;
 
+    Q_INVOKABLE void onAttentionRaisedState(const QVariant &entry) const;
+    Q_INVOKABLE void onAttentionClearedState(const QVariant &entry) const;
+    Q_INVOKABLE void flushNoticesState(const QString &sheetId, const QJSValue &sheetHandles) const;
+
 private:
     int hostToastIndexIn(const QJSValue &hostToasts, const QString &key) const;
     QObject *engineSingleton(const char *name) const;
