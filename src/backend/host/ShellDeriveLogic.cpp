@@ -1776,3 +1776,48 @@ QVariantMap ShellDeriveLogic::planStatusUpdate(const QVariantList &containers,
                        {QStringLiteral("activityTouchAt"), nextTouchAt},
                        {QStringLiteral("activityTouchStamp"), nextTouchStamp}};
 }
+
+void ShellDeriveLogic::reconcileHostToasts(const QVariant &channelSourceMap,
+                                           const QJSValue &sheetHandles) const {
+    QObject *attention = engineSingleton("AttentionRegistry");
+    QVariantList entries;
+    if (attention && !QMetaObject::invokeMethod(attention, "entriesList", Qt::DirectConnection,
+                                                Q_RETURN_ARG(QVariantList, entries)))
+        entries.clear();
+    const QVariantMap channels = mapOf(channelSourceMap);
+    QVariantList dropSheets;
+    QVariantList dropAddresses;
+    for (const QVariant &entryValue : entries) {
+        const QVariantMap entry = mapOf(entryValue);
+        const QString sid = entry.value(QStringLiteral("sheetId")).toString();
+        if (!sid.isEmpty()) {
+            if (!sheetHandles.isObject()) {
+                dropSheets.append(sid);
+                continue;
+            }
+            const QJSValue handle = sheetHandles.property(sid);
+            if (handle.isUndefined() || handle.isNull() ||
+                handle.property(QStringLiteral("failed")).toBool())
+                dropSheets.append(sid);
+            continue;
+        }
+        const QString address = entry.value(QStringLiteral("address")).toString();
+        if (!address.isEmpty() && !channels.contains(address)) dropAddresses.append(address);
+    }
+    QObject *shell = engineSingleton("ShellStore");
+    for (const QVariant &sid : dropSheets) {
+        if (attention)
+            QMetaObject::invokeMethod(attention, "dropSheet", Qt::DirectConnection,
+                                      Q_ARG(QString, sid.toString()));
+        if (shell)
+            QMetaObject::invokeMethod(shell, "dismissWaitingAttention", Qt::DirectConnection,
+                                      Q_ARG(QVariant, sid.toString()));
+    }
+    if (attention) {
+        for (const QVariant &address : dropAddresses)
+            QMetaObject::invokeMethod(attention, "dropAddress", Qt::DirectConnection,
+                                      Q_ARG(QString, address.toString()));
+    }
+    if (QObject *notifier = engineSingleton("HostNotifier"))
+        QMetaObject::invokeMethod(notifier, "reconcile", Qt::DirectConnection);
+}

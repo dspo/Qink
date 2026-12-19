@@ -183,6 +183,9 @@ public:
     Q_INVOKABLE QVariantMap removeHostToastAction(const QVariant &actions,
                                                   const QString &key) const;
 
+    Q_INVOKABLE void reconcileHostToasts(const QVariant &channelSourceMap,
+                                         const QJSValue &sheetHandles) const;
+
 private:
     QObject *engineSingleton(const char *name) const;
     QVariantMap surfaceSpec(const QString &kind) const;

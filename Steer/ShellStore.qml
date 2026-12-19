@@ -952,20 +952,7 @@ QtObject {
     // 页关）；无 sheet 可解析的 channel: 条目在地址登记已注销时删（频道关了，不会
     // 再有 cleared）。
     function reconcileHostToasts() {
-        const plan = ShellDeriveLogic.reconcileAttention(AttentionRegistry.entriesList(),
-            channelSourceMap, function(sid) {
-                const h = sheetHandles[sid]
-                return h === undefined || h.failed
-            })
-        for (const sid of plan.dropSheets) {
-            AttentionRegistry.dropSheet(sid)
-            dismissWaitingAttention(sid)
-        }
-        for (const address of plan.dropAddresses)
-            AttentionRegistry.dropAddress(address)
-        // 系统通知对账（issues-1208 issue_6）：句柄消失 / failed 的 sheet 撤下其
-        // work:/terminal: 通知（attention 已由上循环 dropSheet → cleared 撤过）
-        HostNotifier.reconcile()
+        ShellDeriveLogic.reconcileHostToasts(channelSourceMap, sheetHandles)
     }
 
     // ---- 跨 sheet 跳转通知（issue_14 余下的 ask 跳转面）----
