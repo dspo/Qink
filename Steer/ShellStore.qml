@@ -618,60 +618,27 @@ QtObject {
     // 外显不受影响；被撤会话的注意力登记未删，下一轮 cleared→attention 才是新轮次）
     readonly property int maxAttentionToasts: 3
 
-    function hostToastIndex(key) {
-        const k = String(key)
-        for (let i = 0; i < hostToasts.count; i++) {
-            if (String(hostToasts.get(i).key) === k)
-                return i
-        }
-        return -1
-    }
-
     // 展示或替换一条宿主 toast（同 key 原地更新行）；返回 key
     function showHostToast(options) {
         const opts = options || {}
-        const row = ShellDeriveLogic.normalizeHostToast(opts, hostToastSeq)
-        const seq = row.seq
-        hostToastSeq = seq
-        const key = row.key
-        const at = hostToastIndex(key)
-        if (at >= 0) {
-            // 原地更新（ListModel 行 dataChanged → 对应 delegate 复用，seq 最后
-            // 写让计时在载荷落定后重置一次）
-            const roles = ["key", "message", "actionLabel", "severity", "sticky",
-                           "dismissible", "durationMs", "seq"]
-            for (let i = 0; i < roles.length; i++)
-                hostToasts.setProperty(at, roles[i], row[roles[i]])
-        } else {
-            hostToasts.append(row)
-        }
-        if (typeof opts.action === "function") {
-            const res = ShellDeriveLogic.setHostToastAction(hostToastActions, key, opts.action)
-            if (res.changed)
-                hostToastActions = res.actions
-        } else {
-            const res = ShellDeriveLogic.removeHostToastAction(hostToastActions, key)
-            if (res.changed)
-                hostToastActions = res.actions
-        }
-        return key
+        const res = ShellDeriveLogic.showHostToastState(hostToasts, opts, hostToastSeq,
+            hostToastActions, typeof opts.action === "function" ? opts.action : null)
+        hostToastSeq = res.seq
+        if (res.actionsChanged)
+            hostToastActions = res.actions
+        return res.key
     }
 
     function dismissHostToast(key) {
-        const k = String(key)
-        const at = hostToastIndex(k)
-        if (at < 0)
-            return
-        hostToasts.remove(at)
-        const res = ShellDeriveLogic.removeHostToastAction(hostToastActions, k)
-        if (res.changed)
+        const res = ShellDeriveLogic.dismissHostToastState(hostToasts, String(key), hostToastActions)
+        if (res.actionsChanged)
             hostToastActions = res.actions
     }
 
     // 点击主操作：先撤再执行（回调里可能再弹一条，如撤销被拒后的提示）
     function activateHostToast(key) {
         const k = String(key)
-        if (hostToastIndex(k) < 0)
+        if (!ShellDeriveLogic.hasHostToastRow(hostToasts, k))
             return
         const action = hostToastActions[k]
         dismissHostToast(k)

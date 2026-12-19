@@ -231,7 +231,15 @@ public:
     Q_INVOKABLE QString focusSheetState(const QString &sheetId, const QJSValue &sheetHandles,
                                         const QJSValue &sheetContainer) const;
 
+    Q_INVOKABLE QVariantMap showHostToastState(const QJSValue &hostToasts, const QVariant &options,
+                                               int currentSeq, const QVariant &actions,
+                                               const QJSValue &action) const;
+    Q_INVOKABLE QVariantMap dismissHostToastState(const QJSValue &hostToasts, const QString &key,
+                                                  const QVariant &actions) const;
+    Q_INVOKABLE bool hasHostToastRow(const QJSValue &hostToasts, const QString &key) const;
+
 private:
+    int hostToastIndexIn(const QJSValue &hostToasts, const QString &key) const;
     QObject *engineSingleton(const char *name) const;
     QVariantMap surfaceSpec(const QString &kind) const;
     QString restoreForKind(const QString &kind) const;

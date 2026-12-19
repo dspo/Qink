@@ -2443,3 +2443,84 @@ QString ShellDeriveLogic::focusSheetState(const QString &sheetId, const QJSValue
     QMetaObject::invokeMethod(shell, "flushPersist", Qt::DirectConnection);
     return sheetId;
 }
+
+int ShellDeriveLogic::hostToastIndexIn(const QJSValue &hostToasts, const QString &key) const {
+    if (!hostToasts.isObject()) return -1;
+    const QJSValue countValue = hostToasts.property(QStringLiteral("count"));
+    if (!countValue.isNumber()) return -1;
+    const int count = countValue.toInt();
+    const QJSValue get = hostToasts.property(QStringLiteral("get"));
+    if (!get.isCallable()) return -1;
+    for (int i = 0; i < count; ++i) {
+        const QJSValue row = get.callWithInstance(hostToasts, QJSValueList{QJSValue(i)});
+        if (row.property(QStringLiteral("key")).toString() == key) return i;
+    }
+    return -1;
+}
+
+bool ShellDeriveLogic::hasHostToastRow(const QJSValue &hostToasts, const QString &key) const {
+    return hostToastIndexIn(hostToasts, key) >= 0;
+}
+
+QVariantMap ShellDeriveLogic::showHostToastState(const QJSValue &hostToasts,
+                                                 const QVariant &options, int currentSeq,
+                                                 const QVariant &actions,
+                                                 const QJSValue &action) const {
+    const QVariantMap row = normalizeHostToast(options, currentSeq);
+    const int seq = row.value(QStringLiteral("seq")).toInt();
+    const QString key = row.value(QStringLiteral("key")).toString();
+    QJSEngine *eng = engine();
+    if (hostToasts.isObject() && eng) {
+        const int at = hostToastIndexIn(hostToasts, key);
+        const QJSValue rowJs = eng->toScriptValue(QVariant(row));
+        if (at >= 0) {
+            const QJSValue setProperty = hostToasts.property(QStringLiteral("setProperty"));
+            if (setProperty.isCallable()) {
+                const QStringList roles = {
+                    QStringLiteral("key"),         QStringLiteral("message"),
+                    QStringLiteral("actionLabel"), QStringLiteral("severity"),
+                    QStringLiteral("sticky"),      QStringLiteral("dismissible"),
+                    QStringLiteral("durationMs"),  QStringLiteral("seq")};
+                for (const QString &role : roles) {
+                    setProperty.callWithInstance(
+                        hostToasts,
+                        QJSValueList{QJSValue(at), QJSValue(role), rowJs.property(role)});
+                }
+            }
+        } else {
+            const QJSValue append = hostToasts.property(QStringLiteral("append"));
+            if (append.isCallable()) append.callWithInstance(hostToasts, QJSValueList{rowJs});
+        }
+    }
+    QVariantMap nextActions = mapOf(actions);
+    bool actionsChanged = false;
+    if (action.isCallable()) {
+        const QVariantMap updated = setHostToastAction(actions, key, action);
+        actionsChanged = truthy(updated.value(QStringLiteral("changed")));
+        nextActions = mapOf(updated.value(QStringLiteral("actions")));
+    } else {
+        const QVariantMap updated = removeHostToastAction(actions, key);
+        actionsChanged = truthy(updated.value(QStringLiteral("changed")));
+        nextActions = mapOf(updated.value(QStringLiteral("actions")));
+    }
+    return QVariantMap{{QStringLiteral("seq"), seq},
+                       {QStringLiteral("key"), key},
+                       {QStringLiteral("actionsChanged"), actionsChanged},
+                       {QStringLiteral("actions"), nextActions}};
+}
+
+QVariantMap ShellDeriveLogic::dismissHostToastState(const QJSValue &hostToasts, const QString &key,
+                                                    const QVariant &actions) const {
+    const int at = hostToastIndexIn(hostToasts, key);
+    if (at < 0)
+        return QVariantMap{{QStringLiteral("actionsChanged"), false},
+                           {QStringLiteral("actions"), mapOf(actions)}};
+    if (hostToasts.isObject()) {
+        const QJSValue remove = hostToasts.property(QStringLiteral("remove"));
+        if (remove.isCallable()) remove.callWithInstance(hostToasts, QJSValueList{QJSValue(at)});
+    }
+    const QVariantMap updated = removeHostToastAction(actions, key);
+    return QVariantMap{
+        {QStringLiteral("actionsChanged"), truthy(updated.value(QStringLiteral("changed")))},
+        {QStringLiteral("actions"), updated.value(QStringLiteral("actions"))}};
+}
