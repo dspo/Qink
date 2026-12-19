@@ -3,6 +3,7 @@
 #include <qqml.h>
 
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QJSEngine>
 #include <QJSValueIterator>
 #include <QJsonDocument>
@@ -2140,6 +2141,67 @@ void ShellDeriveLogic::openContainerState(const QVariant &cid,
                                   Q_ARG(QVariant, QVariant(QStringLiteral("quickidea"))),
                                   Q_ARG(QVariant, QVariant(QString())),
                                   Q_ARG(QVariant, QVariant(extra)));
+    }
+    QMetaObject::invokeMethod(shell, "updateCounts", Qt::DirectConnection);
+}
+
+void ShellDeriveLogic::finalizeArchiveState(const QString &cid,
+                                            const QJSValue &removeRowCallback) const {
+    QObject *shell = engineSingleton("ShellStore");
+    if (!shell) return;
+    QObject *workspaces = engineSingleton("Workspaces");
+    QVariantMap rec;
+    if (!workspaces ||
+        !QMetaObject::invokeMethod(workspaces, "archiveContainer", Qt::DirectConnection,
+                                   Q_RETURN_ARG(QVariantMap, rec), Q_ARG(QString, cid)) ||
+        truthy(rec.value(QStringLiteral("error"))))
+        return;
+    QMetaObject::invokeMethod(shell, "persistContainer", Qt::DirectConnection,
+                              Q_ARG(QVariant, QVariant(cid)));
+    const QVariantMap plan = planProjectRemoval(
+        shell->property("layouts"), shell->property("restoredGates"),
+        shell->property("sheetContainer"), shell->property("parkedOrder"), QVariantList{cid});
+    QVariantMap row;
+    QVariant indexVar;
+    if (QMetaObject::invokeMethod(shell, "containerIndexOf", Qt::DirectConnection,
+                                  Q_RETURN_ARG(QVariant, indexVar),
+                                  Q_ARG(QVariant, QVariant(cid))) &&
+        indexVar.toInt() >= 0) {
+        QVariant archivedVar;
+        const bool archivedOk = QMetaObject::invokeMethod(
+            shell, "archivedIndexOf", Qt::DirectConnection, Q_RETURN_ARG(QVariant, archivedVar),
+            Q_ARG(QVariant, QVariant(cid)));
+        if (!archivedOk || archivedVar.toInt() < 0) {
+            QVariant containerVar;
+            if (QMetaObject::invokeMethod(shell, "containerOf", Qt::DirectConnection,
+                                          Q_RETURN_ARG(QVariant, containerVar),
+                                          Q_ARG(QVariant, QVariant(cid))))
+                row = archiveRow(cid, mapOf(containerVar),
+                                 static_cast<qreal>(QDateTime::currentMSecsSinceEpoch()));
+        }
+    }
+    QString nextCid;
+    if (removeRowCallback.isCallable()) {
+        QJSEngine *eng = engine();
+        const QJSValue rowJs =
+            eng ? eng->toScriptValue(QVariant(row)) : QJSValue(QJSValue::NullValue);
+        const QJSValue result = removeRowCallback.call(QJSValueList{rowJs});
+        if (!result.isUndefined() && !result.isNull()) nextCid = result.toString();
+    }
+    shell->setProperty("parkedOrder", plan.value(QStringLiteral("parkedOrder")));
+    shell->setProperty("layouts", plan.value(QStringLiteral("layouts")));
+    if (truthy(plan.value(QStringLiteral("gatesChanged"))))
+        shell->setProperty("restoredGates", plan.value(QStringLiteral("gates")));
+    if (shell->property("activeContainerId").toString() == cid) {
+        shell->setProperty("activeContainerId", QString());
+        shell->setProperty("layout", QVariant::fromValue(QJSValue(QJSValue::NullValue)));
+        shell->setProperty("zoomedNid", QString());
+        if (!nextCid.isEmpty())
+            QMetaObject::invokeMethod(shell, "openContainer", Qt::DirectConnection,
+                                      Q_ARG(QVariant, QVariant(nextCid)));
+        else if (workspaces)
+            QMetaObject::invokeMethod(workspaces, "setActiveContainer", Qt::DirectConnection,
+                                      Q_ARG(QString, QString()));
     }
     QMetaObject::invokeMethod(shell, "updateCounts", Qt::DirectConnection);
 }

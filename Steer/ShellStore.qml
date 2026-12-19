@@ -447,38 +447,12 @@ QtObject {
     // registry 置位（C++ 写回），客户端摘列表行/搁置画布/内存布局；
     // layouts/<cid>.json 保留（归档可逆）。归档的是活动容器 → 切到下一个或空
     function finalizeArchive(cid) {
-        let rec = Workspaces.archiveContainer(cid)
-        if (!rec || rec.error)
-            return
-        // 先落盘再摘内存：归档可逆，取消归档要原样回来，不能丢尾沿变更
-        persistContainer(cid)
-        const plan = ShellDeriveLogic.planProjectRemoval(layouts, restoredGates,
-            sheetContainer, parkedOrder, [cid])
-        let i = containerIndexOf(cid)
-        if (i >= 0) {
-            // 移入归档数据（可恢复；侧栏当前不渲染该分组）：摘活动行前先收下行数据
-            const c = containersModel.get(i)
-            if (archivedIndexOf(cid) < 0)
-                archivedModel.append(ShellDeriveLogic.archiveRow(cid, c, Date.now()))
-            containersModel.remove(i)
-        }
-        parkedOrder = plan.parkedOrder
-        layouts = plan.layouts
-        // 门条目清算：容器已归档，其 sheet 的门没有未来（syncOpenSheets 摘
-        // body 时也会清门，这里先行显式摘掉；需先于切下一容器，保留其新挂门）
-        if (plan.gatesChanged)
-            restoredGates = plan.gates
-        if (activeContainerId === cid) {
-            activeContainerId = ""
-            layout = null
-            zoomedNid = ""
-            let next = containersModel.count > 0 ? containersModel.get(0).id : ""
-            if (next !== "")
-                openContainer(next)
-            else
-                Workspaces.setActiveContainer("")
-        }
-        updateCounts()
+        ShellDeriveLogic.finalizeArchiveState(String(cid), function(row) {
+            if (row.id !== undefined) archivedModel.append(row)
+            const i = containerIndexOf(cid)
+            if (i >= 0) containersModel.remove(i)
+            return containersModel.count > 0 ? containersModel.get(0).id : ""
+        })
     }
 
     // ---- 项目软删除（侧栏项目头右键「移除项目…」）----

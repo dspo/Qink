@@ -213,6 +213,9 @@ public:
     Q_INVOKABLE void openContainerState(const QVariant &cid,
                                         const QJSValue &updateRowCallback) const;
 
+    Q_INVOKABLE void finalizeArchiveState(const QString &cid,
+                                          const QJSValue &removeRowCallback) const;
+
 private:
     QObject *engineSingleton(const char *name) const;
     QVariantMap surfaceSpec(const QString &kind) const;
