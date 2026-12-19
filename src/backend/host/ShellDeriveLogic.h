@@ -186,6 +186,14 @@ public:
     Q_INVOKABLE void reconcileHostToasts(const QVariant &channelSourceMap,
                                          const QJSValue &sheetHandles) const;
 
+    Q_INVOKABLE QVariantMap setSheetTitleState(const QJSValue &sheetHandles,
+                                               const QJSValue &sheetContainer,
+                                               const QVariant &layouts, const QString &id,
+                                               const QJSValue &title) const;
+    Q_INVOKABLE QVariantMap updateSheetParamsState(const QJSValue &sheetContainer,
+                                                   const QVariant &layouts, const QString &id,
+                                                   const QVariant &patch) const;
+
 private:
     QObject *engineSingleton(const char *name) const;
     QVariantMap surfaceSpec(const QString &kind) const;

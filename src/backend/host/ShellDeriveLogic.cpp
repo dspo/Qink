@@ -1821,3 +1821,42 @@ void ShellDeriveLogic::reconcileHostToasts(const QVariant &channelSourceMap,
     if (QObject *notifier = engineSingleton("HostNotifier"))
         QMetaObject::invokeMethod(notifier, "reconcile", Qt::DirectConnection);
 }
+
+QVariantMap ShellDeriveLogic::setSheetTitleState(const QJSValue &sheetHandles,
+                                                 const QJSValue &sheetContainer,
+                                                 const QVariant &layouts, const QString &id,
+                                                 const QJSValue &title) const {
+    QString clean;
+    const bool hasHandle = sheetHandles.isObject() && sheetHandles.property(id).isObject() &&
+                           !sheetHandles.property(id).isNull();
+    if (hasHandle) {
+        QJSValue handle = sheetHandles.property(id);
+        handle.setProperty(QStringLiteral("title"), title);
+        clean = handle.property(QStringLiteral("title")).toString();
+    } else {
+        clean = title.toString();
+    }
+    QString cid;
+    if (sheetContainer.isObject()) {
+        const QJSValue value = sheetContainer.property(id);
+        if (!value.isUndefined() && !value.isNull()) cid = value.toString();
+    }
+    if (cid.isEmpty())
+        return QVariantMap{{QStringLiteral("changed"), false},
+                           {QStringLiteral("layouts"), mapOf(layouts)}};
+    return setDescriptorTitle(layouts, cid, id, clean);
+}
+
+QVariantMap ShellDeriveLogic::updateSheetParamsState(const QJSValue &sheetContainer,
+                                                     const QVariant &layouts, const QString &id,
+                                                     const QVariant &patch) const {
+    QString cid;
+    if (sheetContainer.isObject()) {
+        const QJSValue value = sheetContainer.property(id);
+        if (!value.isUndefined() && !value.isNull()) cid = value.toString();
+    }
+    if (cid.isEmpty())
+        return QVariantMap{{QStringLiteral("changed"), false},
+                           {QStringLiteral("layouts"), mapOf(layouts)}};
+    return patchSheetParams(layouts, cid, id, patch);
+}

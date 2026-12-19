@@ -316,14 +316,8 @@ QtObject {
     // 描述符表，所以内存这一份要在这里自己跟上，两处不再各说各话。
     // 卫生（控制字符/截断）仍在 SheetHandle 写入口，这里取它处理后的现值
     function setSheetTitle(id, title) {
-        let h = sheetHandles[id]
-        if (h)
-            h.title = title
-        const clean = h ? h.title : String(title)
-        const cid = String(sheetContainer[id] || "")
-        if (cid === "")
-            return
-        const res = ShellDeriveLogic.setDescriptorTitle(layouts, cid, id, clean)
+        const res = ShellDeriveLogic.setSheetTitleState(sheetHandles, sheetContainer,
+                                                         layouts, String(id), title)
         if (res.changed)
             layouts = res.layouts
     }
@@ -331,10 +325,8 @@ QtObject {
     // body → 描述符的状态回写（浅合并）：web 的导航地址等。params 形状归各
     // kind 自释义；落盘跟随常规写点（标题上报/切容器/退出 flush）
     function updateSheetParams(id, patch) {
-        const cid = sheetContainer[id]
-        if (cid === undefined || cid === "")
-            return
-        const res = ShellDeriveLogic.patchSheetParams(layouts, String(cid), id, patch)
+        const res = ShellDeriveLogic.updateSheetParamsState(sheetContainer, layouts,
+                                                            String(id), patch)
         if (res.changed)
             layouts = res.layouts
     }
