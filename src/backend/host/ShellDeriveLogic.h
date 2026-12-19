@@ -8,6 +8,7 @@
 #include <QVariant>
 #include <QVariantList>
 #include <QVariantMap>
+#include <functional>
 
 class QQmlEngine;
 class QJSEngine;
@@ -31,11 +32,19 @@ public:
                                            const QVariant &activeLayout,
                                            const QVariant &parkedOrder, const QVariant &layouts,
                                            const QVariantList &openIds) const;
+    QVariantMap computeCountsWith(const QVariantList &containers, const QVariantList &projects,
+                                  const QString &activeContainerId, const QVariant &activeLayout,
+                                  const QVariant &layouts,
+                                  const std::function<QString(const QString &)> &titleFor) const;
     Q_INVOKABLE QVariantMap computeCounts(const QVariantList &containers,
                                           const QVariantList &projects,
                                           const QString &activeContainerId,
                                           const QVariant &activeLayout, const QVariant &layouts,
                                           const QJSValue &titleFor) const;
+    QVariantMap computeStatusCountsWith(
+        const QVariantList &containers, const QString &activeContainerId,
+        const QVariant &activeLayout, const QVariant &layouts,
+        const std::function<QVariantMap(const QString &)> &statusFor) const;
     Q_INVOKABLE QVariantMap computeStatusCounts(const QVariantList &containers,
                                                 const QString &activeContainerId,
                                                 const QVariant &activeLayout,
@@ -118,6 +127,12 @@ public:
                                             const QVariant &activeLayout,
                                             const QVariant &parkedOrder,
                                             const QVariant &layouts) const;
+    QVariantMap planStatusUpdateWith(const QVariantList &containers,
+                                     const QString &activeContainerId, const QVariant &activeLayout,
+                                     const QVariant &layouts,
+                                     const std::function<QVariantMap(const QString &)> &statusFor,
+                                     qreal now, const QVariant &activityTouchAt,
+                                     const QVariant &activityTouchStamp) const;
     Q_INVOKABLE QVariantMap planStatusUpdate(const QVariantList &containers,
                                              const QString &activeContainerId,
                                              const QVariant &activeLayout, const QVariant &layouts,
@@ -221,7 +236,7 @@ public:
 
     Q_INVOKABLE void createContainerWithPageState(const QVariant &projectId, const QString &kind,
                                                   const QString &sheetIdOverride,
-                                                  const QVariantList &projectRows,
+                                                  const QJSValue &projectsModel,
                                                   const QJSValue &newNid,
                                                   const QJSValue &appendRowCallback) const;
 
@@ -249,7 +264,14 @@ public:
     Q_INVOKABLE void unarchiveContainerState(const QString &cid, const QJSValue &archivedModel,
                                              const QJSValue &containersModel) const;
 
+    Q_INVOKABLE void updateCountsState(const QJSValue &containersModel,
+                                       const QJSValue &projectsModel,
+                                       const QJSValue &sheetHandles) const;
+    Q_INVOKABLE void updateStatusCountsState(const QJSValue &containersModel,
+                                             const QJSValue &sheetHandles) const;
+
 private:
+    QVariantList modelRows(const QJSValue &model) const;
     int hostToastIndexIn(const QJSValue &hostToasts, const QString &key) const;
     QObject *engineSingleton(const char *name) const;
     QVariantMap surfaceSpec(const QString &kind) const;

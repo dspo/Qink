@@ -144,11 +144,10 @@ QVariantMap ShellDeriveLogic::planOpenSheets(const QString &activeContainerId,
                        {QStringLiteral("append"), appendIds}};
 }
 
-QVariantMap ShellDeriveLogic::computeCounts(const QVariantList &containers,
-                                            const QVariantList &projects,
-                                            const QString &activeContainerId,
-                                            const QVariant &activeLayout, const QVariant &layouts,
-                                            const QJSValue &titleFor) const {
+QVariantMap ShellDeriveLogic::computeCountsWith(
+    const QVariantList &containers, const QVariantList &projects, const QString &activeContainerId,
+    const QVariant &activeLayout, const QVariant &layouts,
+    const std::function<QString(const QString &)> &titleFor) const {
     const QVariantMap active = mapOf(activeLayout);
     QVariantList containerOut;
     for (qsizetype i = 0; i < containers.size(); ++i) {
@@ -162,8 +161,9 @@ QVariantMap ShellDeriveLogic::computeCounts(const QVariantList &containers,
             if (node.value(QStringLiteral("type")).toString() == QLatin1String("tabs")) {
                 for (const QVariant &id : listOf(node.value(QStringLiteral("sheets")))) {
                     ++count;
-                    if (title.isEmpty() && titleFor.isCallable()) {
-                        title = titleFor.call(oneArg(m_engine, id.toString())).toString();
+                    if (title.isEmpty()) {
+                        const QString candidate = titleFor(id.toString());
+                        if (!candidate.isEmpty()) title = candidate;
                     }
                 }
                 return;
@@ -199,11 +199,22 @@ QVariantMap ShellDeriveLogic::computeCounts(const QVariantList &containers,
                        {QStringLiteral("projects"), projectOut}};
 }
 
-QVariantMap ShellDeriveLogic::computeStatusCounts(const QVariantList &containers,
-                                                  const QString &activeContainerId,
-                                                  const QVariant &activeLayout,
-                                                  const QVariant &layouts,
-                                                  const QJSValue &statusFor) const {
+QVariantMap ShellDeriveLogic::computeCounts(const QVariantList &containers,
+                                            const QVariantList &projects,
+                                            const QString &activeContainerId,
+                                            const QVariant &activeLayout, const QVariant &layouts,
+                                            const QJSValue &titleFor) const {
+    const auto titleForCpp = [this, &titleFor](const QString &id) -> QString {
+        if (!titleFor.isCallable()) return {};
+        return titleFor.call(oneArg(engine(), id)).toString();
+    };
+    return computeCountsWith(containers, projects, activeContainerId, activeLayout, layouts,
+                             titleForCpp);
+}
+
+QVariantMap ShellDeriveLogic::computeStatusCountsWith(
+    const QVariantList &containers, const QString &activeContainerId, const QVariant &activeLayout,
+    const QVariant &layouts, const std::function<QVariantMap(const QString &)> &statusFor) const {
     const QVariantMap active = mapOf(activeLayout);
     QVariantList rows;
     rows.reserve(containers.size());
@@ -221,9 +232,7 @@ QVariantMap ShellDeriveLogic::computeStatusCounts(const QVariantList &containers
             if (node.isEmpty()) return;
             if (node.value(QStringLiteral("type")).toString() == QLatin1String("tabs")) {
                 for (const QVariant &id : listOf(node.value(QStringLiteral("sheets")))) {
-                    if (!statusFor.isCallable()) continue;
-                    const QVariantMap h =
-                        statusFor.call(oneArg(m_engine, id.toString())).toVariant().toMap();
+                    const QVariantMap h = statusFor(id.toString());
                     if (truthy(h.value(QStringLiteral("failed"))))
                         ++error;
                     else if (truthy(h.value(QStringLiteral("waiting"))))
@@ -261,6 +270,19 @@ QVariantMap ShellDeriveLogic::computeStatusCounts(const QVariantList &containers
         });
     }
     return QVariantMap{{QStringLiteral("rows"), rows}};
+}
+
+QVariantMap ShellDeriveLogic::computeStatusCounts(const QVariantList &containers,
+                                                  const QString &activeContainerId,
+                                                  const QVariant &activeLayout,
+                                                  const QVariant &layouts,
+                                                  const QJSValue &statusFor) const {
+    const auto statusForCpp = [this, &statusFor](const QString &id) -> QVariantMap {
+        if (!statusFor.isCallable()) return {};
+        return statusFor.call(oneArg(engine(), id)).toVariant().toMap();
+    };
+    return computeStatusCountsWith(containers, activeContainerId, activeLayout, layouts,
+                                   statusForCpp);
 }
 
 bool ShellDeriveLogic::sheetShownInActiveCanvas(const QString &sheetId,
@@ -1721,14 +1743,12 @@ QVariantMap ShellDeriveLogic::removeHostToastAction(const QVariant &actions,
     return QVariantMap{{QStringLiteral("changed"), true}, {QStringLiteral("actions"), current}};
 }
 
-QVariantMap ShellDeriveLogic::planStatusUpdate(const QVariantList &containers,
-                                               const QString &activeContainerId,
-                                               const QVariant &activeLayout,
-                                               const QVariant &layouts, const QJSValue &statusFor,
-                                               qreal now, const QVariant &activityTouchAt,
-                                               const QVariant &activityTouchStamp) const {
+QVariantMap ShellDeriveLogic::planStatusUpdateWith(
+    const QVariantList &containers, const QString &activeContainerId, const QVariant &activeLayout,
+    const QVariant &layouts, const std::function<QVariantMap(const QString &)> &statusFor,
+    qreal now, const QVariant &activityTouchAt, const QVariant &activityTouchStamp) const {
     const QVariantMap status =
-        computeStatusCounts(containers, activeContainerId, activeLayout, layouts, statusFor);
+        computeStatusCountsWith(containers, activeContainerId, activeLayout, layouts, statusFor);
     const QVariantList rows = listOf(status.value(QStringLiteral("rows")));
     QVariantList updates;
     bool countsDirty = false;
@@ -1779,6 +1799,20 @@ QVariantMap ShellDeriveLogic::planStatusUpdate(const QVariantList &containers,
                        {QStringLiteral("touches"), touches},
                        {QStringLiteral("activityTouchAt"), nextTouchAt},
                        {QStringLiteral("activityTouchStamp"), nextTouchStamp}};
+}
+
+QVariantMap ShellDeriveLogic::planStatusUpdate(const QVariantList &containers,
+                                               const QString &activeContainerId,
+                                               const QVariant &activeLayout,
+                                               const QVariant &layouts, const QJSValue &statusFor,
+                                               qreal now, const QVariant &activityTouchAt,
+                                               const QVariant &activityTouchStamp) const {
+    const auto statusForCpp = [this, &statusFor](const QString &id) -> QVariantMap {
+        if (!statusFor.isCallable()) return {};
+        return statusFor.call(oneArg(engine(), id)).toVariant().toMap();
+    };
+    return planStatusUpdateWith(containers, activeContainerId, activeLayout, layouts, statusForCpp,
+                                now, activityTouchAt, activityTouchStamp);
 }
 
 void ShellDeriveLogic::reconcileHostToasts(const QVariant &channelSourceMap,
@@ -2294,7 +2328,7 @@ void ShellDeriveLogic::finalizeProjectRemovalState(const QVariant &req,
 
 void ShellDeriveLogic::createContainerWithPageState(const QVariant &projectId, const QString &kind,
                                                     const QString &sheetIdOverride,
-                                                    const QVariantList &projectRows,
+                                                    const QJSValue &projectsModel,
                                                     const QJSValue &newNid,
                                                     const QJSValue &appendRowCallback) const {
     QObject *shell = engineSingleton("ShellStore");
@@ -2302,7 +2336,7 @@ void ShellDeriveLogic::createContainerWithPageState(const QVariant &projectId, c
     QString pid = normalized(projectId).toString();
     if (pid == QLatin1String("__chats__")) pid.clear();
     QString cwd = QStringLiteral("~/.steer/__chat__");
-    for (const QVariant &rowValue : projectRows) {
+    for (const QVariant &rowValue : modelRows(projectsModel)) {
         const QVariantMap row = mapOf(rowValue);
         if (row.value(QStringLiteral("id")).toString() == pid)
             cwd = row.value(QStringLiteral("path")).toString();
@@ -2740,4 +2774,140 @@ void ShellDeriveLogic::unarchiveContainerState(const QString &cid, const QJSValu
     QMetaObject::invokeMethod(shell, "openContainer", Qt::DirectConnection,
                               Q_ARG(QVariant, QVariant(cid)));
     QMetaObject::invokeMethod(shell, "updateCounts", Qt::DirectConnection);
+}
+
+QVariantList ShellDeriveLogic::modelRows(const QJSValue &model) const {
+    QVariantList rows;
+    if (!model.isObject()) return rows;
+    const QJSValue countValue = model.property(QStringLiteral("count"));
+    const QJSValue get = model.property(QStringLiteral("get"));
+    if (!countValue.isNumber() || !get.isCallable()) return rows;
+    static const QStringList fields = {
+        QStringLiteral("id"),           QStringLiteral("name"),
+        QStringLiteral("projectId"),    QStringLiteral("path"),
+        QStringLiteral("title"),        QStringLiteral("cwd"),
+        QStringLiteral("updatedAt"),    QStringLiteral("sheetCount"),
+        QStringLiteral("panelsJson"),   QStringLiteral("layoutActive"),
+        QStringLiteral("runningCount"), QStringLiteral("waitingCount"),
+        QStringLiteral("unreadCount"),  QStringLiteral("errorCount"),
+        QStringLiteral("lastActiveAt"), QStringLiteral("deleted"),
+        QStringLiteral("branch")};
+    for (int i = 0; i < countValue.toInt(); ++i) {
+        const QJSValue row = get.callWithInstance(model, QJSValueList{QJSValue(i)});
+        QVariantMap map;
+        for (const QString &field : fields) {
+            const QJSValue value = row.property(field);
+            if (!value.isUndefined()) map.insert(field, value.toVariant());
+        }
+        rows.append(map);
+    }
+    return rows;
+}
+
+void ShellDeriveLogic::updateCountsState(const QJSValue &containersModel,
+                                         const QJSValue &projectsModel,
+                                         const QJSValue &sheetHandles) const {
+    QObject *shell = engineSingleton("ShellStore");
+    QJSEngine *eng = engine();
+    if (!shell || !eng) return;
+    const QVariantList containers = modelRows(containersModel);
+    const QVariantList projects = modelRows(projectsModel);
+    const auto titleFor = [&sheetHandles](const QString &id) -> QString {
+        if (!sheetHandles.isObject()) return {};
+        const QJSValue handle = sheetHandles.property(id);
+        if (handle.isUndefined() || handle.isNull() || (!handle.isObject() && !handle.toBool()))
+            return {};
+        return handle.property(QStringLiteral("title")).toString();
+    };
+    const QVariantMap result =
+        computeCountsWith(containers, projects, shell->property("activeContainerId").toString(),
+                          shell->property("layout"), shell->property("layouts"), titleFor);
+    const QJSValue containerSet = containersModel.property(QStringLiteral("setProperty"));
+    if (containerSet.isCallable()) {
+        for (const QVariant &entry : listOf(result.value(QStringLiteral("containers")))) {
+            const QVariantMap row = mapOf(entry);
+            const QJSValue index(row.value(QStringLiteral("index")).toInt());
+            containerSet.callWithInstance(
+                containersModel,
+                QJSValueList{index, QJSValue(QStringLiteral("sheetCount")),
+                             QJSValue(row.value(QStringLiteral("sheetCount")).toInt())});
+            containerSet.callWithInstance(
+                containersModel,
+                QJSValueList{index, QJSValue(QStringLiteral("title")),
+                             QJSValue(row.value(QStringLiteral("title")).toString())});
+        }
+    }
+    const QJSValue projectSet = projectsModel.property(QStringLiteral("setProperty"));
+    if (projectSet.isCallable()) {
+        for (const QVariant &entry : listOf(result.value(QStringLiteral("projects")))) {
+            const QVariantMap row = mapOf(entry);
+            projectSet.callWithInstance(
+                projectsModel, QJSValueList{QJSValue(row.value(QStringLiteral("index")).toInt()),
+                                            QJSValue(QStringLiteral("count")),
+                                            QJSValue(row.value(QStringLiteral("count")).toInt())});
+        }
+    }
+    shell->setProperty("dataVersion", shell->property("dataVersion").toInt() + 1);
+    QMetaObject::invokeMethod(shell, "syncOpenSheets", Qt::DirectConnection);
+    QMetaObject::invokeMethod(shell, "schedulePersist", Qt::DirectConnection);
+    QMetaObject::invokeMethod(shell, "updateStatusCounts", Qt::DirectConnection);
+}
+
+void ShellDeriveLogic::updateStatusCountsState(const QJSValue &containersModel,
+                                               const QJSValue &sheetHandles) const {
+    QObject *shell = engineSingleton("ShellStore");
+    QJSEngine *eng = engine();
+    if (!shell || !eng) return;
+    const QVariantList containers = modelRows(containersModel);
+    const auto statusFor = [&sheetHandles](const QString &id) -> QVariantMap {
+        QVariantMap status;
+        if (!sheetHandles.isObject()) return status;
+        const QJSValue handle = sheetHandles.property(id);
+        if (handle.isUndefined() || handle.isNull() || (!handle.isObject() && !handle.toBool()))
+            return status;
+        for (const QString &field :
+             {QStringLiteral("failed"), QStringLiteral("waiting"), QStringLiteral("busy"),
+              QStringLiteral("unread"), QStringLiteral("lastActiveAt")}) {
+            status.insert(field, handle.property(field).toVariant());
+        }
+        return status;
+    };
+    const QVariantMap result = planStatusUpdateWith(
+        containers, shell->property("activeContainerId").toString(), shell->property("layout"),
+        shell->property("layouts"), statusFor,
+        static_cast<qreal>(QDateTime::currentMSecsSinceEpoch()), shell->property("activityTouchAt"),
+        shell->property("activityTouchStamp"));
+    const QJSValue containerSet = containersModel.property(QStringLiteral("setProperty"));
+    if (containerSet.isCallable()) {
+        for (const QVariant &entry : listOf(result.value(QStringLiteral("updates")))) {
+            const QVariantMap update = mapOf(entry);
+            containerSet.callWithInstance(
+                containersModel,
+                QJSValueList{QJSValue(update.value(QStringLiteral("index")).toInt()),
+                             QJSValue(update.value(QStringLiteral("field")).toString()),
+                             eng->toScriptValue(update.value(QStringLiteral("value")))});
+        }
+    }
+    const QVariantList touches = listOf(result.value(QStringLiteral("touches")));
+    if (!touches.isEmpty()) {
+        shell->setProperty("activityTouchAt", result.value(QStringLiteral("activityTouchAt")));
+        shell->setProperty("activityTouchStamp",
+                           result.value(QStringLiteral("activityTouchStamp")));
+        if (QObject *workspaces = engineSingleton("Workspaces")) {
+            for (const QVariant &cid : touches)
+                QMetaObject::invokeMethod(workspaces, "touchActivity", Qt::DirectConnection,
+                                          Q_ARG(QString, cid.toString()));
+        }
+    }
+    if (truthy(result.value(QStringLiteral("countsDirty"))))
+        shell->setProperty("statusVersion", shell->property("statusVersion").toInt() + 1);
+    if (truthy(result.value(QStringLiteral("activityChanged")))) {
+        const qreal now = static_cast<qreal>(QDateTime::currentMSecsSinceEpoch());
+        if (now - shell->property("activityVersionAt").toDouble() >= 30000.0) {
+            shell->setProperty("activityVersionAt", now);
+            shell->setProperty("activityVersion", shell->property("activityVersion").toInt() + 1);
+        }
+    }
+    QMetaObject::invokeMethod(shell, "reconcileHostToasts", Qt::DirectConnection);
+    QMetaObject::invokeMethod(shell, "updateAttentionBadge", Qt::DirectConnection);
 }

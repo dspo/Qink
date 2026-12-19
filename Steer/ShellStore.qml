@@ -511,39 +511,8 @@ QtObject {
     }
 
     // ---- 计数与标题派生 ----
-    function containerRows() {
-        const out = []
-        for (let i = 0; i < containersModel.count; i++) {
-            const c = containersModel.get(i)
-            out.push({ id: c.id, name: c.name, projectId: c.projectId, runningCount: c.runningCount,
-                waitingCount: c.waitingCount, unreadCount: c.unreadCount, errorCount: c.errorCount,
-                lastActiveAt: c.lastActiveAt })
-        }
-        return out
-    }
-
-    function projectRows() {
-        const out = []
-        for (let i = 0; i < projectsModel.count; i++) {
-            const p = projectsModel.get(i)
-            out.push({ id: p.id, path: p.path, deleted: p.deleted === true })
-        }
-        return out
-    }
-
     function updateCounts() {
-        const rows = containerRows(), prows = projectRows()
-        const result = ShellDeriveLogic.computeCounts(rows, prows, activeContainerId, layout, layouts,
-            function(id) { return handleFor(id).title })
-        for (const u of result.containers) {
-            containersModel.setProperty(u.index, "sheetCount", u.sheetCount)
-            containersModel.setProperty(u.index, "title", u.title)
-        }
-        for (const u of result.projects) projectsModel.setProperty(u.index, "count", u.count)
-        dataVersion++
-        syncOpenSheets()
-        schedulePersist()
-        updateStatusCounts()
+        ShellDeriveLogic.updateCountsState(containersModel, projectsModel, sheetHandles)
     }
 
     property int dataVersion: 0
@@ -564,31 +533,7 @@ QtObject {
     property var activityTouchStamp: ({})  // cid → 上次写盘覆盖的 lastActiveAt
 
     function updateStatusCounts() {
-        const result = ShellDeriveLogic.planStatusUpdate(containerRows(), activeContainerId,
-            layout, layouts, function(id) {
-                const h = handleFor(id)
-                return { failed: h.failed, waiting: h.waiting, busy: h.busy, unread: h.unread,
-                         lastActiveAt: h.lastActiveAt }
-            }, Date.now(), activityTouchAt, activityTouchStamp)
-        for (const u of result.updates)
-            containersModel.setProperty(u.index, u.field, u.value)
-        if (result.touches.length > 0) {
-            activityTouchAt = result.activityTouchAt
-            activityTouchStamp = result.activityTouchStamp
-            for (const cid of result.touches)
-                Workspaces.touchActivity(cid)
-        }
-        if (result.countsDirty)
-            statusVersion++
-        if (result.activityChanged) {
-            const now = Date.now()
-            if (now - activityVersionAt >= 30000) {
-                activityVersionAt = now
-                activityVersion++
-            }
-        }
-        reconcileHostToasts()
-        updateAttentionBadge()
+        ShellDeriveLogic.updateStatusCountsState(containersModel, sheetHandles)
     }
 
     // ---- 宿主级 toast（issues-1207 issue_7）----
@@ -986,7 +931,7 @@ QtObject {
     // 落 registry 时回归「membership 缺席即聊天」的约定
     function createContainerWithPage(projectId, kind, sheetIdOverride) {
         ShellDeriveLogic.createContainerWithPageState(projectId, String(kind),
-            String(sheetIdOverride || ""), projectRows(),
+            String(sheetIdOverride || ""), projectsModel,
             function() { return newNid() }, function(row) { containersModel.append(row) })
     }
 
