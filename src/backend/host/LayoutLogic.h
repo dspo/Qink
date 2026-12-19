@@ -33,6 +33,10 @@ public:
                                                 const QString &zoom, const QJSValue &descriptorFor,
                                                 const QJSValue &synthesizeFor,
                                                 const QJSValue &sheetTitleFor) const;
+    QVariantMap adoptLayoutWith(
+        const QVariant &payload, const std::function<QString()> &nextNid,
+        const std::function<QVariantMap(const QVariantMap &, const QString &)> &normalizeFor,
+        const std::function<QVariantMap(const QString &)> &synthesizeFor) const;
     Q_INVOKABLE QVariantMap adoptLayout(const QVariant &payload, const QJSValue &newNid,
                                         const QJSValue &normalizeFor,
                                         const QJSValue &synthesizeFor) const;

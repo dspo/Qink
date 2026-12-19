@@ -168,16 +168,13 @@ QVariantMap LayoutLogic::buildPersistPayload(const QVariant &rootTree, const QVa
                                    sheetTitleForCpp);
 }
 
-QVariantMap LayoutLogic::adoptLayout(const QVariant &payload, const QJSValue &newNid,
-                                     const QJSValue &normalizeFor,
-                                     const QJSValue &synthesizeFor) const {
+QVariantMap LayoutLogic::adoptLayoutWith(
+    const QVariant &payload, const std::function<QString()> &makeNid,
+    const std::function<QVariantMap(const QVariantMap &, const QString &)> &normalizeFor,
+    const std::function<QVariantMap(const QString &)> &synthesizeFor) const {
     const QVariantMap payloadMap = mapOf(payload);
     const QVariantMap srcSheets = mapOf(payloadMap.value(QStringLiteral("sheets")));
-    QJSEngine *eng = engine();
-    if (!eng) return {};
-    const auto nextNid = [&newNid]() -> QString {
-        return newNid.isCallable() ? newNid.call().toString() : QString();
-    };
+    const auto nextNid = [&makeNid]() -> QString { return makeNid ? makeNid() : QString(); };
     const auto asArray = [](const QVariant &value) -> QVariantList {
         const QVariant norm = normalized(value);
         if (!norm.isValid() || norm.isNull() || norm.metaType().id() == QMetaType::QString)
@@ -185,16 +182,12 @@ QVariantMap LayoutLogic::adoptLayout(const QVariant &payload, const QJSValue &ne
         if (norm.metaType().id() == QMetaType::QVariantList) return norm.toList();
         return {};
     };
-    const auto normalizeDesc = [&normalizeFor, eng](const QVariantMap &d,
-                                                    const QString &id) -> QVariantMap {
-        if (!normalizeFor.isCallable()) return d;
-        const QJSValue result =
-            normalizeFor.call(QJSValueList{eng->toScriptValue(QVariant(d)), QJSValue(id)});
-        return result.toVariant().toMap();
+    const auto normalizeDesc = [&normalizeFor](const QVariantMap &d,
+                                               const QString &id) -> QVariantMap {
+        return normalizeFor ? normalizeFor(d, id) : d;
     };
     const auto synthesizeDesc = [&synthesizeFor](const QString &id) -> QVariantMap {
-        if (!synthesizeFor.isCallable()) return {};
-        return synthesizeFor.call(QJSValueList{QJSValue(id)}).toVariant().toMap();
+        return synthesizeFor ? synthesizeFor(id) : QVariantMap{};
     };
     QHash<QString, QString> nidMap;
     QVariantMap outSheets;
@@ -251,4 +244,26 @@ QVariantMap LayoutLogic::adoptLayout(const QVariant &payload, const QJSValue &ne
                        {QStringLiteral("zoom"), mappedZoom},
                        {QStringLiteral("active"), active},
                        {QStringLiteral("sheets"), outSheets}};
+}
+
+QVariantMap LayoutLogic::adoptLayout(const QVariant &payload, const QJSValue &newNid,
+                                     const QJSValue &normalizeFor,
+                                     const QJSValue &synthesizeFor) const {
+    QJSEngine *eng = engine();
+    if (!eng) return {};
+    const auto makeNidCpp = [&newNid]() -> QString {
+        return newNid.isCallable() ? newNid.call().toString() : QString();
+    };
+    const auto normalizeCpp = [&normalizeFor, eng](const QVariantMap &d,
+                                                   const QString &id) -> QVariantMap {
+        if (!normalizeFor.isCallable()) return d;
+        const QJSValue result =
+            normalizeFor.call(QJSValueList{eng->toScriptValue(QVariant(d)), QJSValue(id)});
+        return result.toVariant().toMap();
+    };
+    const auto synthesizeCpp = [&synthesizeFor](const QString &id) -> QVariantMap {
+        if (!synthesizeFor.isCallable()) return {};
+        return synthesizeFor.call(QJSValueList{QJSValue(id)}).toVariant().toMap();
+    };
+    return adoptLayoutWith(payload, makeNidCpp, normalizeCpp, synthesizeCpp);
 }

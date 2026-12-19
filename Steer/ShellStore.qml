@@ -350,18 +350,7 @@ QtObject {
     // active/zoom 按旧→新映射跟着走；描述符缺的 sheet 当场合成兜底；
     // 手改/外部工具写出的畸形节点按空节点处理（返回 null），装载不崩
     function adoptLayout(cid, payload) {
-        const res = LayoutLogic.adoptLayout(payload,
-            function() { return newNid() },
-            function(d, id) { return ShellDeriveLogic.normalizeDescriptor(d, id) },
-            function(id) { return ShellDeriveLogic.synthesizeDescriptor(id, "") })
-        const applied = ShellDeriveLogic.applyAdoptedLayout(cid, layouts, activeMap, res)
-        layout = applied.hasLayout ? applied.layout : null
-        zoomedNid = applied.zoom
-        activeMap = applied.activeMap
-        layouts = applied.layouts
-        activeNodeNid = ""
-        syncActiveNodeNid()
-        registerSheets(cid)
+        ShellDeriveLogic.adoptLayoutState(String(cid), payload)
     }
 
     // 活动节点兜底：根的第一个 tabs 节点
@@ -756,19 +745,11 @@ QtObject {
     }
 
     function closeOtherTabs(nid, idx) {
-        let node = nodeByNid(nid)
-        if (!node || idx < 0 || idx >= node.sheets.length)
+        const plan = ShellDeriveLogic.closeOtherTabsPlan(layout, String(nid), idx)
+        if (!plan.found)
             return
-        let keep = node.sheets[idx]
-        let removed = node.sheets.filter(function(s) { return s !== keep })
-        drain.start(removed, "close", qsTr("关闭其他页签？"), function() {
-            const found = ShellDeriveLogic.locateSheetTab(layout, keep)
-            if (!found.found)
-                return
-            layout = ShellDeriveLogic.retainTabOnly(layout, found.nid, keep)
-            setActive(found.nid, 0)
-            updateCounts()
-            flushPersist()
+        drain.start(plan.removed, "close", qsTr("关闭其他页签？"), function() {
+            ShellDeriveLogic.closeOtherTabsCommit(plan.keep)
         })
     }
 

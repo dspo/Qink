@@ -3078,3 +3078,70 @@ void ShellDeriveLogic::performDropState(const QString &fromNid, int fromIdx, con
     QMetaObject::invokeMethod(shell, "updateCounts", Qt::DirectConnection);
     QMetaObject::invokeMethod(shell, "flushPersist", Qt::DirectConnection);
 }
+
+void ShellDeriveLogic::adoptLayoutState(const QString &cid, const QVariant &payload) const {
+    QObject *shell = engineSingleton("ShellStore");
+    LayoutLogic *layoutLogic = qobject_cast<LayoutLogic *>(engineSingleton("LayoutLogic"));
+    if (!shell || !layoutLogic) return;
+    const auto makeNidCpp = [shell]() -> QString {
+        QVariant result;
+        if (QMetaObject::invokeMethod(shell, "newNid", Qt::DirectConnection,
+                                      Q_RETURN_ARG(QVariant, result)))
+            return result.toString();
+        return {};
+    };
+    const auto normalizeCpp = [this](const QVariantMap &descriptor, const QString &id) {
+        return normalizeDescriptor(QVariant(descriptor), id);
+    };
+    const auto synthesizeCpp = [this](const QString &id) {
+        return synthesizeDescriptor(id, QString());
+    };
+    const QVariantMap result =
+        layoutLogic->adoptLayoutWith(payload, makeNidCpp, normalizeCpp, synthesizeCpp);
+    const QVariantMap applied =
+        applyAdoptedLayout(cid, shell->property("layouts"), shell->property("activeMap"), result);
+    if (truthy(applied.value(QStringLiteral("hasLayout"))))
+        shell->setProperty("layout", applied.value(QStringLiteral("layout")));
+    else
+        shell->setProperty("layout", QVariant::fromValue(QJSValue(QJSValue::NullValue)));
+    shell->setProperty("zoomedNid", applied.value(QStringLiteral("zoom")));
+    shell->setProperty("activeMap", applied.value(QStringLiteral("activeMap")));
+    shell->setProperty("layouts", applied.value(QStringLiteral("layouts")));
+    shell->setProperty("activeNodeNid", QString());
+    QMetaObject::invokeMethod(shell, "syncActiveNodeNid", Qt::DirectConnection);
+    QMetaObject::invokeMethod(shell, "registerSheets", Qt::DirectConnection,
+                              Q_ARG(QVariant, QVariant(cid)));
+}
+
+QVariantMap ShellDeriveLogic::closeOtherTabsPlan(const QVariant &layout, const QString &nid,
+                                                 int idx) const {
+    const QVariantMap found = locateNode(layout, nid);
+    if (!truthy(found.value(QStringLiteral("found"))))
+        return QVariantMap{{QStringLiteral("found"), false}};
+    const QVariantMap node = mapOf(found.value(QStringLiteral("node")));
+    const QVariantList sheets = listOf(node.value(QStringLiteral("sheets")));
+    if (idx < 0 || idx >= sheets.size()) return QVariantMap{{QStringLiteral("found"), false}};
+    const QString keep = sheets.at(idx).toString();
+    QVariantList removed;
+    for (const QVariant &sheet : sheets) {
+        if (sheet.toString() != keep) removed.append(sheet.toString());
+    }
+    return QVariantMap{{QStringLiteral("found"), true},
+                       {QStringLiteral("keep"), keep},
+                       {QStringLiteral("removed"), removed}};
+}
+
+void ShellDeriveLogic::closeOtherTabsCommit(const QString &keep) const {
+    QObject *shell = engineSingleton("ShellStore");
+    if (!shell) return;
+    const QVariantMap found = locateSheetTab(shell->property("layout"), keep);
+    if (!truthy(found.value(QStringLiteral("found")))) return;
+    shell->setProperty("layout",
+                       retainTabOnly(shell->property("layout"),
+                                     found.value(QStringLiteral("nid")).toString(), keep));
+    QMetaObject::invokeMethod(shell, "setActive", Qt::DirectConnection,
+                              Q_ARG(QVariant, found.value(QStringLiteral("nid"))),
+                              Q_ARG(QVariant, QVariant(0)));
+    QMetaObject::invokeMethod(shell, "updateCounts", Qt::DirectConnection);
+    QMetaObject::invokeMethod(shell, "flushPersist", Qt::DirectConnection);
+}

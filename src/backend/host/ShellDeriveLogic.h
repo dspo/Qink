@@ -281,6 +281,11 @@ public:
     Q_INVOKABLE void performDropState(const QString &fromNid, int fromIdx, const QVariant &spec,
                                       const QJSValue &newNid) const;
 
+    Q_INVOKABLE void adoptLayoutState(const QString &cid, const QVariant &payload) const;
+    Q_INVOKABLE QVariantMap closeOtherTabsPlan(const QVariant &layout, const QString &nid,
+                                               int idx) const;
+    Q_INVOKABLE void closeOtherTabsCommit(const QString &keep) const;
+
 private:
     QVariantList modelRows(const QJSValue &model) const;
     int hostToastIndexIn(const QJSValue &hostToasts, const QString &key) const;
