@@ -2415,3 +2415,31 @@ void ShellDeriveLogic::persistContainerState(const QVariant &cid, const QJSValue
         QMetaObject::invokeMethod(workspaces, "saveContainerLayout", Qt::DirectConnection,
                                   Q_ARG(QString, cidText), Q_ARG(QVariantMap, payload));
 }
+
+QString ShellDeriveLogic::focusSheetState(const QString &sheetId, const QJSValue &sheetHandles,
+                                          const QJSValue &sheetContainer) const {
+    QObject *shell = engineSingleton("ShellStore");
+    if (!shell || !sheetHandles.isObject()) return {};
+    const QJSValue handle = sheetHandles.property(sheetId);
+    if (handle.isUndefined() || handle.isNull() || (!handle.isObject() && !handle.toBool()))
+        return {};
+    QString ownCid;
+    if (sheetContainer.isObject()) {
+        const QJSValue value = sheetContainer.property(sheetId);
+        if (!value.isUndefined() && !value.isNull() && value.toBool()) ownCid = value.toString();
+    }
+    if (!ownCid.isEmpty() && ownCid != shell->property("activeContainerId").toString())
+        QMetaObject::invokeMethod(shell, "openContainer", Qt::DirectConnection,
+                                  Q_ARG(QVariant, QVariant(ownCid)));
+    const QVariantMap tab = locateSheetTab(shell->property("layout"), sheetId);
+    if (!truthy(tab.value(QStringLiteral("found")))) return {};
+    const QString tabNid = tab.value(QStringLiteral("nid")).toString();
+    const QString zoomed = shell->property("zoomedNid").toString();
+    if (!zoomed.isEmpty() && zoomed != tabNid) shell->setProperty("zoomedNid", QString());
+    QMetaObject::invokeMethod(shell, "setActive", Qt::DirectConnection,
+                              Q_ARG(QVariant, QVariant(tabNid)),
+                              Q_ARG(QVariant, tab.value(QStringLiteral("index"))));
+    QMetaObject::invokeMethod(shell, "updateCounts", Qt::DirectConnection);
+    QMetaObject::invokeMethod(shell, "flushPersist", Qt::DirectConnection);
+    return sheetId;
+}

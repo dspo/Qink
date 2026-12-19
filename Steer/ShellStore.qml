@@ -856,21 +856,7 @@ QtObject {
     // 聚焦一个已存在的 sheet 页签：开其所属容器 + 活页签 + 退出占屏缩放；
     // 查不到归属就返回 ""，不猜不新建
     function focusSheet(sheetId) {
-        if (!sheetHandles[sheetId])
-            return ""
-        const ownCid = String(sheetContainer[sheetId] || "")
-        if (ownCid !== "" && ownCid !== activeContainerId)
-            openContainer(ownCid)
-        const tab = ShellDeriveLogic.locateSheetTab(layout, sheetId)
-        if (!tab.found)
-            return ""
-        // 被别的组缩放占屏时先退缩放，否则目标页签活而不可见
-        if (zoomedNid !== "" && zoomedNid !== tab.nid)
-            zoomedNid = ""
-        setActive(tab.nid, tab.index)
-        updateCounts()
-        flushPersist()   // 聚焦是明确意图：照 openSubsessionSheet 的落盘纪律
-        return sheetId
+        return ShellDeriveLogic.focusSheetState(String(sheetId), sheetHandles, sheetContainer)
     }
 
     // 聚焦一个待答会话的页签（旧入口，保留给自检与既有调用）：落定后请求跳到

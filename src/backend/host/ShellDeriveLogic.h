@@ -228,6 +228,9 @@ public:
     Q_INVOKABLE void persistContainerState(const QVariant &cid, const QJSValue &sheetHandles,
                                            const QJSValue &sheetContainer) const;
 
+    Q_INVOKABLE QString focusSheetState(const QString &sheetId, const QJSValue &sheetHandles,
+                                        const QJSValue &sheetContainer) const;
+
 private:
     QObject *engineSingleton(const char *name) const;
     QVariantMap surfaceSpec(const QString &kind) const;
