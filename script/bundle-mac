@@ -38,3 +38,11 @@ for f in "$out/Steer.app/Contents/Resources/licenses/quickmirror-LICENSE" \
         exit 1
     fi
 done
+# QuickIdea 外部 sidecar 随包（运行时只认 Contents/Resources/quickidea/）：二进制可执行 +
+# 主许可文本在场（LICENSE/LICENSE-APACHE，Apache-2.0 随附义务同上；NOTICE 等其余许可
+# 文本的清单完整性由 build-sidecar.sh 的 .licenses-pin 保证）。
+qi="$out/Steer.app/Contents/Resources/quickidea"
+if [ ! -x "$qi/openidea-server" ] || { [ ! -f "$qi/licenses/LICENSE" ] && [ ! -f "$qi/licenses/LICENSE-APACHE" ]; }; then
+    printf 'bundle-mac: QuickIdea sidecar or its license missing from bundle: %s\n' "$qi" >&2
+    exit 1
+fi

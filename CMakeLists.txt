@@ -1363,8 +1363,9 @@ set_target_properties(Steer PROPERTIES
 )
 
 # ---- QuickIdea 外部 sidecar：显式 opt-in 构建目标（不阻断 Steer 默认构建）----
-# 外部依赖（不随仓、不随包），默认 OFF：不挂入默认构建/Steer 链接，脚本失败只让
-# QuickIdea Sheet 显示不可用。需要随构建产出时显式 `make quickidea-sidecar` /
+# 外部依赖（不随仓；打包产物由 script/bundle-mac 管线调用同一脚本确保就位并打入
+# Contents/Resources/quickidea/），默认 OFF：不挂入默认构建/Steer 链接，脚本失败只让
+# 开发构建的 QuickIdea Sheet 显示不可用。需要随构建产出时显式 `make quickidea-sidecar` /
 # `cmake --build build --target quickidea-sidecar`，或配置
 # -DSTEER_BUILD_QUICKIDEA_SIDECAR=ON 让 Steer 依赖该目标；CI 用单独显式步骤构建。
 # 仅 macOS arm64 在验收范围内；其他平台盲写编译并由 Sheet 给出不可用提示。

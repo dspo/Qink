@@ -84,6 +84,26 @@ function resolveVcpkgRoot(root: string, r: Renderer): string {
   return sibling;
 }
 
+/**
+ * QuickIdea 外部 sidecar 的分发目录（`third_party/openidea-server/<os>-<arch>/`；平台命名
+ * 由脚本单源给出——`--print-dist-dir` 只打印路径，不构建、不联网）。构建源没有该脚本
+ * （早于 QuickIdea 的旧 tag）→ null：组件不在场，不构建也不进包。
+ */
+async function quickIdeaSidecarDist(root: string): Promise<string | null> {
+  const script = `${root}/script/quickidea/build-sidecar.sh`;
+  if (!existsSync(script)) return null;
+  const proc = await $`sh ${script} --print-dist-dir`.nothrow().quiet();
+  if (proc.exitCode !== 0) {
+    throw new Error(
+      `${script} --print-dist-dir failed (exit ${proc.exitCode}): this source tree's sidecar script `
+      + "predates bundling support (license staging); package it with the pipeline shipped in that tree",
+    );
+  }
+  const dist = proc.stdout.toString().trim();
+  if (!dist.startsWith("/")) throw new Error(`${script} --print-dist-dir did not print an absolute path: '${dist}'`);
+  return dist;
+}
+
 export async function pipeline(ctx: Ctx): Promise<{ result: string; dmg: string }> {
   const { cfg, r, runner, src } = ctx;
   // 正式打包必须显式提供非 dev 夹具更新公钥；缺失/仍是夹具公钥在构建前 fail-fast。
@@ -91,7 +111,8 @@ export async function pipeline(ctx: Ctx): Promise<{ result: string; dmg: string 
   // 源码侧操作（依赖安装/构建/sidecar）一律锚定构建源；tag 模式下是临时
   // worktree，产物（cfg.app/dmg）与日志（cfg.logDir）仍在调用方工作区。
   const root = src.root;
-  // sidecars 在 Deploy 阶段 placeSidecar 后填入；之前的步骤（WebEngine helper 修复）不看它
+  // sidecars（bundle 内独立可执行文件的绝对路径）在 Deploy 阶段放置后填入；之前的步骤
+  //（WebEngine helper 修复）不看它
   const paths: macho.MachoPaths = { app: cfg.app, macos: cfg.macos, helpers: cfg.helpers, sidecars: [] };
 
   // ---- [1/6] 预检 --------------------------------------------------------
@@ -200,6 +221,19 @@ export async function pipeline(ctx: Ctx): Promise<{ result: string; dmg: string 
       ? `bundled sidecars declared: ${sidecarDecls.map((d) => `${d.appId} (${d.distDir}/${d.binary})`).join(", ")}`
       : "no bundled sidecar declared (all sidecar runtimes are devOnly or none exist)",
   });
+  // QuickIdea 外部 sidecar（openidea-server）：同属「随包 sidecar 出包前必须就位」，但它是
+  // third_party 的外部依赖而非 bun 产物——由其入口脚本按源码 pin / CHECKSUMS 校验本机
+  // 缓存、缺失才 cargo 构建，并保证分发目录完整（二进制 + licenses/）。缺 cargo、pin
+  // 不符、缺许可文本都由脚本报错，同样拒绝出包。构建源早于 QuickIdea 的旧 tag 没有该
+  // 脚本：按「组件不在场」跳过（与 Deploy 阶段的许可裁决同理），随之不进包。
+  const quickideaDist = await quickIdeaSidecarDist(root);
+  if (quickideaDist) {
+    await runner.run(
+      "sh: QuickIdea external sidecar (openidea-server; cached by source pin / CHECKSUMS, else cargo)",
+      ["sh", `${root}/script/quickidea/build-sidecar.sh`],
+      { cwd: root },
+    );
+  }
   await runner.run("vite build: pi-app", ["cmake", "--build", cfg.buildDir, "--target", "pi-app-build"]);
   await runner.run("vite build: codespace-app", ["cmake", "--build", cfg.buildDir, "--target", "codespace-build"]);
   await runner.run("esbuild: thinkingjs business (business/*.js)", ["cmake", "--build", cfg.buildDir, "--target", "business-build"]);
@@ -232,15 +266,30 @@ export async function pipeline(ctx: Ctx): Promise<{ result: string; dmg: string 
     "sidecar: install into Contents/Helpers",
     "place_sidecar",
     async (out) => {
-      paths.sidecars = await macho.placeSidecar(root, cfg.helpers, manifestText, out);
+      paths.sidecars = (await macho.placeSidecar(root, cfg.helpers, manifestText, out))
+        .map((binary) => `${cfg.helpers}/${binary}`);
       // 自动更新 helper 由 CMake POST_BUILD 放进构建 bundle 的 Contents/Helpers，
       // 随 ditto 进产物；登记进 sidecars 让审计枚举并逐个 ad-hoc 签名。
       if (existsSync(`${cfg.helpers}/SteerUpdater`)) {
-        paths.sidecars.push("SteerUpdater");
+        paths.sidecars.push(`${cfg.helpers}/SteerUpdater`);
         out("update helper present in Contents/Helpers: SteerUpdater");
       }
     },
   );
+  // QuickIdea 外部 sidecar：分发目录整体进 Contents/Resources/quickidea/（运行时唯一认可的
+  // 打包放置位）；与 Helpers 的 sidecar 一样登记进 sidecars，交审计枚举与签名逐个处理
+  if (quickideaDist) {
+    await runner.runFn(
+      "QuickIdea sidecar: install into Contents/Resources/quickidea",
+      "place_quickidea_sidecar",
+      (out) => {
+        paths.sidecars.push(macho.placeExternalSidecar(
+          { dist: quickideaDist, dest: `${cfg.app}/Contents/Resources/quickidea`, binary: "openidea-server" },
+          out,
+        ));
+      },
+    );
+  }
   // 许可随包（Apache-2.0/MIT 随附义务）：按构建源实际在场的组件强制——旧 tag 树
   // 可能尚无 Resources/licenses  bundling 段，或组件本身晚于该 tag 引入（如
   // v0.1.1 无 QuickMirror，无 Apache-2.0 义务）。必须在签名前补齐（Resources 进

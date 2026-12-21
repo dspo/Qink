@@ -48,7 +48,8 @@ tests/quickidea/fake_server.py             假 sidecar 测试夹具
   `RpcError { code, kind, message, data }`。
 - sidecar 路径解析：`STEER_QUICKIDEA_SIDECAR` / `QUICKIDEA_SIDECAR` /
   `QUICKIDEA_OPENIDEA_SERVER` → 打包放置位
-  `Contents/Resources/quickidea/openidea-server`（不随仓内嵌）→ 仅开发构建回退源码树
+  `Contents/Resources/quickidea/openidea-server`（不随仓内嵌；`script/bundle-mac` 随包
+  放入）→ 仅开发构建回退源码树
   `third_party/openidea-server/<os>-<arch>/` 与当前工作目录开发树；打包构建禁止
   cwd/任意目录回退。sidecar home 默认
   `${STEER_STATE_ROOT:-~/.steer}/quickidea/openidea-server-home`
@@ -138,7 +139,7 @@ tests/quickidea/fake_server.py             假 sidecar 测试夹具
 
 - QuickIdea 子应用（C++ 后端/QML）以 `openidea-server` 为外部后端依赖
   （OpenIDEA 0.1.36，commit `2760c91b…`，sha256 见
-  `third_party/openidea-server/CHECKSUMS`），仓库不提交二进制/许可、不随包内嵌。
+  `third_party/openidea-server/CHECKSUMS`），仓库不提交二进制/许可；macOS 打包随包携带。
 - CMake 登记 opt-in 的 `quickidea-sidecar` 目标（`option(STEER_BUILD_QUICKIDEA_SIDECAR
   ... OFF)`，默认不挂 ALL、Steer 不依赖，脚本失败不阻断 Steer）；显式构建用
   `make quickidea-sidecar` / `cmake --build --target quickidea-sidecar`，CI 在 macOS
@@ -150,9 +151,18 @@ tests/quickidea/fake_server.py             假 sidecar 测试夹具
 - 构建校验：新构建前校验源码 pin（`git rev-parse HEAD == OPENIDEA_COMMIT` + 干净
   `Cargo.lock`），输出先写 `.tmp` 再原子替换；新构建产物不比对 `CHECKSUMS` sha256
   （工具链/路径会改变哈希），`CHECKSUMS` 只用于已有缓存跳过与分发包校验。
-- 打包/升级：`package-sidecar.sh --verify` 校验分发包；默认拒绝不一致输入，升级用
-  `--update-checksums` 更新 pin；打包从 `OPENIDEA_SOURCE_DIR` 或 `.source` 读取上游
-  Apache-2.0 许可，与二进制一起产出完整 `<os>-<arch>/` 分发目录（`licenses/` 在侧）。
+- 分发目录：`build-sidecar.sh` 构建/校验通过即 `<os>-<arch>/` = 二进制 + `licenses/`
+  （上游 `OPENIDEA_SOURCE_DIR` 或 `.source` 的 Apache-2.0 `LICENSE`/`NOTICE` 等存在者）+
+  `.source-pin` + `.licenses-pin`（登记许可来源 pin 与实际落盘清单，完整性判据的事实源；
+  无标记的旧目录按三份齐全的最严口径）。缓存命中而许可不完整（缺失或只落一部分）时
+  按同一源码 pin 补齐——显式检出的 `HEAD` 必须等于 pin，错 pin、源码不在、缺许可文本
+  都失败——不带许可文本的二进制不放行。
+- 随包分发：`script/bundle-mac` 在 Build 阶段调用 `build-sidecar.sh` 确保就位（缓存
+  命中跳过，否则 cargo；旧 tag 无该脚本按组件不在场跳过），Deploy 阶段把二进制 +
+  `licenses/` 整体放进 `Contents/Resources/quickidea/`（放置前清空目标目录）并登记进
+  bundle 自包含审计与 ad-hoc 签名；缺 cargo / pin 不符 / 缺主许可文本即打包失败。
+  升级 pin：`package-sidecar.sh --verify` 校验分发包，默认拒绝不一致输入，用
+  `--update-checksums` 更新。
 - 平台：macOS arm64 为验收目标；Linux/Windows 代码盲写编译，不带二进制；
   缺失/协议/命令表不匹配时 Sheet 显示明确不可用提示与指引，不崩溃。
 - 许可台账见 `docs/dependency-management.md`。

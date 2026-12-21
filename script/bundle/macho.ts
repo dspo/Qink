@@ -14,8 +14,9 @@ export interface MachoPaths {
   macos: string;
   helpers: string;
   /**
-   * Helpers 里已放置的 sidecar 二进制名（placeSidecar 的返回值）：Mach-O 枚举/审计与
-   * ad-hoc 签名逐个处理，不写死 zu。放置前为空（fixWebengineHelper 不看它）
+   * bundle 内独立可执行文件的绝对路径（Contents/Helpers 的 sidecar、Contents/Resources
+   * 的 QuickIdea 外部 sidecar、更新 helper）：Mach-O 枚举/审计与 ad-hoc 签名逐个处理，
+   * 不写死 zu。放置前为空（fixWebengineHelper 不看它）
    */
   sidecars: string[];
 }
@@ -40,7 +41,7 @@ async function findDylibs(dir: string): Promise<string[]> {
 
 /** enumerate_macho：主程序 + sidecar + 各 framework 二进制 + 散 dylib + 插件 + helper。 */
 export async function enumerateMacho(p: MachoPaths): Promise<string[]> {
-  const out: string[] = [`${p.macos}/Steer`, ...p.sidecars.map((binary) => `${p.helpers}/${binary}`)];
+  const out: string[] = [`${p.macos}/Steer`, ...p.sidecars];
   const fwDir = `${p.app}/Contents/Frameworks`;
   if (existsSync(fwDir)) {
     for (const name of readdirSync(fwDir)) {
@@ -307,7 +308,8 @@ export function verifySidecarArtifacts(root: string, decls: readonly SidecarDecl
  * `${root}/${distDir}/${binary}` → `Helpers/<binary>`；旁件 files 同名落 Helpers（子目录先建），
  * 旁件 dirs 整目录 ditto（保留可执行位/符号链接等元数据）→ `Helpers/<dir>`，sidecar 运行时
  * 按 dirname(execPath)/<dir> 找（pi-harness registry.skillsBase 同款布局）。devOnly 的不进包。
- * 返回已放置的二进制名（→ MachoPaths.sidecars，审计枚举与签名逐个处理）。
+ * 返回已放置的二进制名（调用方拼成 Helpers 内绝对路径进 MachoPaths.sidecars，审计枚举与
+ * 签名逐个处理）。
  * manifestText 可注入供单测；缺省走 gen 脚本临时生成（loadManifestText：不读 build 产物，
  * 与 check-surface-dispatch 同理，评审 th_W5G58D）。
  */
@@ -334,6 +336,52 @@ export async function placeSidecar(
     out(`placed sidecar ${decl.binary} (app ${decl.appId}): ${decl.bundleFiles.length} bundle file(s), ${decl.bundleDirs.length} bundle dir(s)`);
   }
   return placed;
+}
+
+/** 外部依赖 sidecar 的分发单元：`dist/<binary>` 可执行文件 + `dist/licenses/` 许可文本。 */
+export interface ExternalSidecar {
+  /** 分发目录（绝对路径）：完整性由其构建脚本保证（如 script/quickidea/build-sidecar.sh） */
+  dist: string;
+  /** 进包后的目录（绝对路径）：运行时只认这个固定放置位 */
+  dest: string;
+  binary: string;
+}
+
+/**
+ * 外部依赖 sidecar 分发目录进包（QuickIdea openidea-server → Contents/Resources/quickidea/）。
+ * 与 placeSidecar 的 Helpers 平铺不同：保留目录形态，运行时按固定放置位定位
+ * （ide_server_path.cpp）。分发单元 = `<dist>/<binary>` + `<dist>/licenses/`：Apache-2.0 §4
+ * 要求许可文本随二进制分发——二进制不在/不可执行、`licenses/` 不是目录或缺主许可文本
+ * （LICENSE / LICENSE-APACHE）即抛（点名缺哪一项；NOTICE 等其余许可文本的清单完整性由
+ * 构建脚本的 .licenses-pin 保证，这里只认分发单元的形状）。其余内部标记（.source-pin /
+ * .licenses-pin）不进包。dest 干净落位：先清掉再拷，不与上一次放置的残留合并。
+ * 返回 bundle 内二进制路径（→ MachoPaths.sidecars，审计枚举与签名逐个处理）。
+ */
+export function placeExternalSidecar(
+  sc: ExternalSidecar,
+  out: (line: string) => void = () => {},
+): string {
+  const binary = `${sc.dist}/${sc.binary}`;
+  if (!existsSync(binary)) throw new Error(`${binary}: binary missing`);
+  try {
+    accessSync(binary, constants.X_OK);
+  } catch {
+    throw new Error(`${binary}: binary is not executable`);
+  }
+  const licenses = `${sc.dist}/licenses`;
+  if (!existsSync(`${licenses}/LICENSE`) && !existsSync(`${licenses}/LICENSE-APACHE`)) {
+    throw new Error(
+      `${licenses}: license texts missing (expected licenses/LICENSE or LICENSE-APACHE next to the binary; `
+      + "a binary must not ship without its license)",
+    );
+  }
+  const licenseFiles = readdirSync(licenses).sort();
+  rmSync(sc.dest, { recursive: true, force: true });
+  mkdirSync(sc.dest, { recursive: true });
+  cpSync(binary, `${sc.dest}/${sc.binary}`);
+  cpSync(licenses, `${sc.dest}/licenses`, { recursive: true });
+  out(`placed ${sc.binary} + licenses (${licenseFiles.join(", ")}) -> ${sc.dest}`);
+  return `${sc.dest}/${sc.binary}`;
 }
 
 /** 剪掉不可加载插件，返回被剪插件名（basename 去 .dylib 去 lib 前缀）。 */
@@ -377,10 +425,10 @@ export async function cleanupDeadModules(
   }
 }
 
-/** ad-hoc 签名：先 sidecar（Helpers 里每个已放置的二进制），再整包，最后校验。 */
+/** ad-hoc 签名：先逐个签已放置的独立可执行文件（sidecar / helper），再整包，最后校验。 */
 export async function signBundle(p: MachoPaths): Promise<void> {
   for (const binary of p.sidecars) {
-    await $`codesign --force --sign - ${`${p.helpers}/${binary}`}`.quiet();
+    await $`codesign --force --sign - ${binary}`.quiet();
   }
   await $`codesign --force --deep --sign - ${p.app}`.quiet();
   await $`codesign --verify --deep --strict ${p.app}`.quiet();

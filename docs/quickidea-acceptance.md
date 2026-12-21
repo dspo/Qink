@@ -92,10 +92,20 @@
       校验源码 pin（commit + 干净 `Cargo.lock`），新构建产物不比对 `CHECKSUMS` sha256；
       `CHECKSUMS` 仅用于无 `.source-pin` 标记的分发缓存与分发包校验；
 - [ ] 仓库不提交二进制/许可：`third_party/openidea-server/` 仅跟踪 README/CHECKSUMS/
-      `.gitignore`；应用 bundle 不内嵌 sidecar 或 OpenIDEA 许可。
-- [ ] sidecar 缺失/不可执行/协议不符/必需命令缺失 → Sheet 明确不可用提示与指引，不崩溃。
+      `.gitignore`；`script/bundle-mac` 把 sidecar 随包带入
+      `Contents/Resources/quickidea/`（`openidea-server` + `licenses/`，
+      `.source-pin`/`.licenses-pin` 不进包）并登记进 bundle 自包含审计与 ad-hoc 签名；
+      产物缺 sidecar 或 `licenses/` 缺主许可文本即打包失败；打包产物
+      （`STEER_PACKAGED_BUILD`）只凭该放置位即可启动真 sidecar。
+- [ ] sidecar 缺失/不可执行/协议不符/必需命令缺失 → Sheet 明确不可用提示与指引，不崩溃；
+      指引按构建形态区分来源（开发构建指向脚本/开发树，打包构建指向重新打包）。
 - [ ] 升级脚本 `script/quickidea/build-sidecar.sh`、`package-sidecar.sh --verify/--dry-run`
       可用；无 pin 允许时不静默改 `CHECKSUMS`；构建失败清理 `.tmp` 不污染/破坏缓存；
+      `build-sidecar.sh` 构建/校验通过即分发目录完整（二进制可执行 + `.source-pin` +
+      `licenses/` + `.licenses-pin` 清单）：缓存命中不调 cargo 并补齐不完整的许可目录
+      （缺失或只落一部分），补齐路径校验源码 pin（错 pin 的检出拒绝），源码缺许可文本
+      在构建前即拒（不调 cargo、不留半成品），参数可任意组合、`--print-dist-dir` 只取位
+      不构建不落盘；
       `package-sidecar.sh` 产出的 `<os>-<arch>/` 含二进制与 `licenses/` 完整目录，缺许可
       来源明确失败；构建落盘写 `.source-pin`（repo+commit），本机构建 pin 一致时跳过
       cargo 且不比对 `CHECKSUMS`；源码/文档无本机旧仓绝对路径依赖。
@@ -106,7 +116,8 @@
 ## 8. 自动化结果记录
 
 环境：macOS arm64，Qt 6.12.1（Homebrew `/opt/homebrew`），真 sidecar OpenIDEA 0.1.36。
-以下为本地门禁命令与实测结果（2026-12-21 更新，worktree `feat/quickidea_full`）：
+以下为本地门禁命令与实测结果（2026-12-21 更新：`feat/quickidea_full` 首轮；随包分发
+行来自 `feat/bundle_quickidea_sidecar`）：
 
 | 门禁 | 结果 |
 |---|---|
@@ -117,7 +128,12 @@
 | `QT_QPA_PLATFORM=offscreen STEER_SELFTEST=1 STEER_SELFTEST_SETTINGS=1 ./build/Steer.app/Contents/MacOS/Steer` | 55 项全 PASS（含 number 字段 DoubleSpinBox 渲染/写回断言） |
 | `bun test script/bundle script/check-surface-dispatch.test.ts script/check-extension-roster.test.ts script/theme-token-sync.test.mjs` | 114 pass |
 | `bun run typecheck` | 通过 |
-| `script/quickidea/build-sidecar.sh` / `package-sidecar.sh --verify` | 本地分发缓存按 CHECKSUMS 校验跳过通过；本机构建 `.source-pin` 匹配跳过、pin 变化重入构建、无标记不匹配拒绝与 `package-sidecar.sh` 许可目录/缺源失败已在临时仓库脚本夹具验证 |
+| `script/quickidea/build-sidecar.sh` / `package-sidecar.sh --verify` | 本地分发缓存按 CHECKSUMS 校验跳过通过；本机构建 `.source-pin` 匹配跳过、pin 变化重入构建、无标记不匹配拒绝与 `package-sidecar.sh` 许可目录/缺源失败已在临时仓库脚本夹具验证（首轮为手动夹具；其中 pin 变化重入构建与无标记分发缓存的 CHECKSUMS 裁决现由下行 `sidecar-build.test.ts` 自动化钉住） |
+| `bun test ./script/quickidea/sidecar-build.test.ts`（build-sidecar.sh 分发目录不变式夹具） | 11 pass：全新构建产出可执行二进制 + `.source-pin` + `licenses/` + `.licenses-pin` 清单；缓存命中不调 cargo 并补齐缺失/只落一部分（只丢 NOTICE 也补）的许可目录；许可齐全不碰源码；无标记的旧目录三份齐全按最严口径判完整；缓存缺许可且显式检出 HEAD 非 pin 明确拒绝；源码不可得明确失败；源码缺许可文本构建前即拒（不调 cargo、不留半成品）；`.source-pin` 不一致重入 cargo；`--print-dist-dir` 任意位置、与 `--force` 组合都只取位，未知参数 exit 2；无 `.source-pin` 的分发缓存 CHECKSUMS 一致跳过并补齐（打印错配警告与许可来源 commit）、不一致拒绝 |
+| `bun test script/bundle` / `bun run typecheck:bundle` | 89 pass（含 `placeExternalSidecar` 5 例：整体进包与内部标记不进包、dest 残留干净落位、不可执行/缺二进制不落文件、缺主许可文本四种形态、`LICENSE-APACHE` 也认）/ 通过 |
+| `./script/bundle-mac`（worktree，工作区模式，不带 `-i`/`-o`） | 通过（评审修复后重跑 400s；app 609M / dmg 258M）：Build 阶段 sidecar 按源码 pin 缓存命中 0s；Deploy 后 `Contents/Resources/quickidea/` = `openidea-server` + `licenses/{LICENSE,NOTICE,THIRD_PARTY_LICENSES.md}`（`.source-pin`/`.licenses-pin` 不进包）；bundle 自包含审计通过；`codesign --verify --deep --strict` 通过；入口尾部兜底通过 |
+| 打包产物 QuickIdea selftest（`STEER_SELFTEST=1 STEER_SELFTEST_QUICKIDEA=1`，清除 `STEER_QUICKIDEA_SIDECAR*` 环境变量） | 83 项全 PASS：`STEER_PACKAGED_BUILD` 产物只凭 `Contents/Resources/quickidea/openidea-server` 完成真 sidecar 握手/打开项目/真 clangd format/重命名/Git/生命周期无残留。产物只带 cocoa 平台插件，offscreen 运行系在临时拷贝内补入 Homebrew `libqoffscreen.dylib` 重签后执行（`dist/` 产物未改动） |
+| `script/quickidea/build-sidecar.sh`（真 cargo，Rust 1.100.1） | 首次完整构建 9m21s（116MB arm64，仅链接系统库、无 rpath，`openidea-server 0.1.36 (protocol 2)`）；旧脚本产出的缓存制品命中后不调 cargo 即补齐 `licenses/`；再次运行直接跳过 |
 
 说明：offscreen selftest 覆盖了真 sidecar 握手、文件树加载、打开/编辑/自动保存、
 真 clangd format、多 pane 共享文档、切 tab 保持 EditorView、FindBar、三类搜索 scope、
@@ -126,7 +142,8 @@ Markdown 预览与关闭清理、Cmd+F 焦点内/外快捷键作用域、注释/
 `new_text`、worktree 切换信任/LSP 就绪、fake server docPatched 冲突保留本地/重新加载、
 Git 冲突取消不改写、目录覆盖方向与 `cancel_request {id}` 等；sidecar 构建链默认 opt-in、
 本地本机构建按 `.source-pin` 跳过、无标记分发缓存按 `CHECKSUMS` 跳过、CI 显式钉定 Rust
-并校验源码 pin 完整构建（实测制品不比对 sha256），二进制与许可不入仓；纯视觉/鼠标拖拽细节
+并校验源码 pin 完整构建（实测制品不比对 sha256），二进制与许可不入仓、随
+`script/bundle-mac` 进包；纯视觉/鼠标拖拽细节
 （tab 四向预览、中缝手感的目视、真窗主题）仍需按上面 §1–§7 在真窗中逐项勾选确认。
 
 ## 9. 真机目视验收入口
@@ -145,6 +162,11 @@ cmake --build build --target Steer -j 12
 目录后搜索 scope 徽标变化；拖 tab 到四边预览分屏与中缝拖拽；右键 worktree 胶囊切分支与
 新 Sheet 去重；设置窗口修改字号/行高/快捷键后重启保持；关闭全部 QuickIdea Sheet 后
 `pgrep -f openidea-server` 无残留。
+
+随包验收（打包产物）：`./script/bundle-mac -i -o`（首次会在 Build 阶段 cargo 构建
+sidecar，约 10 分钟；之后按 `.source-pin` 缓存跳过），打开 QuickIdea Sheet 不再出现
+「QuickIdea 后端不可用」；`ls /Applications/Steer.app/Contents/Resources/quickidea`
+应见 `openidea-server` 与 `licenses/`。
 
 > 旧参考仓 quickidea 与 quickmirror 的删除属破坏性操作，留待 User 确认后执行；
 > Steer.app 构建/测试/开发已不依赖它们。

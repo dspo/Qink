@@ -39,6 +39,13 @@ namespace {
 #endif
 }
 
+// 打包构建（script/bundle-mac 管线注入 STEER_PACKAGED_BUILD=ON）：只认 bundle 内放置位。
+#if defined(STEER_PACKAGED_BUILD) && STEER_PACKAGED_BUILD
+constexpr bool kPackagedBuild = true;
+#else
+constexpr bool kPackagedBuild = false;
+#endif
+
 void appendCandidate(QStringList *out, const QString &path) {
     if (path.isEmpty()) {
         return;
@@ -54,12 +61,20 @@ void appendCandidate(QStringList *out, const QString &path) {
 QString sidecarPlatformTag() { return platformTag(); }
 
 QString sidecarGuidance() {
+    // 同一句指引服务开发构建与打包产物：按构建形态给对应的「从哪来」——开发构建指向
+    // 构建脚本/开发树，打包构建说明随包来源（安装包缺件应重新打包，而不是去跑 cargo）。
+    if (kPackagedBuild) {
+        return QStringLiteral(
+            "未找到 openidea-server sidecar（QuickIdea 外部后端依赖，需由构建链/本机提供）。\n"
+            "打包产物由 script/bundle-mac 随包携带（Steer.app/Contents/Resources/quickidea/"
+            "openidea-server）；缺失说明该安装包未带上 sidecar，请重新打包，或设置环境变量 "
+            "STEER_QUICKIDEA_SIDECAR 指向可执行文件。");
+    }
     return QStringLiteral(
                "未找到 openidea-server sidecar（QuickIdea 外部后端依赖，需由构建链/本机提供）。\n"
                "开发构建请先运行 script/quickidea/build-sidecar.sh（本地已有制品校验后跳过；"
                "显式构建走 cargo），或设置环境变量 STEER_QUICKIDEA_SIDECAR 指向可执行文件；"
-               "开发树路径：third_party/openidea-server/%1/openidea-server；打包分发请放置到 "
-               "Steer.app/Contents/Resources/quickidea/openidea-server。")
+               "开发树路径：third_party/openidea-server/%1/openidea-server。")
         .arg(platformTag());
 }
 
@@ -91,11 +106,6 @@ SidecarResolution resolveSidecarPath() {
 
     const QString relative =
         QStringLiteral("third_party/openidea-server/%1/openidea-server").arg(platformTag());
-#if defined(STEER_PACKAGED_BUILD) && STEER_PACKAGED_BUILD
-    constexpr bool packagedBuild = true;
-#else
-    constexpr bool packagedBuild = false;
-#endif
     QStringList candidates;
     if (QCoreApplication::instance() != nullptr) {
         const QDir appDir(QCoreApplication::applicationDirPath());
@@ -105,7 +115,7 @@ SidecarResolution resolveSidecarPath() {
     }
     // 仅开发构建允许源码树/当前工作目录回退；打包产物不得执行任意 cwd 下的
     // third_party/openidea-server 副本，只认环境变量与 bundle 内放置位。
-    if (!packagedBuild) {
+    if (!kPackagedBuild) {
 #if defined(STEER_SOURCE_DIR)
         appendCandidate(&candidates, QStringLiteral(STEER_SOURCE_DIR "/") + relative);
 #endif

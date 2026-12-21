@@ -1,8 +1,8 @@
 import { describe, test, expect, afterEach } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, chmodSync, constants, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { bundledSidecars, placeSidecar, resolveRef, expandPath, verifySidecarArtifacts } from "./macho";
+import { bundledSidecars, placeExternalSidecar, placeSidecar, resolveRef, expandPath, verifySidecarArtifacts } from "./macho";
 
 // 注入 exists：用一组「存在的路径」模拟文件系统，纯逻辑单测无需真 Mach-O。
 const exists = (set: string[]) => (p: string) => set.includes(p);
@@ -255,5 +255,83 @@ describe("placeSidecar（按声明拷贝）", () => {
     expect(existsSync(join(helpers, "zu"))).toBe(true);
     expect(existsSync(join(helpers, "photon_rs_bg.wasm"))).toBe(true);
     expect(existsSync(join(helpers, "skills", "SKILL.md"))).toBe(true);
+  });
+});
+
+// ---- 外部依赖 sidecar 分发目录整体进包（QuickIdea openidea-server → Contents/Resources/quickidea/）
+// 分发单元 = 二进制 + licenses/（含主许可文本）：不带许可文本的二进制不可分发（Apache-2.0 §4）
+
+/** 在 root 下造一份假分发目录：可执行二进制 + 内部标记（.source-pin / .licenses-pin）+ licenses/（给定文件） */
+function fakeDistDir(root: string, licenseFiles: string[]): string {
+  const dist = join(root, "third_party", "openidea-server", "macos-arm64");
+  mkdirSync(dist, { recursive: true });
+  const binary = join(dist, "openidea-server");
+  writeFileSync(binary, "#!/bin/sh\n# fake external sidecar\n");
+  chmodSync(binary, 0o755);
+  writeFileSync(join(dist, ".source-pin"), "https://example.invalid/openidea.git\n0000\n");
+  writeFileSync(join(dist, ".licenses-pin"), "https://example.invalid/openidea.git\n0000\nLICENSE\n");
+  mkdirSync(join(dist, "licenses"), { recursive: true });
+  for (const file of licenseFiles) writeFileSync(join(dist, "licenses", file), `license ${file}\n`);
+  return dist;
+}
+
+describe("placeExternalSidecar（分发目录整体进包）", () => {
+  const dest = (root: string) => join(root, "out", "Steer.app", "Contents", "Resources", "quickidea");
+  const place = (dist: string, root: string) => placeExternalSidecar({ dist, dest: dest(root), binary: "openidea-server" });
+
+  test("二进制 + licenses/ 整体进包、保留可执行位、内部标记不进包、返回 bundle 内二进制路径", () => {
+    const root = tmpRoot();
+    const dist = fakeDistDir(root, ["NOTICE", "LICENSE"]);
+    const lines: string[] = [];
+    const placed = placeExternalSidecar({ dist, dest: dest(root), binary: "openidea-server" }, (l) => lines.push(l));
+    expect(placed).toBe(join(dest(root), "openidea-server"));
+    accessSync(placed, constants.X_OK);
+    expect(readdirSync(join(dest(root), "licenses")).sort()).toEqual(["LICENSE", "NOTICE"]);
+    expect(readdirSync(dest(root)).sort()).toEqual(["licenses", "openidea-server"]); // .source-pin / .licenses-pin 不进包
+    expect(lines.length).toBe(1);
+    expect(lines[0]).toContain("openidea-server");
+    expect(lines[0]).toContain("LICENSE, NOTICE");
+  });
+
+  test("dest 里已有上一次放置的残留：干净落位，不与旧内容合并", () => {
+    const root = tmpRoot();
+    const dist = fakeDistDir(root, ["LICENSE"]);
+    mkdirSync(join(dest(root), "licenses"), { recursive: true });
+    writeFileSync(join(dest(root), "licenses", "STALE-NOTICE"), "from an older pin\n");
+    writeFileSync(join(dest(root), "openidea-server"), "stale binary\n");
+    place(dist, root);
+    expect(readdirSync(join(dest(root), "licenses"))).toEqual(["LICENSE"]);
+    expect(readdirSync(dest(root)).sort()).toEqual(["licenses", "openidea-server"]);
+  });
+
+  test("不可执行 / 缺二进制 → 抛，且不落任何文件", () => {
+    const root = tmpRoot();
+    const dist = fakeDistDir(root, ["LICENSE"]);
+    chmodSync(join(dist, "openidea-server"), 0o644);
+    expect(() => place(dist, root)).toThrow(/not executable/);
+    expect(existsSync(dest(root))).toBe(false);
+    rmSync(join(dist, "openidea-server"));
+    expect(() => place(dist, root)).toThrow(/binary missing/);
+    expect(existsSync(dest(root))).toBe(false);
+  });
+
+  test("许可目录缺主许可文本（为空 / 缺失 / 是普通文件 / 只有 NOTICE）→ 抛（不带许可的二进制不可分发）", () => {
+    const root = tmpRoot();
+    const dist = fakeDistDir(root, []);
+    expect(() => place(dist, root)).toThrow(/licenses: license texts missing \(expected licenses\/LICENSE/);
+    writeFileSync(join(dist, "licenses", "NOTICE"), "notice only\n");
+    expect(() => place(dist, root)).toThrow(/license texts missing/);
+    rmSync(join(dist, "licenses"), { recursive: true });
+    expect(() => place(dist, root)).toThrow(/license texts missing/);
+    writeFileSync(join(dist, "licenses"), "a regular file named licenses\n");
+    expect(() => place(dist, root)).toThrow(/license texts missing/);
+    expect(existsSync(dest(root))).toBe(false);
+  });
+
+  test("主许可文本是 LICENSE-APACHE（无 LICENSE）也认", () => {
+    const root = tmpRoot();
+    const dist = fakeDistDir(root, ["LICENSE-APACHE"]);
+    expect(() => place(dist, root)).not.toThrow();
+    expect(readdirSync(join(dest(root), "licenses"))).toEqual(["LICENSE-APACHE"]);
   });
 });
