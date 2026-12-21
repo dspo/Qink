@@ -40,7 +40,7 @@ if(NOT DEFINED CMAKE_TOOLCHAIN_FILE)
 endif()
 
 # C：tree-sitter 语法库 parser.c/scanner.c（P2，§3.2）随根工程编译
-project(Steer VERSION 0.1.8 LANGUAGES C CXX)
+project(Steer VERSION 0.1.9 LANGUAGES C CXX)
 
 # C++23：engine/harness 公开头用 std::expected，其 PUBLIC cxx_std_23 会传播给
 # 消费者；三平台工具链（Apple Clang / GCC 13+ / MSVC 2022）完整支持。
