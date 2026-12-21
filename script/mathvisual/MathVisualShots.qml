@@ -11,7 +11,6 @@ Window {
     id: root
 
     FontLoader { source: "qrc:/steer/pi-app/geist-latin-wght-normal.woff2" }
-    FontLoader { source: "qrc:/steer/pi-app/geist-mono-latin-wght-normal.woff2" }
 
     readonly property string outDir: "build/shots/mathvisual/"
 

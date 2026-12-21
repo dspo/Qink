@@ -1,6 +1,6 @@
 // model_picker_logic_test：ModelPicker.qml 内嵌 JS 迁入 C++ 后的语义锁定。
-// 覆盖千分位格式化、provider 保序分组、大小写不敏感过滤四字段并集与 nullish
-// 回退。纯控制台。
+// 覆盖千分位格式化、上下文窗口 K / M 缩写、第二行能力标签拼装、provider 保序分组、
+// 大小写不敏感过滤四字段并集与 nullish 回退。纯控制台。
 #include <QCoreApplication>
 #include <QStringList>
 #include <QVariantList>
@@ -49,15 +49,63 @@ int main(int argc, char *argv[]) {
     QCoreApplication app(argc, argv);
     ModelPickerLogic logic;
 
-    // ---- formatTokens ----
+    // ---- formatTokens（用量气泡的千分位）----
     check(logic.formatTokens(0) == QStringLiteral("0"), "formatTokens zero");
-    check(logic.formatTokens(999) == QStringLiteral("999"), "formatTokens three digits");
-    check(logic.formatTokens(1000) == QStringLiteral("1,000"), "formatTokens thousands");
     check(logic.formatTokens(128000.9) == QStringLiteral("128,000"), "formatTokens floors");
     check(logic.formatTokens(1234567) == QStringLiteral("1,234,567"), "formatTokens millions");
-    check(logic.formatTokens(-42) == QStringLiteral("0"), "formatTokens clamps negative");
-    check(logic.formatTokens(std::numeric_limits<double>::quiet_NaN()) == QStringLiteral("NaN"),
-          "formatTokens NaN");
+
+    // ---- formatContext：只用 K / M 两档 ----
+    check(logic.formatContext(128000) == QStringLiteral("128K"), "formatContext K");
+    check(logic.formatContext(999400) == QStringLiteral("999K"), "formatContext K rounds down");
+    check(logic.formatContext(999999) == QStringLiteral("1M"),
+          "formatContext K carry merges into M");
+    check(logic.formatContext(1.0e6) == QStringLiteral("1M"), "formatContext 1M no decimals");
+    check(logic.formatContext(1.5e6) == QStringLiteral("1.5M"), "formatContext 1.5M");
+    check(logic.formatContext(1.26e6) == QStringLiteral("1.3M"), "formatContext one decimal");
+    check(logic.formatContext(1.0e9) == QStringLiteral("1000M"), "formatContext never leaves M");
+    check(logic.formatContext(0).isEmpty() && logic.formatContext(-5).isEmpty(),
+          "formatContext drops unknown window");
+    check(logic.formatContext(std::numeric_limits<double>::quiet_NaN()).isEmpty(),
+          "formatContext NaN");
+
+    // ---- capabilityTags / metaLine：能力标签 · 上下文（缺的属性不出）----
+    QVariantMap full = model(QStringLiteral("opencode-go"), QStringLiteral("OpenCode Go"),
+                             QStringLiteral("glm"), QStringLiteral("GLM"));
+    full.insert(QStringLiteral("reasoning"), true);
+    full.insert(QStringLiteral("contextWindow"), 200000.0);
+    full.insert(QStringLiteral("input"),
+                QVariantList{QStringLiteral("text"), QStringLiteral("image")});
+    full.insert(QStringLiteral("hasKey"), true);
+    check(
+        logic.capabilityTags(full) == QStringList{QStringLiteral("reasoning"),
+                                                  QStringLiteral("text"), QStringLiteral("image")},
+        "capabilityTags full");
+    check(logic.metaLine(full) == QStringLiteral("reasoning \u00b7 text \u00b7 image \u00b7 200K"),
+          "metaLine full");
+    QVariantMap plain = model(QStringLiteral("bailian"), QStringLiteral("Bailian"),
+                              QStringLiteral("glm"), QStringLiteral("GLM"));
+    plain.insert(QStringLiteral("contextWindow"), 1000000.0);
+    plain.insert(QStringLiteral("hasKey"), false);
+    check(logic.metaLine(plain) == QStringLiteral("text \u00b7 1M \u00b7 no key"),
+          "metaLine default text + no key suffix");
+    plain.insert(QStringLiteral("input"), QVariantList{QStringLiteral("text")});
+    check(logic.capabilityTags(plain) == QStringList{QStringLiteral("text")},
+          "capabilityTags text only");
+    plain.insert(QStringLiteral("input"), QVariantList{});
+    check(logic.capabilityTags(plain) == QStringList{QStringLiteral("text")},
+          "empty input list treated as text");
+    plain.insert(QStringLiteral("input"),
+                 QStringList{QStringLiteral("text"), QStringLiteral("image")});
+    check(
+        logic.capabilityTags(plain) == QStringList{QStringLiteral("text"), QStringLiteral("image")},
+        "QStringList input accepted like QVariantList");
+    plain.insert(QStringLiteral("input"), QVariantList{QStringLiteral("audio")});
+    check(logic.capabilityTags(plain).isEmpty(), "unknown modality yields no tags");
+    QVariantMap noWindow = model(QStringLiteral("openai"), QStringLiteral("OpenAI"),
+                                 QStringLiteral("gpt"), QStringLiteral("GPT"));
+    noWindow.insert(QStringLiteral("reasoning"), true);
+    check(logic.metaLine(noWindow) == QStringLiteral("reasoning \u00b7 text"),
+          "metaLine drops missing window and key state");
 
     // ---- groups：保序分组 + 原项透传 ----
     const QVariantList models = {

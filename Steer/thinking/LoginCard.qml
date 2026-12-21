@@ -137,8 +137,8 @@ Rectangle {
                 text: qsTr("登录 Provider")
                 color: Theme.foreground
                 font.family: ThinkTokens.sans
-                font.pixelSize: ThinkTokens.uiSize
-                font.weight: ThinkTokens.semibold
+                font.pixelSize: Theme.uiLg
+                font.weight: Theme.weightSemibold
                 textFormat: Text.PlainText
             }
 
@@ -168,8 +168,8 @@ Rectangle {
                         text: String(provRow.modelData.label || provRow.modelData.id || "")
                         color: Theme.foreground
                         font.family: ThinkTokens.sans
-                        font.pixelSize: ThinkTokens.uiSize
-                        font.weight: ThinkTokens.semibold
+                        font.pixelSize: Theme.uiBase
+                        font.weight: Theme.weightSemibold
                         textFormat: Text.PlainText
                         elide: Text.ElideRight
                     }
@@ -184,13 +184,13 @@ Rectangle {
                         text: root.providerStatusText(provRow.modelData)
                         color: provRow.modelData.authed === true ? Theme.up : Theme.mutedForeground
                         font.family: ThinkTokens.sans
-                        font.pixelSize: ThinkTokens.xsSize
+                        font.pixelSize: Theme.uiXs
                         textFormat: Text.PlainText
                     }
                     ActionButton {
                         labelFontFamily: ThinkTokens.sans
-                        labelFontSize: ThinkTokens.smSize
-                        labelFontWeight: ThinkTokens.medium
+                        labelFontSize: Theme.uiSm
+                        labelFontWeight: Theme.weightMedium
                         id: apiKeyBtn
                         objectName: "loginApiKeyButton_" + String(provRow.modelData.id || "")
                         anchors {
@@ -227,7 +227,7 @@ Rectangle {
                 text: qsTr("没有可登录的 Provider")
                 color: Theme.mutedForeground
                 font.family: ThinkTokens.sans
-                font.pixelSize: ThinkTokens.smSize
+                font.pixelSize: Theme.uiSm
                 textFormat: Text.PlainText
                 wrapMode: Text.WordWrap
             }
@@ -244,7 +244,7 @@ Rectangle {
                     text: qsTr("用 API Key 登录 %1").arg(root.apiKeyProvider)
                     color: Theme.mutedForeground
                     font.family: ThinkTokens.sans
-                    font.pixelSize: ThinkTokens.xsSize
+                    font.pixelSize: Theme.uiXs
                     textFormat: Text.PlainText
                 }
                 Item {
@@ -258,7 +258,7 @@ Rectangle {
                         height: parent.height
                         placeholderText: qsTr("粘贴 API Key")
                         font.family: ThinkTokens.sans
-                        font.pixelSize: ThinkTokens.smSize
+                        font.pixelSize: Theme.uiSm
                         echoMode: TextInput.Password
                         Accessible.role: Accessible.EditableText
                         Accessible.name: qsTr("API Key")
@@ -270,8 +270,8 @@ Rectangle {
                     }
                     ActionButton {
                         labelFontFamily: ThinkTokens.sans
-                        labelFontSize: ThinkTokens.smSize
-                        labelFontWeight: ThinkTokens.medium
+                        labelFontSize: Theme.uiSm
+                        labelFontWeight: Theme.weightMedium
                         id: apiKeySubmit
                         objectName: "loginApiKeySubmit"
                         anchors {
@@ -298,8 +298,8 @@ Rectangle {
                 text: qsTr("登录 %1").arg(root.providerLabel)
                 color: Theme.foreground
                 font.family: ThinkTokens.sans
-                font.pixelSize: ThinkTokens.uiSize
-                font.weight: ThinkTokens.semibold
+                font.pixelSize: Theme.uiLg
+                font.weight: Theme.weightSemibold
                 textFormat: Text.PlainText
             }
             Text {
@@ -307,7 +307,7 @@ Rectangle {
                 text: qsTr("在浏览器打开以下链接，输入验证码完成登录：")
                 color: Theme.mutedForeground
                 font.family: ThinkTokens.sans
-                font.pixelSize: ThinkTokens.smSize
+                font.pixelSize: Theme.uiSm
                 textFormat: Text.PlainText
                 wrapMode: Text.WordWrap
             }
@@ -325,15 +325,15 @@ Rectangle {
                     anchors.centerIn: parent
                     text: root.loginUserCode
                     color: Theme.foreground
-                    font.family: ThinkTokens.mono
-                    font.pixelSize: ThinkTokens.bodySize * 2
-                    font.weight: ThinkTokens.semibold
+                    font.family: Theme.monoFont
+                    font.pixelSize: Theme.uiLg * 2
+                    font.weight: Theme.weightSemibold
                     textFormat: Text.PlainText
                 }
                 ActionButton {
                     labelFontFamily: ThinkTokens.sans
-                    labelFontSize: ThinkTokens.smSize
-                    labelFontWeight: ThinkTokens.medium
+                    labelFontSize: Theme.uiSm
+                    labelFontWeight: Theme.weightMedium
                     id: codeCopyButton
                     objectName: "loginCopyCodeButton"
                     anchors {
@@ -361,7 +361,7 @@ Rectangle {
                 text: root.loginUri
                 color: Theme.info
                 font.family: ThinkTokens.sans
-                font.pixelSize: ThinkTokens.smSize
+                font.pixelSize: Theme.uiSm
                 textFormat: Text.PlainText
                 wrapMode: Text.WrapAnywhere
             }
@@ -372,7 +372,7 @@ Rectangle {
                 text: qsTr("验证链接不可打开（仅允许 OpenCode 官方 https 链接）")
                 color: Theme.destructive
                 font.family: ThinkTokens.sans
-                font.pixelSize: ThinkTokens.xsSize
+                font.pixelSize: Theme.uiXs
                 textFormat: Text.PlainText
                 wrapMode: Text.WordWrap
             }
@@ -381,8 +381,8 @@ Rectangle {
 
                 ActionButton {
                     labelFontFamily: ThinkTokens.sans
-                    labelFontSize: ThinkTokens.smSize
-                    labelFontWeight: ThinkTokens.medium
+                    labelFontSize: Theme.uiSm
+                    labelFontWeight: Theme.weightMedium
                     objectName: "loginOpenUriButton"
                     label: qsTr("打开浏览器")
                     primary: true
@@ -391,8 +391,8 @@ Rectangle {
                 }
                 ActionButton {
                     labelFontFamily: ThinkTokens.sans
-                    labelFontSize: ThinkTokens.smSize
-                    labelFontWeight: ThinkTokens.medium
+                    labelFontSize: Theme.uiSm
+                    labelFontWeight: Theme.weightMedium
                     objectName: "loginCancelButton"
                     label: qsTr("取消")
                     onActivated: root.cancelRequested()
@@ -411,7 +411,7 @@ Rectangle {
                     text: qsTr("等待浏览器授权中…")
                     color: Theme.mutedForeground
                     font.family: ThinkTokens.sans
-                    font.pixelSize: ThinkTokens.smSize
+                    font.pixelSize: Theme.uiSm
                     textFormat: Text.PlainText
                     anchors.verticalCenter: parent.verticalCenter
                 }
@@ -430,8 +430,8 @@ Rectangle {
                 text: "✓"
                 color: Theme.up
                 font.family: ThinkTokens.sans
-                font.pixelSize: ThinkTokens.bodySize
-                font.weight: ThinkTokens.semibold
+                font.pixelSize: Theme.uiBase
+                font.weight: Theme.weightSemibold
                 textFormat: Text.PlainText
                 anchors.verticalCenter: parent.verticalCenter
             }
@@ -444,8 +444,8 @@ Rectangle {
                     text: root.providerLabel
                     color: Theme.foreground
                     font.family: ThinkTokens.sans
-                    font.pixelSize: ThinkTokens.uiSize
-                    font.weight: ThinkTokens.semibold
+                    font.pixelSize: Theme.uiBase
+                    font.weight: Theme.weightSemibold
                     textFormat: Text.PlainText
                 }
                 Text {
@@ -455,7 +455,7 @@ Rectangle {
                     text: root.accountLine
                     color: Theme.mutedForeground
                     font.family: ThinkTokens.sans
-                    font.pixelSize: ThinkTokens.smSize
+                    font.pixelSize: Theme.uiSm
                     textFormat: Text.PlainText
                     elide: Text.ElideRight
                 }
@@ -474,8 +474,8 @@ Rectangle {
                 text: qsTr("登录失败")
                 color: Theme.destructive
                 font.family: ThinkTokens.sans
-                font.pixelSize: ThinkTokens.uiSize
-                font.weight: ThinkTokens.semibold
+                font.pixelSize: Theme.uiLg
+                font.weight: Theme.weightSemibold
                 textFormat: Text.PlainText
             }
             Text {
@@ -484,14 +484,14 @@ Rectangle {
                 text: root.loginError
                 color: Theme.mutedForeground
                 font.family: ThinkTokens.sans
-                font.pixelSize: ThinkTokens.smSize
+                font.pixelSize: Theme.uiSm
                 textFormat: Text.PlainText
                 wrapMode: Text.WordWrap
             }
             ActionButton {
                 labelFontFamily: ThinkTokens.sans
-                labelFontSize: ThinkTokens.smSize
-                labelFontWeight: ThinkTokens.medium
+                labelFontSize: Theme.uiSm
+                labelFontWeight: Theme.weightMedium
                 objectName: "loginRetryButton"
                 label: qsTr("重试")
                 primary: true
@@ -514,8 +514,8 @@ Rectangle {
                 text: qsTr("登录态已失效")
                 color: Theme.destructive
                 font.family: ThinkTokens.sans
-                font.pixelSize: ThinkTokens.uiSize
-                font.weight: ThinkTokens.semibold
+                font.pixelSize: Theme.uiLg
+                font.weight: Theme.weightSemibold
                 textFormat: Text.PlainText
             }
             Text {
@@ -525,14 +525,14 @@ Rectangle {
                     : qsTr("登录态已失效，请重新登录")
                 color: Theme.mutedForeground
                 font.family: ThinkTokens.sans
-                font.pixelSize: ThinkTokens.smSize
+                font.pixelSize: Theme.uiSm
                 textFormat: Text.PlainText
                 wrapMode: Text.WordWrap
             }
             ActionButton {
                 labelFontFamily: ThinkTokens.sans
-                labelFontSize: ThinkTokens.smSize
-                labelFontWeight: ThinkTokens.medium
+                labelFontSize: Theme.uiSm
+                labelFontWeight: Theme.weightMedium
                 objectName: "loginReloginButton"
                 label: qsTr("重新登录")
                 primary: true
@@ -550,7 +550,7 @@ Rectangle {
             text: qsTr("已取消登录")
             color: Theme.faint
             font.family: ThinkTokens.sans
-            font.pixelSize: ThinkTokens.smSize
+            font.pixelSize: Theme.uiSm
             textFormat: Text.PlainText
         }
     }

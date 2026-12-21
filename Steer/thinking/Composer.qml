@@ -19,15 +19,15 @@ import "editor"
 // 上下 margin；工具条宽绑卡内宽（Layout.fillWidth）——任何子件不越卡界，
 // 多行增高时 layout implicit 随动、卡片整卡长高。
 //
-// 工具条（RowLayout 语义，参照 review.html 原型行为）：
+// 工具条（RowLayout 语义；左 / 右簇分工为用户裁决）：
 //   leading  访问模式触发钮（完全访问 / 沙箱访问 二档，着色区分：full=warn
 //            / sandbox=brand；即时生效 ThinkingLink.setAccessMode 运维面，
 //            C2 未落地 / bench 无单例时本地镜像兜底，不报错）
 //   middle   弹性 spacer（Layout.fillWidth）+ 键位提示（贴右端、窄宽隐藏，
 //            恒在工具条行内——不浮于输入区、不压正文）
-//   trailing 发送模式选择器（仅 busy 态可见：打断 / 引导 / 排队，默认排队）
-//            | 推理力度触发钮（off/low/medium/high/max 五档菜单）| 模型触发钮
-//            （ModelPicker 自持）| 发送钮
+//   trailing 上下文用量触发钮（用量气泡入口）| 发送模式选择器（仅 busy 态可见：
+//            打断 / 引导 / 排队，默认排队）| 推理力度触发钮（off/low/medium/high/max
+//            五档菜单）| 模型触发钮（ModelPicker 自持）| 发送钮
 //
 // 折叠优先级（原型 data-composer-collapse-priority 语义，窄宽自右向左收）：
 //   模型钮标签先 elide（唯一可缩件，Layout.minimumWidth 56 吸收缺额至 icon+▾
@@ -51,11 +51,12 @@ import "editor"
 //   非 null 时替换 chips 区渲染；compose(text, quotes, sendMode) 的 quotes 透传
 //   槽位组件的 quotes 属性（组件暴露 clear() 则发送后调用清钩）。
 //
-// 菜单（Controls 化）：访问/effort 菜单即 StyledMenu（Qt Quick Controls Menu
-// 子类，视觉 token 经 background 定制）——锚定触发钮 popup(parent, x, y)，
-// 翻面/窗口越界/外点收起/键盘导航/checked 态全由 Controls Popup 语义承担，
-// 无手工几何换算。模型面板为 inline Item（bench 抓图可达，SuggestWidget
-// 同构），显隐/外点收起/Esc 自持。
+// 浮层（访问/effort/发送模式菜单、模型清单、用量气泡）：全部是锚定触发钮的 Popup
+//（Controls 语义承担越窗重定位、外点/Esc 收起、焦点）。Composer 恒在 sheet 底部、
+// 下方没有空间，而 Popup 自带的重定位只平移不换边——选边由 PopupAnchor 判定
+//（StyledMenu.popupAttachedTo / Popover.popupAttachedTo）：下方放得下贴触发钮底缘，
+// 否则翻到其上方。触发钮 closePolicy 为 CloseOnPressOutsideParent，再点触发钮即收起。
+// suggest 弹层是光标锚定的 inline Item（焦点须留在输入框），外点收起仍走 outsideClose。
 //
 // 图片粘贴 / 拖拽附件：规划槽（原型附录 A），本版不实现。
 Rectangle {
@@ -85,10 +86,11 @@ Rectangle {
     property string contextModel: ""
     property string goUsageJson: ""
     property string goUsageError: ""
-    // 用量气泡开态
-    property bool usageBubbleOpen: false
-    // 模型面板开态（inline 面板，Esc/选中/再点触发钮关闭）
-    property bool modelPickerOpen: false
+    // 用量气泡 / 模型清单弹层开态（Popup.visible 别名：close() 即时为假）
+    readonly property alias usageBubbleOpen: usagePopover.visible
+    readonly property alias modelPickerOpen: modelPopover.visible
+    // 弹层与触发钮的间隙
+    readonly property int popoverGap: Theme.space2
 
     // ---- ThinkingLink 运维面守卫（RowActions 同款惯例）----
     // bench（qml 独跑）无 C++ 单例 → 标识符不求值短路为 null；C2 泳道落地
@@ -270,6 +272,7 @@ Rectangle {
     readonly property alias benchAccessMenu: accessMenu
     readonly property alias benchEffortMenu: effortMenu
     readonly property alias benchSendModeMenu: sendModeMenu
+    readonly property alias benchModelPopover: modelPopover // 模型弹层探针（抓 contentItem / 锚定断言）
     readonly property alias benchToolbar: toolbar // clip 下沉验收探针（qmltest）
 
     implicitWidth: 400
@@ -281,8 +284,8 @@ Rectangle {
     border.width: 1
     border.color: Theme.borderColor
     // I-206 极窄地板的 clip 已下沉工具条行（评审三轮：根卡 clip 会裁掉
-    // z=49/50/60 越界浮层——suggest drop-up/模型面板悬于卡顶之上）。根卡
-    // 恒不 clip，浮层越界可见；工具条是极窄唯一溢出源，就地裁剪等效收容
+    // z=49/60 越界浮层——suggest drop-up 悬于卡顶之上）。根卡恒不 clip，
+    // 浮层越界可见；工具条是极窄唯一溢出源，就地裁剪等效收容
     Component.onCompleted: {
         root.requestModels()
     }
@@ -291,21 +294,21 @@ Rectangle {
     TextMetrics {
         id: hintMetrics
         font.family: ThinkTokens.sans
-        font.pixelSize: ThinkTokens.xxsSize
+        font.pixelSize: Theme.ui2xs
         text: qsTr("Enter 发送 · Shift+Enter 换行")
     }
-    // effort 折叠级宽测（14/10px 字号与工具条钮字同阶；文本宽 metrics 推，
+    // effort 折叠级宽测（12px 字号与工具条钮字同阶；文本宽 metrics 推，
     // icon 宽是固定 Glyph 盒 effortIconBox，同 caretBox 惯例）
     TextMetrics {
         id: effortPrefixMetrics
         font.family: ThinkTokens.sans
-        font.pixelSize: ThinkTokens.uiSize
+        font.pixelSize: Theme.uiSm
         text: qsTr("推理力度") + "："
     }
     TextMetrics {
         id: effortValueMetrics
         font.family: ThinkTokens.sans
-        font.pixelSize: ThinkTokens.uiSize
+        font.pixelSize: Theme.uiSm
         text: root.effortLabel
     }
     // caret-down Glyph box width (fixed by icon size, not font metrics)
@@ -316,49 +319,49 @@ Rectangle {
     TextMetrics {
         id: accessIconMetrics
         font.family: ThinkTokens.sans
-        font.pixelSize: ThinkTokens.uiSize
+        font.pixelSize: Theme.uiSm
         text: "▢"
     }
     TextMetrics {
         id: accessLabelMetrics
         font.family: ThinkTokens.sans
-        font.pixelSize: ThinkTokens.uiSize
+        font.pixelSize: Theme.uiSm
         text: accessBtn.text
     }
     TextMetrics {
         id: modelLabelMetrics
         font.family: ThinkTokens.sans
-        font.pixelSize: ThinkTokens.uiSize
+        font.pixelSize: Theme.uiSm
         text: root.currentModelName
     }
     TextMetrics {
         id: modelIconMetrics
         font.family: ThinkTokens.sans
-        font.pixelSize: ThinkTokens.uiSize
+        font.pixelSize: Theme.uiSm
         text: "◈"
     }
     TextMetrics {
         id: modeMenuLabelMetrics
         font.family: ThinkTokens.sans
-        font.pixelSize: ThinkTokens.smSize
+        font.pixelSize: Theme.uiSm
         text: root.sendModeLabel
     }
     TextMetrics {
         id: modeMenuIconMetrics
         font.family: ThinkTokens.sans
-        font.pixelSize: ThinkTokens.smSize
+        font.pixelSize: Theme.uiSm
         text: "⇥"
     }
     TextMetrics {
         id: usageIconMetrics
         font.family: ThinkTokens.sans
-        font.pixelSize: ThinkTokens.uiSize
+        font.pixelSize: Theme.uiSm
         text: "◔"
     }
     TextMetrics {
         id: usageLabelMetrics
         font.family: ThinkTokens.sans
-        font.pixelSize: ThinkTokens.uiSize
+        font.pixelSize: Theme.uiSm
         text: qsTr("上下文")
     }
 
@@ -472,7 +475,7 @@ Rectangle {
                         text: chip.label
                         color: Theme.primary
                         font.family: ThinkTokens.sans
-                        font.pixelSize: ThinkTokens.xsSize
+                        font.pixelSize: Theme.uiXs
                         textFormat: Text.PlainText // I-109：纯文本 chip 不富文本解析
                         elide: Text.ElideRight
                     }
@@ -524,9 +527,9 @@ Rectangle {
             // 键位提示已归位工具条行（右端、窄宽隐藏）——不浮于输入区、不压正文
         }
 
-        // 工具条（原型 .toolbar：gap 4px、padding-top 2px、tool-btn 高 28、
-        // fs-base 14）：访问模式左置 | 弹性 spacer + 键位提示 | 发送模式组（busy）
-        // | 模型触发钮（发送钮左邻）| 发送钮
+        // 工具条（原型 .toolbar：gap 4px、padding-top 2px、tool-btn 高 28、钮字
+        // uiSm 与菜单项同档）：访问模式左置 | 弹性 spacer + 键位提示 | 上下文 |
+        // 发送模式组（busy）| 推理力度 | 模型触发钮（发送钮左邻）| 发送钮
         RowLayout {
             id: toolbar
             objectName: "composerToolbar" // 验收探针（contain 断言明细）
@@ -534,7 +537,8 @@ Rectangle {
             Layout.fillWidth: true
             // I-206 极窄地板（原根卡 clip 下沉于此，评审三轮）：收拢级全落后
             // 仍放不下时工具条钮溢出——就地裁剪收容「不越卡界」，且不裁
-            // suggest/模型面板等越卡顶浮层（它们是根卡子件，不在本行内）；
+            // suggest 等越卡顶浮层（它是根卡子件，不在本行内；菜单/弹层是
+            // Popup，挂窗口 overlay，天然不受裁）；
             // 正常宽不进渲染裁剪通路
             clip: colLayout.width < root.microFloor
             // 布局收缩前提：Qt Layouts 缺省 minimumWidth = implicitWidth（不可缩），
@@ -548,6 +552,7 @@ Rectangle {
             // 点开二档菜单即时生效。U3 收拢第三级：极窄转 icon-only（▢/▣ 表档位）
             Button {
                 id: accessBtn
+                objectName: "accessModeButton" // 验收探针（触发钮开关 / 菜单锚定断言）
                 opacity: accessBtn.down ? 0.7 : 1
                 readonly property bool full: root.accessMode === "full"
                 implicitHeight: 28 // 原型 .tool-btn height:28px
@@ -572,7 +577,7 @@ Rectangle {
                         visible: root.levelAccessIcon
                         text: accessBtn.full ? "▢" : "▣"
                         font.family: ThinkTokens.sans
-                        font.pixelSize: ThinkTokens.uiSize
+                        font.pixelSize: Theme.uiSm
                         color: accessBtn.full ? Theme.warn : Theme.sky
                         anchors.verticalCenter: parent.verticalCenter
                     }
@@ -581,7 +586,7 @@ Rectangle {
                         visible: !root.levelAccessIcon
                         text: accessBtn.text
                         font.family: ThinkTokens.sans
-                        font.pixelSize: ThinkTokens.uiSize // 原型 fs-base
+                        font.pixelSize: Theme.uiSm
                         color: accessBtn.full ? Theme.warn : Theme.sky
                         textFormat: Text.PlainText
                         anchors.verticalCenter: parent.verticalCenter
@@ -596,13 +601,35 @@ Rectangle {
                 }
                 Accessible.role: Accessible.Button
                 Accessible.name: qsTr("访问模式：%1（点击切换）").arg(accessBtn.text)
-                // 菜单锚定触发钮（Controls popup(parent,x,y)：翻面/越界自动）；
-                // 键盘同一路径
-                Accessible.onPressAction: root.openAccessMenu()
-                onClicked: root.openAccessMenu()
+                // 再点触发钮收起（closePolicy 为 CloseOnPressOutsideParent，钮内按压
+                // 不自动收）；键盘同一路径
+                Accessible.onPressAction: root.toggleAccessMenu()
+                onClicked: root.toggleAccessMenu()
             }
 
-            // 上下文用量触发钮（用量气泡入口）：窄宽收 icon-only（与访问钮同档）
+            // 弹性 spacer：中段吃余量，发送簇贴工具条尾缘（原型 .sp flex:1）
+            Item {
+                implicitHeight: 1
+                Layout.fillWidth: true
+                Layout.minimumWidth: 4
+            }
+
+            // 键位提示（工具条右端、spacer 与发送簇之间；窄宽隐藏——hintShown
+            // 阈值判，宁隐不截）：恒在工具条行内，多行增高随行走，不压正文
+            Text {
+                id: keyHint
+                visible: root.hintShown
+                text: hintMetrics.text
+                color: Theme.faint
+                font.family: ThinkTokens.sans
+                font.pixelSize: Theme.ui2xs
+                textFormat: Text.PlainText
+                Layout.alignment: Qt.AlignVCenter
+            }
+
+            // 上下文用量触发钮（用量气泡入口）：右簇首项（用户裁决：左侧只留访问
+            // 模式，右侧依次 上下文 / 推理力度 / 模型 / 发送；busy 的发送模式组紧随
+            // 上下文，保持常驻项相对次序不随 busy 变）。窄宽收 icon-only（与访问钮同档）
             Button {
                 id: usageBtn
                 objectName: "contextUsageButton"
@@ -626,7 +653,7 @@ Rectangle {
                         id: usageGlyph
                         text: "◔"
                         font.family: ThinkTokens.sans
-                        font.pixelSize: ThinkTokens.uiSize
+                        font.pixelSize: Theme.uiSm
                         color: Theme.mutedForeground
                         anchors.verticalCenter: parent.verticalCenter
                     }
@@ -635,7 +662,7 @@ Rectangle {
                         visible: !root.levelAccessIcon
                         text: qsTr("上下文")
                         font.family: ThinkTokens.sans
-                        font.pixelSize: ThinkTokens.uiSize
+                        font.pixelSize: Theme.uiSm
                         color: Theme.mutedForeground
                         textFormat: Text.PlainText
                         anchors.verticalCenter: parent.verticalCenter
@@ -647,31 +674,12 @@ Rectangle {
                 onClicked: root.toggleUsageBubble()
             }
 
-            // 弹性 spacer：中段吃余量，发送簇贴工具条尾缘（原型 .sp flex:1）
-            Item {
-                implicitHeight: 1
-                Layout.fillWidth: true
-                Layout.minimumWidth: 4
-            }
-
-            // 键位提示（工具条右端、spacer 与发送簇之间；窄宽隐藏——hintShown
-            // 阈值判，宁隐不截）：恒在工具条行内，多行增高随行走，不压正文
-            Text {
-                id: keyHint
-                visible: root.hintShown
-                text: hintMetrics.text
-                color: Theme.faint
-                font.family: ThinkTokens.sans
-                font.pixelSize: ThinkTokens.xxsSize
-                textFormat: Text.PlainText
-                Layout.alignment: Qt.AlignVCenter
-            }
-
             // 发送模式选择器（busy 态三模式：打断 / 引导 / 排队，默认排队）；
             // idle 态整组隐藏（Enter 即发送，无需选择）。U3 收拢第一级：窄宽
             // 整组让位给 StyledMenu 单钮（sendModeMenu）
             Row {
                 id: sendModeRow
+                objectName: "sendModeGroup" // 验收探针（busy 态右簇次序断言）
                 spacing: Theme.space1
                 visible: root.busy && !root.levelModeMenu
 
@@ -692,7 +700,7 @@ Rectangle {
 
                         text: modelData.label
                         font.family: ThinkTokens.sans
-                        font.pixelSize: ThinkTokens.smSize // 原型 fs-sm（模式徽标阶）
+                        font.pixelSize: Theme.uiSm
                         implicitHeight: 28
                         leftPadding: 8
                         rightPadding: 8
@@ -707,7 +715,7 @@ Rectangle {
                         contentItem: Text {
                             text: sendModeBtn.text
                             font.family: ThinkTokens.sans
-                            font.pixelSize: ThinkTokens.smSize
+                            font.pixelSize: Theme.uiSm
                             color: sendModeBtn.selected ? sendModeBtn.modelData.color : Theme.mutedForeground
                             textFormat: Text.PlainText
                             verticalAlignment: Text.AlignVCenter
@@ -755,7 +763,7 @@ Rectangle {
                             visible: !root.levelModeIcon
                             text: root.sendModeLabel
                             font.family: ThinkTokens.sans
-                            font.pixelSize: ThinkTokens.smSize
+                            font.pixelSize: Theme.uiSm
                             color: Theme.mutedForeground
                             textFormat: Text.PlainText
                             anchors.verticalCenter: parent.verticalCenter
@@ -765,7 +773,7 @@ Rectangle {
                             visible: root.levelModeIcon
                             text: "⇥"
                             font.family: ThinkTokens.sans
-                            font.pixelSize: ThinkTokens.smSize
+                            font.pixelSize: Theme.uiSm
                             color: Theme.mutedForeground
                             anchors.verticalCenter: parent.verticalCenter
                         }
@@ -780,8 +788,8 @@ Rectangle {
                 }
                 Accessible.role: Accessible.Button
                 Accessible.name: qsTr("发送模式：当前 %1（点击更换）").arg(root.sendModeLabel)
-                Accessible.onPressAction: root.openSendModeMenu()
-                onClicked: root.openSendModeMenu()
+                Accessible.onPressAction: root.toggleSendModeMenu()
+                onClicked: root.toggleSendModeMenu()
             }
 
             // 推理力度触发钮（effort 选择器，模型钮左邻）：点开五档菜单
@@ -789,6 +797,7 @@ Rectangle {
             // 转 icon+值（「推理力度」前缀 effortCompact 级隐藏）
             Button {
                 id: effortBtn
+                objectName: "effortButton" // 验收探针（触发钮开关 / 菜单锚定断言）
                 opacity: effortBtn.down ? 0.7 : 1
                 implicitHeight: 28 // 原型 .tool-btn height:28px
                 // 自然宽（内容驱动）：contentItem 隐宽 + 内衬，帽 200
@@ -828,7 +837,7 @@ Rectangle {
                             visible: !root.effortCompact
                             text: effortPrefixMetrics.text
                             font.family: ThinkTokens.sans
-                            font.pixelSize: ThinkTokens.uiSize
+                            font.pixelSize: Theme.uiSm
                             textFormat: Text.PlainText
                             color: Theme.mutedForeground
                             anchors.verticalCenter: parent.verticalCenter
@@ -838,7 +847,7 @@ Rectangle {
                             visible: !root.levelMicro // I-206 极窄档再降：icon-only
                             text: root.effortLabel
                             font.family: ThinkTokens.sans
-                            font.pixelSize: ThinkTokens.uiSize
+                            font.pixelSize: Theme.uiSm
                             textFormat: Text.PlainText
                             color: Theme.mutedForeground
                             anchors.verticalCenter: parent.verticalCenter
@@ -854,9 +863,9 @@ Rectangle {
                 }
                 Accessible.role: Accessible.Button
                 Accessible.name: qsTr("推理力度：当前 %1").arg(root.effortLabel)
-                // 菜单弹触发钮（Controls popup：翻面/越界自动）；键盘同一路径
-                Accessible.onPressAction: root.openEffortMenu()
-                onClicked: root.openEffortMenu()
+                // 再点触发钮收起；键盘同一路径
+                Accessible.onPressAction: root.toggleEffortMenu()
+                onClicked: root.toggleEffortMenu()
             }
 
             // 模型触发钮（ModelPicker 入工具条，右置发送钮左邻）：显示当前模型名；
@@ -865,6 +874,7 @@ Rectangle {
             // elide，不做 Layout 比例分配；micro 档标签整收（icon-only）
             Button {
                 id: modelBtn
+                objectName: "modelPickerButton" // 验收探针（弹层锚定 / 标签宽度断言）
                 opacity: modelBtn.down ? 0.7 : 1
                 implicitHeight: 28
                 // 自然宽 = contentItem 隐宽（icon + 标签宽 + ▾ + 间距×2，
@@ -906,22 +916,24 @@ Rectangle {
                             id: modelIcon
                             text: "◈"
                             font.family: ThinkTokens.sans
-                            font.pixelSize: ThinkTokens.uiSize
+                            font.pixelSize: Theme.uiSm
                             color: Theme.mutedForeground
                             anchors.verticalCenter: parent.verticalCenter
                         }
                         Text {
                             id: modelLabel
+                            objectName: "modelPickerButtonLabel"
                             visible: !root.levelMicro
                             // 随钮宽收缩 elide（吸收缺额时逐字截，非整钮裁切）：
-                            // 帽 = 钮可用宽 − 内衬 16 − icon/▾ − 间距×2
+                            // 帽 = 钮可用宽（已扣内衬）− icon/▾ − 间距。自然宽下恰为
+                            // 标签隐宽——此前重复再扣 16 内衬，当前模型名恒被省略
                             width: visible
                                 ? Math.max(0, Math.min(modelLabel.implicitWidth,
-                                  modelBtn.availableWidth - 16 - modelIcon.width
+                                  modelBtn.availableWidth - modelIcon.width
                                   - modelCaret.width - 10)) : 0
                             text: modelBtn.text
                             font.family: ThinkTokens.sans
-                            font.pixelSize: ThinkTokens.uiSize
+                            font.pixelSize: Theme.uiSm
                             color: Theme.mutedForeground
                             textFormat: Text.PlainText
                             elide: Text.ElideRight
@@ -938,14 +950,16 @@ Rectangle {
                 }
                 Accessible.role: Accessible.Button
                 Accessible.name: qsTr("模型选择：当前 %1").arg(modelBtn.text)
-                Accessible.onPressAction: root.modelPickerOpen = !root.modelPickerOpen
-                onClicked: root.modelPickerOpen = !root.modelPickerOpen
+                // 再点触发钮收起（Popover 的 closePolicy 同为 CloseOnPressOutsideParent）
+                Accessible.onPressAction: root.toggleModelPicker()
+                onClicked: root.toggleModelPicker()
             }
 
             // 发送钮（原型 .send-btn：32×32 圆形 brand 面，箭头 on-brand；空草稿
             // 禁用 = surface 底 + subtlest 箭头 + 1px 边）。永不截断：min=max=32
             Button {
                 id: sendBtn
+                objectName: "sendButton" // 验收探针（工具条次序断言）
                 opacity: sendBtn.down ? 0.8 : 1
                 implicitWidth: 32
                 implicitHeight: 32
@@ -981,11 +995,13 @@ Rectangle {
     // EditorInput::syncLineHeight）；原 ComposerEditFormat
     // （TextEdit 家族 QQuickTextDocument 逐块补涂）随换装退役
 
-    // 访问模式二档菜单（Controls Menu 即 StyledMenu——条目纯 [icon] label
-    // [对钩]，状态由对钩与触发钮着色表达；锚定触发钮，哪里点哪里出）
+    // 访问模式二档菜单（StyledMenu——条目纯 [icon] label [对钩]，状态由对钩与
+    // 触发钮着色表达）。三个触发钮菜单同款 closePolicy：钮内按压不自动收起，
+    // 再点触发钮的开关交给钮的 clicked 切换
     StyledMenu {
         id: accessMenu
         objectName: "accessMenu" // bench 断言探针（开态/窗口内定位）
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
 
         StyledMenuItem {
             text: qsTr("完全访问")
@@ -1006,6 +1022,7 @@ Rectangle {
     StyledMenu {
         id: sendModeMenu
         objectName: "sendModeMenu" // bench 断言探针（开态/窗口内定位）
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
 
         StyledMenuItem {
             readonly property string level: "interrupt"
@@ -1034,6 +1051,7 @@ Rectangle {
     StyledMenu {
         id: effortMenu
         objectName: "effortMenu" // bench 断言探针（开态/窗口内定位）
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
 
         StyledMenuItem {
             readonly property string level: "off"
@@ -1072,60 +1090,38 @@ Rectangle {
         }
     }
 
-    // 外点收起事件面（模型 inline 面板/suggest 专用——Menu 类弹层的外点收起
-    // 由 Controls closePolicy 缺省承担，不经此面）：任一开态铺满宿主可视域
-    //（负向偏移上探转录区；父链无 clip，越界仍命中）。点击即收两者——焦点不夺
-    //（MouseArea 不进焦点链，输入框 caret 不动）；Esc 键道各弹层自持保留。
-    // z 介于内容与弹层之间：面板 50 / suggest 60 之上的点击不受影响
+    // 外点收起事件面（suggest 专用——菜单/模型清单/用量气泡都是 Popup，外点收起
+    // 由各自 closePolicy 承担，不经此面）：suggest 开态铺满宿主可视域（负向偏移
+    // 上探转录区；父链无 clip，越界仍命中）。点击即收——焦点不夺（MouseArea 不进
+    // 焦点链，输入框 caret 不动）；Esc 键道由 suggest 自持。
+    // z 介于内容与弹层之间：suggest 60 之上的点击不受影响
     MouseArea {
         id: outsideClose
-        enabled: root.modelPickerOpen || root.usageBubbleOpen || suggest.open
+        enabled: suggest.open
         visible: enabled
         z: 49
         x: root.parent ? -root.x : 0
         y: root.parent ? -root.y : 0
         width: root.parent ? root.parent.width : root.width
         height: root.parent ? root.parent.height : root.height
-        onClicked: {
-            root.closeModelPicker()
-            root.closeUsageBubble()
-            suggest.close()
-        }
+        onClicked: suggest.close()
     }
 
-    // 模型清单面板：ModelPicker 自持（装填/接线面在本文件，头部 Loader 已移除）。
-    // inline Item 面板（SuggestWidget 同构，非 Popup）：与 root 同坐标系、渲染于
-    // sheet 场景内（bench 抓图可达）；浮于工具条上方，z 最高。
-    Item {
-        id: modelPanel
-        visible: root.modelPickerOpen
-        x: 8
-        // 面板底缘贴工具条上缘（col 底边距 8 + 工具条行高，动态绑定不写死）
-        y: root.height - panelPlate.height - (8 + toolbar.height)
-        width: 300
-        height: 372 // ModelPicker implicitHeight 360 + 上下 padding；清单内自滚动
-        z: 50
-        // Esc 关闭（键盘可达；开态持焦承接 Esc，关态焦点自然回落输入框）
-        focus: visible
-        Accessible.role: Accessible.Dialog
-        Accessible.name: qsTr("模型选择")
-        Keys.onEscapePressed: (event) => {
-            root.closeModelPicker()
-            event.accepted = true
-        }
-
-        Rectangle {
-            id: panelPlate
-            anchors.fill: parent
-            radius: Theme.radiusCard
-            color: Theme.popover
-            border.width: 1
-            border.color: Theme.borderColor
-        }
+    // 模型清单弹层：Popover 基座（右缘对齐模型钮、上方弹出、高度随内容、清单封顶
+    // 内滚），ModelPicker 为内容件（装填/接线面在本文件）。
+    Popover {
+        id: modelPopover
+        objectName: "modelPickerPopover"
+        accessibleName: qsTr("模型选择")
+        // 开弹复位过滤词（不跨开关持久——否则重开时清单停在上次过滤结果）
+        onAboutToShow: picker.resetFilter()
+        onAboutToHide: root.releasePopoverFocus()
+        onOpened: picker.focusSearch()
 
         ModelPicker {
+            id: picker
+            objectName: "modelPicker"
             anchors.fill: parent
-            anchors.margins: Theme.space3
             source: root.modelSource
             models: root.modelSource === "thinking" ? root.thinkingModels : root.piModels
             current: root.piCurrent
@@ -1138,32 +1134,30 @@ Rectangle {
         }
     }
 
-    // 用量气泡（inline 面板，模型面板同构）：开态由底部「上下文」钮驱动；
-    // 面板底缘贴工具条上缘，z 50 与外点收起面（49）分层
-    UsageBubble {
-        id: usageBubble
-        objectName: "usageBubble"
-        visible: root.usageBubbleOpen
-        x: 8
-        y: root.height - usageBubble.implicitHeight - (8 + toolbar.height)
-        width: 320
-        z: 50
-        focus: visible
-        Accessible.role: Accessible.Dialog
-        Accessible.name: qsTr("上下文用量")
-        hasContextUsage: root.hasContextUsage
-        contextUsed: root.contextUsed
-        contextWindowTokens: root.contextWindowTokens
-        contextModel: root.contextModel
-        goUsageJson: root.goUsageJson
-        goUsageError: root.goUsageError
-        modelProvider: root.currentModelProvider
-        modelName: root.currentModelName
-        Keys.onEscapePressed: (event) => {
-            root.closeUsageBubble()
-            event.accepted = true
+    // 用量气泡：Popover 基座同构（右缘对齐「上下文」钮、上方弹出——钮在工具条
+    // 右簇，左缘对齐会越窗右缘），UsageBubble 为内容件（卡片底板与内衬归 Popover，
+    // 与模型清单同一浮层语言）
+    Popover {
+        id: usagePopover
+        objectName: "usageBubblePopover"
+        accessibleName: qsTr("上下文用量")
+        padding: Theme.space6 // 原型气泡内衬 12
+        onAboutToHide: root.releasePopoverFocus()
+
+        UsageBubble {
+            id: usageBubble
+            objectName: "usageBubble"
+            anchors.fill: parent
+            hasContextUsage: root.hasContextUsage
+            contextUsed: root.contextUsed
+            contextWindowTokens: root.contextWindowTokens
+            contextModel: root.contextModel
+            goUsageJson: root.goUsageJson
+            goUsageError: root.goUsageError
+            modelProvider: root.currentModelProvider
+            modelName: root.currentModelName
+            onRefreshRequested: root.requestUsageRefresh()
         }
-        onRefreshRequested: root.requestUsageRefresh()
     }
 
     // suggest 触发注册表（真源/mock 回退装配见 SuggestTriggers）
@@ -1220,20 +1214,36 @@ Rectangle {
         root._fallbackEffort = level
     }
 
-    // 菜单开合（Controls 化）：popup(parent, x, y) 锚定触发钮——翻面与窗口
-    // 越界由 Popup 定位语义自动承担（原手工 popupMenuAbove 的窗口空间翻面
-    // 换算退役）；外点收起走 closePolicy 缺省（CloseOnEscapeAndPressOutside）
-    function openAccessMenu() {
-        accessMenu.popup(accessBtn, 0, accessBtn.height + 4)
+    // 弹层收起收口（aboutToHide：选中 / 外点与 Esc / 再点触发钮 / 触发钮隐去）：
+    // 焦点归还输入框——弹层开态持焦，关闭后焦点落点不可靠，显式拉回键盘不哑。
+    // 触发钮随 Composer 一起析构时 input 已空，守卫跳过
+    function releasePopoverFocus() {
+        if (input)
+            input.forceActiveFocus()
     }
 
-    // 发送模式收拢单钮弹层（U3）：锚定单钮
-    function openSendModeMenu() {
-        sendModeMenu.popup(modeMenuBtn, 0, modeMenuBtn.height + 4)
+    // 触发钮开关（菜单与弹层共用）：开则收起，否则锚定触发钮弹出。再点触发钮即
+    // 收起——closePolicy 为 CloseOnPressOutsideParent，钮内按压不自动收，交给
+    // clicked 切换。选边（下方放得下贴底缘，否则翻到上方）由 popupAttachedTo 承担
+    function togglePopup(popup, anchor) {
+        if (popup.visible)
+            popup.close()
+        else
+            popup.popupAttachedTo(anchor, root.popoverGap)
     }
 
-    function openEffortMenu() {
-        effortMenu.popup(effortBtn, 0, effortBtn.height + 4)
+    // 访问模式 / 发送模式 / 推理力度菜单：触发钮与 Accessible 同一路径
+    function toggleAccessMenu() {
+        root.togglePopup(accessMenu, accessBtn)
+    }
+
+    // 发送模式收拢单钮弹层（U3）
+    function toggleSendModeMenu() {
+        root.togglePopup(sendModeMenu, modeMenuBtn)
+    }
+
+    function toggleEffortMenu() {
+        root.togglePopup(effortMenu, effortBtn)
     }
 
     // 模型清单双侧刷新（Component.onCompleted / model_switched 回流）
@@ -1255,38 +1265,42 @@ Rectangle {
             root.opLink.requestModelsFor(src)
     }
 
-    // 模型面板显式入口（触发钮/bench/截图驱动用）
+    // 模型清单弹层：触发钮开关；openModelPicker 为显式入口（bench / 截图 / 自检
+    // 驱动）。与用量气泡互斥
+    function toggleModelPicker() {
+        if (modelPopover.visible)
+            root.closeModelPicker()
+        else
+            root.openModelPicker()
+    }
+
     function openModelPicker() {
-        root.usageBubbleOpen = false
-        root.modelPickerOpen = true
+        usagePopover.close()
+        modelPopover.popupAttachedTo(modelBtn, root.popoverGap)
     }
 
     function closeModelPicker() {
-        root.modelPickerOpen = false
-        // 焦点归还输入框（Esc/外点/选中模型三条关闭路径同此收口）：inline
-        // 面板开态持焦，关闭后焦点自然落点不可靠——显式拉回，键盘不哑
-        input.forceActiveFocus()
+        modelPopover.close()
     }
 
     // 用量气泡开合：打开即拉一次用量（real → ThinkingLink.requestUsage；
     // bench/mock 经 opLink 注入面同路径）
     function toggleUsageBubble() {
-        if (root.usageBubbleOpen)
+        if (usagePopover.visible)
             root.closeUsageBubble()
         else
             root.openUsageBubble()
     }
 
     function openUsageBubble() {
-        root.modelPickerOpen = false
-        root.usageBubbleOpen = true
+        modelPopover.close()
+        usagePopover.popupAttachedTo(usageBtn, root.popoverGap)
         if (root.opLink !== null && typeof root.opLink.requestUsage === "function")
             root.opLink.requestUsage()
     }
 
     function closeUsageBubble() {
-        root.usageBubbleOpen = false
-        input.forceActiveFocus()
+        usagePopover.close()
     }
 
     function requestUsageRefresh() {

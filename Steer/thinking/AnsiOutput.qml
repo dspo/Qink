@@ -75,12 +75,12 @@ Item {
         text: root.html
         textFormat: Text.RichText
         color: Theme.foreground
-        font.family: ThinkTokens.mono
-        font.pixelSize: ThinkTokens.monoSize
-        font.weight: ThinkTokens.regular
-        wrapMode: Text.Wrap
+        font.family: Theme.monoFont
+        font.pixelSize: Theme.uiBase
+        font.weight: Theme.weightRegular
         lineHeightMode: Text.FixedHeight
-        lineHeight: ThinkTokens.monoLeading
+        lineHeight: Theme.uiBase * 1.6
+        wrapMode: Text.Wrap
     }
 
     Row {
@@ -94,7 +94,7 @@ Item {
             text: root.streaming ? qsTr("输出中…") : ""
             color: Theme.info
             font.family: ThinkTokens.sans
-            font.pixelSize: ThinkTokens.xsSize
+            font.pixelSize: Theme.uiXs
             visible: root.streaming
         }
         Button {
@@ -102,7 +102,7 @@ Item {
             text: root.expanded ? qsTr("收起") : qsTr("展开全部 %1 行").arg(root.lineCount)
             flat: true
             font.family: ThinkTokens.sans
-            font.pixelSize: ThinkTokens.xsSize
+            font.pixelSize: Theme.uiXs
             anchors.verticalCenter: parent.verticalCenter
             visible: root.lineCount > root.foldLines
             hoverEnabled: true

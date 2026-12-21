@@ -55,10 +55,8 @@ Rectangle {
                 : qsTr("子代理转录 · %1 步").arg(root.steps.length)
             color: Theme.mutedForeground
             font.family: ThinkTokens.sans
-            font.pixelSize: ThinkTokens.xsSize
-            font.weight: ThinkTokens.semibold
-            lineHeightMode: Text.FixedHeight
-            lineHeight: ThinkTokens.xsLeading
+            font.pixelSize: Theme.uiXs
+            font.weight: Theme.weightSemibold
             elide: Text.ElideRight
         }
 
@@ -80,15 +78,13 @@ Rectangle {
                         text: stepRow.isFinal ? "◇" : "T" + (stepRow.modelData.turn || "?")
                         color: root._stepColor(stepRow.isFinal)
                         font {
-                            family: ThinkTokens.mono
-                            pixelSize: ThinkTokens.xxsSize
-                            weight: ThinkTokens.regular
+                            family: Theme.monoFont
+                            pixelSize: Theme.ui2xs
+                            weight: Theme.weightRegular
                             bold: stepRow.isFinal
                             // I-207：ASCII 徽标（T3）跳过复杂整形
                             preferShaping: false
                         }
-                        lineHeightMode: Text.FixedHeight
-                        lineHeight: ThinkTokens.xxsLeading
                     }
                     Text {
                         text: stepRow.isFinal
@@ -98,9 +94,7 @@ Rectangle {
                                 : qsTr("（无工具）")
                         color: Theme.faint
                         font.family: ThinkTokens.sans
-                        font.pixelSize: ThinkTokens.xxsSize
-                        lineHeightMode: Text.FixedHeight
-                        lineHeight: ThinkTokens.xxsLeading
+                        font.pixelSize: Theme.ui2xs
                     }
                 }
                 Text {
@@ -110,10 +104,8 @@ Rectangle {
                     visible: text !== ""
                     color: root._stepColor(stepRow.isFinal)
                     font.family: ThinkTokens.sans
-                    font.pixelSize: ThinkTokens.smSize
-                    font.weight: ThinkTokens.regular
-                    lineHeightMode: Text.FixedHeight
-                    lineHeight: ThinkTokens.smLeading
+                    font.pixelSize: Theme.uiSm
+                    font.weight: Theme.weightRegular
                     textFormat: Text.PlainText
                     wrapMode: Text.WordWrap
                 }
@@ -127,9 +119,7 @@ Rectangle {
             visible: root.steps.length === 0
             color: Theme.faint
             font.family: ThinkTokens.sans
-            font.pixelSize: ThinkTokens.xsSize
-            lineHeightMode: Text.FixedHeight
-            lineHeight: ThinkTokens.xsLeading
+            font.pixelSize: Theme.uiXs
             wrapMode: Text.WordWrap
         }
     }

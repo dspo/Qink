@@ -104,11 +104,9 @@ Rectangle {
         Text {
             text: root.lang
             color: Theme.mutedForeground
-            font.family: ThinkTokens.mono
-            font.pixelSize: ThinkTokens.xsSize
-            font.weight: ThinkTokens.regular
-            lineHeightMode: Text.FixedHeight
-            lineHeight: ThinkTokens.xsLeading
+            font.family: Theme.monoFont
+            font.pixelSize: Theme.uiXs
+            font.weight: Theme.weightRegular
             anchors.verticalCenter: parent.verticalCenter
         }
         Button {
@@ -116,7 +114,7 @@ Rectangle {
             text: root.wrap ? qsTr("不换行") : qsTr("换行")
             flat: true
             font.family: ThinkTokens.sans
-            font.pixelSize: ThinkTokens.xsSize
+            font.pixelSize: Theme.uiXs
             anchors.verticalCenter: parent.verticalCenter
             hoverEnabled: true
             background: Rectangle {
@@ -132,7 +130,7 @@ Rectangle {
             text: qsTr("复制")
             flat: true
             font.family: ThinkTokens.sans
-            font.pixelSize: ThinkTokens.xsSize
+            font.pixelSize: Theme.uiXs
             anchors.verticalCenter: parent.verticalCenter
             hoverEnabled: true
             background: Rectangle {
@@ -178,12 +176,12 @@ Rectangle {
                     text: sHtml
                     textFormat: Text.RichText
                     color: Theme.foreground
-                    font.family: ThinkTokens.mono
-                    font.pixelSize: ThinkTokens.monoSize
-                    font.weight: ThinkTokens.regular
-                    wrapMode: root.wrap ? Text.WrapAnywhere : Text.NoWrap
+                    font.family: Theme.monoFont
+                    font.pixelSize: Theme.uiBase
+                    font.weight: Theme.weightRegular
                     lineHeightMode: Text.FixedHeight
-                    lineHeight: ThinkTokens.monoLeading
+                    lineHeight: Theme.uiBase * 1.6
+                    wrapMode: root.wrap ? Text.WrapAnywhere : Text.NoWrap
                 }
             }
         }

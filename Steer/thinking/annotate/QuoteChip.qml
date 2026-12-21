@@ -69,7 +69,7 @@ Rectangle {
                 text: "❝"
                 color: Theme.primary
                 font.family: ThinkTokens.sans
-                font.pixelSize: ThinkTokens.smSize
+                font.pixelSize: Theme.uiSm
                 anchors.top: parent.top
                 anchors.topMargin: 1 // tuned: optical quote-mark alignment
             }
@@ -78,7 +78,7 @@ Rectangle {
                 text: root.quoteText
                 color: Theme.foreground
                 font.family: ThinkTokens.sans
-                font.pixelSize: ThinkTokens.smSize
+                font.pixelSize: Theme.uiSm
                 wrapMode: Text.Wrap
                 maximumLineCount: 3
                 elide: Text.ElideRight
@@ -97,7 +97,7 @@ Rectangle {
             placeholderTextColor: Theme.faint
             color: Theme.foreground
             font.family: ThinkTokens.sans
-            font.pixelSize: ThinkTokens.smSize
+            font.pixelSize: Theme.uiSm
             wrapMode: TextEdit.Wrap
             selectByMouse: true
             topPadding: 6

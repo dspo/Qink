@@ -19,7 +19,6 @@ ApplicationWindow {
     color: Theme.background
 
     FontLoader { source: Qt.resolvedUrl("../pi-app/dist/geist-latin-wght-normal.woff2") }
-    FontLoader { source: Qt.resolvedUrl("../pi-app/dist/geist-mono-latin-wght-normal.woff2") }
 
     readonly property string configUrl: Qt.resolvedUrl("../build/bench/bench-config.json")
     property var cfg: null

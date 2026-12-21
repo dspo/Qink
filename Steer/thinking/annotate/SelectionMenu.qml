@@ -29,14 +29,14 @@ Rectangle {
             text: "❝"
             color: Theme.primary
             font.family: ThinkTokens.sans
-            font.pixelSize: ThinkTokens.smSize
+            font.pixelSize: Theme.uiSm
             anchors.verticalCenter: parent.verticalCenter
         }
         Text {
             text: qsTr("引用并批注")
             color: Theme.foreground
             font.family: ThinkTokens.sans
-            font.pixelSize: ThinkTokens.smSize
+            font.pixelSize: Theme.uiSm
             anchors.verticalCenter: parent.verticalCenter
         }
         Rectangle {
@@ -49,7 +49,7 @@ Rectangle {
             text: root.info ? qsTr("%1 块 · %2 字").arg(root.info.blockCount).arg(root.info.text.length) : ""
             color: Theme.faint
             font.family: ThinkTokens.sans
-            font.pixelSize: ThinkTokens.xsSize
+            font.pixelSize: Theme.uiXs
             anchors.verticalCenter: parent.verticalCenter
         }
     }

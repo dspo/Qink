@@ -102,6 +102,8 @@ export interface PickerModel {
   reasoning: boolean;
   /** 该 provider 有凭据（api_key 或 oauth access；布尔，绝不含 key 值）。 */
   hasKey: boolean;
+  /** 输入模态（OpenCode 目录 modalities.input 透传，如 ["text","image"]）；Pi 源目录无此元数据，缺省视为纯文本。 */
+  input?: string[];
   /** 缺省模型（settings 可解析 or 首 provider 首模型策略）。 */
   current: boolean;
 }

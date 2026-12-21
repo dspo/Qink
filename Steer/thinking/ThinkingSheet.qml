@@ -449,7 +449,7 @@ Item {
             text: qsTr("最后一轮以错误结束——可重发消息重试")
             color: Theme.primaryForeground
             font.family: ThinkTokens.sans
-            font.pixelSize: ThinkTokens.smSize
+            font.pixelSize: Theme.uiSm
             textFormat: Text.PlainText
         }
     }

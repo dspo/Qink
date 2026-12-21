@@ -147,10 +147,10 @@ Column {
             color: Theme.foreground
             wrapMode: Text.Wrap
             font.family: ThinkTokens.sans
-            font.pixelSize: ThinkTokens.bodySize
-            font.weight: ThinkTokens.regular
+            font.pixelSize: Theme.uiLg
+            font.weight: Theme.weightRegular
             lineHeightMode: Text.FixedHeight
-            lineHeight: ThinkTokens.bodyLeading
+            lineHeight: Theme.uiLg * 1.6
             linkColor: Theme.primary
             onLinkActivated: (link) => Qt.openUrlExternally(link)
         }
@@ -235,8 +235,8 @@ Column {
             textFormat: TextEdit.MarkdownText
             color: Theme.foreground
             font.family: ThinkTokens.sans
-            font.pixelSize: ThinkTokens.bodySize
-            font.weight: ThinkTokens.regular
+            font.pixelSize: Theme.uiLg
+            font.weight: Theme.weightRegular
             wrapMode: TextEdit.Wrap
             // 无 lineHeight/linkColor——TextEdit 没有这两个属性（Text 专属）；
             // 注释模式行距缺失观感由 annotate 泳道按方案 §9.8 以 document
@@ -337,7 +337,7 @@ Column {
             width: parent.width
             tex: host.bText
             displayMode: true
-            fontSize: ThinkTokens.bodySize
+            fontSize: Theme.uiLg
             dark: Theme.dark
         }
     }
@@ -352,7 +352,7 @@ Column {
             property var host: parent
             width: parent.width
             bodyMarkdown: host.bText
-            bodySize: ThinkTokens.bodySize
+            bodySize: Theme.uiLg
             color: Theme.foreground
             dark: Theme.dark
         }
@@ -409,10 +409,10 @@ Column {
                 color: Theme.mutedForeground
                 wrapMode: Text.Wrap
                 font.family: ThinkTokens.sans
-                font.pixelSize: ThinkTokens.bodySize
-                font.weight: ThinkTokens.regular
+                font.pixelSize: Theme.uiLg
+                font.weight: Theme.weightRegular
                 lineHeightMode: Text.FixedHeight
-                lineHeight: ThinkTokens.bodyLeading
+                lineHeight: Theme.uiLg * 1.6
             }
         }
     }

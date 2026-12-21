@@ -9,14 +9,17 @@ import Steer
 //   qml -I build/bench script/ComposerShots.qml
 // config: { "shot": "落盘路径", "light": true|false,
 //           "text": "输入框种子文本", "focus": true|false,
-//           "modelPopup": true|false, "accessMenu": true|false,
+//           "accessMenu": true|false,
 //           "accessMode": "full"|"sandbox", "sendMode": "interrupt"|"steer"|"queue",
 //           "effort": "off|low|medium|high|max", "effortMenu": true|false,
 //           "busy": true|false, "queue": ["待发1", "待发2"], "queueExpanded": true|false,
-//           "models": [{provider, id, name, ...}], "quote": {text, anchors, ...},
+//           "models": [{provider, id, name, ...}]（种子落 pi 源，验工具条模型钮态），
+//           "quote": {text, anchors, ...},
 //           "width": 窗宽（缺省 880）, "height": 窗高（缺省 820） }
 // 模型清单/访问模式经 Composer 兜底面注入（bench 无 ThinkingLink 单例，
 // setAccessMode/accessMode 走本地镜像，与生产守卫路径同一渲染面）。
+// 弹层（菜单 / 模型清单 / 用量气泡）都是挂窗口 overlay 的 Popup，qml 直跑离屏抓不到
+//（item 抓帧回调不返回）：开态帧由 THINKING_SHEET 自检的 window grab 链路产出。
 ApplicationWindow {
     id: root
 
@@ -31,7 +34,6 @@ ApplicationWindow {
     readonly property bool light: cfg ? cfg.light === true : false
     readonly property string seedText: cfg ? (cfg.text || "") : ""
     readonly property bool focusMode: cfg ? cfg.focus === true : false
-    readonly property bool modelPopupMode: cfg ? cfg.modelPopup === true : false
     readonly property bool accessMenuMode: cfg ? cfg.accessMenu === true : false
     readonly property string accessModeCfg: cfg ? (cfg.accessMode || "") : ""
     // 推理力度选择器（fix6）：档位注入选 + 菜单开态帧
@@ -110,6 +112,8 @@ ApplicationWindow {
                     }
                 }
                 c.piCurrent = cur
+                // 种子落 pi 源，展示源随之切到 pi（否则弹层停在 thinking 源空态）
+                c.modelSource = "pi"
             }
             if (root.accessModeCfg !== "")
                 c.setAccess(root.accessModeCfg)
@@ -137,12 +141,10 @@ ApplicationWindow {
             }
             if (root.focusMode)
                 c.inputArea.forceActiveFocus()
-            if (root.modelPopupMode)
-                c.openModelPicker()
             if (root.accessMenuMode)
-                c.openAccessMenu()
+                c.toggleAccessMenu()
             if (root.effortMenuMode)
-                c.openEffortMenu()
+                c.toggleEffortMenu()
         }
         settle2.restart()
     }
@@ -165,10 +167,8 @@ ApplicationWindow {
             return
         }
         if (root.shotPath !== "") {
-            // 抓 sheet：模型面板为 inline Item（SuggestWidget 同构，非 Popup），
-            // 与 root 同坐标系，sheet 抓图可达；菜单帧（accessMenu/effortMenu）是
-            // Popup——挂在窗口 overlay，不在 sheet 子树，须抓 overlay Item
-            //（contentItem 整体抓图在部分平台/后端回调不返回，overlay 是
+            // 抓 sheet；菜单帧是 Popup（挂窗口 overlay，不在 sheet 子树）须抓 overlay
+            // Item（contentItem 整体抓图在部分平台/后端回调不返回，overlay 是
             // contentItem 下 Loader 之外的宿主 Item，grabToImage 可达）
             const target = (root.accessMenuMode || root.effortMenuMode)
                 ? root.overlayItem() : s

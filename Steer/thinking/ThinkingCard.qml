@@ -101,10 +101,10 @@ Item {
             text: root.titleText
             color: (root.hovered || root.activeFocus) ? Theme.foreground : Theme.mutedForeground
             font.family: ThinkTokens.sans
-            font.pixelSize: ThinkTokens.thinkSize
-            font.weight: ThinkTokens.regular
+            font.pixelSize: Theme.uiBase
+            font.weight: Theme.weightRegular
             lineHeightMode: Text.FixedHeight
-            lineHeight: ThinkTokens.thinkLeading
+            lineHeight: Theme.uiBase * 1.6
             wrapMode: root.open ? Text.Wrap : Text.NoWrap
             elide: root.open ? Text.ElideNone : Text.ElideRight
             maximumLineCount: root.open ? 1000 : 1
@@ -137,10 +137,10 @@ Item {
             color: Theme.mutedForeground
             wrapMode: Text.Wrap
             font.family: ThinkTokens.sans
-            font.pixelSize: ThinkTokens.thinkSize
-            font.weight: ThinkTokens.regular
+            font.pixelSize: Theme.uiBase
+            font.weight: Theme.weightRegular
             lineHeightMode: Text.FixedHeight
-            lineHeight: ThinkTokens.thinkLeading
+            lineHeight: Theme.uiBase * 1.6
             linkColor: Theme.primary
             onLinkActivated: (link) => Qt.openUrlExternally(link)
         }

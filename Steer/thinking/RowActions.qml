@@ -258,7 +258,7 @@ Item {
                 text: root.editText
                 wrapMode: TextArea.Wrap
                 font.family: ThinkTokens.sans
-                font.pixelSize: ThinkTokens.bodySize
+                font.pixelSize: Theme.uiLg
                 activeFocusOnTab: true
                 Accessible.role: Accessible.EditableText
                 Accessible.name: qsTr("编辑用户消息")
@@ -278,8 +278,8 @@ Item {
                     Accessible.name: qsTr("提交编辑并重跑")
                     text: qsTr("提交重跑")
                     font.family: ThinkTokens.sans
-                    font.pixelSize: ThinkTokens.smSize
-                    font.weight: ThinkTokens.medium
+                    font.pixelSize: Theme.uiSm
+                    font.weight: Theme.weightMedium
                     hoverEnabled: true
                     background: Rectangle {
                         radius: Theme.radiusControl
@@ -294,8 +294,8 @@ Item {
                     Accessible.name: qsTr("取消编辑")
                     text: qsTr("取消")
                     font.family: ThinkTokens.sans
-                    font.pixelSize: ThinkTokens.smSize
-                    font.weight: ThinkTokens.medium
+                    font.pixelSize: Theme.uiSm
+                    font.weight: Theme.weightMedium
                     hoverEnabled: true
                     background: Rectangle {
                         radius: Theme.radiusControl

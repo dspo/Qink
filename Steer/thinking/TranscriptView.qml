@@ -102,8 +102,13 @@ Item {
 
     // 视口顶覆盖优先：user 行覆盖 contentY 时直接取它；否则按行序取上方最近，
     // 上方没有则取下方最近（由 _railIndexForRow 统一处理）。
+    // 判定线 = contentY + 残差松弛：行高取字体自然行高后行位带小数，而
+    // positionViewAtIndex 把 contentY 落到整数——跳转落位时目标行可能差零点几 px
+    // 没盖住顶缘、上一行以残量盖住；不足 1px 的覆盖视为未覆盖。
+    readonly property real _topEdgeSlack: 0.99
+
     function _overlappingRailIndex() {
-        const top = list.contentY
+        const top = list.contentY + root._topEdgeSlack
         for (let i = 0; i < railItems.length; i++) {
             const item = list.itemAtIndex(railItems[i].rowIndex)
             if (item === null || item.height <= 0) continue
@@ -113,7 +118,7 @@ Item {
     }
 
     function _topVisibleRow() {
-        const top = list.contentY
+        const top = list.contentY + root._topEdgeSlack
         let best = Number.MAX_VALUE
         let idx = -1
         const kids = list.contentItem ? list.contentItem.children : []
@@ -589,9 +594,7 @@ Item {
                                         text: recapChip.label
                                         color: Theme.primary
                                         font.family: ThinkTokens.sans
-                                        font.pixelSize: ThinkTokens.xsSize
-                                        lineHeightMode: Text.FixedHeight
-                                        lineHeight: ThinkTokens.xsLeading
+                                        font.pixelSize: Theme.uiXs
                                         textFormat: Text.PlainText
                                         elide: Text.ElideRight
                                     }
@@ -688,7 +691,7 @@ Item {
                             radius: 4
                             color: Theme.brand
                             SequentialAnimation on opacity {
-                                running: assistantGate.streaming && !ThinkTokens.reduceMotion
+                                running: assistantGate.streaming && !Theme.reduceMotion
                                 loops: Animation.Infinite
                                 NumberAnimation { from: 1; to: 0.25; duration: 450; easing.type: Easing.InOutSine }
                                 NumberAnimation { from: 0.25; to: 1; duration: 450; easing.type: Easing.InOutSine }
@@ -858,10 +861,8 @@ Item {
                             text: noteGate.text
                             color: noteGate.severity === "error" ? Theme.destructive : Theme.faint
                             font.family: ThinkTokens.sans
-                            font.pixelSize: ThinkTokens.xsSize
-                            font.weight: ThinkTokens.regular
-                            lineHeightMode: Text.FixedHeight
-                            lineHeight: ThinkTokens.xsLeading
+                            font.pixelSize: Theme.uiXs
+                            font.weight: Theme.weightRegular
                             wrapMode: Text.Wrap
                             textFormat: Text.PlainText
                         }
@@ -998,19 +999,15 @@ Item {
                                 color: subDel.toolStatus === "completed" ? Theme.up
                                     : subDel.toolStatus === "failed" ? Theme.destructive : Theme.info
                                 font.family: ThinkTokens.sans
-                                font.pixelSize: ThinkTokens.smSize
-                                lineHeightMode: Text.FixedHeight
-                                lineHeight: ThinkTokens.smLeading
+                                font.pixelSize: Theme.uiSm
                                 anchors.verticalCenter: parent.verticalCenter
                             }
                             Text {
                                 text: subDel.text
                                 color: Theme.foreground
                                 font.family: ThinkTokens.sans
-                                font.pixelSize: ThinkTokens.uiSize
-                                font.weight: ThinkTokens.regular
-                                lineHeightMode: Text.FixedHeight
-                                lineHeight: ThinkTokens.uiLeading
+                                font.pixelSize: Theme.uiLg
+                                font.weight: Theme.weightRegular
                                 textFormat: Text.PlainText
                                 elide: Text.ElideRight
                                 width: Math.max(0, subDel.width - 170)
@@ -1020,9 +1017,7 @@ Item {
                                 text: qsTr("子代理 · %1 步").arg(subDel.subSteps.length)
                                 color: subDel.toolStatus === "failed" ? Theme.destructive : Theme.faint
                                 font.family: ThinkTokens.sans
-                                font.pixelSize: ThinkTokens.xsSize
-                                lineHeightMode: Text.FixedHeight
-                                lineHeight: ThinkTokens.xsLeading
+                                font.pixelSize: Theme.uiXs
                                 textFormat: Text.PlainText
                                 anchors.verticalCenter: parent.verticalCenter
                             }
@@ -1126,10 +1121,8 @@ Item {
                             text: "⌗ " + wfGate.text
                             color: Theme.foreground
                             font.family: ThinkTokens.sans
-                            font.pixelSize: ThinkTokens.uiSize
-                            font.weight: ThinkTokens.regular
-                            lineHeightMode: Text.FixedHeight
-                            lineHeight: ThinkTokens.uiLeading
+                            font.pixelSize: Theme.uiLg
+                            font.weight: Theme.weightRegular
                         }
 
                         Row {
@@ -1156,9 +1149,7 @@ Item {
                                         text: nodeRow.modelData.label
                                         color: nodeRow.modelData.status === "pending" ? Theme.faint : Theme.foreground
                                         font.family: ThinkTokens.sans
-                                        font.pixelSize: ThinkTokens.smSize
-                                        lineHeightMode: Text.FixedHeight
-                                        lineHeight: ThinkTokens.smLeading
+                                        font.pixelSize: Theme.uiSm
                                         anchors.verticalCenter: parent.verticalCenter
                                     }
                                 }
@@ -1207,9 +1198,7 @@ Item {
                             text: "[" + fallbackGate.kind + "] " + fallbackGate.text
                             color: Theme.faint
                             font.family: ThinkTokens.sans
-                            font.pixelSize: ThinkTokens.smSize
-                            lineHeightMode: Text.FixedHeight
-                            lineHeight: ThinkTokens.smLeading
+                            font.pixelSize: Theme.uiSm
                             textFormat: Text.PlainText
                             wrapMode: Text.Wrap
                         }

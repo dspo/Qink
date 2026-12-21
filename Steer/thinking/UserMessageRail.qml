@@ -225,15 +225,15 @@ Item {
                                       Theme.foreground.b, Theme.dark ? 0.30 : 0.40)
 
                         Behavior on scale {
-                            enabled: !ThinkTokens.reduceMotion
+                            enabled: !Theme.reduceMotion
                             NumberAnimation { duration: 150; easing.type: Easing.OutCubic }
                         }
                         Behavior on opacity {
-                            enabled: !ThinkTokens.reduceMotion
+                            enabled: !Theme.reduceMotion
                             NumberAnimation { duration: 150; easing.type: Easing.OutCubic }
                         }
                         Behavior on color {
-                            enabled: !ThinkTokens.reduceMotion
+                            enabled: !Theme.reduceMotion
                             ColorAnimation { duration: 150 }
                         }
                     }
@@ -309,10 +309,8 @@ Item {
                 }
                 color: Theme.foreground
                 font.family: ThinkTokens.sans
-                font.pixelSize: ThinkTokens.smSize
-                font.weight: ThinkTokens.medium
-                lineHeightMode: Text.FixedHeight
-                lineHeight: ThinkTokens.smLeading
+                font.pixelSize: Theme.uiSm
+                font.weight: Theme.weightMedium
                 wrapMode: Text.Wrap
                 maximumLineCount: 2
                 elide: Text.ElideRight
@@ -336,10 +334,8 @@ Item {
                               Theme.foreground.b, 0.8)
                     : Theme.faint
                 font.family: ThinkTokens.sans
-                font.pixelSize: ThinkTokens.smSize
-                font.weight: ThinkTokens.regular
-                lineHeightMode: Text.FixedHeight
-                lineHeight: ThinkTokens.smLeading
+                font.pixelSize: Theme.uiSm
+                font.weight: Theme.weightRegular
                 wrapMode: Text.Wrap
                 maximumLineCount: 3
                 elide: Text.ElideRight

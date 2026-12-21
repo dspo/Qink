@@ -39,6 +39,7 @@ primitives（tokens.ts 内原始值，唯一允许 hex 处）
   ProjectDialog、PlaceholderSheet、RestoreGateSheet、TerminalSheet（GPU 提示）、AboutContent。
   阅读语域只锁转录/markdown 正文（reading-base 15 起），
   对话框/页签/关于页标题属 chrome，紧凑档收口，不为标题单独开字阶。
+  例外：thinking 对话面正文保持 uiLg 14、不进阅读语域（用户裁决，见 §5）。
 - 间距十档：`2/4/6/8/10/12/16/24/32/48`。映射规则：同值直取，其余最近档、tie 取小；
   像素调谐几何（页签药丸/轨道、分隔柄、红绿灯避让等）保留字面量并注 `tuned`。
 - 圆角：`small 4 / control 8 / row 10 / card 12 / canvas 14 / full 999`；真圆/药丸一律 full。
@@ -77,6 +78,11 @@ codespace 文件型形状区分度由 braces/text/hash/markup/sliders/image 恢�
   Geist Sans / Geist Mono（可变字重、真斜体，npm 包 `@fontsource-variable`）、自己的字阶与
   密度、lucide 图标。既有的 sheet 半档与 `light 300` 令牌随之从 `@steer/theme` 退役；
   QML 壳、codespace 与原生终端维持 JetBrains Mono 与阅读语域 15/400/1.6。
+- **thinking 对话面（QML）走外壳 token（用户裁决）**：字号 / 字重 / 等宽 / 颜色一律取 `Theme`，
+  `ThinkTokens` 收窄为无衬线字体族单源（不再自带字阶与行高，此前对齐 pi-app v2 的第三套
+  字阶退役）；等宽统一 `Theme.monoFont`。两处豁免：无衬线保留 Geist（`ThinkTokens.sans`，
+  woff2 随 pi-app dist 入 qrc），不随 QML 壳的系统默认字体；转录 / markdown 正文不进
+  阅读语域，保持 `uiLg` 14。行高：界面文字取字体自然行高；正文 / 代码 / 思考 = 字号 × 1.6。
 - 焦点环全端 `2px primary + offset 2`（WCAG ≥3:1；浅色 ring 淡紫对比不足，退役为焦点色）。
   豁免口径：输入类控件（TextField/ComboBox/SpinBox 等）焦点指示 = 1px border 色交换（primary），
   外环会与原 border 叠双框，鼠标点击出焦点指示是惯例；按钮/菜单类 = 2px primary 外环 offset 2

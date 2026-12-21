@@ -339,6 +339,8 @@ steer_enable_strict_warnings_directory()
 set_source_files_properties(Steer/Theme.qml Steer/ShellStore.qml Steer/WebAppProfile.qml
     Steer/BrowserProfile.qml
     Steer/PixelGrid.qml Steer/HostNotifier.qml
+    # 弹层锚定算术单例（StyledMenu.popupAttachedTo / Popover 共用的选边规则）
+    Steer/PopupAnchor.qml
     Steer/thinking/ThinkTokens.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE
 )
 
@@ -866,6 +868,10 @@ qt_add_qml_module(Steer
         Steer/StyledMenu.qml
         Steer/StyledMenuItem.qml
         Steer/StyledMenuSeparator.qml
+        # 弹层底板（菜单/面板共用）与非菜单面板型弹层基座（触发钮锚定弹出）
+        Steer/PopoverPlate.qml
+        Steer/Popover.qml
+        Steer/PopupAnchor.qml
         Steer/SidebarSearchRow.qml
         Steer/SidebarProjectHeader.qml
         Steer/SidebarContainerRow.qml
@@ -2936,7 +2942,6 @@ qt_add_resources(mathvisual_shots "geist-fonts"
     BASE "${STEER_PI_APP_DIST}"
     FILES
         "${STEER_PI_APP_DIST}/geist-latin-wght-normal.woff2"
-        "${STEER_PI_APP_DIST}/geist-mono-latin-wght-normal.woff2"
 )
 qt_add_resources(mathvisual_shots "mermaid-host"
     PREFIX "/mermaid"
@@ -3309,6 +3314,9 @@ qt_add_qml_module(integrate_shots
         Steer/Glyph.qml
         Steer/StyledMenu.qml
         Steer/StyledMenuItem.qml
+        Steer/PopoverPlate.qml
+        Steer/Popover.qml
+        Steer/PopupAnchor.qml
         Steer/ActionButton.qml
         Steer/thinking/ThinkTokens.qml
         Steer/thinking/ModelPicker.qml
@@ -3342,7 +3350,6 @@ qt_add_resources(integrate_shots "geist-fonts"
     BASE "${STEER_PI_APP_DIST}"
     FILES
         "${STEER_PI_APP_DIST}/geist-latin-wght-normal.woff2"
-        "${STEER_PI_APP_DIST}/geist-mono-latin-wght-normal.woff2"
 )
 
 # ---- qmllint 专属目标（AGENTS.instructions.md §1.4）----

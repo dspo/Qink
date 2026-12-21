@@ -2,11 +2,12 @@
 # 泳道 A 修复验收截图（offscreen 不弹窗，产物型不进 ctest）。
 # 用法：script/fixa-shots.sh（需先完成一次 cmake 构建）
 # 产物落 build/shots/fixa/：
-#   01-user-row-buttons.png   用户行命令排（改 / 分叉，28px 高，D-101 接线）
+#   01-user-row-buttons.png   用户行命令排（改 / 分叉，D-101 接线）
 #   02-row-inline-editing.png 行内编辑态（编辑器撑高不溢出，D-203）
 #   03-queue-chip-edit.png    待发芯片编辑面（D-401 点击通路见 qmltest）
-#   04-model-picker-open.png  Esc 前对照：模型面板开态（D-204）
-#   05-esc-after-close.png    Esc 后：面板关、焦点回输入框（键盘活）
+#   （模型弹层开态不落帧：弹层是挂窗口 overlay 的 Popup，board 抓帧拍不到；
+#     picker 步只出 ASSERT 行——开态 + 锚定几何；开态帧见自检 fix5_model_panel.png）
+#   05-esc-after-close.png    Esc 后：面板关、焦点回输入框（键盘活；附关态 ASSERT 行）
 #   06-reuse-selection-anchor.png 复用池同文行选区锚（D-403；stdout ASSERT 行）
 set -e
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -18,6 +19,8 @@ SHOTS_DIR=build/shots/fixa
 # 改名的幽灵组件，台架可能误加载旧文件假绿
 rm -rf "$BENCH_DIR/Steer" "$BENCH_DIR/QuickMirror"
 mkdir -p "$BENCH_DIR/Steer/thinking/suggest" "$BENCH_DIR/Steer/thinking/annotate" "$SHOTS_DIR"
+# 旧帧清场：步骤改版后不留上一轮的幽灵帧（如已退役的 04-model-picker-open.png）
+rm -f "$SHOTS_DIR"/*.png
 
 cp build/Steer/qmldir "$BENCH_DIR/Steer/qmldir"
 cp build/Steer/Steer.qmltypes "$BENCH_DIR/Steer/Steer.qmltypes"
@@ -43,9 +46,14 @@ QML_BIN=${QML_BIN:-$ROOT/build/steer_qml_runner}
 run_step() {
     step=$1
     shot=$2
-    echo "== fixa step=$step -> $shot"
+    # 无帧步骤（纯断言，如 picker）：shot 传空
+    shot_path=""
+    if [ -n "$shot" ]; then
+        shot_path="$ROOT/$SHOTS_DIR/$shot"
+    fi
+    echo "== fixa step=$step${shot:+ -> $shot}"
     printf '{"step":"%s","shot":"%s","light":false}\n' \
-        "$step" "$ROOT/$SHOTS_DIR/$shot" \
+        "$step" "$shot_path" \
         > "$ROOT/$BENCH_DIR/fixa-config.json"
     rc=0
     out=$(QT_QPA_PLATFORM=offscreen QT_QUICK_CONTROLS_STYLE=Basic QML_XHR_ALLOW_FILE_READ=1 \
@@ -61,6 +69,6 @@ run_step() {
 run_step buttons 01-user-row-buttons.png
 run_step editing 02-row-inline-editing.png
 run_step queuechip 03-queue-chip-edit.png
-run_step picker 04-model-picker-open.png
+run_step picker "" # 纯断言步（开态 + 锚定几何），不落帧
 run_step escafter 05-esc-after-close.png
 run_step reuse 06-reuse-selection-anchor.png

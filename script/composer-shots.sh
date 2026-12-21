@@ -74,8 +74,10 @@ runlight() {
 
 # 1) 等宽编辑器：种子文本 + 焦点（caret 即焦点指示；边框与失焦一致）
 run composer-mono.png ',"text":"修复 Composer 的 undo 栈，Ctrl+Z 撤销后光标要回到插入点","focus":true'
-# 2) 模型选择器在工具条：弹层开 + 种子清单
-run composer-model.png ',"modelPopup":true,"models":[{"provider":"zhipu","providerName":"智谱 GLM","id":"glm-5.3","name":"GLM-5.3","contextWindow":200000,"reasoning":true,"current":true},{"provider":"zhipu","providerName":"智谱 GLM","id":"glm-4.7","name":"GLM-4.7","contextWindow":128000},{"provider":"anthropic","providerName":"Anthropic","id":"opus-4.5","name":"Claude Opus 4.5","contextWindow":200000}]'
+# 2) 模型选择器在工具条：种子清单 → 模型钮显示当前模型名。弹层开态是挂窗口
+#    overlay 的 Popup，qml 直跑离屏抓不到（item 抓帧回调不返回），开态帧由
+#    THINKING_SHEET 自检的 window grab 产出（fix5_model_panel.png）
+run composer-model.png ',"models":[{"provider":"zhipu","providerName":"智谱 GLM","id":"glm-5.3","name":"GLM-5.3","contextWindow":200000,"reasoning":true,"current":true},{"provider":"zhipu","providerName":"智谱 GLM","id":"glm-4.7","name":"GLM-4.7","contextWindow":128000},{"provider":"anthropic","providerName":"Anthropic","id":"opus-4.5","name":"Claude Opus 4.5","contextWindow":200000}]'
 # 3) 访问模式二档：完全访问（触发钮琥珀着色）
 run composer-access-full.png ',"accessMode":"full"'
 # 3b) 沙箱访问对照（触发钮 brand 着色）

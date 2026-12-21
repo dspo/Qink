@@ -472,6 +472,15 @@ interface BuildOneResult {
   skip?: CatalogSkip;
 }
 
+/** modalities.input：非空字符串数组才透传；其余（缺失 / 空数组 / 非字符串）不带该字段。 */
+function modalitiesInputOf(modalities: unknown): string[] | undefined {
+  if (!isRecord(modalities)) return undefined;
+  const input = modalities.input;
+  if (!Array.isArray(input)) return undefined;
+  const out = input.filter((v): v is string => typeof v === "string" && v.trim() !== "");
+  return out.length > 0 ? out : undefined;
+}
+
 function buildOne(
   flavor: OpenCodeFlavor,
   raw: unknown,
@@ -498,6 +507,9 @@ function buildOne(
       }
     }
   }
+
+  // modalities.input 透传给清单第二行（能力标签 text / image）；不带时消费侧视为纯文本。
+  const input = modalitiesInputOf(modalities);
 
   const api = raw.api;
   if (!isRecord(api)) return { skip: { provider, id, reason: "no_api" } };
@@ -564,6 +576,7 @@ function buildOne(
     reasoning: reasoningSupported,
     hasKey: authed,
     current: false,
+    ...(input !== undefined ? { input } : {}),
     meta,
   };
 
@@ -651,6 +664,8 @@ function normalizeCachedItems(value: unknown): OpenCodePickerModel[] {
       item.providerName = OPENCODE_ZEN_LABEL;
     }
     if (isRecord(raw.meta)) item.meta = { ...(raw.meta as OpenCodeModelMeta) };
+    const cachedInput = Array.isArray(raw.input) ? raw.input.filter((v): v is string => typeof v === "string") : [];
+    if (cachedInput.length > 0) item.input = cachedInput;
     out.push(item);
   }
   return out;

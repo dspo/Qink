@@ -202,7 +202,7 @@ Item {
                         text: row.modelData ? row.modelData.icon : ""
                         color: root.cIcon
                         font.family: ThinkTokens.sans
-                        font.pixelSize: ThinkTokens.smSize
+                        font.pixelSize: Theme.uiSm
                         Accessible.ignored: true
                     }
                     Text {
@@ -214,7 +214,7 @@ Item {
                         textFormat: Text.StyledText
                         color: root.cText
                         font.family: ThinkTokens.sans
-                        font.pixelSize: ThinkTokens.uiSize
+                        font.pixelSize: Theme.uiSm
                         elide: Text.ElideRight
                         Accessible.ignored: true
                     }
@@ -224,7 +224,7 @@ Item {
                         text: row.modelData ? row.modelData.detail : ""
                         color: root.cDetail
                         font.family: ThinkTokens.sans
-                        font.pixelSize: ThinkTokens.smSize
+                        font.pixelSize: Theme.uiSm
                         elide: Text.ElideMiddle
                         horizontalAlignment: Text.AlignRight
                         Accessible.ignored: true

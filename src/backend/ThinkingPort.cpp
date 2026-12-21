@@ -6,6 +6,7 @@
 #include <QJsonDocument>
 #include <QMetaObject>
 #include <QQmlEngine>
+#include <QStringList>
 #include <QTimer>
 #include <QVariantMap>
 
@@ -20,17 +21,20 @@ QString nowId(const QString &prefix) {
 
 QString translated(const char *text) { return QCoreApplication::translate("ThinkingPort", text); }
 
+// input：输入模态（OpenCode 目录 modalities.input 同形；空 = 缺省，QML 侧视为纯文本）
 QVariantMap modelItem(const char *provider, const char *providerName, const char *id,
                       const char *name, double contextWindow, bool reasoning, bool hasKey,
-                      bool current) {
-    return QVariantMap{{QStringLiteral("provider"), QString::fromUtf8(provider)},
-                       {QStringLiteral("providerName"), QString::fromUtf8(providerName)},
-                       {QStringLiteral("id"), QString::fromUtf8(id)},
-                       {QStringLiteral("name"), QString::fromUtf8(name)},
-                       {QStringLiteral("contextWindow"), contextWindow},
-                       {QStringLiteral("reasoning"), reasoning},
-                       {QStringLiteral("hasKey"), hasKey},
-                       {QStringLiteral("current"), current}};
+                      bool current, const QStringList &input = {}) {
+    QVariantMap item{{QStringLiteral("provider"), QString::fromUtf8(provider)},
+                     {QStringLiteral("providerName"), QString::fromUtf8(providerName)},
+                     {QStringLiteral("id"), QString::fromUtf8(id)},
+                     {QStringLiteral("name"), QString::fromUtf8(name)},
+                     {QStringLiteral("contextWindow"), contextWindow},
+                     {QStringLiteral("reasoning"), reasoning},
+                     {QStringLiteral("hasKey"), hasKey},
+                     {QStringLiteral("current"), current}};
+    if (!input.isEmpty()) item.insert(QStringLiteral("input"), input);
+    return item;
 }
 
 QString isoAfterSecs(const QDateTime &base, qint64 secs) {
@@ -373,9 +377,10 @@ void ThinkingPort::requestModelsFor(const QString &source) {
                             modelItem("bailian", "Bailian", "glm-5.4", "GLM-5.4", 128000, false,
                                       true, false),
                             modelItem("anthropic", "Anthropic", "claude-fable-5", "Claude Fable 5",
-                                      200000, true, true, false),
+                                      200000, true, true, false,
+                                      {QStringLiteral("text"), QStringLiteral("image")}),
                             modelItem("openai", "OpenAI", "gpt-5.4", "GPT-5.4", 128000, true, false,
-                                      false),
+                                      false, {QStringLiteral("text")}),
                         }},
                    });
         return;
@@ -392,7 +397,8 @@ void ThinkingPort::requestModelsFor(const QString &source) {
                             modelItem("opencode-go", "OpenCode Go", "kimi-k3", "Kimi K3", 256000,
                                       true, true, false),
                             modelItem("opencode", "OpenCode Zen", "claude-sonnet-4",
-                                      "Claude Sonnet 4", 200000, true, true, false),
+                                      "Claude Sonnet 4", 200000, true, true, false,
+                                      {QStringLiteral("text"), QStringLiteral("image")}),
                         }},
                    });
         return;

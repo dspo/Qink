@@ -28,9 +28,9 @@ ApplicationWindow {
     // exists (the native TerminalFont registration is lazy, terminal-scoped).
     FontLoader { source: "qrc:/steer/fonts/jetbrains-mono/JetBrainsMono-Regular.ttf" }
     FontLoader { source: "qrc:/steer/fonts/jetbrains-mono/JetBrainsMono-Bold.ttf" }
-    // thinking 对话面排版（pi-app v2）：Geist / Geist Mono（woff2 随 pi-app dist 入 qrc）。
+    // thinking 对话面无衬线 Geist（ThinkTokens.sans；用户裁决保留，woff2 随 pi-app dist
+    // 入 qrc）。等宽已统一到上面的 JetBrains Mono。
     FontLoader { source: "qrc:/steer/pi-app/geist-latin-wght-normal.woff2" }
-    FontLoader { source: "qrc:/steer/pi-app/geist-mono-latin-wght-normal.woff2" }
 
     // 非 macOS 且托盘缺失（Linux 无 appindicator）时的兜底应用菜单栏：
     // File 菜单首项 About（manox 非 mac 菜单栏同形）。托盘在位时整行隐藏，

@@ -178,7 +178,7 @@ function fixtureModel(id, opts = {}) {
         ...(opts.effort !== undefined ? { effort: opts.effort } : {}),
       },
     },
-    modalities: { input: ["text"], output: opts.outputModalities || ["text"] },
+    modalities: { input: opts.inputModalities || ["text"], output: opts.outputModalities || ["text"] },
     api: opts.api || {
       messages: { base_url: opts.baseUrl || "http://mock/go/anthropic/v1", sdk: "anthropic" },
     },
@@ -197,7 +197,7 @@ const goModels = [
       "chat-completions": { base_url: "http://mock/go/openai/v1" },
     },
   }),
-  fixtureModel("claude-sonnet-4-5", { context: 500000 }),
+  fixtureModel("claude-sonnet-4-5", { context: 500000, inputModalities: ["text", "image"] }),
   fixtureModel("claude-opus-4.6", { context: 100000 }),
   fixtureModel("gpt-5.4", { context: 100000, output: 32000 }),
   fixtureModel("kimi-k2.6", { reasoning: true }),
@@ -275,6 +275,8 @@ const byKey = (key) => {
   check("catalog_skip_spark", built.skipped.some((s) => s.id === "gpt-5.3-codex-spark" && s.reason === "excluded_model"));
   check("catalog_skip_type", built.skipped.some((s) => s.id === "embed-model" && s.reason.startsWith("type_not_chat")));
   check("catalog_skip_modality", built.skipped.some((s) => s.id === "image-only" && s.reason === "modalities_output_no_text"));
+  check("catalog_input_passthrough", same(byKey("opencode-go/claude-sonnet-4-5").item?.input, ["text", "image"]));
+  check("catalog_input_default", same(byKey("opencode-go/glm-5.2").item?.input, ["text"]));
   check("catalog_skip_protocol", built.skipped.some((s) => s.id === "embeddings-only" && s.reason === "unsupported_protocol"));
   check("catalog_responses_route", byKey("opencode-go/responses-only").route?.wire === "openai-responses");
   check("catalog_chat_route", byKey("opencode-go/chat-only").route?.wire === "openai-completions");
@@ -414,6 +416,13 @@ const byKey = (key) => {
       same(loaded.routes["opencode-go/glm-5.2"]?.headers, ["user-agent: thinkingjs/1.0"]) &&
       loaded.routes["opencode-go/glm-5.2"]?.contextWindow === 128000 &&
       loaded.items.find((i) => i.provider === "opencode-go" && i.id === "glm-5.2")?.providerName === "OpenCode Go",
+  );
+  check(
+    "cache_roundtrip_input",
+    same(loaded?.items.find((i) => i.provider === "opencode-go" && i.id === "claude-sonnet-4-5")?.input, [
+      "text",
+      "image",
+    ]),
   );
   check("cache_has_schema_keys", (() => {
     const raw = JSON.parse(read_file(catalogCachePath()));

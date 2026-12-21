@@ -91,7 +91,7 @@ Rectangle {
                 placeholderTextColor: Theme.faint
                 color: Theme.foreground
                 font.family: ThinkTokens.sans
-                font.pixelSize: ThinkTokens.smSize
+                font.pixelSize: Theme.uiSm
                 selectByMouse: true
                 background: null
                 activeFocusOnTab: true
@@ -123,7 +123,7 @@ Rectangle {
                 : (root.query === "" ? "" : qsTr("无命中"))
             color: root.total > 0 ? Theme.foreground : Theme.faint
             font.family: ThinkTokens.sans
-            font.pixelSize: ThinkTokens.xsSize
+            font.pixelSize: Theme.uiXs
             textFormat: Text.PlainText
             elide: Text.ElideRight
             anchors.verticalCenter: parent.verticalCenter

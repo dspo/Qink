@@ -264,7 +264,7 @@ int runThinkingSheet(QQuickWindow *window, QQuickItem *selfTest) {
                     QTimer::singleShot(300, &loop, &QEventLoop::quit);
                     loop.exec();
                 }  // 清空文本后等布局 polish（弹层锚定几何取稳态）
-                QMetaObject::invokeMethod(composerObj, "openAccessMenu");
+                QMetaObject::invokeMethod(composerObj, "toggleAccessMenu");
                 {
                     QEventLoop loop;
                     QTimer::singleShot(400, &loop, &QEventLoop::quit);
@@ -289,7 +289,7 @@ int runThinkingSheet(QQuickWindow *window, QQuickItem *selfTest) {
                     loop.exec();
                 }
 
-                QMetaObject::invokeMethod(composerObj, "openEffortMenu");
+                QMetaObject::invokeMethod(composerObj, "toggleEffortMenu");
                 {
                     QEventLoop loop;
                     QTimer::singleShot(400, &loop, &QEventLoop::quit);

@@ -2,7 +2,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import Steer
 
-// 工具行（pi-app v2 Trace 形态）：无外框、无 chevron；摘要条是等宽 13/20 的
+// 工具行（pi-app v2 Trace 形态）：无外框、无 chevron；摘要条是等宽 13 的
 // 图标 + 输入首行（静默次要色，hover 提亮）；每个工具种类有专属 icon（lucide），
 // 结果状态（对钩/失败/运行中）只在页脚出现。展开体沿 1px 竖线缩进进 inset 面；
 // edit 走 DiffBlock，其余走 AnsiOutput；审批面保持常开。
@@ -101,11 +101,9 @@ Rectangle {
             text: root.summaryText
             color: root.toolStatus === "failed" ? Theme.destructive
                 : root.hovered ? Theme.foreground : Theme.mutedForeground
-            font.family: ThinkTokens.mono
-            font.pixelSize: ThinkTokens.monoSize
-            font.weight: ThinkTokens.regular
-            lineHeightMode: Text.FixedHeight
-            lineHeight: ThinkTokens.monoLeading
+            font.family: Theme.monoFont
+            font.pixelSize: Theme.uiBase
+            font.weight: Theme.weightRegular
             elide: Text.ElideRight
             wrapMode: Text.NoWrap
             textFormat: Text.PlainText
@@ -138,9 +136,7 @@ Rectangle {
             text: qsTr("该工具等待审批：允许后执行，拒绝将作为错误返回给模型")
             color: Theme.warn
             font.family: ThinkTokens.sans
-            font.pixelSize: ThinkTokens.smSize
-            lineHeightMode: Text.FixedHeight
-            lineHeight: ThinkTokens.smLeading
+            font.pixelSize: Theme.uiSm
             wrapMode: Text.WordWrap
         }
         Row {
@@ -152,8 +148,8 @@ Rectangle {
                 label: qsTr("允许")
                 primary: true
                 labelFontFamily: ThinkTokens.sans
-                labelFontSize: ThinkTokens.smSize
-                labelFontWeight: ThinkTokens.medium
+                labelFontSize: Theme.uiSm
+                labelFontWeight: Theme.weightMedium
                 onActivated: root.decide("allow")
             }
             ActionButton {
@@ -161,16 +157,16 @@ Rectangle {
                 label: qsTr("拒绝")
                 danger: true
                 labelFontFamily: ThinkTokens.sans
-                labelFontSize: ThinkTokens.smSize
-                labelFontWeight: ThinkTokens.medium
+                labelFontSize: Theme.uiSm
+                labelFontWeight: Theme.weightMedium
                 onActivated: root.decide("deny")
             }
             ActionButton {
                 objectName: "approvalSession"
                 label: qsTr("本会话始终允许")
                 labelFontFamily: ThinkTokens.sans
-                labelFontSize: ThinkTokens.smSize
-                labelFontWeight: ThinkTokens.medium
+                labelFontSize: Theme.uiSm
+                labelFontWeight: Theme.weightMedium
                 onActivated: root.decide("allow_session")
             }
         }
@@ -235,11 +231,9 @@ Rectangle {
                 text: root.statusLabel
                 color: root.toolStatus === "failed" || root.pendingApproval
                     ? root.statusColor : Theme.faint
-                font.family: ThinkTokens.mono
-                font.pixelSize: ThinkTokens.xsSize
-                font.weight: ThinkTokens.regular
-                lineHeightMode: Text.FixedHeight
-                lineHeight: ThinkTokens.xsLeading
+                font.family: Theme.monoFont
+                font.pixelSize: Theme.uiXs
+                font.weight: Theme.weightRegular
                 anchors.verticalCenter: parent.verticalCenter
             }
         }
@@ -268,9 +262,7 @@ Rectangle {
                 text: qsTr("sandbox 自动放行（默认模式，无人工审批）")
                 color: Theme.faint
                 font.family: ThinkTokens.sans
-                font.pixelSize: ThinkTokens.xsSize
-                lineHeightMode: Text.FixedHeight
-                lineHeight: ThinkTokens.xsLeading
+                font.pixelSize: Theme.uiXs
             }
             DiffBlock {
                 width: bodyLoader.width

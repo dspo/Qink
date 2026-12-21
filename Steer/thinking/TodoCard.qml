@@ -65,10 +65,8 @@ Rectangle {
                 : qsTr("任务清单 · %1 / %2 完成").arg(root.doneCount).arg(root.items.length)
             color: root.items.length === 0 ? Theme.faint : Theme.mutedForeground
             font.family: ThinkTokens.sans
-            font.pixelSize: ThinkTokens.xsSize
-            font.weight: ThinkTokens.medium
-            lineHeightMode: Text.FixedHeight
-            lineHeight: ThinkTokens.xsLeading
+            font.pixelSize: Theme.uiXs
+            font.weight: Theme.weightMedium
         }
 
         // 静态清单（≤50 项量级）用 Repeater + Column，比 ListView 轻（无复用池开销）
@@ -98,9 +96,9 @@ Rectangle {
                         : String(itemRow.modelData.content || "")
                     color: itemRow.status === "completed" ? Theme.faint : Theme.foreground
                     font.family: ThinkTokens.sans
-                    font.pixelSize: ThinkTokens.bodySize
+                    font.pixelSize: Theme.uiLg
                     lineHeightMode: Text.FixedHeight
-                    lineHeight: ThinkTokens.bodyLeading
+                    lineHeight: Theme.uiLg * 1.6
                     font.strikeout: itemRow.status === "completed"
                     wrapMode: Text.WordWrap
                     anchors.verticalCenter: parent.verticalCenter
@@ -109,9 +107,7 @@ Rectangle {
                     text: root._statusLabel(itemRow.status)
                     color: root._statusColor(itemRow.status)
                     font.family: ThinkTokens.sans
-                    font.pixelSize: ThinkTokens.xsSize
-                    lineHeightMode: Text.FixedHeight
-                    lineHeight: ThinkTokens.xsLeading
+                    font.pixelSize: Theme.uiXs
                     anchors.verticalCenter: parent.verticalCenter
                 }
             }

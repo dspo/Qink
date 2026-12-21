@@ -15,7 +15,6 @@ ApplicationWindow {
     id: root
 
     FontLoader { source: "qrc:/steer/pi-app/geist-latin-wght-normal.woff2" }
-    FontLoader { source: "qrc:/steer/pi-app/geist-mono-latin-wght-normal.woff2" }
 
     // 菜单帧抓取约定属性（缺陷返工）：Controls Popup 挂 window overlay，QML 侧
     // contentItem.grabToImage 无 QML engine 抓不了（QQuickRootItem 报错实证，
@@ -185,8 +184,8 @@ ApplicationWindow {
 
     // ---- 根卡容纳面断言（controls mandate）：colLayout 管辖子树的全部可见
     // 子件 boundingRect 须落在根卡 rect 内（±1px 容差）。浮层（z ≥ 49：
-    // outsideClose 49 / modelPanel 50 / suggest 60）按设计越卡（drop-up 悬于
-    // 转录区），不入断言；Controls Menu 挂窗口 overlay，不在 item 树，天然不入。
+    // outsideClose 49 / suggest 60）按设计越卡（drop-up 悬于转录区），不入断言；
+    // 菜单/弹层是 Popup 挂窗口 overlay，不在 item 树，天然不入。
     function collectOverflow(item, issues) {
         for (let i = 0; i < item.children.length; i++) {
             const c = item.children[i]
@@ -205,8 +204,8 @@ ApplicationWindow {
     }
 
     // 菜单帧（accessmenu/effortmenu/sendmodemenu）：开态 + 窗口内定位断言
-    //（Controls popup 翻面语义：坐标恒在窗口界内），抓窗口层（Popup 挂 overlay
-    // 不在 sheet 树）
+    //（选边由 popupAttachedTo 判定：Composer 贴 sheet 底部 → 菜单翻到触发钮
+    // 上方，坐标恒在窗口界内），抓窗口层（Popup 挂 overlay 不在 sheet 树）
     // placeholder 探针（五轮评审 nit3：objectName 定位，插队子件不静默取错）
     function placeholderOf(inp) {
         for (let i = 0; i < inp.children.length; i++)
@@ -305,11 +304,11 @@ ApplicationWindow {
         if (root.kind === "accessmenu" || root.kind === "effortmenu"
                 || root.kind === "sendmodemenu") {
             if (root.kind === "accessmenu")
-                composer.openAccessMenu()
+                composer.toggleAccessMenu()
             else if (root.kind === "effortmenu")
-                composer.openEffortMenu()
+                composer.toggleEffortMenu()
             else
-                composer.openSendModeMenu()
+                composer.toggleSendModeMenu()
             assertAndShootMenu(root.kind === "accessmenu" ? "accessMenu"
                 : root.kind === "effortmenu" ? "effortMenu" : "sendModeMenu")
             return

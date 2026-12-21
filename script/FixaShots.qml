@@ -1,9 +1,10 @@
 // 泳道 A 修复验收截图台架（bench 工具，不进应用模块；入 script/lint.sh 门禁）：
-// 目视帧五张（评审 D-101/D-203/D-401/D-204/D-403 闭环目视证据）。
+// 目视帧四张 + 模型弹层开态断言（评审 D-101/D-203/D-401/D-204/D-403 闭环证据；
+// 弹层是挂窗口 overlay 的 Popup，board 抓帧拍不到，开态帧见自检 fix5_model_panel.png）。
 // 用法：script/fixa-shots.sh 写 build/bench/fixa-config.json 后
 //   QT_QPA_PLATFORM=offscreen qml -I <bench-copy-dir> script/FixaShots.qml
 // config: { "step": "buttons|editing|queuechip|picker|escafter|reuse",
-//           "shot": "落盘路径", "light": true|false }
+//           "shot": "落盘路径（空 = 纯断言步，不拍帧）", "light": true|false }
 // ASSERT 行带 pass= 判据（评审三轮阻断项 5）：FAIL 累计 failCount，
 // 抓帧完成后 Qt.exit(1) 非零退出；驱动器超时兜底同样计失败。
 import QtQuick
@@ -25,6 +26,8 @@ ApplicationWindow {
 
     // 断言失败计数（评审三轮阻断项 5）：pass=false 或落盘失败/超时 → 非零退出
     property int failCount: 0
+    // editing 步：翻编辑态前实测的用户行静息高（撑高判据的基线）
+    property int idleRowHeight: 0
 
     Timer {
         id: forceGuard
@@ -186,9 +189,11 @@ ApplicationWindow {
                 queuePanel.beginEdit("q1")
                 shootTimer.restart()
             } else if (root.step === "picker") {
-                // Esc 前对照帧：模型面板开态（持焦在面板）
+                // 开态断言步（不拍帧）：模型弹层是挂窗口 overlay 的 Popup，board 抓帧
+                // 拍不到——拍了就是关态假证据；开态帧由 THINKING_SHEET 自检的
+                // window grab 产出（fix5_model_panel.png）
                 sheet.composerItem.openModelPicker()
-                shootTimer.restart()
+                pickerCheck.restart()
             } else if (root.step === "escafter") {
                 // Esc 后帧：面板关、焦点回输入框（caret 可见 = 键盘活）
                 sheet.composerItem.openModelPicker()
@@ -208,7 +213,9 @@ ApplicationWindow {
         repeat: true
         onTriggered: {
             const host = root.userActionsHost()
-            if (host !== null && host.item !== null && host.item.implicitHeight === 28) {
+            // 就绪判据：行动作件已实例化且有静息高。不写死 px——行高随排版改版
+            //（user rail 重构 28 → 24），写死即永不触拍、静默超时
+            if (host !== null && host.item !== null && host.item.implicitHeight > 0) {
                 root.assertLine("row-actions-wired",
                     host.item.row !== null && String(host.item.row.kind) === "user",
                     "row=" + JSON.stringify(host.item.row))
@@ -240,16 +247,17 @@ ApplicationWindow {
         repeat: true
         onTriggered: {
             const host = root.userActionsHost()
-            if (host === null || host.item === null)
+            if (host === null || host.item === null || host.item.implicitHeight <= 0)
                 return
             if (!host.item.editing) {
+                root.idleRowHeight = host.item.implicitHeight
                 host.item.editing = true
                 return
             }
-            // 撑高 > 28 即判据（不达标永不触拍 → forceGuard 超时计失败）
-            if (host.item.implicitHeight > 28) {
-                root.assertLine("inline-edit-height", host.item.implicitHeight > 28,
-                    "h=" + host.item.implicitHeight)
+            // 撑高超过实测静息高即判据（不达标永不触拍 → forceGuard 超时计失败）
+            if (host.item.implicitHeight > root.idleRowHeight) {
+                root.assertLine("inline-edit-height", host.item.implicitHeight > root.idleRowHeight,
+                    "idle=" + root.idleRowHeight + " h=" + host.item.implicitHeight)
                 root.shoot()
             }
         }
@@ -277,10 +285,45 @@ ApplicationWindow {
         }
     }
 
-    // 兜底拍（queuechip/picker/escafter 直驱；其余由各自驱动器就绪触发）
+    // 兜底拍（queuechip/escafter 直驱；其余由各自驱动器就绪触发）
     Timer {
         id: shootTimer
         interval: 320
-        onTriggered: root.shoot()
+        onTriggered: {
+            if (root.step === "escafter")
+                root.assertEscClosed()
+            root.shoot()
+        }
+    }
+
+    // Esc 后关态断言（帧附带的判据）：弹层关、焦点回输入框
+    function assertEscClosed() {
+        const c = sheet.composerItem
+        root.assertLine("model-picker-closed", !c.modelPickerOpen,
+            "modelPickerOpen=" + c.modelPickerOpen)
+        root.assertLine("focus-back-input", c.inputArea.editor.activeFocus,
+            "editorActiveFocus=" + c.inputArea.editor.activeFocus)
+    }
+
+    // 模型弹层开态 + 锚定断言（弹层入场过渡落定后取）：parent 即模型钮，贴钮侧
+    //（上翻：底缘 = 钮顶 − gap）留 gap、右缘对齐
+    Timer {
+        id: pickerCheck
+        interval: 320
+        onTriggered: {
+            const c = sheet.composerItem
+            const pop = c.benchModelPopover
+            const verticalOk = pop.opensAbove
+                ? Math.abs(pop.y + pop.height + c.popoverGap) <= 0.5
+                : Math.abs(pop.y - pop.parent.height - c.popoverGap) <= 0.5
+            root.assertLine("model-picker-open", c.modelPickerOpen && pop.visible,
+                "modelPickerOpen=" + c.modelPickerOpen)
+            root.assertLine("model-picker-anchored",
+                pop.parent.objectName === "modelPickerButton" && verticalOk
+                    && Math.abs(pop.x + pop.width - pop.parent.width) <= 0.5,
+                "parent=" + pop.parent.objectName + " opensAbove=" + pop.opensAbove
+                + " x=" + pop.x + " y=" + pop.y + " w=" + pop.width + " h=" + pop.height)
+            root.finish()
+        }
     }
 }
