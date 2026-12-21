@@ -45,16 +45,20 @@ else
     FILES=$(cat "$TMPFILE")
 fi
 
-# 不入 lint 的生成物：显式传参（pre-commit）与默认选取一视同仁。
-# QuickTeX 数据表是 script/quicktex/gen-tables.ts 的产物，数值为上游原值。
-is_generated() {
+# 不入 clang-tidy 的例外（显式传参的 pre-commit 与默认选取一视同仁）：
+# QuickTeX 字体度量表是 script/quicktex/gen-tables.ts 的产物，数值是上游
+# 字体度量的原值。modernize-use-std-numbers 会把与数学常数相差不到千分之
+# 一的数值字面量报为「应改用 std::numbers」（现有 49 处，如 0.69224 近似
+# ln2），而这些是字体设计数据，替换会破坏与上游的逐字节一致。同目录其余
+# 生成表不触发该检查，照常受检。
+is_exempt_from_clang_tidy() {
     case "$1" in
-        src/backend/quicktex/tables/*_table.cpp) return 0 ;;
+        src/backend/quicktex/tables/font_metrics_table.cpp) return 0 ;;
     esac
     return 1
 }
-FILES=$(printf '%s\n' $FILES | while IFS= read -r f; do
-    is_generated "$f" || printf '%s\n' "$f"
+CLANG_TIDY_FILES=$(printf '%s\n' $FILES | while IFS= read -r f; do
+    is_exempt_from_clang_tidy "$f" || printf '%s\n' "$f"
 done)
 
 if [ -z "$FILES" ]; then
@@ -138,15 +142,19 @@ if [ ! -f "$ROOT/build/compile_commands.json" ]; then
 fi
 
 echo "lint-cpp: clang-tidy ($("$CLANG_TIDY" --version 2>/dev/null | head -1))"
+if [ -z "$CLANG_TIDY_FILES" ]; then
+    echo "lint-cpp: 变更文件均为豁免 clang-tidy 的生成表，跳过 clang-tidy"
+    exit "$RC"
+fi
 if [ "$(uname -s)" = "Darwin" ] && SDK=$(xcrun --show-sdk-path 2>/dev/null); then
-    for f in $FILES; do
+    for f in $CLANG_TIDY_FILES; do
         "$CLANG_TIDY" -p "$ROOT/build" --config-file="$ROOT/.clang-tidy" \
             --warnings-as-errors='*' \
             --extra-arg=-isysroot --extra-arg="$SDK" \
             --quiet "$f" || RC=1
     done
 else
-    for f in $FILES; do
+    for f in $CLANG_TIDY_FILES; do
         "$CLANG_TIDY" -p "$ROOT/build" --config-file="$ROOT/.clang-tidy" \
             --warnings-as-errors='*' \
             --quiet "$f" || RC=1

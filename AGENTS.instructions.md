@@ -58,6 +58,7 @@
   - 已有等价机制：`cppcoreguidelines-owning-memory`、`cppcoreguidelines-pro-type-reinterpret-cast`（由 BND-QT-OWNERSHIP / BND-FFI 守卫与隔离边界约束）。
 - 现有排除的原始规约项（不做全仓机械改造）：`bugprone-easily-swappable-parameters`、`cppcoreguidelines-avoid-magic-numbers`、`modernize-use-trailing-return-type`、`google-readability-todo`、`readability-magic-numbers`、`readability-identifier-length`、`modernize-use-std-print`（Linux GCC 13 无 `<print>`，Qt 层用分类日志）。
 - 根 `script/lint-cpp.sh` 对 `main...HEAD` 与工作区变更文件执行上述 clang-format/clang-tidy 门禁；一次性格式化基线与存量诊断清理已落地，后续改动不得新增诊断。
+- 生成数据的 clang-tidy 例外（唯一一条，2026-12 经 User 裁定）：`src/backend/quicktex/tables/font_metrics_table.cpp` 不执行 clang-tidy，clang-format 照常校验。它是 `script/quicktex/gen-tables.ts` 对 KaTeX 0.19.1 上游源码求值的产物，数值是上游字体度量的原值；`modernize-use-std-numbers`（`DiffThreshold` 默认 0.001）会把与数学常数相差不到千分之一的数值字面量报为「应改用 `std::numbers`」（现有 49 处，如 `0.69224` 近似 `ln2`），而这些是字体设计数据，替换会破坏与上游的逐字节一致。同目录其余生成表（`symbols` / `macros` / `unicode` / `misc`）不触发该检查，照常受检。新增例外须在 `script/lint-cpp.sh` 的 `is_exempt_from_clang_tidy` 中登记并在本条写明理由，不得扩大到其他文件或放宽阈值。
 
 ### 1.4 `qmllint`
 
