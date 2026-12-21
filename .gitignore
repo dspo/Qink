@@ -38,3 +38,8 @@ docs/evidence/ucs-detect.json
 
 # script/bundle-flatpak 的 flatpak-builder 工作目录（scratch，产物在 build-bundle-flatpak/）
 .flatpak-builder/
+
+# 本地工具状态
+.openidea/
+.zcode/
+.steer/
