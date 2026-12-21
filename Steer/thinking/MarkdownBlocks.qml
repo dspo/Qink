@@ -328,7 +328,7 @@ Column {
         }
     }
 
-    // 块级数学：$$ fence 出块（MarkdownSplit），TeX 源交 KaTeX→MathML→QML 管线。
+    // 块级数学：$$ fence 出块（MarkdownSplit），TeX 源交 QuickTeX→MathML 布局树→QML 管线。
     Component {
         id: mathComp
 

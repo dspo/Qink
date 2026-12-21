@@ -2,12 +2,12 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import Steer
-import "vendor/katex-qml.js" as KatexLib
 
 // mathLoader.item 的类型由 Component 决定，qmllint 无法推断。
 // qmllint disable missing-property
 
-// 原生数学公式：KaTeX(JS, MIT) -> MathML -> 递归 QML 布局（P2 泳道，来源
+// 原生数学公式：TeX -> QuickTeX（C++，KaTeX 0.19.1 TeX→MathML 路径的移植，
+// 见 src/backend/quicktex）-> MathML 布局树 -> 递归 QML 布局（P2 泳道，来源
 // pr_qml_ui_lab lab/math 16 用例验收版生产化移植）。不依赖 WebEngine；
 // 解析/渲染失败时降级为原始 TeX 文本 + 徽标。KaTeX 字体 11 字面 OFL-1.1
 //（TTF name 表实证）随包分发，许可见 fonts/README.md 与 fonts/OFL.txt。
@@ -27,22 +27,19 @@ Item {
     readonly property color badgeBackground: Qt.alpha(Theme.destructive, dark ? 0.15 : 0.12)
     readonly property real padding: fontSize * 0.25
 
+    // 同步解析；流式期间 TeX 未闭合属常态失败，不算错误日志
     readonly property var parsedTree: {
         if (tex.length === 0)
             return null
-        try {
-            const html = KatexLib.katex.renderToString(tex, {
-                output: "mathml",
-                throwOnError: true,
-                displayMode: displayMode,
-                strict: "ignore"
-            })
-            return MathMl.parseMathML(html)
-        } catch (error) {
+        const result = QuickTex.parse(tex, displayMode)
+        if (!result || !result.ok) {
+            // result 为 null：拿不到 JS 引擎（实际不可达）
             if (!streaming)
-                console.log("MathBlock: KaTeX failed for \"" + tex + "\": " + error)
+                console.log("MathBlock: TeX parse failed for \"" + tex + "\": "
+                             + (result ? result.error : "QuickTex unavailable"))
             return null
         }
+        return result.tree
     }
 
     // 字体必须在 MathNode 创建前就绪：Text 的字体度量在 FontLoader 完成前是

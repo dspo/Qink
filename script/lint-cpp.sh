@@ -45,6 +45,18 @@ else
     FILES=$(cat "$TMPFILE")
 fi
 
+# 不入 lint 的生成物：显式传参（pre-commit）与默认选取一视同仁。
+# QuickTeX 数据表是 script/quicktex/gen-tables.ts 的产物，数值为上游原值。
+is_generated() {
+    case "$1" in
+        src/backend/quicktex/tables/*_table.cpp) return 0 ;;
+    esac
+    return 1
+}
+FILES=$(printf '%s\n' $FILES | while IFS= read -r f; do
+    is_generated "$f" || printf '%s\n' "$f"
+done)
+
 if [ -z "$FILES" ]; then
     echo "lint-cpp: 无 C++ 变更文件"
     exit 0

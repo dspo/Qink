@@ -12,7 +12,7 @@ web 侧（bun workspaces）不在此管辖，见根 package.json / bun.lock。
 | 1 | Qt 官方开源二进制（aqt / install-qt-action） | Qt 6.12.1（Core/Gui/Quick/Qml/QuickControls2/ShaderTools/WebEngine/WebChannel） | 版本号双锚：`script/setup-qt.sh` 的 `QT_VERSION` 与 `.github/workflows/ci.yml` install-qt-action `version`（互指同源，升级同 PR 同步改） |
 | 2 | vcpkg 清单模式（manifest mode） | libuv / simdjson / xxhash / curl | `vcpkg.json`：`builtin-baseline` 钉 registry 快照 commit + `overrides` 钉包版本（首轮与原工程 FetchContent 同版）；curl 不 override，取 baseline 最新 |
 | 3 | FetchContent 兜底（URL+SHA256 钉上游发布工件） | vcpkg 没有合意版本的包：quickjs-ng、tree-sitter 族 | URL 指上游官方发布工件 + SHA256 双锚纪律（见下）；SOURCE_SUBDIR 指不存在目录 = 只解包不执行（tree-sitter 族先例） |
-| 4 | vendor / 资产 | 字体（JetBrains Mono / Geist / KaTeX）、vendor JS（KaTeX 包装 / mermaid / happy-dom）、ghostty-vt（D3 例外） | 各目录 README 台账，范围外不动；ghostty-vt 1.4.0 上游无官方预编译工件，三平台源码构建 vendored（见 D3） |
+| 4 | vendor / 资产 | 字体（JetBrains Mono / Geist / KaTeX）、vendor JS（mermaid / happy-dom）、ghostty-vt（D3 例外） | 各目录 README 台账，范围外不动；ghostty-vt 1.4.0 上游无官方预编译工件，三平台源码构建 vendored（见 D3） |
 
 ### 平台口径
 
@@ -93,6 +93,7 @@ preset 不设 `CMAKE_BUILD_TYPE`，与改造前 `cmake -B build -G Ninja` 的开
 | QuickMirror（in-tree） | 母仓 commit f6fe78c | 树内拷贝（libs/quickmirror） | 随主仓源码；README/LICENSE/NOTICE 同目录 | Apache-2.0（含 CM6 MIT 移植与 tree-sitter 出处声明；LICENSE + NOTICE 随分发） |
 | QuickIdea（in-tree 子应用） | 0.1.0（随主仓） | 树内子应用（随主仓源码；后端复用外部 `openidea-server` 依赖，见下） | 落点：`subapps/quickidea.ts` + `src/backend/quickidea/` + `Steer/quickidea/`；manifest `id: "quickidea"`；原生 QML Sheet + C++ 后端；不另引 QSettings | 随主仓（QuickMirror 共享底座另列；sidecar 许可见下） |
 | OpenIDEA `openidea-server`（外部依赖） | 0.1.36（commit `2760c91bde913257e0853d7f906bca9aa05bcc59`） | 外部 cargo 构建依赖（不入 Git、不随仓内嵌；third_party/openidea-server 只留说明/CHECKSUMS/忽略规则） | CMake opt-in `quickidea-sidecar` 目标（默认 OFF、不阻断 Steer）调用 `script/quickidea/build-sidecar.sh`：本地已有制品按 `CHECKSUMS` 跳过、CI（`CI` 非空）钉定 Rust 1.100.1 强制 `cargo build --release --locked -p ide-host --bin openidea-server` 并校验源码 pin（commit+Cargo.lock）；`CHECKSUMS` 用于缓存跳过/分发包校验，新构建不比对 sha256 | Apache-2.0（`package-sidecar.sh` 产出二进制 + `licenses/` 完整目录供分发携带，仓库不存许可文本） |
+| QuickTeX（in-tree） | KaTeX 0.19.1 移植 | 树内实现（src/backend/quicktex，例外 D4） | 随主仓源码；README/LICENSE 同目录；上游版本钉 pi-app 的 katex | MIT（KaTeX 版权声明保留，见 LICENSE） |
 | ghostty-vt | vt-1.4.0（pin 83fb9562…，ABI `0.1.0-dev`） | 第 3 层例外 D3（三平台 vendored 安装树） | third_party/ghostty-vt/README.md + 胶水 CMakeLists | MIT + 内置件 LICENSES/（simdutf/highway/wuffs/uucode/terminfo） |
 
 ### SHA256 双锚纪律（第 3 层通用）
@@ -171,6 +172,22 @@ bump 复核清单：除 `third_party/ghostty-vt/README.md` 升级流程外，必
   分发者整体放入 `Contents/Resources/quickidea/` 以履行 Apache-2.0 §4；缺许可来源
   明确失败。平台验收范围 macOS arm64；Linux/Windows 盲写编译，缺省给出明确不可用
   提示，可经 `STEER_QUICKIDEA_SIDECAR` 指定外部二进制。
+### D4：QuickTeX——KaTeX 解析路径的树内 C++ 实现（取代 vendored katex-qml.js）
+
+原生公式管线原先靠 vendored 的 `katex-qml.js`（npm `katex@0.19.1` 压缩包
+原样 + CommonJS 垫片）在 QML 的 V4 引擎里执行。现由树内 C++ 库 QuickTeX
+（`src/backend/quicktex`）承担同一调用面：移植 KaTeX 0.19.1 的
+「TeX → MathML」路径（分词、解析、宏展开、MathML 构建），输出与上游逐字节
+一致，由差分金测（ctest `quicktex`）把关；HTML 布局器不在移植范围。
+
+- 上游是 MIT：QuickTeX 属衍生作品，许可文本与版权声明保留在
+  `src/backend/quicktex/LICENSE`，随源码与分发走。
+- 上游版本锚在 pi-app 的 `katex@0.19.1`：数据表与金测语料由
+  `script/quicktex/gen-tables.ts` / `gen-golden.ts` 对其源码求值生成，
+  不手抄。bump 上游 = 改 pi-app 依赖 → 重跑两个生成器 → 金测调平。
+- KaTeX 字体（OFL-1.1）与 `vendor/fontMetrics.json`（字体度量数据，MIT）
+  不是 JS 依赖，QML 布局仍用，原样保留；pi-app 页面内的 `katex` 属 Web
+  子应用依赖，不在此例外的范围。
 
 ## 例行刷新 SOP
 
@@ -205,6 +222,8 @@ FetchContent 版本一致（libuv 1.53.0 / simdjson 3.13.0 / xxhash 0.8.4），
   CMake opt-in 目标 + CI 显式钉定 Rust 构建、本地缓存按 CHECKSUMS 跳过、新构建校验
   源码 pin，不入仓不内嵌）。不复用已移除的 OpenIDEA WebUI 整窗集成（见
   docs/openidea-removal.md）与旧胶水/资产。
+- 2026-12（公式解析 C++ 化）：原生公式管线的 vendored `katex-qml.js` 由树内
+  C++ 库 QuickTeX 取代（D4）；`Steer/` 下不再有独立 JS 模块。
 - 2026-12（编辑器换装）：Composer 输入区编辑引擎换为树内拷贝的 QuickMirror
   （`libs/quickmirror/`，Apache-2.0，复用既有 tree-sitter 核心与 cpp grammar）；
   原 Scintilla 引擎及其 FetchContent/胶水/许可随包链路整体移除，新增

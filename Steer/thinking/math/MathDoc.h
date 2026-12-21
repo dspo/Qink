@@ -14,8 +14,9 @@
 
 class QTextDocument;
 
-// 行内数学机制 B（P2 wave2 泳道 Q）：KaTeX→MathML 递归 QML 组件经离屏
-// grab 产 PNG，再以 QTextObjectInterface 自定义对象嵌入 TextEdit 富文本。
+// 行内数学机制 B（P2 wave2 泳道 Q）：TeX 经 QuickTeX 解析出的 MathML 布局
+// 树由递归 QML 组件离屏 grab 产 PNG，再以 QTextObjectInterface 自定义对象嵌入
+// TextEdit 富文本。
 //
 // - 绘制端 MathObjectHandler：intrinsicSize = PNG 逻辑尺寸（宽×高），
 //   drawObject 只画图（Quick 侧 rect 已归一化到对象坐标系，禁用

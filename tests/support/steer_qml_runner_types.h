@@ -15,6 +15,7 @@
 #include "MermaidParse.h"
 #include "MockAgent.h"
 #include "ModelPickerLogic.h"
+#include "QuickTex.h"
 #include "QuoteComposerLogic.h"
 #include "SelectionController.h"
 #include "SheetLifecycle.h"
@@ -57,6 +58,10 @@ inline void registerSteerQmlRunnerTypes() {
                                           [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {
                                               return MathMetrics::create(engine, jsEngine);
                                           });
+    qmlRegisterSingletonType<QuickTex>("Steer", 1, 0, "QuickTex",
+                                       [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {
+                                           return QuickTex::create(engine, jsEngine);
+                                       });
     qmlRegisterSingletonType<ShellDeriveLogic>(
         "Steer", 1, 0, "ShellDeriveLogic",
         [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {

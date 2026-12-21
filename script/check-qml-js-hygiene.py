@@ -2,7 +2,7 @@
 """QML/JS 卫生守卫（AGENTS.instructions.md §3.4）。
 
 在字节/行级对比「基线 → 新版本」上阻止新增不合规债务：
-1. Steer/ 下禁止新增独立 .js 模块（仅允许 AGENTS.instructions.md 规定的第三方 vendor 边界白名单）；
+1. Steer/ 下禁止新增独立 .js 模块（白名单已清空，零存量）；
 2. Steer/ 下改动 QML/JS 不得新增 `property var`（`required property var modelData` 除外）；
 3. 不得新增 `var` 变量声明（用 `const` / `let`）；
 4. 不得新增超过约 10 行的 QML/JS 函数（业务逻辑迁 C++）。
@@ -23,10 +23,9 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
-# AGENTS.instructions.md 允许的第三方 vendor 独立 JS 白名单；新增 .js 一律拒绝。
-ALLOWED_STEER_JS = {
-    "Steer/thinking/math/vendor/katex-qml.js",
-}
+# 第三方 vendor 独立 JS 白名单：已清空（最后一个 katex-qml.js 由 QuickTeX
+# 的 C++ 实现取代，见 src/backend/quicktex）；新增 .js 一律拒绝。
+ALLOWED_STEER_JS: set[str] = set()
 
 PROP_VAR_RE = re.compile(r"\bproperty\s+var\b")
 PROP_VAR_DECL_RE = re.compile(r"\bproperty\s+var\s+([A-Za-z_$][\w$]*)")

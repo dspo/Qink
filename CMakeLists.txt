@@ -336,6 +336,11 @@ add_subdirectory(libs/quickmirror)
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/SteerStrictWarnings.cmake")
 steer_enable_strict_warnings_directory()
 
+# ---- QuickTeX（src/backend/quicktex，Qt 无关静态库 + quicktex_test）----
+# KaTeX 0.19.1「TeX → MathML」路径的 C++ 实现，取代原生公式管线里的
+# vendored katex-qml.js；位于严格警告目录配置之后，套用本仓告警集。
+add_subdirectory(src/backend/quicktex)
+
 set_source_files_properties(Steer/Theme.qml Steer/ShellStore.qml Steer/WebAppProfile.qml
     Steer/BrowserProfile.qml
     Steer/PixelGrid.qml Steer/HostNotifier.qml
@@ -820,6 +825,10 @@ qt_add_qml_module(Steer
         Steer/thinking/math/MathMetrics.cpp
         Steer/thinking/math/MathMl.h
         Steer/thinking/math/MathMl.cpp
+        # QuickTeX 的 QML 面：TeX → 布局树（内核 steer-quicktex，见
+        # src/backend/quicktex），取代 vendored katex-qml.js
+        Steer/thinking/math/QuickTex.h
+        Steer/thinking/math/QuickTex.cpp
         # thinking 高亮 C++ 类型（P2）：TsHighlighter = tree-sitter 解析 +
         # highlights.scm 谓词求值（#eq?/#match?/#any-of? 自实现）→ Theme token
         # 彩色 span HTML，按 (hash, lang, theme) 缓存（U1 词法器缓存键同构）；
@@ -947,9 +956,9 @@ qt_add_qml_module(Steer
         Steer/thinking/annotate/SelectionMenu.qml
         Steer/thinking/annotate/QuoteChip.qml
         Steer/thinking/annotate/QuoteComposer.qml
-        # 数学块（P2）：KaTeX(JS, MIT) → MathML → 递归 QML；KaTeX 字体 TTF
-        # 不在此段——走下方 math-fonts 资源段（qrc 前缀与模块一致，相对
-        # FontLoader 路径解析依赖它）
+        # 数学块（P2）：TeX → QuickTeX（C++）→ MathML 布局树 → 递归 QML；KaTeX
+        # 字体 TTF 不在此段——走下方 math-fonts 资源段（qrc 前缀与模块一致，
+        # 相对 FontLoader 路径解析依赖它）
         Steer/thinking/math/MathBlock.qml
         Steer/thinking/math/MathNode.qml
         Steer/thinking/math/MathLeaf.qml
@@ -961,9 +970,6 @@ qt_add_qml_module(Steer
         Steer/thinking/math/MathFence.qml
         Steer/thinking/math/MathTable.qml
         Steer/thinking/math/MathUnderOver.qml
-        # vendor JS 不走 QML_FILES/qmlcachegen（压缩 bundle 触发 usedbeforedeclared
-        # 静态告警且 cachegen 收益为负）：走下方 math-vendor-js 纯 qrc 段，
-        # 相对 import 按 qrc 路径解析不变。
         # mermaid flowchart 子集原生渲染（P2）：自研 Shapes；其余图类型走
         # MermaidService SVG（wave2 泳道 Q 混合分派）
         Steer/thinking/mermaid/MermaidBlock.qml
@@ -1328,12 +1334,11 @@ qt_add_resources(Steer "math-fonts"
     FILES ${STEER_MATH_FONT_FILES}
 )
 
-# vendor JS（KaTeX 包装 + fontMetrics）：纯 qrc，不进 qmlcachegen（见上注）。
-qt_add_resources(Steer "math-vendor-js"
+# KaTeX 字体度量数据（MathMetrics 读取；源数据 KaTeX 0.19.1 MIT）：纯 qrc。
+qt_add_resources(Steer "math-metrics-data"
     PREFIX "/qt/qml/Steer/Steer/thinking/math/vendor"
     BASE "${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking/math/vendor"
     FILES
-        ${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking/math/vendor/katex-qml.js
         ${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking/math/vendor/fontMetrics.json
 )
 qt_add_resources(Steer "glyph-table-data"
@@ -1550,6 +1555,9 @@ target_link_libraries(Steer PRIVATE
     # QuickIdea 应用层消费树内 QuickMirror（EditorView / SharedEditorState /
     # ChangeSet）——经公开头与静态库链接，不引入第二份编辑器底座。
     QuickMirror::Editor
+    # 公式解析内核（src/backend/quicktex）：KaTeX 0.19.1 TeX→MathML 路径的
+    # C++ 实现，QML 面见 Steer/thinking/math/QuickTex
+    steer-quicktex
     # thinking.js 引擎（src/thinking）：headless harness 静态库，经 M17 seam
     # 注入宿主能力；其 PUBLIC 头/依赖（quickjs/libuv/simdjson/xxhash/libcurl）
     # 随目标传播，见 src/thinking/CMakeLists.txt
@@ -2277,6 +2285,8 @@ qt_add_executable(steer_qml_runner
     Steer/thinking/math/MathMetrics.cpp
     Steer/thinking/math/MathMl.h
     Steer/thinking/math/MathMl.cpp
+    Steer/thinking/math/QuickTex.h
+    Steer/thinking/math/QuickTex.cpp
     src/backend/mermaid/MermaidParse.h
     src/backend/mermaid/MermaidParse.cpp
     src/backend/mermaid/MermaidLayout.h
@@ -2290,6 +2300,7 @@ target_link_libraries(steer_qml_runner PRIVATE
     Qt6::Gui
     Qt6::Qml
     Qt6::Quick
+    steer-quicktex
 )
 set_target_properties(steer_qml_runner PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
@@ -2795,9 +2806,6 @@ qt_add_qml_module(render2_shots
         Steer/thinking/math/MathFence.qml
         Steer/thinking/math/MathTable.qml
         Steer/thinking/math/MathUnderOver.qml
-        # vendor JS 不走 QML_FILES/qmlcachegen（压缩 bundle 触发 usedbeforedeclared
-        # 静态告警且 cachegen 收益为负）：走下方 math-vendor-js 纯 qrc 段，
-        # 相对 import 按 qrc 路径解析不变。
     SOURCES
         src/backend/mermaid/MermaidService.h
         src/backend/mermaid/MermaidService.cpp
@@ -2811,6 +2819,8 @@ qt_add_qml_module(render2_shots
         Steer/thinking/math/MathMetrics.cpp
         Steer/thinking/math/MathMl.h
         Steer/thinking/math/MathMl.cpp
+        Steer/thinking/math/QuickTex.h
+        Steer/thinking/math/QuickTex.cpp
         Steer/thinking/MarkdownSplit.h
         Steer/thinking/MarkdownSplit.cpp
 )
@@ -2836,14 +2846,11 @@ qt_add_resources(render2_shots "math-fonts-bench"
     BASE "${STEER_MATH_FONT_DIR}"
     FILES ${STEER_MATH_FONT_FILES}
 )
-# KaTeX vendor JS 纯 qrc（MathRenderItem/MathBlock 静态 import
-# "vendor/katex-qml.js"——缺它 MathRenderItem 组件编译 Error，MathCache
-# 永久等待零产物；P3 泳道 G 补），bench 双前缀布局
-qt_add_resources(render2_shots "math-vendor-js-bench"
+# KaTeX 字体度量数据（MathMetrics 读取），bench 双前缀布局
+qt_add_resources(render2_shots "math-metrics-data-bench"
     PREFIX "/qt/qml/Steer/Steer/thinking/math/vendor"
     BASE "${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking/math/vendor"
     FILES
-        ${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking/math/vendor/katex-qml.js
         ${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking/math/vendor/fontMetrics.json
 )
 target_link_libraries(render2_shots PRIVATE
@@ -2851,6 +2858,7 @@ target_link_libraries(render2_shots PRIVATE
     Qt6::Qml
     Qt6::Gui
     qjs
+    steer-quicktex
 )
 # qmltyperegistrations 以裸文件名 include C++ 类型头（<MermaidService.h> 等）
 target_include_directories(render2_shots PRIVATE
@@ -2931,6 +2939,8 @@ qt_add_qml_module(mathvisual_shots
         Steer/thinking/math/MathMetrics.cpp
         Steer/thinking/math/MathMl.h
         Steer/thinking/math/MathMl.cpp
+        Steer/thinking/math/QuickTex.h
+        Steer/thinking/math/QuickTex.cpp
         Steer/thinking/MarkdownSplit.h
         Steer/thinking/MarkdownSplit.cpp
         Steer/thinking/hl/Highlight.h
@@ -2963,13 +2973,11 @@ qt_add_resources(mathvisual_shots "math-fonts-bench"
     BASE "${STEER_MATH_FONT_DIR}"
     FILES ${STEER_MATH_FONT_FILES}
 )
-# KaTeX vendor JS 纯 qrc（MathBlock 静态 import "vendor/katex-qml.js"），
-# bench 双前缀布局
-qt_add_resources(mathvisual_shots "math-vendor-js-bench"
+# KaTeX 字体度量数据（MathMetrics 读取），bench 双前缀布局
+qt_add_resources(mathvisual_shots "math-metrics-data-bench"
     PREFIX "/qt/qml/Steer/Steer/thinking/math/vendor"
     BASE "${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking/math/vendor"
     FILES
-        ${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking/math/vendor/katex-qml.js
         ${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking/math/vendor/fontMetrics.json
 )
 target_link_libraries(mathvisual_shots PRIVATE
@@ -2977,6 +2985,7 @@ target_link_libraries(mathvisual_shots PRIVATE
     Qt6::Qml
     Qt6::Gui
     qjs
+    steer-quicktex
 )
 target_include_directories(mathvisual_shots PRIVATE
     src/backend
@@ -3108,6 +3117,8 @@ if(TARGET Qt6::QuickTest)
         Steer/thinking/math/MathMetrics.cpp
         Steer/thinking/math/MathMl.h
         Steer/thinking/math/MathMl.cpp
+        Steer/thinking/math/QuickTex.h
+        Steer/thinking/math/QuickTex.cpp
         src/backend/mermaid/MermaidParse.h
         src/backend/mermaid/MermaidParse.cpp
         src/backend/mermaid/MermaidLayout.h
@@ -3122,6 +3133,7 @@ if(TARGET Qt6::QuickTest)
         Qt6::Quick
         Qt6::Qml
         Qt6::Gui
+        steer-quicktex
     )
     set_target_properties(steer_qmltest_runner PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
@@ -3175,6 +3187,8 @@ if(TARGET Qt6::QuickTest)
         Steer/thinking/math/MathMetrics.cpp
         Steer/thinking/math/MathMl.h
         Steer/thinking/math/MathMl.cpp
+        Steer/thinking/math/QuickTex.h
+        Steer/thinking/math/QuickTex.cpp
         src/backend/mermaid/MermaidParse.h
         src/backend/mermaid/MermaidParse.cpp
         src/backend/mermaid/MermaidLayout.h
@@ -3184,7 +3198,8 @@ if(TARGET Qt6::QuickTest)
         Qt6::QuickTest
         Qt6::Quick
         Qt6::Qml
-        Qt6::Gui)
+        Qt6::Gui
+        steer-quicktex)
     target_include_directories(ime_guards_runner PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/ime"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/support"

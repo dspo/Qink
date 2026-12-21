@@ -1,11 +1,11 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import Steer
-import "vendor/katex-qml.js" as KatexLib
 
 // 按需渲染载体（机制 B）：MathCache 经 MathDoc.renderItemUrl 创建，把
-// KaTeX→MathML 递归 QML 树离屏 grab 成 PNG。同模块目录内类型直用，
-// 字体走 math-fonts qrc（与 MathBlock 同源，白底黑字供正文行内嵌入）。
+// QuickTeX 解析出的 MathML 布局树经递归 QML 组件离屏 grab 成 PNG。同模块
+// 目录内类型直用，字体走 math-fonts qrc（与 MathBlock 同源，白底黑字供
+// 正文行内嵌入）。
 Item {
     id: root
 
@@ -20,18 +20,14 @@ Item {
     readonly property var tree: {
         if (tex.length === 0)
             return null
-        try {
-            const html = KatexLib.katex.renderToString(tex, {
-                output: "mathml",
-                throwOnError: true,
-                displayMode: root.displayMode,
-                strict: "ignore"
-            })
-            return MathMl.parseMathML(html)
-        } catch (error) {
-            console.log("MathRenderItem: parse failed for " + tex + ": " + error)
+        const result = QuickTex.parse(tex, root.displayMode)
+        if (!result || !result.ok) {
+            // result 为 null：拿不到 JS 引擎（实际不可达）
+            console.log("MathRenderItem: parse failed for " + tex + ": "
+                         + (result ? result.error : "QuickTex unavailable"))
             return null
         }
+        return result.tree
     }
     readonly property real mathBaseline: mathNode.mathBaseline
 

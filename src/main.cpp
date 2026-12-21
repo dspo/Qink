@@ -16,16 +16,6 @@
 #include "terminal/authority/TerminalAuthority.h"
 
 int main(int argc, char *argv[]) {
-    // vendor 压缩 bundle（KaTeX 包装）走运行时 V4 编译（不进 qmlcachegen），
-    // 压缩器变量提升模式触发 usedbeforedeclared 静态告警——语义合法、纯噪声。
-    // 类别级过滤；自有 QML/JS 仍有 qmllint MaxWarnings=0 门槛兜底。用户已设
-    // QT_LOGGING_RULES 时追加而非覆盖。
-    {
-        const QByteArray rules = qgetenv("QT_LOGGING_RULES");
-        const QByteArray filter = "qt.qml.usedbeforedeclared=false";
-        qputenv("QT_LOGGING_RULES", rules.isEmpty() ? filter : rules + ";" + filter);
-    }
-
     // QtWebEngine 懒初始化（P3 泳道 J，首帧尾刺杠杆）：eager 的
     // QtWebEngineQuick::initialize()（Chromium 早期引导）移到
     // WebEngineInit.ensureInitialized()（首个 web/web-app sheet 实例化时触发）。
