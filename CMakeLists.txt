@@ -1434,7 +1434,10 @@ if(STEER_PACKAGED_BUILD)
             "打包构建禁止使用仓库内公开的 dev 夹具公钥（对应私钥已入库）；"
             "请用 script/local-release keygen 生成独立发布密钥并通过 STEER_UPDATE_PUBLIC_KEY_B64 注入。")
     endif()
-    if(NOT STEER_UPDATE_PUBLIC_KEY_B64 MATCHES "^[A-Za-z0-9+/]{43}=$")
+    # CMake 正则不支持 {n} 量词，长度单独校验（44 字符 = 43 Base64 字符 + 末尾 `=`）。
+    string(LENGTH "${STEER_UPDATE_PUBLIC_KEY_B64}" _steer_update_key_len)
+    if(NOT _steer_update_key_len EQUAL 44
+       OR NOT STEER_UPDATE_PUBLIC_KEY_B64 MATCHES "^[A-Za-z0-9+/]+=$")
         message(FATAL_ERROR "STEER_UPDATE_PUBLIC_KEY_B64 必须是 raw 32-byte Ed25519 公钥的 Base64（44 字符，末尾 =）。")
     endif()
 elseif(NOT STEER_UPDATE_PUBLIC_KEY_B64)
