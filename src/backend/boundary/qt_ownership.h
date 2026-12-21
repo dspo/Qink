@@ -1,5 +1,5 @@
 // BND-QT-OWNERSHIP：Qt/QML 所有权交界的裸分配收口
-//（docs/cpp-qml-engineering-spec.md §2.4）。
+//（AGENTS.instructions.md §2.4）。
 //
 // 仅两类 Qt 契约需要把裸指针交给框架：
 //  - QObject 父子树（new Child(parent)）；

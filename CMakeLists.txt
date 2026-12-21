@@ -46,7 +46,7 @@ project(Steer VERSION 0.1.8 LANGUAGES C CXX)
 # 消费者；三平台工具链（Apple Clang / GCC 13+ / MSVC 2022）完整支持。
 # -X extensions OFF：统一 -std=c++23，不落到 GNU 扩展模式；
 # -X export compile commands：clang-tidy / IDE 的编译数据库入口
-#（docs/cpp-qml-engineering-spec.md §1.1）。
+#（AGENTS.instructions.md §1.1）。
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -330,7 +330,7 @@ add_subdirectory(src/thinking)
 # （libs/quickmirror/CMakeLists.txt 内），不叠加 Steer 额外告警项。
 add_subdirectory(libs/quickmirror)
 
-# ---- 项目 C++ 严格警告（docs/cpp-qml-engineering-spec.md §1.1）----
+# ---- 项目 C++ 严格警告（AGENTS.instructions.md §1.1）----
 # 第三方 add_subdirectory（ghostty-vt / src/thinking 内的 FetchContent）
 # 均已在此前处理完毕；目录级选项只作用于此后创建的本仓根目标。
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/SteerStrictWarnings.cmake")
@@ -574,7 +574,7 @@ qt_add_qml_module(Steer
     VERSION 1.0
     OUTPUT_DIRECTORY "${STEER_QML_MODULE_DIR}"
     SOURCES
-        # 浏览器纯逻辑 C++ 单例（QML JS 迁入，docs/qml-migration-plan.md Phase 1）：
+        # 浏览器纯逻辑 C++ 单例（QML JS 迁入）：
         # BrowserUa = Chrome 兼容 UA derive；Omnibox = 地址栏启发式 + SettingsStore 消费
         src/backend/browser/BrowserUa.h
         src/backend/browser/BrowserUa.cpp
@@ -776,7 +776,7 @@ qt_add_qml_module(Steer
         Steer/PixelGrid.qml
         Steer/ShellStore.qml
         # 宿主注意力投影（issues-1208 issue_7）已迁 C++（SOURCES 段；
-        # docs/qml-migration-plan.md Phase 1）
+        # 见 AGENTS.instructions.md）
         # 宿主系统通知策略（issues-1208 issue_6，docs/subapp-framework.md §5.9）：
         # EventBus/AttentionRegistry → 前台 toast / 后台系统通知 / 终端 OSC；
         # 点击定位 + 内联回复（steer.notificationReply）
@@ -3199,7 +3199,7 @@ qt_add_resources(integrate_shots "geist-fonts"
         "${STEER_PI_APP_DIST}/geist-mono-latin-wght-normal.woff2"
 )
 
-# ---- qmllint 专属目标（docs/cpp-qml-engineering-spec.md §1.4）----
+# ---- qmllint 专属目标（AGENTS.instructions.md §1.4）----
 # 既有 .qmllint.ini + script/lint.sh 是唯一入口（含 qmldir/qmltypes 产物与台架
 # QML 全量扩面、host 边界与 surface dispatch 守卫）；此处只暴露为构建目标，
 # 不复制流程、不覆盖 .qmllint.ini。需先完成一次构建产出 build/Steer/qmldir。

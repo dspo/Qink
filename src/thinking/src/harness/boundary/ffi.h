@@ -1,5 +1,5 @@
 // BND-FFI：thinking harness 内 C/字节缓冲/指针令牌转换收口
-//（docs/cpp-qml-engineering-spec.md §2.4）。
+//（AGENTS.instructions.md §2.4）。
 //
 // 业务文件不得散落 reinterpret_cast；跨 ABI 的指针转换经本文件命名 helper。
 #pragma once

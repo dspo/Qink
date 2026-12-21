@@ -1,7 +1,7 @@
 #!/bin/sh
 # 本地提交门禁（由 script/install-hooks.sh 安装到 .git/hooks/pre-commit 与
 # pre-merge-commit）。只对本次暂存改动运行相关门禁，按规约
-# docs/cpp-qml-engineering-spec.md §4 阻断：
+# AGENTS.instructions.md §4 阻断：
 #   - 边界守卫（fast）
 #   - C++ 变更：clang-format + clang-tidy（script/lint-cpp.sh，需要 build/）
 #   - QML/JS/CMake 变更：QML/JS 卫生守卫 + qmllint（script/lint.sh，需要 build/）

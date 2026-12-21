@@ -37,11 +37,10 @@
 
 ## C++ / QML 规约与门禁（必读）
 
-- 规约事实源是 [docs/cpp-qml-engineering-spec.md](docs/cpp-qml-engineering-spec.md) 与
-  [docs/qml-migration-plan.md](docs/qml-migration-plan.md)：新增/重构代码必须遵守
-  C++23 Minus 子集、§2.4 隔离边界（例外只能收口在边界，禁止业务层散落 NOLINT）、
-  §3 QML 卫生（无新增 `property var` / `var` / 超长内嵌 JS 函数；独立 `.js` 按
-  migration plan 迁移，白名单外禁止新增）。每次编码前先读文档与 `.agents/skills/`。
+- **必须严格遵守 [AGENTS.instructions.md](AGENTS.instructions.md)**：它是本仓库唯一的工程规约事实源，
+  所有 agent 编码前必须先读并完全遵守其中的 C++23 Minus 子集、§2.4 隔离边界（例外只能收口在边界，
+  禁止业务层散落 NOLINT）、§3 QML 卫生（无新增 `property var` / `var` / 超长内嵌 JS 函数；独立 `.js`
+  除第三方 vendor 边界外禁止新增）以及 §4 门禁与评审纪律；同时先读 `.agents/skills/`。
 - 本地首次进入仓库执行 `sh script/install-hooks.sh`（clang-format/clang-tidy 由
   `script/lint-cpp.sh` 自动发现 Homebrew `llvm@22`；Qt/QML 门禁需先构建
   `build/compile_commands.json` 与 `build/Steer/qmldir`）。钩子落在公共 `.git/hooks`，

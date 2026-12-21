@@ -1,5 +1,5 @@
 #!/bin/sh
-# C++ 规约门禁（docs/cpp-qml-engineering-spec.md §1.5）：
+# C++ 规约门禁（AGENTS.instructions.md §1.5）：
 # 对变更的 C++ 文件跑 clang-format 校验 + clang-tidy（需 build/compile_commands.json）。
 # 用法：
 #   script/lint-cpp.sh [--fix] [文件...]

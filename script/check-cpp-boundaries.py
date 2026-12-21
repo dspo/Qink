@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""C++ 规约隔离边界守卫（docs/cpp-qml-engineering-spec.md §2.4 BND-SYS）。
+"""C++ 规约隔离边界守卫（AGENTS.instructions.md §2.4 BND-SYS）。
 
 业务/生产 C++ 代码（含 Steer/thinking 下的 C++ QML 单例）禁止出现 try/catch/throw；唯一允许位置是隔离边界目录
 `src/thinking/src/harness/boundary/`（以及未来 `src/backend/boundary/`）。

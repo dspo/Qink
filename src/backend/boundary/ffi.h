@@ -1,5 +1,5 @@
 // BND-FFI：后端与 Qt / ghostty-vt / QuickMirror / OS ABI 交界的类型转换收口
-//（docs/cpp-qml-engineering-spec.md §2.4）。
+//（AGENTS.instructions.md §2.4）。
 //
 // 业务文件不得散落 reinterpret_cast；所有跨 ABI 的指针转换经本文件命名 helper：
 //  - 字节/字符视图：bytesOf / mutableBytesOf / charsOf / mutableCharsOf；

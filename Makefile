@@ -150,7 +150,7 @@ lint:
 	python3 script/check-qml-js-hygiene.py
 	sh script/lint-cpp.sh
 
-# C++ 规约门禁（clang-format + clang-tidy，变更文件；见 docs/cpp-qml-engineering-spec.md）
+# C++ 规约门禁（clang-format + clang-tidy，变更文件；见 AGENTS.instructions.md）
 lint-cpp:
 	sh script/lint-cpp.sh
 

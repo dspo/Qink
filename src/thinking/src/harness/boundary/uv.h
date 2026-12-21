@@ -1,5 +1,5 @@
 // BND-FFI：libuv handle 的 userdata 所有权与类型转换收口
-//（docs/cpp-qml-engineering-spec.md §2.4）。
+//（AGENTS.instructions.md §2.4）。
 //
 // uv_handle_t::data 常用来把 C++ 对象绑到 C handle 生命周期，finalizer 回调里回收。
 // 业务模块经 attachHandleData 移交 unique_ptr、closeHandleWithOwnedData 关闭并回收，

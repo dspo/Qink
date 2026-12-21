@@ -1,5 +1,5 @@
 // BND-FFI：QuickJS opaque / context opaque / runtime opaque 的所有权与访问收口
-//（docs/cpp-qml-engineering-spec.md §2.4）。
+//（AGENTS.instructions.md §2.4）。
 //
 // 业务模块不得直接调用 JS_{Get,Set}{Context,Runtime,}Opaque；所有 opaque 生命周期
 // 经本文件：

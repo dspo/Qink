@@ -1,4 +1,4 @@
-# 见 docs/cpp-qml-engineering-spec.md §1.2。
+# 见 AGENTS.instructions.md §1.2。
 # 与原始规约模板的差异：指针/引用右对齐对齐既有 Qt 风格（QObject *parent / const T &x）；
 # clang-format 21/22 不接受 Standard: c++23，使用 Latest。
 BasedOnStyle: Google

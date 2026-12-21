@@ -1,4 +1,4 @@
-// BND-SYS：系统/标准库/第三方异常隔离边界（docs/cpp-qml-engineering-spec.md §2.4）。
+// BND-SYS：系统/标准库/第三方异常隔离边界（AGENTS.instructions.md §2.4）。
 //
 // 业务逻辑禁止 try/catch/throw；所有可能抛异常的 std/第三方调用必须经本文件提供
 // 的 invokeCatching / invokeNoThrow / startThread 收口，对外只暴露 std::expected

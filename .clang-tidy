@@ -1,4 +1,4 @@
-# 见 docs/cpp-qml-engineering-spec.md §1.3。
+# 见 AGENTS.instructions.md §1.3。
 # 相对原始规约检查集的配置修正（每项排除见规约文档 §1.3 理由）：
 # - HeaderFilterRegex / ExcludeHeaderFilterRegex 对齐仓库路径，排除第三方与构建产物；
 # - 常量 kCamelCase 用 ConstantCase: CamelCase + ConstantPrefix: k 表达

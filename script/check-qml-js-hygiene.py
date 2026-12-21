@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""QML/JS 卫生守卫（docs/cpp-qml-engineering-spec.md §3.4）。
+"""QML/JS 卫生守卫（AGENTS.instructions.md §3.4）。
 
 在字节/行级对比「基线 → 新版本」上阻止新增不合规债务：
-1. Steer/ 下禁止新增独立 .js 模块（仅允许 qml-migration-plan 尚待迁移的存量白名单）；
+1. Steer/ 下禁止新增独立 .js 模块（仅允许 AGENTS.instructions.md 规定的第三方 vendor 边界白名单）；
 2. Steer/ 下改动 QML/JS 不得新增 `property var`（`required property var modelData` 除外）；
 3. 不得新增 `var` 变量声明（用 `const` / `let`）；
 4. 不得新增超过约 10 行的 QML/JS 函数（业务逻辑迁 C++）。
@@ -23,7 +23,7 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
-# qml-migration-plan.md 尚待迁移的独立 JS 存量白名单；新增 .js 一律拒绝。
+# AGENTS.instructions.md 允许的第三方 vendor 独立 JS 白名单；新增 .js 一律拒绝。
 ALLOWED_STEER_JS = {
     "Steer/thinking/math/vendor/katex-qml.js",
 }
@@ -217,7 +217,7 @@ def main() -> int:
     for path in sorted((ROOT / "Steer").rglob("*.js")):
         rel = path.relative_to(ROOT).as_posix()
         if rel not in ALLOWED_STEER_JS:
-            violations.append(f"{rel}: 禁止新增独立 .js 模块（迁移目标见 docs/qml-migration-plan.md）")
+            violations.append(f"{rel}: 禁止新增独立 .js 模块（迁移目标见 AGENTS.instructions.md）")
 
     changed = changed_files(mode, base)
     for rel in changed:
