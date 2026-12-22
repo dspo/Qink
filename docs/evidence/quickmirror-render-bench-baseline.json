@@ -1,0 +1,1158 @@
+{
+    "cpu_architecture": "arm64",
+    "os": "macOS Golden Gate (27.2.1)",
+    "qt_version": "6.12.1",
+    "renderer": "opengl-qquickrendercontrol-offscreen",
+    "rss_bytes": 319913984,
+    "scenarios": [
+        {
+            "latency": {
+                "buckets": [
+                    {
+                        "count": 0,
+                        "fraction": 0,
+                        "note": "(excellent)",
+                        "range": "0–1ms"
+                    },
+                    {
+                        "count": 2,
+                        "fraction": 0.3333333333333333,
+                        "note": "(excellent)",
+                        "range": "1–2ms"
+                    },
+                    {
+                        "count": 4,
+                        "fraction": 0.6666666666666666,
+                        "note": "(excellent)",
+                        "range": "2–4ms"
+                    },
+                    {
+                        "count": 0,
+                        "fraction": 0,
+                        "note": "(120fps)",
+                        "range": "4–8ms"
+                    },
+                    {
+                        "count": 0,
+                        "fraction": 0,
+                        "note": "(60fps)",
+                        "range": "8–16ms"
+                    },
+                    {
+                        "count": 0,
+                        "fraction": 0,
+                        "note": "(30fps)",
+                        "range": "16–33ms"
+                    },
+                    {
+                        "count": 0,
+                        "fraction": 0,
+                        "note": "",
+                        "range": "33–100ms"
+                    },
+                    {
+                        "count": 0,
+                        "fraction": 0,
+                        "note": "(sluggish)",
+                        "range": "100ms+"
+                    }
+                ],
+                "events": 6,
+                "events_per_frame": {
+                    "frames": 6,
+                    "max": 1,
+                    "min": 1,
+                    "p50": 1,
+                    "p95": 1
+                },
+                "percentiles": {
+                    "budget_16_67ms": {
+                        "fraction": 0,
+                        "over": 0,
+                        "total": 6
+                    },
+                    "budget_8_33ms": {
+                        "fraction": 0,
+                        "over": 0,
+                        "total": 6
+                    },
+                    "iterations": 6,
+                    "max_ns": 2590750,
+                    "mean_ns": 2080451.5,
+                    "min_ns": 1842375,
+                    "p50_ns": 2013396,
+                    "p75_ns": 2062562.75,
+                    "p90_ns": 2333083.5,
+                    "p95_ns": 2461916.75,
+                    "p99_9_ns": 2588173.3350000004,
+                    "p99_ns": 2564983.35
+                }
+            },
+            "lines": 10000,
+            "name": "render_typing_10k_plain",
+            "phases": {
+                "dispatch": {
+                    "budget_16_67ms": {
+                        "fraction": 0,
+                        "over": 0,
+                        "total": 6
+                    },
+                    "budget_8_33ms": {
+                        "fraction": 0,
+                        "over": 0,
+                        "total": 6
+                    },
+                    "iterations": 6,
+                    "max_ns": 365834,
+                    "mean_ns": 224888.66666666666,
+                    "min_ns": 180541,
+                    "p50_ns": 196999.5,
+                    "p75_ns": 216833.25,
+                    "p90_ns": 293479.5,
+                    "p95_ns": 329656.75,
+                    "p99_9_ns": 365110.455,
+                    "p99_ns": 358598.55
+                },
+                "frame": {
+                    "budget_16_67ms": {
+                        "fraction": 0,
+                        "over": 0,
+                        "total": 6
+                    },
+                    "budget_8_33ms": {
+                        "fraction": 0,
+                        "over": 0,
+                        "total": 6
+                    },
+                    "iterations": 6,
+                    "max_ns": 2223708,
+                    "mean_ns": 1854923.3333333333,
+                    "min_ns": 1661500,
+                    "p50_ns": 1807187,
+                    "p75_ns": 1856322.25,
+                    "p90_ns": 2047374.5,
+                    "p95_ns": 2135541.25,
+                    "p99_9_ns": 2221944.665,
+                    "p99_ns": 2206074.6500000004
+                },
+                "input_to_frame": {
+                    "budget_16_67ms": {
+                        "fraction": 0,
+                        "over": 0,
+                        "total": 6
+                    },
+                    "budget_8_33ms": {
+                        "fraction": 0,
+                        "over": 0,
+                        "total": 6
+                    },
+                    "iterations": 6,
+                    "max_ns": 2590750,
+                    "mean_ns": 2080451.5,
+                    "min_ns": 1842375,
+                    "p50_ns": 2013396,
+                    "p75_ns": 2062562.75,
+                    "p90_ns": 2333083.5,
+                    "p95_ns": 2461916.75,
+                    "p99_9_ns": 2588173.3350000004,
+                    "p99_ns": 2564983.35
+                }
+            },
+            "workload": "typing"
+        },
+        {
+            "latency": {
+                "buckets": [
+                    {
+                        "count": 0,
+                        "fraction": 0,
+                        "note": "(excellent)",
+                        "range": "0–1ms"
+                    },
+                    {
+                        "count": 6,
+                        "fraction": 1,
+                        "note": "(excellent)",
+                        "range": "1–2ms"
+                    },
+                    {
+                        "count": 0,
+                        "fraction": 0,
+                        "note": "(excellent)",
+                        "range": "2–4ms"
+                    },
+                    {
+                        "count": 0,
+                        "fraction": 0,
+                        "note": "(120fps)",
+                        "range": "4–8ms"
+                    },
+                    {
+                        "count": 0,
+                        "fraction": 0,
+                        "note": "(60fps)",
+                        "range": "8–16ms"
+                    },
+                    {
+                        "count": 0,
+                        "fraction": 0,
+                        "note": "(30fps)",
+                        "range": "16–33ms"
+                    },
+                    {
+                        "count": 0,
+                        "fraction": 0,
+                        "note": "",
+                        "range": "33–100ms"
+                    },
+                    {
+                        "count": 0,
+                        "fraction": 0,
+                        "note": "(sluggish)",
+                        "range": "100ms+"
+                    }
+                ],
+                "events": 6,
+                "events_per_frame": {
+                    "frames": 6,
+                    "max": 1,
+                    "min": 1,
+                    "p50": 1,
+                    "p95": 1
+                },
+                "percentiles": {
+                    "budget_16_67ms": {
+                        "fraction": 0,
+                        "over": 0,
+                        "total": 6
+                    },
+                    "budget_8_33ms": {
+                        "fraction": 0,
+                        "over": 0,
+                        "total": 6
+                    },
+                    "iterations": 6,
+                    "max_ns": 1486500,
+                    "mean_ns": 1275909.5,
+                    "min_ns": 1081500,
+                    "p50_ns": 1267999.5,
+                    "p75_ns": 1403541.25,
+                    "p90_ns": 1466729,
+                    "p95_ns": 1476614.5,
+                    "p99_9_ns": 1486302.29,
+                    "p99_ns": 1484522.9
+                }
+            },
+            "lines": 10000,
+            "marks": 0,
+            "name": "render_move_10k_plain",
+            "phases": {
+                "dispatch": {
+                    "budget_16_67ms": {
+                        "fraction": 0,
+                        "over": 0,
+                        "total": 6
+                    },
+                    "budget_8_33ms": {
+                        "fraction": 0,
+                        "over": 0,
+                        "total": 6
+                    },
+                    "iterations": 6,
+                    "max_ns": 121375,
+                    "mean_ns": 79014.16666666667,
+                    "min_ns": 54292,
+                    "p50_ns": 63271,
+                    "p75_ns": 105812.75,
+                    "p90_ns": 119396,
+                    "p95_ns": 120385.5,
+                    "p99_9_ns": 121355.21,
+                    "p99_ns": 121177.09999999999
+                },
+                "frame": {
+                    "budget_16_67ms": {
+                        "fraction": 0,
+                        "over": 0,
+                        "total": 6
+                    },
+                    "budget_8_33ms": {
+                        "fraction": 0,
+                        "over": 0,
+                        "total": 6
+                    },
+                    "iterations": 6,
+                    "max_ns": 1364417,
+                    "mean_ns": 1196416.6666666667,
+                    "min_ns": 1026833,
+                    "p50_ns": 1204812.5,
+                    "p75_ns": 1298718.5,
+                    "p90_ns": 1346687.5,
+                    "p95_ns": 1355552.25,
+                    "p99_9_ns": 1364239.7049999998,
+                    "p99_ns": 1362644.0499999998
+                },
+                "input_to_frame": {
+                    "budget_16_67ms": {
+                        "fraction": 0,
+                        "over": 0,
+                        "total": 6
+                    },
+                    "budget_8_33ms": {
+                        "fraction": 0,
+                        "over": 0,
+                        "total": 6
+                    },
+                    "iterations": 6,
+                    "max_ns": 1486500,
+                    "mean_ns": 1275909.5,
+                    "min_ns": 1081500,
+                    "p50_ns": 1267999.5,
+                    "p75_ns": 1403541.25,
+                    "p90_ns": 1466729,
+                    "p95_ns": 1476614.5,
+                    "p99_9_ns": 1486302.29,
+                    "p99_ns": 1484522.9
+                }
+            },
+            "syntax_highlighting": false,
+            "workload": "move_down_up"
+        },
+        {
+            "latency": {
+                "buckets": [
+                    {
+                        "count": 0,
+                        "fraction": 0,
+                        "note": "(excellent)",
+                        "range": "0–1ms"
+                    },
+                    {
+                        "count": 0,
+                        "fraction": 0,
+                        "note": "(excellent)",
+                        "range": "1–2ms"
+                    },
+                    {
+                        "count": 0,
+                        "fraction": 0,
+                        "note": "(excellent)",
+                        "range": "2–4ms"
+                    },
+                    {
+                        "count": 0,
+                        "fraction": 0,
+                        "note": "(120fps)",
+                        "range": "4–8ms"
+                    },
+                    {
+                        "count": 4,
+                        "fraction": 1,
+                        "note": "(60fps)",
+                        "range": "8–16ms"
+                    },
+                    {
+                        "count": 0,
+                        "fraction": 0,
+                        "note": "(30fps)",
+                        "range": "16–33ms"
+                    },
+                    {
+                        "count": 0,
+                        "fraction": 0,
+                        "note": "",
+                        "range": "33–100ms"
+                    },
+                    {
+                        "count": 0,
+                        "fraction": 0,
+                        "note": "(sluggish)",
+                        "range": "100ms+"
+                    }
+                ],
+                "events": 4,
+                "events_per_frame": {
+                    "frames": 4,
+                    "max": 1,
+                    "min": 1,
+                    "p50": 1,
+                    "p95": 1
+                },
+                "percentiles": {
+                    "budget_16_67ms": {
+                        "fraction": 0,
+                        "over": 0,
+                        "total": 4
+                    },
+                    "budget_8_33ms": {
+                        "fraction": 1,
+                        "over": 4,
+                        "total": 4
+                    },
+                    "iterations": 4,
+                    "max_ns": 14450292,
+                    "mean_ns": 14138375,
+                    "min_ns": 13687583,
+                    "p50_ns": 14207812.5,
+                    "p75_ns": 14309697.75,
+                    "p90_ns": 14394054.299999999,
+                    "p95_ns": 14422173.15,
+                    "p99_9_ns": 14449729.623,
+                    "p99_ns": 14444668.23
+                }
+            },
+            "lines": 10000,
+            "marks": 60000,
+            "name": "render_move_10k_highlighted_marks",
+            "phases": {
+                "dispatch": {
+                    "budget_16_67ms": {
+                        "fraction": 0,
+                        "over": 0,
+                        "total": 4
+                    },
+                    "budget_8_33ms": {
+                        "fraction": 0,
+                        "over": 0,
+                        "total": 4
+                    },
+                    "iterations": 4,
+                    "max_ns": 119084,
+                    "mean_ns": 94687.5,
+                    "min_ns": 79500,
+                    "p50_ns": 90083,
+                    "p75_ns": 101396,
+                    "p90_ns": 112008.8,
+                    "p95_ns": 115546.39999999998,
+                    "p99_9_ns": 119013.248,
+                    "p99_ns": 118376.48
+                },
+                "frame": {
+                    "budget_16_67ms": {
+                        "fraction": 0,
+                        "over": 0,
+                        "total": 4
+                    },
+                    "budget_8_33ms": {
+                        "fraction": 1,
+                        "over": 4,
+                        "total": 4
+                    },
+                    "iterations": 4,
+                    "max_ns": 14370208,
+                    "mean_ns": 14042937.5,
+                    "min_ns": 13591375,
+                    "p50_ns": 14105083.5,
+                    "p75_ns": 14225927.5,
+                    "p90_ns": 14312495.8,
+                    "p95_ns": 14341351.9,
+                    "p99_9_ns": 14369630.878,
+                    "p99_ns": 14364436.78
+                },
+                "input_to_frame": {
+                    "budget_16_67ms": {
+                        "fraction": 0,
+                        "over": 0,
+                        "total": 4
+                    },
+                    "budget_8_33ms": {
+                        "fraction": 1,
+                        "over": 4,
+                        "total": 4
+                    },
+                    "iterations": 4,
+                    "max_ns": 14450292,
+                    "mean_ns": 14138375,
+                    "min_ns": 13687583,
+                    "p50_ns": 14207812.5,
+                    "p75_ns": 14309697.75,
+                    "p90_ns": 14394054.299999999,
+                    "p95_ns": 14422173.15,
+                    "p99_9_ns": 14449729.623,
+                    "p99_ns": 14444668.23
+                }
+            },
+            "syntax_highlighting": false,
+            "workload": "move_down_up"
+        },
+        {
+            "latency": {
+                "buckets": [
+                    {
+                        "count": 0,
+                        "fraction": 0,
+                        "note": "(excellent)",
+                        "range": "0–1ms"
+                    },
+                    {
+                        "count": 0,
+                        "fraction": 0,
+                        "note": "(excellent)",
+                        "range": "1–2ms"
+                    },
+                    {
+                        "count": 4,
+                        "fraction": 1,
+                        "note": "(excellent)",
+                        "range": "2–4ms"
+                    },
+                    {
+                        "count": 0,
+                        "fraction": 0,
+                        "note": "(120fps)",
+                        "range": "4–8ms"
+                    },
+                    {
+                        "count": 0,
+                        "fraction": 0,
+                        "note": "(60fps)",
+                        "range": "8–16ms"
+                    },
+                    {
+                        "count": 0,
+                        "fraction": 0,
+                        "note": "(30fps)",
+                        "range": "16–33ms"
+                    },
+                    {
+                        "count": 0,
+                        "fraction": 0,
+                        "note": "",
+                        "range": "33–100ms"
+                    },
+                    {
+                        "count": 0,
+                        "fraction": 0,
+                        "note": "(sluggish)",
+                        "range": "100ms+"
+                    }
+                ],
+                "events": 4,
+                "events_per_frame": {
+                    "frames": 4,
+                    "max": 1,
+                    "min": 1,
+                    "p50": 1,
+                    "p95": 1
+                },
+                "percentiles": {
+                    "budget_16_67ms": {
+                        "fraction": 0,
+                        "over": 0,
+                        "total": 4
+                    },
+                    "budget_8_33ms": {
+                        "fraction": 0,
+                        "over": 0,
+                        "total": 4
+                    },
+                    "iterations": 4,
+                    "max_ns": 2741041,
+                    "mean_ns": 2592437.5,
+                    "min_ns": 2517917,
+                    "p50_ns": 2555396,
+                    "p75_ns": 2629822.75,
+                    "p90_ns": 2696553.7,
+                    "p95_ns": 2718797.35,
+                    "p99_9_ns": 2740596.1270000003,
+                    "p99_ns": 2736592.2699999996
+                }
+            },
+            "lines": 10000,
+            "marks": 0,
+            "name": "render_move_10k_highlighted_syntax",
+            "phases": {
+                "dispatch": {
+                    "budget_16_67ms": {
+                        "fraction": 0,
+                        "over": 0,
+                        "total": 4
+                    },
+                    "budget_8_33ms": {
+                        "fraction": 0,
+                        "over": 0,
+                        "total": 4
+                    },
+                    "iterations": 4,
+                    "max_ns": 106541,
+                    "mean_ns": 72635.5,
+                    "min_ns": 54292,
+                    "p50_ns": 64854.5,
+                    "p75_ns": 79854.5,
+                    "p90_ns": 95866.40000000001,
+                    "p95_ns": 101203.69999999998,
+                    "p99_9_ns": 106434.254,
+                    "p99_ns": 105473.54
+                },
+                "frame": {
+                    "budget_16_67ms": {
+                        "fraction": 0,
+                        "over": 0,
+                        "total": 4
+                    },
+                    "budget_8_33ms": {
+                        "fraction": 0,
+                        "over": 0,
+                        "total": 4
+                    },
+                    "iterations": 4,
+                    "max_ns": 2633459,
+                    "mean_ns": 2519218.75,
+                    "min_ns": 2458791,
+                    "p50_ns": 2492312.5,
+                    "p75_ns": 2549302.25,
+                    "p90_ns": 2599796.3000000003,
+                    "p95_ns": 2616627.65,
+                    "p99_9_ns": 2633122.373,
+                    "p99_ns": 2630092.73
+                },
+                "input_to_frame": {
+                    "budget_16_67ms": {
+                        "fraction": 0,
+                        "over": 0,
+                        "total": 4
+                    },
+                    "budget_8_33ms": {
+                        "fraction": 0,
+                        "over": 0,
+                        "total": 4
+                    },
+                    "iterations": 4,
+                    "max_ns": 2741041,
+                    "mean_ns": 2592437.5,
+                    "min_ns": 2517917,
+                    "p50_ns": 2555396,
+                    "p75_ns": 2629822.75,
+                    "p90_ns": 2696553.7,
+                    "p95_ns": 2718797.35,
+                    "p99_9_ns": 2740596.1270000003,
+                    "p99_ns": 2736592.2699999996
+                }
+            },
+            "syntax_highlighting": true,
+            "workload": "move_down_up"
+        },
+        {
+            "latency": {
+                "buckets": [
+                    {
+                        "count": 0,
+                        "fraction": 0,
+                        "note": "(excellent)",
+                        "range": "0–1ms"
+                    },
+                    {
+                        "count": 0,
+                        "fraction": 0,
+                        "note": "(excellent)",
+                        "range": "1–2ms"
+                    },
+                    {
+                        "count": 0,
+                        "fraction": 0,
+                        "note": "(excellent)",
+                        "range": "2–4ms"
+                    },
+                    {
+                        "count": 0,
+                        "fraction": 0,
+                        "note": "(120fps)",
+                        "range": "4–8ms"
+                    },
+                    {
+                        "count": 4,
+                        "fraction": 1,
+                        "note": "(60fps)",
+                        "range": "8–16ms"
+                    },
+                    {
+                        "count": 0,
+                        "fraction": 0,
+                        "note": "(30fps)",
+                        "range": "16–33ms"
+                    },
+                    {
+                        "count": 0,
+                        "fraction": 0,
+                        "note": "",
+                        "range": "33–100ms"
+                    },
+                    {
+                        "count": 0,
+                        "fraction": 0,
+                        "note": "(sluggish)",
+                        "range": "100ms+"
+                    }
+                ],
+                "events": 4,
+                "events_per_frame": {
+                    "frames": 4,
+                    "max": 1,
+                    "min": 1,
+                    "p50": 1,
+                    "p95": 1
+                },
+                "percentiles": {
+                    "budget_16_67ms": {
+                        "fraction": 0,
+                        "over": 0,
+                        "total": 4
+                    },
+                    "budget_8_33ms": {
+                        "fraction": 1,
+                        "over": 4,
+                        "total": 4
+                    },
+                    "iterations": 4,
+                    "max_ns": 15225917,
+                    "mean_ns": 14962156.25,
+                    "min_ns": 14809583,
+                    "p50_ns": 14906562.5,
+                    "p75_ns": 15040916.75,
+                    "p90_ns": 15151916.9,
+                    "p95_ns": 15188916.95,
+                    "p99_9_ns": 15225176.999,
+                    "p99_ns": 15218516.99
+                }
+            },
+            "lines": 10000,
+            "marks": 60000,
+            "name": "render_scroll_10k_marks_60k",
+            "phases": {
+                "dispatch": {
+                    "budget_16_67ms": {
+                        "fraction": 0,
+                        "over": 0,
+                        "total": 4
+                    },
+                    "budget_8_33ms": {
+                        "fraction": 0,
+                        "over": 0,
+                        "total": 4
+                    },
+                    "iterations": 4,
+                    "max_ns": 113084,
+                    "mean_ns": 80843.75,
+                    "min_ns": 67416,
+                    "p50_ns": 71437.5,
+                    "p75_ns": 83114.75,
+                    "p90_ns": 101096.3,
+                    "p95_ns": 107090.15,
+                    "p99_9_ns": 112964.123,
+                    "p99_ns": 111885.22999999998
+                },
+                "frame": {
+                    "budget_16_67ms": {
+                        "fraction": 0,
+                        "over": 0,
+                        "total": 4
+                    },
+                    "budget_8_33ms": {
+                        "fraction": 1,
+                        "over": 4,
+                        "total": 4
+                    },
+                    "iterations": 4,
+                    "max_ns": 15155875,
+                    "mean_ns": 14880708.25,
+                    "min_ns": 14741750,
+                    "p50_ns": 14812604,
+                    "p75_ns": 14937687.25,
+                    "p90_ns": 15068599.899999999,
+                    "p95_ns": 15112237.45,
+                    "p99_9_ns": 15155002.249,
+                    "p99_ns": 15147147.49
+                },
+                "input_to_frame": {
+                    "budget_16_67ms": {
+                        "fraction": 0,
+                        "over": 0,
+                        "total": 4
+                    },
+                    "budget_8_33ms": {
+                        "fraction": 1,
+                        "over": 4,
+                        "total": 4
+                    },
+                    "iterations": 4,
+                    "max_ns": 15225917,
+                    "mean_ns": 14962156.25,
+                    "min_ns": 14809583,
+                    "p50_ns": 14906562.5,
+                    "p75_ns": 15040916.75,
+                    "p90_ns": 15151916.9,
+                    "p95_ns": 15188916.95,
+                    "p99_9_ns": 15225176.999,
+                    "p99_ns": 15218516.99
+                }
+            },
+            "workload": "wheel_scroll"
+        },
+        {
+            "cursors": 1000,
+            "latency": {
+                "buckets": [
+                    {
+                        "count": 0,
+                        "fraction": 0,
+                        "note": "(excellent)",
+                        "range": "0–1ms"
+                    },
+                    {
+                        "count": 0,
+                        "fraction": 0,
+                        "note": "(excellent)",
+                        "range": "1–2ms"
+                    },
+                    {
+                        "count": 0,
+                        "fraction": 0,
+                        "note": "(excellent)",
+                        "range": "2–4ms"
+                    },
+                    {
+                        "count": 0,
+                        "fraction": 0,
+                        "note": "(120fps)",
+                        "range": "4–8ms"
+                    },
+                    {
+                        "count": 0,
+                        "fraction": 0,
+                        "note": "(60fps)",
+                        "range": "8–16ms"
+                    },
+                    {
+                        "count": 0,
+                        "fraction": 0,
+                        "note": "(30fps)",
+                        "range": "16–33ms"
+                    },
+                    {
+                        "count": 10,
+                        "fraction": 0.8333333333333334,
+                        "note": "",
+                        "range": "33–100ms"
+                    },
+                    {
+                        "count": 2,
+                        "fraction": 0.16666666666666666,
+                        "note": "(sluggish)",
+                        "range": "100ms+"
+                    }
+                ],
+                "events": 12,
+                "events_per_frame": {
+                    "frames": 4,
+                    "max": 3,
+                    "min": 3,
+                    "p50": 3,
+                    "p95": 3
+                },
+                "percentiles": {
+                    "budget_16_67ms": {
+                        "fraction": 1,
+                        "over": 12,
+                        "total": 12
+                    },
+                    "budget_8_33ms": {
+                        "fraction": 1,
+                        "over": 12,
+                        "total": 12
+                    },
+                    "iterations": 12,
+                    "max_ns": 111150875,
+                    "mean_ns": 82934746.41666667,
+                    "min_ns": 55196083,
+                    "p50_ns": 83807896,
+                    "p75_ns": 94795249.5,
+                    "p90_ns": 103943512.5,
+                    "p95_ns": 107497293.74999999,
+                    "p99_9_ns": 111077803.37500001,
+                    "p99_ns": 110420158.75
+                }
+            },
+            "lines": 1000,
+            "name": "render_multi_cursor_input_1k",
+            "phases": {
+                "dispatch": {
+                    "budget_16_67ms": {
+                        "fraction": 0.9166666666666666,
+                        "over": 11,
+                        "total": 12
+                    },
+                    "budget_8_33ms": {
+                        "fraction": 1,
+                        "over": 12,
+                        "total": 12
+                    },
+                    "iterations": 12,
+                    "max_ns": 20578958,
+                    "mean_ns": 19087468.833333332,
+                    "min_ns": 13686500,
+                    "p50_ns": 20087666.5,
+                    "p75_ns": 20280750,
+                    "p90_ns": 20386725.3,
+                    "p95_ns": 20478697.95,
+                    "p99_9_ns": 20576952.799,
+                    "p99_ns": 20558905.990000002
+                },
+                "frame": {
+                    "budget_16_67ms": {
+                        "fraction": 1,
+                        "over": 4,
+                        "total": 4
+                    },
+                    "budget_8_33ms": {
+                        "fraction": 1,
+                        "over": 4,
+                        "total": 4
+                    },
+                    "iterations": 4,
+                    "max_ns": 52720334,
+                    "mean_ns": 43604989.5,
+                    "min_ns": 35160333,
+                    "p50_ns": 43269645.5,
+                    "p75_ns": 47887052,
+                    "p90_ns": 50787021.2,
+                    "p95_ns": 51753677.6,
+                    "p99_9_ns": 52701000.872,
+                    "p99_ns": 52527002.72
+                },
+                "input_to_frame": {
+                    "budget_16_67ms": {
+                        "fraction": 1,
+                        "over": 12,
+                        "total": 12
+                    },
+                    "budget_8_33ms": {
+                        "fraction": 1,
+                        "over": 12,
+                        "total": 12
+                    },
+                    "iterations": 12,
+                    "max_ns": 111150875,
+                    "mean_ns": 82934746.41666667,
+                    "min_ns": 55196083,
+                    "p50_ns": 83807896,
+                    "p75_ns": 94795249.5,
+                    "p90_ns": 103943512.5,
+                    "p95_ns": 107497293.74999999,
+                    "p99_9_ns": 111077803.37500001,
+                    "p99_ns": 110420158.75
+                }
+            },
+            "workload": "multi_cursor_input"
+        },
+        {
+            "cursors": 10000,
+            "latency": {
+                "buckets": [
+                    {
+                        "count": 0,
+                        "fraction": 0,
+                        "note": "(excellent)",
+                        "range": "0–1ms"
+                    },
+                    {
+                        "count": 0,
+                        "fraction": 0,
+                        "note": "(excellent)",
+                        "range": "1–2ms"
+                    },
+                    {
+                        "count": 0,
+                        "fraction": 0,
+                        "note": "(excellent)",
+                        "range": "2–4ms"
+                    },
+                    {
+                        "count": 0,
+                        "fraction": 0,
+                        "note": "(120fps)",
+                        "range": "4–8ms"
+                    },
+                    {
+                        "count": 0,
+                        "fraction": 0,
+                        "note": "(60fps)",
+                        "range": "8–16ms"
+                    },
+                    {
+                        "count": 0,
+                        "fraction": 0,
+                        "note": "(30fps)",
+                        "range": "16–33ms"
+                    },
+                    {
+                        "count": 0,
+                        "fraction": 0,
+                        "note": "",
+                        "range": "33–100ms"
+                    },
+                    {
+                        "count": 6,
+                        "fraction": 1,
+                        "note": "(sluggish)",
+                        "range": "100ms+"
+                    }
+                ],
+                "events": 6,
+                "events_per_frame": {
+                    "frames": 2,
+                    "max": 3,
+                    "min": 3,
+                    "p50": 3,
+                    "p95": 3
+                },
+                "percentiles": {
+                    "budget_16_67ms": {
+                        "fraction": 1,
+                        "over": 6,
+                        "total": 6
+                    },
+                    "budget_8_33ms": {
+                        "fraction": 1,
+                        "over": 6,
+                        "total": 6
+                    },
+                    "iterations": 6,
+                    "max_ns": 1725993416,
+                    "mean_ns": 1292870687.3333333,
+                    "min_ns": 741505708,
+                    "p50_ns": 1416601271,
+                    "p75_ns": 1610392343.75,
+                    "p90_ns": 1695795895.5,
+                    "p95_ns": 1710894655.75,
+                    "p99_9_ns": 1725691440.7949998,
+                    "p99_ns": 1722973663.95
+                }
+            },
+            "lines": 10000,
+            "name": "render_multi_cursor_input_10k",
+            "phases": {
+                "dispatch": {
+                    "budget_16_67ms": {
+                        "fraction": 1,
+                        "over": 6,
+                        "total": 6
+                    },
+                    "budget_8_33ms": {
+                        "fraction": 1,
+                        "over": 6,
+                        "total": 6
+                    },
+                    "iterations": 6,
+                    "max_ns": 653848125,
+                    "mean_ns": 410238409.6666667,
+                    "min_ns": 277168167,
+                    "p50_ns": 301142020.5,
+                    "p75_ns": 560763354,
+                    "p90_ns": 650380062.5,
+                    "p95_ns": 652114093.75,
+                    "p99_9_ns": 653813444.375,
+                    "p99_ns": 653501318.75
+                },
+                "frame": {
+                    "budget_16_67ms": {
+                        "fraction": 1,
+                        "over": 2,
+                        "total": 2
+                    },
+                    "budget_8_33ms": {
+                        "fraction": 1,
+                        "over": 2,
+                        "total": 2
+                    },
+                    "iterations": 2,
+                    "max_ns": 488605792,
+                    "mean_ns": 465071562.5,
+                    "min_ns": 441537333,
+                    "p50_ns": 465071562.5,
+                    "p75_ns": 476838677.25,
+                    "p90_ns": 483898946.1,
+                    "p95_ns": 486252369.05,
+                    "p99_9_ns": 488558723.541,
+                    "p99_ns": 488135107.40999997
+                },
+                "input_to_frame": {
+                    "budget_16_67ms": {
+                        "fraction": 1,
+                        "over": 6,
+                        "total": 6
+                    },
+                    "budget_8_33ms": {
+                        "fraction": 1,
+                        "over": 6,
+                        "total": 6
+                    },
+                    "iterations": 6,
+                    "max_ns": 1725993416,
+                    "mean_ns": 1292870687.3333333,
+                    "min_ns": 741505708,
+                    "p50_ns": 1416601271,
+                    "p75_ns": 1610392343.75,
+                    "p90_ns": 1695795895.5,
+                    "p95_ns": 1710894655.75,
+                    "p99_9_ns": 1725691440.7949998,
+                    "p99_ns": 1722973663.95
+                }
+            },
+            "workload": "multi_cursor_input"
+        },
+        {
+            "chars": 4000,
+            "lines": 1,
+            "name": "open_long_line_1000",
+            "phases": {
+                "frame": {
+                    "budget_16_67ms": {
+                        "fraction": 0,
+                        "over": 0,
+                        "total": 4
+                    },
+                    "budget_8_33ms": {
+                        "fraction": 0,
+                        "over": 0,
+                        "total": 4
+                    },
+                    "iterations": 4,
+                    "max_ns": 3593917,
+                    "mean_ns": 3435552,
+                    "min_ns": 3352958,
+                    "p50_ns": 3397666.5,
+                    "p75_ns": 3480010.75,
+                    "p90_ns": 3548354.5,
+                    "p95_ns": 3571135.75,
+                    "p99_9_ns": 3593461.3749999995,
+                    "p99_ns": 3589360.75
+                },
+                "open_set_text": {
+                    "budget_16_67ms": {
+                        "fraction": 0,
+                        "over": 0,
+                        "total": 4
+                    },
+                    "budget_8_33ms": {
+                        "fraction": 0,
+                        "over": 0,
+                        "total": 4
+                    },
+                    "iterations": 4,
+                    "max_ns": 1592792,
+                    "mean_ns": 1495583.5,
+                    "min_ns": 1412250,
+                    "p50_ns": 1488646,
+                    "p75_ns": 1525041.5,
+                    "p90_ns": 1565691.8,
+                    "p95_ns": 1579241.9,
+                    "p99_9_ns": 1592520.998,
+                    "p99_ns": 1590081.98
+                }
+            },
+            "workload": "open_editor_long_line"
+        }
+    ],
+    "tool": "quickmirror_render_bench",
+    "version": 1,
+    "window": "1200x800"
+}

@@ -1,7 +1,7 @@
 BUILD_DIR := build
 APP_BIN   := $(BUILD_DIR)/Steer.app/Contents/MacOS/Steer
 
-.PHONY: dev selftest selftest-all quickidea-sidecar terminal-tests perf-terminal perf-terminal-render perf-terminal-e2e lint lint-cpp hooks audit-main conformance conformance-gate clean
+.PHONY: dev selftest selftest-all quickidea-sidecar terminal-tests perf-terminal perf-terminal-render perf-terminal-e2e perf-quickidea perf-quickidea-render perf-quickidea-compare lint lint-cpp hooks audit-main conformance conformance-gate clean
 
 dev:
 	@[ -f $(BUILD_DIR)/CMakeCache.txt ] || cmake --preset macos
@@ -131,6 +131,26 @@ terminal-tests:
 	QT_QPA_PLATFORM=cocoa $(BUILD_DIR)/render_test --dpr 2
 	@echo "== [4/4] 真窗终端 sheet 自检（短暂弹窗）"
 	QT_QPA_PLATFORM=cocoa STEER_SELFTEST=1 STEER_SELFTEST_TERMINAL_SHEET=1 ./$(APP_BIN)
+
+# QuickMirror / QuickIdea 每键与可见行基线（report-only 计时；JSON 落 build/；
+# 口径与基线数据见 docs/quickidea-perf-baseline.md）
+perf-quickidea:
+	@[ -f $(BUILD_DIR)/CMakeCache.txt ] || cmake --preset macos
+	cmake --build $(BUILD_DIR) --target quickmirror_bench quickidea_bench
+	QT_QPA_PLATFORM=offscreen ./$(BUILD_DIR)/quickmirror_bench --json $(BUILD_DIR)/quickmirror-bench.json
+	QT_QPA_PLATFORM=offscreen ./$(BUILD_DIR)/quickidea_bench --json $(BUILD_DIR)/quickidea-bench.json
+
+# QuickMirror 完整帧渲染 / 输入→帧延迟基准（QQuickRenderControl + OpenGL 离屏；
+# 需真实 GL 平台，不弹窗；macOS 程序内默认 cocoa，其它平台沿用默认 QPA）
+perf-quickidea-render:
+	@[ -f $(BUILD_DIR)/CMakeCache.txt ] || cmake --preset macos
+	cmake --build $(BUILD_DIR) --target quickmirror_render_bench
+	./$(BUILD_DIR)/quickmirror_render_bench --json $(BUILD_DIR)/quickmirror-render-bench.json
+
+# 基线对比：make perf-quickidea-compare BASE=.perf-runs/before.json CAND=build/quickmirror-bench.json
+perf-quickidea-compare:
+	@[ -n "$(BASE)" ] && [ -n "$(CAND)" ] || { echo "usage: make perf-quickidea-compare BASE=<baseline.json> CAND=<candidate.json>"; exit 2; }
+	python3 script/perf-compare.py "$(BASE)" "$(CAND)"
 
 # 终端渲染 CPU/结构基准（report-only 计时；--gate 结构门禁，同时已注册 ctest）
 perf-terminal:

@@ -1,0 +1,113 @@
+{
+    "cpu_architecture": "arm64",
+    "os": "macOS Golden Gate (27.2.1)",
+    "qt_version": "6.12.1",
+    "rss_bytes": 585072640,
+    "scenarios": [
+        {
+            "bytes": 317780,
+            "controller": true,
+            "lines": 10000,
+            "name": "quickidea_typing_10k",
+            "phases": {
+                "edit": {
+                    "iterations": 10,
+                    "max_ns": 8331833,
+                    "mean_ns": 7962058.4,
+                    "min_ns": 7775500,
+                    "p50_ns": 7877187.5,
+                    "p95_ns": 8258333.149999999
+                },
+                "frame": {
+                    "iterations": 10,
+                    "max_ns": 1125042,
+                    "mean_ns": 929016.8,
+                    "min_ns": 851417,
+                    "p50_ns": 894208.5,
+                    "p95_ns": 1109610.5999999999
+                },
+                "total": {
+                    "iterations": 10,
+                    "max_ns": 9216541,
+                    "mean_ns": 8891075.2,
+                    "min_ns": 8660751,
+                    "p50_ns": 8875062.5,
+                    "p95_ns": 9165503.8
+                }
+            },
+            "probe_entries": 0
+        },
+        {
+            "bytes": 3377780,
+            "controller": true,
+            "lines": 100000,
+            "name": "quickidea_typing_100k",
+            "phases": {
+                "edit": {
+                    "iterations": 6,
+                    "max_ns": 79683291,
+                    "mean_ns": 78437736.16666667,
+                    "min_ns": 77380084,
+                    "p50_ns": 78268812.5,
+                    "p95_ns": 79625801.5
+                },
+                "frame": {
+                    "iterations": 6,
+                    "max_ns": 1015542,
+                    "mean_ns": 946986.1666666666,
+                    "min_ns": 880459,
+                    "p50_ns": 943562.5,
+                    "p95_ns": 1005219
+                },
+                "total": {
+                    "iterations": 6,
+                    "max_ns": 80563750,
+                    "mean_ns": 79384722.33333333,
+                    "min_ns": 78304625,
+                    "p50_ns": 79220667,
+                    "p95_ns": 80540031.25
+                }
+            },
+            "probe_entries": 0
+        },
+        {
+            "items": 10000,
+            "name": "completion_filter_10k",
+            "phases": {
+                "filter": {
+                    "iterations": 10,
+                    "max_ns": 814416,
+                    "mean_ns": 768308.1,
+                    "min_ns": 749875,
+                    "p50_ns": 761125,
+                    "p95_ns": 804160.0499999999
+                },
+                "set_items": {
+                    "iterations": 3,
+                    "max_ns": 25014041,
+                    "mean_ns": 24757527.666666668,
+                    "min_ns": 24568792,
+                    "p50_ns": 24689750,
+                    "p95_ns": 24981611.900000002
+                }
+            }
+        },
+        {
+            "bytes": 262284,
+            "name": "markdown_parse_250k",
+            "phases": {
+                "parse_markdown": {
+                    "iterations": 3,
+                    "max_ns": 22610333,
+                    "mean_ns": 22231000,
+                    "min_ns": 22030958,
+                    "p50_ns": 22051709,
+                    "p95_ns": 22554470.6
+                }
+            },
+            "target_bytes": 262144
+        }
+    ],
+    "tool": "quickidea_bench",
+    "version": 1
+}

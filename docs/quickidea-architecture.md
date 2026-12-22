@@ -1,6 +1,7 @@
 # QuickIdea 子应用架构（as-built）
 
-状态：已落地（独立 worktree 交付，验收记录见 [quickidea-acceptance.md](quickidea-acceptance.md)）。
+状态：已落地（独立 worktree 交付，验收记录见 [quickidea-acceptance.md](quickidea-acceptance.md)，
+性能基线见 [quickidea-perf-baseline.md](quickidea-perf-baseline.md)）。
 QuickIdea 是 Steer 的宿主子应用（`subapps/quickidea.ts`：`id: "quickidea"`，surface kind
 `quickidea`、QML hosting、`restore: "auto"`、`termination: "graceful"` graceMs 2000），
 由 `SheetHost` 承载原生 QML Sheet，与 `codespace` 并存。不再保留独立 `ApplicationWindow`、

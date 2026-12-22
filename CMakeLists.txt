@@ -1962,6 +1962,59 @@ set_target_properties(quickidea_server_test PROPERTIES
 )
 add_test(NAME quickidea_server COMMAND quickidea_server_test)
 
+# ---- quickidea_bench：QuickIdeaController + EditorView 每键同步路径基准（headless）----
+# 复用 tests/quickidea/fake_server.py 夹具走真实 openProject/openFile/attachPaneEditor
+# 流程；计时 report-only 出 JSON（docs/quickidea-perf-baseline.md），不进 ctest
+# 硬阈值。与 Steer 同源编译 QuickIdea 应用层与所需宿主依赖。
+qt_add_executable(quickidea_bench
+    tests/quickidea/quickidea_bench.cpp
+    src/backend/quickidea/ide_server_path.cpp
+    src/backend/quickidea/ide_server_host.cpp
+    src/backend/quickidea/ide_window_session.cpp
+    src/backend/quickidea/QuickIdeaEditorLayout.cpp
+    src/backend/quickidea/quick_idea_controller.cpp
+    src/backend/quickidea/changeset_json.cpp
+    src/backend/quickidea/lsp_client.cpp
+    src/backend/quickidea/vcs_client.cpp
+    src/backend/quickidea/git_changes_model.cpp
+    src/backend/quickidea/git_controller.cpp
+    src/backend/quickidea/markdown_document.cpp
+    src/backend/quickidea/file_tree_model.cpp
+    src/backend/quickidea/search_results_model.cpp
+    src/backend/quickidea/completion_model.cpp
+    src/backend/quickidea/completion_edit.cpp
+    src/backend/quickidea/completion_controller.cpp
+    src/backend/quickidea/hover_controller.cpp
+    src/backend/quickidea/insight_controller.cpp
+    src/backend/quickidea/diagnostics_model.cpp
+    src/backend/quickidea/editor_assist_controller.cpp
+    src/backend/quickidea/lexical_highlighter.cpp
+    src/backend/quickidea/location_model.cpp
+    src/backend/quickidea/navigation_controller.cpp
+    src/backend/host/StateRoot.cpp
+    src/backend/host/SettingsStore.cpp
+    src/backend/host/HostNotifier.cpp
+    src/backend/host/AppRegistry.cpp
+)
+target_include_directories(quickidea_bench PRIVATE
+    src/backend src/backend/quickidea src/backend/host)
+target_compile_definitions(quickidea_bench PRIVATE
+    "STEER_SOURCE_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}\""
+    "QUICKIDEA_FAKE_SERVER=\"${CMAKE_CURRENT_SOURCE_DIR}/tests/quickidea/fake_server.py\""
+)
+target_link_libraries(quickidea_bench PRIVATE
+    Qt6::Core
+    Qt6::Gui
+    Qt6::Quick
+    Qt6::Qml
+    Qt6::Concurrent
+    QuickMirror::Editor
+)
+set_target_properties(quickidea_bench PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+    AUTOMOC ON
+)
+
 # ---- event_bus_test：宿主事件/事实面（EventBus）headless 回归
 #（issues-1208 issue_7，docs/subapp-framework.md §5.8）----
 # 纯控制台 QCoreApplication，绝不打开 GUI。覆盖：信封字段与 time 落窗/框架四词/
@@ -3291,6 +3344,44 @@ set_target_properties(quickmirror_editor_test PROPERTIES
 add_test(NAME quickmirror_editor_test COMMAND quickmirror_editor_test)
 set_tests_properties(quickmirror_editor_test PROPERTIES
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+)
+
+# ---- quickmirror_bench：EditorView 可见行布局/格式/装饰 CPU 基准（headless）----
+# 口径同 terminal_bench（docs/quickidea-perf-baseline.md）：--gate 结构门禁
+# 进 ctest；计时 report-only（p50/p95 纳秒）出 JSON，不做跨机毫秒阈值。
+# 用法：./build/quickmirror_bench [--gate] [--json <path>] [--iterations N]
+qt_add_executable(quickmirror_bench
+    tests/editor/quickmirror_bench.cpp
+)
+target_link_libraries(quickmirror_bench PRIVATE
+    Qt6::Gui
+    Qt6::Quick
+    QuickMirror::Editor
+)
+set_target_properties(quickmirror_bench PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+)
+add_test(NAME quickmirror_bench_gate COMMAND quickmirror_bench --gate)
+set_tests_properties(quickmirror_bench_gate PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+)
+
+# ---- quickmirror_render_bench：完整帧渲染 / 输入→帧延迟基准（headless GL）----
+# QQuickRenderControl + OpenGL 离屏真实场景图渲染（polish/sync/updatePaintNode/
+# render/endFrame/glFinish），report-only 输出 p50/p75/p90/p95/p99/p99.9/max、
+# 延迟分布桶、每帧事件数与 8.33/16.67ms 帧预算超支。需真实 GL 平台；macOS 程序内
+# 默认 QT_QPA_PLATFORM=cocoa（不弹窗），其它平台沿用默认或手动指定；不进 ctest
+# 硬阈值。用法：quickmirror_render_bench [--json path] [--iterations N] [--huge]
+qt_add_executable(quickmirror_render_bench
+    tests/editor/quickmirror_render_bench.cpp
+)
+target_link_libraries(quickmirror_render_bench PRIVATE
+    Qt6::Gui
+    Qt6::Quick
+    QuickMirror::Editor
+)
+set_target_properties(quickmirror_render_bench PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
 )
 
 # ---- editor_shots：Composer 输入区 QuickMirror 编辑器验收截图台架（offscreen 不弹

@@ -1,0 +1,314 @@
+{
+    "cpu_architecture": "arm64",
+    "os": "macOS Golden Gate (27.2.1)",
+    "qt_version": "6.12.1",
+    "rss_bytes": 340295680,
+    "scenarios": [
+        {
+            "bytes": 317780,
+            "lines": 10000,
+            "name": "set_text_10k",
+            "phases": {
+                "set_text": {
+                    "iterations": 3,
+                    "max_ns": 150976958,
+                    "mean_ns": 150292361,
+                    "min_ns": 149515167,
+                    "p50_ns": 150384958,
+                    "p95_ns": 150917758
+                }
+            }
+        },
+        {
+            "bytes": 3377780,
+            "lines": 100000,
+            "name": "set_text_100k",
+            "phases": {
+                "set_text": {
+                    "iterations": 3,
+                    "max_ns": 1523526334,
+                    "mean_ns": 1508618014,
+                    "min_ns": 1497103375,
+                    "p50_ns": 1505224333,
+                    "p95_ns": 1521696133.9
+                }
+            }
+        },
+        {
+            "lines": 10000,
+            "marks": 0,
+            "name": "typing_10k_plain",
+            "phases": {
+                "edit": {
+                    "iterations": 20,
+                    "max_ns": 428125,
+                    "mean_ns": 241568.7,
+                    "min_ns": 170167,
+                    "p50_ns": 217625,
+                    "p95_ns": 350898.55000000005
+                },
+                "frame": {
+                    "iterations": 20,
+                    "max_ns": 975541,
+                    "mean_ns": 721241.65,
+                    "min_ns": 653125,
+                    "p50_ns": 697916.5,
+                    "p95_ns": 840760.7000000001
+                },
+                "total": {
+                    "iterations": 20,
+                    "max_ns": 1322375,
+                    "mean_ns": 962810.35,
+                    "min_ns": 825583,
+                    "p50_ns": 929917,
+                    "p95_ns": 1145239.9000000001
+                }
+            },
+            "probe_entries": 0
+        },
+        {
+            "lines": 100000,
+            "marks": 0,
+            "name": "typing_100k_plain",
+            "phases": {
+                "edit": {
+                    "iterations": 20,
+                    "max_ns": 351833,
+                    "mean_ns": 237320.75,
+                    "min_ns": 201000,
+                    "p50_ns": 235645.5,
+                    "p95_ns": 270014.25000000006
+                },
+                "frame": {
+                    "iterations": 20,
+                    "max_ns": 804000,
+                    "mean_ns": 674779.2,
+                    "min_ns": 653041,
+                    "p50_ns": 666250,
+                    "p95_ns": 697521.1500000001
+                },
+                "total": {
+                    "iterations": 20,
+                    "max_ns": 1056459,
+                    "mean_ns": 912099.95,
+                    "min_ns": 865875,
+                    "p50_ns": 900209,
+                    "p95_ns": 1007453.25
+                }
+            },
+            "probe_entries": 0
+        },
+        {
+            "lines": 10000,
+            "marks": 60000,
+            "name": "typing_10k_marks_60k",
+            "phases": {
+                "edit": {
+                    "iterations": 20,
+                    "max_ns": 697083,
+                    "mean_ns": 592641.6,
+                    "min_ns": 513458,
+                    "p50_ns": 589229.5,
+                    "p95_ns": 678954.15
+                },
+                "frame": {
+                    "iterations": 20,
+                    "max_ns": 25469000,
+                    "mean_ns": 24729645.75,
+                    "min_ns": 24288541,
+                    "p50_ns": 24647062.5,
+                    "p95_ns": 25279435.1
+                },
+                "total": {
+                    "iterations": 20,
+                    "max_ns": 26030625,
+                    "mean_ns": 25322287.35,
+                    "min_ns": 24801999,
+                    "p50_ns": 25275292,
+                    "p95_ns": 25895250
+                }
+            },
+            "probe_entries": 203
+        },
+        {
+            "lines": 100000,
+            "marks": 600000,
+            "name": "typing_100k_marks_600k",
+            "phases": {
+                "edit": {
+                    "iterations": 6,
+                    "max_ns": 3475375,
+                    "mean_ns": 3382583.3333333335,
+                    "min_ns": 3276125,
+                    "p50_ns": 3404271,
+                    "p95_ns": 3468843.75
+                },
+                "frame": {
+                    "iterations": 6,
+                    "max_ns": 207076167,
+                    "mean_ns": 205218750,
+                    "min_ns": 203734708,
+                    "p50_ns": 205305020.5,
+                    "p95_ns": 206768156.5
+                },
+                "total": {
+                    "iterations": 6,
+                    "max_ns": 210525417,
+                    "mean_ns": 208601333.33333334,
+                    "min_ns": 207183583,
+                    "p50_ns": 208627958,
+                    "p95_ns": 210174125.25
+                }
+            },
+            "probe_entries": 199
+        },
+        {
+            "lines": 10000,
+            "marks": 60000,
+            "name": "scroll_10k_marks_60k",
+            "phases": {
+                "frame": {
+                    "iterations": 20,
+                    "max_ns": 28556417,
+                    "mean_ns": 22015145.8,
+                    "min_ns": 20318000,
+                    "p50_ns": 21662020.5,
+                    "p95_ns": 23260166.050000004
+                },
+                "scroll": {
+                    "iterations": 20,
+                    "max_ns": 290458,
+                    "mean_ns": 257056.35,
+                    "min_ns": 229792,
+                    "p50_ns": 256854,
+                    "p95_ns": 278662.8
+                },
+                "total": {
+                    "iterations": 20,
+                    "max_ns": 28821042,
+                    "mean_ns": 22272202.15,
+                    "min_ns": 20589292,
+                    "p50_ns": 21907229,
+                    "p95_ns": 23525384.800000004
+                }
+            },
+            "probe_entries": 198
+        },
+        {
+            "lines": 100000,
+            "name": "flush_syntax_100k",
+            "phases": {
+                "edit": {
+                    "iterations": 6,
+                    "max_ns": 410291,
+                    "mean_ns": 354340.3333333333,
+                    "min_ns": 241542,
+                    "p50_ns": 388750,
+                    "p95_ns": 406010
+                },
+                "flush_syntax": {
+                    "iterations": 6,
+                    "max_ns": 460820709,
+                    "mean_ns": 450453243.3333333,
+                    "min_ns": 441850584,
+                    "p50_ns": 450117083,
+                    "p95_ns": 459053365.25
+                },
+                "total": {
+                    "iterations": 6,
+                    "max_ns": 461213292,
+                    "mean_ns": 450807583.6666667,
+                    "min_ns": 442092126,
+                    "p50_ns": 450465437.5,
+                    "p95_ns": 459450375.25
+                }
+            }
+        },
+        {
+            "bytes": 3377780,
+            "lines": 100000,
+            "name": "text_copy_100k",
+            "phases": {
+                "copy": {
+                    "iterations": 20,
+                    "max_ns": 7580208,
+                    "mean_ns": 7342347.9,
+                    "min_ns": 7153084,
+                    "p50_ns": 7343354,
+                    "p95_ns": 7519566.65
+                }
+            }
+        },
+        {
+            "lines": 10000,
+            "marks": 60000,
+            "name": "marks_apply_10k_60k",
+            "phases": {
+                "apply": {
+                    "iterations": 6,
+                    "max_ns": 7654625,
+                    "mean_ns": 7476687.5,
+                    "min_ns": 7125333,
+                    "p50_ns": 7518145.5,
+                    "p95_ns": 7645114.75
+                }
+            }
+        },
+        {
+            "bytes": 3377780,
+            "lines": 100000,
+            "name": "rope_ops_100k",
+            "phases": {
+                "insert": {
+                    "iterations": 20,
+                    "max_ns": 36875,
+                    "mean_ns": 25985.5,
+                    "min_ns": 21500,
+                    "p50_ns": 22895.5,
+                    "p95_ns": 35212.5
+                },
+                "line_lookup_x100": {
+                    "iterations": 20,
+                    "max_ns": 36875,
+                    "mean_ns": 28800.15,
+                    "min_ns": 26209,
+                    "p50_ns": 27021,
+                    "p95_ns": 35528.85
+                },
+                "slice_1k": {
+                    "iterations": 20,
+                    "max_ns": 5250,
+                    "mean_ns": 3204.15,
+                    "min_ns": 2958,
+                    "p50_ns": 3000,
+                    "p95_ns": 3825.000000000001
+                }
+            }
+        },
+        {
+            "lines": 20000,
+            "name": "display_map_20k",
+            "phases": {
+                "measure_range": {
+                    "iterations": 6,
+                    "max_ns": 212226958,
+                    "mean_ns": 210387583.16666666,
+                    "min_ns": 208539250,
+                    "p50_ns": 210520416,
+                    "p95_ns": 212067499.75
+                },
+                "queries_x1000": {
+                    "iterations": 6,
+                    "max_ns": 12693834,
+                    "mean_ns": 12568305.666666666,
+                    "min_ns": 12341667,
+                    "p50_ns": 12587896,
+                    "p95_ns": 12681740
+                }
+            },
+            "width": 1000
+        }
+    ],
+    "tool": "quickmirror_bench",
+    "version": 1
+}

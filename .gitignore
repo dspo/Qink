@@ -43,3 +43,6 @@ docs/evidence/ucs-detect.json
 .openidea/
 .zcode/
 .steer/
+
+# 性能基线对比存档（script/perf-compare.py）
+.perf-runs/
