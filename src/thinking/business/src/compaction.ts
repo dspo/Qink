@@ -16,7 +16,10 @@
 // 压到哪、摘要什么」。
 //
 // 计量口径归 ./tokenmeter.ts（chars/4 近似 + provider usage 权威）：仅用于阈值与切点
-// 决策，不作为计费/硬限制依据。真实用量优先消费 M9 usage（lastUsage 已计量前缀）。
+// 决策，不作为计费/硬限制依据。真实用量优先消费 M9 usage（lastUsage 已计量前缀），
+// 但 **usage 只是加速项不是门槛**：provider 不回传 usage（如 bailian/deepseek wire）时
+// 回退全量 chars/4 估算——真实事故里 3.1MB transcript / 67 分钟因「零 usage 基线」
+// 从未触发压缩，后期单轮全量重发延迟 25s+（见 isUsableContextUsage）。
 import { chat } from "engine:llm";
 import * as session from "./session.js";
 import { buildRequestForWire } from "./providers/wire.js";
@@ -24,9 +27,9 @@ import type { LlmWire } from "./providers/wire.js";
 import { UsageAccumulator } from "./usage.js";
 import type { Usage } from "./usage.js";
 import { DEFAULT_CAPACITY_RATIO, getPruner } from "./pruner.js";
+export { CLEARED_TOOL_RESULT, MICROCOMPACT_MIN_TOKEN_SAVINGS } from "./pruner.js";
 import { estimateEntriesTokens, estimateEntryTokens, estimateTokens, getTokenMeter } from "./tokenmeter.js";
 
-export { CLEARED_TOOL_RESULT } from "./pruner.js";
 export { estimateTokens };
 
 // 仅 text 块（字符串内容按整串处理）：不含 tool_use 参数与 tool_result 内容。
@@ -52,9 +55,65 @@ export function estimateContextTokens(
   return getTokenMeter().measure(messages, lastUsage);
 }
 
-/** 压缩阈值：上下文超过「窗口 − 预留」即触发（严格大于；预留输出/思考空间）。 */
+// ---- 触发阈值（映射 ZCode compact/policy.ts preflight-v1，Clean Room：只取数值与结构）----
+//
+// 三层组成：
+//   1) 估算永远可用：usage 基线 + 尾部增量，或全量 chars/4 兜底（tokenmeter / 本文件）；
+//   2) 阈值 = window − reserve − 固定 buffer：在预留输出空间之外再留出压缩决策与摘要
+//      请求自身的余量（ZCode AUTOCOMPACT_BUFFER_TOKENS = 13K）；
+//   3) reserve 由 agent 装配处合成：max(cfg.reserveTokens（既有语义：预留输出/思考
+//      空间，作下限保护）, outputReserveTokens(window))，夹到 window−1 防阈值恒真。
+
+/** 触发缓冲（tokens）：阈值在「window − reserve」之上再让出的固定余量。 */
+export const AUTOCOMPACT_BUFFER_TOKENS = 13_000;
+/** 缺省输出预留（tokens）：正常请求输出上限的压缩侧镜像。 */
+export const DEFAULT_OUTPUT_RESERVE_TOKENS = 32_000;
+/** 输出预留下限（tokens）：小窗口也不低于此（ZCode preflight 下限 21K）。 */
+export const MIN_OUTPUT_RESERVE_TOKENS = 21_000;
+/** 输出预留随窗口的比例：大窗口按 8% 放大预留，避免 1M 窗口下摘要挤在 21K 里被截断。 */
+export const OUTPUT_RESERVE_WINDOW_RATIO = 0.08;
+
+/**
+ * auto-compact 的输出预留（tokens）：`min(maxOutputTokens ?? 32K, max(21K, 8% × window))`。
+ * contextWindow 是 input+output 共享预算，压缩只能让出输入侧 → 阈值分母先扣输出预留。
+ * cfg.reserveTokens 的下限保护在 agent 装配处并入（本函数不感知 cfg 面）。
+ */
+export function outputReserveTokens(contextWindow: number, maxOutputTokens?: number): number {
+  const windowReserve = Math.max(
+    MIN_OUTPUT_RESERVE_TOKENS,
+    Math.floor(contextWindow * OUTPUT_RESERVE_WINDOW_RATIO),
+  );
+  const cap =
+    maxOutputTokens !== undefined && Number.isFinite(maxOutputTokens) && maxOutputTokens > 0
+      ? maxOutputTokens
+      : DEFAULT_OUTPUT_RESERVE_TOKENS;
+  return Math.min(cap, windowReserve);
+}
+
+/** auto-compact 触发阈值（tokens）：window − reserve − buffer，夹到 ≥0。 */
+export function autoCompactThresholdTokens(contextWindow: number, reserveTokens: number): number {
+  return Math.max(0, contextWindow - reserveTokens - AUTOCOMPACT_BUFFER_TOKENS);
+}
+
+/** 压缩阈值：上下文超过「窗口 − 预留 − 固定缓冲」即触发（严格大于）。 */
 export function shouldCompact(contextTokens: number, contextWindow: number, reserveTokens: number): boolean {
-  return contextTokens > contextWindow - reserveTokens;
+  return contextTokens > autoCompactThresholdTokens(contextWindow, reserveTokens);
+}
+
+// ---- 估算有效性（事故回归的核心判据）----
+
+/**
+ * usage 能否作为「已计量前缀」基线：provider 不回传 usage 的 wire 会产出全零 usage——
+ * 拿它做基线会把估算压成「0 + 尾部增量」，compaction 永不触发（本次改造针对的真实事故）。
+ * 仅 input+cacheRead 有计量才有效；无效时调用方回退全量 chars/4 估算。
+ * Steer 的 lastTurnUsage 是 run 内存态：仅在成功 turn 后赋值（aborted/error 不经该赋值
+ * 路径）、压缩后显式清空——「压缩/编辑之前的 stale usage」在结构上不存在，有效性判定
+ * 聚焦零 usage（Pi 的 timestamp 级 stale 校验无需移植）。
+ */
+export function isUsableContextUsage(usage: Usage | undefined): usage is Usage {
+  if (usage === undefined) return false;
+  if (!Number.isFinite(usage.input) || !Number.isFinite(usage.cacheRead)) return false;
+  return usage.input + usage.cacheRead > 0;
 }
 
 // ---- 会话 entry 级估算 / 切点 ----
@@ -425,33 +484,141 @@ export async function compactSession(
   return { compacted: true, tokensBefore, firstKeptEntryId };
 }
 
+// ---- microcompact 触发门（映射 ZCode compact/microcompact.ts；Clean Room）----
+
+/** 保留最近 N **组**工具结果原文（组 = 同一 assistant 工具批；ZCode 缺省同为 5）。 */
+export const MICROCOMPACT_KEEP_RECENT_GROUPS = 5;
+/** 触发比例：microcompact 门相对 auto-compact 阈值的上限比（ZCode 同值 0.9）。 */
+export const MICROCOMPACT_THRESHOLD_RATIO = 0.9;
+/** 触发缓冲（tokens）：microcompact 门相对 auto-compact 阈值的绝对下移量（ZCode 2K）。 */
+export const MICROCOMPACT_THRESHOLD_BUFFER_TOKENS = 2_000;
+
+/**
+ * microcompact 触发门（tokens）：`min(0.9 × autoCompact阈值, autoCompact阈值 − 2000)`（≥0）。
+ * 恒低于 auto-compact 线：先清旧工具结果腾地方，逼近极限才动摘要重写
+ * （ZCode buildDefaultMicrocompactThreshold 的结构映射）。
+ */
+export function microcompactThresholdTokens(autoCompactThreshold: number): number {
+  if (!(autoCompactThreshold > 0)) return 0;
+  return Math.max(
+    0,
+    Math.min(
+      Math.floor(autoCompactThreshold * MICROCOMPACT_THRESHOLD_RATIO),
+      autoCompactThreshold - MICROCOMPACT_THRESHOLD_BUFFER_TOKENS,
+    ),
+  );
+}
+
 // ---- 保守 microcompact（委托 pruner seam）----
 
 export interface MicrocompactOptions {
   /** 模型上下文窗口（tokens）。 */
   contextWindow: number;
-  /** 保留最近 N 条工具结果原文（缺省 5）。 */
+  /** 保留最近 N 组工具结果原文（缺省 5；组 = 同一 assistant 工具批）。 */
   keepRecentToolResults?: number;
   /** 触发比例（缺省 0.9）：仅当估算上下文 > window × ratio 才清理。 */
   triggerRatio?: number;
+  /** 显式触发门（tokens）；提供且有效时优先于 triggerRatio 折算（agent 装配处按
+   *  auto-compact 阈值折算传入，见 microcompactThresholdTokens）。 */
+  maxContextTokens?: number;
 }
 
 /**
- * 保守 microcompact（委托 getPruner()）：上下文贴近容量（> window × ratio）时，把
- * **较旧**的 toolResult 内容替换为 CLEARED_TOOL_RESULT（append-only `context_edit`，
- * 原始 entry 不变、持久前缀字节不变，§20.3）。最近 keepRecentToolResults 条原文保留。
- * 小上下文 / 未越阈值 → 不动作（返回 0）；返回本次清空的条目数。
+ * 保守 microcompact（委托 getPruner()）：上下文贴近容量时，把**较旧**的 toolResult
+ * 内容替换为 CLEARED_TOOL_RESULT（append-only `context_edit`，原始 entry 不变、持久
+ * 前缀字节不变，§20.3）。最近 keepRecentToolResults 组原文保留；is_error / 含媒体
+ * 结果受保护。未越阈值 / 节省不足 → 不动作（返回 0）；返回本次清空的条目数。
  *
- * triggerRatio 折算为显式 maxContextTokens 传入 pruner（保持既有调用面与阈值语义）。
+ * 触发门取显式 maxContextTokens，否则按 triggerRatio × window 折算（保持既有调用面）。
+ * 空闲触发（ZCode 60 分钟无请求的 time-based microcompact）暂不实现：Steer 的
+ * microcompact 只挂在压缩后同步调用（请求路径内），无独立调度器，需宿主级 idle timer
+ * 接线才能对齐；参数面已兼容，待独立调度需求出现时补。
  */
 export function microcompact(sessionPath: string, opts: MicrocompactOptions): number {
-  const ratio = opts.triggerRatio ?? DEFAULT_CAPACITY_RATIO;
-  if (!(opts.contextWindow > 0) || !Number.isFinite(ratio) || ratio <= 0) return 0;
-  const maxContextTokens = opts.contextWindow * ratio;
-  if (!Number.isFinite(maxContextTokens)) return 0; // 无限容量 → 永不触发（与旧阈值语义一致）
+  if (!(opts.contextWindow > 0)) return 0;
+  let maxContextTokens: number;
+  if (opts.maxContextTokens !== undefined) {
+    if (!Number.isFinite(opts.maxContextTokens) || opts.maxContextTokens <= 0) return 0;
+    maxContextTokens = opts.maxContextTokens;
+  } else {
+    const ratio = opts.triggerRatio ?? DEFAULT_CAPACITY_RATIO;
+    if (!Number.isFinite(ratio) || ratio <= 0) return 0;
+    maxContextTokens = opts.contextWindow * ratio;
+    if (!Number.isFinite(maxContextTokens)) return 0; // 无限容量 → 永不触发（与旧阈值语义一致）
+  }
   return getPruner().prune(sessionPath, {
     keepRecent: opts.keepRecentToolResults,
     maxContextTokens,
     contextWindow: opts.contextWindow,
   });
+}
+
+// ---- 熔断守卫（run 级；映射 ZCode compact/policy.ts + turn-loop-state.ts，Clean Room）----
+//
+// ZCode 对两类病态压缩以抛错终止 run；thinking 是交互场景，压缩异常不应杀会话，
+// 收敛为「停用本 run 压缩 + compaction_disabled 观测事件」（agent.ts 消费 disabled 态，
+// 下一 run 从 initialCompactionGuardState 重置）。
+
+/** 连续 autocompact 失败熔断阈值（ZCode MAX_CONSECUTIVE_AUTOCOMPACT_FAILURES 同值）。 */
+export const MAX_COMPACTION_CONSECUTIVE_FAILURES = 3;
+/** rapid-refill 判定的最小工具轮间隔（ZCode RAPID_REFILL_TOOL_TURN_THRESHOLD 同值）。 */
+export const RAPID_REFILL_TOOL_TURN_THRESHOLD = 3;
+/** rapid-refill 连续次数熔断阈值（ZCode MAX_CONSECUTIVE_RAPID_REFILLS 同值）。 */
+export const MAX_CONSECUTIVE_RAPID_REFILLS = 3;
+
+/** run 级压缩熔断状态。rapidRefill 首次压缩成功前恒 undefined（首次触发不计 refill）。 */
+export interface CompactionGuardState {
+  /** 连续失败计数；成功清零。 */
+  consecutiveFailures: number;
+  /** 连续失败达到阈值后置位；置位后本 run 不再尝试压缩。 */
+  disabledByFailures: boolean;
+  /** rapid-refill 追踪：连续 refill 次数 + 自上次成功压缩起的工具轮数。 */
+  rapidRefill: { consecutive: number; toolTurnsSinceCompact: number } | undefined;
+}
+
+/** 本 run 的初始守卫状态。 */
+export function initialCompactionGuardState(): CompactionGuardState {
+  return { consecutiveFailures: 0, disabledByFailures: false, rapidRefill: undefined };
+}
+
+/** 压缩是否已被熔断停用（失败熔断 / rapid-refill 熔断任一命中）。 */
+export function compactionDisabled(state: CompactionGuardState): boolean {
+  return (
+    state.disabledByFailures ||
+    (state.rapidRefill !== undefined && state.rapidRefill.consecutive >= MAX_CONSECUTIVE_RAPID_REFILLS)
+  );
+}
+
+/**
+ * 压缩触发时的 rapid-refill 判定：上次成功压缩后不足 RAPID_REFILL_TOOL_TURN_THRESHOLD
+ * 个工具轮又再触发 → 连续计数 +1（达到 MAX_CONSECUTIVE_RAPID_REFILLS 即熔断拦下本次
+ * 及之后的触发）；间隔足够 → 连续计数清零。返回判定快照（调用方在压缩成功时把
+ * consecutive 定格回状态，见 recordCompactionSuccess）。
+ */
+export function evaluateRapidRefill(state: CompactionGuardState): { consecutive: number; blocked: boolean } {
+  const tracking = state.rapidRefill;
+  if (tracking === undefined) return { consecutive: 0, blocked: false }; // 首次压缩前不判 refill
+  if (tracking.toolTurnsSinceCompact >= RAPID_REFILL_TOOL_TURN_THRESHOLD) {
+    tracking.consecutive = 0;
+    return { consecutive: 0, blocked: false };
+  }
+  tracking.consecutive += 1;
+  return { consecutive: tracking.consecutive, blocked: tracking.consecutive >= MAX_CONSECUTIVE_RAPID_REFILLS };
+}
+
+/** 压缩成功：失败计数清零；rapid-refill 连续计数定格、工具轮计数归零。 */
+export function recordCompactionSuccess(state: CompactionGuardState, rapidRefillConsecutive: number): void {
+  state.consecutiveFailures = 0;
+  state.rapidRefill = { consecutive: rapidRefillConsecutive, toolTurnsSinceCompact: 0 };
+}
+
+/** 压缩失败：连续计数 +1，达到阈值即置失败熔断（本 run 停用压缩）。 */
+export function recordCompactionFailure(state: CompactionGuardState): void {
+  state.consecutiveFailures += 1;
+  if (state.consecutiveFailures >= MAX_COMPACTION_CONSECUTIVE_FAILURES) state.disabledByFailures = true;
+}
+
+/** 一个完整工具批结束（tool_use ↔ tool_result 已配对落盘）：自压缩起算的工具轮 +1。 */
+export function recordToolTurn(state: CompactionGuardState): void {
+  if (state.rapidRefill !== undefined) state.rapidRefill.toolTurnsSinceCompact += 1;
 }

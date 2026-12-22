@@ -12,10 +12,13 @@
 3. **abort**（abort_probe.js）：Bash `sleep 5` 执行中 200ms 后取消本 run；断言进程快速
    返回（远小于 5s）、只发 1 个请求、落盘 tool_result 为 aborted 且 tool_use 配对完整、
    aborted 事件恰一次、无 fatal、已持久化前缀零改写。
-4. **doom-loop**：mock 每轮返回完全相同的工具调用；断言第 4 个请求后 emitted
-   doom_loop（streak=4）并优雅停止（无 fatal、无第 5 请求）。
-5. **maxTurns 安全上限**：--max-turns 2 + 永不停止的 mock → 2 个请求后 emitted
-   max_turns 并停止（缺省 200，0 = 不限；证明上限可配置且不与 doom 混淆）。
+4. **doom 提醒（warning 语义，不再断路）**：mock 连续 6 轮完全相同的工具调用后返回文本；
+   断言第 3 批触发 doom_loop（streak=3）但循环不被断路（跑到文本收敛，7 个请求），
+   harness_reminder（custom_message）落盘且注入第 4 请求尾部（<harness type="doom">）。
+5. **maxTurns 显式安全上限**：--max-turns 2 + mock 永远先工具调用 → 2 个请求后 emitted
+   max_turns 并停止（缺省 0 = 不限；硬上限是 opt-in 资源兑底，不与 doom 提醒混淆）。
+6. **缺省无轮数上限 + doom 每情节只警告一次**：210 轮相同调用后文本收敛（211 个请求），
+   全程无 max_turns、doom_loop 恰一次、harness_reminder 恰一条（提醒流不刷屏）。
 """
 import json
 import os
@@ -38,6 +41,8 @@ FOLLOWUP_TEXT = "FOLLOWUP-MARKER: summarize the result."
 FIRST_ANSWER = "ANSWER-ONE after the tool batch."
 SECOND_ANSWER = "ANSWER-TWO after the follow-up."
 LONG_ANSWER = "LONG-SCENARIO-DONE after eight tool turns."
+DOOM_FINAL_TEXT = "DOOM-CONVERGED after the repeated-call warning."
+UNBOUNDED_FINAL_TEXT = "UNBOUNDED-CONVERGED after 210 tool turns."
 
 FAIL = 0
 def check(cond, name):
@@ -123,9 +128,21 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     self.send_sse(text_sse("msg_a2", "SHOULD-NOT-BE-REQUESTED"))
             elif mode == "doom":
-                # 每轮完全相同的工具调用（id 变、name+args 不变）→ doom-loop 守卫触发。
-                self.send_sse(tool_use_sse(f"msg_d{n}", f"toolu_d{n}", "get_weather",
-                                           {"city": "Paris"}))
+                # 剧本四：连续相同工具调用（id 变、name+args 不变）→ 第 3 批触发 doom 提醒
+                # （warning 语义，不再断路）；6 轮后返回文本，证明循环继续跑到收敛。
+                if n <= 6:
+                    self.send_sse(tool_use_sse(f"msg_d{n}", f"toolu_d{n}", "get_weather",
+                                               {"city": "Paris"}))
+                else:
+                    self.send_sse(text_sse("msg_d7", DOOM_FINAL_TEXT))
+            elif mode == "doom_unbounded":
+                # 剧本六：210 轮相同调用后文本收敛——缺省无轮数上限（maxTurns=0），
+                # doom 每情节恰一次警告，提醒流不是断路面。
+                if n <= 210:
+                    self.send_sse(tool_use_sse(f"msg_u{n}", f"toolu_u{n}", "get_weather",
+                                               {"city": "Paris"}))
+                else:
+                    self.send_sse(text_sse("msg_u211", UNBOUNDED_FINAL_TEXT))
             else:
                 self.send_sse(text_sse("msg_x", "unexpected mode"))
         except (BrokenPipeError, ConnectionResetError):
@@ -374,7 +391,7 @@ def main():
                   and "aborted" in (blocks[0].get("text") or ""),
                   "abort.tool_result_converged_to_aborted")
 
-        # ---------------- 剧本四：doom-loop（连续相同工具批） ----------------
+        # ---------------- 剧本四：doom 提醒（warning 语义，不再断路） ----------------
         r, sid = new_session()
         check(r.returncode == 0, "doom.new_exit")
         path = os.path.join(tmp, sid + ".jsonl")
@@ -383,34 +400,62 @@ def main():
         r = run(["prompt", sid, "Repeat the same tool call.", "--script", AGENT, "--dir", tmp], env)
         check(r.returncode == 0, "doom.prompt_exit")
         bodies = list(server.bodies)
-        check(len(bodies) == 4, "doom.four_requests_then_stop")
+        # 旧断路语义在第 4 请求前停；新语义循环继续：6 个工具轮 + 1 个文本轮 = 7 请求。
+        check(len(bodies) == 7, "doom.not_broken_at_threshold")
         evs = events(r.stdout)
         types = [e["type"] for e in evs]
         check("fatal" not in types, "doom.no_fatal")
         check("max_turns" not in types, "doom.not_max_turns")
         doom_events = [e.get("payload", {}) for e in evs if e["type"] == "doom_loop"]
-        check(len(doom_events) == 1, "doom.event_once")
+        check(len(doom_events) == 1, "doom.warns_once_per_episode")
         if doom_events:
             payload = doom_events[0]
-            check(payload.get("streak") == 4, "doom.streak_is_threshold")
+            check(payload.get("streak") == 3, "doom.streak_is_threshold")
+            check(payload.get("tool") == "get_weather", "doom.carries_tool_name")
             check(isinstance(payload.get("signature"), str)
                   and "get_weather" in payload["signature"],
                   "doom.signature_carries_tool_name")
+
+        # 注入面：第 3 请求无提醒；第 4 请求尾部恰为 <harness type="doom">（append-only）。
+        check('<harness type="doom">' not in json.dumps(bodies[2]), "doom.absent_before_threshold")
+        if len(bodies) >= 4:
+            msgs4 = bodies[3].get("messages") or []
+            tail = msgs4[-1] if msgs4 else {}
+            tail_text = message_text(tail)
+            check(tail.get("role") == "user" and tail_text.startswith('<harness type="doom">'),
+                  "doom.injected_at_req4_tail")
+            check("get_weather" in tail_text and "3 times in a row" in tail_text,
+                  "doom.reminder_names_tool_and_count")
+        check(message_prefix_stable(bodies), "doom.messages_append_only_prefix")
+
+        # 落盘面：harness_reminder（custom_message）恰一条，位于第 3 批结果之后、
+        # 字节与 wire 注入一致；后续不重复落盘（每情节恰一次）。
         records = session_records(path)
         check(chain_linear(records), "doom.session_linear_append_only")
-        tool_results = [e for e in records if e.get("type") == "message"
-                        and has_tool_result(e.get("message") or {})]
+        reminders = [e for e in records if e.get("type") == "custom_message"
+                     and e.get("customType") == "harness_reminder"]
+        check(len(reminders) == 1, "doom.reminder_persisted_once")
+        tool_result_idxs = [i for i, e in enumerate(records)
+                            if e.get("type") == "message" and has_tool_result(e.get("message") or {})]
+        check(len(tool_result_idxs) == 6, "doom.six_tool_results")
+        if reminders and len(tool_result_idxs) >= 4 and len(bodies) >= 4:
+            reminder_idx = records.index(reminders[0])
+            check(tool_result_idxs[2] < reminder_idx < tool_result_idxs[3],
+                  "doom.reminder_after_third_batch")
+            check(reminders[0].get("content") == message_text(bodies[3]["messages"][-1]),
+                  "doom.persisted_matches_wire")
         assistant_tool_uses = [e for e in records if e.get("type") == "message"
                                and any(b.get("type") == "tool_use"
                                        for b in blocks_of(e.get("message") or {}))]
-        check(len(tool_results) == 4 and len(assistant_tool_uses) == 4,
-              "doom.batches_paired_before_stop")
-        check(len(bodies) == len(assistant_tool_uses), "doom.one_batch_per_request")
+        check(len(assistant_tool_uses) == 6, "doom.six_batches_before_text")
+        check(len(bodies) == len(assistant_tool_uses) + 1, "doom.one_batch_per_request")
+        streamed = "".join(e["payload"].get("delta", "") for e in evs if e["type"] == "message_update")
+        check(DOOM_FINAL_TEXT in streamed, "doom.final_text_streamed")
 
-        # ---------------- 剧本五：cfg.maxTurns 安全上限（2；0 = 不限） ----------------
+        # ---------------- 剧本五：cfg.maxTurns 显式安全上限（2；缺省 0 = 不限） ----------------
         r, sid = new_session()
         check(r.returncode == 0, "cap.new_exit")
-        server.mode = "doom"  # 永远工具调用：只有安全上限能停
+        server.mode = "doom"  # 前 6 轮永远工具调用：2 轮内只有显式上限能停
         server.bodies = []
         r = run(["prompt", sid, "Loop forever.", "--script", AGENT, "--dir", tmp,
                  "--max-turns", "2"], env)
@@ -424,6 +469,36 @@ def main():
         cap_events = [e.get("payload", {}) for e in evs if e["type"] == "max_turns"]
         check(len(cap_events) == 1 and cap_events[0].get("maxTurns") == 2,
               "cap.max_turns_event")
+
+        # ---------------- 剧本六：缺省无轮数上限 + doom 每情节恰一次警告 ----------------
+        # 210 轮相同调用后文本收敛（211 请求）：无 max_turns（缺省 0 = 不限），
+        # doom_loop 恰一次（streak=3，streak 4..210 不重复提醒），harness_reminder 恰一条。
+        r, sid = new_session()
+        check(r.returncode == 0, "unbounded.new_exit")
+        path = os.path.join(tmp, sid + ".jsonl")
+        server.mode = "doom_unbounded"
+        server.bodies = []
+        r = run(["prompt", sid, "Loop for a long while.", "--script", AGENT, "--dir", tmp],
+                env, timeout=150)
+        check(r.returncode == 0, "unbounded.prompt_exit")
+        bodies = list(server.bodies)
+        check(len(bodies) == 211, "unbounded.211_requests_no_default_cap")
+        evs = events(r.stdout)
+        types = [e["type"] for e in evs]
+        check("fatal" not in types, "unbounded.no_fatal")
+        check("max_turns" not in types, "unbounded.no_max_turns_default_zero")
+        doom_events = [e.get("payload", {}) for e in evs if e["type"] == "doom_loop"]
+        check(len(doom_events) == 1 and doom_events[0].get("streak") == 3,
+              "unbounded.doom_warns_exactly_once")
+        records = session_records(path)
+        reminders = [e for e in records if e.get("type") == "custom_message"
+                     and e.get("customType") == "harness_reminder"]
+        check(len(reminders) == 1, "unbounded.reminder_persisted_once")
+        tool_results = [e for e in records if e.get("type") == "message"
+                        and has_tool_result(e.get("message") or {})]
+        check(len(tool_results) == 210, "unbounded.210_tool_results_paired")
+        streamed = "".join(e["payload"].get("delta", "") for e in evs if e["type"] == "message_update")
+        check(UNBOUNDED_FINAL_TEXT in streamed, "unbounded.final_text_streamed")
 
     server.shutdown()
     print(f"\n{'ALL PASS' if FAIL == 0 else 'FAILED'} ({FAIL} failures)")

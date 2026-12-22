@@ -13,8 +13,12 @@
 //                        steering 与 follow-up 都只做尾部追加。取消可达：listener 可经
 //                        ./control.js 的 currentRunController().abort() 取消本 run。
 //   agent/turn-start     emit      — 观察：每 turn 开始（紧随 runtime turn_start）。
-//   agent/turn-end       emit      — 观察：每 turn 结束（紧随 runtime turn_end）。
-//   system-prompt/assemble waterfall — 每 run 装配 system prompt 前（agent 每 run 只装配一次，
+//   agent/turn-end       emit      — 观察：每 turn 结束（紧随 runtime turn_end）。载荷含
+//                        本 turn 工具批投影（doom 守卫/提醒通道签名观测）、活跃消息序列
+//                        与成功 usage（预算估算）及当前生效窗口；监听器只读约定。
+//                        首方提醒通道（./reminders.js）在此观测 doom/预算并在下一
+//                        pre-step 注入 <harness> 尾部提醒；doom 语义为 warning（不断路）。
+//   system-prompt/assemble waterfall — 每 run 装配 system prompt 前（agent 每 run 只装配一次,
 //                        system 字符串跨 turn 复用）；payload {sections}；listener 返回
 //                        {sections} 整体替换，undefined / next() → 直通。
 //   agent/request-error  waterfall — LLM 请求错误路径（流错误 / transport 错误统一入口）；
@@ -29,6 +33,8 @@
 import type { StreamEvent } from "engine:llm";
 import type { SystemSection } from "./prompt.js";
 import type { ChatMessage } from "./session.js";
+import type { SignatureCall } from "./control.js";
+import type { Usage } from "./usage.js";
 
 // 事件名常量（扩展 hooks.on 时引用）。
 export const HOOK_PRE_STEP = "agent/pre-step";
@@ -54,6 +60,21 @@ export interface PreStepEvent {
 export type PreStepDecision =
   | { kind: "enter"; messages: ChatMessage[] }
   | { kind: "reject" };
+
+/** agent/turn-end payload：每 turn 结束（工具批投影 + 预算观测输入；监听器只读约定）。 */
+export interface TurnEndEvent {
+  turn: number;
+  /** 本 turn 完成执行的工具调用（模型序）：正常批为执行投影；截断批为合成的截断调用
+   *  投影（与既有 doom 观测口径一致）；无工具 turn / pre-step 拒绝为空数组（守卫自复位）。 */
+  calls: SignatureCall[];
+  /** 活跃消息序列（提醒通道预算估算用；监听器不得改写——改写经 pre-step 决策面）。 */
+  messages: ChatMessage[];
+  /** 本 turn 成功结束后的最近 usage（可用性判定见 compaction.isUsableContextUsage；
+   *  pre-step 拒绝路径为上一成功 turn 的 usage）。 */
+  usage?: Usage;
+  /** 当前生效上下文窗口（tokens）：activeRoute.contextWindow 优先，回落全局 cfg.contextWindow。 */
+  contextWindow?: number;
+}
 
 /** agent/turn-stopping payload：自然停止点（本 turn assistant 无 tool_calls）。 */
 export interface TurnStoppingEvent {

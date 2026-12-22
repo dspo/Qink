@@ -149,12 +149,20 @@ check(
   pruner.prune(maxPath, { maxContextTokens: 450, contextWindow: 200000 }) === 3,
 );
 
-// keepRecent 可调（8 条 − 保留 6 = 清 2）。
-const keepPath = makeToolSession("keep");
+// keepRecent 可调（8 组 − 保留 6 = 清 2；结果体量加大以满足 256 tokens 最小节省门槛）。
+const keepPath = dir + "/keep.jsonl";
+session.createSession(keepPath, session.genId(), "/tmp/proj");
+for (let i = 0; i < 8; i++) {
+  session.appendMessage(keepPath, { role: "assistant", content: [{ type: "text", text: "call-" + i }] });
+  session.appendMessage(keepPath, {
+    role: "user",
+    content: [{ type: "tool_result", tool_use_id: "k" + (++seq), content: tok(200) }],
+  });
+}
 check("prune_keep_recent_custom", pruner.prune(keepPath, { maxContextTokens: 450, keepRecent: 6 }) === 2);
 check(
   "prune_keep_recent_respected",
-  toolResultsOf(keepPath).slice(2).every((e) => projectionText(e) === tok(100)),
+  toolResultsOf(keepPath).slice(2).every((e) => projectionText(e) === tok(200)),
 );
 
 // 工具结果不足以清（keep ≥ 条数）→ 不动作。

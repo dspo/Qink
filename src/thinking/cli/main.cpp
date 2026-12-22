@@ -114,8 +114,21 @@ static std::map<std::string, std::string> LlmConfig(int argc, char **argv, const
         {"keepRecentTokens",
          Option(argc, argv, "--keep-recent-tokens", Env("HARNESS_KEEP_RECENT_TOKENS", ""))},
         {"compaction", Option(argc, argv, "--compaction", Env("HARNESS_COMPACTION", ""))},
-        // 控制流（M13-b）：安全轮数上限（缺省 200；0 = 不限）。
+        // 控制流（M13-b）：安全轮数上限（opt-in 兜底；缺省 0 = 不限，收敛靠提醒流）。
         {"maxTurns", Option(argc, argv, "--max-turns", Env("HARNESS_MAX_TURNS", ""))},
+        // <harness> 预算提醒旋钮（runtime reminders）：缺省 on；doom 提醒不随此关。
+        {"budgetReminders",
+         Option(argc, argv, "--budget-reminders", Env("HARNESS_BUDGET_REMINDERS", ""))},
+        // 系统提示环境段（专业化改造 commit 3/3）：platform/shell/project 元数据可选下发，
+        // 空串 = environment 段相应行省略。宿主链路（ThinkingLink）由 Qt 侧现读填入；CLI
+        // 缺省空（测试/特殊部署经 flag/env 显式给）。
+        {"platform", Option(argc, argv, "--platform", Env("HARNESS_PLATFORM", ""))},
+        {"shell", Option(argc, argv, "--shell", Env("HARNESS_SHELL", ""))},
+        {"projectRoot", Option(argc, argv, "--project-root", Env("HARNESS_PROJECT_ROOT", ""))},
+        {"projectDirs", Option(argc, argv, "--project-dirs", Env("HARNESS_PROJECT_DIRS", ""))},
+        // addendum（cfg.systemPromptAppend）：追加在全部命名段之后的自定义文案。
+        {"systemPromptAppend",
+         Option(argc, argv, "--system-prompt-append", Env("HARNESS_SYSTEM_PROMPT_APPEND", ""))},
         // 工具输出预算 + spill/artifact store（M14-a / M19）：内联字符预算、spill 开关、
         // 存储目录与 spill 内联阈值（缺省 30000 / on / <session>.spill / 30000）。
         {"toolOutputMaxChars",
@@ -170,7 +183,13 @@ int main(int argc, char **argv) {
             "on|off\n"
             "  (or HARNESS_CONTEXT_WINDOW / HARNESS_RESERVE_TOKENS / HARNESS_KEEP_RECENT_TOKENS /\n"
             "   HARNESS_COMPACTION; defaults 200000 / 16384 / 20000 / on)\n"
-            "  --max-turns N  (or HARNESS_MAX_TURNS; default 200, 0 = unlimited)\n"
+            "  --max-turns N  (or HARNESS_MAX_TURNS; default 0 = unlimited, opt-in cap)\n"
+            "  --budget-reminders on|off  (or HARNESS_BUDGET_REMINDERS; default on)\n"
+            "  --platform NAME  --shell PATH  --project-root DIR  --project-dirs a,b\n"
+            "  --system-prompt-append TEXT\n"
+            "  (or HARNESS_PLATFORM / HARNESS_SHELL / HARNESS_PROJECT_ROOT /\n"
+            "   HARNESS_PROJECT_DIRS / HARNESS_SYSTEM_PROMPT_APPEND; default empty =\n"
+            "   environment section lines omitted; append lands after all named sections)\n"
             "  --max-retries N  (or HARNESS_MAX_RETRIES; default 5, 0 = no retry)\n"
             "  --tool-output-max-chars N  --spill on|off  --spill-dir DIR  --spill-inline-chars N\n"
             "  (or HARNESS_TOOL_OUTPUT_MAX_CHARS / HARNESS_SPILL / HARNESS_SPILL_DIR /\n"

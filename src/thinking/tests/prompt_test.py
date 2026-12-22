@@ -31,7 +31,11 @@ STREAM_MARKER = "STREAM-HOOK:"
 ADDED_TOOL = "probe_ping"
 REMOVED_TOOL = "get_weather"
 RUNTIME_TAG = "<runtime-context>"
-DEFAULT_PREAMBLE = "You are a helpful assistant. Use tools when appropriate."
+# 专业化改造 commit 3/3 后的 preamble（与 business/src/prompt.ts PREAMBLE_TEXT 同源）。
+DEFAULT_PREAMBLE = (
+    "You are a thinking assistant working inside Steer, a desktop coding agent. "
+    "Work with the user toward their goals in this workspace, using your own judgment along the way."
+)
 
 FAIL = 0
 def check(cond, name):

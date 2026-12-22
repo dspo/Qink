@@ -4,7 +4,7 @@
 // 结果以 {"kind":"selftest","suite":"control",...} raw JSON 写 stdout，失败抛错（非零退出）。
 import { exit, print } from "engine:runtime";
 import {
-  DEFAULT_DOOM_THRESHOLD,
+  DOOM_WARN_THRESHOLD,
   DoomLoopGuard,
   PendingMessageQueue,
   RunScope,
@@ -97,57 +97,75 @@ check(
     di[0].message.content === "wire" && di[0].quotes.length === 1);
 }
 
-// ---- 2. DoomLoopGuard：连续相同批 streak + 阈值 + 不同批次/reset 归零 ----
+// ---- 2. DoomLoopGuard：单调用签名 streak + 提醒阈值（warning 语义，不断路）----
 
-check("doom_default_threshold", DEFAULT_DOOM_THRESHOLD === 4);
-const guard = new DoomLoopGuard(4);
+check("doom_warn_threshold", DOOM_WARN_THRESHOLD === 3);
+const guard = new DoomLoopGuard(3);
 const callA = [{ name: "Read", args: { path: "/a", opts: { b: 1, a: 2 } } }];
 const callAReordered = [{ name: "Read", args: { opts: { a: 2, b: 1 }, path: "/a" } }];
 const callB = [{ name: "Read", args: { path: "/b" } }];
 
+// 键序归一化（含嵌套对象）：同语义入参恒同签名。
 const o1 = guard.observe(callA);
-check("doom_first_streak_1", o1.doom === false && o1.streak === 1 && typeof o1.signature === "string");
+check(
+  "doom_first_streak_1",
+  o1.warning === false && o1.streak === 1 && typeof o1.signature === "string" && o1.tool === "Read",
+);
 const o2 = guard.observe(callAReordered); // 键序不同但语义相同 → 同签名
 check("doom_stable_signature_key_order", o2.signature === o1.signature && o2.streak === 2);
+// 达阈值（3）→ warning 恰一次；streak 继续增长不再重复提醒（每情节恰一次）。
 const o3 = guard.observe(callA);
-check("doom_streak_3_no_doom", o3.doom === false && o3.streak === 3);
+check("doom_warns_at_threshold", o3.warning === true && o3.streak === 3);
 const o4 = guard.observe(callA);
-check("doom_at_threshold", o4.doom === true && o4.streak === 4);
-check("doom_streak_getter", guard.streak === 4);
+check("doom_streak_continues_no_rewarn", o4.warning === false && o4.streak === 4);
+check("doom_streak_getter", guard.observe(callA).streak === 5 && guard.streak === 5);
 
+// 断档：不同签名 → streak 重置为 1；已提醒记录清除（新情节可再次提醒）。
 const oDifferent = guard.observe(callB);
 check(
-  "doom_different_batch_resets",
-  oDifferent.doom === false && oDifferent.streak === 1 && oDifferent.signature !== o4.signature,
+  "doom_different_call_resets",
+  oDifferent.warning === false && oDifferent.streak === 1 && oDifferent.signature !== o1.signature,
 );
 const oSameAgain = guard.observe(callB);
 check("doom_new_streak_counts_from_1", oSameAgain.streak === 2);
+const oWarnAgain = guard.observe(callB);
+check("doom_new_episode_warns_again", oWarnAgain.warning === true && oWarnAgain.streak === 3);
+const oB4 = guard.observe(callB);
+check("doom_episode_no_rewarn", oB4.warning === false && oB4.streak === 4);
+// A 断档后已从已提醒记录中剪除：新情节再次达阈 → 再次提醒。
+guard.observe(callA); // A 重新出现：streak 1
+guard.observe(callA); // streak 2
+const oARenew3 = guard.observe(callA); // streak 3 → 新情节再次提醒
+check("doom_pruned_signature_rewarns", oARenew3.warning === true && oARenew3.streak === 3);
 
+// reset（真实用户输入 / 无工具 turn）→ 计数与已提醒记录全清。
 guard.reset();
 check("doom_reset_clears_streak", guard.streak === 0);
 const oAfterReset = guard.observe(callB);
-check("doom_after_reset_streak_1", oAfterReset.streak === 1);
+check("doom_after_reset_streak_1", oAfterReset.streak === 1 && oAfterReset.warning === false);
 
 const oEmpty = guard.observe([]);
-check("doom_empty_batch_resets", oEmpty.doom === false && oEmpty.streak === 0 && oEmpty.signature === undefined);
+check(
+  "doom_empty_batch_resets",
+  oEmpty.warning === false && oEmpty.streak === 0 && oEmpty.signature === undefined && guard.streak === 0,
+);
 
-// 多调用批：调用序参与签名（[A,B] 与 [B,A] 是不同批）。
-const guard2 = new DoomLoopGuard(2);
+// 多调用批：逐调用签名——同签名批内重复只计一次（不加速 streak），跨批重复累计。
+const guard2 = new DoomLoopGuard(3);
 const ab = [{ name: "A", args: {} }, { name: "B", args: {} }];
-const ba = [{ name: "B", args: {} }, { name: "A", args: {} }];
+const aDup = [{ name: "A", args: {} }, { name: "A", args: {} }];
 const p1 = guard2.observe(ab);
-const p2 = guard2.observe(ba);
-check("doom_batch_order_matters", p1.signature !== p2.signature && p2.streak === 1);
-const p3 = guard2.observe(ab.concat()); // 新数组、同内容 → 同签名
-check("doom_different_after_reset_streak_1", p3.streak === 1);
-const p4 = guard2.observe(ab.concat());
-check("doom_same_batch_content", p4.streak === 2 && p4.doom === true);
+check("doom_multi_call_first_batch", p1.streak === 1 && p1.warning === false);
+const p2 = guard2.observe(aDup); // A 连续第 2 批（批内重复不加速）
+check("doom_multi_call_dedup_in_batch", p2.streak === 2 && p2.signature === p1.signature);
+const p3 = guard2.observe(aDup);
+check("doom_multi_call_warns_at_3", p3.streak === 3 && p3.warning === true);
 
 // 非法阈值回落缺省（构造面容错）。
 const guard3 = new DoomLoopGuard(0);
-let g3doom = false;
-for (let i = 0; i < DEFAULT_DOOM_THRESHOLD; i++) g3doom = guard3.observe(callA).doom;
-check("doom_invalid_threshold_falls_back", g3doom === true);
+let g3warn = false;
+for (let i = 0; i < DOOM_WARN_THRESHOLD; i++) g3warn = guard3.observe(callA).warning;
+check("doom_invalid_threshold_falls_back", g3warn === true);
 
 // ---- 3. RunScope：abort 幂等 / onAbort 恰一次 / 解绑 / 已取消立即回调 ----
 

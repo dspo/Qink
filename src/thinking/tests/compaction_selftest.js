@@ -1,17 +1,31 @@
-// 上下文管理纯函数自测（M12）：token 估算 / 阈值判定 / 切点选择 / 摘要序列化。
+// 上下文管理纯函数自测（M12+）：token 估算 / 阈值判定 / 切点选择 / 摘要序列化 /
+// 有效 usage 判定 / microcompact 触发门与保护规则 / 压缩熔断守卫。
 // 经 `harness run tests/compaction_selftest.js` 执行（ctest compaction）；
 // 结果以 {"kind":"selftest","suite":"compaction",...} raw JSON 写 stdout。
-// 纯函数断言（generateSummary/compactSession 的 LLM 全链路见 compaction_e2e）。
+// 纯函数断言（generateSummary/compactSession 的 LLM 全链路 + agent loop 级熔断见 compaction_test.py）。
 import { exit, print } from "engine:runtime";
 import { mkdir } from "engine:fs";
 import * as session from "../business/session.js";
 import {
+  AUTOCOMPACT_BUFFER_TOKENS,
+  autoCompactThresholdTokens,
   CLEARED_TOOL_RESULT,
+  compactionDisabled,
+  evaluateRapidRefill,
+  initialCompactionGuardState,
+  isUsableContextUsage,
+  MICROCOMPACT_KEEP_RECENT_GROUPS,
+  MICROCOMPACT_MIN_TOKEN_SAVINGS,
   SUMMARIZATION_PROMPT,
   estimateContextTokens,
   estimateTokens,
   findCutPoint,
   microcompact,
+  microcompactThresholdTokens,
+  outputReserveTokens,
+  recordCompactionFailure,
+  recordCompactionSuccess,
+  recordToolTurn,
   serializeConversation,
   shouldCompact,
 } from "../business/compaction.js";
@@ -31,14 +45,27 @@ check("estimate_four", estimateTokens("abcd") === 1);
 check("estimate_five", estimateTokens("abcde") === 2);
 check("estimate_4000", estimateTokens("x".repeat(4000)) === 1000);
 
-// ---- 2. shouldCompact：严格大于 window − reserve ----
+// ---- 2. shouldCompact：严格大于 window − reserve − 固定 buffer（13K，ZCode preflight-v1）----
 
-check("should_compact_below", shouldCompact(900, 1000, 100) === false);
-check("should_compact_boundary", shouldCompact(900, 1000, 0) === false);
-check("should_compact_above", shouldCompact(901, 1000, 100) === true);
-check("should_compact_zero_reserve_boundary", shouldCompact(1000, 1000, 0) === false);
-check("should_compact_zero_reserve_above", shouldCompact(1001, 1000, 0) === true);
-check("should_compact_over_window", shouldCompact(1200, 1000, 100) === true);
+check("buffer_constant", AUTOCOMPACT_BUFFER_TOKENS === 13000);
+// buffer 生效面：window 100K、reserve 20K → 阈值 67K；等值不触发，+1 触发。
+check("should_compact_below", shouldCompact(67000, 100000, 20000) === false);
+check("should_compact_boundary", shouldCompact(67000, 100000, 20000) === false);
+check("should_compact_above", shouldCompact(67001, 100000, 20000) === true);
+// 阈值夹零：小窗口（window−reserve−buffer < 0）→ 阈值 0，任何非空上下文都触发
+//（真实模型窗口远大于此；夹零保证极小测试窗口下 compaction 检查永不失效）。
+check("threshold_clamped_zero", autoCompactThresholdTokens(1000, 100) === 0);
+check("should_compact_small_window", shouldCompact(1, 1000, 100) === true);
+check("should_compact_over_window", shouldCompact(120000, 100000, 20000) === true);
+
+// ---- 2b. outputReserveTokens：min(maxOutput||32K, max(21K, 8%×window)) ----
+
+check("reserve_small_window_floor", outputReserveTokens(100000) === 21000); // max(21K, 8K)=21K
+check("reserve_200k", outputReserveTokens(200000) === 21000); // max(21K, 16K)=21K
+check("reserve_1m_ratio", outputReserveTokens(1000000) === 32000); // max(21K, 80K) → min(32K, 80K)
+check("reserve_max_output_override", outputReserveTokens(1000000, 64000) === 64000); // min(64K, 80K)
+check("reserve_max_output_capped", outputReserveTokens(200000, 64000) === 21000); // min(64K, 21K)
+check("reserve_invalid_max_output", outputReserveTokens(200000, 0) === 21000); // 非法 maxOutput → 缺省 32K 与 21K 取小
 
 // ---- 3. findCutPoint：只在 user/assistant 边界切，绝不切 toolResult ----
 
@@ -137,6 +164,45 @@ check(
   "context_tokens_usage_without_assistant",
   estimateContextTokens([{ role: "user", content: tok(100) }], usage) === 100,
 );
+
+// ---- 4b. 有效 usage 判定 + 无 usage 长会话兜底（真实事故回归面）----
+
+// 全零 usage（provider 不回传 usage 的 wire，如 bailian/deepseek）不作基线。
+const zeroUsage = { input: 0, output: 0, reasoningTokens: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0 };
+check("usage_validity_undefined", isUsableContextUsage(undefined) === false);
+check("usage_validity_zero", isUsableContextUsage(zeroUsage) === false);
+check("usage_validity_input_only", isUsableContextUsage({ ...zeroUsage, input: 10 }) === true);
+check("usage_validity_cache_read_only", isUsableContextUsage({ ...zeroUsage, cacheRead: 500 }) === true);
+check("usage_validity_non_finite", isUsableContextUsage({ ...zeroUsage, input: NaN }) === false);
+
+// 事故回归：长会话无任何有效 usage → 全量 chars/4 估算仍能越过阈值触发压缩。
+// （agent loop 侧的端到端回归见 compaction_test.py 剧本五 no_usage。）
+const noUsageSession = [
+  { role: "user", content: tok(30000) },
+  { role: "assistant", content: [{ type: "text", text: tok(2000) }] },
+  { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: tok(10000) }] },
+];
+const estNoUsage = estimateContextTokens(noUsageSession, undefined);
+check("no_usage_full_estimate_total", estNoUsage === 42000);
+const reserveNoUsage = outputReserveTokens(60000); // 21000 → 阈值 60000−21000−13000 = 26000
+check("no_usage_compaction_triggers", shouldCompact(estNoUsage, 60000, reserveNoUsage) === true);
+check(
+  "no_usage_below_threshold_no_trigger",
+  shouldCompact(estimateContextTokens([{ role: "user", content: tok(100) }], undefined), 60000, reserveNoUsage) === false,
+);
+// 同一会话若被错误地以零 usage 作基线，估算会抵成尾部增量（旧缺陷面，钉住不回潮）。
+check(
+  "zero_usage_baseline_would_underestimate",
+  estimateContextTokens(noUsageSession, zeroUsage) === 10000 + 2000,
+);
+
+// ---- 4c. microcompact 触发门：min(0.9×阈值, 阈值−2K) ----
+
+check("micro_threshold_ratio_dominates", microcompactThresholdTokens(67000) === 60300); // 60300 < 65000
+check("micro_threshold_buffer_dominates", microcompactThresholdTokens(21000) === 18900); // 18900 < 19000
+check("micro_threshold_zero", microcompactThresholdTokens(0) === 0);
+check("micro_keep_groups_constant", MICROCOMPACT_KEEP_RECENT_GROUPS === 5);
+check("micro_min_savings_constant", MICROCOMPACT_MIN_TOKEN_SAVINGS === 256);
 
 // ---- 5. serializeConversation：角色前缀 / tool call / 截断 / thinking 省略 ----
 
@@ -250,6 +316,125 @@ check(
 // 幂等：已清空的条目不再重复清；小上下文完全不动。
 check("microcompact_idempotent", microcompact(microPath, { contextWindow: 500 }) === 0);
 check("microcompact_small_context_noop", microcompact(rawPath, { contextWindow: 200000 }) === 0);
+
+// ---- 7b. microcompact 保护规则 / 组语义 / 最小节省门槛 ----
+
+const dir2 = "/tmp/tjs-compaction-selftest2-" + Date.now() + "-" + session.genId();
+mkdir(dir2);
+const guardPath = dir2 + "/micro-guard.jsonl";
+session.createSession(guardPath, session.genId(), "/tmp/proj");
+// 三个旧组（每组锚点 assistant(tool_use) + 2 条结果）+ 一个受保护旧组（is_error + 图像）+ 新组。
+// 组内锚点用 tool_use 块开组；受保护结果夹在旧组里，验证组内保护不清。
+function assistantToolUse(id, name) {
+  return { role: "assistant", content: [{ type: "tool_use", id, name, input: {} }] };
+}
+// 旧组 1：2 条大结果（各 200 token）→ 可清，节省 2×(200−9) = 382 ≥ 256。
+session.appendMessage(guardPath, assistantToolUse("u1", "Read"));
+session.appendMessage(guardPath, { role: "user", content: [{ type: "tool_result", tool_use_id: "u1", content: tok(200) }] });
+session.appendMessage(guardPath, { role: "user", content: [{ type: "tool_result", tool_use_id: "u1", content: tok(200) }] });
+// 旧组 2：错误结果（保护）+ 图像结果（保护）+ 一条可清结果。
+session.appendMessage(guardPath, assistantToolUse("u2", "Bash"));
+session.appendMessage(guardPath, { role: "user", content: [{ type: "tool_result", tool_use_id: "u2", content: tok(200), is_error: true }] });
+session.appendMessage(guardPath, { role: "user", content: [{ type: "tool_result", tool_use_id: "u2", content: [{ type: "image", source: { type: "base64", media_type: "image/png", data: "AAAA" } }] }] });
+session.appendMessage(guardPath, { role: "user", content: [{ type: "tool_result", tool_use_id: "u2", content: tok(200) }] });
+// 新组（保留面，keepRecentToolResults=1）：2 条小结果原文必须完好。
+session.appendMessage(guardPath, assistantToolUse("u3", "Grep"));
+session.appendMessage(guardPath, { role: "user", content: [{ type: "tool_result", tool_use_id: "u3", content: tok(100) }] });
+session.appendMessage(guardPath, { role: "user", content: [{ type: "tool_result", tool_use_id: "u3", content: tok(100) }] });
+
+function projectedResults(path) {
+  return session
+    .buildSessionProjection(path)
+    .filter((e) => e.type === "message" && e.message.role === "toolResult");
+}
+
+// 组语义：keepRecentToolResults=1 → 保留最近 1 组；旧组 1（可清，2条）与旧组 2（保护外
+// 只剩 1 条可清）进入清理面；预计节省 = 3×(200−9) = 573 ≥ 256 → 动手。
+const clearedGuard = microcompact(guardPath, {
+  contextWindow: 100000,
+  maxContextTokens: 500,
+  keepRecentToolResults: 1,
+});
+check("micro_group_clears_old_clearable", clearedGuard === 3);
+const pg = projectedResults(guardPath);
+// pg 序：组1×2、组2×3、新组×2；受保护条目投影内容逐字保留。
+const imageResultIntact = pg[3].message.content.some((b) => b.type === "image");
+check("micro_protects_error_result", projectionText(pg[2]) === tok(200));
+check("micro_protects_image_result", imageResultIntact);
+check("micro_clearable_in_protected_group_cleared", projectionText(pg[4]) === CLEARED_TOOL_RESULT);
+check("micro_newest_group_intact", projectionText(pg[5]) === tok(100) && projectionText(pg[6]) === tok(100));
+
+// 最小节省门槛：仅 2 条小结果可清（2×(100−9) = 182 < 256）→ 全有全无地不动手、不追加编辑。
+const smallSavingsPath = dir2 + "/micro-savings.jsonl";
+session.createSession(smallSavingsPath, session.genId(), "/tmp/proj");
+session.appendMessage(smallSavingsPath, assistantToolUse("v1", "Read"));
+session.appendMessage(smallSavingsPath, { role: "user", content: [{ type: "tool_result", tool_use_id: "v1", content: tok(100) }] });
+session.appendMessage(smallSavingsPath, { role: "user", content: [{ type: "tool_result", tool_use_id: "v1", content: tok(100) }] });
+session.appendMessage(smallSavingsPath, assistantToolUse("v2", "Read"));
+session.appendMessage(smallSavingsPath, { role: "user", content: [{ type: "tool_result", tool_use_id: "v2", content: tok(100) }] });
+session.appendMessage(smallSavingsPath, { role: "user", content: [{ type: "tool_result", tool_use_id: "v2", content: tok(100) }] });
+const editCount = (path) => flattenEntries(session.getTree(path)).filter((e) => e.type === "context_edit").length;
+check(
+  "micro_min_savings_blocks",
+  microcompact(smallSavingsPath, { contextWindow: 100000, maxContextTokens: 100, keepRecentToolResults: 1 }) === 0,
+);
+check("micro_min_savings_no_edits_appended", editCount(smallSavingsPath) === 0);
+
+// ---- 8. 熔断守卫：连续失败 / rapid-refill（run 级，ZCode 语义映射）----
+
+// 连续失败 ≥3 → 失败熔断；成功不清除已置位的本 run 停用（设计语义：本 run 停止尝试）。
+const gf = initialCompactionGuardState();
+check("guard_initial_active", compactionDisabled(gf) === false);
+recordCompactionFailure(gf);
+recordCompactionFailure(gf);
+check("guard_two_failures_still_active", compactionDisabled(gf) === false);
+recordCompactionFailure(gf);
+check("guard_three_failures_disabled", compactionDisabled(gf) === true);
+recordCompactionSuccess(gf, 0);
+check("guard_success_not_revive_disabled", compactionDisabled(gf) === true);
+
+// 失败计数在成功后清零（未达阈值前）。
+const gf2 = initialCompactionGuardState();
+recordCompactionFailure(gf2);
+recordCompactionFailure(gf2);
+recordCompactionSuccess(gf2, 0);
+recordCompactionFailure(gf2);
+check("guard_failure_count_resets_on_success", compactionDisabled(gf2) === false);
+
+// rapid-refill：首次压缩前的触发不计；压缩后不足 3 个工具轮再触发 → 连续计数；
+// 第 3 次连续 refill 熔断拦下。
+const gr = initialCompactionGuardState();
+let rr = evaluateRapidRefill(gr);
+check("refill_first_trigger_uncounted", rr.blocked === false && rr.consecutive === 0);
+recordCompactionSuccess(gr, rr.consecutive);
+rr = evaluateRapidRefill(gr);
+check("refill_first_rapid_uncounted_not_blocked", rr.blocked === false && rr.consecutive === 1);
+recordCompactionSuccess(gr, rr.consecutive);
+rr = evaluateRapidRefill(gr);
+check("refill_second_rapid_not_blocked", rr.blocked === false && rr.consecutive === 2);
+recordCompactionSuccess(gr, rr.consecutive);
+rr = evaluateRapidRefill(gr);
+check("refill_third_rapid_blocked", rr.blocked === true && rr.consecutive === 3);
+check("refill_disabled_after_third", compactionDisabled(gr) === true);
+
+// 间隔足够（≥3 个工具轮）→ 连续计数清零。
+const gr2 = initialCompactionGuardState();
+evaluateRapidRefill(gr2);
+recordCompactionSuccess(gr2, 0);
+evaluateRapidRefill(gr2); // consecutive 1
+recordCompactionSuccess(gr2, 1);
+recordToolTurn(gr2);
+recordToolTurn(gr2);
+recordToolTurn(gr2);
+rr = evaluateRapidRefill(gr2);
+check("refill_interval_resets", rr.consecutive === 0 && rr.blocked === false);
+// 工具轮计数只对已压缩过的会话增长（未压缩前无视）。
+const gr3 = initialCompactionGuardState();
+recordToolTurn(gr3);
+check("tool_turn_before_compaction_ignored", gr3.rapidRefill === undefined);
+recordCompactionSuccess(gr3, 0);
+recordToolTurn(gr3);
+check("tool_turn_counted_after_compaction", gr3.rapidRefill.toolTurnsSinceCompact === 1);
 
 const ok = failures.length === 0;
 print(

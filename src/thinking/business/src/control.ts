@@ -420,10 +420,15 @@ export class PendingMessageQueue {
  */
 export const parkedQueue = new PendingMessageQueue();
 
-// ---- doom-loop 守卫 ----
+// ---- doom-loop 守卫（提醒语义；映射 ZCode model-anomaly，Clean Room）----
+//
+// 语义演进（runtime reminders 改造）：守卫不再**断路**（旧：第 4 批同签名 break 循环），
+// 而是产出 warning 供 ./reminders.js 注入 `<harness type="doom">` 尾部提醒——收敛主约束
+// 是提醒流本身，硬停只剩 opt-in 的 cfg.maxTurns。`doom_loop` 事件名保留但语义变为
+// warning（streak 达阈值的每情节恰一次；带 streak/签名/工具名字段，见 reminders.js）。
 
-/** 默认阈值：同一批工具调用连续出现 ≥4 个 turn 判定为 doom-loop。 */
-export const DEFAULT_DOOM_THRESHOLD = 4;
+/** 提醒阈值：同一（工具 + stableJson(input)）签名连续出现 ≥3 次产出 warning。 */
+export const DOOM_WARN_THRESHOLD = 3;
 
 /** 签名输入：一批工具调用（agent loop 的 tool_call 投影；name + args）。 */
 export interface SignatureCall {
@@ -431,18 +436,20 @@ export interface SignatureCall {
   args: unknown;
 }
 
-/** 一次观测结果。 */
+/** 一次观测结果（warning 语义；循环不再因此终止）。 */
 export interface DoomLoopObservation {
-  /** 本批是否触发 doom-loop（同一签名连续次数达到阈值）。 */
-  doom: boolean;
-  /** 当前连续相同批次数（不同批次重置为 1；空批次重置为 0）。 */
+  /** 本批是否应注入 doom 提醒（达到阈值且该签名本情节未提醒过——每情节恰一次）。 */
+  warning: boolean;
+  /** 当前最大连续同签名批次数（不同签名断档重置；空批次重置为 0）。 */
   streak: number;
-  /** 本批签名（空批次缺省）。 */
+  /** streak 对应的单调用签名 toolName + ":" + stableJson(args)（streak>0 时存在）。 */
   signature?: string;
+  /** streak 对应的工具名（提醒正文用；streak>0 时存在）。 */
+  tool?: string;
 }
 
 // 稳定序列化：对象键排序、数组保序、undefined/null 归一为 null —— 同一语义入参
-// （键序不同）恒得同一签名，避免误判「不同批次」而漏掉真 doom。
+// （键序不同，含嵌套对象）恒得同一签名，避免误判「不同调用」而漏掉真 doom。
 function stableJson(value: unknown): string {
   if (value === null || value === undefined) return "null";
   if (Array.isArray(value)) return "[" + value.map(stableJson).join(",") + "]";
@@ -460,53 +467,77 @@ function stableJson(value: unknown): string {
   return JSON.stringify(value) ?? "null";
 }
 
-// 批次签名：逐调用 "name:stable(args)"，以 "|" 连接（批内调用序即模型序，保序）。
-function batchSignature(calls: readonly SignatureCall[]): string {
-  return calls.map((call) => call.name + ":" + stableJson(call.args)).join("|");
+// 单调用签名：toolName + ":" + stableJson(input)。逐调用而非逐批（提醒正文说的是
+// 「同一工具同参调了 N 次」）；批内并发重复调用不加速 streak（同签名只计一次）。
+function callSignature(call: SignatureCall): string {
+  return call.name + ":" + stableJson(call.args);
 }
 
 /**
- * 连续相同工具批守卫（纯函数式状态机，可单测）。
+ * 连续同签名工具调用守卫（纯函数式状态机，可单测；提醒语义，不断路）。
  *
- * observe(calls) 比较「本批签名」与上一次签名：相同 → 连续计数 +1；不同（或 reset 后）
- * → 计数重置为 1。计数达到阈值即 doom=true（agent loop 据此优雅停止，不再发下一次请求）。
+ * observe(calls) 对批内每个单调用签名维护「连续出现批次数」：本批仍含该签名 → +1，
+ * 断档（本批不含）→ 归零。任一签名计数达到阈值即 warning=true——但同一签名的同一
+ * 连续情节只提醒一次（streak 3,4,5… 只在 3 时 warning；断档后新情节可再次提醒）。
  * 空批次（本 turn 无 tool_calls，模型已自然收束）→ reset，返回 streak=0。
+ * reset() 额外清已提醒记录：真实用户输入（用户插话后合理重试不算循环）后重新武装。
  */
 export class DoomLoopGuard {
   private readonly threshold: number;
-  private lastSignature: string | null = null;
-  private streakCount = 0;
+  /** 各签名当前连续批次数（键 = callSignature）。 */
+  private streaks = new Map<string, { count: number; tool: string }>();
+  /** 本情节已提醒过的签名（streak 断档或 reset 时清除）。 */
+  private warned = new Set<string>();
 
-  constructor(threshold: number = DEFAULT_DOOM_THRESHOLD) {
+  constructor(threshold: number = DOOM_WARN_THRESHOLD) {
     this.threshold =
-      Number.isInteger(threshold) && threshold >= 1 ? threshold : DEFAULT_DOOM_THRESHOLD;
+      Number.isInteger(threshold) && threshold >= 1 ? threshold : DOOM_WARN_THRESHOLD;
   }
 
-  /** 当前连续相同批次数。 */
+  /** 当前最大连续同签名批次数。 */
   get streak(): number {
-    return this.streakCount;
+    let max = 0;
+    for (const entry of this.streaks.values()) max = Math.max(max, entry.count);
+    return max;
   }
 
-  /** 观测一批工具调用（agent loop 在每个完成工具批后调用）。 */
+  /** 观测一批工具调用（提醒通道在每个完成工具批后的 turn-end 观测点调用）。 */
   observe(calls: readonly SignatureCall[]): DoomLoopObservation {
     if (calls.length === 0) {
       this.reset();
-      return { doom: false, streak: 0 };
+      return { warning: false, streak: 0 };
     }
-    const signature = batchSignature(calls);
-    if (signature === this.lastSignature) {
-      this.streakCount++;
-    } else {
-      this.lastSignature = signature;
-      this.streakCount = 1;
+    const next = new Map<string, { count: number; tool: string }>();
+    let best: { count: number; signature?: string; tool?: string } = { count: 0 };
+    for (const call of calls) {
+      const signature = callSignature(call);
+      if (next.has(signature)) continue; // 同批同签名只计一次
+      const count = (this.streaks.get(signature)?.count ?? 0) + 1;
+      next.set(signature, { count, tool: call.name });
+      if (count > best.count) best = { count, signature, tool: call.name };
     }
-    return { doom: this.streakCount >= this.threshold, streak: this.streakCount, signature };
+    this.streaks = next;
+    // 断档签名：streak 清零 + 已提醒记录清除（未来新一轮情节可再次提醒）。
+    for (const signature of this.warned) {
+      if (!next.has(signature)) this.warned.delete(signature);
+    }
+    const signature = best.signature;
+    const warning =
+      best.count >= this.threshold &&
+      signature !== undefined &&
+      !this.warned.has(signature);
+    if (warning && signature !== undefined) this.warned.add(signature);
+    return {
+      warning,
+      streak: best.count,
+      ...(signature !== undefined ? { signature, tool: best.tool } : {}),
+    };
   }
 
-  /** 重置连续计数（不同批次 / 无工具 turn / doom 处理后）。 */
+  /** 重置连续计数与已提醒记录（不同批次 / 无工具 turn / 真实用户输入）。 */
   reset(): void {
-    this.lastSignature = null;
-    this.streakCount = 0;
+    this.streaks.clear();
+    this.warned.clear();
   }
 }
 

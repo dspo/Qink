@@ -348,6 +348,7 @@ if(HARNESS_BUILD_BUSINESS)
         "${CMAKE_CURRENT_SOURCE_DIR}/business/warming.js"
         "${CMAKE_CURRENT_SOURCE_DIR}/business/images.js"
         "${CMAKE_CURRENT_SOURCE_DIR}/business/todo.js"
+        "${CMAKE_CURRENT_SOURCE_DIR}/business/project_context.js"
         "${CMAKE_CURRENT_SOURCE_DIR}/business/providers/anthropic.js"
         "${CMAKE_CURRENT_SOURCE_DIR}/business/providers/openai.js"
         "${CMAKE_CURRENT_SOURCE_DIR}/business/providers/wire.js"
@@ -659,6 +660,12 @@ if(HARNESS_BUILD_TESTS)
     add_test(NAME control
              COMMAND harness_cli run ${CMAKE_CURRENT_SOURCE_DIR}/tests/control_selftest.js)
     set_tests_properties(control PROPERTIES TIMEOUT 60)
+
+    # ---- runtime reminders <harness> 提醒通道自测（doom warning 语义/预算三线状态机/
+    # harness_reminder 落盘回放/每轮上限；harness run 直驱）----
+    add_test(NAME reminders
+             COMMAND harness_cli run ${CMAKE_CURRENT_SOURCE_DIR}/tests/reminders_selftest.js)
+    set_tests_properties(reminders PROPERTIES TIMEOUT 60)
 
     # ---- M14-a schema/truncation 纯函数自测（编译型 JSON Schema + 工具输出预算；harness run 直驱）----
     add_test(NAME schema

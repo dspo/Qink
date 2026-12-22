@@ -13,6 +13,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QSysInfo>
 #include <QTemporaryDir>
 #include <QThread>
 #include <QTimer>
@@ -1206,6 +1207,138 @@ void ScenarioLoginIntercept(const QString &businessEntry) {
 
 }  // namespace
 
+// ⑯ cfg 管道（系统提示专业化 commit 3/3）：platform/shell + 项目元数据（stateRoot 的
+// registry.json/projects.json：容器 cwd 匹配 workspaceRoot → membership → 项目 roots，
+// primary 归 projectRoot、其余去重为 projectDirs）经 StartEntry config →
+// globalThis.__config 到达业务。正例：双根项目全量断言；负例×2：聊天容器（无
+// membership）与缺状态根文件 → project 键不注入（cfg_echo 回显空串 = environment 段
+// 相应行省略，零行为变化）；platform/shell 恒注入。
+void ScenarioCfgPipeline() {
+    QTemporaryDir tmp;
+    const QString root = tmp.path();
+    const QString stateRoot = root + QStringLiteral("/state");
+    const QString emptyState = root + QStringLiteral("/empty-state");
+    const QString workspaceA = root + QStringLiteral("/proj-a");
+    const QString workspaceB = root + QStringLiteral("/proj-b");
+    const QString chatRoot = root + QStringLiteral("/__chat__");
+    const QString entryPath = root + QStringLiteral("/cfg_echo.js");
+    FixtureEnv env;
+    env.apply(root + QStringLiteral("/pi"), root + QStringLiteral("/db/opencode.db"),
+              root + QStringLiteral("/cache/models.json"), root + QStringLiteral("/bin/zu"),
+              stateRoot);
+    env.entry.set(entryPath);
+    ScopedEnv shell{"SHELL"};
+    shell.set(QStringLiteral("/bin/cfg-echo-shell"));
+
+    static const char kProbe[] = R"JS(import { emit, exit } from "engine:runtime";
+import { onCommand } from "engine:host";
+const cfg = globalThis.__config || {};
+emit("cfg_echo", {
+  projectRoot: typeof cfg.projectRoot === "string" ? cfg.projectRoot : "",
+  projectDirs: typeof cfg.projectDirs === "string" ? cfg.projectDirs : "",
+  platform: typeof cfg.platform === "string" ? cfg.platform : "",
+  shell: typeof cfg.shell === "string" ? cfg.shell : "",
+  cwd: typeof cfg.cwd === "string" ? cfg.cwd : "",
+});
+let closeResolve = () => {};
+const closed = new Promise((res) => { closeResolve = res; });
+onCommand((json) => {
+  const cmd = JSON.parse(json);
+  if (cmd.cmd === "close") closeResolve();
+});
+await closed;
+exit(0);
+)JS";
+    Check(WriteTextFile(entryPath, kProbe), "cfg_pipeline.entry_written");
+    QDir().mkpath(workspaceA);
+    QDir().mkpath(workspaceB);
+    QDir().mkpath(chatRoot);
+
+    // 状态根夹具：容器 cid_cfg 落在 proj-a；项目双根（primary=proj-a）。
+    const QString projectsJson =
+        QStringLiteral(R"({"projects":[{"id":"proj_cfg","name":"Cfg","position":0,)"
+                       R"("roots":[{"path":"%1","primary":true},{"path":"%2","primary":false}]}],)"
+                       R"("membership":{"cid_cfg":"proj_cfg"}})")
+            .arg(QDir::cleanPath(workspaceA), QDir::cleanPath(workspaceB));
+    const QString registryJson =
+        QStringLiteral(R"({"containers":[{"id":"cid_cfg","cwd":"%1","archived":false}]})")
+            .arg(QDir::cleanPath(workspaceA));
+    Check(WriteTextFile(stateRoot + QStringLiteral("/projects.json"), projectsJson.toUtf8()),
+          "cfg_pipeline.projects_json_written");
+    Check(WriteTextFile(stateRoot + QStringLiteral("/registry.json"), registryJson.toUtf8()),
+          "cfg_pipeline.registry_json_written");
+
+    QVariantMap probe;
+    {
+        LinkHarness h;
+        QObject::connect(&h.link, &ThinkingLink::sessionEvent, &h,
+                         [&probe](const QString &type, const QVariant &payload) {
+                             if (type == QLatin1String("cfg_echo")) probe = payload.toMap();
+                         });
+        h.link.open(QString(), workspaceA);
+        Check(WaitFor([&] { return !probe.isEmpty(); }, 15000), "cfg_pipeline.event_arrived");
+        Check(probe.value("projectRoot").toString() == QDir::cleanPath(workspaceA),
+              "cfg_pipeline.project_root_primary");
+        Check(probe.value("projectDirs").toString() == QDir::cleanPath(workspaceB),
+              "cfg_pipeline.project_dirs_secondary");
+        Check(probe.value("platform").toString() ==
+                  QSysInfo::productType() + QLatin1Char('-') + QSysInfo::currentCpuArchitecture(),
+              "cfg_pipeline.platform");
+        Check(probe.value("shell").toString() == QStringLiteral("/bin/cfg-echo-shell"),
+              "cfg_pipeline.shell");
+        Check(probe.value("cwd").toString() == QDir::cleanPath(workspaceA), "cfg_pipeline.cwd");
+        Check(!HasStep(h, "fatal"), "cfg_pipeline.no_fatal");
+        h.link.close();
+        Check(WaitFor([&] { return h.link.activeSessions() == 0; }, 15000), "cfg_pipeline.closed");
+    }
+
+    // 负例 1：聊天容器（cwd=chatRoot，membership 无匹配）→ project 键不注入。
+    {
+        probe.clear();
+        const QString chatRegistry =
+            QStringLiteral(R"({"containers":[{"id":"chat1","cwd":"%1","archived":false}]})")
+                .arg(QDir::cleanPath(chatRoot));
+        Check(WriteTextFile(stateRoot + QStringLiteral("/registry.json"), chatRegistry.toUtf8()),
+              "cfg_pipeline.chat_registry_written");
+        LinkHarness h;
+        QObject::connect(&h.link, &ThinkingLink::sessionEvent, &h,
+                         [&probe](const QString &type, const QVariant &payload) {
+                             if (type == QLatin1String("cfg_echo")) probe = payload.toMap();
+                         });
+        h.link.open(QString(), chatRoot);
+        Check(WaitFor([&] { return !probe.isEmpty(); }, 15000), "cfg_pipeline.chat_event_arrived");
+        Check(probe.value("projectRoot").toString().isEmpty(), "cfg_pipeline.chat_no_project_root");
+        Check(probe.value("projectDirs").toString().isEmpty(), "cfg_pipeline.chat_no_project_dirs");
+        Check(!probe.value("platform").toString().isEmpty(),
+              "cfg_pipeline.chat_platform_still_injected");
+        h.link.close();
+        Check(WaitFor([&] { return h.link.activeSessions() == 0; }, 15000),
+              "cfg_pipeline.chat_closed");
+    }
+
+    // 负例 2：状态根缺 registry/projects.json → 同样零注入。
+    {
+        probe.clear();
+        QDir().mkpath(emptyState);
+        env.state.set(emptyState);
+        LinkHarness h;
+        QObject::connect(&h.link, &ThinkingLink::sessionEvent, &h,
+                         [&probe](const QString &type, const QVariant &payload) {
+                             if (type == QLatin1String("cfg_echo")) probe = payload.toMap();
+                         });
+        h.link.open(QString(), workspaceA);
+        Check(WaitFor([&] { return !probe.isEmpty(); }, 15000),
+              "cfg_pipeline.no_state_event_arrived");
+        Check(probe.value("projectRoot").toString().isEmpty(),
+              "cfg_pipeline.no_state_no_project_root");
+        Check(probe.value("projectDirs").toString().isEmpty(),
+              "cfg_pipeline.no_state_no_project_dirs");
+        h.link.close();
+        Check(WaitFor([&] { return h.link.activeSessions() == 0; }, 15000),
+              "cfg_pipeline.no_state_closed");
+    }
+}
+
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
 
@@ -1277,6 +1410,9 @@ int main(int argc, char **argv) {
 
     // ⑮ `/login` 本地命令拦截（login 事件 + 不产生 user 行/turn）。
     ScenarioLoginIntercept(businessEntry);
+
+    // ⑯ cfg 管道（系统提示专业化 commit 3/3）：platform/shell/项目元数据注入 + 零注入负例。
+    ScenarioCfgPipeline();
 
     std::printf("\n%s (%d failure%s)\n", g_fail == 0 ? "ALL PASS" : "FAILED", g_fail,
                 g_fail == 1 ? "" : "s");

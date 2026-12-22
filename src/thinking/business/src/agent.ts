@@ -6,8 +6,9 @@
 // 变异锁；结果恒模型序），单调用批次行为与逐个 dispatch 逐位一致。
 // M13-b 控制流：每 run 一个 AbortSignal 贯穿 stream（cancel 传输）/ tools（engine:process
 // kill 进程组）/ hooks（扩展经 currentRunScope() 取消）；steering/follow-up 双队列只做
-// 尾部追加（§20.3 缓存不变量）；固定 6 turn 上限移除（改 cfg.maxTurns，缺省 200）+
-// doom-loop 重复工具批守卫。
+// 尾部追加（§20.3 缓存不变量）；固定 6 turn 上限移除（改 cfg.maxTurns，缺省 0 = 不限，
+// opt-in 资源兜底）+ doom-loop 守卫（runtime reminders 改造起为提醒语义：同签名重复调用
+// 注入 <harness> 提醒而非断路，收敛主约束是提醒流，见 ./reminders.js）。
 // M14-b 上下文卫生：system prompt 由命名 section 装配（每 run 一次，system 前缀字节稳定）；
 // 动态运行时信息（日期/cwd）作为尾部 meta-user 消息，不进 system；工具装载变更经
 // ToolStateTracker 检测，tools 数组恒取 initialTools，增删以 append-only delta 块追加尾部，
@@ -20,7 +21,7 @@
 // streamedOutput，默认不重试、不降级（重放会静默丢弃用户已见内容）；agent/request-error
 // hook 可显式 retry 覆盖。未提交输出前的失败仍按 M11 分类重试（行为逐位不变）。
 // 换掉本文件即换业务，无需改 C++（可插拔证明）。
-import { clearTimeout, emit, exit, now, setTimeout, sleep, traceId } from "engine:runtime";
+import { clearTimeout, emit, exit, log, now, setTimeout, sleep, traceId } from "engine:runtime";
 import type { AbortSignal } from "engine:runtime";
 import { startSpan, endSpan, gauge, inc } from "engine:obs";
 import { chat } from "engine:llm";
@@ -77,9 +78,19 @@ import {
 } from "./router.js";
 import type { ModelRoute } from "./router.js";
 import {
+  autoCompactThresholdTokens,
   compactSession,
+  compactionDisabled,
   estimateContextTokens,
+  evaluateRapidRefill,
+  initialCompactionGuardState,
+  isUsableContextUsage,
   microcompact,
+  microcompactThresholdTokens,
+  outputReserveTokens,
+  recordCompactionFailure,
+  recordCompactionSuccess,
+  recordToolTurn,
   shouldCompact,
 } from "./compaction.js";
 import type { CompactionOptions } from "./compaction.js";
@@ -105,7 +116,16 @@ import type {
   TurnStoppingDecision,
   TurnStoppingEvent,
 } from "./agent_hooks.js";
-import { assembleSystemPrompt, buildRuntimeContextMessage, defaultSections } from "./prompt.js";
+import {
+  assembleSystemPrompt,
+  buildRuntimeContextMessage,
+  estimateTokens,
+  projectInstructionsAnnouncement,
+  PROJECT_INSTRUCTIONS_CUSTOM_TYPE,
+  systemSections,
+} from "./prompt.js";
+import type { ProjectInstructionFile, SystemSection } from "./prompt.js";
+import { discoverProjectInstructions, parsePathList } from "./project_context.js";
 import { ToolStateTracker, buildToolDeltaMessage } from "./toolstate.js";
 import {
   DEFAULT_TOOL_OUTPUT_MAX_CHARS,
@@ -118,8 +138,8 @@ import type { AnthropicTool, ToolResult } from "./tools.js";
 import { runBatch } from "./scheduler.js";
 import { ToolCallAccumulator, parseToolArgs } from "./stream-json.js";
 import type { ToolArgsParse } from "./stream-json.js";
-import { ApprovalGate, DoomLoopGuard, RunScope, currentRunScope, parkedQueue, setCurrentApprovalGate, setCurrentRunScope } from "./control.js";
-import type { QueuedDrainItem } from "./control.js";
+import { ApprovalGate, RunScope, currentRunScope, parkedQueue, setCurrentApprovalGate, setCurrentRunScope } from "./control.js";
+import type { QueuedDrainItem, SignatureCall } from "./control.js";
 import { loadPluginTools } from "./plugins.js"; // 第三方插件工具（M7-c；缺省不加载）
 import { closeMcpServers, configureMcpLlmRoute, loadMcpServers } from "./mcp.js"; // MCP 客户端（M15-b；缺省不加载）
 import type { McpServerConfig } from "./mcp.js";
@@ -130,6 +150,7 @@ import "./tools/image.js"; // read-image 工具（side-effect 注册；图像 ri
 import "./tools/spill.js"; // spill_read 工具（side-effect 注册；取回上下文外全文，M19）
 import "./tools/todo.js"; // todo_write 工具（side-effect 注册；会话级 todo 清单，M24）
 import { buildTodoReminder, configureTodoSession, readTodos, todoRevision } from "./todo.js"; // M24 清单持久化/reminder
+import "./reminders.js"; // <harness> 运行时提醒通道（side-effect 注册：TURN_END 观测 + PRE_STEP 注入；doom 提醒语义）
 import {
   configureSubagentLlm,
   configureSubagentParentHistory,
@@ -334,9 +355,15 @@ function parseOptInCfg(raw: string | undefined): boolean {
 const CONTEXT_WINDOW = parseIntCfg(cfg.contextWindow, 200000, 1);
 const KEEP_RECENT_TOKENS = parseIntCfg(cfg.keepRecentTokens, 20000, 0);
 const COMPACTION_ENABLED = parseEnabledCfg(cfg.compaction);
-// 安全轮数上限（M13-b）：缺省 200；0 = 不限（数据驱动停止 / abort / doom-loop 仍是主约束，
-// 上限只兜底病态循环——绝不因固定轮数截断正常长任务）。
-const MAX_TURNS = parseIntCfg(cfg.maxTurns, 200, 0);
+// 安全轮数上限（M13-b；runtime reminders 改造起缺省 0 = **不限**）：提醒流（./reminders.js
+// 的 <harness> 预算/doom 提醒）是收敛主约束；硬上限是 opt-in 资源兜底（cfg.maxTurns > 0
+// 才启用），触顶仍 emit max_turns + break。绝不因固定轮数截断正常长任务。
+const MAX_TURNS = parseIntCfg(cfg.maxTurns, 0, 0);
+
+// 当前生效上下文窗口（tokens）：route 声明优先，回落全局缺省。压缩阈值与提醒通道同源。
+function currentContextWindow(): number {
+  return activeRoute.contextWindow ?? CONTEXT_WINDOW;
+}
 
 // 工具输出预算 + spill（M14-a / M19）：缺省 30000 字符内联；超预算全文落到会话旁
 // `<sessionPath>.spill/`（内容寻址），模型看到预览 + spill:// locator，可经 spill_read
@@ -366,8 +393,43 @@ const CACHE_WARMING_ENABLED = parseOptInCfg(cfg.cacheWarming);
 const CACHE_TTL_MS = parseIntCfg(cfg.cacheTtlMs, 300_000, 1);
 const CACHE_PRICES = parseTokenPrices(cfg.cacheWarmingPrices);
 
-// 默认 system sections（顺序固定：preamble → 可选 tools）；装配经 system-prompt/assemble。
-const SYSTEM_SECTIONS = defaultSections();
+// system sections 装配输入（专业化改造 commit 3/3）：九段固定序 preamble → tools →
+// harness → environment → project_context → discipline → finishing → context-management →
+// addendum（cfg.systemPromptAppend）。输入每进程取一次快照：工具清单（本 run 首请求的
+// 静态装载；运行期增删走 append-only delta，不写回 system）、环境信息（cfg.platform /
+// cfg.shell / projectRoot / projectDirs 由宿主下发）、AGENTS*.md 发现快照（engine:fs
+// 读盘——故惰性到首个 run 启动时执行，不在模块顶层求值；文件中途变更不做实时 refresh，
+// 只影响新 run）。装配经 system-prompt/assemble waterfall → buildSystemPrompt；同输入
+// 恒同字节（§20 缓存不变量）。
+let systemInputsCache: {
+  sections: SystemSection[];
+  instructions: ProjectInstructionFile[];
+} | null = null;
+function systemInputs(): { sections: SystemSection[]; instructions: ProjectInstructionFile[] } {
+  if (systemInputsCache === null) {
+    const projectDirs = parsePathList(cfg.projectDirs);
+    const instructions = discoverProjectInstructions({
+      projectRoot: cfg.projectRoot,
+      projectDirs: cfg.projectDirs,
+    });
+    systemInputsCache = {
+      instructions,
+      sections: systemSections({
+        tools: allTools().map((tool) => ({ name: tool.name, description: tool.description })),
+        environment: {
+          cwd: session.meta(spath)?.cwd ?? "",
+          platform: cfg.platform,
+          shell: cfg.shell,
+          projectRoot: cfg.projectRoot,
+          projectDirs,
+        },
+        projectInstructions: instructions,
+        append: cfg.systemPromptAppend,
+      }),
+    };
+  }
+  return systemInputsCache;
+}
 // 运行时日期在 run 启动时固定一次（不逐 turn 取当前时间 → 尾部 meta 消息字节稳定）。
 const RUN_DATE = new Date().toISOString().slice(0, 10);
 
@@ -1092,24 +1154,45 @@ function compactionOptions(reason: string, route: ModelRoute, lastUsage?: Usage)
 
 // 执行一次压缩并重载活跃消息；未压缩/失败 → undefined（失败以观测事件留痕，不抛——
 // 调用方决定降级：阈值路径继续本 turn，溢出路径保留原错误）。
+// 压缩尝试结果三态：compacted（成功压缩并重载）/ noop（无可切/无可归纳，未发摘要请求，
+// 非 LLM 失败，不计入失败熔断）/ failed（摘要请求异常，计入失败熔断）。
+type CompactionAttemptOutcome = "compacted" | "noop" | "failed";
+
 async function compactAndReload(
   reason: string,
   route: ModelRoute,
   lastUsage?: Usage,
-): Promise<ChatMessage[] | undefined> {
+): Promise<{ outcome: CompactionAttemptOutcome; messages?: ChatMessage[] }> {
   try {
     await ensureRouteCredentialFresh(route);
     const result = await compactSession(spath, compactionOptions(reason, route, lastUsage));
-    if (!result.compacted) return undefined;
+    if (!result.compacted) return { outcome: "noop" };
     emit("compaction", {
       reason,
       tokensBefore: result.tokensBefore,
       firstKeptEntryId: result.firstKeptEntryId,
     });
-    return session.loadContext(spath);
+    const reloaded = session.loadContext(spath);
+    // project_context 压缩重注入：摘要重写后指令全文以尾部 meta-user 消息重新公告
+    //（<harness type="project_instructions"> 通道；system 段不受压缩影响，这里是
+    // 面向压缩后注意力的 belt-and-braces）。注入即落盘（append-only custom_message，
+    // 与 harness_reminder 同构）：resume / 下次压缩重建活序列后公告仍在 wire 历史；
+    // 同字节内容已在重建序列（保留段恰含上次公告）→ 跳过，不重复投喂。
+    const announcement = projectInstructionsAnnouncement(systemInputs().instructions);
+    if (
+      announcement !== null &&
+      !reloaded.some((m) => m.role === "user" && m.content === announcement.content)
+    ) {
+      session.appendCustomMessage(spath, {
+        customType: PROJECT_INSTRUCTIONS_CUSTOM_TYPE,
+        content: announcement.content,
+      });
+      reloaded.push(announcement);
+    }
+    return { outcome: "compacted", messages: reloaded };
   } catch (e) {
     emit("compaction_error", { reason, message: errorMessage(e) });
-    return undefined;
+    return { outcome: "failed" };
   }
 }
 
@@ -1139,7 +1222,6 @@ async function main(input?: string, quotes?: unknown): Promise<void> {
     parkedQueue.clearQueued();
     emit("queue", { items: pending.listQueued() });
   }
-  const doomGuard = new DoomLoopGuard();
   let loopOk = true;
   try {
     // 路由态恢复（M15-c）：同一会话续跑沿用上次选中模型（含降级后的模型）；缺失/坏数据
@@ -1189,8 +1271,12 @@ async function main(input?: string, quotes?: unknown): Promise<void> {
       messages.push(reminder);
       todoReminderKey = content;
     };
-    // 最后一次成功 turn 的用量（阈值估算的已计量前缀基；压缩后清空）。
+    // 最后一次成功 turn 的用量（阈值估算的已计量前缀基；压缩后清空；全零 usage 不作基线）。
     let lastTurnUsage: Usage | undefined;
+    // 压缩熔断守卫（run 级）：连续失败 / rapid-refill 双熔断，触发后本 run 停用压缩并
+    // emit compaction_disabled——thinking 是交互场景，压缩异常降级不杀会话（ZCode 抛错
+    // 终止 run 的语义在此收敛为降级；下一 run 从初始状态重置）。
+    const guard = initialCompactionGuardState();
     // 溢出恢复每 run 只用一次（M12：compact-and-retry 一次为限）。
     let overflowRecoveryAttempted = false;
     // turn 输入（P0b-2）：交互式入口经 routes.startTurn(text, quotes) 传入；CLI 单
@@ -1233,8 +1319,20 @@ async function main(input?: string, quotes?: unknown): Promise<void> {
     injectTodoReminder();
 
     // system prompt 每 run 装配一次（system-prompt/assemble waterfall → buildSystemPrompt）；
-    // 跨 turn 复用同一字符串，system 前缀恒字节稳定（§20 硬不变量）。
-    const systemPrompt = await assembleSystemPrompt(SYSTEM_SECTIONS);
+    // 跨 turn 复用同一字符串，system 前缀恒字节稳定（§20 硬不变量）。段级观测（轻量一行：
+    // 段名 + chars/4 估算；与 compaction 同口径）。
+    const { sections: promptSections } = systemInputs();
+    const systemPrompt = await assembleSystemPrompt(promptSections);
+    log(
+      "info",
+      "system-prompt sections: " +
+        promptSections
+          .map((section) => section.name + "~" + estimateTokens(section.text) + "t")
+          .join(" ") +
+        " total~" +
+        estimateTokens(systemPrompt) +
+        "t",
+    );
 
     // 工具装载态（M14-b）：initialTools = 本 run 首个请求的 tools 数组（缓存前缀，永不改变）；
     // 后续增删以 append-only delta 表达。pendingToolDelta 只在下一次请求体构造时消费一次
@@ -1334,11 +1432,22 @@ async function main(input?: string, quotes?: unknown): Promise<void> {
       emit("aborted", { turn, phase });
     };
 
-    // 数据驱动循环（M13-b）：不再有固定 6 turn 上限。停止条件：
+    // agent/turn-end 载荷（提醒通道观测输入；./reminders.js 消费）：本 turn 工具批投影
+    //（doom 签名观测；空数组 = 无工具 turn / 截断批前的合成路径见各自调用点）+ 活跃
+    // 消息序列 + 最近成功 usage（混合估算基线）+ 当前生效窗口（route 声明优先）。
+    const turnEndPayload = (calls: SignatureCall[]) => ({
+      turn,
+      calls,
+      messages,
+      usage: lastTurnUsage,
+      contextWindow: currentContextWindow(),
+    });
+    // 数据驱动循环（M13-b）：不再有固定轮数上限。停止条件：
     //   1) 无 tool_calls 且 steering/follow-up 队列已空（自然停止）；
     //   2) abort（每 run 一个 AbortSignal）；
-    //   3) doom-loop（连续相同工具批）；
-    //   4) 安全上限 cfg.maxTurns（缺省 200；0 = 不限）。
+    //   3) opt-in 安全上限 cfg.maxTurns（> 0 才启用；缺省 0 = 不限）。
+    // 收敛主约束是提醒流（./reminders.js 的 <harness> 预算/doom 尾部提醒，非阻塞）；
+    // doom 守卫为 warning 语义，不再 break（历史断路语义见 ./control.js 守卫注释）。
     let turn = 1;
     for (; ; turn++) {
       if (scope.aborted) {
@@ -1365,7 +1474,7 @@ async function main(input?: string, quotes?: unknown): Promise<void> {
         // 与自然停止同词汇：turn_end + hook 观察；turn>1 时本 turn 的 turn_start
         // 尚未发行（pre-step 先于开轮），turn_end 对不存在的轮头是幂等空操作。
         emit("turn_end", { turn });
-        await hooks.emit(HOOK_TURN_END, { turn });
+        await hooks.emit(HOOK_TURN_END, turnEndPayload([]));
         break;
       }
       messages = pre.messages;
@@ -1374,33 +1483,72 @@ async function main(input?: string, quotes?: unknown): Promise<void> {
         break;
       }
 
-      // 阈值压缩（M12）：工具批结果落盘后的下一 turn 请求前判定（本 run 至少有一次成功
-      // turn 的 usage 才判定——不把刚追加的用户输入在首次请求前就摘要掉）。压缩是
+      // 阈值压缩（M12+ 混合估算）：工具批结果落盘后的下一 turn 请求前判定。压缩是
       // sanctioned 前缀重写（摘要请求 cacheRetention:none，不污染正常 turn 的 prompt
       // cache）；小上下文不触发 → 正常 turn 的请求体逐字节不变（§20 缓存不变量）。
       // 阈值按当前 activeRoute 的 contextWindow 计算（缺省回落全局 CONTEXT_WINDOW）；
-      // reserve 夹到 window-1，避免阈值恒真。
-      const effectiveContextWindow = activeRoute.contextWindow ?? CONTEXT_WINDOW;
+      // reserve = max(cfg.reserveTokens（既有语义：预留输出/思考空间，作下限保护）,
+      // outputReserveTokens（ZCode preflight-v1：min(maxOutput||32K, max(21K, 8%×win)))）,
+      // 夹到 window-1 避免阈值恒真。
+      // 估算为混合口径（真实事故回归：bailian/deepseek wire 不回传 usage → 旧门控下
+      // 估算基线恒为 0，compaction 永不触发）：
+      //   - lastTurnUsage 有效（非全零，见 isUsableContextUsage）→ 已计量前缀基 + 尾部
+      //     chars/4 增量；
+      //   - 无效/缺失 → 全量 chars/4 估算——任何情况下检查都要能触发。
+      // stale usage（压缩/编辑之前）在 Steer 结构上不存在：lastTurnUsage 是 run 内存态、
+      // 压缩后清空（下方两处赋 undefined）；有效性判定聚焦零 usage。
+      const effectiveContextWindow = currentContextWindow();
       const effectiveReserve = Math.min(
-        parseIntCfg(cfg.reserveTokens, 16384, 0),
+        Math.max(
+          parseIntCfg(cfg.reserveTokens, 16384, 0),
+          outputReserveTokens(effectiveContextWindow),
+        ),
         effectiveContextWindow - 1,
       );
+      const baselineUsage = isUsableContextUsage(lastTurnUsage) ? lastTurnUsage : undefined;
       if (
         COMPACTION_ENABLED &&
-        lastTurnUsage !== undefined &&
+        !compactionDisabled(guard) &&
         shouldCompact(
-          estimateContextTokens(messages, lastTurnUsage),
+          estimateContextTokens(messages, baselineUsage),
           effectiveContextWindow,
           effectiveReserve,
         )
       ) {
-        const reloaded = await compactAndReload("threshold", activeRoute, lastTurnUsage);
-        if (reloaded !== undefined) {
-          messages = reloaded;
-          lastTurnUsage = undefined; // 旧 usage 计量的是压缩前前缀，不再作已计量基
-          // 保守 microcompact：压缩后仍贴近容量时清旧工具结果（append-only，通常 no-op）。
-          const cleared = microcompact(spath, { contextWindow: effectiveContextWindow });
-          if (cleared > 0) emit("microcompact", { cleared });
+        // rapid-refill 判定：上次压缩后不足 3 个工具轮又再触发 → 连续计数；达 3 次
+        // 熔断拦下（本 run 停用压缩 + 事件），不再继续压缩循环。
+        const refill = evaluateRapidRefill(guard);
+        if (refill.blocked) {
+          emit("compaction_disabled", {
+            reason: "rapid_refill",
+            consecutiveRapidRefills: refill.consecutive,
+          });
+        } else {
+          const attempt = await compactAndReload("threshold", activeRoute, lastTurnUsage);
+          if (attempt.outcome === "compacted" && attempt.messages !== undefined) {
+            recordCompactionSuccess(guard, refill.consecutive);
+            messages = attempt.messages;
+            lastTurnUsage = undefined; // 旧 usage 计量的是压缩前前缀，不再作已计量基
+            // 保守 microcompact：压缩后仍贴近 auto-compact 阈值时清旧工具结果
+            //（append-only，通常 no-op）；触发门 = min(0.9×阈值, 阈值−2K)，恒低于
+            // 摘要重写线（ZCode buildDefaultMicrocompactThreshold 映射）。
+            const cleared = microcompact(spath, {
+              contextWindow: effectiveContextWindow,
+              maxContextTokens: microcompactThresholdTokens(
+                autoCompactThresholdTokens(effectiveContextWindow, effectiveReserve),
+              ),
+            });
+            if (cleared > 0) emit("microcompact", { cleared });
+          } else if (attempt.outcome === "failed") {
+            // 只有 LLM 层失败计入连续失败熔断；noop（无可切）不是失败。
+            recordCompactionFailure(guard);
+            if (compactionDisabled(guard)) {
+              emit("compaction_disabled", {
+                reason: "consecutive_failures",
+                consecutiveFailures: guard.consecutiveFailures,
+              });
+            }
+          }
         }
       }
       if (scope.aborted) {
@@ -1468,18 +1616,27 @@ async function main(input?: string, quotes?: unknown): Promise<void> {
             break;
           }
           // 溢出恢复（一次为限）：compact-and-retry。压缩失败/二次溢出 → 原错误路径。
-          if (!COMPACTION_ENABLED || overflowRecoveryAttempted || !isContextOverflowError(e)) throw e;
+          // 熔断已停用时不再尝试压缩（原错误照常上抛——熔断语义不豁免溢出恢复）。
+          if (
+            !COMPACTION_ENABLED ||
+            overflowRecoveryAttempted ||
+            compactionDisabled(guard) ||
+            !isContextOverflowError(e)
+          )
+            throw e;
           overflowRecoveryAttempted = true;
-          const reloaded = await compactAndReload("overflow", activeRoute, lastTurnUsage);
-          if (reloaded === undefined) throw e;
+          const attempt = await compactAndReload("overflow", activeRoute, lastTurnUsage);
+          if (attempt.outcome !== "compacted" || attempt.messages === undefined) throw e;
           if (scope.aborted) {
             usage.discardTurn();
             turnOk = false;
             emitAborted(turn, "overflow_recovery");
             break;
           }
-          messages = reloaded;
+          messages = attempt.messages;
           lastTurnUsage = undefined;
+          // 溢出恢复成功同样清失败计数（不参与 rapid-refill 判定）。
+          recordCompactionSuccess(guard, 0);
           // 活序列已从盘重建（旧 in-memory reminder 不在其中）→ 重新尾部注入。
           injectTodoReminder();
           usage.discardTurn(); // 失败尝试的半截用量不计入 turn
@@ -1511,9 +1668,8 @@ async function main(input?: string, quotes?: unknown): Promise<void> {
         lastTurnUsage = recordUsage(turn, usage);
 
         if (toolCalls.length === 0) {
-          doomGuard.reset(); // 无工具 turn 打断「连续相同批」计数
           emit("turn_end", { turn });
-          await hooks.emit(HOOK_TURN_END, { turn });
+          await hooks.emit(HOOK_TURN_END, turnEndPayload([])); // 空批 → doom 守卫自复位
           // turn-stopping（serial，M3-b1）：{continue:true}（steer）→ 继续下一 turn；
           // undefined/无表态 → 数据驱动停止（既有行为）。
           const stop = await hooks.serial<TurnStoppingEvent, TurnStoppingDecision | undefined>(
@@ -1565,19 +1721,17 @@ async function main(input?: string, quotes?: unknown): Promise<void> {
           const truncatedMsg: ChatMessage = { role: "user", content: truncatedResults };
           session.appendMessage(spath, truncatedMsg);
           messages.push(truncatedMsg);
+          // 合成失败批同样是完整工具批：计入 rapid-refill 的工具轮计数。
+          recordToolTurn(guard);
           emit("turn_end", { turn });
-          await hooks.emit(HOOK_TURN_END, { turn });
+          await hooks.emit(HOOK_TURN_END, turnEndPayload(truncatedCalls));
           if (scope.aborted) {
             turnOk = false;
             emitAborted(turn, "truncated_batch");
             break;
           }
+          // doom 观测/提醒已由 turn-end 钩子（./reminders.js，warning 语义）完成：不再断路。
           // 合成批也是完整工具批（tool_use ↔ tool_result 已配对）：可安全 drain steering。
-          const doom = doomGuard.observe(truncatedCalls);
-          if (doom.doom) {
-            emit("doom_loop", { signature: doom.signature, streak: doom.streak });
-            break;
-          }
           drainSteering();
           continue;
         }
@@ -1641,8 +1795,11 @@ async function main(input?: string, quotes?: unknown): Promise<void> {
         const toolMsg: ChatMessage = { role: "user", content: toolResults };
         session.appendMessage(spath, toolMsg);
         messages.push(toolMsg);
+        // 完整工具批落盘：计入 rapid-refill 的工具轮计数（压缩后不足 3 个工具轮又
+        // 再触发压缩 → 连续 refill，达 3 次熔断，见守卫声明处）。
+        recordToolTurn(guard);
         emit("turn_end", { turn });
-        await hooks.emit(HOOK_TURN_END, { turn });
+        await hooks.emit(HOOK_TURN_END, turnEndPayload(calls));
         // 取消：本批（可能含合成的 aborted 结果）已落盘 → tool_use ↔ tool_result 配对完整，
         // 已持久化前缀零改写；直接优雅收尾。
         if (scope.aborted) {
@@ -1650,13 +1807,9 @@ async function main(input?: string, quotes?: unknown): Promise<void> {
           emitAborted(turn, "tool_batch");
           break;
         }
-        // doom-loop（M13-b）：第 N 次相同批**执行完**（结果已落盘）才停——保证配对完整、
-        // 已缓存前缀不动；模型已陷入重复调用，再请一次也无意义。
-        const doom = doomGuard.observe(calls);
-        if (doom.doom) {
-          emit("doom_loop", { signature: doom.signature, streak: doom.streak });
-          break;
-        }
+        // doom 观测（提醒语义）：连续同签名调用在 turn-end 观测点由 ./reminders.js 计数，
+        // 达阈值发 doom_loop（warning，每情节恰一次）并在下一 pre-step 注入
+        // <harness type="doom"> 提醒；循环不再因 doom 断路，收敛靠提醒流 + opt-in maxTurns。
         // 完整工具批 → 下一次模型请求前 drain steering（中途改道的唯一插入点，永远在尾部）。
         drainSteering();
       } catch (e) {

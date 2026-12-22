@@ -13,6 +13,7 @@
 #include <QJsonParseError>
 #include <QMetaObject>
 #include <QStringList>
+#include <QSysInfo>
 #include <QUuid>
 #include <QVariantMap>
 #include <QtConcurrent>
@@ -65,6 +66,85 @@ QVariant payloadToVariant(const std::string &payload) {
     const QJsonDocument doc = QJsonDocument::fromJson(
         QByteArray::fromRawData(payload.data(), static_cast<qsizetype>(payload.size())));
     return doc.isObject() ? doc.object().toVariantMap() : QVariant{};
+}
+
+// 系统提示环境段（专业化改造 commit 3/3）：前导 '~' 展开（registry cwd 落盘可能是
+// ~/.steer/__chat__ 简写；Workspaces::expandPath 同语义）。非 ~/ 形式原样返回。
+QString ExpandTildePath(const QString &path) {
+    if (path.isEmpty() || !path.startsWith(u'~')) return QDir::cleanPath(path);
+    const QString home = qEnvironmentVariable("HOME");
+    if (home.isEmpty()) return path;
+    if (path.length() == 1) return QDir::cleanPath(home);
+    if (path.at(1) == u'/') return QDir::cleanPath(home + path.mid(1));
+    return path;
+}
+
+// 项目元数据（cfg projectRoot/projectDirs 数据源）：registry.json 的非 archived 容器按
+// 落盘序取首个 cwd 匹配者 → projects.json membership 求归属项目 → roots 全量清单。
+// 缺状态根/文件缺失/聊天容器（无 membership）/项目已软删/容器 cwd 不匹配 → 空 root =
+// 无项目信息（cfg 键不注入，业务 environment 段相应行省略；JS 侧缺省零行为变化）。
+struct ProjectMeta {
+    QString root;
+    QStringList dirs;
+};
+
+ProjectMeta ResolveProjectMeta(const QString &workspaceRoot) {
+    const QString stateRoot = steer::host::stateRoot();
+    if (stateRoot.isEmpty()) return {};
+    const QJsonObject projects = [] {
+        QFile f(QDir(steer::host::stateRoot()).filePath(QStringLiteral("projects.json")));
+        if (!f.open(QIODevice::ReadOnly)) return QJsonObject{};
+        return QJsonDocument::fromJson(f.readAll()).object();
+    }();
+    const QJsonObject registry = [] {
+        QFile f(QDir(steer::host::stateRoot()).filePath(QStringLiteral("registry.json")));
+        if (!f.open(QIODevice::ReadOnly)) return QJsonObject{};
+        return QJsonDocument::fromJson(f.readAll()).object();
+    }();
+    const QString ws = ExpandTildePath(workspaceRoot);
+    const QJsonObject membership = projects.value(QStringLiteral("membership")).toObject();
+    QString projectId;
+    const QJsonArray containers = registry.value(QStringLiteral("containers")).toArray();
+    for (const auto &cv : containers) {
+        const QJsonObject c = cv.toObject();
+        if (c.value(QStringLiteral("archived")).toBool()) continue;
+        if (ExpandTildePath(c.value(QStringLiteral("cwd")).toString()) != ws) continue;
+        projectId = membership.value(c.value(QStringLiteral("id")).toString()).toString();
+        break;
+    }
+    if (projectId.isEmpty()) return {};
+    for (const auto &pv : projects.value(QStringLiteral("projects")).toArray()) {
+        const QJsonObject p = pv.toObject();
+        if (p.value(QStringLiteral("id")).toString() != projectId) continue;
+        if (p.value(QStringLiteral("deleted")).toBool()) return {};
+        QStringList roots;
+        QString primary;
+        const QJsonArray rootObjs = p.value(QStringLiteral("roots")).toArray();
+        for (const auto &rv : rootObjs) {
+            const QString path =
+                ExpandTildePath(rv.toObject().value(QStringLiteral("path")).toString());
+            if (path.isEmpty()) continue;
+            roots.append(path);
+            if (rv.toObject().value(QStringLiteral("primary")).toBool() || primary.isEmpty())
+                primary = path;
+        }
+        // 旧单根文件（只有 path 字段，Zu 同源）：读侧兼容投影成单根 primary。
+        if (roots.isEmpty()) {
+            const QString legacy = ExpandTildePath(p.value(QStringLiteral("path")).toString());
+            if (!legacy.isEmpty()) {
+                roots.append(legacy);
+                primary = legacy;
+            }
+        }
+        if (primary.isEmpty()) return {};
+        ProjectMeta meta;
+        meta.root = primary;
+        for (const QString &path : roots) {
+            if (path != primary && !meta.dirs.contains(path)) meta.dirs.append(path);
+        }
+        return meta;
+    }
+    return {};
 }
 
 // queue 面板：{"items":[{id,lane,text,mode,quotes},...]} → QVariantList
@@ -380,6 +460,22 @@ void ThinkingLink::startSession(SessionSlot *slotPtr) {
     // 推理力度（fix6）：新会话带初值（缺省 off = 不注入 thinking，零行为变化）；
     // 已存活会话运行期走 set_effort 命令即时生效。
     config["reasoningEffort"] = m_effort.toStdString();
+    // 系统提示环境段（专业化改造 commit 3/3）：platform / shell / 项目元数据。运行引擎
+    //（QuickJS capabilities）无平台/宿主原语，按最小侵入走 config 通道由宿主下发；
+    // 空值业务侧整行省略（cfg 可选字段，缺省零行为变化）。shell 读进程环境 SHELL（
+    // Windows 无此变量 → 行省略）；项目元数据从 stateRoot 的 registry/projects.json
+    // 解析（容器 cwd → membership → 项目 roots），解析不到（聊天容器/缺文件）不注入。
+    config["platform"] =
+        (QSysInfo::productType() + QLatin1Char('-') + QSysInfo::currentCpuArchitecture())
+            .toStdString();
+    const QString shellEnv = qEnvironmentVariable("SHELL");
+    if (!shellEnv.isEmpty()) config["shell"] = shellEnv.toStdString();
+    const ProjectMeta projectMeta = ResolveProjectMeta(slot.workspaceRoot);
+    if (!projectMeta.root.isEmpty()) {
+        config["projectRoot"] = projectMeta.root.toStdString();
+        if (!projectMeta.dirs.isEmpty())
+            config["projectDirs"] = projectMeta.dirs.join(QLatin1Char(',')).toStdString();
+    }
     // 审批模式（P3a，方案 §3.3）：STEER_THINKING_APPROVAL=ask 启用交互审批（业务
     // ApprovalGate 发 control_request 经 event 信号外发，approve 命令回流决策）；
     // 缺省 sandbox 围栏内自动放行（默认模式零行为变化）。open() 冻结契约签名不变。
