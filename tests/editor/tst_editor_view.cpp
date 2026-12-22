@@ -57,6 +57,18 @@ void sendKey(quickmirror::view::EditorView &view, int key, Qt::KeyboardModifiers
     QCoreApplication::sendEvent(&view, &release);
 }
 
+// 平台原生导航组合的 Qt 修饰位（issues-1222 #2 §3.5）。macOS 对换事实
+// （src/backend/terminal/input_test.cpp qtPhysicalCtrl 同源）：物理 ⌘ 报
+// ControlModifier、物理 ⌃ 报 MetaModifier、⌥ 报 AltModifier；其余平台 Ctrl 即
+// ControlModifier。词跳：mac ⌥←/→、其他平台 Ctrl+←/→。
+#if defined(Q_OS_MACOS)
+constexpr Qt::KeyboardModifiers kWordJumpMod = Qt::AltModifier;
+constexpr Qt::KeyboardModifiers kPhysicalCmdMod = Qt::ControlModifier;
+constexpr Qt::KeyboardModifiers kPhysicalCtrlMod = Qt::MetaModifier;
+#else
+constexpr Qt::KeyboardModifiers kWordJumpMod = Qt::ControlModifier;
+#endif
+
 struct SignalCounts {
     int text = 0;
     int cursor = 0;
@@ -875,6 +887,277 @@ EditorInput {
         mc.undo();
         check(mc.text() == QStringLiteral("aaa\nbbb\nccc\nddd"), "multi-cursor: undo 撤销全部插入");
         check(countDecorationKind(mc, "cursor") == 2, "multi-cursor: undo 后额外光标仍存在");
+    }
+
+    // ==================== 编辑键道：词跳/行首尾/文档首尾（⇧ 扩选）+ macOS emacs ⌃A/⌃E ====================
+    // issues-1222 #2 §3.5。合成按键按 Qt 实际报告的修饰位构造（见 kWordJumpMod 注）。
+    {
+        EditorView kv;
+        configurePlainView(kv);
+        kv.setFocus(true);
+        const auto cursorIs = [&kv](int pos) { return kv.cursorPosition() == pos; };
+        const auto selectionIs = [&kv](int from, int to) {
+            return kv.selectionStart() == from && kv.selectionEnd() == to;
+        };
+        const QString wordDoc = QStringLiteral("foo bar  baz\n qux");
+        const int wordDocEnd = static_cast<int>(wordDoc.size());
+        kv.setText(wordDoc);
+
+        // (1) 词跳（CM6 moveByGroup/byGroup 口径）：三分类——空白（含换行）/ 词（isWordChar：
+        // 字母/数字/_/$）/ 其他；至少移一个字素簇，类别变即停；越过前导空白后改采下一类别。
+        // ←：从文档末落前一词起始；行首再 ← 越过换行与前导空白后改采 baz 词组一并越过
+        //（换行属 Space，无「停上一行行尾」停点）；文档首夹取。
+        kv.setCursorPosition(wordDocEnd);
+        sendKey(kv, Qt::Key_Left, kWordJumpMod, QString());
+        check(cursorIs(14), "group-left: 落到前一词起始（qux）");
+        sendKey(kv, Qt::Key_Left, kWordJumpMod, QString());
+        check(cursorIs(9), "group-left: 行首越过换行与前导空白后改采 baz 词组一并越过");
+        sendKey(kv, Qt::Key_Left, kWordJumpMod, QString());
+        check(cursorIs(4), "group-left: 越过空白落 bar 词首");
+        sendKey(kv, Qt::Key_Left, kWordJumpMod, QString());
+        check(cursorIs(0), "group-left: 落 foo 词首（文档首）");
+        sendKey(kv, Qt::Key_Left, kWordJumpMod, QString());
+        check(cursorIs(0), "group-left: 文档首夹取");
+
+        // →：落当前词尾；词中 → 停在行尾（换行是 Space，与词不同组）；行尾再 → 越过
+        // 换行与前导空白、改采 qux 词组落文档末；文档末夹取。
+        kv.setCursorPosition(0);
+        sendKey(kv, Qt::Key_Right, kWordJumpMod, QString());
+        check(cursorIs(3), "group-right: 落到当前词尾（foo）");
+        sendKey(kv, Qt::Key_Right, kWordJumpMod, QString());
+        check(cursorIs(7), "group-right: 越过空白落下一词尾（bar）");
+        sendKey(kv, Qt::Key_Right, kWordJumpMod, QString());
+        check(cursorIs(12), "group-right: 词中停在行尾（换行属 Space 组）");
+        sendKey(kv, Qt::Key_Right, kWordJumpMod, QString());
+        check(cursorIs(wordDocEnd), "group-right: 行尾再 → 越过换行与前导空白落文档末");
+        sendKey(kv, Qt::Key_Right, kWordJumpMod, QString());
+        check(cursorIs(wordDocEnd), "group-right: 文档末夹取");
+        check(kv.text() == wordDoc, "word-jump: 导航不改文本");
+
+        // 标点独立成组（Other）：词与紧邻标点不同组，各自成停点；连续标点作一组。
+        kv.setText(QStringLiteral("foo.bar"));
+        kv.setCursorPosition(7);
+        sendKey(kv, Qt::Key_Left, kWordJumpMod, QString());
+        check(cursorIs(4), "group-left: 标点前词首（bar）");
+        sendKey(kv, Qt::Key_Left, kWordJumpMod, QString());
+        check(cursorIs(3), "group-left: 标点独立成组（. 自成 Other 组）");
+        sendKey(kv, Qt::Key_Left, kWordJumpMod, QString());
+        check(cursorIs(0), "group-left: 标点后落 foo 词首");
+        kv.setCursorPosition(0);
+        sendKey(kv, Qt::Key_Right, kWordJumpMod, QString());
+        sendKey(kv, Qt::Key_Right, kWordJumpMod, QString());
+        check(cursorIs(4), "group-right: 词尾 → 越过标点组停其后");
+        sendKey(kv, Qt::Key_Right, kWordJumpMod, QString());
+        check(cursorIs(7), "group-right: 再越过 bar 落词尾");
+        kv.setText(QStringLiteral("a==b"));
+        kv.setCursorPosition(3);
+        sendKey(kv, Qt::Key_Left, kWordJumpMod, QString());
+        check(cursorIs(1), "group-left: 连续标点作一个 Other 组");
+        sendKey(kv, Qt::Key_Left, kWordJumpMod, QString());
+        check(cursorIs(0), "group-left: 越过 a 落文档首");
+
+        // 越过前导空白后改采下一类别：空白与其后的词/标点一并越过。
+        kv.setText(QStringLiteral("foo bar"));
+        kv.setCursorPosition(4);
+        sendKey(kv, Qt::Key_Left, kWordJumpMod, QString());
+        check(cursorIs(0), "group-left: 越空白后改采 Word 组 foo 一并越过");
+        kv.setCursorPosition(3);
+        sendKey(kv, Qt::Key_Right, kWordJumpMod, QString());
+        check(cursorIs(7), "group-right: 越空白后改采 Word 组 bar 一并越过");
+        // foo == bar：f0 o1 o2 ' '3 = 4 = 5 ' '6 b7 a8 r9（长 10）
+        kv.setText(QStringLiteral("foo == bar"));
+        kv.setCursorPosition(10);
+        sendKey(kv, Qt::Key_Left, kWordJumpMod, QString());
+        check(cursorIs(7), "group-left: 混合：落 bar 词首");
+        sendKey(kv, Qt::Key_Left, kWordJumpMod, QString());
+        check(cursorIs(4), "group-left: 混合：越空白后改采 == 标点组一并越过");
+        sendKey(kv, Qt::Key_Left, kWordJumpMod, QString());
+        check(cursorIs(0), "group-left: 混合：越空白落 foo 词首");
+        kv.setCursorPosition(0);
+        sendKey(kv, Qt::Key_Right, kWordJumpMod, QString());
+        sendKey(kv, Qt::Key_Right, kWordJumpMod, QString());
+        check(cursorIs(6), "group-right: 混合：越空白与 == 标点组停其后");
+        sendKey(kv, Qt::Key_Right, kWordJumpMod, QString());
+        check(cursorIs(10), "group-right: 混合：越空白落 bar 词尾");
+
+        // 跨行：换行归 Space。行首 ← 越过换行与上一行词组落其起始；行尾 → 越过换行与
+        // 下一行前导空白、再越过首组落其末尾；空行/文档末尾换行同样当作 Space 越过。
+        const QString twoLines = QStringLiteral("foo bar\n  baz");  // 行 1 = 0..7，\n 在 7
+        kv.setText(twoLines);
+        kv.setCursorPosition(8);
+        sendKey(kv, Qt::Key_Left, kWordJumpMod, QString());
+        check(cursorIs(4), "group-left: 行首越过换行与 rab 落 bar 起始");
+        kv.setCursorPosition(10);
+        sendKey(kv, Qt::Key_Left, kWordJumpMod, QString());
+        check(cursorIs(4), "group-left: 行首前导空白与换行同属 Space 一并越过");
+        kv.setCursorPosition(5);
+        sendKey(kv, Qt::Key_Right, kWordJumpMod, QString());
+        check(cursorIs(7), "group-right: 词中停在行尾");
+        kv.setCursorPosition(7);
+        sendKey(kv, Qt::Key_Right, kWordJumpMod, QString());
+        check(cursorIs(13), "group-right: 行尾越过换行与两格空白、越过 baz 落文档末");
+        kv.setText(QStringLiteral("ab\n"));
+        kv.setCursorPosition(2);
+        sendKey(kv, Qt::Key_Right, kWordJumpMod, QString());
+        check(cursorIs(3), "group-right: 文档末尾换行可越过落末尾空行");
+        sendKey(kv, Qt::Key_Right, kWordJumpMod, QString());
+        check(cursorIs(3), "group-right: 末尾空行再 → 夹取");
+        sendKey(kv, Qt::Key_Left, kWordJumpMod, QString());
+        check(cursorIs(0), "group-left: 末尾空行 ← 越过换行与 ab 落文档首");
+        kv.setText(QStringLiteral("a\n\nb"));
+        kv.setCursorPosition(1);
+        sendKey(kv, Qt::Key_Right, kWordJumpMod, QString());
+        check(cursorIs(4), "group-right: 连续两个换行（含空行）一并越过落文档末");
+        kv.setCursorPosition(3);
+        sendKey(kv, Qt::Key_Left, kWordJumpMod, QString());
+        check(cursorIs(0), "group-left: 空行后 ← 越过两个换行与 a 落文档首");
+
+        // 字素安全：组合附标 / 代理对不拆开（按簇判类）；CJK 表意文字连续作一词。
+        // a + U+0301, b, c, ' ', x
+        const QString decomposed = QString::fromUtf8(
+            "a\xCC\x81"
+            "bc x");
+        kv.setText(decomposed);
+        kv.setCursorPosition(0);
+        sendKey(kv, Qt::Key_Right, kWordJumpMod, QString());
+        check(cursorIs(4), "group-right: 组合附标字素簇不拆开（a+U+0301 与词整体越过）");
+        // x, ' ', U+20000（表意文字，UTF-16 代理对）
+        const QString astral = QString::fromUtf8("x \xF0\xA0\x80\x80");
+        kv.setText(astral);
+        kv.setCursorPosition(static_cast<int>(astral.size()));
+        sendKey(kv, Qt::Key_Left, kWordJumpMod, QString());
+        check(cursorIs(2), "group-left: 代理对字素按码点判类（U+20000 整体作一词，落其词首）");
+        const QString cjk = QStringLiteral("这是一段 文本");
+        kv.setText(cjk);
+        kv.setCursorPosition(static_cast<int>(cjk.size()));
+        sendKey(kv, Qt::Key_Left, kWordJumpMod, QString());
+        check(cursorIs(5), "group-left: CJK 连续表意文字作一词");
+
+        // (2) ⇧ + 词跳扩选（anchor 不动，head 落词界）；有选区时无 ⇧ 词跳从 head
+        // 起算并丢弃 anchor（同 Left/Right 口径）。
+        kv.setText(wordDoc);
+        kv.setCursorPosition(0);
+        sendKey(kv, Qt::Key_Right, kWordJumpMod | Qt::ShiftModifier, QString());
+        check(selectionIs(0, 3) && cursorIs(3), "shift+word-right: 扩选到词尾");
+        kv.setCursorPosition(4);
+        sendKey(kv, Qt::Key_Left, kWordJumpMod | Qt::ShiftModifier, QString());
+        check(selectionIs(0, 4) && cursorIs(0), "shift+word-left: 反向扩选到词首");
+        sendKey(kv, Qt::Key_Right, kWordJumpMod, QString());
+        check(selectionIs(3, 3) && cursorIs(3), "word-right（有选区）: 从 head 起算并丢弃 anchor");
+
+        // 文档首尾（Ctrl+Home/End：mac 上即 ⌘↖/⌘↘，走 StandardKey）与 ⇧ 扩选。
+        const QString lineDoc = QStringLiteral("foo bar\nbaz");
+        const int lineDocEnd = static_cast<int>(lineDoc.size());
+        kv.setText(lineDoc);
+        kv.setCursorPosition(9);
+        sendKey(kv, Qt::Key_Home, Qt::ControlModifier, QString());
+        check(cursorIs(0), "ctrl-home: 文档首");
+        sendKey(kv, Qt::Key_End, Qt::ControlModifier | Qt::ShiftModifier, QString());
+        check(selectionIs(0, lineDocEnd) && cursorIs(lineDocEnd), "shift+ctrl-end: 扩选到文档末");
+        kv.setCursorPosition(5);
+        sendKey(kv, Qt::Key_End, Qt::NoModifier, QString());
+        check(cursorIs(7), "end: 行尾");
+        sendKey(kv, Qt::Key_Home, Qt::ShiftModifier, QString());
+        check(selectionIs(0, 7) && cursorIs(0), "shift+home: 扩选到行首");
+
+        // 多光标：无 ⇧ 时逐光标收拢（丢弃各 range 的 anchor）并各自跳词；⇧ 扩选
+        // 只动主光标并收拢其余（同 Left/Right 既有口径）。
+        kv.setText(QStringLiteral("aaa bbb\nccc ddd"));
+        kv.setCursorPosition(7);
+        kv.addCursorAt(15);
+        check(kv.cursorCount() == 2, "multi-cursor: 两光标就位");
+        sendKey(kv, Qt::Key_Left, kWordJumpMod, QString());
+        const QVariantList movedCursors = kv.cursorPositions();
+        check(kv.cursorCount() == 2 && movedCursors.size() == 2 &&
+                  movedCursors.at(0).toInt() == 4 && movedCursors.at(1).toInt() == 12,
+              "multi-cursor: 词跳逐光标移动");
+        // addCursorAt 不夺主：主光标仍是原 7→4 那个，⇧ 词跳以它为锚扩选并收拢其余。
+        sendKey(kv, Qt::Key_Left, kWordJumpMod | Qt::ShiftModifier, QString());
+        check(kv.cursorCount() == 1 && selectionIs(0, 4) && cursorIs(0),
+              "multi-cursor: ⇧ 扩选只动主光标并收拢其余");
+        // 文档首尾（CM6 cursorDocStart/End：setSel 单 range）：多光标无 ⇧ 收成单光标；
+        // ⇧ 变体（selectDocStart/End：{anchor: main.anchor, head}）以主光标 anchor 单 range
+        // 扩选并收拢其余。
+        kv.setText(lineDoc);
+        kv.setCursorPosition(9);
+        kv.addCursorAt(4);
+        sendKey(kv, Qt::Key_Home, Qt::ControlModifier, QString());
+        check(kv.cursorCount() == 1 && cursorIs(0), "multi-cursor: 文档首收成单 range");
+        kv.setCursorPosition(3);
+        kv.addCursorAt(9);
+        sendKey(kv, Qt::Key_End, Qt::ControlModifier, QString());
+        check(kv.cursorCount() == 1 && cursorIs(lineDocEnd), "multi-cursor: 文档末收成单 range");
+        kv.setCursorPosition(3);
+        kv.addCursorAt(9);
+        sendKey(kv, Qt::Key_Home, Qt::ControlModifier | Qt::ShiftModifier, QString());
+        check(kv.cursorCount() == 1 && selectionIs(0, 3) && cursorIs(0),
+              "multi-cursor: ⇧ 文档首以 main.anchor 单 range 扩选");
+        kv.setCursorPosition(3);
+        kv.addCursorAt(9);
+        sendKey(kv, Qt::Key_End, Qt::ControlModifier | Qt::ShiftModifier, QString());
+        check(kv.cursorCount() == 1 && selectionIs(3, lineDocEnd) && cursorIs(lineDocEnd),
+              "multi-cursor: ⇧ 文档末以 main.anchor 单 range 扩选");
+
+        // (6) 既有 ⇧→ 字素扩选（回归锁）
+        kv.setText(QStringLiteral("abc"));
+        kv.setCursorPosition(0);
+        sendKey(kv, Qt::Key_Right, Qt::ShiftModifier, QString());
+        check(selectionIs(0, 1) && cursorIs(1), "shift-right: 单字素扩选（回归锁）");
+        // (7) Ctrl+A 仍全选（mac 上即物理 ⌘A，证明 ⌃A 未抢走全选）
+        sendKey(kv, Qt::Key_A, Qt::ControlModifier, QString());
+        check(selectionIs(0, 3), "ctrl-a: 仍全选（回归锁）");
+
+        // readOnly 下导航仍允许（同 Home/End 既有口径）
+        kv.setReadOnly(true);
+        kv.setText(QStringLiteral("aaa bbb\nccc ddd"));
+        kv.setCursorPosition(15);
+        sendKey(kv, Qt::Key_Left, kWordJumpMod, QString());
+        check(cursorIs(12), "readOnly: 词跳仍可用");
+        sendKey(kv, Qt::Key_Home, Qt::ControlModifier, QString());
+        check(cursorIs(0), "readOnly: 文档首仍可用");
+        kv.setReadOnly(false);
+
+#if defined(Q_OS_MACOS)
+        // (3) ⌘←/→ 行首尾 + ⇧ 扩选（macOS 惯例；Qt 把 MoveToPreviousWord 绑到
+        // ⌘←，须由显式分支抢先）。
+        kv.setText(lineDoc);
+        kv.setCursorPosition(5);
+        sendKey(kv, Qt::Key_Left, kPhysicalCmdMod, QString());
+        check(cursorIs(0), "cmd-left: 行首");
+        sendKey(kv, Qt::Key_Right, kPhysicalCmdMod | Qt::ShiftModifier, QString());
+        check(selectionIs(0, 7) && cursorIs(7), "shift+cmd-right: 扩选到行尾");
+        kv.setCursorPosition(9);
+        sendKey(kv, Qt::Key_Right, kPhysicalCmdMod, QString());
+        check(cursorIs(lineDocEnd), "cmd-right: 末行行尾");
+        // (4) ⌘↑/↓ 文档首尾 + ⇧ 扩选
+        kv.setCursorPosition(9);
+        sendKey(kv, Qt::Key_Up, kPhysicalCmdMod, QString());
+        check(cursorIs(0), "cmd-up: 文档首");
+        sendKey(kv, Qt::Key_Down, kPhysicalCmdMod | Qt::ShiftModifier, QString());
+        check(selectionIs(0, lineDocEnd) && cursorIs(lineDocEnd), "shift+cmd-down: 扩选到文档末");
+        // 多光标：⌘↑/⌘↓ 无 ⇧ 收成单 range（cursorDocStart/End）；⇧ 以 main.anchor 扩选。
+        kv.setCursorPosition(3);
+        kv.addCursorAt(9);
+        sendKey(kv, Qt::Key_Up, kPhysicalCmdMod, QString());
+        check(kv.cursorCount() == 1 && cursorIs(0), "multi-cursor: cmd-up 文档首收成单 range");
+        kv.setCursorPosition(3);
+        kv.addCursorAt(9);
+        sendKey(kv, Qt::Key_Down, kPhysicalCmdMod | Qt::ShiftModifier, QString());
+        check(kv.cursorCount() == 1 && selectionIs(3, lineDocEnd) && cursorIs(lineDocEnd),
+              "multi-cursor: ⇧ cmd-down 以 main.anchor 单 range 扩选");
+        // (5) ⌃A/⌃E emacs 行首尾 + ⇧ 扩选（物理 ⌃ 报 MetaModifier）
+        kv.setCursorPosition(9);
+        sendKey(kv, Qt::Key_A, kPhysicalCtrlMod, QString());
+        check(cursorIs(8), "ctrl-a(mac): 行首");
+        sendKey(kv, Qt::Key_E, kPhysicalCtrlMod | Qt::ShiftModifier, QString());
+        check(selectionIs(8, lineDocEnd) && cursorIs(lineDocEnd), "shift+ctrl-e(mac): 扩选到行尾");
+        kv.setCursorPosition(5);
+        sendKey(kv, Qt::Key_E, kPhysicalCtrlMod, QString());
+        check(cursorIs(7), "ctrl-e(mac): 行尾");
+        sendKey(kv, Qt::Key_A, kPhysicalCtrlMod, QString());
+        check(cursorIs(0), "ctrl-a(mac): 首行行首");
+        check(kv.text() == lineDoc, "mac 键道: 导航不改文本");
+#endif
     }
 
     // ---- DisplayMap 局部测量失效 ----

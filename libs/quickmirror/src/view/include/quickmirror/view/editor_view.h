@@ -754,6 +754,39 @@ private:
     // 字素簇边界（QTextBoundaryFinder；行间换行本身是独立边界）。
     [[nodiscard]] int previousGraphemePosition(int pos) const;
     [[nodiscard]] int nextGraphemePosition(int pos) const;
+    // ---- 导航键道（issues-1222 #2 §3.5）----
+    // 导航目标类别及其 CM6 行为出处（键位为本应用按平台惯例自选）：
+    //   词组     cursorGroupLeft/Right（moveByGroup → byGroup）
+    //   行首尾   cursorLineBoundaryBackward/Forward（moveByLineBoundary）与 cursorLineStart/End
+    //            （⌃A/⌃E：moveToLineBoundary(range, forward, includeWrap=false)，逻辑行首尾）
+    //   文档首尾 cursorDocStart/End（setSel 单 range）
+    enum class NavigationTarget {
+        WordBackward,
+        WordForward,
+        LineStart,
+        LineEnd,
+        DocumentStart,
+        DocumentEnd,
+    };
+    // 以 pos 为起点的目标位置（文档首尾夹取）。
+    [[nodiscard]] int navigationTarget(NavigationTarget target, int pos) const;
+    // 词跳：移植自 CM6 cursorGroupLeft/Right → moveByGroup → byGroup：沿方向逐字素簇移动，
+    // 至少移一个；三分类（空白含换行 / 词 / 其他，见 charGroupOf）同类别才继续，首类别为
+    // 空白时改采下一类别；跨行把换行符当作一个空白喂入（无行首/行尾独立停点）；文档首尾
+    // 夹取。← 落组起始、→ 落组末尾。
+    [[nodiscard]] int groupBoundary(int pos, bool forward) const;
+    // 导航统一落点：无 ⇧ 时 CM6 moveSel 逐 range（文档首尾 cursorDocStart/End 为单 range，
+    // 收成单光标）；⇧ 扩选沿用 moveCursor(target, true) 只扩主 range 并收拢其余（CM6 extendSel
+    // 逐 range，既有简化）。行首尾的 moveByLineBoundary 视觉行边界 + smart-home 未移植（既有
+    // 简化）。两处简化的后续见 .pi/artifacts/issues-1223.md issue_3。
+    void navigate(NavigationTarget target, bool keepAnchor);
+#if defined(Q_OS_MACOS)
+    // macOS 原生导航组合：⌥←/→ cursorGroupLeft/Right、⌘←/→ cursorLineBoundaryLeft/Right、
+    // ⌘↑/↓ cursorDocStart/End、⌃A/⌃E cursorLineStart/End（逻辑行首尾），均可附 ⇧ 扩选
+    //（行为出处与已知简化详见 editor_view.cpp）；命中则已分派并返回 true。须先于 StandardKey
+    // 分派调用。
+    bool handleMacNavigationKey(QKeyEvent* event);
+#endif
     // 上下移动的目标位置（按视觉行；列按目标行布局夹取）。
     [[nodiscard]] int positionOnAdjacentVisualLine(int deltaVisual) const;
     [[nodiscard]] int positionOnAdjacentVisualLineFrom(int pos, int deltaVisual) const;

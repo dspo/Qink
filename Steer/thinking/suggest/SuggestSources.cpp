@@ -8,14 +8,14 @@
 #include <algorithm>
 #include <optional>
 
+#include "../ModelRowLabel.h"
+#include "FuzzyMatch.h"
 #include "boundary/qt_ownership.h"
 
 namespace {
 
-struct FuzzyMatch {
-    int score = 0;
-    QList<QPair<int, int>> ranges;
-};
+using steer::suggest::fuzzy;
+using steer::suggest::FuzzyMatch;
 
 QString escapeHtml(const QString &s) {
     QString out;
@@ -57,55 +57,6 @@ QVariantList rangesToVariant(const QList<QPair<int, int>> &ranges) {
     return out;
 }
 
-// 子序列模糊 + 前缀加权（对齐原 SuggestSources.js fuzzy 内核）。
-std::optional<FuzzyMatch> fuzzy(const QString &text, const QString &query) {
-    if (query.isEmpty()) return FuzzyMatch{};
-    const QString t = text.toLower();
-    const QString q = query.toLower();
-    qsizetype ti = 0;
-    qsizetype prev = -2;
-    int score = 0;
-    QList<qsizetype> idx;
-    for (qsizetype qi = 0; qi < q.size(); ++qi) {
-        const QChar qc = q.at(qi);
-        qsizetype found = -1;
-        if (ti < t.size() && qc == t.at(ti))
-            found = ti;
-        else
-            found = t.indexOf(qc, ti);
-        if (found < 0) return std::nullopt;
-        idx.append(found);
-        score += 8;
-        if (found == prev + 1) score += 5;
-        bool wordStart = found == 0;
-        if (!wordStart) {
-            const QChar before = t.at(found - 1);
-            wordStart = !((before >= QLatin1Char('a') && before <= QLatin1Char('z')) ||
-                          (before >= QLatin1Char('0') && before <= QLatin1Char('9')));
-        }
-        if (wordStart) score += 6;
-        prev = found;
-        ti = found + 1;
-    }
-    if (t.startsWith(q)) score += 42;
-    score -= static_cast<int>(text.size() / 8);
-    FuzzyMatch out;
-    out.score = score;
-    qsizetype s = idx.at(0);
-    qsizetype e = idx.at(0) + 1;
-    for (qsizetype i = 1; i < idx.size(); ++i) {
-        if (idx.at(i) == e) {
-            ++e;
-        } else {
-            out.ranges.append({static_cast<int>(s), static_cast<int>(e)});
-            s = idx.at(i);
-            e = idx.at(i) + 1;
-        }
-    }
-    out.ranges.append({static_cast<int>(s), static_cast<int>(e)});
-    return out;
-}
-
 QVariantMap commandRow(const QString &label, const QString &detail, const QString &icon,
                        bool local) {
     return QVariantMap{
@@ -142,18 +93,33 @@ const QVariantList &commandTable() {
     return table;
 }
 
+// mock 清单：与会话真清单同形状（{provider, providerName, id, name}），mock 模式的
+// 参数领地与 real 模式走同一 modelItemsFrom，只是 rows 换成这张表
 QVariantList providerRows() {
-    const auto row = [](const QString &label, const QString &detail) {
-        return QVariantMap{{QStringLiteral("label"), label}, {QStringLiteral("detail"), detail}};
+    const auto row = [](const QString &provider, const QString &providerName, const QString &id,
+                        const QString &name) {
+        return QVariantMap{
+            {QStringLiteral("provider"), provider},
+            {QStringLiteral("providerName"), providerName},
+            {QStringLiteral("id"), id},
+            {QStringLiteral("name"), name},
+        };
     };
     return {
-        row(QStringLiteral("anthropic/claude-opus-4-6"), QStringLiteral("Anthropic · 旗舰推理")),
-        row(QStringLiteral("anthropic/claude-sonnet-4-6"), QStringLiteral("Anthropic · 均衡")),
-        row(QStringLiteral("openai/gpt-5.3"), QStringLiteral("OpenAI · 旗舰")),
-        row(QStringLiteral("zhipu/glm-5.3"), QStringLiteral("Zhipu · 旗舰")),
-        row(QStringLiteral("zhipu/glm-5.3-air"), QStringLiteral("Zhipu · 轻量")),
-        row(QStringLiteral("deepseek/deepseek-v4"), QStringLiteral("DeepSeek · 推理")),
-        row(QStringLiteral("moonshot/kimi-k3"), QStringLiteral("Moonshot · 长上下文")),
+        row(QStringLiteral("anthropic"), QStringLiteral("Anthropic"),
+            QStringLiteral("claude-opus-4-6"), QStringLiteral("Claude Opus 4.6")),
+        row(QStringLiteral("anthropic"), QStringLiteral("Anthropic"),
+            QStringLiteral("claude-sonnet-4-6"), QStringLiteral("Claude Sonnet 4.6")),
+        row(QStringLiteral("openai"), QStringLiteral("OpenAI"), QStringLiteral("gpt-5.3"),
+            QStringLiteral("GPT-5.3")),
+        row(QStringLiteral("zhipu"), QStringLiteral("Zhipu"), QStringLiteral("glm-5.3"),
+            QStringLiteral("GLM-5.3")),
+        row(QStringLiteral("zhipu"), QStringLiteral("Zhipu"), QStringLiteral("glm-5.3-air"),
+            QStringLiteral("GLM-5.3 Air")),
+        row(QStringLiteral("deepseek"), QStringLiteral("DeepSeek"), QStringLiteral("deepseek-v4"),
+            QStringLiteral("DeepSeek V4")),
+        row(QStringLiteral("moonshot"), QStringLiteral("Moonshot"), QStringLiteral("kimi-k3"),
+            QStringLiteral("Kimi K3")),
     };
 }
 
@@ -163,6 +129,25 @@ QStringList thinkingLadder() {
             QStringLiteral("max")};
 }
 
+// thinking 档位表（label = 档位字面量，/thinking 真正消费的参数）
+const QVariantList &thinkingTable() {
+    static const QVariantList table = [] {
+        QVariantList out;
+        for (const QString &level : thinkingLadder()) {
+            out.append(QVariantMap{
+                {QStringLiteral("label"), level},
+                {QStringLiteral("detail"), QStringLiteral("thinking \u6863\u4f4d")},
+            });
+        }
+        return out;
+    }();
+    return table;
+}
+
+// 参数项图标：随其命令条目同款（model / thinking 在命令表均为 ◆）
+QString argumentIcon() { return QString(QChar(0x25C6)); }
+
+// 参数项公共形状：按 label 模糊筛选，score 降序、同分 seq 升序
 QVariantList simpleItems(const QVariantList &table, const QString &query, const QString &icon,
                          const QString &hlOpen, const QString &hlClose) {
     QVariantList list;
@@ -301,25 +286,36 @@ QVariantList SuggestSources::commandItems(const QString &query) const {
 }
 
 QVariant SuggestSources::argumentItems(const QString &query) const {
-    const qsizetype space = query.indexOf(QLatin1Char(' '));
+    // 与 SuggestTriggers 同口径：首个空格/tab 切命令段，参数段只去前导空白（尾空白保留）
+    const qsizetype space = query.indexOf(QRegularExpression(QStringLiteral("[ \\t]")));
     if (space < 0) return QVariant();
     const QString cmd = query.left(space);
-    const QString argq = query.mid(space + 1);
-    const QString icon(QChar(0x25C8));
+    const QString argq = query.mid(space).remove(QRegularExpression(QStringLiteral("^[ \\t]+")));
     if (cmd == QLatin1String("model"))
-        return QVariant::fromValue(simpleItems(providerRows(), argq, icon, m_hlOpen, m_hlClose));
-    if (cmd == QLatin1String("thinking")) {
-        QVariantList rows;
-        const QStringList ladder = thinkingLadder();
-        for (const QString &level : ladder) {
-            rows.append(QVariantMap{
-                {QStringLiteral("label"), level},
-                {QStringLiteral("detail"), QStringLiteral("thinking 档位")},
-            });
-        }
-        return QVariant::fromValue(simpleItems(rows, argq, icon, m_hlOpen, m_hlClose));
-    }
+        return QVariant::fromValue(modelItemsFrom(providerRows(), argq));
+    if (cmd == QLatin1String("thinking")) return QVariant::fromValue(thinkingItems(argq));
     return QVariant::fromValue(QVariantList{});
+}
+
+QVariantList SuggestSources::modelItemsFrom(const QVariantList &rows, const QString &query) const {
+    // 只对路由键 provider/id 模糊（label 即接受时回填的文本，所见即所得）；picker 的
+    // groups() 对 providerName/provider/id/name 四字段并集匹配——两处是内核同源而非
+    // 命中集同源：含空格/点或仅 name 才有的词（如 4.6、Claude Opus）在弹层能命中、
+    // 这里不命中，属设计取舍。
+    QVariantList table;
+    table.reserve(rows.size());
+    for (const QVariant &entry : rows) {
+        const QVariantMap row = entry.toMap();
+        table.append(QVariantMap{
+            {QStringLiteral("label"), steer::models::routeKey(row)},
+            {QStringLiteral("detail"), steer::models::displayLabel(row)},
+        });
+    }
+    return simpleItems(table, query, argumentIcon(), m_hlOpen, m_hlClose);
+}
+
+QVariantList SuggestSources::thinkingItems(const QString &query) const {
+    return simpleItems(thinkingTable(), query, argumentIcon(), m_hlOpen, m_hlClose);
 }
 
 QVariantList SuggestSources::fileItemsFrom(const QVariantList &rows, const QString &query,

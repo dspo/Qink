@@ -445,14 +445,16 @@ Item {
         }
     }
 
+    // Composer：水平居中、宽度受 160 列宽帽（Composer.composerMaxWidth）约束，
+    // 不再铺满 sheet 内宽；底缘锚与边距不变（QML 里 left+right 锚与 width 互斥）
     Composer {
         id: composer
         anchors {
-            left: parent.left
-            right: parent.right
+            horizontalCenter: parent.horizontalCenter
             bottom: parent.bottom
             margins: Theme.space6
         }
+        width: Math.min(parent.width - Theme.space6 * 2, composer.composerMaxWidth)
         busy: root.busy
         approvalPending: root.approvalPending
         queueHeadId: root.queueItems.length > 0 ? String(root.queueItems[0].id) : ""
@@ -468,25 +470,6 @@ Item {
         onCompose: (text, quotes, sendMode) => root.routeSend(text, quotes, sendMode)
         onStopRequested: root.session.abort("user")
         onSendNowRequested: (id) => root.queueSendNow(id)
-    }
-
-    // 活态条：busy 时在 composer 上缘给细进度线（Doherty 400ms 反馈）
-    Rectangle {
-        anchors {
-            left: parent.left
-            right: parent.right
-            bottom: composer.top
-        }
-        height: 2
-        color: Theme.primary
-        visible: root.busy
-
-        SequentialAnimation on opacity {
-            running: root.busy
-            loops: Animation.Infinite
-            NumberAnimation { from: 1; to: 0.3; duration: 500 }
-            NumberAnimation { from: 0.3; to: 1; duration: 500 }
-        }
     }
 
     // 失败横幅（failed 持久显示，非瞬态）

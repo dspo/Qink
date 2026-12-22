@@ -103,6 +103,38 @@ constexpr int kBracketFormatProperty = QTextFormat::UserProperty + 1;
     return ch.isLetterOrNumber() || ch == QLatin1Char('_') || ch == QLatin1Char('$');
 }
 
+// 词跳（CM6 cursorGroupLeft/Right → EditorView.moveByGroup → byGroup）的字素簇三分类，
+// 移植自 CM6 charCategorizer 默认口径（makeCategorizer）：text[from, to) 为一个字素簇——
+// 簇内全空白 → Space（含 \n、tab）；任一码点为字母/数字/_（沿用 isWordChar，含 $）→ Word；
+// 其余（标点等）→ Other。附标（如 e + U+0301）与代理对（如 U+20000 表意文字）按完整簇
+// 判类，不拆开。
+enum class CharGroup
+{
+    Space,
+    Word,
+    Other,
+};
+
+[[nodiscard]] CharGroup charGroupOf(const QString& text, int from, int to)
+{
+    bool allSpace = true;
+    for (int i = from; i < to; ++i) {
+        const QChar ch = text.at(i);
+        char32_t ucs4 = ch.unicode();
+        if (ch.isHighSurrogate() && i + 1 < to && text.at(i + 1).isLowSurrogate()) {
+            ucs4 = QChar::surrogateToUcs4(ch, text.at(i + 1));
+            ++i;
+        }
+        if (QChar::isLetterOrNumber(ucs4) || ucs4 == U'_' || ucs4 == U'$') {
+            return CharGroup::Word;
+        }
+        if (!QChar::isSpace(ucs4)) {
+            allSpace = false;
+        }
+    }
+    return allSpace ? CharGroup::Space : CharGroup::Other;
+}
+
 // 光标左右各一个字符是否构成一次可整对删除的空配对（() [] {} "" ''）。
 [[nodiscard]] bool isEmptyPair(const QString& left, const QString& right)
 {
@@ -1108,6 +1140,178 @@ int EditorView::nextGraphemePosition(int pos) const
     return line.from
            + (boundary < 0 ? static_cast<int>(line.text.size()) : static_cast<int>(boundary));
 }
+
+// 词跳目标语义移植自 CM6 cursorGroupLeft/Right → EditorView.moveByGroup → byGroup（驱动
+// moveByChar 逐字素簇移动）：沿方向逐字素簇移动，至少移一个；首个移过的簇定类别
+// （charGroupOf），其后类别相同才继续，首类别为空白时改采下一类别（空白与其后的词/标点
+// 一并越过）。跨行时把换行符当作一个空白字符喂入（换行归 Space，故行首/行尾没有独立
+// 停点：行首 ← 越过换行与前导空白后改采上一行的组，行尾 → 同理）；文档首尾夹取。
+// ← 落组起始、→ 落组末尾。键位为本应用按平台惯例自选（mac ⌥←/→、其他平台 Ctrl+←/→）。
+int EditorView::groupBoundary(int pos, bool forward) const
+{
+    const Text& doc = m_state.doc();
+    pos = std::clamp(pos, 0, doc.length());
+    Line line = doc.lineAt(pos);
+    QTextBoundaryFinder finder(QTextBoundaryFinder::Grapheme, line.text);
+    bool started = false;
+    CharGroup cat = CharGroup::Space;
+    const auto feed = [&started, &cat](CharGroup nextCat) {
+        if (!started) {
+            started = true;
+            cat = nextCat;
+            return true;
+        }
+        if (cat == CharGroup::Space) {
+            cat = nextCat;
+        }
+        return cat == nextCat;
+    };
+    for (;;) {
+        if (forward ? pos == doc.length() : pos == 0) {
+            return pos;
+        }
+        if (forward ? pos == line.to : pos == line.from) {
+            if (!feed(CharGroup::Space)) {
+                return pos;
+            }
+            pos += forward ? 1 : -1;
+            const Line nextLine = doc.lineAt(pos);
+            finder = QTextBoundaryFinder(QTextBoundaryFinder::Grapheme, nextLine.text);
+            line = nextLine;
+            continue;
+        }
+        const int col = pos - line.from;
+        finder.setPosition(col);
+        const qsizetype boundary = forward ? finder.toNextBoundary() : finder.toPreviousBoundary();
+        const int next = boundary < 0
+                             ? (forward ? static_cast<int>(line.text.size()) : 0)
+                             : static_cast<int>(boundary);
+        if (!feed(charGroupOf(line.text, std::min(col, next), std::max(col, next)))) {
+            return pos;
+        }
+        pos = line.from + next;
+    }
+}
+
+// 导航目标位置。各类别的 CM6 行为出处：
+//   WordBackward/Forward  cursorGroupLeft/Right（moveByGroup → byGroup）
+//   LineStart/End         cursorLineBoundaryBackward/Forward（moveByLineBoundary）与
+//                         cursorLineStart/End（moveToLineBoundary(range, forward,
+//                         includeWrap=false)，逻辑行首尾）；本处统一落逻辑 line.from/to
+//   DocumentStart/End     cursorDocStart/End（setSel 单 range）
+int EditorView::navigationTarget(NavigationTarget target, int pos) const
+{
+    switch (target) {
+    case NavigationTarget::WordBackward:
+        return groupBoundary(pos, false);
+    case NavigationTarget::WordForward:
+        return groupBoundary(pos, true);
+    case NavigationTarget::LineStart:
+        return m_state.doc().lineAt(pos).from;
+    case NavigationTarget::LineEnd:
+        return m_state.doc().lineAt(pos).to;
+    case NavigationTarget::DocumentStart:
+        return 0;
+    case NavigationTarget::DocumentEnd:
+        return m_state.doc().length();
+    }
+    return std::clamp(pos, 0, m_state.doc().length());
+}
+
+// 导航落点。无 ⇧：CM6 moveSel 逐 range（cursorGroup*、cursorLineBoundary* 皆然）；文档
+// 首尾例外——cursorDocStart/End 是 setSel({anchor: 0 | doc.length}) 单 range，收成单光标。
+// ⇧：沿用 moveCursor(target, true)，只扩主 range 并收拢其余；CM6 extendSel 对每个 range
+// 逐 range 扩选——既有简化（非本次引入），后续见 .pi/artifacts/issues-1223.md issue_3。
+void EditorView::navigate(NavigationTarget target, bool keepAnchor)
+{
+    const bool singleRange = target == NavigationTarget::DocumentStart
+                             || target == NavigationTarget::DocumentEnd;
+    const EditorSelection& current = m_state.selection();
+    if (!keepAnchor && !singleRange && current.ranges().size() > 1) {
+        std::vector<SelectionRange> moved;
+        moved.reserve(current.ranges().size());
+        for (const SelectionRange& range : current.ranges()) {
+            moved.push_back(EditorSelection::cursor(navigationTarget(target, range.head())));
+        }
+        dispatch(TransactionSpec {
+            .selection = EditorSelection::create(std::move(moved), current.mainIndex()),
+        });
+        return;
+    }
+    moveCursor(navigationTarget(target, cursorPosition()), keepAnchor);
+}
+
+#if defined(Q_OS_MACOS)
+// macOS 原生导航组合（键位为本应用按平台惯例自选），行为出处：
+//   ⌥←/→   cursorGroupLeft/Right（moveByGroup → byGroup）
+//   ⌘←/→   cursorLineBoundaryLeft/Right（moveByLineBoundary）
+//   ⌘↑/↓   cursorDocStart/End
+//   ⌃A/⌃E  cursorLineStart/End（moveToLineBoundary(range, forward, includeWrap=false)，
+//          逻辑行首尾）
+// 均可附 ⇧ 扩选。已知简化：moveByLineBoundary 含视觉行边界（includeWrap 缺省 true，软折行
+// 下先停视觉行）与 backward smart-home（前导空白行先落首个非空白），本处与既有 Home/End 同
+// 口径直接落逻辑 line.from/to——后续见 .pi/artifacts/issues-1223.md issue_3。
+// 修饰位按 Qt 对换事实（物理 ⌘ 报 ControlModifier、物理 ⌃ 报 MetaModifier、⌥ 报
+// AltModifier；TerminalItem::mapModifiers 同源）精确匹配，仅允许附加 ⇧。
+bool EditorView::handleMacNavigationKey(QKeyEvent* event)
+{
+    const Qt::KeyboardModifiers mods = event->modifiers()
+                                       & (Qt::ShiftModifier | Qt::ControlModifier | Qt::AltModifier
+                                          | Qt::MetaModifier);
+    const bool shift = mods.testFlag(Qt::ShiftModifier);
+    const auto exact = [mods](Qt::KeyboardModifiers base) {
+        return mods == base || mods == (base | Qt::ShiftModifier);
+    };
+    switch (event->key()) {
+    case Qt::Key_Left: // ⌥← cursorGroupLeft；⌘← cursorLineBoundaryLeft（简化见上）
+        if (exact(Qt::AltModifier)) {
+            navigate(NavigationTarget::WordBackward, shift);
+            return true;
+        }
+        if (exact(Qt::ControlModifier)) {
+            navigate(NavigationTarget::LineStart, shift);
+            return true;
+        }
+        return false;
+    case Qt::Key_Right: // ⌥→ cursorGroupRight；⌘→ cursorLineBoundaryRight（简化见上）
+        if (exact(Qt::AltModifier)) {
+            navigate(NavigationTarget::WordForward, shift);
+            return true;
+        }
+        if (exact(Qt::ControlModifier)) {
+            navigate(NavigationTarget::LineEnd, shift);
+            return true;
+        }
+        return false;
+    case Qt::Key_Up: // ⌘↑ cursorDocStart
+        if (exact(Qt::ControlModifier)) {
+            navigate(NavigationTarget::DocumentStart, shift);
+            return true;
+        }
+        return false;
+    case Qt::Key_Down: // ⌘↓ cursorDocEnd
+        if (exact(Qt::ControlModifier)) {
+            navigate(NavigationTarget::DocumentEnd, shift);
+            return true;
+        }
+        return false;
+    case Qt::Key_A: // ⌃A cursorLineStart（逻辑行首）
+        if (exact(Qt::MetaModifier)) {
+            navigate(NavigationTarget::LineStart, shift);
+            return true;
+        }
+        return false;
+    case Qt::Key_E: // ⌃E cursorLineEnd（逻辑行尾）
+        if (exact(Qt::MetaModifier)) {
+            navigate(NavigationTarget::LineEnd, shift);
+            return true;
+        }
+        return false;
+    default:
+        return false;
+    }
+}
+#endif
 
 int EditorView::positionOnAdjacentVisualLine(int deltaVisual) const
 {
@@ -4165,6 +4369,50 @@ void EditorView::keyPressEvent(QKeyEvent* event)
     }
 
     const bool shift = event->modifiers().testFlag(Qt::ShiftModifier);
+
+    // ---- 导航键道（issues-1222 #2 §3.5）----
+    // 导航不改文本，readOnly 下照常可用。行为出处（键位为本应用按平台惯例自选）：
+    //   词跳      cursorGroupLeft/Right（moveByGroup → byGroup）
+    //   行首尾    cursorLineBoundaryBackward/Forward（moveByLineBoundary）；mac ⌃A/⌃E 为
+    //             cursorLineStart/End（逻辑行首尾）
+    //   文档首尾  cursorDocStart/End
+    // macOS 原生组合须先于 StandardKey 分派：Qt 在 mac 把 MoveToPreviousWord/MoveToNextWord
+    // 绑到 ⌘←/→，与平台惯例（⌘←/→ 行首尾）冲突，而 ⌥←/→、⌘↑/↓、⌃A/⌃E 无 StandardKey 绑定。
+    // 已知简化（后续见 .pi/artifacts/issues-1223.md issue_3）：行首尾落逻辑行（moveByLineBoundary
+    // 的视觉行边界 + smart-home 未移植）；⇧ 多光标只扩主 range（CM6 extendSel 逐 range）。
+#if defined(Q_OS_MACOS)
+    if (handleMacNavigationKey(event)) {
+        event->accept();
+        return;
+    }
+#endif
+    // 其余平台（及 mac 上的 ⌘↖/⌘↘）按平台 StandardKey 分派：Qt 给出 Linux/Windows
+    // 的 Ctrl+←/→、Ctrl+Home/End 与 ⇧ 扩选变体。
+    if (event->matches(QKeySequence::MoveToPreviousWord)
+        || event->matches(QKeySequence::SelectPreviousWord)) {
+        navigate(NavigationTarget::WordBackward, shift);
+        event->accept();
+        return;
+    }
+    if (event->matches(QKeySequence::MoveToNextWord)
+        || event->matches(QKeySequence::SelectNextWord)) {
+        navigate(NavigationTarget::WordForward, shift);
+        event->accept();
+        return;
+    }
+    if (event->matches(QKeySequence::MoveToStartOfDocument)
+        || event->matches(QKeySequence::SelectStartOfDocument)) {
+        navigate(NavigationTarget::DocumentStart, shift);
+        event->accept();
+        return;
+    }
+    if (event->matches(QKeySequence::MoveToEndOfDocument)
+        || event->matches(QKeySequence::SelectEndOfDocument)) {
+        navigate(NavigationTarget::DocumentEnd, shift);
+        event->accept();
+        return;
+    }
+
     switch (event->key()) {
     case Qt::Key_Backspace:
         if (!m_readOnly) {
@@ -4216,18 +4464,15 @@ void EditorView::keyPressEvent(QKeyEvent* event)
         }
         event->accept();
         return;
-    case Qt::Key_Home: {
-        const Line line = m_state.doc().lineAt(cursorPosition());
-        moveCursor(line.from, shift);
+    // Home/End：cursorLineBoundaryBackward/Forward（moveSel 逐 range；简化同上，落逻辑行）
+    case Qt::Key_Home:
+        navigate(NavigationTarget::LineStart, shift);
         event->accept();
         return;
-    }
-    case Qt::Key_End: {
-        const Line line = m_state.doc().lineAt(cursorPosition());
-        moveCursor(line.to, shift);
+    case Qt::Key_End:
+        navigate(NavigationTarget::LineEnd, shift);
         event->accept();
         return;
-    }
     case Qt::Key_Up:
     case Qt::Key_Down:
         if (!shift && m_state.selection().ranges().size() > 1) {

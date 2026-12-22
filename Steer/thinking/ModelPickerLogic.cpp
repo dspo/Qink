@@ -1,19 +1,30 @@
 #include "ModelPickerLogic.h"
 
+#include <QFontMetricsF>
 #include <QList>
 #include <QMetaType>
 #include <QVariantMap>
 #include <algorithm>
 #include <cmath>
 
+#include "ModelRowLabel.h"
 #include "boundary/qt_ownership.h"
+#include "suggest/FuzzyMatch.h"
 
 namespace {
 
-QString nullishString(const QVariantMap &map, const QString &key, const QString &fallback) {
-    const QVariant value = map.value(key);
-    if (!value.isValid() || value.isNull()) return fallback;
-    return value.toString();
+using steer::models::modelLabel;
+using steer::models::nullishString;
+using steer::models::providerLabel;
+using steer::suggest::fuzzy;
+
+// 当前行判定：current 标记，或路由键（provider/id）命中（routeKey 空则不命中）
+bool isCurrentRow(const QVariantMap &model) {
+    return model.value(QStringLiteral("current")).toBool();
+}
+
+bool matchesRouteKey(const QVariantMap &model, const QString &routeKey) {
+    return routeKey == steer::models::routeKey(model);
 }
 
 }  // namespace
@@ -86,43 +97,106 @@ QString ModelPickerLogic::metaLine(const QVariantMap &model) const {
     return parts.join(QStringLiteral(" \u00b7 "));
 }
 
+QString ModelPickerLogic::displayLabel(const QVariantMap &model) const {
+    return steer::models::displayLabel(model);
+}
+
+qreal ModelPickerLogic::widestLabelWidth(const QVariantList &models, const QFont &font) const {
+    const QFontMetricsF metrics(font);
+    qreal widest = 0.0;
+    for (const QVariant &entry : models) {
+        const qreal width = metrics.horizontalAdvance(displayLabel(entry.toMap()));
+        widest = std::max(width, widest);
+    }
+    return widest;
+}
+
+std::optional<QVariantMap> ModelPickerLogic::findCurrentModel(const QVariantList &thinking,
+                                                              const QVariantList &pi,
+                                                              const QString &source,
+                                                              const QString &routeKey) const {
+    const bool piSource = source == QLatin1String("pi");
+    const QVariantList &current = piSource ? pi : thinking;
+    const QVariantList &other = piSource ? thinking : pi;
+    for (const QVariant &entry : current) {
+        QVariantMap row = entry.toMap();
+        if (isCurrentRow(row)) return row;
+    }
+    for (const QVariant &entry : current) {
+        QVariantMap row = entry.toMap();
+        if (matchesRouteKey(row, routeKey)) return row;
+    }
+    for (const QVariant &entry : other) {
+        QVariantMap row = entry.toMap();
+        if (isCurrentRow(row) || matchesRouteKey(row, routeKey)) return row;
+    }
+    return std::nullopt;
+}
+
+QString ModelPickerLogic::currentModelLabel(const QVariantList &thinking, const QVariantList &pi,
+                                            const QString &source, const QString &routeKey) const {
+    const std::optional<QVariantMap> row = findCurrentModel(thinking, pi, source, routeKey);
+    return row.has_value() ? displayLabel(*row) : routeKey;
+}
+
+QString ModelPickerLogic::currentModelName(const QVariantList &thinking, const QVariantList &pi,
+                                           const QString &source, const QString &routeKey) const {
+    const std::optional<QVariantMap> row = findCurrentModel(thinking, pi, source, routeKey);
+    return row.has_value() ? modelLabel(*row) : routeKey;
+}
+
 QVariantList ModelPickerLogic::groups(const QVariantList &models, const QString &filter) const {
+    struct Scored {
+        QVariantMap model;
+        int score = 0;
+    };
     struct Group {
         QString provider;
         QString label;
-        QVariantList items;
+        QList<Scored> items;
+        int bestScore = 0;
     };
 
-    const QString needle = filter.toLower();
+    // 目录序扫描：按 providerId 连续段成组，组内记命中项与得分。筛选走 suggest 同一
+    // 模糊内核（provider 展示名 / provider id / model id / model name 四字段并集 haystack
+    // 子序列命中）；空 filter 全零分。
     QList<Group> grouped;
-    QString currentProvider;
-    bool hasProvider = false;
     for (const QVariant &entry : models) {
         const QVariantMap model = entry.toMap();
         const QString providerId = nullishString(model, QStringLiteral("provider"), QString());
-        const QString providerName =
-            nullishString(model, QStringLiteral("providerName"), providerId);
+        const QString providerName = providerLabel(model);
         const QString modelId = nullishString(model, QStringLiteral("id"), QString());
         const QString modelName = nullishString(model, QStringLiteral("name"), QString());
-        const QString haystack = (providerName + QLatin1Char(' ') + providerId + QLatin1Char(' ') +
-                                  modelId + QLatin1Char(' ') + modelName)
-                                     .toLower();
-        if (!needle.isEmpty() && !haystack.contains(needle)) continue;
-        if (!hasProvider || providerId != currentProvider) {
-            hasProvider = true;
-            currentProvider = providerId;
-            grouped.append(Group{providerId, providerName, {}});
+        const QString haystack = providerName + QLatin1Char(' ') + providerId + QLatin1Char(' ') +
+                                 modelId + QLatin1Char(' ') + modelName;
+        const auto match = fuzzy(haystack, filter);
+        if (!match) continue;
+        if (grouped.isEmpty() || grouped.last().provider != providerId) {
+            Group group{.provider = providerId,
+                        .label = providerName,
+                        .items = {},
+                        .bestScore = match->score};
+            grouped.append(group);
         }
-        grouped.last().items.append(model);
+        grouped.last().items.append(Scored{.model = model, .score = match->score});
+        grouped.last().bestScore = std::max(grouped.last().bestScore, match->score);
     }
 
+    // 组按组内最高分降序、组内项按分降序；同分稳定（目录序 / 首见序）
+    std::stable_sort(grouped.begin(), grouped.end(),
+                     [](const Group &a, const Group &b) { return a.bestScore > b.bestScore; });
     QVariantList out;
     out.reserve(grouped.size());
-    for (const Group &group : grouped) {
+    for (Group &group : grouped) {
+        std::stable_sort(group.items.begin(), group.items.end(),
+                         [](const Scored &a, const Scored &b) { return a.score > b.score; });
+        QVariantList items;
+        items.reserve(group.items.size());
+        for (const Scored &item : group.items) items.append(item.model);
         out.append(QVariantMap{
             {QStringLiteral("provider"), group.provider},
             {QStringLiteral("label"), group.label},
-            {QStringLiteral("items"), group.items},
+            {QStringLiteral("items"), items},
         });
     }
     return out;

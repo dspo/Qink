@@ -320,7 +320,7 @@ Item {
         function test_fresh_begin_receives_mock_busy_and_usage() {
             // fresh sheet 首次 begin()：mock 时间线延后一轮事件循环起播，root.session
             // 赋值后 Connections.target 已重估——首帧 busy=true 与 context_usage 不得
-            // 丢失（同步 open 会在绑定落定前发射，台架活态条 / 用量全丢）
+            // 丢失（同步 open 会在绑定落定前发射，台架 busy 态 / 用量全丢）
             const fresh = freshSheetComp.createObject(root)
             verify(fresh !== null)
             fresh.begin()

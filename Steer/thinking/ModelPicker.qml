@@ -33,13 +33,15 @@ Item {
     property string current: ""
     // 模型来源（Thinking | Pi 分段控件当前档；宿主换装 models）
     property string source: "thinking"
-    // 搜索过滤（大小写不敏感子串：provider 展示名/id/模型名）。
+    // 搜索过滤（模糊子序列，与 suggest 同一内核 FuzzyMatch.h：provider 展示名 /
+    // provider id / 模型 id / 模型名四字段并集 haystack；大小写不敏感）。
     property string filter: ""
 
     signal select(string provider, string modelId)
     signal sourceSelect(string source)
 
-    // 过滤后的分组清单（provider 保序分组；纯逻辑在 C++ ModelPickerLogic）。
+    // 过滤后的分组清单（provider 连续分组；非空 filter 时组按组内最高分、组内按分
+    // 降序，同分保目录序；纯逻辑在 C++ ModelPickerLogic）。
     readonly property var groups: ModelPickerLogic.groups(models, filter)
 
     // ---- 几何单源（px）----

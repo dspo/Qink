@@ -242,8 +242,8 @@ ApplicationWindow {
         const ed = input.editor
         if (root.kind === "contain") {
             // 容纳面（mandate）：colLayout 子树全部可见子件不出根卡 + 多行增高
-            // 链路（lineCount → implicitHeight 帽 280）+ 提示行随动不压正文
-            console.log("DBG:", "effortCompact=" + composer.effortCompact,
+            // 链路（lineCount → implicitHeight 帽 280）
+            console.log("DBG:", "lai=" + composer.levelAccessIcon,
                 "sendSplit=" + composer.sendSplit, "sendStop=" + composer.sendStop,
                 "sendSlotNat=" + Math.round(composer.sendSlotNat))
             const issues = []
@@ -266,10 +266,8 @@ ApplicationWindow {
                     }
                 }
                 detail += " toolbar[i/w] " + names.join(" ")
-                detail += " flags ec=" + composer.effortCompact
-                    + " lai=" + composer.levelAccessIcon + " lmicro=" + composer.levelMicro
-                    + " hint=" + composer.hintShown
-                    + " mN=" + Math.round(composer.modelNat)
+                detail += " flags lai=" + composer.levelAccessIcon + " lmicro=" + composer.levelMicro
+                    + " mW=" + Math.round(composer.modelBtnWidth)
                     + " sSlot=" + Math.round(composer.sendSlotNat)
                     + " split=" + composer.sendSplit + " stop=" + composer.sendStop
                     + " g=" + composer.toolbarGaps

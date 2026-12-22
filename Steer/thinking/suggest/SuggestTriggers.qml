@@ -6,9 +6,12 @@ import Steer
 //
 // 源接会话端点（sheet 注入的 ThinkingSession；契约见 ThinkingSession.h）——应答只收
 // 本会话的 commandsReady / filesReady，多 sheet 常驻不串线：
-//   `/` 源 = requestCommands → commandsReady：real 模式合并「本地五条（宿主语义）
-//          + 会话广告命令」按名去重（本地优先）后走同一模糊排序；参数领地真源
-//          无参数表，诚实返回空（弹层闭，不翻旧列表）。
+//   `/` 源 = 命令领地（query 无空格）：requestCommands → commandsReady：real 模式合并
+//          「本地五条（宿主语义）+ 会话广告命令」按名去重（本地优先）后走同一模糊排序；
+//          参数领地（query 含空格 "/cmd arg"）：同步应答、不走往返——按命令名路由：
+//          model → Composer 绑入的 modelRows（会话真清单，与 ModelPicker 同一份）走
+//          modelItemsFrom（label 为路由键 provider/id）；thinking → 七档 thinkingItems；
+//          其余命令（会话广告命令）无参数表，诚实返回空。
 //   `@` 源 = requestFiles → filesReady：200ms debounce 保留（键停才发，期间
 //          widget 旧列表原样保留——防闪空靠 widget 代际号）；应答按 query 匹配，
 //          迟到的旧 query 丢弃。
@@ -22,6 +25,8 @@ QtObject {
     // 会话端点（Composer 注入；台架独跑 Composer 时为 null → 全部走 mock 源）
     property ThinkingSession session: null
     readonly property bool mockMode: session === null || session.mockMode
+    /** Composer 绑定：当前源的会话真模型清单（/model 参数候选真源，与 ModelPicker 同一份） */
+    property list<var> modelRows: []
 
     /** Composer 直接绑定 SuggestWidget.triggers 的注册表 */
     readonly property var triggers: [
@@ -44,15 +49,28 @@ QtObject {
         property var pendingCb: null
         property string pendingQuery: ""
 
+        // mock 模式：命令/参数领地同源走 C++ mock 表
+        function mockItems(q) {
+            return q.search(/[ \t]/) >= 0 ? (SuggestSources.argumentItems(q) || []) : SuggestSources.commandItems(q)
+        }
+
         function query(q, cb) {
-            if (root.mockMode) {
-                const list = q.indexOf(" ") >= 0 ? (SuggestSources.argumentItems(q) || []) : SuggestSources.commandItems(q)
-                cb(list)
-                return
-            }
+            if (root.mockMode) { cb(mockItems(q)); return }
+            // matchSlash 的分隔符是 [ \t] 且其后可再多空格：按首个空白切、参数去前导空白
+            const sep = q.search(/[ \t]/)
+            if (sep >= 0) { cb(argumentItems(q, sep)); return }
             pendingQuery = q
             pendingCb = cb
             root.session.requestCommands()
+        }
+
+        // real 参数领地：按命令名路由真源，同步应答（无参数表的命令诚实为空）
+        function argumentItems(q, sep) {
+            const cmd = q.substring(0, sep)
+            const argq = q.substring(sep).replace(/^[ \t]+/, "")
+            if (cmd === "model") return SuggestSources.modelItemsFrom(root.modelRows, argq)
+            if (cmd === "thinking") return SuggestSources.thinkingItems(argq)
+            return []
         }
 
         // real 命令领地表：本地五条在前 + 会话广告补入，按名去重（本地优先，
@@ -87,9 +105,8 @@ QtObject {
             if (pendingCb === null) return
             const cb = pendingCb
             pendingCb = null
-            cb(pendingQuery.indexOf(" ") >= 0
-                ? [] // 参数领地：真源无参数表，弹层闭（不翻旧列表、不翻面）
-                : SuggestSources.commandItemsFrom(mergedTable(list), pendingQuery))
+            // 走到这里的 pendingQuery 必为命令领地（参数领地已在 query 同步应答）
+            cb(SuggestSources.commandItemsFrom(mergedTable(list), pendingQuery))
         }
     }
 

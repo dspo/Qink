@@ -1,6 +1,6 @@
 // 三轮评审编辑器核心回归（qmltestrunner）：
 //   1) set_effort 公开面：力度菜单选择 → mock port setEffort 收到合法档；
-//      非法档严格不动（白名单单一源 effortLabels）；无 port 本地镜像兜底。
+//      非法档严格不动（白名单单一源 effortLevels）；无 port 本地镜像兜底。
 //   2) suggest drop-up 不被裁：根卡 clip 恒关（clip 下沉工具条行），弹层
 //      越卡顶可见；I-206 极窄地板工具条 clip 收容溢出。
 //   3) IME 组合态守卫：composing 与 inputMethodComposing 同源（QuickMirror

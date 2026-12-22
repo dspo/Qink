@@ -1,12 +1,16 @@
 // suggest_sources_test：原 SuggestSources.js 迁入 C++ 后的语义锁定。
 // 覆盖触发形状（slash/file）、命令/参数/文件源排序与富文本标注、mock 文件表
-// 与上限、跨 query 失配与大小写/前缀加权。纯控制台。
+// 与上限、跨 query 失配与大小写/前缀加权；参数领地真源入口（modelItemsFrom 以
+// 会话真清单 rows 为入参、label 为路由键 / detail 为 provider · name；thinkingItems
+// 档位）与 FuzzyMatch.h 共享模糊内核的基本契约。纯控制台。
 #include <QCoreApplication>
+#include <QPair>
 #include <QStringList>
 #include <QVariantList>
 #include <QVariantMap>
 #include <cstdio>
 
+#include "FuzzyMatch.h"
 #include "SuggestSources.h"
 
 namespace {
@@ -25,6 +29,16 @@ QStringList labelsOf(const QVariantList &items) {
 }
 
 QVariantMap mapOf(const QVariant &v) { return v.toMap(); }
+
+QVariantMap model(const QString &provider, const QString &providerName, const QString &id,
+                  const QString &name) {
+    return QVariantMap{
+        {QStringLiteral("provider"), provider},
+        {QStringLiteral("providerName"), providerName},
+        {QStringLiteral("id"), id},
+        {QStringLiteral("name"), name},
+    };
+}
 
 }  // namespace
 
@@ -77,6 +91,11 @@ int main(int argc, char *argv[]) {
     check(levels.size() == 2 && labelsOf(levels).contains(QStringLiteral("high")) &&
               labelsOf(levels).contains(QStringLiteral("xhigh")),
           "argumentItems filters thinking ladder");
+    // 与 SuggestTriggers 同口径：tab 分隔、参数前导多余空白
+    check(src.argumentItems(QStringLiteral("model\tglm")).toList().size() == 2,
+          "argumentItems splits command/argument on tab");
+    check(src.argumentItems(QStringLiteral("model   glm")).toList().size() == 2,
+          "argumentItems strips leading whitespace of argument");
     check(src.argumentItems(QStringLiteral("unknown x")).toList().isEmpty(),
           "argumentItems unknown command empty");
 
@@ -148,6 +167,108 @@ int main(int argc, char *argv[]) {
           "matchFile accepts @ at string start");
     check(!src.matchFile(QStringLiteral("email@host")).isValid(),
           "matchFile rejects @ without whitespace prefix");
+
+    // ---- 参数领地真源：modelItemsFrom(rows, query) 以会话真清单为入参 ----
+    // rows 形状与 ModelPicker 同一份清单：label = provider/id（/model 消费的路由键），
+    // detail = displayLabel 形状（providerName || provider · name || id）
+    const QVariantList modelRows = {
+        model(QStringLiteral("anthropic"), QStringLiteral("Anthropic"),
+              QStringLiteral("claude-opus-4-6"), QStringLiteral("Claude Opus")),
+        model(QStringLiteral("deepseek"), QStringLiteral("DeepSeek"),
+              QStringLiteral("deepseek-v4.1-flash-1218"), QStringLiteral("DeepSeek V4.1 Flash")),
+        model(QStringLiteral("deepseek"), QStringLiteral("DeepSeek"),
+              QStringLiteral("deepseek-v4.1-pro"), QStringLiteral("DeepSeek V4.1 Pro")),
+        model(QStringLiteral("zhipu"), QStringLiteral("Zhipu"), QStringLiteral("glm-5.3-deep"),
+              QStringLiteral("GLM-5.3 Deep")),
+        model(QStringLiteral("openai"), QStringLiteral("OpenAI"), QStringLiteral("gpt-5.3"),
+              QStringLiteral("GPT-5.3")),
+    };
+    const QVariantList deep12 = src.modelItemsFrom(modelRows, QStringLiteral("deep12"));
+    check(labelsOf(deep12) == QStringList{QStringLiteral("deepseek/deepseek-v4.1-flash-1218")},
+          "modelItemsFrom deep12 hits the route key by subsequence");
+    const QVariantMap deep12Item = mapOf(deep12.value(0));
+    check(deep12Item.value(QStringLiteral("detail")).toString() ==
+              QStringLiteral("DeepSeek \u00b7 DeepSeek V4.1 Flash"),
+          "modelItemsFrom detail is provider \u00b7 name display shape");
+    check(deep12Item.value(QStringLiteral("icon")).toString() == QString(QChar(0x25C6)) &&
+              deep12Item.value(QStringLiteral("kind")).toString() == QLatin1String("argument") &&
+              !deep12Item.value(QStringLiteral("ranges")).toList().isEmpty() &&
+              deep12Item.value(QStringLiteral("rich"))
+                  .toString()
+                  .contains(QStringLiteral("#123456")) &&
+              !deep12Item.contains(QStringLiteral("applyText")),
+          "modelItemsFrom item shape matches simpleItems (icon/kind/ranges/rich, no applyText)");
+    // 前缀命中排前：deepseek/* 以 deep 起首；glm-5.3-deep 仅词首命中，排末
+    const QVariantList deep = src.modelItemsFrom(modelRows, QStringLiteral("deep"));
+    check(labelsOf(deep).size() == 3 &&
+              labelsOf(deep).at(0).startsWith(QStringLiteral("deepseek/")) &&
+              labelsOf(deep).at(1).startsWith(QStringLiteral("deepseek/")) &&
+              labelsOf(deep).last() == QLatin1String("zhipu/glm-5.3-deep"),
+          "modelItemsFrom prefix matches rank before word-start matches");
+    const QVariantList allModels = src.modelItemsFrom(modelRows, QString());
+    check(labelsOf(allModels) == QStringList{QStringLiteral("anthropic/claude-opus-4-6"),
+                                             QStringLiteral("deepseek/deepseek-v4.1-flash-1218"),
+                                             QStringLiteral("deepseek/deepseek-v4.1-pro"),
+                                             QStringLiteral("zhipu/glm-5.3-deep"),
+                                             QStringLiteral("openai/gpt-5.3")},
+          "modelItemsFrom empty query lists full table in catalog order");
+    check(src.modelItemsFrom(modelRows, QStringLiteral("zzz")).isEmpty() &&
+              src.modelItemsFrom({}, QString()).isEmpty(),
+          "modelItemsFrom mismatch and empty rows both yield empty");
+    // nullish 回退与 displayLabel 同口径：缺 providerName 用 provider；缺 name 用 id
+    const QVariantList fallbackRows = {
+        QVariantMap{{QStringLiteral("provider"), QStringLiteral("bailian")},
+                    {QStringLiteral("id"), QStringLiteral("glm-5.4")},
+                    {QStringLiteral("name"), QStringLiteral("GLM-5.4")}},
+        model(QStringLiteral("opencode"), QStringLiteral("OpenCode"), QStringLiteral("glm"),
+              QString()),
+    };
+    const QVariantList fallback = src.modelItemsFrom(fallbackRows, QString());
+    const QVariantMap bailian = mapOf(fallback.value(0));
+    const QVariantMap openCode = mapOf(fallback.value(1));
+    check(bailian.value(QStringLiteral("label")).toString() == QLatin1String("bailian/glm-5.4") &&
+              bailian.value(QStringLiteral("detail")).toString() ==
+                  QStringLiteral("bailian \u00b7 GLM-5.4"),
+          "modelItemsFrom missing providerName falls back to provider id");
+    check(openCode.value(QStringLiteral("label")).toString() == QLatin1String("opencode/glm") &&
+              openCode.value(QStringLiteral("detail")).toString() ==
+                  QStringLiteral("OpenCode \u00b7 glm"),
+          "modelItemsFrom empty name falls back to id in detail");
+
+    // ---- thinking 档位：thinkingItems(query)，与 mock argumentItems 同一代码路径 ----
+    check(labelsOf(src.thinkingItems(QStringLiteral("hi"))) ==
+              QStringList{QStringLiteral("high"), QStringLiteral("xhigh")},
+          "thinkingItems hi hits high then xhigh (prefix first)");
+    const QVariantList ladder = src.thinkingItems(QString());
+    check(labelsOf(ladder).size() == 7 && labelsOf(ladder).first() == QLatin1String("off") &&
+              labelsOf(ladder).last() == QLatin1String("max"),
+          "thinkingItems empty query lists ladder in order");
+    const QVariantMap levelItem = mapOf(ladder.value(4));
+    check(levelItem.value(QStringLiteral("detail")).toString() ==
+                  QStringLiteral("thinking \u6863\u4f4d") &&
+              !levelItem.contains(QStringLiteral("applyText")),
+          "thinkingItems item carries ladder detail and no applyText");
+
+    // ---- FuzzyMatch.h 共享内核（SuggestSources 与 ModelPickerLogic::groups 同源）----
+    using steer::suggest::fuzzy;
+    const auto prefix = fuzzy(QStringLiteral("model"), QStringLiteral("mo"));
+    const auto midWord = fuzzy(QStringLiteral("compact"), QStringLiteral("mp"));
+    check(prefix.has_value() && midWord.has_value() && prefix->score > midWord->score,
+          "fuzzy prefix match outscores mid-word subsequence");
+    check(prefix.has_value() && midWord.has_value() &&
+              prefix->ranges == QList<QPair<int, int>>{{0, 2}} &&
+              midWord->ranges == QList<QPair<int, int>>{{2, 4}},
+          "fuzzy exposes hit ranges in text offsets");
+    check(
+        !fuzzy(QStringLiteral("deepseek-v4.1-pro"), QStringLiteral("deep12")).has_value() &&
+            fuzzy(QStringLiteral("deepseek-v4.1-flash-1218"), QStringLiteral("deep12")).has_value(),
+        "fuzzy subsequence hit vs mismatch nullopt");
+    const auto empty = fuzzy(QStringLiteral("anything"), QString());
+    check(empty.has_value() && empty->score == 0 && empty->ranges.isEmpty(),
+          "fuzzy empty query yields zero-score match with no ranges");
+    check(fuzzy(QStringLiteral("model"), QStringLiteral("MODEL")).has_value() &&
+              !fuzzy(QString(), QStringLiteral("m")).has_value(),
+          "fuzzy is case-insensitive and empty text never matches non-empty query");
 
     std::printf("%s\n", s_failures == 0 ? "ALL PASS" : "FAILURES");
     return s_failures == 0 ? 0 : 1;

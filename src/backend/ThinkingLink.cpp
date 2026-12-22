@@ -924,7 +924,7 @@ void ThinkingLink::drainFrame() {
         for (auto &e : events) {
             const QString type = QString::fromStdString(e.type);
             // 状态三态翻转即发（busy = agent_start..agent_end 映射是冻结契约信号，
-            // sheet 活态条 / handle 靠它；后台 sheet 同样收到——侧栏徽标跨容器正确）。
+            // sheet 发送区三态 / handle 靠它；后台 sheet 同样收到——侧栏徽标跨容器正确）。
             if (applyState(&slot, type)) emitSlotState(&slot);
             if (type == QLatin1String("commands")) {
                 // 业务广告命令回执（get_commands 应答）：合并去重后补发 commandsReady。

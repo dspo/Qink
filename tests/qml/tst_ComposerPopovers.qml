@@ -8,7 +8,7 @@
 //   5) 用量气泡同构锚定；模型钮标签在放得下时不省略；
 //   6) 弹层内容根承 Dialog 无障碍语义；过滤词不跨开关持久；
 //   7) 隐宽约 15 汉字、超宽文案裁掉；第二行 = 能力标签 · 上下文（K / M）；
-//   8) 工具条左簇只留访问模式，右簇 上下文 / 推理力度 / 模型 / 发送。
+//   8) 工具条左簇只留访问模式，右簇 上下文用量（icon）/ effort / 模型 / 发送。
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtTest
@@ -526,7 +526,7 @@ Item {
                 verify(items[i] !== null && items[i].visible, names[i] + " 在场")
             const xs = items.map(function(it) { return sceneRect(it).x })
             verify(xs[0] + items[0].width < xs[1], "访问模式独居左簇")
-            verify(xs[1] < xs[2] && xs[2] < xs[3] && xs[3] < xs[4], "右簇次序：上下文 / 推理力度 / 模型 / 发送")
+            verify(xs[1] < xs[2] && xs[2] < xs[3] && xs[3] < xs[4], "右簇次序：上下文用量 / effort / 模型 / 发送")
         }
 
         // busy 态三态：空草稿=停止钮；有草稿=56×32 split（主体排队 + caret）；右簇次序不变
@@ -553,7 +553,7 @@ Item {
             const modelX = sceneRect(findChild(comp, "modelPickerButton")).x
             const sendX = sceneRect(split).x
             verify(usageX < effortX && effortX < modelX && modelX < sendX,
-                "busy 态右簇：上下文 / 推理力度 / 模型 / 发送区")
+                "busy 态右簇：上下文用量 / effort / 模型 / 发送区")
         }
 
         function test_split_click_and_lane_menu_actions() {
@@ -612,8 +612,9 @@ Item {
             wait(50)
             const label = findChild(comp, "modelPickerButtonLabel")
             verify(label.visible)
-            compare(label.text, "Model 0")
-            near(this, label.width, label.implicitWidth, "当前模型名不省略")
+            // 标签形状 provider · model（夹具行无 providerName，回落 provider id）
+            compare(label.text, "zhipu · Model 0")
+            verify(!label.truncated && label.width >= label.implicitWidth, "当前模型标签不省略")
         }
     }
 }

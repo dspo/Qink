@@ -352,6 +352,14 @@ Item {
         // IME 组合态守卫（评审三轮阻断 3，双源）：组合中按键归引擎/候选窗，
         // suggest 不截 Enter/Tab/方向键（TextArea 宿主无 composing 面时读 undefined 落空）
         if (editor && (editor.composing || editor.inputMethodComposing)) return false
+        // 候选导航键的修饰键守卫：仅无任何修饰时归弹层；带 Command/Control/Alt 的
+        // ↑/↓/翻页是宿主/编辑器快捷键（⌘↑/⌘↓ 等），带 Shift 的 ↑/↓ 是编辑器扩选——
+        // 均不吞、交还编辑器（光标移出 token 后弹层自然关闭）。小键盘不算
+        const nav = (event.modifiers & (Qt.ShiftModifier | Qt.ControlModifier | Qt.AltModifier
+                                       | Qt.MetaModifier)) === 0
+        const isNav = event.key === Qt.Key_Up || event.key === Qt.Key_Down
+                || event.key === Qt.Key_PageUp || event.key === Qt.Key_PageDown
+        if (isNav && !nav) return false
         switch (event.key) {
         case Qt.Key_Up: move(-1); return true
         case Qt.Key_Down: move(1); return true

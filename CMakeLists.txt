@@ -2252,7 +2252,8 @@ add_test(NAME suggest_sources COMMAND suggest_sources_test)
 
 # ---- model_picker_logic_test：ModelPicker 内嵌 JS 迁入 C++ 后的语义锁定 ----
 # 覆盖千分位格式化、provider 保序分组、大小写不敏感过滤四字段并集与 nullish
-# 回退。纯控制台。
+# 回退。纯控制台（Gui 仅因 widestLabelWidth 的 QFont 签名而链接；字体实测面由
+# tst_ComposerToolbar 在 GUI 进程覆盖）。
 qt_add_executable(model_picker_logic_test
     Steer/thinking/model_picker_logic_test.cpp
     Steer/thinking/ModelPickerLogic.h
@@ -2261,6 +2262,7 @@ qt_add_executable(model_picker_logic_test
 target_include_directories(model_picker_logic_test PRIVATE src/backend Steer/thinking)
 target_link_libraries(model_picker_logic_test PRIVATE
     Qt6::Core
+    Qt6::Gui
     Qt6::Qml
 )
 set_target_properties(model_picker_logic_test PROPERTIES
