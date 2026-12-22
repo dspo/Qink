@@ -407,8 +407,9 @@ void RegisterAbortClass(JSRuntime *rt);     // AbortSignal 句柄类（M13-a）
 void RegisterSpawnClass(JSRuntime *rt);     // 长活子进程句柄类（finalizer kill+join）（M15-a）
 
 // ---- 取消原语（M13-a，abort.h）----
-// AbortSignal 对象 → 共享 AbortState（非信号对象/跨 runtime 返回 nullptr）；engine:process/net
-// 用其从 options.signal 提取跨线程取消标志（需要 ctx 定位当前 runtime 的 class id）。
+// AbortSignal 对象 → 共享 AbortState（非信号对象/跨 runtime 返回 nullptr）；engine:process/
+// net/codemode 用其从 options.signal 提取跨线程取消标志（需要 ctx 定位当前 runtime 的
+// class id）。
 [[nodiscard]] AbortStatePtr AbortStateOf(JSContext *ctx, JSValueConst value);
 // 可捕获的 AbortError（普通 Error，name="AbortError"，message="aborted"）。
 JSValue NewAbortError(JSContext *ctx);

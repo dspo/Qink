@@ -36,7 +36,12 @@ namespace harness::codemode {
 
 // ---- 预算与护栏 ----
 inline constexpr std::size_t kDefaultMaxOutputTokens = 10000;  // @options 缺省软预算
-inline constexpr std::size_t kCharsPerToken = 4;               // token 估算：chars/4
+// 缺省硬截止（ms）：@options / execute options 都未给 timeout_ms 时的兜底 deadline——
+// 脚本等待嵌套工具期间（在途调用永不落定）没有 hang 检测，宿主取消面之外还须有界；
+// 10 分钟对编排脚本足够宽松，显式预算可放宽到 24h。缺省截止不算「显式预算」：
+// burst SLA 熔断（kInterruptSlaMs）对缺省截止照常生效，与无 deadline 时一致。
+inline constexpr uint64_t kDefaultTimeoutMs = 10ULL * 60 * 1000;
+inline constexpr std::size_t kCharsPerToken = 4;  // token 估算：chars/4
 inline constexpr std::size_t kMaxOutputChars = std::size_t{16} * 1024 * 1024;  // 硬上限：输出字符
 inline constexpr std::size_t kMaxOutputItems = 100000;                         // 硬上限：输出项数
 inline constexpr std::size_t kMaxStoreValueChars = std::size_t{256} * 1024;    // store 单值 256 Ki
@@ -62,10 +67,13 @@ inline constexpr std::chrono::seconds kExecutionQueueTimeout{60};
 // ---- @options 源指令（port source.rs）----
 // 首行 `// @options: {"max_output_tokens":N,"timeout_ms":N}`；仅检查第一行，
 // 其余行永远是普通代码。解析产出的 code 将该行置空（保留前导 \n），栈行号
-// 与模型所写源码对齐。缺省 ~10000 tokens / 无 deadline。
+// 与模型所写源码对齐。缺省 ~10000 tokens / 无 deadline（execute 入口再套 kDefaultTimeoutMs）。
 struct SourceOptions {
     std::size_t max_output_tokens = kDefaultMaxOutputTokens;
     std::optional<uint64_t> timeout_ms;  // 整个执行的硬截止（ms）；nullopt = 无
+    // timeout_ms 来自 @options / options 参数（显式预算即契约：熔断只看 deadline）；
+    // 缺省截止为 false——burst SLA 照常兜底。
+    bool timeout_explicit = false;
 };
 struct ParsedSource {
     std::string code;  // options 行已置空；行号与源码一致

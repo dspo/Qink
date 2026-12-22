@@ -11,11 +11,14 @@
 // 旁路；codemode 自身被结构性排除（脚本内 tools.codemode 按 isError 结果 resolve，
 // 杜绝无限自嵌套）。声明 Sequential 的 sibling（如 Bash）在脚本内经共享互斥槽串行
 //（顶层 DAG 看不见嵌套调用，串行声明在此继承）。
+// 取消（M13-b）：run 的 AbortSignal 经 execute options.signal 进引擎（中断在途脚本与
+// 等待嵌套工具期），并随每次嵌套 dispatch 下传——嵌套 Bash 等可取消工具同样立即收敛。
 // 结果装配：output = 脚本 text()/return 的渲染文本（嵌套工具原始结果只留在沙箱内）；
 // isError = 执行失败（Script/Timeout/Aborted/Sandbox），错误消息附进 output；details 带
 // value/calls/totalCalls/storeWrites/error。
 import { execute } from "engine:codemode";
 import type { ToolCallResult } from "engine:codemode";
+import type { AbortSignal } from "engine:runtime";
 import { defineTool, dispatch, getTool } from "../tools.js";
 import type { ToolResult } from "../tools.js";
 
@@ -39,7 +42,7 @@ let serialTail: Promise<unknown> = Promise.resolve();
 // SiblingAdapter：嵌套调用面（engine:codemode toolCallback 的形状）。自身排除（递归
 // 守卫）；Sequential sibling 排队串行；其余直接走宿主 dispatch——永不 reject，返回形状
 // 即桥的 ToolCallResult：{output, isError?, details?}（isError 结果仍 resolve 进沙箱）。
-function callSibling(name: string, args: unknown): Promise<ToolCallResult> {
+function callSibling(name: string, args: unknown, signal?: AbortSignal): Promise<ToolCallResult> {
   if (name === TOOL_NAME) {
     return Promise.resolve({
       output: TOOL_NAME + ": a script cannot call " + TOOL_NAME +
@@ -48,8 +51,10 @@ function callSibling(name: string, args: unknown): Promise<ToolCallResult> {
     });
   }
   const tool = getTool(name);
-  if (tool === null || tool.executionMode !== "sequential") return dispatch(name, args);
-  const gate = serialTail.then(() => dispatch(name, args));
+  if (tool === null || tool.executionMode !== "sequential") {
+    return dispatch(name, args, undefined, signal);
+  }
+  const gate = serialTail.then(() => dispatch(name, args, undefined, signal));
   serialTail = gate.catch(() => undefined); // 尾链推进与结果解耦：失败不堵后续排队
   return gate;
 }
@@ -64,7 +69,7 @@ defineTool({
     "ONLY what you pass to `text(...)` (plus console output and the `return` value) comes " +
     "back to the model. Also available: `store(key, value)` / `load(key)` persist JSON " +
     "across calls. A first line `// @options: {\"max_output_tokens\": N, \"timeout_ms\": N}` " +
-    "sets the output budget (default 10000) / hard deadline.",
+    "sets the output budget (default 10000) / hard deadline (default 600000 ms = 10 min).",
   input_schema: {
     type: "object",
     properties: {
@@ -83,15 +88,18 @@ defineTool({
   },
   isReadOnly: false,
   executionMode: "sequential",
-  async execute(args: CodemodeArgs): Promise<ToolResult> {
+  async execute(args: CodemodeArgs, signal?: AbortSignal): Promise<ToolResult> {
     if (args.max_output_tokens !== undefined && !(args.max_output_tokens >= 1)) {
       return err(TOOL_NAME + ": max_output_tokens must be a positive integer, got " +
         args.max_output_tokens);
     }
-    const opts = args.max_output_tokens === undefined
-      ? undefined
-      : { maxOutputTokens: args.max_output_tokens };
-    const result = await execute(args.code, opts, callSibling);
+    // 取消透传：signal 进引擎（options.signal）并随嵌套调用下传；无 signal 零行为变化。
+    const opts = signal === undefined
+      ? (args.max_output_tokens === undefined ? undefined : { maxOutputTokens: args.max_output_tokens })
+      : (args.max_output_tokens === undefined
+        ? { signal }
+        : { maxOutputTokens: args.max_output_tokens, signal });
+    const result = await execute(args.code, opts, (name, a) => callSibling(name, a, signal));
 
     // 结果装配：output = 渲染文本（嵌套工具原始结果不在此——只在沙箱内）；失败时附
     // 错误消息（kind + message；已有文本则追加，partial output 保留）。

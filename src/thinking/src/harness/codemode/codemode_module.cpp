@@ -267,16 +267,19 @@ constexpr const char *kDispatchHelper = R"JS((function (cb, name, args, state, f
 }))JS";
 
 // 单次 codemode 执行的跨线程作业：thread lambda 与投递 lambda 各持一个 shared_ptr
-// （ExecJob 模式），析构 join，生命周期无悬垂。abort 原子标志是宿主取消面（M4-c 接
-// cancel；M4-b 无人置位）。
+// （ExecJob 模式），析构 join，生命周期无悬垂。取消面：options.signal（AbortSignal →
+// 共享 AbortState，job 持 shared_ptr 保活）存在时 VM 的 abort 标志直接指向它——run
+// abort 即中断在途脚本（含等待嵌套工具期间的 25ms 步进轮询）；无 signal 时用 job 自有
+// 标志（无人置位，仅缺省截止兜底）。
 class CodemodeJob : public std::enable_shared_from_this<CodemodeJob> {
 public:
     Worker *worker = nullptr;
     Session *session = nullptr;
     JSContext *ctx = nullptr;
-    PendingPromise *pp = nullptr;  // BridgeAsync 创建，仅 loop 线程读写
-    codemode::VmParams params;     // ParseSource 产物（loop 线程写入，后台只读）
-    std::shared_ptr<std::atomic<bool>> abort;
+    PendingPromise *pp = nullptr;                  // BridgeAsync 创建，仅 loop 线程读写
+    codemode::VmParams params;                     // ParseSource 产物（loop 线程写入，后台只读）
+    AbortStatePtr abort_state;                     // options.signal 的共享取消状态（可空）
+    std::shared_ptr<std::atomic<bool>> abort;      // 无 signal 时的自有标志
     std::shared_ptr<codemode::ToolBridge> bridge;  // M4-b：传了 toolCallback 时非空
     JSValue tool_callback = JS_UNDEFINED;          // 主 ctx：execute 的 toolCallback（dup 持有）
     JSValue tool_settled = JS_UNDEFINED;           // 主 ctx：落定出口 C 函数（fwd 实现体）
@@ -301,7 +304,8 @@ public:
 
     // ---- 后台线程：独占运行 VM 到完成 ----
     void Run() {
-        result = codemode::RunVm(params, abort.get(), bridge.get());
+        std::atomic<bool> *cancel = abort_state ? &abort_state->aborted : abort.get();
+        result = codemode::RunVm(params, cancel, bridge.get());
         auto sp = shared_from_this();  // 投递任务持引用，杜绝悬垂
         worker->post([sp] { sp->Deliver(); });
     }
@@ -478,8 +482,9 @@ JSValue OnToolSettled(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv
     return JS_UNDEFINED;
 }
 
-// options 形状：{ maxOutputTokens?, timeoutMs? }。显式参数覆盖 @options 指令
-// （默认值 < @options < options 参数）。
+// options 形状：{ maxOutputTokens?, timeoutMs?, signal? }。显式参数覆盖 @options 指令
+// （默认值 < @options < options 参数）；signal = run 的 AbortSignal（M13-a 取消面）。
+// 未给 timeout_ms 时套缺省截止 kDefaultTimeoutMs（非显式：burst SLA 照常）。
 JSValue CodemodeExecute(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
     if (argc < 1 || !JS_IsString(argv[0]))
         return JS_ThrowTypeError(
@@ -511,6 +516,7 @@ JSValue CodemodeExecute(JSContext *ctx, JSValueConst, int argc, JSValueConst *ar
 
     std::optional<std::size_t> max_tokens;
     std::optional<uint64_t> timeout_ms;
+    AbortStatePtr abort_state;
     if (argc > 1 && cb_arg != 1 && JS_IsObject(argv[1])) {
         JSValue t = JS_GetPropertyStr(ctx, argv[1], "maxOutputTokens");
         if (!JS_IsUndefined(t) && !JS_IsNull(t)) {
@@ -542,6 +548,16 @@ JSValue CodemodeExecute(JSContext *ctx, JSValueConst, int argc, JSValueConst *ar
             timeout_ms = static_cast<uint64_t>(v);
         }
         JS_FreeValue(ctx, ms);
+        // options.signal：AbortSignal → 共享 AbortState（跨线程取消标志）；非信号对象拒绝。
+        JSValue sig = JS_GetPropertyStr(ctx, argv[1], "signal");
+        if (!JS_IsUndefined(sig) && !JS_IsNull(sig)) {
+            abort_state = AbortStateOf(ctx, sig);
+            if (!abort_state) {
+                JS_FreeValue(ctx, sig);
+                return JS_ThrowTypeError(ctx, "execute: options.signal must be an AbortSignal");
+            }
+        }
+        JS_FreeValue(ctx, sig);
     }
 
     // ---- 源指令解析（loop 线程，廉价）：失败也是结果（Script），永不 reject ----
@@ -557,7 +573,15 @@ JSValue CodemodeExecute(JSContext *ctx, JSValueConst, int argc, JSValueConst *ar
     }
     job->params = codemode::VmParams{std::move(parsed->code), parsed->options};
     if (max_tokens) job->params.options.max_output_tokens = *max_tokens;
-    if (timeout_ms) job->params.options.timeout_ms = timeout_ms;
+    if (timeout_ms) {
+        job->params.options.timeout_ms = timeout_ms;
+        job->params.options.timeout_explicit = true;
+    }
+    // 缺省硬截止：显式预算缺席时兜底（非显式——紧循环仍由 burst SLA 快速熔断）。
+    if (!job->params.options.timeout_ms) {
+        job->params.options.timeout_ms = codemode::kDefaultTimeoutMs;
+    }
+    job->abort_state = std::move(abort_state);
     job->abort = std::make_shared<std::atomic<bool>>(false);
 
     // ---- M4-b 桥接装配：钩子注入（须在 VM 线程启动前，此后只读）+ 主 ctx helper ----

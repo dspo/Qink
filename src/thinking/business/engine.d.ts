@@ -410,12 +410,17 @@ declare module "engine:codemode" {
     set: [string, string][];
     delete: string[];
   }
-  /** execute 选项（显式参数覆盖源码 @options 指令；默认 10000 tokens / 无 deadline）。 */
+  /** execute 选项（显式参数覆盖源码 @options 指令；默认 10000 tokens / 缺省 10 分钟截止）。 */
   export interface ExecuteOptions {
     /** 输出文本软 token 预算（估算 chars/4），超出保留头尾 + omission marker。 */
     maxOutputTokens?: number;
-    /** 整个执行的硬截止毫秒；到点以 Timeout 分类收尾。 */
+    /** 整个执行的硬截止毫秒；到点以 Timeout 分类收尾（显式给定时熔断只看它）。 */
     timeoutMs?: number;
+    /**
+     * 宿主取消面（M13-a）：run 的 AbortSignal；abort() 置位即在途脚本以 Aborted 分类
+     * 收尾（含等待嵌套工具期间），不传则仅受 deadline 约束。
+     */
+    signal?: import("engine:runtime").AbortSignal;
   }
   /**
    * toolCallback 返回契约（业务 dispatch 的形状）：沙箱内 `tools.<name>(args)` 的

@@ -925,6 +925,11 @@ def main():
             check(cres.get("truncOk") is True, "codemode.soft_truncation_head_tail")
             check(cres.get("exitOk") is True, "codemode.exit_stops_execution")
             check(cres.get("asyncOk") is True, "codemode.await_promise_chain")
+            check(cres.get("signalAbortOk") is True, "codemode.signal_abort_while_waiting_tool")
+            check(cres.get("signalAbortLoopOk") is True, "codemode.signal_abort_tight_loop")
+            check(cres.get("signalPreAbortedOk") is True, "codemode.signal_pre_aborted_is_aborted")
+            check(cres.get("signalQueueAbortOk") is True, "codemode.signal_abort_while_queued")
+            check(cres.get("signalTypeOk") is True, "codemode.signal_type_rejected")
 
         # engine:codemode 工具桥接 focused 自测（M4-b）：toolCallback 派发（mock 工具带
         # 延迟）、单调用结果契约（text/value/calls/totalCalls）、Promise.all 真并发扇出
@@ -987,6 +992,7 @@ def main():
             check(ctres.get("guardOk") is True, "codemodetool.recursion_guard")
         check(ctres.get("scriptErrOk") is True, "codemodetool.script_error_face")
         check(ctres.get("budgetOk") is True, "codemodetool.max_output_tokens_passthrough")
+        check(ctres.get("abortOk") is True, "codemodetool.abort_cancels_script_and_reaches_nested")
 
         # engine:crypto 机制自测（M5-a）：sha256 黄金向量（string/bytes/视图/空串）、
         # RFC 4231 HMAC 向量（sha1/sha256/sha512/bytes 入参）、randomBytes 长度/

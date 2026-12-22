@@ -6,10 +6,12 @@
 // ——顶层 DAG 看不见嵌套调用）、递归守卫（tools.codemode 被结构性排除，
 // isError resolve + 记录 error，无无限自嵌套）、脚本错误面（Script 分类 + 错误消息进
 // output、partial text 保留）、max_output_tokens 参数下传（软截断 omission marker）。
+// 取消透传（M13-b）：run abort → 在途脚本 Aborted 且快速；嵌套 dispatch 收到同一
+// signal（嵌套可取消工具随之收敛）。
 // 经 `harness run tests/codemode_tool_selftest.js` 执行（e2e_test.py 断言）；结果以
 // {"kind":"codemodetoolselftest",...} raw JSON 写 stdout（print），并 emit 事件。
 // 各阶段间 await sleep(0)：切续体重置引擎中断 SLA 时钟（长纯同步段会被熔断）。
-import { emit, print, sleep } from "engine:runtime";
+import { createAbortController, emit, print, sleep } from "engine:runtime";
 import { defineTool, getTool, allTools, dispatch } from "../business/tools.js";
 import "../business/tools/codemode.js"; // codemode 工具（side-effect 注册）
 
@@ -136,6 +138,35 @@ async function main() {
     e.details.error !== null && e.details.error.kind === "Script";
   await sleep(0);
 
+  // ---- 取消透传：run abort → 在途脚本 Aborted；嵌套 dispatch 拿到同一 signal ----
+  let hangSawSignal = "none";
+  let hangAborted = false;
+  defineTool({
+    name: "tjs_hang",
+    description: "hang probe (never settles unless cancelled)",
+    input_schema: { type: "object", properties: {} },
+    execute: (_args, signal) => new Promise((resolve) => {
+      if (signal === undefined) return;  // 无 signal：永不落定（旧行为下整批挂死）
+      hangSawSignal = "got";
+      signal.addEventListener("abort", () => {
+        hangAborted = true;
+        resolve({ output: "aborted", isError: true });
+      });
+    }),
+  });
+  await sleep(0);
+  const ac = createAbortController();
+  const tAbort = Date.now();
+  const pending = dispatch("codemode", { code: "await tools.tjs_hang({});" }, undefined, ac.signal);
+  await sleep(50);
+  ac.abort();
+  const g2 = await pending;
+  r.abortOk =
+    hangSawSignal === "got" && hangAborted === true &&
+    g2.isError === true && g2.details.error !== null && g2.details.error.kind === "Aborted" &&
+    g2.output.includes("Aborted") && Date.now() - tAbort < 3000;
+  await sleep(0);
+
   // ---- max_output_tokens 参数下传：软截断（text 头尾 + omission marker）----
   const f = await dispatch("codemode", { code: "text('y'.repeat(100));", max_output_tokens: 10 });
   r.budgetOk =
@@ -146,7 +177,7 @@ async function main() {
 
   const allOk =
     r.registeredOk && r.singleOk && r.fanoutOk && r.serialOk && r.guardOk &&
-    r.scriptErrOk && r.budgetOk;
+    r.scriptErrOk && r.budgetOk && r.abortOk;
   print(JSON.stringify({ kind: "codemodetoolselftest", ok: allOk, ...r }));
   emit("codemode_tool_selftest", { ok: allOk });  // 事件观测面 marker（宿主 events）
   if (!allOk) throw new Error("codemode_tool_selftest failed: " + JSON.stringify(r));

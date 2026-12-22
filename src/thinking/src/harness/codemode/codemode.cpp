@@ -17,7 +17,7 @@
 // - abort 原子标志        → Aborted
 // - @options deadline     → Timeout（显式预算即契约，熔断只看它；等待工具结果期间
 //   以 25ms 步进轮询，deadline/abort 照常触发）
-// - burst SLA（无 deadline 时的兜底）：单个 drain 相位连续 VM 活动超过
+// - burst SLA（无显式 deadline——timeout_explicit=false 时的兜底）：单个 drain 相位连续 VM 活动超过
 //   kInterruptSlaMs → Sandbox（while(true){} 与 while(true) await null 都必须死；
 //   阻塞等待工具结果不计入 burst）
 #include "harness/codemode/codemode.h"
@@ -546,23 +546,42 @@ ExecError ScriptErrorFromJson(JSContext *ctx, const std::string &json) {
 
 // ---- 进程级执行槽（port lib.rs execution_slots）----
 // 一次执行占一个全新 VM 的 256 MiB 内存预算；槽位上限约束预算堆叠，到达序排队。
+// 排队等槽的取消唤醒步长：AbortState 置位不通知本槽位的 cv，排队 waiter 以此步长
+// 分段 wait_for 重查 abort（与工具结果等待的 25ms 步进同 posture），取消延迟 ≤ 一步。
+constexpr auto kSlotAbortPollMs = std::chrono::milliseconds{25};
+
 class ExecutionSlots {
 public:
-    bool Acquire() {
+    enum class AcquireResult { kAcquired, kTimedOut, kAborted };
+
+    // 排队等槽（最长 kExecutionQueueTimeout）；abort 非空时以 kSlotAbortPollMs 步进
+    // 分段等待，排队期间取消在一个步长内返回 kAborted（AbortState 置位不通知 cv，
+    // 单次 wait_for 的谓词只会在 Release / 超时时重查——那会白等到槽位授予或 60s）。
+    AcquireResult Acquire(const std::atomic<bool> *abort) {
         std::unique_lock<std::mutex> lk(mu_);
-        if (!cv_.wait_for(lk, kExecutionQueueTimeout,
-                          [&] { return active_ < kMaxConcurrentExecutions; })) {
-            return false;
+        const auto deadline = std::chrono::steady_clock::now() + kExecutionQueueTimeout;
+        for (;;) {
+            if (abort && abort->load(std::memory_order_relaxed)) return AcquireResult::kAborted;
+            if (active_ < kMaxConcurrentExecutions) break;
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= deadline) return AcquireResult::kTimedOut;
+            auto step = std::chrono::duration_cast<std::chrono::milliseconds>(
+                abort != nullptr ? kSlotAbortPollMs : kExecutionQueueTimeout);
+            const auto remain =
+                std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now);
+            cv_.wait_for(lk, std::min(step, remain));
         }
         ++active_;
-        return true;
+        return AcquireResult::kAcquired;
     }
+    // notify_all：被唤醒的 waiter 里若有已取消的（它不占槽直接退出），notify_one 的
+    // 唯一一次唤醒会被它消耗，正常 waiter 得继续睡到下次 Release / 超时。
     void Release() {
         {
             std::scoped_lock lk(mu_);
             --active_;
         }
-        cv_.notify_one();
+        cv_.notify_all();
     }
 
 private:
@@ -593,9 +612,10 @@ struct Drive {
     [[nodiscard]] bool DeadlineHit(const clock::time_point now) const {
         return options->timeout_ms.has_value() && now >= deadline;
     }
-    // SLA 只在无显式 deadline 时兜底（显式预算即契约）。
+    // SLA 只在无显式 deadline 时兜底（显式预算即契约）；缺省截止（kDefaultTimeoutMs）
+    // 不算显式，紧循环照常被熔断。
     [[nodiscard]] bool SlaHit(const clock::time_point now) const {
-        return !options->timeout_ms.has_value() &&
+        return !options->timeout_explicit &&
                std::chrono::duration_cast<std::chrono::milliseconds>(now - burst_start).count() >
                    kInterruptSlaMs;
     }
@@ -776,6 +796,7 @@ std::expected<ParsedSource, std::string> ParseSource(std::string_view input) {
                 return std::unexpected("@options field `timeout_ms` must be a positive integer");
             }
             options.timeout_ms = v;
+            options.timeout_explicit = true;
         } else {
             return std::unexpected(
                 std::format("@options only supports {}; got `{}`", kSupported, key));
@@ -900,9 +921,32 @@ ExecResult RunVm(const VmParams &params, std::atomic<bool> *abort, ToolBridge *b
         return res;
     };
 
+    Drive d;
+    d.res = &res;
+    d.abort = abort;
+    d.bridge = bridge;
+    d.options = &params.options;
+    auto started = clock::now();
+    const auto wall_ms = [&] {
+        return std::chrono::duration_cast<std::chrono::duration<double, std::milli>>(clock::now() -
+                                                                                     started)
+            .count();
+    };
+    const auto interrupt_finish = [&] {
+        res.error = InterruptError(d);
+        res.wall_time_ms = wall_ms();
+        return res;
+    };
+
+    // ---- 启动前已取消 → Aborted（不起 VM，与契约分类一致）----
+    if (d.Aborted()) return interrupt_finish();
+
     // ---- 进程级执行槽：到达序排队，超时以 Sandbox 收尾（宿主资源失败非脚本错误）；
-    // 授予后才开表——排队不计入 run 墙钟与 @options deadline（port lib.rs）----
-    if (!Slots().Acquire()) {
+    // 排队期间取消 → Acquire 感知后 Aborted；授予后才开表——排队不计入 run 墙钟与
+    // @options deadline（port lib.rs）----
+    const auto acquired = Slots().Acquire(abort);
+    if (acquired == ExecutionSlots::AcquireResult::kAborted) return interrupt_finish();
+    if (acquired == ExecutionSlots::AcquireResult::kTimedOut) {
         return sandbox_fail(
             std::format("another codemode execution holds the process-wide slot; "
                         "waited {}s",
@@ -911,26 +955,10 @@ ExecResult RunVm(const VmParams &params, std::atomic<bool> *abort, ToolBridge *b
     struct SlotGuard {
         ~SlotGuard() { Slots().Release(); }
     } slot_guard;
-    const auto started = clock::now();
-    const auto wall_ms = [&] {
-        return std::chrono::duration_cast<std::chrono::duration<double, std::milli>>(clock::now() -
-                                                                                     started)
-            .count();
-    };
-
-    Drive d;
-    d.res = &res;
-    d.abort = abort;
-    d.bridge = bridge;
-    d.options = &params.options;
+    started = clock::now();  // 授予后才起表
     if (params.options.timeout_ms) {
         d.deadline = started + std::chrono::milliseconds(*params.options.timeout_ms);
     }
-    const auto interrupt_finish = [&] {
-        res.error = InterruptError(d);
-        res.wall_time_ms = wall_ms();
-        return res;
-    };
 
     JSRuntime *rt = JS_NewRuntime();
     if (!rt) return sandbox_fail("the QuickJS runtime could not be created");
@@ -964,7 +992,12 @@ ExecResult RunVm(const VmParams &params, std::atomic<bool> *abort, ToolBridge *b
     JsValue factory(ctx, JS_Eval(ctx, kPrelude, std::strlen(kPrelude), "codemode-prelude.js",
                                  JS_EVAL_TYPE_GLOBAL));
     if (JS_IsException(factory.get())) {
-        return sandbox_fail("the sandbox prelude failed to evaluate: " + TakeException(ctx));
+        bool was_interrupt = false;
+        const std::string desc = TakeException(ctx, &was_interrupt);
+        if (!was_interrupt && !d.Interrupted()) {
+            return sandbox_fail("the sandbox prelude failed to evaluate: " + desc);
+        }
+        return interrupt_finish();
     }
     JsValue api(ctx, [&] {
         JSValue args[3] = {bridge ? JS_NewCFunction(ctx, HostCall, "hostCall", 3) : JS_NULL,
@@ -977,7 +1010,12 @@ ExecResult RunVm(const VmParams &params, std::atomic<bool> *abort, ToolBridge *b
         return a;
     }());
     if (JS_IsException(api.get())) {
-        return sandbox_fail("the sandbox prelude failed to initialize: " + TakeException(ctx));
+        bool was_interrupt = false;
+        const std::string desc = TakeException(ctx, &was_interrupt);
+        if (!was_interrupt && !d.Interrupted()) {
+            return sandbox_fail("the sandbox prelude failed to initialize: " + desc);
+        }
+        return interrupt_finish();
     }
 
     // ---- 脚本：async function body 包装（：前缀保持单行 → 栈行号 = 源码行号）----
@@ -985,7 +1023,10 @@ ExecResult RunVm(const VmParams &params, std::atomic<bool> *abort, ToolBridge *b
     JsValue script_fn(
         ctx, JS_Eval(ctx, wrapper.c_str(), wrapper.size(), "codemode.js", JS_EVAL_TYPE_GLOBAL));
     if (JS_IsException(script_fn.get())) {
-        res.error = ScriptErrorFromJson(ctx, TakeException(ctx));
+        bool was_interrupt = false;
+        const std::string desc = TakeException(ctx, &was_interrupt);
+        if (was_interrupt || d.Interrupted()) return interrupt_finish();
+        res.error = ScriptErrorFromJson(ctx, desc);
         res.wall_time_ms = wall_ms();
         return res;
     }
