@@ -142,7 +142,7 @@ Column {
             // 让 delegate 角色经宿主转发，内嵌组件本身保持无模型依赖
             property var host: parent
             width: parent.width
-            text: host.bText
+            text: MarkdownSplit.escapeHtmlTags(host.bText)
             textFormat: Text.MarkdownText
             color: Theme.foreground
             wrapMode: Text.Wrap
@@ -231,7 +231,7 @@ Column {
             persistentSelection: true
             cursorVisible: false
             selectionColor: Qt.alpha(Theme.primary, 0.45)
-            text: mdEdit.host.bText
+            text: MarkdownSplit.escapeHtmlTags(mdEdit.host.bText)
             textFormat: TextEdit.MarkdownText
             color: Theme.foreground
             font.family: ThinkTokens.sans
@@ -404,7 +404,7 @@ Column {
                 id: quoteText
                 x: 15
                 width: parent.width - 15
-                text: quoteRoot.host.bText
+                text: MarkdownSplit.escapeHtmlTags(quoteRoot.host.bText)
                 textFormat: Text.MarkdownText
                 color: Theme.mutedForeground
                 wrapMode: Text.Wrap

@@ -132,7 +132,7 @@ Item {
             id: bodyText
             x: 17
             width: parent.width - 17 - 4
-            text: root.restText
+            text: MarkdownSplit.escapeHtmlTags(root.restText)
             textFormat: Text.MarkdownText
             color: Theme.mutedForeground
             wrapMode: Text.Wrap

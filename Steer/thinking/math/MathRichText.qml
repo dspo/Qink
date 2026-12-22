@@ -47,7 +47,8 @@ TextEdit {
                 md += seg.text
             }
         }
-        return { md: md, spans: spans }
+        // 拼成整段后再转义：数学段已换成私有区令牌，围栏/缩进代码上下文跨令牌不丢
+        return { md: MarkdownSplit.escapeHtmlTags(md), spans: spans }
     }
 
     function applyDoc() {

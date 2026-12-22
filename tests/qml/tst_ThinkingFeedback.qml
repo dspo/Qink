@@ -1,5 +1,6 @@
 // thinking 子树点击反馈审计（issues-1208 issue_3 / issues-1207 issue_6 返工）
-// 的注入级回归：可实例化件（无 C++ 单例依赖）的 hover/pressed 视觉响应。
+// 的注入级回归：可实例化件的 hover/pressed 视觉响应（MarkdownSplit 等 C++
+// 单例由 steer_qmltest_runner 注册）。
 // 依赖 ThinkingLink/ThinkingPort/TsHighlighter/AnsiHighlighter/QuickMirror 的面
 //（TranscriptView/ToolCard/Composer/AnsiOutput/CodeCard 等）由构建门禁 +
 // qmllint + STEER_SELFTEST 承跑，清单见 docs/ui-feedback-audit.md §7。
@@ -39,6 +40,14 @@ Item {
         width: 300
         thoughts: "x"
         streaming: false
+    }
+
+    ThinkingCard {
+        id: tcHtml
+        y: 420
+        width: 300
+        thoughts: "思考标题\n\nA <path> B plain text.\n\n- bullet one\n- bullet two"
+        streaming: true
     }
 
     SelectionMenu {
@@ -97,6 +106,16 @@ Item {
             mouseRelease(sm, sm.width / 2, sm.height / 2)
             compare(sm.opacity, 1)
             mouseMove(sm, -10, -10)
+        }
+
+        function test_thinking_card_escapes_html_tags() {
+            const body = root.findAll(tcHtml, function(o) {
+                return o instanceof Text && o.textFormat === Text.MarkdownText
+            })[0]
+            verify(body !== null && body !== undefined)
+            verify(body.text.indexOf("A &lt;path> B plain text.") >= 0)
+            verify(body.text.indexOf("A <path>") < 0)
+            verify(body.text.indexOf("- bullet one") >= 0)
         }
 
         function test_thinking_card_keyboard_toggle() {
