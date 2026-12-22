@@ -61,23 +61,26 @@ const CompletionModel::Item *CompletionController::currentItem() const {
     return m_model->itemAt(m_currentIndex);
 }
 
-void CompletionController::setContext(int docId, const QString &text, int cursor) {
-    if (!m_visible && docId == m_docId && text == m_text && cursor == m_cursor) {
+void CompletionController::setContext(const DocumentContext &context) {
+    const int clampedCursor = std::clamp(context.cursor, 0, std::max(0, context.documentLength()));
+    const bool sameState = context.docId == m_context.docId && context.path == m_context.path &&
+                           context.version == m_context.version &&
+                           clampedCursor == m_context.cursor &&
+                           context.queries == m_context.queries;
+    if (sameState) {
         return;
     }
-    if (m_visible && (docId != m_docId || text != m_text || cursor != m_cursor)) {
+    if (m_visible && (context.docId != m_context.docId || context.path != m_context.path ||
+                      context.version != m_context.version || clampedCursor != m_context.cursor)) {
         close();
     }
-    m_docId = docId;
-    m_text = text;
-    m_cursor = std::clamp(cursor, 0, static_cast<int>(text.size()));
+    m_context = context;
+    m_context.cursor = clampedCursor;
 }
 
 void CompletionController::clearContext() {
     close();
-    m_docId = -1;
-    m_text.clear();
-    m_cursor = 0;
+    m_context = DocumentContext{};
 }
 
 void CompletionController::setStatus(const QString &status) {
@@ -89,7 +92,7 @@ void CompletionController::setStatus(const QString &status) {
 }
 
 void CompletionController::requestManual() {
-    if (m_docId < 0 || m_text.isEmpty()) {
+    if (m_context.docId < 0 || m_context.documentLength() == 0) {
         emit errorOccurred(QStringLiteral("没有可补全的活动文档"));
         return;
     }
@@ -97,17 +100,18 @@ void CompletionController::requestManual() {
 }
 
 void CompletionController::request(const QString &trigger, bool manual) {
-    if (m_lsp == nullptr || m_docId < 0) {
+    if (m_lsp == nullptr || m_context.docId < 0) {
         return;
     }
     m_rerunTimer.stop();
     cancelPending();
-    const TextPosition position = textPositionForOffset(m_text, m_cursor);
+    const TextPosition position =
+        m_context.positionAt(std::clamp(m_context.cursor, 0, m_context.documentLength()));
     const quint64 generation = ++m_generation;
     ++m_requestCount;
     setStatus(QStringLiteral("补全中…"));
     m_pendingRequest =
-        m_lsp->completion(m_docId, position.line, position.col, trigger,
+        m_lsp->completion(m_context.docId, position.line, position.col, trigger,
                           [this, generation, manual](const RpcResult &result) {
                               if (generation != m_generation) {
                                   return;
@@ -144,8 +148,7 @@ void CompletionController::applyResult(const QJsonObject &result, bool /*manual*
         setStatus(QStringLiteral("无补全候选"));
         return;
     }
-    m_prefix =
-        m_text.mid(wordStartOffset(m_text, m_cursor), m_cursor - wordStartOffset(m_text, m_cursor));
+    m_prefix = m_context.wordPrefixAt(m_context.cursor);
     m_model->setFilter(m_prefix);
     emit prefixChanged();
     if (m_model->rowCount() == 0) {
@@ -175,8 +178,7 @@ void CompletionController::applyResult(const QJsonObject &result, bool /*manual*
 }
 
 void CompletionController::updateFilter() {
-    const int start = wordStartOffset(m_text, m_cursor);
-    const QString prefix = m_text.mid(start, m_cursor - start);
+    const QString prefix = m_context.wordPrefixAt(m_context.cursor);
     if (prefix != m_prefix) {
         m_prefix = prefix;
         m_model->setFilter(prefix);
@@ -199,14 +201,9 @@ void CompletionController::updateFilter() {
                   .arg(m_incomplete ? QStringLiteral(" · 继续输入刷新") : QString()));
 }
 
-void CompletionController::handleEdit(const QString &text, int cursor,
-                                      const QString &insertedText) {
-    const bool docChanged = text != m_text;
-    m_text = text;
-    m_cursor = std::clamp(cursor, 0, static_cast<int>(text.size()));
-    if (!docChanged) {
-        return;
-    }
+void CompletionController::handleEdit(int cursor, quint64 version, const QString &insertedText) {
+    m_context.cursor = std::clamp(cursor, 0, std::max(0, m_context.documentLength()));
+    m_context.version = version;
     if (m_visible) {
         if (insertedText.isEmpty()) {
             // 删除：重新过滤；前缀消失即关闭。
@@ -264,7 +261,7 @@ void CompletionController::resolveCurrent() {
     const int requestedRow = m_currentIndex;
     const QJsonObject raw = item->raw;
     m_lsp->resolveCompletion(
-        m_docId, raw, [this, token, requestedRow, raw](const RpcResult &result) {
+        m_context.docId, raw, [this, token, requestedRow, raw](const RpcResult &result) {
             if (token != m_resolveToken || !m_visible || !result.ok) {
                 return;
             }

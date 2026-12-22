@@ -3,6 +3,9 @@
 // text/cursorPosition、insertAt/clear/undo/redo、copy/cut/paste/selectAll、
 // IME preedit/composing、QML keyHandler、autoClose/syntaxHighlighting 开关、
 // applyThemeColors 与 lineHeightPx。
+#include <quickmirror/core/changeset.h>
+#include <quickmirror/core/selection.h>
+#include <quickmirror/core/text.h>
 #include <quickmirror/view/editor_view.h>
 
 #include <QClipboard>
@@ -35,6 +38,29 @@ void sendKey(quickmirror::view::EditorView &view, int key, Qt::KeyboardModifiers
     QKeyEvent release(QEvent::KeyRelease, key, mods, text);
     QCoreApplication::sendEvent(&view, &release);
 }
+
+struct SignalCounts {
+    int text = 0;
+    int cursor = 0;
+    int selection = 0;
+    int rect = 0;
+    int contentY = 0;
+
+    void attach(quickmirror::view::EditorView &view) {
+        QObject::connect(&view, &quickmirror::view::EditorView::textChanged, &view,
+                         [this]() { ++text; });
+        QObject::connect(&view, &quickmirror::view::EditorView::cursorPositionChanged, &view,
+                         [this]() { ++cursor; });
+        QObject::connect(&view, &quickmirror::view::EditorView::selectionChanged, &view,
+                         [this]() { ++selection; });
+        QObject::connect(&view, &quickmirror::view::EditorView::cursorRectangleChanged, &view,
+                         [this]() { ++rect; });
+        QObject::connect(&view, &quickmirror::view::EditorView::contentYChanged, &view,
+                         [this]() { ++contentY; });
+    }
+
+    void reset() { text = cursor = selection = rect = contentY = 0; }
+};
 
 }  // namespace
 
@@ -228,6 +254,109 @@ EditorInput {
             }
             delete inputObj;
         }
+    }
+
+    // ---- 轻量定位查询（不物化整篇文本）----
+    {
+        const QString queryText = QStringLiteral("alpha beta\n  gamma_1 $x\n\tlast");
+        view.setText(queryText);
+        check(view.documentLength() == static_cast<int>(queryText.size()),
+              "documentLength 与文本长度一致");
+        check(view.lineColAt(0) == QPair<int, int>(0, 0), "lineColAt 文档起点");
+        check(view.lineColAt(6) == QPair<int, int>(0, 6), "lineColAt 首行中段");
+        check(view.lineColAt(10) == QPair<int, int>(0, 10), "lineColAt 换行符归前一行行尾");
+        check(view.lineColAt(11) == QPair<int, int>(1, 0), "lineColAt 次行起点");
+        check(view.lineColAt(11 + 7) == QPair<int, int>(1, 7), "lineColAt 次行标识符内");
+        check(view.lineColAt(23) == QPair<int, int>(1, 12), "lineColAt 次行行尾");
+        check(view.lineColAt(24) == QPair<int, int>(2, 0), "lineColAt 末行起点");
+        check(view.lineColAt(29) == QPair<int, int>(2, 5), "lineColAt 文档终点");
+        check(view.lineColAt(-3) == QPair<int, int>(0, 0) &&
+                  view.lineColAt(999) == QPair<int, int>(2, 5),
+              "lineColAt 越界夹取");
+        check(view.lineTextAt(0) == QStringLiteral("alpha beta") &&
+                  view.lineTextAt(10) == QStringLiteral("alpha beta"),
+              "lineTextAt 首行（含换行符位置）");
+        check(view.lineTextAt(11) == QStringLiteral("  gamma_1 $x") &&
+                  view.lineTextAt(23) == QStringLiteral("  gamma_1 $x"),
+              "lineTextAt 次行");
+        check(view.lineTextAt(24) == QStringLiteral("\tlast") &&
+                  view.lineTextAt(29) == QStringLiteral("\tlast"),
+              "lineTextAt 末行");
+        check(view.wordPrefixAt(5) == QStringLiteral("alpha") &&
+                  view.wordPrefixAt(8) == QStringLiteral("be") &&
+                  view.wordPrefixAt(10) == QStringLiteral("beta"),
+              "wordPrefixAt 首行词前缀");
+        check(view.wordPrefixAt(11).isEmpty() &&
+                  view.wordPrefixAt(11 + 9) == QStringLiteral("gamma_1") &&
+                  view.wordPrefixAt(22) == QStringLiteral("$") &&
+                  view.wordPrefixAt(23) == QStringLiteral("$x"),
+              "wordPrefixAt 次行词前缀（_ / $ / 数字）");
+        check(view.wordPrefixAt(24).isEmpty(), "wordPrefixAt 行首无前缀");
+        check(view.offsetForPosition(0, 0) == 0 && view.offsetForPosition(0, 5) == 5 &&
+                  view.offsetForPosition(0, 100) == 10,
+              "offsetForPosition 首行与列夹取");
+        check(view.offsetForPosition(1, 0) == 11 && view.offsetForPosition(1, 2) == 13 &&
+                  view.offsetForPosition(1, 12) == 23,
+              "offsetForPosition 次行");
+        check(view.offsetForPosition(2, 1) == 25, "offsetForPosition 末行");
+        check(view.offsetForPosition(3, 0) == static_cast<int>(queryText.size()) &&
+                  view.offsetForPosition(99, 3) == static_cast<int>(queryText.size()),
+              "offsetForPosition 越界行返回文档末尾");
+    }
+
+    // ---- 条件信号（真值门控）----
+    {
+        view.setReadOnly(false);
+        view.setText(QStringLiteral("abc\ndef"));
+        view.setCursorPosition(0);
+        SignalCounts counts;
+        counts.attach(view);
+
+        counts.reset();
+        view.insertAt(1, QStringLiteral("X"));
+        check(counts.text == 1 && counts.cursor == 1 && counts.selection == 1 && counts.rect == 1,
+              "insertAt：文档/光标/选区/矩形各发一次");
+
+        counts.reset();
+        view.setCursorPosition(2);
+        check(counts.text == 0 && counts.cursor == 0 && counts.selection == 0 && counts.rect == 0,
+              "setCursorPosition 同位置：不发任何信号");
+
+        counts.reset();
+        view.setCursorPosition(3);
+        check(counts.text == 0 && counts.cursor == 1 && counts.selection == 1 && counts.rect == 1,
+              "setCursorPosition 新位置：光标/选区/矩形真值门控");
+
+        counts.reset();
+        view.setReadOnly(true);
+        check(counts.text == 0 && counts.cursor == 0 && counts.selection == 0 && counts.rect == 0 &&
+                  counts.contentY == 0,
+              "仅效果事务（setReadOnly）：不发文档/光标/选区/矩形信号");
+        view.setReadOnly(false);
+
+        view.setText(QStringLiteral("abc"));
+        view.setCursorPosition(0);
+        counts.reset();
+        const quickmirror::ChangeSet changes = quickmirror::ChangeSet::of(
+            quickmirror::ChangeSpec(quickmirror::SingleChangeSpec{
+                2, 3, quickmirror::Text::fromString(QStringLiteral("C"))}),
+            3);
+        check(view.applyChanges(changes, quickmirror::EditorSelection::single(0), true, false),
+              "applyChanges：文档替换可应用");
+        check(counts.text == 1 && counts.cursor == 0 && counts.selection == 0 && counts.rect == 1,
+              "applyChanges：光标/选区未变时只发文档与矩形信号");
+
+        view.setText(QStringLiteral("abc\ndef"));
+        view.setCursorPosition(0);
+        counts.reset();
+        view.selectAll();
+        check(counts.text == 0 && counts.cursor == 1 && counts.selection == 1 && counts.rect == 1,
+              "selectAll：只发光标/选区/矩形信号");
+
+        counts.reset();
+        view.setCursorPosition(7);
+        check(counts.text == 0 && counts.cursor == 0 && counts.selection == 1 && counts.rect == 1,
+              "折叠选区且光标不变：不发 cursorPositionChanged");
     }
 
     // ---- 主题色与开关属性 ----

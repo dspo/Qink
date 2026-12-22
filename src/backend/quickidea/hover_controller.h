@@ -11,6 +11,8 @@
 #include <QString>
 #include <QTimer>
 
+#include "document_context.h"
+
 namespace quickidea {
 
 class LspClient;
@@ -54,9 +56,9 @@ public:
     [[nodiscard]] int signatureActiveParameter() const { return m_signatureActiveParameter; }
     [[nodiscard]] QString statusText() const { return m_statusText; }
 
-    void setContext(int docId, const QString &text, int cursor);
+    void setContext(const DocumentContext &context);
     void clearContext();
-    void handleEdit(const QString &text, int cursor, const QString &insertedText);
+    void handleEdit(int cursor, quint64 version, const QString &insertedText);
 
     Q_INVOKABLE void requestHoverAt(int offset);
     Q_INVOKABLE void requestHoverAtCursor();
@@ -121,9 +123,7 @@ private:
     void resetHoverSchedule();
 
     LspClient *m_lsp = nullptr;
-    int m_docId = -1;
-    QString m_text;
-    int m_cursor = 0;
+    DocumentContext m_context;
 
     bool m_hoverVisible = false;
     QString m_hoverText;

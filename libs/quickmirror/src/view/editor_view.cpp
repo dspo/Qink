@@ -94,6 +94,12 @@ constexpr int kBracketFormatProperty = QTextFormat::UserProperty + 1;
     return ch == QLatin1Char('"') || ch == QLatin1Char('\'');
 }
 
+// 与补全过滤（wordStartOffset）同口径的标识符字符。
+[[nodiscard]] bool isWordChar(QChar ch)
+{
+    return ch.isLetterOrNumber() || ch == QLatin1Char('_') || ch == QLatin1Char('$');
+}
+
 // 光标左右各一个字符是否构成一次可整对删除的空配对（() [] {} "" ''）。
 [[nodiscard]] bool isEmptyPair(const QString& left, const QString& right)
 {
@@ -388,6 +394,49 @@ QString EditorView::text() const
         result.remove(m_preeditPos, m_preeditLength);
     }
     return result;
+}
+
+int EditorView::documentLength() const { return m_state.doc().length(); }
+
+QPair<int, int> EditorView::lineColAt(int pos) const
+{
+    const Text& doc = m_state.doc();
+    const int clamped = std::clamp(pos, 0, doc.length());
+    const Line line = doc.lineAt(clamped);
+    return {line.number - 1, clamped - line.from};
+}
+
+QString EditorView::lineTextAt(int pos) const
+{
+    const Text& doc = m_state.doc();
+    const int clamped = std::clamp(pos, 0, doc.length());
+    return doc.lineAt(clamped).text;
+}
+
+QString EditorView::wordPrefixAt(int pos) const
+{
+    const Text& doc = m_state.doc();
+    const int clamped = std::clamp(pos, 0, doc.length());
+    const Line line = doc.lineAt(clamped);
+    const int col = clamped - line.from;
+    int start = col;
+    while (start > 0 && isWordChar(line.text.at(start - 1))) {
+        --start;
+    }
+    return line.text.mid(start, col - start);
+}
+
+int EditorView::offsetForPosition(int line, int col) const
+{
+    const Text& doc = m_state.doc();
+    if (line < 0) {
+        return doc.length();
+    }
+    const Line target = doc.line(line + 1);
+    if (target.number != line + 1) {
+        return doc.length();
+    }
+    return target.from + std::clamp(col, 0, target.to - target.from);
 }
 
 int EditorView::lineCount() const { return m_displayMap.lineCount(); }
@@ -1682,6 +1731,7 @@ void EditorView::adoptTransaction(const Transaction& tr, bool emitTextSignal,
     const int oldCursor = cursorPosition();
     const int oldSelectionStart = selectionStart();
     const int oldSelectionEnd = selectionEnd();
+    const int oldSelectionRangeCount = static_cast<int>(m_state.selection().ranges().size());
     const bool docChanged = tr.docChanged();
 
     // 读屏文本事件：只针对真实文本事务（preedit 暂态不发）；以变更区间包络
@@ -1715,6 +1765,7 @@ void EditorView::adoptTransaction(const Transaction& tr, bool emitTextSignal,
     }
 
     bool syntaxBusyStarted = false;
+    bool foldsChanged = false;
     if (docChanged) {
         // 折叠先按旧文档 + 事务重映射（触及隐藏行的折叠直接展开），再让
         // DisplayMap 应用事务；它按旧行号保持折叠，这里用重映射结果覆盖。
@@ -1723,6 +1774,7 @@ void EditorView::adoptTransaction(const Transaction& tr, bool emitTextSignal,
         if (!remappedFolds.empty() || !m_folds.empty()) {
             m_folds = std::move(remappedFolds);
             m_displayMap.setFoldedLines(m_folds);
+            foldsChanged = true;
         }
         // 保守全清：可见行重建成本有界（设计稿 §4）。
         invalidateLayouts();
@@ -1749,6 +1801,7 @@ void EditorView::adoptTransaction(const Transaction& tr, bool emitTextSignal,
     // 时自动展开包含它的折叠；必须在 ensureCursorVisible 之前完成。
     if (!m_folds.empty() && expandFoldsForCursorOrSelection()) {
         applyFoldState();
+        foldsChanged = true;
     }
     // 括号配对随光标/选区/文档重算：语法落后（刚入队的变更未解析）或组合
     // 输入期自动清空，flushSyntax 后恢复（与语法高亮暂停一致）。
@@ -1765,6 +1818,20 @@ void EditorView::adoptTransaction(const Transaction& tr, bool emitTextSignal,
         }
     }
     ensureCursorVisible();
+    // 真值门控：只有文档/光标/选区/指标/视口/折叠真实变化时才发对应信号，
+    // 避免每次编辑让控制层重复同步（编辑一次只应触发一次控制层刷新）。
+    const int newCursor = cursorPosition();
+    const int newSelectionStart = selectionStart();
+    const int newSelectionEnd = selectionEnd();
+    const int newSelectionRangeCount = static_cast<int>(m_state.selection().ranges().size());
+    const bool cursorChanged = newCursor != oldCursor;
+    const bool selectionDidChange = newSelectionStart != oldSelectionStart ||
+                                    newSelectionEnd != oldSelectionEnd ||
+                                    newSelectionRangeCount != oldSelectionRangeCount;
+    const bool contentYDidChange = !qFuzzyCompare(oldContentY, m_contentY);
+    const bool displayLinesChanged = displayLineCount() != oldDisplayLineCount;
+    const bool cursorRectChanged = docChanged || cursorChanged || selectionDidChange ||
+                                   contentYDidChange || displayLinesChanged || foldsChanged;
     if (docChanged && emitTextSignal) {
         emit textChanged();
     }
@@ -1779,7 +1846,7 @@ void EditorView::adoptTransaction(const Transaction& tr, bool emitTextSignal,
     // 非文档变更（如移动光标）也可能触发可见行测量，使 displayLineCount /
     // contentHeight 从估计收敛到实值——指标信号必须无条件按差值发布。
     publishMetricChanges(oldLineCount, oldDisplayLineCount);
-    if (docChanged || displayLineCount() != oldDisplayLineCount) {
+    if (docChanged || displayLinesChanged) {
         emit contentHeightChanged();
     }
     if (m_linkedEditActive && !m_linkedEditApplying) {
@@ -1789,10 +1856,16 @@ void EditorView::adoptTransaction(const Transaction& tr, bool emitTextSignal,
             scheduleLinkedEditExitRequest();
         }
     }
-    emit cursorPositionChanged();
-    emit selectionChanged();
-    emit cursorRectangleChanged();
-    if (!qFuzzyCompare(oldContentY, m_contentY)) {
+    if (cursorChanged) {
+        emit cursorPositionChanged();
+    }
+    if (selectionDidChange) {
+        emit selectionChanged();
+    }
+    if (cursorRectChanged) {
+        emit cursorRectangleChanged();
+    }
+    if (contentYDidChange) {
         emit contentYChanged();
     }
     if (syntaxBusyStarted) {
@@ -1806,12 +1879,9 @@ void EditorView::adoptTransaction(const Transaction& tr, bool emitTextSignal,
                                          newFragment);
         QAccessible::updateAccessibility(&event);
     }
-    const bool cursorChanged = cursorPosition() != oldCursor;
-    const bool selectionChanged =
-        selectionStart() != oldSelectionStart || selectionEnd() != oldSelectionEnd;
-    if (m_preeditLength == 0 && (cursorChanged || selectionChanged)) {
+    if (m_preeditLength == 0 && (cursorChanged || selectionDidChange)) {
         if (QAccessibleInterface* iface = QAccessible::queryAccessibleInterface(this)) {
-            if (selectionChanged) {
+            if (selectionDidChange) {
                 QAccessibleTextSelectionEvent event(iface, selectionStart(), selectionEnd());
                 QAccessible::updateAccessibility(&event);
             }

@@ -27,6 +27,7 @@
 
 #include "QuickIdeaEditorLayout.h"
 #include "completion_controller.h"
+#include "document_context.h"
 #include "editor_assist_controller.h"
 #include "file_tree_model.h"
 #include "git_controller.h"
@@ -485,7 +486,12 @@ private:
         QString key;
         QString name;
         QString language;
+        // 懒物化文本：热路径不逐键拷贝 view->text()，需要时经 materializeDocText
+        // 从绑定 EditorView 取回（保存/重同步/冲突/关闭 fallback/恢复等低频点）。
         QString text;
+        bool textDirty = false;
+        // 文档内容版本：每次内容变化递增，替代整篇文本比较供各 controller 判变。
+        quint64 revision = 0;
         int docId = -1;
         int version = 0;
         bool dirty = false;
@@ -524,6 +530,11 @@ private:
     [[nodiscard]] quickmirror::view::SharedEditorState *sharedStateForDoc(const QString &docKey);
     [[nodiscard]] int docIndexByKey(const QString &docKey) const;
     [[nodiscard]] QString keyForPath(const QString &path) const;
+    [[nodiscard]] DocumentContext activeDocumentContext(int cursor);
+    [[nodiscard]] std::shared_ptr<const DocumentQueries> activeDocumentQueries();
+    [[nodiscard]] QString materializeDocText(int index);
+    void materializeAllDocTexts();
+    void scheduleSyntaxRefreshForActive();
     void enqueueDocumentEditFor(quickmirror::view::EditorView *view,
                                 const quickmirror::ChangeSet &changes);
     void autoSaveTick();
@@ -781,6 +792,21 @@ private:
     QHash<quickmirror::view::EditorView *, QString> m_viewDoc;
     QHash<quickmirror::view::EditorView *, QString> m_viewPane;
     QSet<quickmirror::view::EditorView *> m_connectedViews;
+    QPointer<quickmirror::view::EditorView> m_queriesView;
+    std::shared_ptr<const DocumentQueries> m_activeQueries;
+    struct CursorContextState {
+        bool initialized = false;
+        bool valid = false;
+        int index = -1;
+        int docId = -1;
+        quint64 revision = 0;
+        const quickmirror::view::EditorView *view = nullptr;
+        int cursor = 0;
+        int selectionStart = 0;
+        int selectionEnd = 0;
+        QString path;
+    };
+    CursorContextState m_cursorContextState;
     QTimer m_autoSaveTimer;
     QVector<std::function<void(bool)>> m_flushAllWaiters;
     bool m_flushAllPending = false;

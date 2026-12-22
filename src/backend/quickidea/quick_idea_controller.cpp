@@ -63,6 +63,33 @@ namespace {
     return canonical.isEmpty() ? info.absoluteFilePath() : canonical;
 }
 
+// 轻量文档查询回调：绑定活动 EditorView 的 rope 查询（O(log N) / 行级），
+// 避免各语言服务 controller 每键持有/比较整篇文本。
+[[nodiscard]] std::shared_ptr<const DocumentQueries> makeDocumentQueriesForView(
+    const QPointer<quickmirror::view::EditorView> &view) {
+    auto queries = std::make_shared<DocumentQueries>();
+    queries->length = [view]() -> int {
+        return view.data() != nullptr ? view.data()->documentLength() : 0;
+    };
+    queries->lineColAt = [view](int offset) -> TextPosition {
+        if (view.data() == nullptr) {
+            return {};
+        }
+        const QPair<int, int> position = view.data()->lineColAt(offset);
+        return TextPosition{position.first, position.second};
+    };
+    queries->offsetForPosition = [view](int line, int col) -> int {
+        return view.data() != nullptr ? view.data()->offsetForPosition(line, col) : 0;
+    };
+    queries->lineTextAt = [view](int offset) -> QString {
+        return view.data() != nullptr ? view.data()->lineTextAt(offset) : QString();
+    };
+    queries->wordPrefixAt = [view](int offset) -> QString {
+        return view.data() != nullptr ? view.data()->wordPrefixAt(offset) : QString();
+    };
+    return queries;
+}
+
 [[nodiscard]] QJsonArray splitPatternList(const QString &text) {
     QJsonArray array;
     const QStringList parts = text.split(QLatin1Char(','), Qt::SkipEmptyParts);
@@ -978,6 +1005,7 @@ void QuickIdeaController::applyOpenedProject(const QString &path, const QString 
 }
 
 void QuickIdeaController::resetWorkspace() {
+    materializeAllDocTexts();
     ++m_openGeneration;
     ++m_fileRenameGeneration;
     ++m_flushAllToken;
@@ -1327,10 +1355,7 @@ void QuickIdeaController::refreshLinkDecoration() {
 }
 
 void QuickIdeaController::syncCompletionContext() {
-    if (m_editor == nullptr) {
-        return;
-    }
-    if (m_activeIndex < 0 || m_activeIndex >= m_docs.size()) {
+    if (m_editor == nullptr || m_activeIndex < 0 || m_activeIndex >= m_docs.size()) {
         if (m_completion != nullptr) {
             m_completion->clearContext();
         }
@@ -1343,22 +1368,26 @@ void QuickIdeaController::syncCompletionContext() {
         if (m_assist != nullptr) {
             m_assist->clearContext();
         }
+        if (m_insight != nullptr) {
+            m_insight->clearActiveDocument();
+        }
         return;
     }
-    const DocSession &active = m_docs.at(m_activeIndex);
-    const QString text = m_editor->text();
-    const int cursor = m_editor->cursorPosition();
+    const DocumentContext context = activeDocumentContext(m_editor->cursorPosition());
     if (m_completion != nullptr) {
-        m_completion->setContext(active.docId, text, cursor);
+        m_completion->setContext(context);
     }
     if (m_hover != nullptr) {
-        m_hover->setContext(active.docId, text, cursor);
+        m_hover->setContext(context);
     }
     if (m_navigation != nullptr) {
-        m_navigation->setContext(active.docId, active.path, text, cursor);
+        m_navigation->setContext(context);
     }
     if (m_assist != nullptr) {
-        m_assist->setContext(active.docId, active.path, text, cursor);
+        m_assist->setContext(context);
+    }
+    if (m_insight != nullptr) {
+        m_insight->setActiveDocument(context);
     }
 }
 
@@ -1662,7 +1691,7 @@ void QuickIdeaController::applyTextEdits(const QString &path, const QJsonArray &
         const int index = *existing;
         DocSession &session = m_docs[index];
         const bool isActive = index == m_activeIndex && m_editor != nullptr;
-        const QString baseText = isActive ? m_editor->text() : session.text;
+        const QString baseText = materializeDocText(index);
         QVector<CompletionChange> parsed;
         buildChanges(baseText, &parsed);
         const QVector<CompletionChange> normalized = normalizeTextEditChanges(std::move(parsed));
@@ -1684,6 +1713,8 @@ void QuickIdeaController::applyTextEdits(const QString &path, const QJsonArray &
             return;
         }
         session.text = changes.apply(quickmirror::Text::fromString(baseText)).toString();
+        session.textDirty = false;
+        ++session.revision;
         session.pendingEdits.append(changesToEditArg(changes));
         session.dirty = true;
         session.needsSave = true;
@@ -1730,7 +1761,7 @@ void QuickIdeaController::applyConflictResolution(const QString &path, const QSt
         const int index = *existing;
         DocSession &session = m_docs[index];
         const bool isActive = index == m_activeIndex && m_editor != nullptr;
-        const QString baseText = isActive ? m_editor->text() : session.text;
+        const QString baseText = materializeDocText(index);
         const quickmirror::ChangeSet changes = quickmirror::ChangeSet::of(
             quickmirror::ChangeSpec(quickmirror::SingleChangeSpec{
                 0, static_cast<int>(baseText.size()), quickmirror::Text::fromString(text)}),
@@ -1744,6 +1775,8 @@ void QuickIdeaController::applyConflictResolution(const QString &path, const QSt
             }
         } else {
             session.text = text;
+            session.textDirty = false;
+            ++session.revision;
             session.pendingEdits.append(changesToEditArg(changes));
             session.dirty = true;
             session.needsSave = true;
@@ -2159,11 +2192,11 @@ void QuickIdeaController::applySyntaxHighlights(quint64 generation, int docId,
     const QString path = m_docs.at(m_activeIndex).path;
     if (marks.empty()) {
         const QString language = languageForPath(path);
-        if (!language.isEmpty()) {
+        if (!language.isEmpty() && m_editor->documentLength() > 0) {
             marks = buildLexicalHighlightMarks(m_editor->text(), language, dark);
         }
     }
-    if (!m_editor->text().isEmpty()) {
+    if (m_editor->documentLength() > 0) {
         m_editor->setMarkDecorations(QStringLiteral("syntax"), std::move(marks));
     }
 }
@@ -3538,7 +3571,8 @@ void QuickIdeaController::enqueueDocumentEdit(const quickmirror::ChangeSet &chan
         return;
     }
     DocSession &session = m_docs[m_activeIndex];
-    session.text = m_editor->text();
+    session.textDirty = true;
+    ++session.revision;
     session.dirty = true;
     session.needsSave = true;
     session.saveError.clear();
@@ -3604,6 +3638,7 @@ void QuickIdeaController::pumpEdits(int index) {
                              if (result.ok) {
                                  current.version = result.result.toInt();
                                  clearDocSaveFailure(current);
+                                 emit openDocumentsChanged();
                                  pumpEdits(idx);
                                  return;
                              }
@@ -3735,6 +3770,8 @@ void QuickIdeaController::resyncDocument(int index) {
             const QJsonObject info = result.result.toObject();
             current.version = info.value(QStringLiteral("version")).toInt();
             current.text = info.value(QStringLiteral("text")).toString();
+            current.textDirty = false;
+            ++current.revision;
             current.dirty = info.value(QStringLiteral("dirty")).toBool();
             current.needsSave = false;
             current.language = info.value(QStringLiteral("language")).toString(current.language);
@@ -3782,7 +3819,7 @@ void QuickIdeaController::handleDocPatched(const QJsonObject &event) {
         resyncDocument(index);
         return;
     }
-    const int docLength = static_cast<int>(view->text().size());
+    const int docLength = view->documentLength();
     const auto changes =
         changesFromJson(event.value(QStringLiteral("changes")).toArray(), docLength);
     if (!changes.has_value()) {
@@ -3798,6 +3835,8 @@ void QuickIdeaController::handleDocPatched(const QJsonObject &event) {
     }
     session.version = version;
     session.text = view->text();
+    session.textDirty = false;
+    ++session.revision;
     emit openDocumentsChanged();
     if (index == m_activeIndex) {
         emit activeDocumentChanged();
@@ -3823,16 +3862,37 @@ void QuickIdeaController::handleDocDirty(const QJsonObject &event) {
 }
 
 void QuickIdeaController::updateCursorText() {
-    QString text = QStringLiteral("Ln 1, Col 1");
     const bool valid = m_editor != nullptr && m_activeIndex >= 0 && m_activeIndex < m_docs.size();
     if (valid) {
-        const QString editorText = m_editor->text();
-        const int rawCursor = m_editor->cursorPosition();
         DocSession &active = m_docs[m_activeIndex];
+        const int rawCursor = m_editor->cursorPosition();
+        const int selStart = m_editor->selectionStart();
+        const int selEnd = m_editor->selectionEnd();
+        // 同一文档状态（编辑/光标/选区信号级联）只做一次控制层同步：
+        // 文档/光标/选区/视图/路径都未变时直接早退。
+        const bool sameState = m_cursorContextState.initialized && m_cursorContextState.valid &&
+                               m_cursorContextState.index == m_activeIndex &&
+                               m_cursorContextState.docId == active.docId &&
+                               m_cursorContextState.revision == active.revision &&
+                               m_cursorContextState.view == m_editor.data() &&
+                               m_cursorContextState.cursor == rawCursor &&
+                               m_cursorContextState.selectionStart == selStart &&
+                               m_cursorContextState.selectionEnd == selEnd &&
+                               m_cursorContextState.path == active.path;
+        if (sameState) {
+            return;
+        }
+        const bool documentContextChanged = !m_cursorContextState.initialized ||
+                                            !m_cursorContextState.valid ||
+                                            m_cursorContextState.index != m_activeIndex ||
+                                            m_cursorContextState.docId != active.docId ||
+                                            m_cursorContextState.revision != active.revision ||
+                                            m_cursorContextState.view != m_editor.data() ||
+                                            m_cursorContextState.path != active.path;
         active.cursor = rawCursor;
-        active.selectionStart = m_editor->selectionStart();
-        active.selectionEnd = m_editor->selectionEnd();
-        m_insight->setActiveDocument(active.path, editorText);
+        active.selectionStart = selStart;
+        active.selectionEnd = selEnd;
+        syncCompletionContext();
         if (m_markdown != nullptr) {
             if (active.path.endsWith(QStringLiteral(".md"), Qt::CaseInsensitive)) {
                 if (m_markdownPath != active.path) {
@@ -3849,36 +3909,42 @@ void QuickIdeaController::updateCursorText() {
                 m_markdown->clear();
             }
         }
-        if (active.docId >= 0) {
-            m_syntaxTimer.start();
-        } else {
-            clearSyntaxHighlights();
+        // 语法定时器只由内容/文档变化触发，光标/选区移动不重启。
+        if (documentContextChanged) {
+            scheduleSyntaxRefreshForActive();
         }
-        syncCompletionContext();
-        const int pos = std::clamp(rawCursor, 0, static_cast<int>(editorText.size()));
-        int line = 1;
-        int lineStart = 0;
-        for (int i = 0; i < pos; ++i) {
-            if (editorText.at(i) == QLatin1Char('\n')) {
-                ++line;
-                lineStart = i + 1;
-            }
-        }
-        text = QStringLiteral("Ln %1, Col %2").arg(line).arg(pos - lineStart + 1);
-        const int selected = m_editor->selectionEnd() - m_editor->selectionStart();
+        const QPair<int, int> lineCol = m_editor->lineColAt(rawCursor);
+        QString text =
+            QStringLiteral("Ln %1, Col %2").arg(lineCol.first + 1).arg(lineCol.second + 1);
+        const int selected = selEnd - selStart;
         if (selected > 0) {
             text += QStringLiteral(" · %1 selected").arg(selected);
         }
-    } else {
-        m_insight->clearActiveDocument();
-        if (m_markdown != nullptr) {
-            m_markdownTimer.stop();
-            m_markdownPath.clear();
-            m_markdown->clear();
+        m_cursorContextState = {
+            true,      true,     m_activeIndex, active.docId, active.revision, m_editor.data(),
+            rawCursor, selStart, selEnd,        active.path};
+        if (m_cursorText == text) {
+            return;
         }
-        clearSyntaxHighlights();
-        syncCompletionContext();
+        m_cursorText = text;
+        emit cursorTextChanged();
+        return;
     }
+    if (m_cursorContextState.initialized && !m_cursorContextState.valid) {
+        return;
+    }
+    m_queriesView = nullptr;
+    m_activeQueries.reset();
+    if (m_markdown != nullptr) {
+        m_markdownTimer.stop();
+        m_markdownPath.clear();
+        m_markdown->clear();
+    }
+    clearSyntaxHighlights();
+    syncCompletionContext();
+    const QString text = QStringLiteral("Ln 1, Col 1");
+    m_cursorContextState = CursorContextState{};
+    m_cursorContextState.initialized = true;
     if (m_cursorText == text) {
         return;
     }
@@ -4143,7 +4209,7 @@ void QuickIdeaController::replaceAllInProject(const QString &replacement) {
             const int index = *existing;
             DocSession &session = m_docs[index];
             const bool isActive = index == m_activeIndex && m_editor != nullptr;
-            const QString baseText = isActive ? m_editor->text() : session.text;
+            const QString baseText = materializeDocText(index);
             const ReplaceOutcome outcome =
                 replaceAllText(baseText, pattern, replacement, caseSensitive, regex, wholeWord);
             if (outcome.count == 0 || outcome.text == baseText) {
@@ -4164,6 +4230,8 @@ void QuickIdeaController::replaceAllInProject(const QString &replacement) {
                 }
             }
             session.text = outcome.text;
+            session.textDirty = false;
+            ++session.revision;
             session.pendingEdits.append(changesToEditArg(full));
             session.dirty = true;
             session.needsSave = true;
@@ -4316,8 +4384,7 @@ void QuickIdeaController::resolveConflictKeepLocal() {
         return;
     }
     DocSession &session = m_docs[index];
-    const bool isActive = index == m_activeIndex && m_editor != nullptr;
-    const QString localText = isActive ? m_editor->text() : session.text;
+    const QString localText = materializeDocText(index);
     const int serverLength = static_cast<int>(m_conflictServerText.size());
     const int baseVersion = m_conflictServerVersion;
 
@@ -4325,6 +4392,7 @@ void QuickIdeaController::resolveConflictKeepLocal() {
     session.editInFlight = true;
     clearDocSaveFailure(session);
     session.text = localText;
+    session.textDirty = false;
     session.needsSave = true;
     session.dirty = true;
     const int docId = session.docId;
@@ -4364,6 +4432,7 @@ void QuickIdeaController::resolveConflictKeepLocal() {
             current.needsSave = true;
             clearDocSaveFailure(current);
             current.text = localText;
+            current.textDirty = false;
             const QVector<quickmirror::view::EditorView *> views = viewsForDoc(current.key);
             for (quickmirror::view::EditorView *view : views) {
                 if (view == nullptr || view->text() == localText) {
@@ -4394,6 +4463,8 @@ void QuickIdeaController::resolveConflictReload() {
         DocSession &session = m_docs[index];
         session.version = serverVersion;
         session.text = serverText;
+        session.textDirty = false;
+        ++session.revision;
         session.dirty = serverDirty;
         session.needsSave = serverDirty && !session.readOnly;
         clearDocSaveFailure(session);
@@ -5256,6 +5327,7 @@ void QuickIdeaController::retryServer() {
     if (m_host == nullptr) {
         return;
     }
+    materializeAllDocTexts();
     const QString root = !m_projectRoot.isEmpty() ? m_projectRoot : m_initialRoot;
     finishSearch();
     QVector<RecoveryDoc> recovery;
@@ -5308,7 +5380,7 @@ void QuickIdeaController::applyRecoveredDocText(const QString &path, const QStri
     if (!existing.has_value()) {
         return;
     }
-    const QString oldText = m_docs.at(*existing).text;
+    const QString oldText = materializeDocText(*existing);
     if (oldText == text) {
         return;
     }
@@ -5368,6 +5440,7 @@ void QuickIdeaController::shutdown() {
     if (m_shuttingDown) {
         return;
     }
+    materializeAllDocTexts();
     m_shuttingDown = true;
     finishSearch();
     m_autoSaveTimer.stop();
@@ -5480,6 +5553,13 @@ void QuickIdeaController::detachView(quickmirror::view::EditorView *view) {
     if (view == nullptr) {
         return;
     }
+    const QString key = m_viewDoc.value(view);
+    if (!key.isEmpty()) {
+        const int idx = docIndexByKey(key);
+        if (idx >= 0) {
+            (void)materializeDocText(idx);
+        }
+    }
     if (quickmirror::view::SharedEditorState *shared = view->sharedState(); shared != nullptr) {
         shared->detach(view);
     }
@@ -5515,6 +5595,10 @@ void QuickIdeaController::syncLayoutBindings() {
         m_viewPane.insert(view, paneId);
         if (activeDocId.isEmpty() || docIndexByKey(activeDocId) < 0) {
             if (m_viewDoc.contains(view)) {
+                const int oldIdx = docIndexByKey(m_viewDoc.value(view));
+                if (oldIdx >= 0) {
+                    (void)materializeDocText(oldIdx);
+                }
                 if (quickmirror::view::SharedEditorState *shared = view->sharedState();
                     shared != nullptr) {
                     shared->detach(view);
@@ -5526,7 +5610,7 @@ void QuickIdeaController::syncLayoutBindings() {
             view->clearDecorations(QStringLiteral("syntax"));
             view->clearDecorations(QStringLiteral("inlay"));
             view->clearDecorations(QStringLiteral("rename-occurrence"));
-            if (!view->text().isEmpty()) {
+            if (view->documentLength() > 0) {
                 view->setText(QString());
             }
             continue;
@@ -5575,6 +5659,13 @@ void QuickIdeaController::bindViewToDoc(quickmirror::view::EditorView *view,
         view->setReadOnly(m_docs.at(idx).readOnly);
         return;
     }
+    const QString oldKey = m_viewDoc.value(view);
+    if (!oldKey.isEmpty() && oldKey != docKey) {
+        const int oldIdx = docIndexByKey(oldKey);
+        if (oldIdx >= 0) {
+            (void)materializeDocText(oldIdx);
+        }
+    }
     if (quickmirror::view::SharedEditorState *oldState = view->sharedState(); oldState != nullptr) {
         oldState->detach(view);
     }
@@ -5583,13 +5674,13 @@ void QuickIdeaController::bindViewToDoc(quickmirror::view::EditorView *view,
     view->setSyntaxHighlightingEnabled(false);
     view->setReadOnly(doc.readOnly);
     if (shared->views().isEmpty()) {
-        view->setText(doc.text);
-        const int maxPos = static_cast<int>(view->text().size());
+        view->setText(materializeDocText(idx));
+        const int maxPos = view->documentLength();
         view->setCursorPosition(std::clamp(doc.cursor, 0, maxPos));
         shared->attach(view);
     } else {
         shared->attach(view);
-        const int maxPos = static_cast<int>(view->text().size());
+        const int maxPos = view->documentLength();
         view->setCursorPosition(std::clamp(doc.cursor, 0, maxPos));
     }
     m_viewDoc.insert(view, docKey);
@@ -5663,6 +5754,74 @@ QString QuickIdeaController::keyForPath(const QString &path) const {
     return canonicalOrAbsolute(path);
 }
 
+std::shared_ptr<const DocumentQueries> QuickIdeaController::activeDocumentQueries() {
+    quickmirror::view::EditorView *view = m_editor.data();
+    if (view == nullptr) {
+        m_queriesView = nullptr;
+        m_activeQueries.reset();
+        return {};
+    }
+    if (m_queriesView.data() != view) {
+        m_queriesView = view;
+        m_activeQueries = makeDocumentQueriesForView(m_queriesView);
+    }
+    return m_activeQueries;
+}
+
+DocumentContext QuickIdeaController::activeDocumentContext(int cursor) {
+    DocumentContext context;
+    if (m_editor == nullptr || m_activeIndex < 0 || m_activeIndex >= m_docs.size()) {
+        return context;
+    }
+    const DocSession &active = m_docs.at(m_activeIndex);
+    context.docId = active.docId;
+    context.path = active.path;
+    context.cursor = cursor;
+    context.version = active.revision;
+    context.queries = activeDocumentQueries();
+    return context;
+}
+
+QString QuickIdeaController::materializeDocText(int index) {
+    if (index < 0 || index >= m_docs.size()) {
+        return {};
+    }
+    DocSession &doc = m_docs[index];
+    if (!doc.textDirty) {
+        return doc.text;
+    }
+    quickmirror::view::EditorView *view = viewForDoc(doc.key);
+    if (view == nullptr && index == m_activeIndex && m_editor != nullptr) {
+        view = m_editor.data();
+    }
+    if (view != nullptr) {
+        doc.text = view->text();
+        doc.textDirty = false;
+    }
+    return doc.text;
+}
+
+void QuickIdeaController::materializeAllDocTexts() {
+    for (int i = 0; i < m_docs.size(); ++i) {
+        if (m_docs.at(i).textDirty) {
+            (void)materializeDocText(i);
+        }
+    }
+}
+
+void QuickIdeaController::scheduleSyntaxRefreshForActive() {
+    if (m_editor == nullptr || m_activeIndex < 0 || m_activeIndex >= m_docs.size()) {
+        clearSyntaxHighlights();
+        return;
+    }
+    const DocSession &active = m_docs.at(m_activeIndex);
+    if (active.docId >= 0) {
+        m_syntaxTimer.start();
+    } else {
+        clearSyntaxHighlights();
+    }
+}
+
 void QuickIdeaController::enqueueDocumentEditFor(quickmirror::view::EditorView *view,
                                                  const quickmirror::ChangeSet &changes) {
     if (view == nullptr) {
@@ -5677,6 +5836,8 @@ void QuickIdeaController::enqueueDocumentEditFor(quickmirror::view::EditorView *
         return;
     }
     DocSession &doc = m_docs[idx];
+    ++doc.revision;
+    const int cursor = view->cursorPosition();
     if (view == m_editor) {
         QString inserted;
         changes.iterChanges([&inserted](int, int, int, int, const quickmirror::Text &text) {
@@ -5686,28 +5847,35 @@ void QuickIdeaController::enqueueDocumentEditFor(quickmirror::view::EditorView *
             inserted.truncate(64);
         }
         if (m_completion != nullptr) {
-            m_completion->handleEdit(view->text(), view->cursorPosition(), inserted);
+            m_completion->handleEdit(cursor, doc.revision, inserted);
         }
         if (m_hover != nullptr) {
-            m_hover->handleEdit(view->text(), view->cursorPosition(), inserted);
+            m_hover->handleEdit(cursor, doc.revision, inserted);
         }
         if (m_assist != nullptr) {
-            m_assist->handleEdit(view->text(), view->cursorPosition(), inserted);
+            m_assist->handleEdit(cursor, doc.revision, inserted);
         }
     }
-    doc.text = view->text();
-    doc.cursor = view->cursorPosition();
+    doc.textDirty = true;
+    doc.cursor = cursor;
     doc.selectionStart = view->selectionStart();
     doc.selectionEnd = view->selectionEnd();
     doc.pendingEdits.append(changesToEditArg(changes));
+    const bool becameDirty = !doc.dirty;
     doc.dirty = true;
     doc.needsSave = true;
     if (!doc.saveBlocked) {
         doc.saveError.clear();
     }
-    emit openDocumentsChanged();
+    // 逐键不再重复发无变化的文档列表/活动文档属性通知（QML 绑定面不变）；
+    // dirty 状态切换与异步版本更新仍照常通知。
+    if (becameDirty) {
+        emit openDocumentsChanged();
+    }
     if (idx == m_activeIndex) {
-        emit activeDocumentChanged();
+        if (becameDirty) {
+            emit activeDocumentChanged();
+        }
         updateCursorText();
     }
     m_autoSaveTimer.start();

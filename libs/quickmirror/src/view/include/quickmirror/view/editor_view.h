@@ -66,6 +66,7 @@
 #include <QFont>
 #include <QHash>
 #include <QJSValue>
+#include <QPair>
 #include <QQuickItem>
 #include <QRectF>
 #include <QSet>
@@ -150,6 +151,19 @@ public:
 
     [[nodiscard]] QString text() const;
     void setText(const QString& text);
+
+    // ---- 轻量文档查询（O(log N) / 行级，不物化整篇文本）----
+    // 位置与 LSP 口径一致：0-based line / UTF-16 col；越界位置夹取到 [0, length]。
+    // 文档长度（rope，不含整篇拷贝）。
+    [[nodiscard]] int documentLength() const;
+    // pos 所在行的 0-based 行号与行内列。
+    [[nodiscard]] QPair<int, int> lineColAt(int pos) const;
+    // pos 所在行的正文（不含换行）。
+    [[nodiscard]] QString lineTextAt(int pos) const;
+    // 光标前当前词前缀（标识符字符：字母/数字/_/$；用于补全过滤）。
+    [[nodiscard]] QString wordPrefixAt(int pos) const;
+    // LSP 0-based line/col → 文档偏移；越界行返回文档末尾。
+    [[nodiscard]] int offsetForPosition(int line, int col) const;
 
     [[nodiscard]] int cursorPosition() const;
     void setCursorPosition(int pos);

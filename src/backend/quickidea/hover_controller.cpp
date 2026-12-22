@@ -104,25 +104,25 @@ void HoverController::setStatus(const QString &status) {
     emit statusTextChanged();
 }
 
-void HoverController::setContext(int docId, const QString &text, int cursor) {
-    const int clampedCursor = std::clamp(cursor, 0, static_cast<int>(text.size()));
-    if (docId != m_docId || text != m_text) {
+void HoverController::setContext(const DocumentContext &context) {
+    const int clampedCursor = std::clamp(context.cursor, 0, std::max(0, context.documentLength()));
+    if (context.docId != m_context.docId || context.path != m_context.path ||
+        context.version != m_context.version) {
         clearHover();
         clearSignature();
         // 切换文档：停掉旧文档的悬浮/链接计时器与 pending（否则旧 offset 会对新文档发起请求）；
         // 链接态下划线/提示不得残留到新文档（上游 linkField 在 docChanged 时清空）。
         resetHoverSchedule();
         clearLink();
-        m_docId = docId;
-        m_text = text;
-        m_cursor = clampedCursor;
+        m_context = context;
+        m_context.cursor = clampedCursor;
         return;
     }
-    if (clampedCursor != m_cursor) {
-        m_cursor = clampedCursor;
-        if (m_signatureVisible) {
-            clearSignature();
-        }
+    const bool cursorChanged = clampedCursor != m_context.cursor;
+    m_context = context;
+    m_context.cursor = clampedCursor;
+    if (cursorChanged && m_signatureVisible) {
+        clearSignature();
     }
 }
 
@@ -131,14 +131,12 @@ void HoverController::clearContext() {
     clearSignature();
     resetHoverSchedule();
     clearLink();
-    m_docId = -1;
-    m_text.clear();
-    m_cursor = 0;
+    m_context = DocumentContext{};
 }
 
-void HoverController::handleEdit(const QString &text, int cursor, const QString &insertedText) {
-    m_text = text;
-    m_cursor = std::clamp(cursor, 0, static_cast<int>(text.size()));
+void HoverController::handleEdit(int cursor, quint64 version, const QString &insertedText) {
+    m_context.cursor = std::clamp(cursor, 0, std::max(0, m_context.documentLength()));
+    m_context.version = version;
     if (m_hoverVisible) {
         clearHover();
     }
@@ -159,38 +157,39 @@ void HoverController::handleEdit(const QString &text, int cursor, const QString 
 }
 
 void HoverController::requestHoverAt(int offset) {
-    if (m_lsp == nullptr || m_docId < 0) {
+    if (m_lsp == nullptr || m_context.docId < 0) {
         return;
     }
-    const int clamped = std::clamp(offset, 0, static_cast<int>(m_text.size()));
-    const TextPosition position = textPositionForOffset(m_text, clamped);
+    const int clamped = std::clamp(offset, 0, std::max(0, m_context.documentLength()));
+    const TextPosition position = m_context.positionAt(clamped);
     const quint64 generation = ++m_hoverGeneration;
     ++m_hoverRequestCount;
     setStatus(QStringLiteral("查询悬浮…"));
-    m_lsp->hover(
-        m_docId, position.line, position.col, [this, generation, clamped](const RpcResult &result) {
-            if (generation != m_hoverGeneration) {
-                return;
-            }
-            setStatus({});
-            if (!result.ok || !result.result.isObject()) {
-                clearHover();
-                return;
-            }
-            const QJsonObject object = result.result.toObject();
-            const QString text = markupContents(object.value(QStringLiteral("contents"))).trimmed();
-            if (text.isEmpty()) {
-                clearHover();
-                return;
-            }
-            m_hoverText = text;
-            m_hoverOffset = clamped;
-            m_hoverVisible = true;
-            emit hoverChanged();
-        });
+    m_lsp->hover(m_context.docId, position.line, position.col,
+                 [this, generation, clamped](const RpcResult &result) {
+                     if (generation != m_hoverGeneration) {
+                         return;
+                     }
+                     setStatus({});
+                     if (!result.ok || !result.result.isObject()) {
+                         clearHover();
+                         return;
+                     }
+                     const QJsonObject object = result.result.toObject();
+                     const QString text =
+                         markupContents(object.value(QStringLiteral("contents"))).trimmed();
+                     if (text.isEmpty()) {
+                         clearHover();
+                         return;
+                     }
+                     m_hoverText = text;
+                     m_hoverOffset = clamped;
+                     m_hoverVisible = true;
+                     emit hoverChanged();
+                 });
 }
 
-void HoverController::requestHoverAtCursor() { requestHoverAt(m_cursor); }
+void HoverController::requestHoverAtCursor() { requestHoverAt(m_context.cursor); }
 
 void HoverController::clearHover() {
     ++m_hoverGeneration;
@@ -203,13 +202,13 @@ void HoverController::clearHover() {
 }
 
 void HoverController::requestSignature() {
-    if (m_lsp == nullptr || m_docId < 0) {
+    if (m_lsp == nullptr || m_context.docId < 0) {
         return;
     }
-    const TextPosition position = textPositionForOffset(m_text, m_cursor);
+    const TextPosition position = m_context.positionAt(m_context.cursor);
     const quint64 generation = ++m_signatureGeneration;
     ++m_signatureRequestCount;
-    m_lsp->signatureHelp(m_docId, position.line, position.col,
+    m_lsp->signatureHelp(m_context.docId, position.line, position.col,
                          [this, generation](const RpcResult &result) {
                              if (generation != m_signatureGeneration) {
                                  return;
@@ -411,13 +410,26 @@ void HoverController::fireNavHoverTimer() {
 // 探测 offset 处是否有导航目标，有则对词边界范围加下划线，并并行请求 hover 取
 // 首个围栏代码块作为精简签名（navigation.ts:488-491）。无目标时不显示，与 IDEA 一致。
 void HoverController::requestLinkAt(int offset) {
-    if (m_lsp == nullptr || m_docId < 0 || m_text.isEmpty()) {
+    const int docLength = std::max(0, m_context.documentLength());
+    if (m_lsp == nullptr || m_context.docId < 0 || docLength == 0) {
         clearLink();
         return;
     }
-    const int clamped = std::clamp(offset, 0, static_cast<int>(m_text.size()));
-    const int from = wordStartOffset(m_text, clamped);
-    const int to = wordEndOffset(m_text, clamped);
+    const int clamped = std::clamp(offset, 0, docLength);
+    const TextPosition position = m_context.positionAt(clamped);
+    const QString line = m_context.lineTextAt(clamped);
+    const int col = std::clamp(position.col, 0, static_cast<int>(line.size()));
+    int fromCol = col;
+    while (fromCol > 0 && isWordChar(line.at(fromCol - 1))) {
+        --fromCol;
+    }
+    int toCol = col;
+    while (toCol < static_cast<int>(line.size()) && isWordChar(line.at(toCol))) {
+        ++toCol;
+    }
+    const int lineStart = clamped - position.col;
+    const int from = lineStart + fromCol;
+    const int to = lineStart + toCol;
     if (from >= to) {
         clearLink();
         return;
@@ -427,9 +439,8 @@ void HoverController::requestLinkAt(int offset) {
     }
     ++m_linkGeneration;
     const quint64 generation = m_linkGeneration;
-    const TextPosition position = textPositionForOffset(m_text, clamped);
     m_lsp->gotoLocation(
-        m_docId, position.line, position.col, QStringLiteral("definition"),
+        m_context.docId, position.line, position.col, QStringLiteral("definition"),
         [this, generation, from, to, position](const RpcResult &result) {
             if (generation != m_linkGeneration) {
                 return;
@@ -444,7 +455,7 @@ void HoverController::requestLinkAt(int offset) {
             }
             setLink(true, from, to, {});
             // 精简签名不阻塞下划线（navigation.ts:488）。
-            m_lsp->hover(m_docId, position.line, position.col,
+            m_lsp->hover(m_context.docId, position.line, position.col,
                          [this, generation](const RpcResult &hoverResult) {
                              if (generation != m_linkGeneration || !hoverResult.ok) {
                                  return;

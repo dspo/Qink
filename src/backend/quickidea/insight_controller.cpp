@@ -11,7 +11,6 @@
 #include "diagnostics_model.h"
 #include "ide_window_session.h"
 #include "lsp_client.h"
-#include "text_positions.h"
 
 namespace quickidea {
 
@@ -84,14 +83,20 @@ QString InsightController::relativePath(const QString &path) const {
     return path;
 }
 
-void InsightController::setActiveDocument(const QString &path, const QString &text) {
-    m_activePath = path;
-    m_activeText = text;
+void InsightController::setActiveDocument(const DocumentContext &context) {
+    if (m_activePath == context.path && m_activeDocId == context.docId &&
+        m_activeQueries == context.queries) {
+        return;
+    }
+    m_activePath = context.path;
+    m_activeDocId = context.docId;
+    m_activeQueries = context.queries;
 }
 
 void InsightController::clearActiveDocument() {
     m_activePath.clear();
-    m_activeText.clear();
+    m_activeDocId = -1;
+    m_activeQueries.reset();
 }
 
 void InsightController::handleDiagnosticsEvent(const QJsonObject &event) {
@@ -227,23 +232,24 @@ bool InsightController::hasDiagnosticsForActivePath() const {
 std::vector<quickmirror::view::MarkDecoration> InsightController::marksForActiveDoc() const {
     std::vector<quickmirror::view::MarkDecoration> marks;
     const auto perPath = m_bySource.constFind(m_activePath);
-    if (perPath == m_bySource.cend()) {
+    if (perPath == m_bySource.cend() || m_activeQueries == nullptr ||
+        !m_activeQueries->offsetForPosition) {
         return marks;
     }
+    const int size = m_activeQueries->length ? m_activeQueries->length() : 0;
     for (auto sourceIt = perPath.value().cbegin(); sourceIt != perPath.value().cend(); ++sourceIt) {
         for (const SourceDiagnostic &diagnostic : sourceIt.value()) {
-            const int from = offsetForTextPosition(m_activeText, diagnostic.line, diagnostic.col);
-            int to = offsetForTextPosition(m_activeText, diagnostic.endLine, diagnostic.endCol);
+            const int from = m_activeQueries->offsetForPosition(diagnostic.line, diagnostic.col);
+            int to = m_activeQueries->offsetForPosition(diagnostic.endLine, diagnostic.endCol);
             if (to <= from) {
-                const int size = static_cast<int>(m_activeText.size());
                 if (from >= size) {
                     continue;
                 }
                 to = from + 1;
             }
             quickmirror::view::MarkDecoration mark;
-            mark.from = std::clamp(from, 0, static_cast<int>(m_activeText.size()));
-            mark.to = std::clamp(to, 0, static_cast<int>(m_activeText.size()));
+            mark.from = std::clamp(from, 0, size);
+            mark.to = std::clamp(to, 0, size);
             if (mark.to <= mark.from) {
                 continue;
             }

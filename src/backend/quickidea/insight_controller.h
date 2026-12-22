@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "diagnostics_model.h"
+#include "document_context.h"
 
 namespace quickidea {
 
@@ -41,8 +42,9 @@ public:
     [[nodiscard]] int totalCount() const { return static_cast<int>(m_items.size()); }
 
     void setProjectRoot(const QString &root);
-    // 活动文档上下文（位置转换/后续补全/悬浮等的坐标依据）。
-    void setActiveDocument(const QString &path, const QString &text);
+    // 活动文档上下文（位置转换/后续补全/悬浮等的坐标依据）；不持有整篇文本，
+    // 诊断装饰按需经轻量查询回调换算偏移。
+    void setActiveDocument(const DocumentContext &context);
     void clearActiveDocument();
 
     void handleDiagnosticsEvent(const QJsonObject &event);
@@ -89,7 +91,8 @@ private:
     int m_infoCount = 0;
 
     QString m_activePath;
-    QString m_activeText;
+    int m_activeDocId = -1;
+    std::shared_ptr<const DocumentQueries> m_activeQueries;
 };
 
 }  // namespace quickidea

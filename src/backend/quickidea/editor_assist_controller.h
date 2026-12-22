@@ -13,6 +13,8 @@
 #include <QVariantList>
 #include <QVector>
 
+#include "document_context.h"
+
 namespace quickidea {
 
 class LspClient;
@@ -53,9 +55,9 @@ public:
     [[nodiscard]] QString statusText() const { return m_statusText; }
     [[nodiscard]] const QVector<InlayHint> &inlayHints() const { return m_inlayHints; }
 
-    void setContext(int docId, const QString &path, const QString &text, int cursor);
+    void setContext(const DocumentContext &context);
     void clearContext();
-    void handleEdit(const QString &text, int cursor, const QString &insertedText);
+    void handleEdit(int cursor, quint64 version, const QString &insertedText);
 
     Q_INVOKABLE void requestCodeActions();
     Q_INVOKABLE void closeCodeActions();
@@ -89,10 +91,7 @@ private:
     void clearInline();
 
     LspClient *m_lsp = nullptr;
-    int m_docId = -1;
-    QString m_path;
-    QString m_text;
-    int m_cursor = 0;
+    DocumentContext m_context;
 
     QVector<QJsonObject> m_actions;
     bool m_codeActionsVisible = false;

@@ -21,10 +21,12 @@
 #include <QJsonObject>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <algorithm>
 #include <functional>
 #include <memory>
 
 #include "boundary/qt_ownership.h"
+#include "document_context.h"
 #include "hover_controller.h"
 #include "ide_server_host.h"
 #include "ide_window_session.h"
@@ -32,6 +34,8 @@
 #include "lsp_client.h"
 #include "navigation_controller.h"
 
+using quickidea::DocumentContext;
+using quickidea::DocumentQueries;
 using quickidea::HoverController;
 using quickidea::IdeServerHost;
 using quickidea::IdeWindowSession;
@@ -99,6 +103,42 @@ QStringList readKinds(const QString &path) {
     return QString::fromUtf8(file.readAll()).split(QLatin1Char('\n'), Qt::SkipEmptyParts);
 }
 
+// 测试用轻量查询：绑定字符串快照（与生产 EditorView rope 查询同口径）。
+std::shared_ptr<const DocumentQueries> stringQueries(const QString &text) {
+    auto queries = std::make_shared<DocumentQueries>();
+    queries->length = [text]() -> int { return static_cast<int>(text.size()); };
+    queries->lineColAt = [text](int offset) -> quickidea::TextPosition {
+        return quickidea::textPositionForOffset(text, offset);
+    };
+    queries->offsetForPosition = [text](int line, int col) -> int {
+        return quickidea::offsetForTextPosition(text, line, col);
+    };
+    queries->lineTextAt = [text](int offset) -> QString {
+        const int pos = std::clamp(offset, 0, static_cast<int>(text.size()));
+        const qsizetype newline = text.lastIndexOf(QLatin1Char('\n'), pos - 1);
+        const int start = static_cast<int>(newline) + 1;
+        const qsizetype end = text.indexOf(QLatin1Char('\n'), start);
+        return text.mid(start, (end < 0 ? text.size() : end) - start);
+    };
+    queries->wordPrefixAt = [text](int offset) -> QString {
+        const int pos = std::clamp(offset, 0, static_cast<int>(text.size()));
+        const int start = quickidea::wordStartOffset(text, pos);
+        return text.mid(start, pos - start);
+    };
+    return queries;
+}
+
+DocumentContext makeContext(int docId, const QString &path, const QString &text, int cursor,
+                            quint64 version = 1) {
+    DocumentContext context;
+    context.docId = docId;
+    context.path = path;
+    context.cursor = cursor;
+    context.version = version;
+    context.queries = stringQueries(text);
+    return context;
+}
+
 }  // namespace
 
 int main(int argc, char *argv[]) {
@@ -156,8 +196,8 @@ int main(int argc, char *argv[]) {
           QStringLiteral("夹具：doc_open 取得 doc id"));
     const QString text = QStringLiteral("load_session<B>() -> Session\nfn other() {}\n");
     nav->setProjectRoot(project.path());
-    nav->setContext(serverDocId, docPath, text, 0);
-    hover->setContext(serverDocId, text, 0);
+    nav->setContext(makeContext(serverDocId, docPath, text, 0));
+    hover->setContext(makeContext(serverDocId, QString(), text, 0));
 
     // 导航结果收集：navigateRequested 的 (line, col)。
     int navLine = -1;
@@ -278,7 +318,7 @@ int main(int argc, char *argv[]) {
               QStringLiteral("declaration 不走 self-target → 用法分支"));
         // 跨行范围：点击第 1 行第 2 列（fake 返回范围 [1:0, 2:3] 覆盖它）仍判为 self-target。
         setLspState(stateFile, true, 3);
-        nav->setContext(serverDocId, docPath, text, 2 + 25);  // 第 1 行第 2 列
+        nav->setContext(makeContext(serverDocId, docPath, text, 2 + 25));  // 第 1 行第 2 列
         nav->gotoAt(2 + 25);
         check(waitUntil([&nav] { return nav->usagesPopupVisible(); }),
               QStringLiteral("跨行声明范围：点击第 2 行仍判 self-target"));
@@ -302,11 +342,11 @@ int main(int argc, char *argv[]) {
         nav->gotoAt(2);
         check(waitUntil([&nav] { return nav->usagesPopupVisible(); }),
               QStringLiteral("重新打开用法弹窗"));
-        nav->setContext(serverDocId + 1, project.path() + QStringLiteral("/other.rs"),
-                        QStringLiteral("fn x() {}\n"), 0);
+        nav->setContext(makeContext(serverDocId + 1, project.path() + QStringLiteral("/other.rs"),
+                                    QStringLiteral("fn x() {}\n"), 0));
         check(!nav->usagesPopupVisible(), QStringLiteral("切换文档 → 弹窗关闭"));
         // 恢复上下文。
-        nav->setContext(serverDocId, docPath, text, 0);
+        nav->setContext(makeContext(serverDocId, docPath, text, 0));
     }
 
     // ---- 3b. F12 覆盖旧弹窗 / references 错误分流 ----
@@ -381,7 +421,7 @@ int main(int argc, char *argv[]) {
         check(waitUntil([&hover] { return hover->linkVisible(); }),
               QStringLiteral("再次按住 → 链接态"));
         hover->modifiersChanged(0);
-        hover->handleEdit(text + QStringLiteral("\n"), 0, QStringLiteral("\n"));
+        hover->handleEdit(0, 2, QStringLiteral("\n"));
         check(!hover->linkVisible() && !hover->hoverVisible(),
               QStringLiteral("编辑后链接态与悬浮清除"));
         // 切文档：旧文档的计时器不得对新文档发起请求。
@@ -389,14 +429,15 @@ int main(int argc, char *argv[]) {
         hover->modifiersChanged(kPrimary);
         check(waitUntil([&hover] { return hover->linkVisible(); }),
               QStringLiteral("切文档前按住 → 链接态"));
-        hover->setContext(serverDocId + 7, QStringLiteral("fn x() {}\n"), 0);
+        hover->setContext(
+            makeContext(serverDocId + 7, QString(), QStringLiteral("fn x() {}\n"), 0));
         check(!hover->linkVisible(), QStringLiteral("切换文档后链接态清除"));
         pump(700);
         check(!hover->linkVisible() && !hover->hoverVisible(),
               QStringLiteral("切文档后旧计时器到期不对新文档发起请求"));
         // 状态所有权：按住 ⌘ 把指针移出再移回（期间无 KeyRelease）→ 直接恢复链接态，
         // 不走普通悬浮（modifierHeld 由键盘事件拥有，pointerLeft 不得清除）。
-        hover->setContext(serverDocId, text, 0);
+        hover->setContext(makeContext(serverDocId, QString(), text, 0));
         hover->pointerMoved(2);
         hover->modifiersChanged(kPrimary);
         check(waitUntil([&hover] { return hover->linkVisible(); }),
@@ -411,7 +452,8 @@ int main(int argc, char *argv[]) {
         check(hover->hoverRequestCount() == reqBefore,
               QStringLiteral("按住 ⌘ 移回期间不发起普通悬浮请求"));
         // 切文档后 modifierHeld 保留：按住 ⌘ 移动指针仍进入链接态。
-        hover->setContext(serverDocId + 9, QStringLiteral("fn y() {}\n"), 0);
+        hover->setContext(
+            makeContext(serverDocId + 9, QString(), QStringLiteral("fn y() {}\n"), 0));
         check(!hover->linkVisible(), QStringLiteral("切文档 → 链接态清除"));
         hover->pointerMoved(2);
         check(waitUntil([&hover] { return hover->linkVisible(); }, 2000),
@@ -419,7 +461,7 @@ int main(int argc, char *argv[]) {
         // 显式复位（窗口失活 / blur）：唯一除键盘事件外改 modifierHeld 的入口。
         hover->modifiersReset();
         check(!hover->linkVisible(), QStringLiteral("modifiersReset → 退出链接态"));
-        hover->setContext(serverDocId, text, 0);
+        hover->setContext(makeContext(serverDocId, QString(), text, 0));
         hover->pointerLeft();
         hover->modifiersChanged(0);
     }

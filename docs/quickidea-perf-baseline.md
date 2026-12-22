@@ -162,3 +162,74 @@ python3 script/perf-compare.py .perf-runs/before.render.json build/quickmirror-r
 - display_map 的 tab/fold 映射、highlighted chunks 逐项基准；Markdown QML 整帧
   预览渲染；completion 模糊 ranking 多查询矩阵；单测级性能对比工具（技术栈
   无直接等价，N/A）。
+
+## 6. MR1 进展（同机改前/改后，2026-12-22）
+
+> 范围：QuickIdea 控制层每键热路径去整篇文本拷贝与重复信号。
+> 实现：`EditorView` 新增 O(log N)/行级查询 API（`documentLength` /
+> `lineColAt` / `lineTextAt` / `wordPrefixAt` / `offsetForPosition`，均走 rope）
+> 与 `adoptTransaction` 真值门控信号；QuickIdea 控制层 `doc.text` 改为低频点
+> 懒物化、每键不再 `view->text()`；`updateCursorText` 改为状态缓存去重 +
+> `lineColAt` 不再扫描全文；`syncCompletionContext` 及 Completion/Hover/
+> EditorAssist/Navigation/Insight 改用轻量 `DocumentContext`（docId/path/
+> cursor/内容版本 + 按需查询回调），不再持有/比较整篇 QString；语法定时器
+> 改为内容/文档变化触发（光标/选区移动不重启）；`openDocumentsChanged` /
+> `activeDocumentChanged` 逐键只在 dirty/版本等真实变化时发出。
+
+### 6.1 命令与验收
+
+```sh
+# 改前 / 改后同命令、同机
+QT_QPA_PLATFORM=offscreen ./build/quickidea_bench --json .perf-runs/before.quickidea.json
+QT_QPA_PLATFORM=offscreen ./build/quickidea_bench --json .perf-runs/after.quickidea.json
+python3 script/perf-compare.py .perf-runs/before.quickidea.json .perf-runs/after.quickidea.json
+QT_QPA_PLATFORM=offscreen ./build/quickmirror_bench --json .perf-runs/before.quickmirror.json
+QT_QPA_PLATFORM=offscreen ./build/quickmirror_bench --json .perf-runs/after.quickmirror.json
+./build/quickmirror_render_bench --iterations 8 --json .perf-runs/before.render8.json
+./build/quickmirror_render_bench --iterations 8 --json .perf-runs/after.render8.json
+python3 script/perf-compare.py .perf-runs/before.render8.json .perf-runs/after.render8.json
+```
+
+### 6.2 `quickidea_bench`（每键同步成本）
+
+| 场景 | 阶段 | 改前 p50 / p95 (ms) | 改后 p50 / p95 (ms) | Δp50 / Δp95 |
+| --- | --- | ---: | ---: | ---: |
+| `quickidea_typing_10k` | edit | 7.745 / 7.905 | 0.199 / 0.334 | -97.4% / -95.8% |
+| `quickidea_typing_10k` | frame | 0.867 / 0.977 | 0.815 / 0.851 | -6.0% / -12.9% |
+| `quickidea_typing_10k` | total | 8.659 / 8.807 | 1.017 / 1.173 | -88.3% / -86.7% |
+| `quickidea_typing_100k` | edit | 77.615 / 87.916 | 0.243 / 0.260 | -99.7% / -99.7% |
+| `quickidea_typing_100k` | frame | 0.940 / 1.008 | 0.865 / 0.887 | -8.0% / -12.0% |
+| `quickidea_typing_100k` | total | 78.550 / 88.889 | 1.115 / 1.134 | -98.6% / -98.7% |
+
+- 验收：`quickidea_typing_10k` total p95 **1.173ms ≤ 4ms**；
+  `quickidea_typing_100k` total p95 **1.134ms ≤ 8.33ms**（edit p95 87.916 →
+  0.260ms）。每键不再调用 `EditorView::text()` 整篇拷贝，edit 阶段与
+  10k/100k 文档规模基本脱钩。
+
+### 6.3 `quickmirror_render_bench`（完整帧 / 输入→帧；`--iterations 8` 同机）
+
+| 场景 | 阶段 | 改前 p50 / p95 (ms) | 改后 p50 / p95 (ms) | 超 8.33ms（改前→改后） |
+| --- | --- | ---: | ---: | --- |
+| `render_typing_10k_plain` | frame | 1.974 / 2.760 | 2.072 / 2.400 | — |
+| `render_typing_10k_plain` | input_to_frame | 2.230 / 3.041 | 2.327 / 2.758 | 0/8 → 0/8 |
+| `render_move_10k_plain` | frame | 1.400 / 2.248 | 1.358 / 1.973 | — |
+| `render_move_10k_plain` | input_to_frame | 1.491 / 2.351 | 1.449 / 2.105 | 0/8 → 0/8 |
+
+- 普通键入/移动 p95 均不回退（键入 p95 3.041 → 2.758ms；移动 p95 2.351 →
+  2.105ms），仍在 0–4ms 档、0/8 超 8.33ms。
+
+### 6.4 回归与门禁
+
+- `quickmirror_bench --gate` 13/13 通过；同机 `typing_10k_plain` /
+  `typing_100k_plain` total p50/p95 为 0.864/0.987 → 0.882/0.981ms、
+  0.942/1.009 → 0.953/1.046ms（噪声范围内）；marks/flush_syntax/set_text
+  等路径本轮未改，留待 MR2/MR3。
+- `ctest --test-dir build -R "quickmirror_editor_test|quickmirror_bench_gate|
+  quickidea_editor_layout|quickidea_server|quickidea_navigation"` 5/5 通过
+  （含新增 `EditorView` 查询 API 与条件信号单测）。
+- QuickIdea selftest（`STEER_SELFTEST=1 STEER_SELFTEST_QUICKIDEA=1
+  QT_QPA_PLATFORM=offscreen ./build/Steer.app/Contents/MacOS/Steer`）全绿，
+  覆盖真实 sidecar 端到端与 fake server 失败/重命名/冲突路径。
+- C++ 与 QML 门禁：`script/lint-cpp.sh`、`script/check-cpp-boundaries.py`、
+  `script/check-thinking-boundary.sh`、`script/check-host-boundary.sh`、
+  `script/lint.sh`、`script/check-qml-js-hygiene.py` 全部通过。

@@ -10,6 +10,7 @@
 #include <QString>
 #include <functional>
 
+#include "document_context.h"
 #include "location_model.h"
 #include "text_positions.h"
 
@@ -68,7 +69,7 @@ public:
     Q_INVOKABLE bool shouldNavigateOnMousePress(int button, int modifiers) const;
 
     void setProjectRoot(const QString &root);
-    void setContext(int docId, const QString &path, const QString &text, int cursor);
+    void setContext(const DocumentContext &context);
     void clearContext();
 
     Q_INVOKABLE void gotoDefinition();
@@ -152,11 +153,8 @@ private:
     bool m_usagesPopupVisible = false;
     QString m_usagesTitle;
 
-    int m_docId = -1;
     quint64 m_generation = 0;
-    QString m_path;
-    QString m_text;
-    int m_cursor = 0;
+    DocumentContext m_context;
     int m_gotoRequestCount = 0;
     int m_referenceRequestCount = 0;
     int m_symbolRequestCount = 0;

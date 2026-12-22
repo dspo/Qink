@@ -104,26 +104,20 @@ QString NavigationController::relativePath(const QString &path) const {
     return relative.isEmpty() ? path : relative;
 }
 
-void NavigationController::setContext(int docId, const QString &path, const QString &text,
-                                      int cursor) {
-    if (docId != m_docId || path != m_path) {
+void NavigationController::setContext(const DocumentContext &context) {
+    if (context.docId != m_context.docId || context.path != m_context.path) {
         ++m_generation;
         // 切换文档：关闭就地用法弹窗并丢弃在途请求（旧列表不应残留）。
         dismissUsagesPopup();
     }
-    m_docId = docId;
-    m_path = path;
-    m_text = text;
-    m_cursor = std::clamp(cursor, 0, static_cast<int>(text.size()));
+    m_context = context;
+    m_context.cursor = std::clamp(m_context.cursor, 0, std::max(0, m_context.documentLength()));
 }
 
 void NavigationController::clearContext() {
     ++m_generation;
     dismissUsagesPopup();
-    m_docId = -1;
-    m_path.clear();
-    m_text.clear();
-    m_cursor = 0;
+    m_context = DocumentContext{};
     m_references->clear();
     m_symbols->clear();
     m_hierarchy->clear();
@@ -162,10 +156,12 @@ LocationModel::Item NavigationController::locationItem(const QJsonObject &locati
     }
     // 用法行预览：同一文件从当前文档切出（OpenIDEA groupUsages 读文件；sidecar
     // lsp_references 不含预览，跨文件暂为空）。
-    if (item.path == m_path && item.line >= 0) {
-        const qsizetype from = offsetForTextPosition(m_text, item.line, 0);
-        const qsizetype nl = m_text.indexOf(QLatin1Char('\n'), from);
-        item.lineText = m_text.mid(from, (nl < 0 ? m_text.size() : nl) - from);
+    if (item.path == m_context.path && item.line >= 0) {
+        const int offset = m_context.offsetForPosition(item.line, 0);
+        const TextPosition position = m_context.positionAt(offset);
+        if (position.line == item.line) {
+            item.lineText = m_context.lineTextAt(offset);
+        }
     }
     return item;
 }
@@ -243,15 +239,15 @@ bool NavigationController::shouldNavigateOnMousePress(int button, int modifiers)
 }
 
 void NavigationController::gotoActive(const QString &kind) {
-    if (m_lsp == nullptr || m_docId < 0) {
+    if (m_lsp == nullptr || m_context.docId < 0) {
         emit errorOccurred(QStringLiteral("没有可导航的活动文档"));
         return;
     }
-    gotoPosition(m_cursor, kind);
+    gotoPosition(m_context.cursor, kind);
 }
 
 void NavigationController::gotoAt(int offset) {
-    if (m_lsp == nullptr || m_docId < 0) {
+    if (m_lsp == nullptr || m_context.docId < 0) {
         emit errorOccurred(QStringLiteral("没有可导航的活动文档"));
         return;
     }
@@ -262,10 +258,10 @@ void NavigationController::gotoAt(int offset) {
 void NavigationController::gotoPosition(int offset, const QString &kind) {
     ++m_gotoRequestCount;
     const quint64 generation = m_generation;
-    const int clamped = std::clamp(offset, 0, static_cast<int>(m_text.size()));
-    const TextPosition position = textPositionForOffset(m_text, clamped);
+    const int clamped = std::clamp(offset, 0, std::max(0, m_context.documentLength()));
+    const TextPosition position = m_context.positionAt(clamped);
     setStatus(QStringLiteral("正在查找定义…"));
-    m_lsp->gotoLocation(m_docId, position.line, position.col, kind,
+    m_lsp->gotoLocation(m_context.docId, position.line, position.col, kind,
                         [this, generation, clamped, position, kind](const RpcResult &result) {
                             if (generation != m_generation) {
                                 return;
@@ -302,7 +298,7 @@ void NavigationController::handleGotoResult(const RpcResult &result, int offset,
     // IDEA 语义（navigation.ts:222）：只有 definition 才在跳转目标就是点击位置时改显示用法；
     // declaration / implementation / typeDefinition 不走此分支。
     const bool selfTargetShowsUsages = kind == QLatin1String("definition");
-    if (selfTargetShowsUsages && items.size() == 1 && items.first().path == m_path &&
+    if (selfTargetShowsUsages && items.size() == 1 && items.first().path == m_context.path &&
         rangeContains(items.first(), position.line, position.col)) {
         showUsagesPopup(offset);
         return;
@@ -317,7 +313,7 @@ void NavigationController::showUsagesPopup(int offset) {
     // 各分支直接返回，若不先收起旧弹窗会一直显示）。
     closeUsagesPopup();
     const quint64 generation = ++m_usagesGeneration;
-    const int clamped = std::clamp(offset, 0, static_cast<int>(m_text.size()));
+    const int clamped = std::clamp(offset, 0, std::max(0, m_context.documentLength()));
     setStatus(QStringLiteral("正在查找用法…"));
     findReferencesAt(clamped, &m_usagesRequestId, [this, generation](const RpcResult &result) {
         if (generation != m_usagesGeneration) {
@@ -403,15 +399,15 @@ void NavigationController::activateUsageItem() {
 // 调用方据此区分 ok / error / empty，不在此处把错误折叠成空列表。
 void NavigationController::findReferencesAt(int offset, qint64 *requestIdOut,
                                             UsagesCallback callback) {
-    if (m_lsp == nullptr || m_docId < 0) {
+    if (m_lsp == nullptr || m_context.docId < 0) {
         callback(RpcResult::failure(-1, QStringLiteral("没有可查找引用的活动文档")));
         return;
     }
     ++m_referenceRequestCount;
     const quint64 generation = m_generation;
-    const TextPosition position = textPositionForOffset(m_text, offset);
+    const TextPosition position = m_context.positionAt(offset);
     const qint64 requestId = m_lsp->references(
-        m_docId, position.line, position.col, true, false,
+        m_context.docId, position.line, position.col, true, false,
         [this, generation, callback = std::move(callback)](const RpcResult &result) {
             if (generation != m_generation) {
                 return;
@@ -431,13 +427,13 @@ void NavigationController::openItem(const LocationModel::Item &item) {
     emit navigateRequested(item.path, item.line, item.col, endCol, 0);
 }
 void NavigationController::findReferences() {
-    if (m_lsp == nullptr || m_docId < 0) {
+    if (m_lsp == nullptr || m_context.docId < 0) {
         emit errorOccurred(QStringLiteral("没有可查找引用的活动文档"));
         return;
     }
     setStatus(QStringLiteral("正在查找引用…"));
     // 键盘 Shift+F12 的侧栏引用查询：独立于就地用法弹窗，不占用弹窗请求 id/代次。
-    findReferencesAt(m_cursor, nullptr, [this](const RpcResult &result) {
+    findReferencesAt(m_context.cursor, nullptr, [this](const RpcResult &result) {
         if (!result.ok) {
             setStatus({});
             emit errorOccurred(result.error.message);
@@ -459,53 +455,54 @@ void NavigationController::openSymbolSearch() {
 }
 
 void NavigationController::findDocumentSymbols() {
-    if (m_lsp == nullptr || m_docId < 0) {
+    if (m_lsp == nullptr || m_context.docId < 0) {
         emit errorOccurred(QStringLiteral("没有可列出符号的活动文档"));
         return;
     }
     ++m_symbolRequestCount;
     const quint64 generation = m_generation;
-    const QString contextPath = m_path;
+    const QString contextPath = m_context.path;
     setStatus(QStringLiteral("正在读取文档符号…"));
-    m_lsp->documentOutline(m_docId, [this, generation, contextPath](const RpcResult &result) {
-        if (generation != m_generation) {
-            return;
-        }
-        if (!result.ok) {
-            setStatus({});
-            emit errorOccurred(result.error.message);
-            return;
-        }
-        QVector<LocationModel::Item> items;
-        QJsonArray array = result.result.toArray();
-        std::function<void(const QJsonArray &)> flatten = [&](const QJsonArray &nodes) {
-            for (const auto &value : nodes) {
-                if (!value.isObject()) {
-                    continue;
-                }
-                const QJsonObject object = value.toObject();
-                LocationModel::Item item;
-                item.name = object.value(QStringLiteral("name")).toString();
-                item.detail = object.value(QStringLiteral("detail")).toString();
-                item.kind = object.value(QStringLiteral("kind")).toString();
-                item.path = contextPath;
-                item.relPath = relativePath(contextPath);
-                QJsonValue range = object.value(QStringLiteral("selectionRange"));
-                if (!range.isObject()) {
-                    range = object.value(QStringLiteral("range"));
-                }
-                readRange(range, &item);
-                items.append(item);
-                if (object.value(QStringLiteral("children")).isArray()) {
-                    flatten(object.value(QStringLiteral("children")).toArray());
-                }
+    m_lsp->documentOutline(
+        m_context.docId, [this, generation, contextPath](const RpcResult &result) {
+            if (generation != m_generation) {
+                return;
             }
-        };
-        flatten(array);
-        m_symbols->setItems(items);
-        setMode(QStringLiteral("outline"), QStringLiteral("文档符号（%1）").arg(items.size()));
-        setStatus(items.isEmpty() ? QStringLiteral("无文档符号") : QString());
-    });
+            if (!result.ok) {
+                setStatus({});
+                emit errorOccurred(result.error.message);
+                return;
+            }
+            QVector<LocationModel::Item> items;
+            QJsonArray array = result.result.toArray();
+            std::function<void(const QJsonArray &)> flatten = [&](const QJsonArray &nodes) {
+                for (const auto &value : nodes) {
+                    if (!value.isObject()) {
+                        continue;
+                    }
+                    const QJsonObject object = value.toObject();
+                    LocationModel::Item item;
+                    item.name = object.value(QStringLiteral("name")).toString();
+                    item.detail = object.value(QStringLiteral("detail")).toString();
+                    item.kind = object.value(QStringLiteral("kind")).toString();
+                    item.path = contextPath;
+                    item.relPath = relativePath(contextPath);
+                    QJsonValue range = object.value(QStringLiteral("selectionRange"));
+                    if (!range.isObject()) {
+                        range = object.value(QStringLiteral("range"));
+                    }
+                    readRange(range, &item);
+                    items.append(item);
+                    if (object.value(QStringLiteral("children")).isArray()) {
+                        flatten(object.value(QStringLiteral("children")).toArray());
+                    }
+                }
+            };
+            flatten(array);
+            m_symbols->setItems(items);
+            setMode(QStringLiteral("outline"), QStringLiteral("文档符号（%1）").arg(items.size()));
+            setStatus(items.isEmpty() ? QStringLiteral("无文档符号") : QString());
+        });
 }
 
 void NavigationController::searchWorkspaceSymbols(const QString &query) {
@@ -541,16 +538,16 @@ void NavigationController::searchWorkspaceSymbols(const QString &query) {
 }
 
 void NavigationController::findCallHierarchy(bool incoming) {
-    if (m_lsp == nullptr || m_docId < 0) {
+    if (m_lsp == nullptr || m_context.docId < 0) {
         emit errorOccurred(QStringLiteral("没有可查看层级的活动文档"));
         return;
     }
-    const TextPosition position = textPositionForOffset(m_text, m_cursor);
+    const TextPosition position = m_context.positionAt(m_context.cursor);
     ++m_hierarchyRequestCount;
     const quint64 generation = m_generation;
     setStatus(QStringLiteral("正在查询调用层级…"));
     m_lsp->callHierarchy(
-        m_docId, position.line, position.col,
+        m_context.docId, position.line, position.col,
         incoming ? QStringLiteral("incoming") : QStringLiteral("outgoing"),
         [this, incoming, generation](const RpcResult &result) {
             if (generation != m_generation) {
@@ -576,16 +573,16 @@ void NavigationController::findCallHierarchy(bool incoming) {
 }
 
 void NavigationController::findTypeHierarchy(bool incoming) {
-    if (m_lsp == nullptr || m_docId < 0) {
+    if (m_lsp == nullptr || m_context.docId < 0) {
         emit errorOccurred(QStringLiteral("没有可查看层级的活动文档"));
         return;
     }
-    const TextPosition position = textPositionForOffset(m_text, m_cursor);
+    const TextPosition position = m_context.positionAt(m_context.cursor);
     ++m_hierarchyRequestCount;
     const quint64 generation = m_generation;
     setStatus(QStringLiteral("正在查询类型层级…"));
     m_lsp->typeHierarchy(
-        m_docId, position.line, position.col,
+        m_context.docId, position.line, position.col,
         incoming ? QStringLiteral("incoming") : QStringLiteral("outgoing"),
         [this, incoming, generation](const RpcResult &result) {
             if (generation != m_generation) {

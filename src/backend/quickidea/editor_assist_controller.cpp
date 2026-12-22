@@ -9,20 +9,6 @@
 
 namespace quickidea {
 
-namespace {
-
-[[nodiscard]] int endLineForText(const QString &text) {
-    int line = 0;
-    for (const QChar ch : text) {
-        if (ch == QLatin1Char('\n')) {
-            ++line;
-        }
-    }
-    return line;
-}
-
-}  // namespace
-
 EditorAssistController::EditorAssistController(LspClient *lsp, QObject *parent)
     : QObject(parent), m_lsp(lsp) {
     m_inlayTimer.setSingleShot(true);
@@ -62,14 +48,13 @@ void EditorAssistController::setStatus(const QString &status) {
     emit statusTextChanged();
 }
 
-void EditorAssistController::setContext(int docId, const QString &path, const QString &text,
-                                        int cursor) {
-    const int clamped = std::clamp(cursor, 0, static_cast<int>(text.size()));
-    if (docId != m_docId || path != m_path || text != m_text) {
-        m_docId = docId;
-        m_path = path;
-        m_text = text;
-        m_cursor = clamped;
+void EditorAssistController::setContext(const DocumentContext &context) {
+    const int clamped = std::clamp(context.cursor, 0, std::max(0, context.documentLength()));
+    const int oldCursor = m_context.cursor;
+    if (context.docId != m_context.docId || context.path != m_context.path ||
+        context.version != m_context.version) {
+        m_context = context;
+        m_context.cursor = clamped;
         ++m_codeActionGeneration;
         ++m_inlayGeneration;
         ++m_formatGeneration;
@@ -86,8 +71,9 @@ void EditorAssistController::setContext(int docId, const QString &path, const QS
         }
         return;
     }
-    if (clamped != m_cursor) {
-        m_cursor = clamped;
+    m_context = context;
+    m_context.cursor = clamped;
+    if (clamped != oldCursor) {
         clearInline();
         ++m_codeActionGeneration;
         if (m_codeActionsVisible) {
@@ -98,10 +84,7 @@ void EditorAssistController::setContext(int docId, const QString &path, const QS
 }
 
 void EditorAssistController::clearContext() {
-    m_docId = -1;
-    m_path.clear();
-    m_text.clear();
-    m_cursor = 0;
+    m_context = DocumentContext{};
     ++m_codeActionGeneration;
     ++m_inlayGeneration;
     ++m_formatGeneration;
@@ -115,10 +98,9 @@ void EditorAssistController::clearContext() {
     clearInline();
 }
 
-void EditorAssistController::handleEdit(const QString &text, int cursor,
-                                        const QString &insertedText) {
-    m_text = text;
-    m_cursor = std::clamp(cursor, 0, static_cast<int>(text.size()));
+void EditorAssistController::handleEdit(int cursor, quint64 version, const QString &insertedText) {
+    m_context.cursor = std::clamp(cursor, 0, std::max(0, m_context.documentLength()));
+    m_context.version = version;
     clearInline();
     ++m_codeActionGeneration;
     ++m_inlayGeneration;
@@ -154,26 +136,26 @@ void EditorAssistController::setInlayHintsEnabled(bool enabled) {
         setStatus({});
         return;
     }
-    if (m_docId >= 0 && !m_text.isEmpty()) {
+    if (m_context.docId >= 0 && m_context.documentLength() > 0) {
         refreshInlayHints();
     }
 }
 
 void EditorAssistController::refreshCodeActions(bool openMenu) {
-    if (m_lsp == nullptr || m_docId < 0) {
+    if (m_lsp == nullptr || m_context.docId < 0) {
         if (openMenu) {
             emit errorOccurred(QStringLiteral("没有可获取 code action 的活动文档"));
         }
         return;
     }
-    const TextPosition position = textPositionForOffset(m_text, m_cursor);
+    const TextPosition position = m_context.positionAt(m_context.cursor);
     ++m_codeActionRequestCount;
     const quint64 generation = ++m_codeActionGeneration;
     if (openMenu) {
         m_codeActionsVisible = true;
         setStatus(QStringLiteral("正在获取代码操作…"));
     }
-    m_lsp->codeActions(m_docId, position.line, position.col, position.line, position.col,
+    m_lsp->codeActions(m_context.docId, position.line, position.col, position.line, position.col,
                        QStringList{}, [this, openMenu, generation](const RpcResult &result) {
                            if (generation != m_codeActionGeneration) {
                                return;
@@ -220,7 +202,7 @@ void EditorAssistController::closeCodeActions() {
 }
 
 void EditorAssistController::applyCodeAction(int index) {
-    if (m_lsp == nullptr || m_docId < 0 || index < 0 || index >= m_actions.size()) {
+    if (m_lsp == nullptr || m_context.docId < 0 || index < 0 || index >= m_actions.size()) {
         return;
     }
     const QJsonObject action = m_actions.at(index);
@@ -230,9 +212,9 @@ void EditorAssistController::applyCodeAction(int index) {
     m_codeActionsVisible = false;
     emit codeActionsChanged();
     setStatus(QStringLiteral("应用代码操作…"));
-    const int docId = m_docId;
+    const int docId = m_context.docId;
     m_lsp->applyCodeAction(docId, action, [this, docId](const RpcResult &result) {
-        if (docId != m_docId) {
+        if (docId != m_context.docId) {
             return;
         }
         setStatus({});
@@ -246,15 +228,15 @@ void EditorAssistController::applyCodeAction(int index) {
 }
 
 void EditorAssistController::formatDocument() {
-    if (m_lsp == nullptr || m_docId < 0) {
+    if (m_lsp == nullptr || m_context.docId < 0) {
         emit errorOccurred(QStringLiteral("没有可格式化的活动文档"));
         return;
     }
     ++m_formatRequestCount;
     const quint64 generation = ++m_formatGeneration;
-    const QString path = m_path;
+    const QString path = m_context.path;
     setStatus(QStringLiteral("正在格式化…"));
-    m_lsp->formatDocument(m_docId, [this, generation, path](const RpcResult &result) {
+    m_lsp->formatDocument(m_context.docId, [this, generation, path](const RpcResult &result) {
         if (generation != m_formatGeneration) {
             if (m_statusText == QStringLiteral("正在格式化…")) {
                 setStatus({});
@@ -274,20 +256,17 @@ void EditorAssistController::formatDocument() {
 }
 
 void EditorAssistController::refreshInlayHints() {
-    if (m_lsp == nullptr || m_docId < 0 || !m_inlayHintsEnabled) {
+    if (m_lsp == nullptr || m_context.docId < 0 || !m_inlayHintsEnabled) {
         return;
     }
-    const int endLine = endLineForText(m_text);
-    const int endCol =
-        static_cast<int>(m_text.size() - (m_text.lastIndexOf(QLatin1Char('\n')) + 1));
+    const TextPosition end = m_context.positionAt(m_context.documentLength());
     ++m_inlayRequestCount;
     const quint64 generation = ++m_inlayGeneration;
-    const int docId = m_docId;
-    const QString textSnapshot = m_text;
+    const int docId = m_context.docId;
     m_lsp->inlayHints(
-        m_docId, 0, 0, endLine, std::max(0, endCol),
-        [this, generation, docId, textSnapshot](const RpcResult &result) {
-            if (generation != m_inlayGeneration || docId != m_docId) {
+        docId, 0, 0, std::max(0, end.line), std::max(0, end.col),
+        [this, generation, docId](const RpcResult &result) {
+            if (generation != m_inlayGeneration || docId != m_context.docId) {
                 return;
             }
             if (!result.ok) {
@@ -302,9 +281,11 @@ void EditorAssistController::refreshInlayHints() {
                 const QJsonObject object = value.toObject();
                 const QJsonObject position = object.value(QStringLiteral("position")).toObject();
                 InlayHint hint;
-                hint.pos = offsetForTextPosition(textSnapshot,
-                                                 position.value(QStringLiteral("line")).toInt(),
-                                                 position.value(QStringLiteral("col")).toInt());
+                if (m_context.queries != nullptr && m_context.queries->offsetForPosition) {
+                    hint.pos = m_context.queries->offsetForPosition(
+                        position.value(QStringLiteral("line")).toInt(),
+                        position.value(QStringLiteral("col")).toInt());
+                }
                 hint.label = object.value(QStringLiteral("label")).toString();
                 hint.kind = object.value(QStringLiteral("kind")).toString();
                 hint.paddingLeft = object.value(QStringLiteral("paddingLeft")).toBool();
@@ -319,15 +300,16 @@ void EditorAssistController::refreshInlayHints() {
 }
 
 void EditorAssistController::requestInlineCompletion(bool automatic) {
-    if (m_lsp == nullptr || m_docId < 0) {
+    if (m_lsp == nullptr || m_context.docId < 0) {
         return;
     }
-    const TextPosition position = textPositionForOffset(m_text, m_cursor);
+    const TextPosition position = m_context.positionAt(m_context.cursor);
+    const int requestCursor = m_context.cursor;
     const quint64 generation = ++m_inlineGeneration;
     ++m_inlineRequestCount;
     m_lsp->inlineCompletion(
-        m_docId, position.line, position.col, automatic,
-        [this, generation](const RpcResult &result) {
+        m_context.docId, position.line, position.col, automatic,
+        [this, generation, requestCursor](const RpcResult &result) {
             if (generation != m_inlineGeneration) {
                 return;
             }
@@ -346,17 +328,19 @@ void EditorAssistController::requestInlineCompletion(bool automatic) {
                 clearInline();
                 return;
             }
-            int from = m_cursor;
-            int to = m_cursor;
+            int from = requestCursor;
+            int to = requestCursor;
             const QJsonValue range = item.value(QStringLiteral("range"));
-            if (range.isObject()) {
+            if (range.isObject() && m_context.queries != nullptr &&
+                m_context.queries->offsetForPosition) {
                 const QJsonObject object = range.toObject();
                 const QJsonObject start = object.value(QStringLiteral("start")).toObject();
                 const QJsonObject end = object.value(QStringLiteral("end")).toObject();
-                from = offsetForTextPosition(m_text, start.value(QStringLiteral("line")).toInt(),
-                                             start.value(QStringLiteral("col")).toInt());
-                to = offsetForTextPosition(m_text, end.value(QStringLiteral("line")).toInt(),
-                                           end.value(QStringLiteral("col")).toInt());
+                from = m_context.queries->offsetForPosition(
+                    start.value(QStringLiteral("line")).toInt(),
+                    start.value(QStringLiteral("col")).toInt());
+                to = m_context.queries->offsetForPosition(end.value(QStringLiteral("line")).toInt(),
+                                                          end.value(QStringLiteral("col")).toInt());
             }
             m_inlineText = text;
             m_inlineFrom = from;

@@ -10,6 +10,7 @@
 #include <QTimer>
 
 #include "completion_model.h"
+#include "document_context.h"
 
 namespace quickidea {
 
@@ -41,9 +42,9 @@ public:
 
     // 外部（鼠标点击/切标签/外部同步）导致的光标或文本变化：与上次编辑后的
     // 上下文不一致就关闭弹层。本地输入路径由 handleEdit 先行更新上下文。
-    void setContext(int docId, const QString &text, int cursor);
+    void setContext(const DocumentContext &context);
     void clearContext();
-    void handleEdit(const QString &text, int cursor, const QString &insertedText);
+    void handleEdit(int cursor, quint64 version, const QString &insertedText);
     void requestManual();
 
     Q_INVOKABLE void setCurrentIndex(int index);
@@ -72,9 +73,7 @@ private:
     LspClient *m_lsp = nullptr;
     CompletionModel *m_model = nullptr;
     QTimer m_rerunTimer;
-    int m_docId = -1;
-    QString m_text;
-    int m_cursor = 0;
+    DocumentContext m_context;
     QString m_prefix;
     QString m_statusText;
     int m_currentIndex = -1;
