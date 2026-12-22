@@ -18,7 +18,10 @@
 #include <QKeyEvent>
 #include <QKeySequence>
 #include <QList>
+#include <QPointer>
 #include <QQmlEngine>
+#include <QQuickItem>
+#include <QQuickWindow>
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QSet>
@@ -469,6 +472,9 @@ QuickIdeaController::QuickIdeaController(IdeServerHost *host, const QString &win
             [this](const QString &message) { reportError(message); });
     connect(m_hover, &HoverController::errorOccurred, this,
             [this](const QString &message) { reportError(message); });
+    // ⌘/Ctrl 悬浮链接态 → 下划线装饰（对标 OpenIDEA navigation.ts:329 linkMark）。
+    connect(m_hover, &HoverController::linkChanged, this,
+            &QuickIdeaController::refreshLinkDecoration);
     connect(m_navigation, &NavigationController::navigateRequested, this,
             [this](const QString &path, int line, int colStart, int colEnd, int textOffset) {
                 openSearchResult(path, line, colStart, colEnd, textOffset);
@@ -515,6 +521,14 @@ QuickIdeaController::QuickIdeaController(IdeServerHost *host, const QString &win
 }
 
 QuickIdeaController::~QuickIdeaController() {
+    if (m_hover != nullptr) {
+        for (const QPointer<QQuickWindow> &window : std::as_const(m_hoverWindowFilters)) {
+            // 窗口可能先于 controller 销毁（QPointer 已为 null），判空避免空指针解引用。
+            if (window != nullptr) {
+                window->removeEventFilter(m_hover);
+            }
+        }
+    }
     const auto views = m_connectedViews;
     for (quickmirror::view::EditorView *view : views) {
         if (view != nullptr) {
@@ -1294,6 +1308,24 @@ void QuickIdeaController::refreshDiagnosticDecorations() {
     m_editor->setGutterDecorations(QStringLiteral("diagnostics"), m_insight->gutterForActiveDoc());
 }
 
+void QuickIdeaController::refreshLinkDecoration() {
+    if (m_editor == nullptr) {
+        return;
+    }
+    if (!m_hover->linkVisible()) {
+        m_editor->clearDecorations(QStringLiteral("nav-link"));
+        return;
+    }
+    // 链接态下划线色：与 QML Theme.info（dark #7ea8ff / light #3d63d1，即信息/链接语义色）
+    // 同值；C++ 侧无法访问 QML 单例，按项目既有模式（如 rename-occurrence）按主题名选色。
+    const QColor linkColor =
+        m_themeName == QLatin1String("dark") ? QColor(0x7e, 0xa8, 0xff) : QColor(0x3d, 0x63, 0xd1);
+    m_editor->setMarkDecorations(
+        QStringLiteral("nav-link"),
+        {quickmirror::view::MarkDecoration{m_hover->linkFrom(), m_hover->linkTo(), linkColor,
+                                           quickmirror::view::MarkStyle::Underline}});
+}
+
 void QuickIdeaController::syncCompletionContext() {
     if (m_editor == nullptr) {
         return;
@@ -1332,6 +1364,11 @@ void QuickIdeaController::syncCompletionContext() {
 
 bool QuickIdeaController::handleEditorKey(QKeyEvent *event) {
     if (m_completion == nullptr || event == nullptr) {
+        return false;
+    }
+    if (event->type() == QEvent::KeyRelease) {
+        // QuickMirror 不转发 release（修饰键跟踪由 HoverController 的窗口级 eventFilter 承担，
+        // 见 attachPaneEditor）；此分支仅为类型完备性守卫。
         return false;
     }
     const int key = event->key();
@@ -1450,8 +1487,31 @@ bool QuickIdeaController::handleEditorKey(QKeyEvent *event) {
             m_assist->acceptInlineCompletion();
             return true;
         }
+        // 就地用法弹窗的键盘路由（弹窗不抢焦点，由编辑器统一转交；对标 OpenIDEA
+        // UsagesPopup.tsx:106-133 listNavigate）：↑↓/Enter/Esc，其它键不动。
+        if (m_navigation != nullptr && m_navigation->usagesPopupVisible() &&
+            (event->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier)) ==
+                0) {
+            const bool plain = (event->modifiers() & Qt::ShiftModifier) == 0;
+            if (plain && key == Qt::Key_Down) {
+                m_navigation->moveUsageSelection(1);
+                return true;
+            }
+            if (plain && key == Qt::Key_Up) {
+                m_navigation->moveUsageSelection(-1);
+                return true;
+            }
+            if (plain && (key == Qt::Key_Return || key == Qt::Key_Enter)) {
+                m_navigation->activateUsageItem();
+                return true;
+            }
+        }
         if (key == Qt::Key_Escape) {
             bool handled = false;
+            if (m_navigation != nullptr && m_navigation->usagesPopupVisible()) {
+                m_navigation->dismissUsagesPopup();
+                handled = true;
+            }
             if (m_hover != nullptr && (m_hover->hoverVisible() || m_hover->signatureVisible())) {
                 m_hover->dismiss();
                 handled = true;
@@ -5334,6 +5394,13 @@ void QuickIdeaController::attachPaneEditor(const QString &paneId, QQuickItem *ed
     auto *view = qobject_cast<quickmirror::view::EditorView *>(editor);
     if (view == nullptr || paneId.isEmpty()) {
         return;
+    }
+    // 悬浮修饰键跟踪装在窗口上（对标 OpenIDEA window-wide navigationModifier）：焦点在
+    // FindBar/侧栏时按 ⌘ 也能进入链接态；窗口失活由过滤器复位。每窗口只装一次。
+    if (m_hover != nullptr && view->window() != nullptr &&
+        !m_hoverWindowFilters.contains(QPointer<QQuickWindow>(view->window()))) {
+        view->window()->installEventFilter(m_hover);
+        m_hoverWindowFilters.append(QPointer<QQuickWindow>(view->window()));
     }
     if (m_paneEditors.value(paneId).data() == view) {
         syncLayoutBindings();

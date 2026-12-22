@@ -147,6 +147,99 @@ Rectangle {
             }
 
             Rectangle {
+                id: indexChip
+
+                // 无项目 / 从未索引（0 文件 0 符号且不在索引中）时不占位。
+                visible: statusBar.width > 900 && statusBar.controller.projectOpen
+                         && (statusBar.controller.indexing || statusBar.controller.indexFiles > 0)
+                Layout.preferredHeight: 20
+                Layout.preferredWidth: indexRow.implicitWidth + 8
+                radius: Theme.radiusSmall
+                color: indexMouse.containsMouse ? Theme.hover : Theme.hoverOff
+
+                Accessible.role: Accessible.Button
+                Accessible.name: statusBar.controller.indexing
+                    ? qsTr("正在索引：%1 个文件，%2 个符号").arg(statusBar.controller.indexFiles)
+                          .arg(statusBar.controller.indexSymbols)
+                    : qsTr("代码索引：%1 个文件，%2 个符号").arg(statusBar.controller.indexFiles)
+                          .arg(statusBar.controller.indexSymbols)
+                activeFocusOnTab: visible
+                Keys.onReturnPressed: statusBar.controller.refreshIndexStatus()
+                Keys.onEnterPressed: statusBar.controller.refreshIndexStatus()
+                Keys.onSpacePressed: statusBar.controller.refreshIndexStatus()
+
+                Row {
+                    id: indexRow
+                    anchors.centerIn: parent
+                    spacing: Theme.space2
+
+                    // 索引进度条：索引中为不确定进度的往返（ping-pong）滑块，完成后为满格静态条。
+                    // 滑块 x 由 indexBar.barX 驱动（独立属性，不与绑定冲突）；动画仅在索引中且可见
+                    // 时运行；完成态 binding 把 x 复位为 0 且宽度切到满格，不会停在中间偏移。
+                    Item {
+                        id: indexBar
+
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 48
+                        height: 3
+
+                        readonly property real travel: indexBar.width - indexBarFill.width
+                        property real barX: 0
+
+                        Rectangle {
+                            anchors.fill: parent
+                            radius: height / 2
+                            color: Theme.line
+                        }
+                        Rectangle {
+                            id: indexBarFill
+
+                            anchors.verticalCenter: parent.verticalCenter
+                            height: parent.height
+                            radius: height / 2
+                            width: statusBar.controller.indexing ? 16 : parent.width
+                            x: statusBar.controller.indexing ? indexBar.barX : 0
+                            color: statusBar.controller.indexing ? Theme.warn : Theme.up
+                        }
+                        SequentialAnimation on barX {
+                            running: statusBar.controller.indexing && indexChip.visible
+                            loops: Animation.Infinite
+
+                            NumberAnimation {
+                                from: 0
+                                to: indexBar.travel
+                                duration: 900
+                                easing.type: Easing.InOutQuad
+                            }
+                            NumberAnimation {
+                                from: indexBar.travel
+                                to: 0
+                                duration: 900
+                                easing.type: Easing.InOutQuad
+                            }
+                        }
+                    }
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: statusBar.controller.indexing
+                            ? qsTr("索引中 · %1 文件 · %2 符号").arg(statusBar.controller.indexFiles)
+                                 .arg(statusBar.controller.indexSymbols)
+                            : qsTr("%1 文件 · %2 符号").arg(statusBar.controller.indexFiles)
+                                 .arg(statusBar.controller.indexSymbols)
+                        font.pixelSize: Theme.uiXs
+                        color: statusBar.controller.indexing ? Theme.warn : Theme.mutedForeground
+                    }
+                }
+                MouseArea {
+                    id: indexMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: statusBar.controller.refreshIndexStatus()
+                }
+            }
+
+            Rectangle {
                 id: problemsChip
 
                 visible: statusBar.width > 760

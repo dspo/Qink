@@ -9,6 +9,7 @@
 
 #include "boundary/qt_ownership.h"
 #include "lsp_client.h"
+#include "navigation_modifiers.h"
 #include "text_positions.h"
 
 namespace quickidea {
@@ -45,6 +46,7 @@ NavigationController::NavigationController(LspClient *lsp, QObject *parent)
     : QObject(parent),
       m_lsp(lsp),
       m_references(steer::boundary::qt::createQt<LocationModel>(this)),
+      m_usages(steer::boundary::qt::createQt<LocationModel>(this)),
       m_symbols(steer::boundary::qt::createQt<LocationModel>(this)),
       m_hierarchy(steer::boundary::qt::createQt<LocationModel>(this)) {}
 
@@ -106,6 +108,8 @@ void NavigationController::setContext(int docId, const QString &path, const QStr
                                       int cursor) {
     if (docId != m_docId || path != m_path) {
         ++m_generation;
+        // 切换文档：关闭就地用法弹窗并丢弃在途请求（旧列表不应残留）。
+        dismissUsagesPopup();
     }
     m_docId = docId;
     m_path = path;
@@ -115,6 +119,7 @@ void NavigationController::setContext(int docId, const QString &path, const QStr
 
 void NavigationController::clearContext() {
     ++m_generation;
+    dismissUsagesPopup();
     m_docId = -1;
     m_path.clear();
     m_text.clear();
@@ -154,6 +159,13 @@ LocationModel::Item NavigationController::locationItem(const QJsonObject &locati
     if (item.name.isEmpty() && item.detail.isEmpty()) {
         item.detail =
             QStringLiteral("%1:%2:%3").arg(item.relPath).arg(item.line + 1).arg(item.col + 1);
+    }
+    // 用法行预览：同一文件从当前文档切出（OpenIDEA groupUsages 读文件；sidecar
+    // lsp_references 不含预览，跨文件暂为空）。
+    if (item.path == m_path && item.line >= 0) {
+        const qsizetype from = offsetForTextPosition(m_text, item.line, 0);
+        const qsizetype nl = m_text.indexOf(QLatin1Char('\n'), from);
+        item.lineText = m_text.mid(from, (nl < 0 ? m_text.size() : nl) - from);
     }
     return item;
 }
@@ -214,25 +226,64 @@ void NavigationController::gotoDeclaration() { gotoActive(QStringLiteral("declar
 void NavigationController::gotoImplementation() { gotoActive(QStringLiteral("implementation")); }
 void NavigationController::gotoTypeDefinition() { gotoActive(QStringLiteral("typeDefinition")); }
 
+// 鼠标导航手势判定（对标 OpenIDEA navigation.ts:517-532；keymap.ts:55 hasPrimaryModifier）：
+// 只认左键与中键；中键必须不带任何修饰键（IDEA parity：plain middle click），
+// 左键必须仅按住本平台主修饰键（macOS ⌘ / 其它 Ctrl），其它组合一律不导航。
+// 判定在 C++ 完成，QML 只透传事件字段（AGENTS.instructions.md §3.4）。
+bool NavigationController::shouldNavigateOnMousePress(int button, int modifiers) const {
+    if (button != Qt::LeftButton && button != Qt::MiddleButton) {
+        return false;
+    }
+    if (button == Qt::MiddleButton) {
+        // IDEA parity：中键必须不带任何修饰键。
+        return !hasAnyNavigationModifier(modifiers);
+    }
+    // 左键：仅主修饰键（与悬浮链接态同一口径，见 navigation_modifiers.h）。
+    return isNavigationGesture(modifiers);
+}
+
 void NavigationController::gotoActive(const QString &kind) {
     if (m_lsp == nullptr || m_docId < 0) {
         emit errorOccurred(QStringLiteral("没有可导航的活动文档"));
         return;
     }
-    const TextPosition position = textPositionForOffset(m_text, m_cursor);
+    gotoPosition(m_cursor, kind);
+}
+
+void NavigationController::gotoAt(int offset) {
+    if (m_lsp == nullptr || m_docId < 0) {
+        emit errorOccurred(QStringLiteral("没有可导航的活动文档"));
+        return;
+    }
+    dismissUsagesPopup();
+    gotoPosition(offset, QStringLiteral("definition"));
+}
+
+void NavigationController::gotoPosition(int offset, const QString &kind) {
     ++m_gotoRequestCount;
     const quint64 generation = m_generation;
+    const int clamped = std::clamp(offset, 0, static_cast<int>(m_text.size()));
+    const TextPosition position = textPositionForOffset(m_text, clamped);
     setStatus(QStringLiteral("正在查找定义…"));
     m_lsp->gotoLocation(m_docId, position.line, position.col, kind,
-                        [this, generation](const RpcResult &result) {
+                        [this, generation, clamped, position, kind](const RpcResult &result) {
                             if (generation != m_generation) {
                                 return;
                             }
-                            handleGotoResult(result);
+                            handleGotoResult(result, clamped, kind, position);
                         });
 }
 
-void NavigationController::handleGotoResult(const RpcResult &result) {
+// 上游 syntaxFallback.ts:177 isSelfTarget 的 rangeContains 等价实现：(line, col) 字典序
+// 比较起止位置，支持跨行声明范围（endLine > line）。
+bool NavigationController::rangeContains(const LocationModel::Item &range, int line, int col) {
+    const bool afterStart = line > range.line || (line == range.line && col >= range.col);
+    const bool beforeEnd = line < range.endLine || (line == range.endLine && col <= range.endCol);
+    return afterStart && beforeEnd;
+}
+
+void NavigationController::handleGotoResult(const RpcResult &result, int offset,
+                                            const QString &kind, const TextPosition &position) {
     if (!result.ok) {
         setStatus({});
         emit errorOccurred(result.error.message);
@@ -248,8 +299,128 @@ void NavigationController::handleGotoResult(const RpcResult &result) {
         setStatus(QStringLiteral("未找到定义"));
         return;
     }
+    // IDEA 语义（navigation.ts:222）：只有 definition 才在跳转目标就是点击位置时改显示用法；
+    // declaration / implementation / typeDefinition 不走此分支。
+    const bool selfTargetShowsUsages = kind == QLatin1String("definition");
+    if (selfTargetShowsUsages && items.size() == 1 && items.first().path == m_path &&
+        rangeContains(items.first(), position.line, position.col)) {
+        showUsagesPopup(offset);
+        return;
+    }
     setStatus(QStringLiteral("找到 %1 个位置").arg(items.size()));
     openItem(items.first());
+}
+
+void NavigationController::showUsagesPopup(int offset) {
+    // 对标 OpenIDEA usages.ts:297-301 dismissUsagesPopup：发起前取消上一次在途请求，并收起
+    // 已打开的旧弹窗（键盘 F12 命中 self-target 时旧列表不得残留；新结果为错误/0/1 条时
+    // 各分支直接返回，若不先收起旧弹窗会一直显示）。
+    closeUsagesPopup();
+    const quint64 generation = ++m_usagesGeneration;
+    const int clamped = std::clamp(offset, 0, static_cast<int>(m_text.size()));
+    setStatus(QStringLiteral("正在查找用法…"));
+    findReferencesAt(clamped, &m_usagesRequestId, [this, generation](const RpcResult &result) {
+        if (generation != m_usagesGeneration) {
+            return;  // 已被 dismiss 或被更新的请求取代
+        }
+        m_usagesRequestId = 0;
+        if (!result.ok) {
+            // 错误与空结果分流：错误不伪装成「未找到用法」。
+            setStatus({});
+            emit errorOccurred(result.error.message);
+            return;
+        }
+        const QVector<LocationModel::Item> items = parseLocations(result.result, false);
+        // OpenIDEA usages.ts:316-327：无用法只提示；唯一用法直接跳转；否则弹窗。
+        if (items.isEmpty()) {
+            setStatus(QStringLiteral("未找到用法"));
+            return;
+        }
+        if (items.size() == 1) {
+            setStatus(QStringLiteral("仅一处用法"));
+            openItem(items.first());
+            return;
+        }
+        m_usages->setItems(items);
+        m_usagesCurrentRow = 0;
+        m_usagesTitle = QStringLiteral("用法（%1）").arg(items.size());
+        m_usagesPopupVisible = true;
+        emit usagesPopupChanged();
+        setStatus({});
+    });
+}
+
+void NavigationController::closeUsagesPopup() {
+    if (m_usagesRequestId != 0) {
+        m_lsp->cancelRequest(m_usagesRequestId);
+        m_usagesRequestId = 0;
+    }
+    m_usages->clear();
+    if (!m_usagesPopupVisible) {
+        return;
+    }
+    m_usagesPopupVisible = false;
+    emit usagesPopupChanged();
+}
+
+void NavigationController::dismissUsagesPopup() {
+    // 代次自增使在途回调失效；同时取消服务端在途请求。
+    ++m_usagesGeneration;
+    closeUsagesPopup();
+}
+
+void NavigationController::openUsageItem(int row) {
+    // 先按值拷贝：dismissUsagesPopup 会清空 m_usages，指针随之悬垂。
+    const LocationModel::Item *item = m_usages->itemAt(row);
+    if (item == nullptr) {
+        return;
+    }
+    const LocationModel::Item target = *item;
+    dismissUsagesPopup();
+    openItem(target);
+}
+
+int NavigationController::moveUsageSelection(int delta) {
+    if (!m_usagesPopupVisible) {
+        return -1;
+    }
+    const int count = m_usages->count();
+    if (count == 0) {
+        return -1;
+    }
+    m_usagesCurrentRow = ((m_usagesCurrentRow + delta) % count + count) % count;
+    emit usagesPopupChanged();
+    return m_usagesCurrentRow;
+}
+
+void NavigationController::activateUsageItem() {
+    if (m_usagesPopupVisible) {
+        openUsageItem(m_usagesCurrentRow);
+    }
+}
+
+// 在 offset 处发起 lsp_references，结果以 RpcResult 回调（已通过 m_generation 过期过滤）。
+// 调用方据此区分 ok / error / empty，不在此处把错误折叠成空列表。
+void NavigationController::findReferencesAt(int offset, qint64 *requestIdOut,
+                                            UsagesCallback callback) {
+    if (m_lsp == nullptr || m_docId < 0) {
+        callback(RpcResult::failure(-1, QStringLiteral("没有可查找引用的活动文档")));
+        return;
+    }
+    ++m_referenceRequestCount;
+    const quint64 generation = m_generation;
+    const TextPosition position = textPositionForOffset(m_text, offset);
+    const qint64 requestId = m_lsp->references(
+        m_docId, position.line, position.col, true, false,
+        [this, generation, callback = std::move(callback)](const RpcResult &result) {
+            if (generation != m_generation) {
+                return;
+            }
+            callback(result);
+        });
+    if (requestIdOut != nullptr) {
+        *requestIdOut = requestId;
+    }
 }
 
 void NavigationController::openItem(const LocationModel::Item &item) {
@@ -259,32 +430,25 @@ void NavigationController::openItem(const LocationModel::Item &item) {
     const int endCol = item.endLine == item.line ? item.endCol : item.col;
     emit navigateRequested(item.path, item.line, item.col, endCol, 0);
 }
-
 void NavigationController::findReferences() {
     if (m_lsp == nullptr || m_docId < 0) {
         emit errorOccurred(QStringLiteral("没有可查找引用的活动文档"));
         return;
     }
-    const TextPosition position = textPositionForOffset(m_text, m_cursor);
-    ++m_referenceRequestCount;
-    const quint64 generation = m_generation;
     setStatus(QStringLiteral("正在查找引用…"));
-    m_lsp->references(m_docId, position.line, position.col, true, false,
-                      [this, generation](const RpcResult &result) {
-                          if (generation != m_generation) {
-                              return;
-                          }
-                          if (!result.ok) {
-                              setStatus({});
-                              emit errorOccurred(result.error.message);
-                              return;
-                          }
-                          QVector<LocationModel::Item> items = parseLocations(result.result, false);
-                          m_references->setItems(items);
-                          m_title = QStringLiteral("引用（%1）").arg(items.size());
-                          setMode(QStringLiteral("references"), m_title);
-                          setStatus(items.isEmpty() ? QStringLiteral("未找到引用") : QString());
-                      });
+    // 键盘 Shift+F12 的侧栏引用查询：独立于就地用法弹窗，不占用弹窗请求 id/代次。
+    findReferencesAt(m_cursor, nullptr, [this](const RpcResult &result) {
+        if (!result.ok) {
+            setStatus({});
+            emit errorOccurred(result.error.message);
+            return;
+        }
+        const QVector<LocationModel::Item> items = parseLocations(result.result, false);
+        m_references->setItems(items);
+        m_title = QStringLiteral("引用（%1）").arg(items.size());
+        setMode(QStringLiteral("references"), m_title);
+        setStatus(items.isEmpty() ? QStringLiteral("未找到引用") : QString());
+    });
 }
 
 void NavigationController::openSymbolSearch() {

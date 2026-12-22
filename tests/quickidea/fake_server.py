@@ -19,6 +19,7 @@ invoke 命令：
 """
 import json
 import os
+import threading
 import re
 import select
 import sys
@@ -80,6 +81,32 @@ FAKE_SERVERS = []
 CANCEL_IDS = []
 CANCELLED_REQUESTS = set()
 FAKE_DOC_EDIT_FAILURES = 0
+# FAKE_LSP_STATE_FILE=<path>  指向 JSON 文件，按请求时读取以切换 lsp 场景（键：goto_self、
+#                          references_n、references_delay_ms）；测试进程写文件即可切换。
+# FAKE_LSP_GOTO_KINDS=<path> 按到达顺序把 lsp_goto 的 kind 写入该文件（测试读回断言）。
+# 场景开关经 FAKE_LSP_STATE_FILE 指向的 JSON 文件按请求时读取（fake server 是子进程，
+# 父进程 qputenv 不会传播到已运行的环境，文件是唯一运行时通道）。键：
+#   goto_self (bool)、references_n (int)、references_delay_ms (int)、
+#   references_error (bool)
+def _lsp_state():
+    path = os.environ.get("FAKE_LSP_STATE_FILE") or ""
+    if not path:
+        return {}
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+def _env_flag(name):
+    return bool(_lsp_state().get(name))
+
+def _env_int(name, default):
+    value = _lsp_state().get(name)
+    return value if isinstance(value, int) else default
+
+GOTO_KINDS = []
 FAKE_DOC_EDIT_UNAVAILABLE = 0
 FAKE_DOC_SNAPSHOT_UNAVAILABLE = 0
 ACTIVE_WINDOW = "main"
@@ -479,18 +506,51 @@ def handle_doc_invoke(cmd, req_id, args):
             "activeSignature": 0, "activeParameter": 1,
         }), True
     if cmd in ("lsp_goto", "lsp_implementations"):
-        location = {"path": (PROJECT_ROOT or "/tmp") + "/main.cpp",
-                    "range": {"start": {"line": 0, "col": 0},
-                              "end": {"line": 0, "col": 5}},
-                    "uri": None}
+        kind = args.get("kind") or ("implementation" if cmd == "lsp_implementations" else "?")
+        GOTO_KINDS.append(kind)
+        kinds_path = os.environ.get("FAKE_LSP_GOTO_KINDS") or ""
+        if kinds_path:
+            try:
+                with open(kinds_path, "w", encoding="utf-8") as fh:
+                    fh.write("\n".join(GOTO_KINDS))
+            except OSError:
+                pass
+        pos = args.get("pos") or {}
+        if _env_flag("goto_self") and kind == "definition":
+            # 点在定义上：唯一定义就是请求位置（跨 2 行，供 rangeContains 跨行用例）；
+            # 路径取请求文档自身的路径，客户端才能判定 self-target。
+            req_doc = DOCS.get(args.get("doc"))
+            self_path = req_doc["path"] if req_doc else (PROJECT_ROOT or "/tmp") + "/main.cpp"
+            location = {"path": self_path,
+                        "range": {"start": {"line": pos.get("line", 0), "col": 0},
+                                  "end": {"line": pos.get("line", 0) + 1, "col": 3}},
+                        "uri": None}
+        else:
+            location = {"path": (PROJECT_ROOT or "/tmp") + "/main.cpp",
+                        "range": {"start": {"line": 0, "col": 0},
+                                  "end": {"line": 0, "col": 5}},
+                        "uri": None}
         return send_result(req_id, [location]), True
     if cmd == "lsp_references":
-        location = {"path": (PROJECT_ROOT or "/tmp") + "/main.cpp",
-                    "range": {"start": {"line": 1, "col": 0},
-                              "end": {"line": 1, "col": 4}},
-                    "uri": None}
-        return send_result(req_id, {"classified": [], "locations": [location],
-                                    "incomplete": None}), True
+        req_doc = DOCS.get(args.get("doc"))
+        ref_path = req_doc["path"] if req_doc else (PROJECT_ROOT or "/tmp") + "/main.cpp"
+        locations = [{"path": ref_path,
+                      "range": {"start": {"line": 1 + i, "col": 0},
+                                "end": {"line": 1 + i, "col": 4}},
+                      "uri": None} for i in range(max(0, _env_int("references_n", 1)))]
+        payload = {"classified": [], "locations": locations, "incomplete": None}
+        if _env_flag("references_error"):
+            send_ide_error(req_id, "internalError", "references exploded")
+            return None, True
+        delay_ms = _env_int("references_delay_ms", 0)
+        if delay_ms > 0:
+            def _late():
+                if req_id in CANCELLED_REQUESTS:
+                    return
+                send_result(req_id, payload)
+            threading.Timer(delay_ms / 1000.0, _late).start()
+            return None, True
+        return send_result(req_id, payload), True
     if cmd == "lsp_document_highlights":
         doc = DOCS.get(args.get("doc"))
         if doc is None:

@@ -1,5 +1,6 @@
 #include "location_model.h"
 
+#include <algorithm>
 #include <utility>
 
 namespace quickidea {
@@ -7,15 +8,18 @@ namespace quickidea {
 LocationModel::LocationModel(QObject *parent) : QAbstractListModel(parent) {}
 
 QHash<int, QByteArray> LocationModel::roleNames() const {
-    static const QHash<int, QByteArray> roles = {{static_cast<int>(Role::NameRole), "name"},
-                                                 {static_cast<int>(Role::DetailRole), "detail"},
-                                                 {static_cast<int>(Role::KindRole), "kind"},
-                                                 {static_cast<int>(Role::PathRole), "path"},
-                                                 {static_cast<int>(Role::RelPathRole), "relPath"},
-                                                 {static_cast<int>(Role::LineRole), "line"},
-                                                 {static_cast<int>(Role::ColRole), "col"},
-                                                 {static_cast<int>(Role::EndLineRole), "endLine"},
-                                                 {static_cast<int>(Role::EndColRole), "endCol"}};
+    static const QHash<int, QByteArray> roles = {
+        {static_cast<int>(Role::NameRole), "name"},
+        {static_cast<int>(Role::DetailRole), "detail"},
+        {static_cast<int>(Role::KindRole), "kind"},
+        {static_cast<int>(Role::PathRole), "path"},
+        {static_cast<int>(Role::RelPathRole), "relPath"},
+        {static_cast<int>(Role::LineRole), "line"},
+        {static_cast<int>(Role::ColRole), "col"},
+        {static_cast<int>(Role::EndLineRole), "endLine"},
+        {static_cast<int>(Role::EndColRole), "endCol"},
+        {static_cast<int>(Role::LineTextRole), "lineText"},
+        {static_cast<int>(Role::PreviewHtmlRole), "previewHtml"}};
     return roles;
 }
 
@@ -50,6 +54,19 @@ QVariant LocationModel::data(const QModelIndex &index, int role) const {
             return item.endLine;
         case Role::EndColRole:
             return item.endCol;
+        case Role::LineTextRole:
+            return item.lineText;
+        case Role::PreviewHtmlRole: {
+            if (item.lineText.isEmpty()) {
+                return QString();
+            }
+            const int from = std::clamp(item.col, 0, static_cast<int>(item.lineText.size()));
+            const int to = std::clamp(item.endLine == item.line ? item.endCol : from, from,
+                                      static_cast<int>(item.lineText.size()));
+            return escapeHtml(item.lineText.left(from)) + QStringLiteral("<b>") +
+                   escapeHtml(item.lineText.mid(from, to - from)) + QStringLiteral("</b>") +
+                   escapeHtml(item.lineText.mid(to));
+        }
         default:
             return {};
     }

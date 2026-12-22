@@ -1002,6 +1002,7 @@ qt_add_qml_module(Steer
         Steer/quickidea/QuickIdeaMarkdownPreview.qml
         Steer/quickidea/QuickIdeaCompletionPopup.qml
         Steer/quickidea/QuickIdeaHoverPopup.qml
+        Steer/quickidea/QuickIdeaUsagesPopup.qml
         Steer/quickidea/QuickIdeaSignaturePopup.qml
         Steer/quickidea/QuickIdeaCodeActionPopup.qml
         Steer/quickidea/QuickIdeaInlineGhost.qml
@@ -1961,6 +1962,35 @@ set_target_properties(quickidea_server_test PROPERTIES
     AUTOMOC ON
 )
 add_test(NAME quickidea_server COMMAND quickidea_server_test)
+
+# NavigationController / HoverController 鼠标语言服务交互回归（goto kind 分流、self-target→
+# 用法弹窗、dismiss 竞态、hover 链接态失效）；同 fake server 架构。
+qt_add_executable(quickidea_navigation_test
+    src/backend/quickidea/quickidea_navigation_test.cpp
+    src/backend/quickidea/navigation_controller.cpp
+    src/backend/quickidea/hover_controller.cpp
+    src/backend/quickidea/lsp_client.cpp
+    src/backend/quickidea/location_model.cpp
+    src/backend/quickidea/ide_server_host.cpp
+    src/backend/quickidea/ide_window_session.cpp
+    src/backend/quickidea/ide_server_path.cpp
+    src/backend/host/StateRoot.cpp
+)
+target_include_directories(quickidea_navigation_test PRIVATE
+    src/backend src/backend/quickidea src/backend/host)
+target_compile_definitions(quickidea_navigation_test PRIVATE
+    QUICKIDEA_FAKE_SERVER="${CMAKE_CURRENT_SOURCE_DIR}/tests/quickidea/fake_server.py"
+)
+target_link_libraries(quickidea_navigation_test PRIVATE
+    Qt6::Core
+    Qt6::Gui
+    Qt6::Qml
+)
+set_target_properties(quickidea_navigation_test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+    AUTOMOC ON
+)
+add_test(NAME quickidea_navigation COMMAND quickidea_navigation_test)
 
 # ---- quickidea_bench：QuickIdeaController + EditorView 每键同步路径基准（headless）----
 # 复用 tests/quickidea/fake_server.py 夹具走真实 openProject/openFile/attachPaneEditor

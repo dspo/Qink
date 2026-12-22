@@ -32,7 +32,13 @@ PROP_VAR_DECL_RE = re.compile(r"\bproperty\s+var\s+([A-Za-z_$][\w$]*)")
 ALLOWED_PROP_VAR_RE = re.compile(r"^\s*required\s+property\s+var\s+modelData\b")
 EXEMPT_MARKER_RE = re.compile(r"\b(?:BND-1|qml-var-exempt)\b")
 VAR_DECL_RE = re.compile(r"(?<![\w$.])var\s+[A-Za-z_$]")
-FUNC_RE = re.compile(r"\bfunction\s+[A-Za-z_$][\w$]*\s*\([^)]*\)\s*\{")
+# 函数定义：具名 `function name(...) {`、匿名 `function (...) {`、箭头 `(...) => {` /
+# `x => {`。匿名回调与具名函数同一长度门槛，避免手势/状态机逻辑藏进匿名函数绕过守卫。
+FUNC_RE = re.compile(
+    r"\bfunction\s*(?:[A-Za-z_$][\w$]*\s*)?\([^)]*\)\s*\{"
+    r"|\([^)]*\)\s*=>\s*\{"
+    r"|(?<![\w$])(?:[A-Za-z_$][\w$]*)\s*=>\s*\{"
+)
 LONG_FUNC_MIN_LINES = 11
 
 

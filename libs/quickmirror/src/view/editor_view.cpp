@@ -3135,6 +3135,34 @@ void EditorView::setQmlKeyHandler(const QJSValue& handler)
     emit keyHandlerChanged();
 }
 
+bool EditorView::invokeQmlMouseHandler(QMouseEvent* event)
+{
+    if (!m_qmlMouseHandler.isCallable()) {
+        return false;
+    }
+    QQmlEngine* engine = qmlEngine(this);
+    if (engine == nullptr) {
+        return false;
+    }
+    QJSValue jsEvent = engine->newObject();
+    jsEvent.setProperty(QStringLiteral("button"), event->button());
+    jsEvent.setProperty(QStringLiteral("modifiers"), event->modifiers().toInt());
+    jsEvent.setProperty(QStringLiteral("x"), event->position().x());
+    jsEvent.setProperty(QStringLiteral("y"), event->position().y());
+    const QJSValue result = m_qmlMouseHandler.call(QJSValueList {jsEvent});
+    return !result.isError() && result.toBool();
+}
+
+void EditorView::setQmlMouseHandler(const QJSValue& handler)
+{
+    m_qmlMouseHandler = handler;
+    emit mouseHandlerChanged();
+}
+
+void EditorView::setMouseHandler(MouseHandler handler) { m_mouseHandler = std::move(handler); }
+
+void EditorView::clearMouseHandler() { m_mouseHandler = {}; }
+
 void EditorView::keyPressEvent(QKeyEvent* event)
 {
     // QM-004：键位处理器先于一切内置键位（可拦截/覆盖内置行为）。
@@ -3376,6 +3404,12 @@ void EditorView::wheelEvent(QWheelEvent* event)
 
 void EditorView::mousePressEvent(QMouseEvent* event)
 {
+    // 鼠标过滤器先于一切内置鼠标处理（可拦截/覆盖内置行为），与 keyHandler 同口径。
+    if ((m_mouseHandler && m_mouseHandler(event)) || invokeQmlMouseHandler(event)) {
+        m_mouseSelecting = false;
+        event->accept();
+        return;
+    }
     forceActiveFocus(Qt::MouseFocusReason);
     if (event->button() == Qt::LeftButton && tryHandleDecorationClick(event->position())) {
         m_mouseSelecting = false;

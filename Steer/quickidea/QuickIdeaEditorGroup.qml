@@ -17,6 +17,11 @@ Rectangle {
     property bool dropActive: false
     property string dropZone: ""
     property int dropTabIndex: -1
+    // tab 按下起点（场景坐标），拖拽阈值判定用。
+    property real pressOriginX: 0
+    property real pressOriginY: 0
+    // 链接态激活时指针为手形（对标 OpenIDEA cm-lsp-link 的 cursor: pointer）。
+    readonly property bool linkHovered: controller.hover.linkVisible
 
     signal contextActivated()
     signal tabDragStarted(string docKey, int index, real sceneX, real sceneY)
@@ -99,8 +104,6 @@ Rectangle {
                             ? root.controller.gitStatusFor(modelData) : ""
                         property bool pressActive: false
                         property bool pressClose: false
-                        property real pressSceneX: 0
-                        property real pressSceneY: 0
                         readonly property bool closeHovered:
                             tabMouse.containsMouse && tabMouse.mouseX >= width - 28
 
@@ -202,15 +205,12 @@ Rectangle {
                                     return
                                 }
                                 tabItem.pressActive = true
-                                const scene = tabMouse.mapToItem(null, mouse.x, mouse.y)
-                                tabItem.pressSceneX = scene.x
-                                tabItem.pressSceneY = scene.y
+                                root.beginTabPress(tabMouse, mouse)
                             }
                             onPositionChanged: function(mouse) {
                                 if (!tabItem.pressActive || !(mouse.buttons & Qt.LeftButton)) return
-                                const scene = tabMouse.mapToItem(null, mouse.x, mouse.y)
-                                if (!root.dragSessionActive && Math.abs(scene.x - tabItem.pressSceneX) < 4
-                                        && Math.abs(scene.y - tabItem.pressSceneY) < 4) return
+                                const scene = root.sceneOf(tabMouse, mouse)
+                                if (!root.dragSessionActive && !root.pastDragThreshold(scene)) return
                                 if (!root.dragSessionActive) {
                                     root.tabDragStarted(tabItem.modelData, tabItem.index, scene.x, scene.y)
                                 }
@@ -221,28 +221,18 @@ Rectangle {
                                 if (tabItem.pressClose) {
                                     tabItem.pressClose = false
                                     root.controller.closeTabInPane(root.paneId, tabItem.modelData)
-                                    return
+                                } else if (tabItem.pressActive) {
+                                    tabItem.pressActive = false
+                                    root.endTabPress(tabItem.modelData)
                                 }
-                                if (!tabItem.pressActive) return
-                                tabItem.pressActive = false
-                                if (root.dragSessionActive) {
-                                    root.tabDragFinished()
-                                    return
-                                }
-                                root.controller.layout.activateTab(root.paneId, tabItem.modelData)
-                                root.controller.activatePane(root.paneId)
-                                editorView.forceActiveFocus()
                             }
                             onClicked: function(mouse) {
                                 if (mouse.button === Qt.MiddleButton) {
                                     root.controller.closeTabInPane(root.paneId, tabItem.modelData)
-                                    return
+                                } else if (mouse.button === Qt.RightButton) {
+                                    root.tabMenuDocKey = tabItem.modelData
+                                    root.popupTabMenu(tabMouse, mouse)
                                 }
-                                if (mouse.button !== Qt.RightButton) return
-                                root.tabMenuDocKey = tabItem.modelData
-                                const scene = tabMouse.mapToItem(null, mouse.x, mouse.y)
-                                const pt = root.mapFromItem(null, scene.x, scene.y)
-                                tabMenu.popup(root, pt.x, pt.y)
                             }
                             onCanceled: {
                                 tabItem.pressActive = false
@@ -369,7 +359,73 @@ Rectangle {
                     root.controller.activatePane(root.paneId)
                     root.contextActivated()
                 }
+                // 失焦不复位修饰键：修饰键由 HoverController 的窗口级 eventFilter 跟踪
+                // （焦点在 FindBar/侧栏时按 ⌘ 仍能进入链接态），窗口失活由 WindowDeactivate 复位。
             }
+
+            // 鼠标导航（对标 OpenIDEA navigation.ts:517-539）：手势判定（中键 / 主修饰键+左键）
+            // 与导航发起全部在 C++ NavigationController，QML 只透传事件字段并映射坐标。
+            // 被消费的点击：先把光标移到点击位置（navigation.ts:524），再从该位置导航；
+            // 编辑器焦点不变（mouseHandler 在 forceActiveFocus 之前拦截，不触发焦点切换）。
+            mouseHandler: function(event) {
+                const nav = root.controller.navigation
+                if (!nav.shouldNavigateOnMousePress(event.button, event.modifiers)) return false
+                const offset = editorView.positionFromPoint(Qt.point(event.x, event.y))
+                if (offset < 0) return false
+                editorView.cursorPosition = offset
+                nav.gotoAt(offset)
+                return true
+            }
+
+            // 悬浮触发与让位（对标 OpenIDEA hover.ts:206 hoverTime 500ms、hover.ts:143
+            // hoverYields）：去抖计时与「主修饰键按住时文档弹窗让位给链接态」的状态机
+            // 全部在 C++ HoverController。指针事件经 HoverHandler 透传（hovered 只反映指针
+            // 进出，接受任意修饰键）；修饰键状态由键盘事件（QuickIdeaController::handleEditorKey
+            // 的按下/释放分支 → modifiersChanged）显式推送——指针静止时按/松 ⌘ 不产生
+            // point 事件，不能只靠指针事件。HoverHandler 不接受按键，不影响选区拖动。
+            HoverHandler {
+                id: editorHover
+
+                cursorShape: root.linkHovered ? Qt.PointingHandCursor : Qt.ArrowCursor
+                onHoveredChanged: {
+                    if (!hovered) root.controller.hover.pointerLeft()
+                }
+                onPointChanged: root.controller.hover.pointerMoved(
+                    editorView.positionFromPoint(editorHover.point.position))
+            }
+            // 链接态精简签名（OpenIDEA navigation.ts:340-355 showTooltip：锚定下划线起点上方；
+            // 等宽多行，宽度封顶 560、超出省略，避免长签名溢出编辑区）。
+            Rectangle {
+                id: navInfoPopup
+
+                visible: root.controller.hover.linkVisible
+                         && root.controller.hover.linkInfo.length > 0
+                z: 94
+                width: Math.min(560, navInfoText.implicitWidth + 16)
+                height: navInfoText.implicitHeight + 10
+                x: Math.max(4, Math.min(parent.width - width - 8,
+                    editorView.pointFromPosition(root.controller.hover.linkFrom).x))
+                y: Math.max(4, editorView.pointFromPosition(root.controller.hover.linkFrom).y - height - 4)
+                radius: Theme.radiusSmall
+                color: Theme.popover
+                border.width: 1
+                border.color: Theme.borderColor
+
+                Text {
+                    id: navInfoText
+
+                    anchors.fill: parent
+                    anchors.margins: Theme.space2
+                    text: root.controller.hover.linkInfo
+                    wrapMode: Text.WrapAnywhere
+                    elide: Text.ElideRight
+                    maximumLineCount: 6
+                    font.family: Theme.monoFont
+                    font.pixelSize: Theme.uiXs
+                    color: Theme.foreground
+                }
+            }
+
             Component.onCompleted: {
                 root.applyTheme(editorView)
                 root.controller.attachPaneEditor(root.paneId, editorView)
@@ -474,6 +530,14 @@ Rectangle {
                     editorView.pointFromPosition(root.controller.hover.hoverOffset).x + 12))
                 y: Math.max(4, Math.min(parent.height - height - 8,
                     editorView.pointFromPosition(root.controller.hover.hoverOffset).y + 22))
+            }
+
+            // 就地用法弹窗：锚定光标矩形右下，与补全弹层同口径。
+            QuickIdeaUsagesPopup {
+                id: usagesPopup
+                controller: root.controller
+                x: Math.max(4, Math.min(parent.width - width - 8, editorView.cursorRectangle.x + 8))
+                y: Math.min(parent.height - height - 4, editorView.cursorRectangle.bottom + 4)
             }
 
             QuickIdeaSignaturePopup {
@@ -733,5 +797,42 @@ Rectangle {
 
     function applyTheme(view) {
         view.applyThemeColors(Theme.background, Theme.foreground, Theme.accent, Theme.foreground)
+    }
+
+
+    // tab 条鼠标事件的场景坐标（拖拽落点判定用）。
+    function sceneOf(item, mouse) {
+        return item.mapToItem(null, mouse.x, mouse.y)
+    }
+
+    // tab 按下：记录起点场景坐标（存于 root），供拖拽阈值判定。
+    function beginTabPress(item, mouse) {
+        const scene = root.sceneOf(item, mouse)
+        root.pressOriginX = scene.x
+        root.pressOriginY = scene.y
+    }
+
+    // 拖拽阈值：位移超过 4px 才视为拖拽（避免点击抖动触发拖拽会话）。
+    function pastDragThreshold(scene) {
+        return Math.abs(scene.x - root.pressOriginX) >= 4
+            || Math.abs(scene.y - root.pressOriginY) >= 4
+    }
+
+    // tab 左键释放（非关闭按钮）：拖拽会话中则结束拖拽，否则激活该 tab 并聚焦编辑器。
+    function endTabPress(docKey) {
+        if (root.dragSessionActive) {
+            root.tabDragFinished()
+            return
+        }
+        root.controller.layout.activateTab(root.paneId, docKey)
+        root.controller.activatePane(root.paneId)
+        editorView.forceActiveFocus()
+    }
+
+    // tab 右键菜单在鼠标场景坐标处弹出（tabMenuDocKey 由调用方按被点击的 tab 设置）。
+    function popupTabMenu(item, mouse) {
+        const scene = root.sceneOf(item, mouse)
+        const pt = root.mapFromItem(null, scene.x, scene.y)
+        tabMenu.popup(root, pt.x, pt.y)
     }
 }

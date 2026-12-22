@@ -11,6 +11,7 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QJsonValue>
+#include <QList>
 #include <QObject>
 #include <QPointer>
 #include <QQuickItem>
@@ -35,6 +36,7 @@
 #include "search_results_model.h"
 
 class QQuickItem;
+class QQuickWindow;
 
 namespace steer::host {
 class SettingsStore;
@@ -606,6 +608,7 @@ private:
     void resetWorkspace();
     void rebuildGitStatusCache();
     void refreshDiagnosticDecorations();
+    void refreshLinkDecoration();
     void openFileInternal(const QString &path);
     void applyActiveDocument();
     void updateCursorText();
@@ -647,6 +650,8 @@ private:
     InsightController *m_insight = nullptr;
     CompletionController *m_completion = nullptr;
     HoverController *m_hover = nullptr;
+    // 已安装 HoverController 窗口级事件过滤器的窗口（每窗口只装一次；析构时卸载）。
+    QList<QPointer<QQuickWindow>> m_hoverWindowFilters;
     NavigationController *m_navigation = nullptr;
     EditorAssistController *m_assist = nullptr;
     VcsClient *m_vcs = nullptr;

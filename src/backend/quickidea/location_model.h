@@ -9,6 +9,24 @@
 
 namespace quickidea {
 
+// HTML 文本转义（弹层富文本共用：用法行预览、签名帮助参数高亮）。
+[[nodiscard]] inline QString escapeHtml(const QString &text) {
+    QString out;
+    out.reserve(text.size() + 16);
+    for (const QChar ch : text) {
+        if (ch == QLatin1Char('&')) {
+            out += QStringLiteral("&amp;");
+        } else if (ch == QLatin1Char('<')) {
+            out += QStringLiteral("&lt;");
+        } else if (ch == QLatin1Char('>')) {
+            out += QStringLiteral("&gt;");
+        } else {
+            out.append(ch);
+        }
+    }
+    return out;
+}
+
 class LocationModel : public QAbstractListModel {
     Q_OBJECT
     QML_ELEMENT
@@ -26,6 +44,9 @@ public:
         ColRole,
         EndLineRole,
         EndColRole,
+        LineTextRole,
+        // 用法行预览富文本：匹配段以 <b> 包裹（OpenIDEA UsagePreview 的匹配高亮）。
+        PreviewHtmlRole,
     };
     Q_ENUM(Role)
 
@@ -39,6 +60,8 @@ public:
         int col = 0;
         int endLine = 0;
         int endCol = 0;
+        // 用法所在行的文本（同一文件内由当前文档切出；跨文件为空）。
+        QString lineText;
     };
 
     explicit LocationModel(QObject *parent = nullptr);

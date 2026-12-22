@@ -136,6 +136,11 @@ class EditorView : public QQuickItem
     // 返回 true 消费事件；在 C++ setKeyHandler 之后、内置键位之前运行。
     Q_PROPERTY(QJSValue keyHandler READ keyHandler WRITE setQmlKeyHandler NOTIFY keyHandlerChanged
                    FINAL)
+    // QML 鼠标过滤器：function(event) -> bool（event 含 button/modifiers/x/y）。
+    // 返回 true 消费事件；在一切内置鼠标处理之前运行，false 则继续内置行为
+    // （选区、折叠标记、装饰点击）。空 handler 等价于无拦截。
+    Q_PROPERTY(QJSValue mouseHandler READ mouseHandler WRITE setQmlMouseHandler NOTIFY
+                   mouseHandlerChanged FINAL)
 
 public:
     explicit EditorView(QQuickItem* parent = nullptr);
@@ -345,6 +350,20 @@ public:
     [[nodiscard]] bool hasKeyHandler() const { return static_cast<bool>(m_keyHandler); }
     [[nodiscard]] QJSValue keyHandler() const { return m_qmlKeyHandler; }
     void setQmlKeyHandler(const QJSValue& handler);
+
+    // ---- 鼠标过滤器扩展点 ----
+    // 在一切内置鼠标处理之前调用；返回 true 表示事件已消费（内置行为跳过），
+    // false 则继续内置处理。空 handler 等价于无拦截（clearMouseHandler）。
+    using MouseHandler = std::function<bool(QMouseEvent*)>;
+    void setMouseHandler(MouseHandler handler);
+    void clearMouseHandler();
+    [[nodiscard]] bool hasMouseHandler() const { return static_cast<bool>(m_mouseHandler); }
+    [[nodiscard]] QJSValue mouseHandler() const { return m_qmlMouseHandler; }
+    void setQmlMouseHandler(const QJSValue& handler);
+    [[nodiscard]] bool hasAnyMouseHandler() const
+    {
+        return static_cast<bool>(m_mouseHandler) || m_qmlMouseHandler.isCallable();
+    }
     [[nodiscard]] bool hasAnyKeyHandler() const
     {
         return static_cast<bool>(m_keyHandler) || m_qmlKeyHandler.isCallable();
@@ -401,6 +420,7 @@ signals:
     void syntaxHighlightingEnabledChanged();
     void autoCloseEnabledChanged();
     void keyHandlerChanged();
+    void mouseHandlerChanged();
     // 本地文档变更（用户编辑、自动闭合、搜索替换、IME preedit 暂态与提交）。
     // preedit 期间照常按序发出每笔变更以保持后端版本连续（后端会看到暂态
     // 文本，提交后由后续变更覆盖为最终文本）；setText（整文档重载）与
@@ -666,6 +686,9 @@ private:
 
     KeyHandler m_keyHandler;
     QJSValue m_qmlKeyHandler;
+    MouseHandler m_mouseHandler;
+    QJSValue m_qmlMouseHandler;
+    bool invokeQmlMouseHandler(QMouseEvent* event);
     bool invokeQmlKeyHandler(QKeyEvent* event);
     SharedEditorState* m_sharedState = nullptr;
     bool m_applyingShared = false;

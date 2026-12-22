@@ -19,6 +19,7 @@
 #include <cmath>
 
 #include "QuickIdeaEditorLayout.h"
+#include "boundary/qt_ownership.h"
 #include "file_tree_model.h"
 #include "git_controller.h"
 #include "ide_server_host.h"
@@ -761,6 +762,84 @@ int runQuickIdea(QQuickWindow *window, QQuickItem *selfTest) {
     check(controller->setShortcut(QStringLiteral("hover"), QString()),
           "设置：快捷键空序列允许禁用命令");
     controller->setShortcut(QStringLiteral("hover"), QStringLiteral("F1"));
+
+    // 悬浮修饰键状态机的 QML 事件投递级验证（对标 OpenIDEA navigationModifier.ts：修饰键由
+    // 键盘事件显式推送，指针静止时按/松 ⌘ 也必须迁移状态）。真实 QKeyEvent 经窗口 →
+    // 焦点 EditorView → keyHandler → handleEditorKey → HoverController::modifiersChanged。
+    {
+        check(editor != nullptr, "悬浮状态机：取得活动 EditorView");
+        auto *hoverCtl = controller->hover();
+        check(hoverCtl != nullptr, "悬浮状态机：取得 HoverController");
+        if (editor != nullptr && hoverCtl != nullptr) {
+            editor->forceActiveFocus();
+            check(waitUntil([editor] { return editor->hasActiveFocus(); }, 1000),
+                  "悬浮状态机：编辑器取得焦点");
+            // 主修饰键（macOS ⌘ / 其它 Ctrl）按下：经窗口投递 KeyPress（isAutoRepeat=false）。
+            const Qt::Key primaryKey =
+#ifdef Q_OS_MACOS
+                Qt::Key_Meta;
+#else
+                Qt::Key_Control;
+#endif
+            const Qt::KeyboardModifiers primaryMod =
+#ifdef Q_OS_MACOS
+                Qt::MetaModifier;
+#else
+                Qt::ControlModifier;
+#endif
+            // 指针停在编辑器内（pointerMoved 由 HoverHandler 产生；此处直接推 C++ 以隔离指针
+            // 注入——键盘投递路径才是本用例要证实的）。
+            hoverCtl->pointerMoved(4);
+            // 按下主修饰键：经窗口投递 KeyPress。断言用请求计数而非 hoverVisible——
+            // 服务端对该位置可能返回空 hover（关键字处），状态机要证实的是「让位」与「恢复」
+            // 是否由键盘事件驱动，而非服务端是否给出内容。
+            const int beforePress = hoverCtl->hoverRequestCount();
+            QKeyEvent metaPress(QEvent::KeyPress, primaryKey, primaryMod);
+            QCoreApplication::sendEvent(window, &metaPress);
+            check(waitUntil(
+                      [&hoverCtl, beforePress] {
+                          return !hoverCtl->hoverVisible() &&
+                                 hoverCtl->hoverRequestCount() == beforePress;
+                      },
+                      700),
+                  "悬浮状态机：按主修饰键（KeyPress 经窗口投递，指针静止）→ "
+                  "文档弹窗让位且不再发悬浮请求");
+            // 按住期间 500ms 计时器不得触发 hover 请求（跑事件循环 650ms，而非 sleep——
+            // sleep 会阻塞 QTimer 派发，使断言失真）。
+            pump(650);
+            check(hoverCtl->hoverRequestCount() == beforePress,
+                  "悬浮状态机：按住期间不发起普通悬浮请求");
+            // 松开：KeyRelease 经窗口投递到 HoverController 的窗口级 eventFilter（modifiersChanged
+            // 驱动状态迁移），500ms 后重新发起 hover 请求（无需移动鼠标）。
+            QKeyEvent metaRelease(QEvent::KeyRelease, primaryKey, primaryMod);
+            QCoreApplication::sendEvent(window, &metaRelease);
+            check(waitUntil([&hoverCtl,
+                             beforePress] { return hoverCtl->hoverRequestCount() > beforePress; },
+                            2000),
+                  "悬浮状态机：松开主修饰键（KeyRelease 经窗口投递，指针静止）→ 普通悬浮自动重启");
+            // 窗口级跟踪（对标 OpenIDEA window-wide navigationModifier）：焦点切到非编辑器
+            // 控件（Sheet 根）后按主修饰键，仍应进入链接态（HoverHandler 不依赖焦点）。
+            auto *focusSink = steer::boundary::qt::createQt<QQuickItem>(window->contentItem());
+            focusSink->forceActiveFocus();
+            check(waitUntil([editor] { return !editor->hasActiveFocus(); }, 1000),
+                  "悬浮状态机：焦点移出编辑器（窗口级跟踪前置）");
+            hoverCtl->pointerMoved(4);
+            const int beforePress2 = hoverCtl->hoverRequestCount();
+            QKeyEvent metaPress2(QEvent::KeyPress, primaryKey, primaryMod);
+            QCoreApplication::sendEvent(window, &metaPress2);
+            pump(650);
+            check(hoverCtl->hoverRequestCount() == beforePress2,
+                  "悬浮状态机：焦点不在编辑器时按住主修饰键期间不发起悬浮请求（窗口级跟踪生效）");
+            QKeyEvent metaRelease2(QEvent::KeyRelease, primaryKey, primaryMod);
+            QCoreApplication::sendEvent(window, &metaRelease2);
+            check(waitUntil([&hoverCtl,
+                             beforePress2] { return hoverCtl->hoverRequestCount() > beforePress2; },
+                            2000),
+                  "悬浮状态机：焦点不在编辑器时松开主修饰键 → 悬浮重启（窗口级跟踪生效）");
+            editor->forceActiveFocus();
+            hoverCtl->pointerLeft();
+        }
+    }
 
     // 截图（可选）
     const QString shotDir = qEnvironmentVariable("STEER_SELFTEST_SHOT_DIR");
