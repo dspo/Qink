@@ -33,6 +33,10 @@ namespace {
 
 // 会话文件目录约定（方案 §6：Steer provider 围栏内的稳定路径；snapshot/resume 同键）。
 constexpr char kSessionsDir[] = "/.steer/thinking/sessions/";
+
+QString SessionJsonlPath(const QString &root, const QString &id) {
+    return root + QLatin1String(kSessionsDir) + id + QLatin1String(".jsonl");
+}
 // 合帧 tick（方案 §7）：40ms，UI 篇 profiler 根因修正的后端半边。
 constexpr int kFrameMs = 40;
 // requestFiles 递归限深与条目帽（方案 §6 要求帽 200）。
@@ -200,7 +204,274 @@ QVariantList WalkFiles(SteerExecutionWorld *world, const QString &root, const QS
     return list;
 }
 
+// quotes（UI 篇 §10 schema 数组 [{text, comment, source{rowId, blockId, start, end},
+// anchors?}]）随 user_message / send 原样注入业务（dispatch.ts 透传）；非数组不插字段。
+void InsertQuotes(QJsonObject *cmd, const QVariant &quotes) {
+    if (!quotes.canConvert<QVariantList>()) return;
+    QJsonArray arr;
+    for (const QVariant &q : quotes.toList()) arr.append(QJsonValue::fromVariant(q));
+    cmd->insert("quotes", arr);
+}
+
+QJsonObject ParseCmd(const char *json) {
+    return QJsonDocument::fromJson(QByteArray(json)).object();
+}
+
+QString CmdJson(const QJsonObject &cmd) {
+    return QString::fromUtf8(QJsonDocument(cmd).toJson(QJsonDocument::Compact));
+}
+
+void CopyToClipboard(const QString &text) {
+    if (QClipboard *clip = QGuiApplication::clipboard()) clip->setText(text, QClipboard::Clipboard);
+}
+
 }  // namespace
+
+// ---- 每会话端点（real；契约见 ThinkingSession.h）----
+// ThinkingLinkSession：ThinkingLink 的每会话端点。方法按 m_id 定位槽位投递——在哪个
+// sheet 输入就进哪个会话。用户意图类命令（发送 / 立即发送 / 行级动作）在槽位已被
+// 扫除（会话落定）时先同 id 重开（requireSlot：快照续写同一 JSONL），不再静默丢
+// 消息；查询类命令无会话即 no-op（requestCommands 仍以本地清单应答，suggest 面的
+// 待答回调不悬空）。信号全部由 ThinkingLink 在合帧 tick / 状态翻转时发到本端点。
+// 三档真源（审批 / 访问 / 推理力度）是进程级：属性读 link 真源，切换经 link 广播
+// 到全部在途会话并翻转各端点 NOTIFY。无 Q_OBJECT：信号与 Q_PROPERTY 全在基类，
+// 虚函数经基类元对象动态分派。
+class ThinkingLinkSession : public ThinkingSession {
+public:
+    ThinkingLinkSession(ThinkingLink *link, QString sessionId)
+        : ThinkingSession(link), m_link(link), m_id(std::move(sessionId)) {}
+
+    QString sessionId() const override { return m_id; }
+    // workspaceRoot 随 attach 刷新（同 id 重开时 requireSlot 用）
+    void setWorkspaceRoot(const QString &root) { m_root = root; }
+    [[nodiscard]] const QString &workspaceRoot() const { return m_root; }
+    // 开会失败文案（mkpath / 入口缺失 / StartEntry）：deliverAttached 取走并外发恰一次
+    void setLinkError(const QString &message) { m_linkError = message; }
+    QString takeLinkError() { return std::exchange(m_linkError, QString()); }
+    QString approvalMode() const override { return m_link->m_approvalMode; }
+    QString accessMode() const override { return m_link->m_accessMode; }
+    QString effort() const override { return m_link->m_effort; }
+    void setApprovalMode(const QString &mode) override { m_link->setApprovalMode(mode); }
+    void setAccessMode(const QString &mode) override { m_link->setAccessMode(mode); }
+    void setEffort(const QString &level) override { m_link->setEffort(level); }
+
+    // ---- 冻结契约：方法面 ----
+    void sendUser(const QVariant &text, const QVariant &quotes) override {
+        const QString textValue = text.toString();
+        if (textValue.trimmed() == QLatin1String("/login")) {
+            requestLogin();  // `/login` 本地命令化：不产生 user 行/agent 轮
+            return;
+        }
+        QJsonObject cmd;
+        cmd.insert("cmd", QStringLiteral("user_message"));
+        cmd.insert("text", textValue);
+        InsertQuotes(&cmd, quotes);
+        m_link->pushCommand(m_link->requireSlot(m_id, m_root), cmd);
+    }
+
+    void steer(const QString &text) override {
+        QJsonObject cmd;
+        cmd.insert("cmd", QStringLiteral("steer"));
+        cmd.insert("text", text);
+        m_link->pushCommand(m_link->slotById(m_id), cmd);
+    }
+
+    void followUp(const QString &text) override {
+        QJsonObject cmd;
+        cmd.insert("cmd", QStringLiteral("follow_up"));
+        cmd.insert("text", text);
+        m_link->pushCommand(m_link->slotById(m_id), cmd);
+    }
+
+    // 发送三模式：{cmd:"send", text, mode, quotes} → 业务 dispatch（interrupt = 运行态
+    // abort + 落定后新 turn；steer = steering 队列；queue = follow-up 队列 / 空闲新 turn）。
+    void sendWithMode(const QString &text, const QString &mode, const QVariant &quotes) override {
+        if (text.trimmed() == QLatin1String("/login")) {
+            requestLogin();
+            return;
+        }
+        QJsonObject cmd;
+        cmd.insert("cmd", QStringLiteral("send"));
+        cmd.insert("text", text);
+        cmd.insert("mode", mode);
+        InsertQuotes(&cmd, quotes);
+        m_link->pushCommand(m_link->requireSlot(m_id, m_root), cmd);
+    }
+
+    void abort(const QString &reason) override {
+        QJsonObject cmd;
+        cmd.insert("cmd", QStringLiteral("abort"));
+        cmd.insert("reason", reason);
+        m_link->pushCommand(m_link->slotById(m_id), cmd);
+    }
+
+    // 审批决策回流（P3a）：PostCommand{cmd:"approve", id, decision} → ApprovalGate.resolve。
+    void approve(const QString &id, const QString &decision) override {
+        QJsonObject cmd;
+        cmd.insert("cmd", QStringLiteral("approve"));
+        cmd.insert("id", id);
+        cmd.insert("decision", decision);
+        m_link->pushCommand(m_link->slotById(m_id), cmd);
+    }
+
+    // suggest `/` 源：缓存命中直发合并面（避免本地-only 先答的竞态）；未命中先发本地
+    // 五条 + get_commands 到业务，回执经 ThinkingLink::emitCommandsMerged 合并补发。
+    void requestCommands() override {
+        if (!m_link->m_advertisedCommands.isEmpty()) {
+            commandsReady(m_link->mergedCommands());
+            return;
+        }
+        commandsReady(m_link->m_localCommands);
+        m_link->pushCommand(m_link->slotById(m_id), ParseCmd(R"({"cmd":"get_commands"})"));
+    }
+
+    void requestFiles(const QString &query) override { m_link->requestFilesFor(this, query); }
+
+    // 快照投递请求（sheet 在绑定落定后的下一轮事件循环调用；attach 自身不投递）
+    void requestSnapshot() override { m_link->deliverAttached(m_id); }
+
+    // 会话收尾：RequestAbort("sheet_close") + close 命令（业务响应后入口落定，槽位由
+    // tick 扫除并停机回收 worker；恢复期以同一 sessionId 重 attach 走快照续跑）。
+    void close() override { m_link->closeSession(m_link->slotById(m_id)); }
+
+    // 强释兜底（SheetLifecycle.forceHook）：只回收本会话。
+    void forceClose() override {
+        if (auto *slot = m_link->slotById(m_id)) m_link->forceCloseSession(slot);
+    }
+
+    // 可见性注入：unread = 不可见期间轮次收尾；可见即清。
+    void notifyShown(bool shown) override { m_link->notifySlot(m_link->slotById(m_id), shown); }
+
+    // ---- queue 面板运维面（命令语义见 ThinkingLink.h）----
+    void requestQueue() override {
+        m_link->pushCommand(m_link->slotById(m_id), ParseCmd(R"({"cmd":"queue_list"})"));
+    }
+
+    void queueRemove(const QString &id) override {
+        QJsonObject cmd;
+        cmd.insert("cmd", QStringLiteral("queue_remove"));
+        cmd.insert("id", id);
+        m_link->pushCommand(m_link->slotById(m_id), cmd);
+    }
+
+    void queueSetMode(const QString &id, const QString &mode) override {
+        QJsonObject cmd;
+        cmd.insert("cmd", QStringLiteral("queue_set_mode"));
+        cmd.insert("id", id);
+        cmd.insert("mode", mode);
+        m_link->pushCommand(m_link->slotById(m_id), cmd);
+    }
+
+    void queueReorder(const QString &id, const QString &beforeId) override {
+        QJsonObject cmd;
+        cmd.insert("cmd", QStringLiteral("queue_reorder"));
+        cmd.insert("id", id);
+        if (!beforeId.isEmpty()) cmd.insert("beforeId", beforeId);
+        m_link->pushCommand(m_link->slotById(m_id), cmd);
+    }
+
+    void queueClear() override {
+        m_link->pushCommand(m_link->slotById(m_id), ParseCmd(R"({"cmd":"queue_clear"})"));
+    }
+
+    // 立即发送某条：运行态摘条目+打断+预约新 turn；空闲直发新 turn。
+    void queueSendNow(const QString &id) override {
+        QJsonObject cmd;
+        cmd.insert("cmd", QStringLiteral("queue_send_now"));
+        cmd.insert("id", id);
+        m_link->pushCommand(m_link->requireSlot(m_id, m_root), cmd);
+    }
+
+    // ---- edit / retry / fork / rewind（回执语义见 ThinkingLink.h）----
+    void editUserRow(const QString &rowId, const QString &newText) override {
+        QJsonObject cmd;
+        cmd.insert("cmd", QStringLiteral("edit_user"));
+        cmd.insert("rowId", rowId);
+        cmd.insert("newText", newText);
+        m_link->pushCommand(m_link->requireSlot(m_id, m_root), cmd);
+    }
+
+    void retryTurn(const QString &turnId) override {
+        QJsonObject cmd;
+        cmd.insert("cmd", QStringLiteral("retry_turn"));
+        cmd.insert("turnId", turnId);
+        m_link->pushCommand(m_link->requireSlot(m_id, m_root), cmd);
+    }
+
+    void forkFromRow(const QString &fromRowId) override {
+        QJsonObject cmd;
+        cmd.insert("cmd", QStringLiteral("fork_session"));
+        // 空串 = 「全量副本」语义——不插字段（插了空串 dispatch 会当显式截断点解析）
+        if (!fromRowId.isEmpty()) cmd.insert("fromRowId", fromRowId);
+        m_link->pushCommand(m_link->requireSlot(m_id, m_root), cmd);
+    }
+
+    void rewindFiles(const QString &turnId, const QVariant &paths) override {
+        QJsonObject cmd;
+        cmd.insert("cmd", QStringLiteral("rewind_files"));
+        cmd.insert("turnId", turnId);
+        if (paths.canConvert<QVariantList>()) {
+            QJsonArray arr;
+            for (const QVariant &p : paths.toList()) arr.append(QJsonValue::fromVariant(p));
+            cmd.insert("paths", arr);
+        }
+        m_link->pushCommand(m_link->requireSlot(m_id, m_root), cmd);
+    }
+
+    // ---- 模型 / 登录 / 用量（回执经 event 信号外发；无会话 no-op）----
+    void copyToClipboard(const QString &text) override { CopyToClipboard(text); }
+
+    void requestModelsFor(const QString &source) override {
+        QJsonObject cmd;
+        cmd.insert("cmd", QStringLiteral("get_models"));
+        cmd.insert("source", source.isEmpty() ? QStringLiteral("thinking") : source);
+        m_link->pushCommand(m_link->slotById(m_id), cmd);
+    }
+
+    void requestLogin() override {
+        m_link->pushCommand(m_link->slotById(m_id), ParseCmd(R"({"cmd":"login"})"));
+    }
+
+    void loginSelect(const QString &provider) override {
+        QJsonObject cmd;
+        cmd.insert("cmd", QStringLiteral("login_select"));
+        cmd.insert("provider", provider);
+        m_link->pushCommand(m_link->slotById(m_id), cmd);
+    }
+
+    void loginCancel() override {
+        m_link->pushCommand(m_link->slotById(m_id), ParseCmd(R"({"cmd":"login_cancel"})"));
+    }
+
+    // key 只走命令通道，绝不日志/事件透出。
+    void loginApiKey(const QString &provider, const QString &key) override {
+        QJsonObject cmd;
+        cmd.insert("cmd", QStringLiteral("login_api_key"));
+        cmd.insert("provider", provider);
+        cmd.insert("key", key);
+        m_link->pushCommand(m_link->slotById(m_id), cmd);
+    }
+
+    void requestUsage() override {
+        m_link->pushCommand(m_link->slotById(m_id), ParseCmd(R"({"cmd":"get_usage"})"));
+    }
+
+    void setModel(const QString &provider, const QString &modelId) override {
+        QJsonObject cmd;
+        cmd.insert("cmd", QStringLiteral("set_model"));
+        cmd.insert("provider", provider);
+        cmd.insert("model", modelId);
+        m_link->pushCommand(m_link->slotById(m_id), cmd);
+    }
+
+private:
+    friend class ThinkingLink;
+    ThinkingLink *m_link;
+    const QString m_id;
+    QString m_root;          // workspaceRoot（requireSlot 同 id 重开用；attach 时刷新）
+    QString m_linkError;     // 待投递的开会失败文案（仅主线程访问）
+    quint64 m_filesGen = 0;  // requestFiles 取消代际（仅主线程访问）
+};
 
 QObject *ThinkingLink::create(QQmlEngine *qmlEngine, QJSEngine *jsEngine) {
     // 单例所有权归 QML 引擎（QML 单例通例：jsEngine 持有，C++ 不自行管理）。
@@ -350,26 +621,46 @@ void ThinkingLink::ensureEngine() {
 }
 
 void ThinkingLink::open(const QString &sessionId, const QString &workspaceRoot) {
-    ensureWorld(workspaceRoot);
-
+    // 遗留面：等价 attach（遗留目标随之切换），快照/三态**同步**投递（契约测试与
+    // 自检探针依赖 open 返回即到）；不返回端点。
     const QString id = sessionId.isEmpty() ? mintSessionId() : sessionId;
+    ThinkingLinkSession *endpoint = endpointFor(id);
+    endpoint->setWorkspaceRoot(workspaceRoot);
+    (void)openSlot(id, workspaceRoot, endpoint);
+    deliverAttached(id);
+}
+
+ThinkingSession *ThinkingLink::attach(const QString &sessionId, const QString &workspaceRoot) {
+    // 不投递快照/三态（见头文件「attach 自身不投递」）：sheet 在下一轮事件循环调
+    // 端点 requestSnapshot() 同步投递；窗口内到达的实时帧照常外发（无帧被弃）。
+    const QString id = sessionId.isEmpty() ? mintSessionId() : sessionId;
+    ThinkingLinkSession *endpoint = endpointFor(id);
+    endpoint->setWorkspaceRoot(workspaceRoot);
+    (void)openSlot(id, workspaceRoot, endpoint);
+    return endpoint;
+}
+
+// 槽位就绪：在途会话重绑定（弃缓冲续跑）；已落定/不存在 → 新开槽（快照 + 重启
+// 入口，append-only 续写同一 JSONL）。不投递快照/三态（时序归调用方：open /
+// requireSlot 同步、attach 由 sheet 下一轮事件循环 requestSnapshot）。返回槽位（永非
+// 空——mkpath/StartEntry 失败文案记在端点上，槽位置 failed 后由 tick 扫除）。
+ThinkingLink::SessionSlot *ThinkingLink::openSlot(const QString &id, const QString &workspaceRoot,
+                                                  ThinkingLinkSession *endpoint) {
+    ensureWorld(workspaceRoot);
     if (auto it = m_sessions.find(id); it != m_sessions.end()) {
-        SessionSlot *slot = it->second.get();
-        const bool alive = slot->handle != nullptr && !slot->handle->entry_settled();
+        SessionSlot *existing = it->second.get();
+        const bool alive = existing->handle != nullptr && !existing->handle->entry_settled();
         if (alive) {
-            // 重绑定（断档 resync / 换页返回）：在途会话不动。先弃缓冲（事件对应行
-            // 已落盘，或属在途 delta——由 message_end 全文收敛，方案 §7/§11），再给
-            // 快照，续走实时帧。
-            m_active = slot;
-            (void)slot->frame.DrainCoalesced();
-            emitSnapshot(slot->id, slot->jsonlPath);
-            emitStateChanged();
+            // 重绑定（断档 resync）：在途会话不动。先弃缓冲（缓冲里的事件或已落盘
+            // ——快照已含，或属在途 delta——由 message_end 全文收敛），续走实时帧。
+            m_active = existing;
+            (void)existing->frame.DrainCoalesced();
             m_tick->start();
-            return;
+            return existing;
         }
-        // 已落定/未起会话：清槽重开（恢复演练路径，append-only 续写同一 JSONL）。
-        closeSlot(slot);
-        if (m_active == slot) m_active = nullptr;
+        // 已落定/未起会话：清槽重开（恢复演练路径）。
+        closeSlot(existing);
+        if (m_active == existing) m_active = nullptr;
         m_sessions.erase(it);
     }
 
@@ -377,37 +668,118 @@ void ThinkingLink::open(const QString &sessionId, const QString &workspaceRoot) 
     auto slot = std::make_unique<SessionSlot>();
     slot->id = id;
     slot->workspaceRoot = workspaceRoot;
-    slot->jsonlPath = workspaceRoot + QLatin1String(kSessionsDir) + id + QLatin1String(".jsonl");
+    slot->jsonlPath = SessionJsonlPath(workspaceRoot, id);
+    slot->endpoint = endpoint;
     SessionSlot *slotPtr = slot.get();
     m_sessions.emplace(id, std::move(slot));
     m_active = slotPtr;
-    slotPtr->unread = false;
-    slotPtr->failed = false;
     // 会话目录首建（真机审查：jsonl::Append 只 O_CREAT 不建父目录，CLI 路径有
     // mkpath 而链接路径没有——目录缺失时业务首条落盘即 fatal、转录空挂横幅）。
-    // 评审 A2：失败发射必须在入槽/置 active 之后——否则 failed 随 unique_ptr
-    // 析构蒸发、stateChanged 走空 active 分支，UI 失败横幅不可达（静默吞）。
     const QString sessionsDir = QFileInfo(slotPtr->jsonlPath).absolutePath();
     if (!QDir().mkpath(sessionsDir)) {
         slotPtr->failed = true;
-        emit sessionEvent(
-            QStringLiteral("link_error"),
-            QVariantMap{
-                {"message", QStringLiteral("sessions dir create failed: %1").arg(sessionsDir)}});
-        emit queueReady(QVariantList{});
-        emitStateChanged();
-        return;
+        endpoint->setLinkError(QStringLiteral("sessions dir create failed: %1").arg(sessionsDir));
+        m_tick->start();  // 失败槽由 tick 的 sweepSettled 回收（文案在端点上，投递不依赖槽位）
+        return slotPtr;
     }
-    emitStateChanged();
-
-    // 断档 resync 面（方案 §11）：UI 重 open → 先给快照，再续跑同一 JSONL。
-    emitSnapshot(slotPtr->id, slotPtr->jsonlPath);
     startSession(slotPtr);
     m_tick->start();
-    emitStateChanged();
+    return slotPtr;
 }
 
-void ThinkingLink::emitSnapshot(const QString &sessionId, const QString &jsonlPath) {
+// 投递：快照（JSONL 现读）→ 链路错误（link_error 事件 + 空队列快照）→ 三态。同步
+// 发射：open / requireSlot 在绑定早已落场的调用栈里，requestSnapshot 由 sheet 在
+// 绑定落定后的下一轮事件循环调用。开会失败文案记在端点（失败槽可能已被扫除），
+// 此处取走恰一次外发并补发 failed 三态；槽位在场的三态由槽位给。
+void ThinkingLink::deliverAttached(const QString &id) {
+    ThinkingLinkSession *endpoint = m_endpoints.contains(id) ? m_endpoints.at(id) : nullptr;
+    if (endpoint == nullptr) return;
+    SessionSlot *slot = slotById(id);
+    const QString jsonlPath =
+        slot != nullptr ? slot->jsonlPath : SessionJsonlPath(endpoint->workspaceRoot(), id);
+    emitSnapshot(endpoint, id, jsonlPath);
+    const QString linkError = endpoint->takeLinkError();
+    if (!linkError.isEmpty()) {
+        emit endpoint->event(QStringLiteral("link_error"), QVariantMap{{"message", linkError}});
+        emit endpoint->queueReady(QVariantList{});
+    }
+    if (slot != nullptr)
+        emitSlotState(slot);
+    else if (!linkError.isEmpty())
+        emit endpoint->stateChanged(false, false, true);
+}
+
+ThinkingLink::SessionSlot *ThinkingLink::slotById(const QString &sessionId) {
+    const auto it = m_sessions.find(sessionId);
+    return it != m_sessions.end() ? it->second.get() : nullptr;
+}
+
+ThinkingLink::SessionSlot *ThinkingLink::requireSlot(const QString &sessionId,
+                                                     const QString &workspaceRoot) {
+    if (SessionSlot *slot = slotById(sessionId); slot != nullptr) return slot;
+    // 槽位已扫除（会话落定 / 强释后 sheet 仍在）：同 id 重开——快照续写同一 JSONL，
+    // 入口重启后再投递命令（StartEntry 返回即 onCommand 已注册）。快照**同步**投递
+    //（sheet 已在场上、绑定早已落定）：先于随后投递的命令，新 user 行不会既在快照
+    // 又以实时事件到达（rowId 不同，归约器不会去重）。
+    ThinkingLinkSession *endpoint = endpointFor(sessionId);
+    endpoint->setWorkspaceRoot(workspaceRoot);
+    (void)openSlot(sessionId, workspaceRoot, endpoint);
+    deliverAttached(sessionId);
+    return slotById(sessionId);
+}
+
+ThinkingLinkSession *ThinkingLink::endpointFor(const QString &sessionId) {
+    if (const auto it = m_endpoints.find(sessionId); it != m_endpoints.end()) return it->second;
+    // 端点归本单例所有（QObject 子对象）：槽位扫除后 sheet 仍持有有效指针，再
+    // attach 同 id 复用；遗留面信号从端点转发（forwardLegacy）。
+    auto *endpoint = steer::boundary::qt::createQt<ThinkingLinkSession>(this, sessionId);
+    m_endpoints.emplace(sessionId, endpoint);
+    forwardLegacy(endpoint);
+    return endpoint;
+}
+
+bool ThinkingLink::isLegacyTarget(const ThinkingSession *endpoint) const {
+    return m_active != nullptr && m_active->endpoint == endpoint;
+}
+
+void ThinkingLink::forwardLegacy(ThinkingSession *endpoint) {
+    // 遗留面信号 = 遗留目标端点的同名信号转发（端点在本单例析构前常驻，裸指针安全）。
+    // `event` 与 QObject::event 重载同名（QML 契约名）：取信号地址须消歧。
+    void (ThinkingSession::*eventSignal)(const QString &, const QVariant &) =
+        &ThinkingSession::event;
+    connect(endpoint, eventSignal, this,
+            [this, endpoint](const QString &type, const QVariant &payload) {
+                if (isLegacyTarget(endpoint)) emit sessionEvent(type, payload);
+            });
+    connect(endpoint, &ThinkingSession::snapshotReady, this,
+            [this, endpoint](const QString &sid, const QVariant &entries) {
+                if (isLegacyTarget(endpoint)) emit snapshotReady(sid, entries);
+            });
+    connect(endpoint, &ThinkingSession::stateChanged, this,
+            [this, endpoint](bool busy, bool unread, bool failed) {
+                if (isLegacyTarget(endpoint)) emit stateChanged(busy, unread, failed);
+            });
+    connect(endpoint, &ThinkingSession::commandsReady, this,
+            [this, endpoint](const QVariantList &list) {
+                if (isLegacyTarget(endpoint)) emit commandsReady(list);
+            });
+    connect(endpoint, &ThinkingSession::filesReady, this,
+            [this, endpoint](const QString &query, const QVariantList &list) {
+                if (isLegacyTarget(endpoint)) emit filesReady(query, list);
+            });
+    connect(endpoint, &ThinkingSession::queueReady, this,
+            [this, endpoint](const QVariantList &list) {
+                if (isLegacyTarget(endpoint)) emit queueReady(list);
+            });
+}
+
+void ThinkingLink::emitSlotState(SessionSlot *slot) {
+    if (slot->endpoint != nullptr)
+        emit slot->endpoint->stateChanged(slot->busy, slot->unread, slot->failed);
+}
+
+void ThinkingLink::emitSnapshot(ThinkingSession *endpoint, const QString &id,
+                                const QString &jsonlPath) {
     QFile f(jsonlPath);
     QVariantList entries;
     if (f.open(QIODevice::ReadOnly)) {
@@ -423,7 +795,7 @@ void ThinkingLink::emitSnapshot(const QString &sessionId, const QString &jsonlPa
             entries.append(e);
         }
     }
-    emit snapshotReady(sessionId, entries);
+    emit endpoint->snapshotReady(id, entries);
 }
 
 void ThinkingLink::startSession(SessionSlot *slotPtr) {
@@ -431,12 +803,11 @@ void ThinkingLink::startSession(SessionSlot *slotPtr) {
     if (!m_engine) return;
     const std::string entry = m_engine->entry_path();
     if (entry.empty() || !QFile::exists(QString::fromStdString(entry))) {
-        emit sessionEvent(QStringLiteral("link_error"),
-                          QVariantMap{{"message", QStringLiteral("thinking entry not found: %1")
-                                                      .arg(QString::fromStdString(entry))}});
-        emit queueReady(QVariantList{});
+        // 失败文案只记端点：deliverAttached 是唯一发射点（open 同步 / 端点
+        // requestSnapshot 各恰一次；attach 同步发射会在 sheet 绑定落定前丢失）。
         slot.failed = true;
-        emitStateChanged();
+        slot.endpoint->setLinkError(
+            QStringLiteral("thinking entry not found: %1").arg(QString::fromStdString(entry)));
         return;
     }
 
@@ -535,12 +906,9 @@ void ThinkingLink::startSession(SessionSlot *slotPtr) {
 
     slot.handle = m_engine->StartEntry(config, options);
     if (slot.handle == nullptr) {
-        emit sessionEvent(QStringLiteral("link_error"),
-                          QVariantMap{{"message", QStringLiteral("StartEntry failed (entry: %1)")
-                                                      .arg(QString::fromStdString(entry))}});
-        emit queueReady(QVariantList{});
         slot.failed = true;
-        emitStateChanged();
+        slot.endpoint->setLinkError(
+            QStringLiteral("StartEntry failed (entry: %1)").arg(QString::fromStdString(entry)));
         return;
     }
     // 会话级 root 绑定（P0c 路由策略 1）：该会话 worker 线程的 fs/Spawn 围栏恒指
@@ -552,37 +920,28 @@ void ThinkingLink::drainFrame() {
     m_kickPending = false;
     for (auto &entry : m_sessions) {
         SessionSlot &slot = *entry.second;
-        const bool active = &slot == m_active;
         auto events = slot.frame.DrainCoalesced();
         for (auto &e : events) {
             const QString type = QString::fromStdString(e.type);
-            // 活跃槽位的状态翻转即发 stateChanged（busy=agent_start..agent_end 的
-            // 三态映射是冻结契约信号，UI 活态条/handle 靠它；mock 同语义——按翻转
-            // 发行。总装发现补上：P0c 期 drainFrame 只静默应用，busy 翻转不出信号，
-            // sheet 的 busy 面与 graceful drain 的 busy 落定全断）。后台槽位保持
-            // 静默（头文件「多活会话」节）
-            if (active && applyState(&slot, type, active, m_shown)) emitStateChanged();
+            // 状态三态翻转即发（busy = agent_start..agent_end 映射是冻结契约信号，
+            // sheet 活态条 / handle 靠它；后台 sheet 同样收到——侧栏徽标跨容器正确）。
+            if (applyState(&slot, type)) emitSlotState(&slot);
             if (type == QLatin1String("commands")) {
-                // 业务广告命令回执（requestCommands 的 get_commands 应答，dispatch.ts
-                // → agent.ts commands 事件）：与本地五条合并去重后补发 commandsReady。
-                emitCommandsMerged(e.payload);
+                // 业务广告命令回执（get_commands 应答）：合并去重后补发 commandsReady。
+                emitCommandsMerged(slot.endpoint, e.payload);
                 continue;
             }
             if (type == QLatin1String("queue")) {
-                // P3-H queue 面板（契约外运维面）：dispatch.ts 入队/改写/摘除与 agent.ts
-                // drain 后推的待发快照 → queueReady(list)。仅 active 会话外发（多活
-                // 会话语义同 event 信号；后台槽位静默，重绑定走 requestQueue 重拉）。
-                if (active) emit queueReady(queuePayloadToList(e.payload));
+                // P3-H queue 面板：dispatch 入队/改写/摘除与 drain 后推的待发快照。
+                emit slot.endpoint->queueReady(queuePayloadToList(e.payload));
                 continue;
             }
-            if (active) emit sessionEvent(type, payloadToVariant(e.payload));
-            // 非活跃槽位：状态已静默应用（busy/unread），事件不外发——落盘 JSONL
-            // 权威，重绑定走快照（方案 §7 背压同源语义，头文件「多活会话」节）。
+            emit slot.endpoint->event(type, payloadToVariant(e.payload));
         }
         const quint64 dropped = slot.frame.dropped();
-        if (active && dropped != slot.droppedReported) {
+        if (dropped != slot.droppedReported) {
             // 背压计数告警（方案 §7）：增量一次性透出，UI 断档走 snapshot resync。
-            emit sessionEvent(
+            emit slot.endpoint->event(
                 QStringLiteral("backpressure"),
                 QVariantMap{{"dropped", static_cast<qint64>(dropped - slot.droppedReported)},
                             {"total", static_cast<qint64>(dropped)}});
@@ -592,16 +951,17 @@ void ThinkingLink::drainFrame() {
     sweepSettled();
 }
 
-bool ThinkingLink::applyState(SessionSlot *slotPtr, const QString &type, bool active, bool shown) {
+bool ThinkingLink::applyState(SessionSlot *slotPtr, const QString &type) {
     SessionSlot &slot = *slotPtr;
     const bool busyBefore = slot.busy;
     const bool failedBefore = slot.failed;
+    const bool unreadBefore = slot.unread;
     if (type == QLatin1String("agent_start")) {
         slot.busy = true;
         slot.failed = false;
     } else if (type == QLatin1String("agent_end")) {
         slot.busy = false;
-        if (!active || !shown) slot.unread = true;  // 后台收尾：新动静待阅
+        if (!slot.shown) slot.unread = true;  // 后台收尾：新动静待阅
     } else if (type == QLatin1String("aborted")) {
         slot.busy = false;  // 用户取消不算 failed（error/fatal 才是失败分类）
     } else if (type == QLatin1String("error") || type == QLatin1String("fatal") ||
@@ -609,19 +969,18 @@ bool ThinkingLink::applyState(SessionSlot *slotPtr, const QString &type, bool ac
         slot.busy = false;
         slot.failed = true;
     }
-    return slot.busy != busyBefore || slot.failed != failedBefore;
+    return slot.busy != busyBefore || slot.failed != failedBefore || slot.unread != unreadBefore;
 }
 
 void ThinkingLink::sweepSettled() {
     bool removedActive = false;
     for (auto it = m_sessions.begin(); it != m_sessions.end();) {
         SessionSlot *slot = it->second.get();
-        // 落定后业务不再 emit（worker 线程 happens-before），槽位可安全回收；
-        // 缓冲残尾已在本 tick 上文排空。
-        // mkpath 失败槽（failed=true、handle=null）无业务落定信号，一并回收
-        //（五轮评审 minor2：否则 activeSessions 永不归零）
-        if ((slot->handle == nullptr && slot->failed) ||
-            (slot->handle != nullptr && slot->handle->entry_settled())) {
+        // 落定后业务不再 emit（worker 线程 happens-before），槽位可安全回收（停机回收
+        // 该会话专属 worker：join + 释放 QuickJS runtime，SpawnedProcess 随 finalizer
+        // Kill）；缓冲残尾已在本 tick 上文排空。mkpath 失败槽（handle=null、failed）
+        // 无业务落定信号，一并回收（否则 activeSessions 永不归零）。
+        if (slot->handle == nullptr || slot->handle->entry_settled()) {
             closeSlot(slot);
             removedActive = removedActive || (slot == m_active);
             it = m_sessions.erase(it);
@@ -638,19 +997,23 @@ void ThinkingLink::sweepSettled() {
 
 void ThinkingLink::closeSlot(SessionSlot *slotPtr) {
     SessionSlot &slot = *slotPtr;
-    if (m_world && slot.handle != nullptr)
-        m_world->UnbindThreadRoot(slot.handle->worker_thread_id());
+    if (slot.handle == nullptr) return;
+    if (m_world) m_world->UnbindThreadRoot(slot.handle->worker_thread_id());
+    // 单会话停机回收（Engine::StopSession）：worker join + runtime 释放；落定会话的
+    // 线程与 QuickJS 堆不再常驻到 Engine 析构。
+    if (m_engine) m_engine->StopSession(slot.handle);
     slot.handle = nullptr;
 }
 
 void ThinkingLink::emitStateChanged() {
+    // 遗留面：遗留目标的三态（目标切空时发 false 三态）。
     if (m_active != nullptr)
         emit stateChanged(m_active->busy, m_active->unread, m_active->failed);
     else
         emit stateChanged(false, false, false);
 }
 
-void ThinkingLink::emitCommandsMerged(const std::string &payload) {
+void ThinkingLink::emitCommandsMerged(ThinkingSession *endpoint, const std::string &payload) {
     const QJsonDocument doc = QJsonDocument::fromJson(
         QByteArray::fromRawData(payload.data(), static_cast<qsizetype>(payload.size())));
     const QVariantMap map = doc.isObject() ? doc.object().toVariantMap() : QVariantMap{};
@@ -661,7 +1024,7 @@ void ThinkingLink::emitCommandsMerged(const std::string &payload) {
         const QVariantMap row = item.toMap();
         if (!row.value("name").toString().isEmpty()) m_advertisedCommands.append(row);
     }
-    emit commandsReady(mergedCommands());
+    emit endpoint->commandsReady(mergedCommands());
 }
 
 QVariantList ThinkingLink::mergedCommands() const {
@@ -678,231 +1041,201 @@ QVariantList ThinkingLink::mergedCommands() const {
     return merged;
 }
 
-void ThinkingLink::copyToClipboard(const QString &text) {
-    if (QClipboard *clip = QGuiApplication::clipboard()) clip->setText(text, QClipboard::Clipboard);
+// ---- 槽位级原语（端点调用）----
+
+void ThinkingLink::pushCommand(SessionSlot *slot, const QJsonObject &cmd) {
+    if (slot != nullptr && slot->handle != nullptr)
+        slot->handle->PostCommand(CmdJson(cmd).toStdString());
 }
 
-void ThinkingLink::pushCommand(const QString &json) {
-    if (m_active != nullptr && m_active->handle != nullptr)
-        m_active->handle->PostCommand(json.toStdString());
+void ThinkingLink::closeSession(SessionSlot *slot) {
+    // 优雅收尾（方案 §5）：RequestAbort("sheet_close") → close 命令（业务响应后入口
+    // 落定，tick 扫除槽位）。busy 不在此复位——以 aborted/agent_end 事件为准。
+    if (slot == nullptr || slot->handle == nullptr) return;
+    (void)slot->handle->RequestAbort("sheet_close");
+    pushCommand(slot, ParseCmd(R"({"cmd":"close"})"));
 }
 
-void ThinkingLink::sendUser(const QString &text, const QVariant &quotes) {
-    if (text.trimmed() == QLatin1String("/login")) {
-        // `/login` 本地命令化：不产生 user 行/agent 轮，直接拉业务登录表单。
-        requestLogin();
+void ThinkingLink::forceCloseSession(SessionSlot *slot) {
+    // 强释兜底（SheetLifecycle.forceHook）：abort + close 命令 → 有界等待落定
+    //（UI 线程阻塞上限 kForceDrainTimeout，与 Engine 级强释同界）→ 超时由 closeSlot
+    // 的单会话停机回收兜底（worker join + runtime 释放；SpawnedProcess 随 finalizer
+    // Kill）。只回收本会话，其他会话不受影响。
+    if (slot->handle != nullptr) {
+        (void)slot->handle->RequestAbort("sheet_close");
+        pushCommand(slot, ParseCmd(R"({"cmd":"close"})"));
+        (void)slot->handle->Wait(kForceDrainTimeout);
+    }
+    closeSlot(slot);
+    const bool wasBusy = slot->busy;
+    slot->busy = false;
+    if (wasBusy) emitSlotState(slot);
+    if (m_active == slot) {
+        m_active = nullptr;
+        emitStateChanged();
+    }
+    m_sessions.erase(slot->id);
+    if (m_sessions.empty()) m_tick->stop();
+}
+
+void ThinkingLink::notifySlot(SessionSlot *slot, bool shown) {
+    if (slot == nullptr) return;
+    slot->shown = shown;
+    if (shown && slot->unread) {
+        slot->unread = false;
+        emitSlotState(slot);
+    }
+}
+
+void ThinkingLink::requestFilesFor(ThinkingLinkSession *endpoint, const QString &query) {
+    const quint64 gen = ++endpoint->m_filesGen;
+    // 会话 root（suggest `@` 源恒随本会话 workspaceRoot）；无会话 → 空清单照回。
+    const SessionSlot *slot = slotById(endpoint->sessionId());
+    const QString root = slot != nullptr ? slot->workspaceRoot : QString();
+    if (!m_world || root.isEmpty()) {
+        emit endpoint->filesReady(query, QVariantList{});
         return;
     }
-    QJsonObject cmd;
-    cmd.insert("cmd", QStringLiteral("user_message"));
-    cmd.insert("text", text);
-    if (quotes.canConvert<QVariantList>()) {
-        // UI 篇 §10 schema：[{text, comment, source{rowId, blockId, start, end}, anchors?}]
-        // 原样随 user_message 注入，引用块 prompt 装配归业务（dispatch.ts 透传）。
-        QJsonArray arr;
-        for (const QVariant &q : quotes.toList()) arr.append(QJsonValue::fromVariant(q));
-        cmd.insert("quotes", arr);
-    }
-    pushCommand(QString::fromUtf8(QJsonDocument(cmd).toJson(QJsonDocument::Compact)));
+    // QtConcurrent 全局池（对齐 codespace 桥惯例：fs 任务不阻 GUI 线程）；world 以
+    // shared_ptr 快照捕获（open 重定向/forceClose 皆不悬垂）；取消 = 代际取代。
+    std::shared_ptr<SteerExecutionWorld> world = m_world;
+    (void)QtConcurrent::run([this, endpoint, gen, query, world, root]() {
+        const QVariantList list = WalkFiles(world.get(), root, query);
+        // 回主线程 queued；代际不符即弃（新 query 已取代，取消语义）。
+        QMetaObject::invokeMethod(
+            this,
+            [endpoint, gen, query, list]() {
+                if (gen != endpoint->m_filesGen) return;
+                emit endpoint->filesReady(query, list);
+            },
+            Qt::QueuedConnection);
+    });
+}
+
+// ---- 遗留面：冻结契约原语（绑定遗留目标 = 最近一次 open/attach 的会话）----
+// 全部委派遗留目标端点；无遗留目标时 no-op（requestCommands / requestFiles 仍以
+// 本地 / 空清单应答，契约「无会话照回」不变）。
+
+ThinkingSession *ThinkingLink::legacyEndpoint() const {
+    return m_active != nullptr ? m_active->endpoint : nullptr;
+}
+
+void ThinkingLink::copyToClipboard(const QString &text) { CopyToClipboard(text); }
+
+void ThinkingLink::sendUser(const QString &text, const QVariant &quotes) {
+    if (legacyEndpoint() != nullptr) legacyEndpoint()->sendUser(text, quotes);
 }
 
 void ThinkingLink::steer(const QString &text) {
-    QJsonObject cmd;
-    cmd.insert("cmd", QStringLiteral("steer"));
-    cmd.insert("text", text);
-    pushCommand(QString::fromUtf8(QJsonDocument(cmd).toJson(QJsonDocument::Compact)));
+    if (legacyEndpoint() != nullptr) legacyEndpoint()->steer(text);
 }
 
 void ThinkingLink::followUp(const QString &text) {
-    QJsonObject cmd;
-    cmd.insert("cmd", QStringLiteral("follow_up"));
-    cmd.insert("text", text);
-    pushCommand(QString::fromUtf8(QJsonDocument(cmd).toJson(QJsonDocument::Compact)));
+    if (legacyEndpoint() != nullptr) legacyEndpoint()->followUp(text);
 }
 
 void ThinkingLink::sendWithMode(const QString &text, const QString &mode, const QVariant &quotes) {
-    // 发送三模式（冻结契约）：{cmd:"send", text, quotes, mode} → 业务 dispatch——
-    // interrupt（运行态 abort + 落定后新 turn；空闲态即新 turn）/ steer（运行态
-    // steering 队列）/ queue（运行态 follow-up 队列；空闲态新 turn）。quotes 透传
-    // 语义同 sendUser。`/login` 同 sendUser 拦截为本地登录命令。
-    if (text.trimmed() == QLatin1String("/login")) {
-        requestLogin();
-        return;
-    }
-    QJsonObject cmd;
-    cmd.insert("cmd", QStringLiteral("send"));
-    cmd.insert("text", text);
-    cmd.insert("mode", mode);
-    if (quotes.canConvert<QVariantList>()) {
-        QJsonArray arr;
-        for (const QVariant &q : quotes.toList()) arr.append(QJsonValue::fromVariant(q));
-        cmd.insert("quotes", arr);
-    }
-    pushCommand(QString::fromUtf8(QJsonDocument(cmd).toJson(QJsonDocument::Compact)));
+    if (legacyEndpoint() != nullptr) legacyEndpoint()->sendWithMode(text, mode, quotes);
 }
 
 void ThinkingLink::abort(const QString &reason) {
-    QJsonObject cmd;
-    cmd.insert("cmd", QStringLiteral("abort"));
-    cmd.insert("reason", reason);
-    pushCommand(QString::fromUtf8(QJsonDocument(cmd).toJson(QJsonDocument::Compact)));
+    if (legacyEndpoint() != nullptr) legacyEndpoint()->abort(reason);
 }
 
 // ---- P3-H queue 面板（契约外运维面）----
 
 void ThinkingLink::requestQueue() {
-    // 空闲态业务侧空清单照回（dispatch queue_list）→ 面板收拢；重绑定/换页重拉同此。
-    pushCommand(QStringLiteral(R"({"cmd":"queue_list"})"));
+    if (legacyEndpoint() != nullptr) legacyEndpoint()->requestQueue();
 }
 
 void ThinkingLink::queueRemove(const QString &id) {
-    QJsonObject cmd;
-    cmd.insert("cmd", QStringLiteral("queue_remove"));
-    cmd.insert("id", id);
-    pushCommand(QString::fromUtf8(QJsonDocument(cmd).toJson(QJsonDocument::Compact)));
+    if (legacyEndpoint() != nullptr) legacyEndpoint()->queueRemove(id);
 }
 
 void ThinkingLink::queueSetMode(const QString &id, const QString &mode) {
-    // 发送模式改写（冻结契约）：{cmd:"queue_set_mode", id, mode} → 业务 dispatch →
-    // PendingMessageQueue.setQueuedMode（steer↔queue 迁移复用双队列实例）；改后
-    // 业务推最新快照（queueReady 面板整表替换）。
-    QJsonObject cmd;
-    cmd.insert("cmd", QStringLiteral("queue_set_mode"));
-    cmd.insert("id", id);
-    cmd.insert("mode", mode);
-    pushCommand(QString::fromUtf8(QJsonDocument(cmd).toJson(QJsonDocument::Compact)));
+    if (legacyEndpoint() != nullptr) legacyEndpoint()->queueSetMode(id, mode);
 }
 
 void ThinkingLink::queueReorder(const QString &id, const QString &beforeId) {
-    // 同泳道重排：{cmd:"queue_reorder", id, beforeId?}；beforeId 空串不插字段 = 泳道尾。
-    QJsonObject cmd;
-    cmd.insert("cmd", QStringLiteral("queue_reorder"));
-    cmd.insert("id", id);
-    if (!beforeId.isEmpty()) cmd.insert("beforeId", beforeId);
-    pushCommand(QString::fromUtf8(QJsonDocument(cmd).toJson(QJsonDocument::Compact)));
+    if (legacyEndpoint() != nullptr) legacyEndpoint()->queueReorder(id, beforeId);
 }
 
-void ThinkingLink::queueClear() { pushCommand(QStringLiteral(R"({"cmd":"queue_clear"})")); }
+void ThinkingLink::queueClear() {
+    if (legacyEndpoint() != nullptr) legacyEndpoint()->queueClear();
+}
 
 void ThinkingLink::queueSendNow(const QString &id) {
-    // 立即发送某条：运行态摘条目+打断+预约新 turn；空闲直发新 turn（业务 dispatch 原子）。
-    QJsonObject cmd;
-    cmd.insert("cmd", QStringLiteral("queue_send_now"));
-    cmd.insert("id", id);
-    pushCommand(QString::fromUtf8(QJsonDocument(cmd).toJson(QJsonDocument::Compact)));
+    if (legacyEndpoint() != nullptr) legacyEndpoint()->queueSendNow(id);
 }
 
 void ThinkingLink::approve(const QString &id, const QString &decision) {
-    // 审批决策回流（P3a，方案 §3.3）：PostCommand{cmd:"approve", id, decision} →
-    // 业务 dispatch → ApprovalGate.resolve 结算 await 中的工具调用（fire-and-forget，
-    // 未命中待决 id 由 dispatcher 以 unknown_request 应答面收敛，不悬空）。
-    QJsonObject cmd;
-    cmd.insert("cmd", QStringLiteral("approve"));
-    cmd.insert("id", id);
-    cmd.insert("decision", decision);
-    pushCommand(QString::fromUtf8(QJsonDocument(cmd).toJson(QJsonDocument::Compact)));
+    if (legacyEndpoint() != nullptr) legacyEndpoint()->approve(id, decision);
 }
 
-// ---- edit/retry/fork/rewind（P3 泳道 I，运维面直调；方法面契约与回执语义见头文件）----
+// ---- edit/retry/fork/rewind（P3 泳道 I，运维面直调；回执语义见头文件）----
 
 void ThinkingLink::editUserRow(const QString &rowId, const QString &newText) {
-    QJsonObject cmd;
-    cmd.insert("cmd", QStringLiteral("edit_user"));
-    cmd.insert("rowId", rowId);
-    cmd.insert("newText", newText);
-    pushCommand(QString::fromUtf8(QJsonDocument(cmd).toJson(QJsonDocument::Compact)));
+    if (legacyEndpoint() != nullptr) legacyEndpoint()->editUserRow(rowId, newText);
 }
 
 void ThinkingLink::retryTurn(const QString &turnId) {
-    QJsonObject cmd;
-    cmd.insert("cmd", QStringLiteral("retry_turn"));
-    cmd.insert("turnId", turnId);
-    pushCommand(QString::fromUtf8(QJsonDocument(cmd).toJson(QJsonDocument::Compact)));
+    if (legacyEndpoint() != nullptr) legacyEndpoint()->retryTurn(turnId);
 }
 
 void ThinkingLink::forkFromRow(const QString &fromRowId) {
-    QJsonObject cmd;
-    cmd.insert("cmd", QStringLiteral("fork_session"));
-    // 评审 B-4：空串 = 「全量副本」语义——不插字段，走业务缺省 leaf 全量副本
-    //（插了空串 dispatch 会当显式截断点解析 → unknown_row，菜单项 100% 失败）
-    if (!fromRowId.isEmpty()) cmd.insert("fromRowId", fromRowId);
-    pushCommand(QString::fromUtf8(QJsonDocument(cmd).toJson(QJsonDocument::Compact)));
+    if (legacyEndpoint() != nullptr) legacyEndpoint()->forkFromRow(fromRowId);
 }
 
 void ThinkingLink::rewindFiles(const QString &turnId, const QVariant &paths) {
-    QJsonObject cmd;
-    cmd.insert("cmd", QStringLiteral("rewind_files"));
-    cmd.insert("turnId", turnId);
-    if (paths.canConvert<QVariantList>()) {
-        // paths 过滤清单（null/空 = 检查点全量恢复；业务侧按围栏断言逐路径校验）。
-        QJsonArray arr;
-        for (const QVariant &p : paths.toList()) arr.append(QJsonValue::fromVariant(p));
-        cmd.insert("paths", arr);
-    }
-    pushCommand(QString::fromUtf8(QJsonDocument(cmd).toJson(QJsonDocument::Compact)));
+    if (legacyEndpoint() != nullptr) legacyEndpoint()->rewindFiles(turnId, paths);
 }
 
 void ThinkingLink::requestCommands() {
-    // 缓存命中：业务广告命令为静态清单，直发本地+业务合并面，不做 get_commands
-    // 往返（避免本地-only 应答先答、合并应答被 suggest 源丢弃的竞态——登录等
-    // 业务命令自此在首路应答就可见）。未命中走原路径：本地五条内建立即回（契约
-    // 保留）+ get_commands 到业务，回执经 emitCommandsMerged 入缓存并合并补发。
-    if (!m_advertisedCommands.isEmpty()) {
+    if (legacyEndpoint() != nullptr)
+        legacyEndpoint()->requestCommands();
+    else
         emit commandsReady(mergedCommands());
-        return;
-    }
-    emit commandsReady(m_localCommands);
-    pushCommand(QStringLiteral(R"({"cmd":"get_commands"})"));
+}
+
+// ---- 三档真源（进程级；切换广播到全部在途会话 + 翻转各端点 NOTIFY）----
+
+void ThinkingLink::broadcast(const QJsonObject &cmd) {
+    for (auto &entry : m_sessions) pushCommand(entry.second.get(), cmd);
 }
 
 void ThinkingLink::setApprovalMode(const QString &mode) {
-    // 审批模式运行期切换（P3 泳道 J，方案 §3.3 ApprovalGate）：合法档 = ask/sandbox
-    //（dispatch set_approval 校验同口径）。三档纪律统一（N-6，评审 B1 裁决，与
-    // setAccessMode/setEffort 同口径）：非法入参严格 return 保持原值，不静默归一
-    // 覆盖现值；同值幂等不重发命令。QML 调用面只传合法枚举（已核）。
+    // 合法档 = ask/sandbox（dispatch set_approval 校验同口径）；非法入参严格 return
+    // 保持原值；同值幂等不重发命令。
     if (mode != QLatin1String("ask") && mode != QLatin1String("sandbox")) return;
     if (mode == m_approvalMode) return;
     m_approvalMode = mode;
     emit approvalModeChanged();
-    // 已存活会话运行期生效：PostCommand{cmd:"set_approval", mode} → 业务 dispatch
-    // → ApprovalGate.setMode（allow_session 记忆跨切换保留）。新 open 的会话经
-    // startSession config["approval"] 读同一成员拿当前值。无活跃会话时仅翻转
-    // 真源（徽标即时联动，下个会话带初值）。
+    for (const auto &entry : m_endpoints) emit entry.second->approvalModeChanged();
+    // 已存活会话运行期生效（ApprovalGate.setMode）；新会话经 startSession config 读真源。
     QJsonObject cmd;
     cmd.insert("cmd", QStringLiteral("set_approval"));
     cmd.insert("mode", m_approvalMode);
-    pushCommand(QString::fromUtf8(QJsonDocument(cmd).toJson(QJsonDocument::Compact)));
+    broadcast(cmd);
 }
 
 void ThinkingLink::setAccessMode(const QString &mode) {
-    // 访问模式二档运行期切换（sendWithMode 面）：合法档 = full/sandbox（dispatch
-    // set_access 校验同口径）。三档纪律统一（N-6，评审 B1 裁决，与 setApprovalMode/
-    // setEffort 同口径）：非法入参严格 return 保持原值，不静默归一覆盖现值；同值
-    // 幂等不重发命令。QML 调用面只传合法枚举（已核）；业务 dispatch 侧另有严格校验。
+    // 合法档 = full/sandbox；围栏 toggle（宿主资产，直调世界）：sandbox = fence 开；
+    // full = fence 关（OS 权限仍为界，非 OS 沙箱；Pi 配置写保护根恒守）。
     if (mode != QLatin1String("full") && mode != QLatin1String("sandbox")) return;
     if (mode == m_accessMode) return;
     m_accessMode = mode;
     emit accessModeChanged();
-    // 围栏 toggle（宿主资产，直调世界）：sandbox = fence 开（现状）；full = fence 关
-    //（读/写/Exec cwd 不再 workspace confinement——OS 权限仍为界，非 OS 沙箱）。
-    // Pi 配置写保护根在世界内部恒守（full 仍拒写）；key/凭据面不受影响。
+    for (const auto &entry : m_endpoints) emit entry.second->accessModeChanged();
     if (m_world) m_world->SetFenceEnabled(mode != QLatin1String("full"));
-    // 已存活会话运行期生效：PostCommand{cmd:"set_access", mode} → 业务 dispatch →
-    // gate.setAccessFull（full 自动放行；切回 sandbox 恢复 approvalMode 节奏）。
-    // 新 open 的会话经 startSession config["access"] 读同一成员拿当前值。无活跃
-    // 会话时仅翻转真源（徽标即时联动，下个会话带初值）。
+    // 已存活会话运行期生效（gate.setAccessFull）；新会话经 startSession config 读真源。
     QJsonObject cmd;
     cmd.insert("cmd", QStringLiteral("set_access"));
     cmd.insert("mode", m_accessMode);
-    pushCommand(QString::fromUtf8(QJsonDocument(cmd).toJson(QJsonDocument::Compact)));
+    broadcast(cmd);
 }
 
 void ThinkingLink::setEffort(const QString &level) {
-    // 推理力度运行期切换（fix6）：合法档 = off/low/medium/high/max（业务 effort.ts
-    // EFFORT_BUDGET 键同源；dispatch set_effort 严格校验同口径）。三档纪律统一
-    //（N-6，评审 B1 裁决，与 setApprovalMode/setAccessMode 同口径）：非法入参严格
-    // return 保持原值，不静默归一覆盖现值；同值幂等不重发命令。QML 调用面只传合法
-    // 枚举（Composer effortMenu 五档 + effortLabels 白名单守卫，已核）。
+    // 合法档 = off/low/medium/high/max（business effort.ts EFFORT_BUDGET 键同源）。
     if (level != QLatin1String("off") && level != QLatin1String("low") &&
         level != QLatin1String("medium") && level != QLatin1String("high") &&
         level != QLatin1String("max"))
@@ -910,105 +1243,60 @@ void ThinkingLink::setEffort(const QString &level) {
     if (level == m_effort) return;
     m_effort = level;
     emit effortChanged();
-    // 已存活会话运行期生效：PostCommand{cmd:"set_effort", effort} → 业务 dispatch
-    // → cfg.reasoningEffort 写回（buildBody 每请求现取，下一请求即生效）+
-    // effort_changed 事件回流。新 open 的会话经 startSession config["reasoningEffort"]
-    // 读同一成员拿当前值。无活跃会话时仅翻转真源（选择钮即时联动）。
+    for (const auto &entry : m_endpoints) emit entry.second->effortChanged();
+    // 已存活会话运行期生效（cfg.reasoningEffort 写回 + effort_changed 事件回流）。
     QJsonObject cmd;
     cmd.insert("cmd", QStringLiteral("set_effort"));
     cmd.insert("effort", m_effort);
-    pushCommand(QString::fromUtf8(QJsonDocument(cmd).toJson(QJsonDocument::Compact)));
+    broadcast(cmd);
 }
 
 void ThinkingLink::requestFiles(const QString &query) {
-    const quint64 gen = ++m_filesGen;
-    // active 会话 root（suggest `@` 源恒随当前 sheet；无会话 → 空清单照回）。
-    const QString root = (m_active != nullptr) ? m_active->workspaceRoot : QString();
-    if (!m_world || root.isEmpty()) {
+    if (legacyEndpoint() != nullptr)
+        legacyEndpoint()->requestFiles(query);
+    else
         emit filesReady(query, QVariantList{});
-        return;
-    }
-    // QtConcurrent 全局池（对齐 codespace 桥惯例：fs 任务不阻 GUI 线程）；world 以
-    // shared_ptr 快照捕获（open 重定向/forceClose 皆不悬垂）；取消 = 代际取代。
-    std::shared_ptr<SteerExecutionWorld> world = m_world;
-    (void)QtConcurrent::run([this, gen, query, world, root]() {
-        const QVariantList list = WalkFiles(world.get(), root, query);
-        // 回主线程 queued；代际不符即弃（新 query 已取代，取消语义）。
-        QMetaObject::invokeMethod(
-            this,
-            [this, gen, query, list]() {
-                if (gen != m_filesGen) return;
-                emit filesReady(query, list);
-            },
-            Qt::QueuedConnection);
-    });
 }
 
+// ---- 模型/登录/用量来源（回执经端点 event 信号外发）----
+
 void ThinkingLink::requestModelsFor(const QString &source) {
-    // 模型清单（OpenCode 缓存 + Pi 源）：{cmd:"get_models", source} → 业务
-    // dispatch，回执经 models 事件（既有 sessionEvent 信号）外发。source 空缺省 thinking。
-    QJsonObject cmd;
-    cmd.insert("cmd", QStringLiteral("get_models"));
-    cmd.insert("source", source.isEmpty() ? QStringLiteral("thinking") : source);
-    pushCommand(QString::fromUtf8(QJsonDocument(cmd).toJson(QJsonDocument::Compact)));
+    if (legacyEndpoint() != nullptr) legacyEndpoint()->requestModelsFor(source);
 }
 
 void ThinkingLink::requestLogin() {
-    // 登录表单入口：{cmd:"login"} → 业务 dispatch → login 事件（state=form）。
-    pushCommand(QStringLiteral(R"({"cmd":"login"})"));
+    if (legacyEndpoint() != nullptr) legacyEndpoint()->requestLogin();
 }
 
 void ThinkingLink::loginSelect(const QString &provider) {
-    // OpenCode device flow 起点：{cmd:"login_select", provider} → code/success/error 事件。
-    QJsonObject cmd;
-    cmd.insert("cmd", QStringLiteral("login_select"));
-    cmd.insert("provider", provider);
-    pushCommand(QString::fromUtf8(QJsonDocument(cmd).toJson(QJsonDocument::Compact)));
+    if (legacyEndpoint() != nullptr) legacyEndpoint()->loginSelect(provider);
 }
 
 void ThinkingLink::loginCancel() {
-    // 取消在途 device flow：{cmd:"login_cancel"} → cancelled 事件（如有在途）。
-    pushCommand(QStringLiteral(R"({"cmd":"login_cancel"})"));
+    if (legacyEndpoint() != nullptr) legacyEndpoint()->loginCancel();
 }
 
 void ThinkingLink::loginApiKey(const QString &provider, const QString &key) {
-    // API key 登录：{cmd:"login_api_key", provider, key} → 业务校验并落盘 auth.json +
-    // 目录刷新；key 仅走命令通道，绝不日志/事件透出。
-    QJsonObject cmd;
-    cmd.insert("cmd", QStringLiteral("login_api_key"));
-    cmd.insert("provider", provider);
-    cmd.insert("key", key);
-    pushCommand(QString::fromUtf8(QJsonDocument(cmd).toJson(QJsonDocument::Compact)));
+    if (legacyEndpoint() != nullptr) legacyEndpoint()->loginApiKey(provider, key);
 }
 
 void ThinkingLink::requestUsage() {
-    // Go 订阅用量：{cmd:"get_usage"} → opencode_usage 事件（既有 sessionEvent 信号）。
-    pushCommand(QStringLiteral(R"({"cmd":"get_usage"})"));
+    if (legacyEndpoint() != nullptr) legacyEndpoint()->requestUsage();
 }
 
 void ThinkingLink::setModel(const QString &provider, const QString &modelId) {
-    // 模型切换（ModelPicker.select）：dispatch set_model → router-state 落盘 →
-    // 下一 run restore 生效（sanctioned 缓存重置语义在业务既有路径）。
-    QJsonObject cmd;
-    cmd.insert("cmd", QStringLiteral("set_model"));
-    cmd.insert("provider", provider);
-    cmd.insert("model", modelId);
-    pushCommand(QString::fromUtf8(QJsonDocument(cmd).toJson(QJsonDocument::Compact)));
+    if (legacyEndpoint() != nullptr) legacyEndpoint()->setModel(provider, modelId);
 }
 
 void ThinkingLink::close() {
-    // 优雅收尾（方案 §5）：RequestAbort("sheet_close") → close 命令（业务响应后入口
-    // 落定，tick 扫除槽位）。busy 不在此复位——以 aborted/agent_end 事件为准（真实
-    // 落定）；恢复期以同一 sessionId 重 open 走快照续跑。
-    if (m_active == nullptr) return;
-    abort(QStringLiteral("sheet_close"));
-    pushCommand(QStringLiteral(R"({"cmd":"close"})"));
+    // 遗留面：收尾遗留目标（端点 close 只作用于本会话）。
+    closeSession(m_active);
 }
 
 void ThinkingLink::forceClose() {
-    // 强释兜底（SheetLifecycle.forceHook）：Spawn 台账统一 kill 进程组（方案 §4/§5）
-    // + 全部会话 Engine 级停机回收（drain 超时强制取消，有界阻塞 ≤ kForceDrainTimeout）。
-    // 析构序：先停机（join 全部 worker，sink 不再回调），再弃槽位与绑定表。
+    // 遗留全局强释：Spawn 台账统一 kill + 全部会话 Engine 级停机回收（drain 超时
+    // 强制取消，有界阻塞 ≤ kForceDrainTimeout）。析构序：先停机（join 全部 worker，
+    // sink 不再回调），再弃槽位与绑定表。sheet 走端点 forceClose（单会话）。
     m_tick->stop();
     if (m_world) m_world->TerminateSpawns();
     m_active = nullptr;
@@ -1019,11 +1307,8 @@ void ThinkingLink::forceClose() {
 }
 
 void ThinkingLink::notifyShown(bool shown) {
-    m_shown = shown;
-    if (shown && m_active != nullptr && m_active->unread) {
-        m_active->unread = false;
-        emitStateChanged();
-    }
+    // 遗留面：只作用于遗留目标（端点 notifyShown 按会话）。
+    notifySlot(m_active, shown);
 }
 
 void ThinkingLink::reloadEntry(const QString &entryPath) {

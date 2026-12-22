@@ -5,6 +5,7 @@
 //  - Worker 线程池（EngineOptions::worker_count > 0）：按 session id 亲和路由，会话的
 //    create_context/eval/定时器/微任务/teardown 全部在目标 worker 线程执行；调用方仅
 //    提交任务并等待 future，JSValue 绝不跨线程（share-nothing，§2.1 / §15.2）。
+#include <algorithm>
 #include <cstdio>
 #include <future>
 #include <span>
@@ -551,6 +552,16 @@ SessionHandle *Engine::StartSession(const std::string &src, const std::string &n
     std::scoped_lock lk(handles_mu_);
     handles_.push_back(std::move(handle));
     return handles_.back().get();
+}
+
+void Engine::StopSession(SessionHandle *handle) {
+    std::scoped_lock lk(handles_mu_);
+    const auto it = std::find_if(
+        handles_.begin(), handles_.end(),
+        [handle](const std::unique_ptr<SessionHandle> &h) { return h.get() == handle; });
+    if (it == handles_.end()) return;
+    // 句柄析构：先唤醒 Wait 者，再 Worker::Stop（post ShutdownLoop → join → 释放 runtime）。
+    handles_.erase(it);
 }
 
 SessionHandle *Engine::StartEntry(const std::map<std::string, std::string> &config,

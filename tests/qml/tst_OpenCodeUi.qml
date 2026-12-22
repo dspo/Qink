@@ -80,12 +80,14 @@ Item {
         height: 400
     }
 
-    // Composer 动态实例（属性/函数驱动面）
+    // Composer 动态实例（属性/函数驱动面）；会话端点 = mock 单例（事件经
+    // ThinkingPort.event 直驱，与 sheet 的 mock 接线同款）
     Component {
         id: composerComp
 
         Composer {
             width: 680
+            session: ThinkingPort
         }
     }
 

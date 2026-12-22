@@ -21,8 +21,8 @@ import "editor"
 //
 // 工具条（RowLayout 语义；左 / 右簇分工为用户裁决）：
 //   leading  访问模式触发钮（完全访问 / 沙箱访问 二档，着色区分：full=warn
-//            / sandbox=brand；即时生效 ThinkingLink.setAccessMode 运维面，
-//            C2 未落地 / bench 无单例时本地镜像兜底，不报错）
+//            / sandbox=brand；即时生效会话端点 setAccessMode 运维面，
+//            bench 无端点时本地镜像兜底，不报错）
 //   middle   弹性 spacer（Layout.fillWidth）+ 键位提示（贴右端、窄宽隐藏，
 //            恒在工具条行内——不浮于输入区、不压正文）
 //   trailing 上下文用量触发钮（用量气泡入口）| 推理力度触发钮（off/low/medium/
@@ -95,12 +95,16 @@ Rectangle {
     // 弹层与触发钮的间隙
     readonly property int popoverGap: Theme.space2
 
-    // ---- ThinkingLink 运维面守卫（RowActions 同款惯例）----
-    // bench（qml 独跑）无 C++ 单例 → 标识符不求值短路为 null；C2 泳道落地
-    // accessMode/setAccessMode 前按缺省处理（sandbox 显示、切换走本地镜像）。
-    // 可写注入缝（评审三轮 set_effort 覆盖）：缺省绑定读单例，qmltest 以
-    // mock port 覆写断言 setEffort 收档
-    property var opLink: typeof ThinkingLink !== "undefined" ? ThinkingLink : null
+    // ---- 会话端点（sheet 注入；台架 / qmltest 可空）----
+    // 事件（models / model_switched / model_source / effort_changed）只订阅本 sheet 的
+    // 会话端点——多 sheet 常驻时别的会话的模型事件不会串进来。
+    property ThinkingSession session: null
+    // ---- 运维面守卫（RowActions 同款惯例）----
+    // opLink 缺省 = 会话端点（requestModelsFor / requestUsage / setModel / 三档真源）；
+    // 端点缺席（bench 独跑 Composer）或未实现面 → 按缺省处理（sandbox 显示、切换走
+    // 本地镜像）。可写注入缝（评审三轮 set_effort 覆盖）：qmltest 以 mock port 覆写
+    // 断言 setEffort 收档
+    property var opLink: session
     // C2 未落地 / mock 的本地镜像（bench 截图驱动面）：opLink 无 accessMode 属性
     // 时回退读取（QObject 缺属性读返回 undefined，不报错）
     property string _fallbackAccessMode: "sandbox"
@@ -350,12 +354,12 @@ Rectangle {
         text: qsTr("上下文")
     }
 
-    // 模型清单装填 + model_switched/model_source 事件回流重取：订阅 ThinkingPort.event
-    // （real 模式由 ThinkingPort 转发 ThinkingLink.sessionEvent；mock 模式发夹具事件）；
-    // opLink 仍只用于方法调用（requestModelsFor/requestUsage/setModel/...）。
+    // 模型清单装填 + model_switched/model_source 事件回流重取：订阅会话端点 event
+    //（real 模式端点只发本会话事件；mock 模式 sheet 的端点即 ThinkingPort，发夹具
+    // 事件）；opLink 仍只用于方法调用（requestModelsFor/requestUsage/setModel/...）。
     // onEvent 在基线已是长函数（门禁口径：已有长函数内扩充不增加值）。
     Connections {
-        target: ThinkingPort
+        target: root.session
 
         function onEvent(type, payload) {
             const p = payload !== null && payload !== undefined ? payload : {}
@@ -1038,7 +1042,7 @@ Rectangle {
     }
 
     // 推理力度五档菜单（effort 选择器）：off/low/medium/high/max 以 business
-    // EFFORT_BUDGET 键为准；当前档对钩；切换经 ThinkingLink.setEffort 运维面
+    // EFFORT_BUDGET 键为准；当前档对钩；切换经会话端点 setEffort 运维面
     //（set_effort 命令 → cfg.reasoningEffort，下一请求即生效）。条目显式声明
     //（Menu 的 itemAt/count 面不走 Repeater 代理——StyledMenu 宽度自适应依赖它）
     StyledMenu {
@@ -1153,9 +1157,10 @@ Rectangle {
         }
     }
 
-    // suggest 触发注册表（真源/mock 回退装配见 SuggestTriggers）
+    // suggest 触发注册表（真源/mock 回退装配见 SuggestTriggers）；应答只收本会话端点
     SuggestTriggers {
         id: suggestTriggers
+        session: root.session
     }
 
     // suggest 弹层：与 root 同坐标系（widget 自带 x/y/width/height 几何绑定，
@@ -1309,7 +1314,7 @@ Rectangle {
         modelPopover.close()
     }
 
-    // 用量气泡开合：打开即拉一次用量（real → ThinkingLink.requestUsage；
+    // 用量气泡开合：打开即拉一次用量（real → 会话端点 requestUsage；
     // bench/mock 经 opLink 注入面同路径）
     function toggleUsageBubble() {
         if (usagePopover.visible)

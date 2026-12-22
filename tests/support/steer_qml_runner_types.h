@@ -24,6 +24,7 @@
 #include "SidebarLogic.h"
 #include "SuggestSources.h"
 #include "ThinkingPort.h"
+#include "ThinkingSession.h"
 #include "TranscriptRowModel.h"
 #include "TranscriptStore.h"
 #include "TranscriptViewportModel.h"
@@ -109,6 +110,10 @@ inline void registerSteerQmlRunnerTypes() {
         "Steer", 1, 0, "ThinkingPort", [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {
             return ThinkingPort::create(engine, jsEngine);
         });
+    // 会话端点契约类型（property ThinkingSession session 的静态类型面；实例只经
+    // ThinkingPort.attach 取得，与 QML_UNCREATABLE 同语义）
+    qmlRegisterUncreatableType<ThinkingSession>("Steer", 1, 0, "ThinkingSession",
+                                                "ThinkingSession 只能经 ThinkingPort.attach 获取");
     qmlRegisterSingletonType<QueueReorderLogic>(
         "Steer", 1, 0, "QueueReorderLogic",
         [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {

@@ -1,27 +1,47 @@
 #pragma once
 
 // ThinkingLink（P0c，接线方案 §2/§3.2/§5/§7/§11）：进程内 thinking 会话的 QML
-// 单例链路，API 表面逐字符合冻结契约（ThinkingPort，UI 篇 §10）——总装时 UI 的
-// mock 实现委派到本单例，API 不变。
+// 单例链路。UI 的接线面是 **每会话端点**（ThinkingSession，契约见
+// ThinkingSession.h）：sheet 经 ThinkingPort.attach(sessionId, workspaceRoot) 拿到
+// 自己会话的端点并注入子件；端点的信号恒属本会话、方法恒投递本会话——多 sheet
+// 常驻（SheetHost 跨容器 / 分屏并存）互不串台。
 //
-//   信号：sessionEvent(type,payload) / snapshotReady(sessionId,entries) /
-//         stateChanged(busy,unread,failed) / commandsReady(list) / filesReady(query,list)
-//   方法：open(sessionId,workspaceRoot) / sendUser(text,quotes) / steer / followUp /
-//         abort(reason) / approve(id,decision)（P3a 接线：PostCommand approve）/
-//         requestCommands() / requestFiles(query) / close() / forceClose()
-//   运维面（非契约，P0c）：reloadEntry(entryPath)——排空在途会话后 HotReload 切换
-//         业务入口代际（方案 §8.2 双态 / harness HotReload drain 语义）。
+//   attach(sessionId, workspaceRoot) → ThinkingSession*：sessionId 空 = 铸新会话；
+//   既有 id 在途 = 重绑定（不重启入口）；已落定/不存在 = 重启入口（恢复演练，
+//   append-only 续写同一 JSONL）。attach 自身不投递快照——sheet 在 onCompleted 的
+//   begin() 里 attach，子件 Connections.target 等绑定尚未重估（Qt6 惰性求值），同步
+//   发射会整段错过；sheet 在下一轮事件循环调端点 requestSnapshot()（同步投递快照 →
+//   link_error → 三态，早于 tick 的首批实时帧；窗口内无帧被弃）。用户命令走的
+//   requireSlot 路径同步投递快照后再投命令（新 user 行不会既在快照又以实时事件
+//   到达）。端点按 id 缓存、归本单例所有（sheet 关闭后仍持有有效指针，再 attach
+//   同 id 复用）。
+//   端点方法面：open 之外的冻结契约（sendUser / steer / followUp / sendWithMode /
+//   abort / approve / requestCommands / requestFiles / close / forceClose /
+//   notifyShown）+ 运维面（queue 族、edit/retry/fork/rewind、模型/登录/用量、
+//   三档真源属性 approvalMode / accessMode / effort）。close/forceClose 只作用于
+//   本会话（forceClose = abort + close 命令 → 有界 Wait → 超时 Engine::StopSession
+//   单会话停机回收，不波及其他会话）。
 //
 // 线程模型（方案 §7）：EventSink 在 worker 线程同步回调 → 每会话独立
-// FrameBuffer（mutex MPSC + 背压帽 4096）→ 主线程 40ms QTimer 合帧 → queued 信号
-// 发射。sink 契约（harness.h ①②③）在 push 路径成立：只入队 + 一次 queued 唤醒。
+// FrameBuffer（mutex MPSC + 背压帽 4096）→ 主线程 40ms QTimer 合帧 → 端点信号
+// 发射（主线程直连，UI 同线程）。sink 契约（harness.h ①②③）在 push 路径成立：
+// 只入队 + 一次 queued 唤醒。
 //
 // 多活会话（P0c，方案 §3）：map<sessionId, SessionSlot> 并存，一会话一专属
-// Worker（harness StartSession 语义）。信号面无 sessionId 字段（冻结契约）——
-// event/stateChanged/snapshotReady 只外发**活跃槽位**（最后 open 的会话，即当前
-// sheet）；后台会话照常跑：事件进各自缓冲、主线程 tick 静默应用状态（busy/unread）
-// 后丢弃（落盘 JSONL 权威；在途 delta 由 message_end 全文收敛，方案 §7 背压同源
-// 语义）。重绑定（断档 resync / 换页返回）= 缓冲丢弃 + snapshotReady 重取。
+// Worker（harness StartSession 语义）。每槽位的事件/状态/queue/files 全部外发到
+// **自己的端点**——后台 sheet 照常收事件更新转录与 busy/unread/failed（侧栏徽标
+// 跨容器正确）；unread 按槽位 shown 记（agent_end 时不可见 → unread）。
+//
+// 遗留面（契约原语，仅供自检探针 / 契约测试 / 台架观测；生产 QML 不消费）：
+//   信号 sessionEvent(type,payload) / snapshotReady(sessionId,entries) /
+//        stateChanged(busy,unread,failed) / commandsReady(list) / filesReady(query,list)
+//   方法 open(sessionId,workspaceRoot) / sendUser(text,quotes) / steer / followUp /
+//        abort(reason) / approve(id,decision) / requestCommands / requestFiles /
+//        close / forceClose / notifyShown / queue 族 / edit 族 / 模型登录用量 / 三档
+//   语义：全部绑定「遗留目标」= 最近一次 open/attach 的会话；信号由该会话端点转发。
+//   遗留 forceClose 仍为全局强释（Engine 级停机，reloadEntry 析构路径同源）。
+//   运维面（非契约，P0c）：reloadEntry(entryPath)——排空在途会话后 HotReload 切换
+//        业务入口代际（方案 §8.2 双态 / harness HotReload drain 语义）。
 //
 // root 路由（P0c，kExecutionWorld 是进程级 seam）：多会话不同 workspaceRoot 的
 // 围栏路由在 SteerExecutionWorld 内解决——fs/Spawn 按会话 Worker 线程绑定
@@ -29,13 +49,14 @@
 // default root = 最近一次 open（详见 SteerExecutionWorld.h 路由策略）。本层职责：
 // open 时 SetWorkspaceRoot（default）+ StartEntry 后 BindThreadRoot（会话级）。
 //
-// 快照（方案 §6/§11）：open(既有 sessionId) 读 JSONL v3（<root>/.steer/thinking/
-// sessions/<id>.jsonl）→ SnapshotEntriesOf（行序确定）→ snapshotReady；断档 resync =
-// UI 重 open。blockId = rowId + ":" + seq 的「消息内块序」重建归 UI 归约器。
+// 快照（方案 §6/§11）：open/attach 既有 sessionId 读 JSONL v3（<root>/.steer/
+// thinking/sessions/<id>.jsonl）→ SnapshotEntriesOf（行序确定）→ 端点 snapshotReady。
+// blockId = rowId + ":" + seq 的「消息内块序」重建归 UI 归约器。
 //
 // requestFiles（P0c 异步化）：QtConcurrent 全局池递归遍历（限深 8、帽 200 不变），
-// 结果 queued 回主线程；取消 = 代际取代（新 query ++gen，旧结果到达即弃）——
-// 世界围栏对象按 shared_ptr 快照捕获，遍历线程安全（world 内部 mutex）。
+// 结果 queued 回主线程发到该会话端点；取消 = 槽位级代际取代（新 query ++gen，
+// 旧结果到达即弃）——世界围栏对象按 shared_ptr 快照捕获，遍历线程安全（world
+// 内部 mutex）。
 
 #include <QtQml/qqml.h>
 #include <QtQml/qqmlengine.h>
@@ -53,12 +74,14 @@
 #include <string>
 
 #include "ThinkingChannel.h"
+#include "ThinkingSession.h"
 
 namespace harness {
 class Engine;
 class SessionHandle;
 }  // namespace harness
 class SteerExecutionWorld;
+class ThinkingLinkSession;
 
 class ThinkingLink : public QObject {
     Q_OBJECT
@@ -76,10 +99,13 @@ public:
     ThinkingLink(const ThinkingLink &) = delete;
     ThinkingLink &operator=(const ThinkingLink &) = delete;
 
-    // ---- 冻结契约：方法面 ----
+    // ---- 每会话端点（UI 唯一接线面；语义见头文件架构注释）----
+    Q_INVOKABLE ThinkingSession *attach(const QString &sessionId, const QString &workspaceRoot);
+
+    // ---- 遗留面：冻结契约原语（绑定遗留目标 = 最近一次 open/attach 的会话）----
     // sessionId 为空 = 新会话（铸 id 并落 JSONL）；非空 = 既有会话。会话已在途 →
-    // 重绑定（resync：缓冲弃 + 快照重取，不重启入口）；已落定/不存在 → 快照 + 重启
-    // 入口（恢复演练，append-only 续写同一 JSONL）。
+    // 重绑定（resync：快照重取，不重启入口）；已落定/不存在 → 快照 + 重启入口
+    //（恢复演练，append-only 续写同一 JSONL）。
     Q_INVOKABLE void open(const QString &sessionId, const QString &workspaceRoot);
     // quotes：UI 篇 §10 schema 数组 [{text, comment, source{rowId, blockId, start, end}, anchors?}]，
     // 随 user_message 原样注入业务（dispatch.ts 透传，引用块格式归业务装配）。
@@ -238,8 +264,11 @@ signals:
 public:
     // 在途会话数（测试等落定扫除用）。
     Q_INVOKABLE int activeSessions() const { return static_cast<int>(m_sessions.size()); }
+    // 遗留目标 id（测试探针：最近一次 open/attach 的会话；无 = 空串）。
+    Q_INVOKABLE QString legacyTargetId() const { return m_active ? m_active->id : QString(); }
 
 private:
+    friend class ThinkingLinkSession;
     // 一会话一槽位：独立句柄观察、独立帧缓冲、独立状态。handle 由 Engine 持有
     //（非拥有观察）；sink 回调线程安全全靠 frame.Push 与 kick 原子位。
     struct SessionSlot {
@@ -251,12 +280,44 @@ private:
         bool busy = false;
         bool unread = false;
         bool failed = false;
+        bool shown = true;            // sheet 可见性（notifyShown 注入；unread 判据）
         quint64 droppedReported = 0;  // 已告警的丢弃计数（背压只告警一次增量）
+        quint64 filesGen = 0;         // requestFiles 取消代际（仅主线程访问）
+        // 本会话端点（归本单例所有，按 id 缓存）；开会失败文案记在端点上——失败槽会被
+        // tick 扫除，端点常驻到投递（open 同步 / requestSnapshot）时恰一次外发
+        ThinkingLinkSession *endpoint = nullptr;
     };
 
     void ensureEngine();
     void ensureWorld(const QString &workspaceRoot);
     void startSession(SessionSlot *slot);
+    // 槽位查找 / 端点缓存（attach 幂等；端点常驻到单例析构）
+    [[nodiscard]] SessionSlot *slotById(const QString &sessionId);
+    // 槽位已扫除（会话落定/强释后 sheet 仍在）时同 id 重开再返回槽位
+    SessionSlot *requireSlot(const QString &sessionId, const QString &workspaceRoot);
+    [[nodiscard]] ThinkingLinkSession *endpointFor(const QString &sessionId);
+    [[nodiscard]] ThinkingSession *legacyEndpoint() const;
+    [[nodiscard]] bool isLegacyTarget(const ThinkingSession *endpoint) const;
+    // 槽位级外发：状态三态（busy/unread/failed 翻转即发）、快照、合并命令清单
+    void emitSlotState(SessionSlot *slot);
+    void emitSnapshot(ThinkingSession *endpoint, const QString &id, const QString &jsonlPath);
+    // 槽位就绪（open / attach / requireSlot 共用）+ 投递（快照 → link_error → 三态，
+    // 同步发射：open / requireSlot / 端点 requestSnapshot；attach 自身不投递）
+    SessionSlot *openSlot(const QString &id, const QString &workspaceRoot,
+                          ThinkingLinkSession *endpoint);
+    void deliverAttached(const QString &id);
+    void emitCommandsMerged(ThinkingSession *endpoint, const std::string &payload);
+    // 命令投递（slot 空 / 已落定 = no-op）/ 三档广播到全部在途会话
+    void pushCommand(SessionSlot *slot, const QJsonObject &cmd);
+    void broadcast(const QJsonObject &cmd);
+    // 会话收尾（按槽位）：close = abort + close 命令；force = 有界 Wait 后单会话停机回收
+    void closeSession(SessionSlot *slot);
+    void forceCloseSession(SessionSlot *slot);
+    // 可见性 / requestFiles 槽位级实现（root 取槽位 workspaceRoot；端点级代际取消）
+    void notifySlot(SessionSlot *slot, bool shown);
+    void requestFilesFor(ThinkingLinkSession *endpoint, const QString &query);
+    // 端点信号 → 遗留面信号转发（仅遗留目标的端点）
+    void forwardLegacy(ThinkingSession *endpoint);
     // Pi 配置目录（P3 泳道 K）：STEER_PI_AGENT_DIR 覆盖，缺省 ~/.pi/agent。
     [[nodiscard]] static QString resolvePiAgentDir();
     // OpenCode 凭证库（SQLite，与 opencode CLI 原生共享）：STEER_OPENCODE_DB_PATH →
@@ -269,16 +330,13 @@ private:
     // pi-harness CLI：STEER_ZU_BIN → bundle 候选（../Helpers/zu、zu）→ 开发树
     // pi-harness/dist/zu；取第一个存在且可执行者，找不到为空串。
     [[nodiscard]] static QString resolveZuBinaryPath();
-    void emitSnapshot(const QString &sessionId, const QString &jsonlPath);
     void closeSlot(SessionSlot *slot);
     void sweepSettled();
     QString mintSessionId() const;
     QString resolveEntryPath() const;
-    void pushCommand(const QString &json);
     void drainFrame();
-    static bool applyState(SessionSlot *slot, const QString &type, bool active, bool shown);
+    static bool applyState(SessionSlot *slot, const QString &type);
     void emitStateChanged();
-    void emitCommandsMerged(const std::string &payload);
     // 本地五条 + 业务广告命令缓存按名去重合并（本地优先）。
     [[nodiscard]] QVariantList mergedCommands() const;
 
@@ -288,11 +346,11 @@ private:
     QTimer *m_tick = nullptr;                // 40ms 合帧 tick（有会话即跑）
     std::atomic<bool> m_kickPending{false};  // queued 唤醒去重（sink 高频回调）
     std::map<QString, std::unique_ptr<SessionSlot>> m_sessions;
-    SessionSlot *m_active = nullptr;  // 信号外发绑定（最后 open 的会话）
+    SessionSlot *m_active = nullptr;  // 遗留目标（最后 open/attach 的会话；遗留面绑定）
+    // 端点缓存（QObject 子对象，归本单例所有；按 id 幂等，会话槽位扫除后仍常驻）
+    std::map<QString, ThinkingLinkSession *> m_endpoints;
     std::unique_ptr<harness::Engine> m_engine;
     std::shared_ptr<SteerExecutionWorld> m_world;
-    bool m_shown = true;
-    quint64 m_filesGen = 0;             // requestFiles 取消代际（仅主线程访问）
     QString m_piAgentDir;               // Pi 配置目录（canonical 由围栏做）
     QString m_opencodeAuthDbPath;       // OpenCode 凭证库（GrantedStore rw，与 CLI 共享）
     QString m_opencodeModelsCachePath;  // OpenCode 模型缓存（engine:granted rw）

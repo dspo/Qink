@@ -610,7 +610,10 @@ qt_add_qml_module(Steer
         # mock 会话时间线（原 MockAgent.js 迁入 C++）
         Steer/thinking/MockAgent.h
         Steer/thinking/MockAgent.cpp
-        # thinking 会话冻结契约单例（原 ThinkingPort.qml mock 后端迁入 C++）
+        # thinking 会话端点契约（每 sheet 一个 ThinkingSession）+ 冻结契约
+        # 单例 ThinkingPort（mock 会话 + 端点工厂，原 ThinkingPort.qml mock 后端迁入 C++）
+        src/backend/ThinkingSession.h
+        src/backend/ThinkingSession.cpp
         src/backend/ThinkingPort.h
         src/backend/ThinkingPort.cpp
         # 引用批注载荷纯逻辑（原 QuoteComposer.qml 内嵌 JS 迁入 C++）
@@ -2306,6 +2309,8 @@ add_test(NAME mock_agent COMMAND mock_agent_test)
 # 纯 QCoreApplication + 事件循环。
 qt_add_executable(thinking_port_test
     src/backend/thinking_port_test.cpp
+    src/backend/ThinkingSession.h
+    src/backend/ThinkingSession.cpp
     src/backend/ThinkingPort.h
     src/backend/ThinkingPort.cpp
     Steer/thinking/MockAgent.h
@@ -2379,6 +2384,8 @@ qt_add_executable(steer_qml_runner
     Steer/thinking/QueueReorderLogic.cpp
     Steer/thinking/MockAgent.h
     Steer/thinking/MockAgent.cpp
+    src/backend/ThinkingSession.h
+    src/backend/ThinkingSession.cpp
     src/backend/ThinkingPort.h
     src/backend/ThinkingPort.cpp
     Steer/thinking/annotate/QuoteComposerLogic.h
@@ -2699,6 +2706,8 @@ add_custom_target(thinking_fixture_echo_qbc
 add_dependencies(thinking_fixture_echo_qbc harness_qbc_compile)
 add_executable(thinking_link_test
     src/backend/thinking_link_test.cpp
+    src/backend/ThinkingSession.h
+    src/backend/ThinkingSession.cpp
     src/backend/ThinkingLink.cpp
     src/backend/execworld/SteerExecutionWorld.cpp
     # stateRoot()（opencodeModelsCachePath 缺省路径）与主应用同源
@@ -3225,6 +3234,8 @@ if(TARGET Qt6::QuickTest)
         Steer/thinking/QueueReorderLogic.cpp
         Steer/thinking/MockAgent.h
         Steer/thinking/MockAgent.cpp
+        src/backend/ThinkingSession.h
+        src/backend/ThinkingSession.cpp
         src/backend/ThinkingPort.h
         src/backend/ThinkingPort.cpp
         Steer/thinking/annotate/QuoteComposerLogic.h
@@ -3300,6 +3311,8 @@ if(TARGET Qt6::QuickTest)
         Steer/thinking/QueueReorderLogic.cpp
         Steer/thinking/MockAgent.h
         Steer/thinking/MockAgent.cpp
+        src/backend/ThinkingSession.h
+        src/backend/ThinkingSession.cpp
         src/backend/ThinkingPort.h
         src/backend/ThinkingPort.cpp
         Steer/thinking/annotate/QuoteComposerLogic.h
@@ -3506,6 +3519,8 @@ qt_add_qml_module(integrate_shots
         Steer/thinking/ModelPickerLogic.cpp
         Steer/thinking/MockAgent.h
         Steer/thinking/MockAgent.cpp
+        src/backend/ThinkingSession.h
+        src/backend/ThinkingSession.cpp
         src/backend/ThinkingPort.h
         src/backend/ThinkingPort.cpp
     QML_FILES

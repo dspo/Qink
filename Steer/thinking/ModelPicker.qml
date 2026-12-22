@@ -12,7 +12,7 @@ import Steer
 //   property string source — 当前展示源（"thinking" | "pi"，顶层分段控件）
 //   signal select(string provider, string modelId)
 //   signal sourceSelect(string source)
-// select 由宿主接 ThinkingLink.setModel（运维面）；清单经 ThinkingLink.requestModelsFor
+// select 由宿主接会话端点 setModel（运维面）；清单经会话端点 requestModelsFor
 // 按 source 装填。空态文案按 source 区分（Thinking 源引导 /login；Pi 源配置引导）。
 //
 // 清单行第二行 = 能力标签 · 上下文窗口：reasoning（支持思考）/ text / image（输入

@@ -196,11 +196,12 @@ Item {
             }
 
             // thinking 会话（P1 总装）：U1 的 ThinkingSheet body 直挂注入面
-            // （thinkingjs 接线篇 §11 的 mock→real 互换在此落点——数据面归
-            // ThinkingPort 单例，real 模式经 ThinkingLink；open/forceHook/表现三态/
-            // 终止编排都在 body 内自带，宿主只注入 sheetId/shown/handle/lifecycle
-            // 与种子 workspaceRoot，与 WebAppSheet 同款）。objectName 是自检的
-            // UI 探针（转录行数等），不参与任何协议。
+            // （thinkingjs 接线篇 §11 的 mock→real 互换在此落点——数据面是 body
+            // 自取的每会话端点 ThinkingSession（ThinkingPort.attach：mock 返回单例，
+            // real 返回 ThinkingLink 端点），多容器 / 分屏常驻的 body 各持各的端点
+            // 互不串台；open/forceHook/表现三态/终止编排都在 body 内自带，宿主只注入
+            // sheetId/shown/handle/lifecycle 与种子 workspaceRoot，与 WebAppSheet
+            // 同款）。objectName 是自检的 UI 探针（转录行数等），不参与任何协议。
             // ThinkingSheet 在 thinking/ 子目录经 import Steer 解析
             // SheetHandle/SheetLifecycle（后者已迁 C++ QML_ELEMENT）；多文件
             // lint 下子目录 import 与根局部类型解析不同步（运行时同一类型，

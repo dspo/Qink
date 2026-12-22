@@ -6,7 +6,7 @@ import Steer
 // 登录卡（对话区表单）：OpenCode device flow 四态（form / code / success / error）
 // + 取消短态 / 登录态失效（expired），另提供 API Key 登录入口。行字段由 TranscriptView 的 login delegate
 // 以 typed 属性直接注入（避免 property var 快照）；动作以信号上抛，宿主接
-// ThinkingPort.loginSelect / loginApiKey / loginCancel。
+// 会话端点（ThinkingSession）loginSelect / loginApiKey / loginCancel。
 Rectangle {
     id: root
 
@@ -24,7 +24,7 @@ Rectangle {
     signal providerSelect(string provider)
     signal apiKeySubmitted(string provider, string key)
     signal cancelRequested()
-    // 验证码复制（宿主接 ThinkingPort.copyToClipboard；短态回执由本卡自持）
+    // 验证码复制（宿主接会话端点 copyToClipboard；短态回执由本卡自持）
     signal codeCopyRequested(string code)
 
     // 复制回执短态（1.5s 自清； QTimer parent 归 root 免 GC）

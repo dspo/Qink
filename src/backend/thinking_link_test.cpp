@@ -530,6 +530,216 @@ void ScenarioMultiSessionRootFence(const QString &entry) {
     Check(WaitFor([&] { return h.link.activeSessions() == 0; }, 10000), "multi.all_closed");
 }
 
+// 端点探针：某张 sheet 的视角——只连自己的端点，记录到达的事件/三态/队列快照。
+class EndpointProbe : public QObject {
+public:
+    QList<Step> steps;
+    QList<QVariantMap> states;
+    QList<QVariantList> queues;
+    QList<QVariantList> snapshots;
+    QList<QString> timeline;  // 到达序："snap" / "ev:<type>"（时序断言用）
+    int files = 0;
+
+    explicit EndpointProbe(ThinkingSession *session, QObject *parent = nullptr) : QObject(parent) {
+        // `event` 与 QObject::event 重载同名：以目标类型初始化成员指针消歧
+        void (ThinkingSession::*eventSignal)(const QString &, const QVariant &) =
+            &ThinkingSession::event;
+        connect(session, eventSignal, this, [this](const QString &type, const QVariant &payload) {
+            steps.push_back(Step{type, Serialize(payload)});
+            timeline.append(QStringLiteral("ev:") + type);
+        });
+        connect(
+            session, &ThinkingSession::stateChanged, this,
+            [this](bool busy, bool unread, bool failed) {
+                states.append(QVariantMap{{"busy", busy}, {"unread", unread}, {"failed", failed}});
+            });
+        connect(session, &ThinkingSession::queueReady, this,
+                [this](const QVariantList &list) { queues.append(list); });
+        connect(session, &ThinkingSession::snapshotReady, this,
+                [this](const QString &, const QVariant &entries) {
+                    snapshots.append(entries.toList());
+                    timeline.append(QStringLiteral("snap"));
+                });
+        connect(session, &ThinkingSession::filesReady, this,
+                [this](const QString &, const QVariantList &) { ++files; });
+    }
+    [[nodiscard]] int Count(const QString &type) const {
+        return static_cast<int>(
+            std::ranges::count_if(steps, [&](const Step &s) { return s.type == type; }));
+    }
+    [[nodiscard]] bool UnreadSeen() const {
+        return std::ranges::any_of(states,
+                                   [](const QVariantMap &s) { return s.value("unread").toBool(); });
+    }
+    [[nodiscard]] bool LastUnread() const {
+        return !states.isEmpty() && states.back().value("unread").toBool();
+    }
+    // 全部 agent_start 的 payload.session 都是指定会话
+    [[nodiscard]] bool AllAgentStartFrom(const QString &id) const {
+        return std::ranges::all_of(steps, [&](const Step &s) {
+            return s.type != "agent_start" || QJsonDocument::fromJson(s.payload.toUtf8())
+                                                      .object()
+                                                      .value("session")
+                                                      .toString() == id;
+        });
+    }
+};
+
+// ④' 每会话端点隔离（thinking 对话串台回归）：两张 sheet 各持一个端点（attach），
+// 遗留目标（最后 attach 的会话）在 B，但 A 端点发送 → 落 A 的 JSONL/root，事件与
+// 三态只到 A（B 零到达）；B 端点发送亦然。B 不可见时收尾 → B 的三态带 unread，
+// 可见后清；A 端点 forceClose 只回收 A（B 仍在途且可收发）；A 端点此后再发送 =
+// 同 id 重开续写同一 JSONL；attach 同 id 幂等返回同一端点。
+void ScenarioEndpointIsolation(const QString &entry) {
+    QTemporaryDir dirA;
+    QTemporaryDir dirB;
+    const QString rootA = dirA.path();
+    const QString rootB = dirB.path();
+    LinkHarness h;
+    qputenv("STEER_THINKING_ENTRY", entry.toUtf8());
+    ThinkingSession *a = h.link.attach(QString(), rootA);
+    ThinkingSession *b = h.link.attach(QString(), rootB);
+    Check(a != nullptr && b != nullptr && a != b, "iso.two_distinct_endpoints");
+    const QString idA = a->sessionId();
+    const QString idB = b->sessionId();
+    Check(!idA.isEmpty() && idA != idB, "iso.minted_distinct_ids");
+    Check(a->property("sessionId").toString() == idA, "iso.sessionId_property");
+    Check(h.link.activeSessions() == 2, "iso.two_slots");
+    Check(h.link.legacyTargetId() == idB, "iso.legacy_target_is_last_attach");
+    EndpointProbe pa(a);
+    EndpointProbe pb(b);
+    // attach 自身不投递（sheet 在下一轮事件循环调 requestSnapshot）：此处同步补一次
+    Check(pa.snapshots.isEmpty(), "iso.attach_emits_nothing");
+    a->requestSnapshot();
+    b->requestSnapshot();
+    Check(pa.snapshots.size() == 1 && pa.snapshots.front().isEmpty(), "iso.snapshot_on_request");
+
+    // A 端点发送（遗留目标是 B）：事件/三态只到 A；A 的 JSONL 落盘，B 的不动。
+    a->sendUser(QStringLiteral("hello-A"), QVariant());
+    Check(WaitFor([&] { return pa.Count("agent_end") == 1; }, 10000), "iso.A_turn_done");
+    Check(pa.Count("agent_start") == 1 && pa.AllAgentStartFrom(idA), "iso.A_events_from_A");
+    Check(pb.steps.isEmpty(), "iso.B_receives_nothing_of_A");
+    Check(JsonlLines(SessionPath(rootA, idA)).size() == 1, "iso.A_jsonl_one_row");
+    Check(JsonlLines(SessionPath(rootB, idB)).isEmpty(), "iso.B_jsonl_untouched");
+    Check(!QFile::exists(rootB + QStringLiteral("/probe.txt")), "iso.B_root_untouched");
+    bool busyA = false;
+    bool busyGoneA = false;
+    for (const QVariantMap &st : std::as_const(pa.states)) {
+        if (st.value("busy").toBool())
+            busyA = true;
+        else if (busyA)
+            busyGoneA = true;
+    }
+    Check(busyA && busyGoneA, "iso.A_state_busy_true_then_false");
+    Check(std::ranges::all_of(pb.states,
+                              [](const QVariantMap &st) {
+                                  return !st.value("busy").toBool() && !st.value("unread").toBool();
+                              }),
+          "iso.B_state_untouched_by_A");
+    Check(h.link.legacyTargetId() == idB, "iso.legacy_target_unchanged_by_A_send");
+
+    // B 不可见时收尾：B 的三态带 unread；可见后清。
+    b->notifyShown(false);
+    b->sendUser(QStringLiteral("hello-B"), QVariant());
+    Check(WaitFor([&] { return pb.Count("agent_end") == 1; }, 10000), "iso.B_turn_done");
+    Check(pb.Count("agent_start") == 1 && pb.AllAgentStartFrom(idB), "iso.B_events_from_B");
+    Check(pa.Count("agent_start") == 1, "iso.A_receives_nothing_of_B");
+    Check(pb.UnreadSeen(), "iso.B_unread_when_hidden");
+    b->notifyShown(true);
+    Check(!pb.LastUnread(), "iso.B_unread_cleared_when_shown");
+
+    // A 端点 forceClose 只回收 A：B 仍在途且可继续收发。
+    a->forceClose();
+    Check(h.link.activeSessions() == 1, "iso.forceClose_A_keeps_B");
+    b->sendUser(QStringLiteral("again-B"), QVariant());
+    Check(WaitFor([&] { return pb.Count("agent_end") == 2; }, 10000), "iso.B_alive_after_A_forced");
+
+    // A 端点强释后再发送 = 同 id 重开（requireSlot）：快照**同步**投递在命令之前
+    //（快照不含新轮的行，新 user 行不会既在快照又以实时事件重复到达），续写同一
+    // JSONL，事件仍只到 A。
+    a->sendUser(QStringLiteral("reopen-A"), QVariant());
+    Check(WaitFor([&] { return pa.Count("agent_end") == 2; }, 10000), "iso.A_reopened");
+    const int snap1 = static_cast<int>(pa.timeline.indexOf(QStringLiteral("snap")));
+    const int start1 = static_cast<int>(pa.timeline.indexOf(QStringLiteral("ev:agent_start")));
+    const int snap2 = static_cast<int>(pa.timeline.indexOf(QStringLiteral("snap"), snap1 + 1));
+    const int start2 =
+        static_cast<int>(pa.timeline.indexOf(QStringLiteral("ev:agent_start"), start1 + 1));
+    Check(snap2 >= 0 && start2 >= 0 && snap2 < start2, "iso.reopen_snapshot_before_live_turn");
+    Check(pa.snapshots.size() >= 2 && pa.snapshots[1].size() == 1,
+          "iso.reopen_snapshot_excludes_new_turn_rows");
+    Check(JsonlLines(SessionPath(rootA, idA)).size() == 2, "iso.A_jsonl_appended_after_reopen");
+    Check(pb.Count("agent_start") == 2, "iso.B_still_isolated_after_A_reopen");
+    Check(h.link.attach(idA, rootA) == a, "iso.attach_idempotent");
+    Check(h.link.attach(idB, rootB) == b, "iso.attach_idempotent_B");
+    Check(h.link.activeSessions() == 2, "iso.two_slots_after_reopen");
+
+    // requestFiles 按端点应答（各自 root；无串线）
+    a->requestFiles(QStringLiteral(""));
+    Check(WaitFor([&] { return pa.files >= 1; }, 5000), "iso.A_files_ready");
+    Check(pb.files == 0, "iso.B_no_files_for_A_query");
+
+    a->close();
+    b->close();
+    Check(WaitFor([&] { return h.link.activeSessions() == 0; }, 10000), "iso.all_closed");
+}
+
+// ⑰ attach 失败文案（评审 th_RHPJN1）：入口缺失时 attach 自身不发射（sheet 绑定
+// 未落定，同步发射会丢）；端点 requestSnapshot 时 link_error 恰一次到达，三态
+// failed=true，失败槽随后被 tick 回收（activeSessions 归零）。
+void ScenarioAttachFailureText() {
+    QTemporaryDir dir;
+    LinkHarness h;
+    ScopedEnv entry("STEER_THINKING_ENTRY");
+    entry.set(dir.path() + QStringLiteral("/missing-entry.js"));
+    ThinkingSession *a = h.link.attach(QString(), dir.path());
+    EndpointProbe pa(a);
+    Settle(100);
+    Check(pa.Count("link_error") == 0 && pa.snapshots.isEmpty(), "attachfail.attach_emits_nothing");
+    a->requestSnapshot();
+    Check(pa.Count("link_error") == 1, "attachfail.link_error_once");
+    Check(pa.snapshots.size() == 1 && pa.snapshots.front().isEmpty(), "attachfail.snapshot_once");
+    const bool textOk = std::ranges::any_of(pa.steps, [](const Step &st) {
+        return st.type == "link_error" && st.payload.contains("thinking entry not found");
+    });
+    Check(textOk, "attachfail.entry_not_found_text");
+    Check(std::ranges::any_of(pa.states,
+                              [](const QVariantMap &st) { return st.value("failed").toBool(); }),
+          "attachfail.state_failed");
+    Check(WaitFor([&] { return h.link.activeSessions() == 0; }, 10000), "attachfail.slot_swept");
+    // 恰一次：文案取走后再次请求快照不重发
+    a->requestSnapshot();
+    Check(pa.Count("link_error") == 1 && pa.snapshots.size() == 2,
+          "attachfail.link_error_once_only");
+}
+
+// ⑱ attach 不投递、requestSnapshot 同步投递（评审 th_98N35C）：滴灌在途时重 attach
+// 既有会话——attach 自身零发射、窗口内实时帧照常外发（无帧被弃、无快照后到把实时
+// 事件清掉）；requestSnapshot 同步给快照，之后实时帧续流直至 agent_end。
+void ScenarioAttachSnapshotOnRequest(const QString &entry) {
+    QTemporaryDir dir;
+    LinkHarness h;
+    qputenv("STEER_THINKING_ENTRY", entry.toUtf8());
+    ThinkingSession *a = h.link.attach(QString(), dir.path());
+    const QString idA = a->sessionId();
+    EndpointProbe pa(a);
+    a->requestSnapshot();
+    a->sendUser(QStringLiteral("drip"), QVariant());
+    Check(WaitFor([&] { return pa.Count("agent_start") == 1; }, 10000), "gate.turn_started");
+    const qsizetype mark = pa.timeline.size();
+    Check(h.link.attach(idA, dir.path()) == a, "gate.reattach_same_endpoint");
+    Settle(120);  // 若干拍 delta 在窗口内照常外发，无快照混入
+    Check(!pa.timeline.mid(mark).contains(QStringLiteral("snap")) && pa.Count("message_update") > 0,
+          "gate.reattach_emits_nothing_frames_flow");
+    const qsizetype before = pa.timeline.size();
+    a->requestSnapshot();
+    Check(pa.timeline.size() == before + 1 && pa.timeline.last() == QStringLiteral("snap"),
+          "gate.snapshot_sync_on_request");
+    Check(WaitFor([&] { return pa.Count("agent_end") == 1; }, 10000), "gate.live_frames_resume");
+    Check(JsonlLines(SessionPath(dir.path(), idA)).size() == 2, "gate.jsonl_two_rows");
+    a->close();
+    Check(WaitFor([&] { return h.link.activeSessions() == 0; }, 10000), "gate.closed");
+}
+
 // ⑤ HotReload drain（item 4）：在途会话先 drain（自然落定）再切入口代际；新会话
 // 首事件携新代际标记；旧会话事件不串代。强释分支：stubborn 入口永不落定 → 有界强释。
 void ScenarioHotReloadDrain(const QString &entryA, const QString &entryV2,
@@ -1352,10 +1562,11 @@ int main(int argc, char **argv) {
     const QString fenceJs = fixtureSrc + QStringLiteral("/fence.js");
     const QString v2Js = fixtureSrc + QStringLiteral("/v2.js");
     const QString stubbornJs = fixtureSrc + QStringLiteral("/stubborn.js");
+    const QString dripJs = fixtureSrc + QStringLiteral("/drip.js");
     const QString businessEntry = QLatin1String(STEER_THINKING_BUSINESS_ENTRY);
 
     Check(QFile::exists(echoJs) && QFile::exists(floodJs) && QFile::exists(fenceJs) &&
-              QFile::exists(v2Js) && QFile::exists(stubbornJs),
+              QFile::exists(v2Js) && QFile::exists(stubbornJs) && QFile::exists(dripJs),
           "fixtures_present");
     Check(QFile::exists(echoQbc), "fixture_qbc_compiled");
 
@@ -1387,6 +1598,9 @@ int main(int argc, char **argv) {
     // ⑤ HotReload drain（自然 + 强释）；⑥ 命令面对齐。
     ScenarioResync(floodJs);
     ScenarioMultiSessionRootFence(fenceJs);
+    ScenarioEndpointIsolation(fenceJs);
+    ScenarioAttachSnapshotOnRequest(dripJs);
+    ScenarioAttachFailureText();
     ScenarioHotReloadDrain(echoJs, v2Js, stubbornJs);
     ScenarioCommands(businessEntry);
 

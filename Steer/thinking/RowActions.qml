@@ -1,7 +1,8 @@
 // RowActions.qml —— 行级操作面：左起 icon 行（无文字、无 hover tooltip）。
 // 挂载：user/userQuoted（编辑、复制原始 Markdown、分叉）、assistant（复制回答、
-// 分叉、重试本轮、回卷文件）；无按钮形态零占位。复制/编辑/分叉/重试/回卷均经
-// ThinkingLink 运维面直调；宿主对 action() 仅作观测，不重复分发。
+// 分叉、重试本轮、回卷文件）；无按钮形态零占位。编辑/分叉/重试/回卷经 sheet 注入
+// 的会话端点（ThinkingSession）运维面直调——动作投回本行所属会话；宿主对 action()
+// 仅作观测，不重复分发。端点缺席（台架独跑）只发 action()。
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
@@ -12,6 +13,8 @@ Item {
 
     // BND-1 豁免：行快照 JSON 对象（TranscriptRowModel::makeRow 形状子集，冻结契约面）
     property var row: null
+    // 会话端点（sheet 注入；null = 仅发 action()）
+    property ThinkingSession session: null
 
     readonly property bool isUserRow: row !== null && (row.kind === "user" || row.kind === "userQuoted")
     readonly property bool isAssistantRow: row !== null && row.kind === "assistant"
@@ -45,7 +48,7 @@ Item {
         const text = root.editText.trim()
         if (text.length === 0) return
         const rowId = String(root.row.rowId ?? "")
-        if (typeof ThinkingLink !== "undefined") ThinkingLink.editUserRow(rowId, text)
+        if (root.session !== null) root.session.editUserRow(rowId, text)
         root.action("edit_user", { rowId: rowId, newText: text })
         root.editing = false
     }
@@ -61,18 +64,18 @@ Item {
 
     function requestRetry(): void {
         if (root.turnKey === "") return
-        if (typeof ThinkingLink !== "undefined") ThinkingLink.retryTurn(root.turnKey)
+        if (root.session !== null) root.session.retryTurn(root.turnKey)
         root.action("retry_turn", { turnId: root.turnKey })
     }
 
     function requestFork(fromRowId: string): void {
-        if (typeof ThinkingLink !== "undefined") ThinkingLink.forkFromRow(fromRowId)
+        if (root.session !== null) root.session.forkFromRow(fromRowId)
         root.action("fork_session", { fromRowId: fromRowId })
     }
 
     function confirmRewind(): void {
         if (root.turnKey === "") return
-        if (typeof ThinkingLink !== "undefined") ThinkingLink.rewindFiles(root.turnKey, null)
+        if (root.session !== null) root.session.rewindFiles(root.turnKey, null)
         root.action("rewind_files", { turnId: root.turnKey, paths: null })
     }
 

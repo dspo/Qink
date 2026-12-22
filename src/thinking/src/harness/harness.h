@@ -521,6 +521,12 @@ public:
     // 便利重载：按当前 entry_path（RunEntry 同源）启动交互式会话；未配置入口返回 nullptr。
     SessionHandle *StartEntry(const std::map<std::string, std::string> &config = {},
                               SessionOptions options = {});
+    // 单会话停机回收：从登记表摘除并销毁该句柄（专属 Worker Stop：关停 loop、join 常驻
+    // 线程、释放 QuickJS runtime——SpawnedProcess 等 JS 持有的宿主资源随 finalizer 回收），
+    // 其他会话不受影响。句柄不在登记表（已回收 / 已随 Engine 析构）时 no-op；调用后
+    // 调用方不得再引用该句柄。阻塞上限 = 该 worker 当前 JS 回合长度（ShutdownLoop 任务
+    // 在回合之间执行）。
+    void StopSession(SessionHandle *handle);
     // drain_timeout 缺省用 EngineOptions::drain_timeout。返回 false：新入口不可读（不改写
     // 当前版本），或 Worker 回收/重建失败（池随即不可用）。
     bool HotReload(const std::string &new_entry_path,

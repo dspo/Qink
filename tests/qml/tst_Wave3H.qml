@@ -277,6 +277,28 @@ Item {
         shellReporting: false
         autoOpen: false
     }
+    // fresh sheet 夹具（首次 begin() 的回归：每用例新建实例）
+    SheetHandle {
+        id: freshHandle
+        sheetId: "fresh"
+    }
+    SheetLifecycle {
+        id: freshLifecycle
+        sheetId: "fresh"
+    }
+    Component {
+        id: freshSheetComp
+
+        ThinkingSheet {
+            width: 400
+            height: 600
+            sheetId: "thinking:fresh-begin"
+            handle: freshHandle
+            lifecycle: freshLifecycle
+            shellReporting: false
+            autoOpen: false
+        }
+    }
 
     TestCase {
         name: "ThinkingSheetMockQueue"
@@ -284,6 +306,29 @@ Item {
         function init() {
             ThinkingPort.close()
             sheet.queueItems = []
+        }
+
+        function test_begin_attaches_mock_endpoint() {
+            // sheet 的会话端点经 ThinkingPort.attach 取得：mock 返回单例自身（sheet
+            // 子件全经该端点收发，不再直连单例）
+            sheet.begin()
+            compare(sheet.session, ThinkingPort)
+            compare(sheet.mockSession, true)
+            ThinkingPort.close()
+        }
+
+        function test_fresh_begin_receives_mock_busy_and_usage() {
+            // fresh sheet 首次 begin()：mock 时间线延后一轮事件循环起播，root.session
+            // 赋值后 Connections.target 已重估——首帧 busy=true 与 context_usage 不得
+            // 丢失（同步 open 会在绑定落定前发射，台架活态条 / 用量全丢）
+            const fresh = freshSheetComp.createObject(root)
+            verify(fresh !== null)
+            fresh.begin()
+            tryCompare(fresh, "busy", true, 3000)
+            compare(fresh.hasContextUsage, true)
+            compare(fresh.contextWindowTokens, 200000)
+            ThinkingPort.close()
+            fresh.destroy()
         }
 
         function test_mock_queue_ops_quotes_and_move_back() {

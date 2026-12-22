@@ -35,6 +35,10 @@ Item {
     // null = 本分支无该文件（守卫：delegate 内 Loader 不实例化，零报错）；文件落地
     // 后 ThinkingSheet 注入即激活，行 delegate 不感知具体动作集。
     property Component rowActionsComp: null
+    // ---- 会话端点（sheet 注入）----
+    // ToolCard 审批决策 / LoginCard 登录动作投回本 sheet 的会话；null（台架独跑）时
+    // 这些动作只发信号不落后端。
+    property ThinkingSession session: null
 
     // ---- 左侧 user message rail 快照（C++ 行模型归约：user 行 + 其后首条
     // assistant 文本 + streaming 标志）----
@@ -76,6 +80,20 @@ Item {
     function reduce(ev) {
         TranscriptStore.reduce(rowsModel, ev)
         _refreshRail()
+    }
+
+    // 登录卡动作 → 本 sheet 的会话端点（端点缺席 = 台架独跑，不落后端）
+    function loginSelect(provider) {
+        if (root.session !== null) root.session.loginSelect(provider)
+    }
+    function loginApiKey(provider, key) {
+        if (root.session !== null) root.session.loginApiKey(provider, key)
+    }
+    function loginCancel() {
+        if (root.session !== null) root.session.loginCancel()
+    }
+    function copyCode(code) {
+        if (root.session !== null) root.session.copyToClipboard(code)
     }
 
     function clearAll() {
@@ -978,6 +996,7 @@ Item {
                         pendingApproval: toolGate.pendingApproval
                         approvalId: toolGate.approvalId
                         approvalMode: toolGate.approvalMode
+                        session: root.session
                     }
 
                     // todo 泳道：整表清单渲染（latest-wins 全量覆盖由归约器完成）
@@ -1059,8 +1078,8 @@ Item {
                 roleValue: "login"
 
                 // 登录卡（OpenCode device flow）：行字段以 typed required 角色直传
-                // LoginCard（避免新增 property var 行快照）；动作接 ThinkingPort
-                // （mock/real 统一表面）；行高内容驱动 + 行距补偿。
+                // LoginCard（避免新增 property var 行快照）；动作接会话端点
+                // （mock/real 统一表面；端点缺席只发信号）；行高内容驱动 + 行距补偿。
                 Item {
                     id: loginGate
                     required property int index
@@ -1104,11 +1123,11 @@ Item {
                         loginEmail: loginGate.loginEmail
                         loginOrgName: loginGate.loginOrgName
                         loginError: loginGate.loginError
-                        onProviderSelect: (provider) => ThinkingPort.loginSelect(provider)
+                        onProviderSelect: (provider) => root.loginSelect(provider)
                         onApiKeySubmitted: (provider, key) =>
-                            ThinkingPort.loginApiKey(provider, key)
-                        onCancelRequested: () => ThinkingPort.loginCancel()
-                        onCodeCopyRequested: (code) => ThinkingPort.copyToClipboard(code)
+                            root.loginApiKey(provider, key)
+                        onCancelRequested: () => root.loginCancel()
+                        onCodeCopyRequested: (code) => root.copyCode(code)
                     }
                 }
             }

@@ -24,6 +24,8 @@ Rectangle {
     required property string approvalMode
 
     property bool hovered: false
+    // 会话端点（TranscriptView 注入；审批决策投回本行所属会话；null = 仅 UI 态）
+    property ThinkingSession session: null
 
     readonly property color statusColor: pendingApproval ? Theme.warn
         : toolStatus === "failed" ? Theme.destructive
@@ -61,9 +63,10 @@ Rectangle {
         // qmllint enable missing-property
     }
 
-    // 决策回流：冻结契约方法面（mock 期 no-op；real 模式委派 ThinkingLink PostCommand）
+    // 决策回流：会话端点 approve（mock 端点 no-op；real 模式 PostCommand approve）
     function decide(decision) {
-        ThinkingPort.approve(root.approvalId, decision)
+        if (root.session !== null)
+            root.session.approve(root.approvalId, decision)
     }
 
     implicitWidth: 400

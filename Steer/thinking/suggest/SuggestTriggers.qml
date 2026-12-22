@@ -4,7 +4,8 @@ import Steer
 
 // SuggestTriggers — suggest 触发注册表与数据源装配（`/` 命令 · `@` 文件 · `#` 预留）。
 //
-// 源接真后端（ThinkingPort 冻结契约）：
+// 源接会话端点（sheet 注入的 ThinkingSession；契约见 ThinkingSession.h）——应答只收
+// 本会话的 commandsReady / filesReady，多 sheet 常驻不串线：
 //   `/` 源 = requestCommands → commandsReady：real 模式合并「本地五条（宿主语义）
 //          + 会话广告命令」按名去重（本地优先）后走同一模糊排序；参数领地真源
 //          无参数表，诚实返回空（弹层闭，不翻旧列表）。
@@ -17,6 +18,10 @@ import Steer
 // widget 侧单源形状分支/代际防闪空/高度帽语义见 SuggestWidget.qml 头注。
 QtObject {
     id: root
+
+    // 会话端点（Composer 注入；台架独跑 Composer 时为 null → 全部走 mock 源）
+    property ThinkingSession session: null
+    readonly property bool mockMode: session === null || session.mockMode
 
     /** Composer 直接绑定 SuggestWidget.triggers 的注册表 */
     readonly property var triggers: [
@@ -40,14 +45,14 @@ QtObject {
         property string pendingQuery: ""
 
         function query(q, cb) {
-            if (ThinkingPort.mockMode) {
+            if (root.mockMode) {
                 const list = q.indexOf(" ") >= 0 ? (SuggestSources.argumentItems(q) || []) : SuggestSources.commandItems(q)
                 cb(list)
                 return
             }
             pendingQuery = q
             pendingCb = cb
-            ThinkingPort.requestCommands()
+            root.session.requestCommands()
         }
 
         // real 命令领地表：本地五条在前 + 会话广告补入，按名去重（本地优先，
@@ -96,11 +101,11 @@ QtObject {
         property Timer debounce: Timer {
             interval: 200
             onTriggered: {
-                if (ThinkingPort.mockMode) {
+                if (root.mockMode) {
                     if (root.fileSource.pendingCb !== null)
                         root.fileSource.pendingCb(SuggestSources.fileItems(root.fileSource.pendingQuery, 200))
                 } else {
-                    ThinkingPort.requestFiles(root.fileSource.pendingQuery)
+                    root.session.requestFiles(root.fileSource.pendingQuery)
                 }
             }
         }
@@ -128,10 +133,11 @@ QtObject {
         }
     }
 
-    // —— ThinkingPort 应答路由（冻结契约五信号中的两支）——
-    // QtObject 无子对象属性，按 ThinkingPort.linkForward 同款以 property 持有（兼防 GC）
+    // —— 会话端点应答路由（冻结契约五信号中的两支）——
+    // QtObject 无子对象属性，以 property 持有（兼防 GC）；target 为 null（台架独跑）
+    // 时静默不连
     property Connections portLink: Connections {
-        target: ThinkingPort
+        target: root.session
         function onCommandsReady(list) { root.commandSource.onCommandsReady(list) }
         function onFilesReady(query, list) { root.fileSource.onFilesReady(query, list) }
     }

@@ -58,7 +58,7 @@ QObject *ThinkingPort::create(QQmlEngine *qmlEngine, QJSEngine *jsEngine) {
     return steer::boundary::qt::createQt<ThinkingPort>();
 }
 
-ThinkingPort::ThinkingPort(QObject *parent) : QObject(parent) {
+ThinkingPort::ThinkingPort(QObject *parent) : ThinkingSession(parent) {
     m_pump = steer::boundary::qt::createQt<QTimer>(this);
     m_pump->setInterval(16);
     connect(m_pump, &QTimer::timeout, this, &ThinkingPort::pumpTick);
@@ -93,6 +93,36 @@ ThinkingPort::ThinkingPort(QObject *parent) : QObject(parent) {
 bool ThinkingPort::mockMode() const { return m_mockMode; }
 
 QString ThinkingPort::sessionId() const { return m_session; }
+
+QString ThinkingPort::approvalMode() const { return m_approvalMode; }
+QString ThinkingPort::accessMode() const { return m_accessMode; }
+QString ThinkingPort::effort() const { return m_effort; }
+
+// 三档运维真源在 mock 会话上是本地镜像（只校验档位、同值不动）：Composer 徽标 /
+// 选择钮经端点属性回读即时联动；real 模式 sheet 经 ThinkingLink 端点读真源。
+void ThinkingPort::setAccessMode(const QString &mode) {
+    if (!m_mockMode) {
+        invokeLinkOne("setAccessMode", mode);
+        return;
+    }
+    if ((mode != QLatin1String("full") && mode != QLatin1String("sandbox")) || mode == m_accessMode)
+        return;
+    m_accessMode = mode;
+    emit accessModeChanged();
+}
+
+void ThinkingPort::setEffort(const QString &level) {
+    if (!m_mockMode) {
+        invokeLinkOne("setEffort", level);
+        return;
+    }
+    static const QStringList kLevels = {QStringLiteral("off"), QStringLiteral("low"),
+                                        QStringLiteral("medium"), QStringLiteral("high"),
+                                        QStringLiteral("max")};
+    if (!kLevels.contains(level) || level == m_effort) return;
+    m_effort = level;
+    emit effortChanged();
+}
 
 void ThinkingPort::setMockMode(bool mode) {
     if (m_mockMode == mode) return;
@@ -161,6 +191,30 @@ void ThinkingPort::onLinkCommandsReady(const QVariantList &list) {
 }
 void ThinkingPort::onLinkFilesReady(const QString &query, const QVariantList &list) {
     if (!m_mockMode) emit filesReady(query, list);
+}
+
+// sheet 接线入口：mock 返回自身（单会话语境）；real 委派 ThinkingLink.attach 拿该
+// 会话的专属端点（按名调用而非直接链接：thinking_port_test 不链 ThinkingLink）。
+ThinkingSession *ThinkingPort::attach(const QString &sessionId, const QString &workspaceRoot) {
+    if (m_mockMode) {
+        // mock 时间线起播延后一轮事件循环：sheet 在 begin() 里赋值 root.session 后
+        // Connections.target 才重估（Qt6 惰性求值），同步 open 的 busy=true /
+        // context_usage 会在绑定落定前丢失。close() 推进代际，起播前已关则不起播。
+        const quint64 gen = ++m_attachGen;
+        QMetaObject::invokeMethod(
+            this,
+            [this, gen, sessionId, workspaceRoot] {
+                if (gen == m_attachGen) open(sessionId, workspaceRoot);
+            },
+            Qt::QueuedConnection);
+        return this;
+    }
+    QObject *link = linkObject();
+    if (!link) return nullptr;
+    ThinkingSession *endpoint = nullptr;
+    QMetaObject::invokeMethod(link, "attach", Q_RETURN_ARG(ThinkingSession *, endpoint),
+                              Q_ARG(QString, sessionId), Q_ARG(QString, workspaceRoot));
+    return endpoint;
 }
 
 void ThinkingPort::open(const QString &sessionId, const QString &workspaceRoot) {
@@ -339,6 +393,7 @@ void ThinkingPort::close() {
         invokeLinkNoArg("close");
         return;
     }
+    ++m_attachGen;  // 未起播的 attach 作废
     stopPump();
     m_snapTimer->stop();
     m_loginTimer->stop();
@@ -359,6 +414,94 @@ void ThinkingPort::forceClose() {
         return;
     }
     close();
+}
+
+void ThinkingPort::setApprovalMode(const QString &mode) {
+    if (!m_mockMode) {
+        invokeLinkOne("setApprovalMode", mode);
+        return;
+    }
+    if ((mode != QLatin1String("ask") && mode != QLatin1String("sandbox")) ||
+        mode == m_approvalMode)
+        return;
+    m_approvalMode = mode;
+    emit approvalModeChanged();
+}
+
+// ---- real 模式委派遗留目标的运维面（mock 期无语义：队列/行级动作由 sheet 本地镜像）----
+
+void ThinkingPort::sendWithMode(const QString &text, const QString &mode, const QVariant &quotes) {
+    if (!m_mockMode) {
+        if (QObject *link = linkObject())
+            QMetaObject::invokeMethod(link, "sendWithMode", Q_ARG(QString, text),
+                                      Q_ARG(QString, mode), Q_ARG(QVariant, quotes));
+        return;
+    }
+    // mock 分解（契约面语义）：steer → steer；queue → followUp；interrupt = abort +
+    // sendUser（mock 时间线按新 turn 应答）。sheet 的 queue 面板镜像由 sheet 自持。
+    if (text.trimmed() == QLatin1String("/login")) {
+        requestLogin();
+        return;
+    }
+    if (mode == QLatin1String("steer")) {
+        steer(text);
+    } else if (mode == QLatin1String("interrupt")) {
+        abort(QStringLiteral("interrupt"));
+        sendUser(text, quotes);
+    } else {
+        followUp(text);
+    }
+}
+
+void ThinkingPort::notifyShown(bool shown) {
+    if (!m_mockMode && linkObject())
+        QMetaObject::invokeMethod(linkObject(), "notifyShown", Q_ARG(bool, shown));
+}
+
+void ThinkingPort::requestQueue() {
+    if (!m_mockMode) invokeLinkNoArg("requestQueue");
+}
+
+void ThinkingPort::queueRemove(const QString &id) {
+    if (!m_mockMode) invokeLinkOne("queueRemove", id);
+}
+
+void ThinkingPort::queueSetMode(const QString &id, const QString &mode) {
+    if (!m_mockMode) invokeLink("queueSetMode", id, mode);
+}
+
+void ThinkingPort::queueReorder(const QString &id, const QString &beforeId) {
+    if (!m_mockMode) invokeLink("queueReorder", id, beforeId);
+}
+
+void ThinkingPort::queueClear() {
+    if (!m_mockMode) invokeLinkNoArg("queueClear");
+}
+
+void ThinkingPort::queueSendNow(const QString &id) {
+    if (!m_mockMode) invokeLinkOne("queueSendNow", id);
+}
+
+void ThinkingPort::editUserRow(const QString &rowId, const QString &newText) {
+    if (!m_mockMode) invokeLink("editUserRow", rowId, newText);
+}
+
+void ThinkingPort::retryTurn(const QString &turnId) {
+    if (!m_mockMode) invokeLinkOne("retryTurn", turnId);
+}
+
+void ThinkingPort::forkFromRow(const QString &fromRowId) {
+    if (!m_mockMode) invokeLinkOne("forkFromRow", fromRowId);
+}
+
+void ThinkingPort::rewindFiles(const QString &turnId, const QVariant &paths) {
+    if (m_mockMode || !linkObject()) return;
+    QMetaObject::invokeMethod(linkObject(), "rewindFiles", Q_ARG(QString, turnId),
+                              Q_ARG(QVariant, paths));
+}
+
+void ThinkingPort::setModel(const QString &provider, const QString &modelId) {
+    if (!m_mockMode) invokeLink("setModel", provider, modelId);
 }
 
 void ThinkingPort::requestModelsFor(const QString &source) {

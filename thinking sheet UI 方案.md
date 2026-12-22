@@ -182,6 +182,7 @@ pi-app 实测行为基线（CM6 @codemirror/autocomplete）：
 - 信号：`event(type: string, payload: var)`（Pi 事件词汇 JSON，§0 表）；`snapshotReady(sessionId: string, entries: var)`（JSONL 回放快照，blockId 确定性重建）；`stateChanged(busy: bool, unread: bool, failed: bool)`；`commandsReady(list: var)`（suggest `/` 源：{name, detail, args?}）；`filesReady(query: string, list: var)`（suggest `@` 源：{path, kind}）。
 - 方法：`open(sessionId, workspaceRoot)`（null=新会话）；`sendUser(text, quotes)`（quotes schema 见 UI 篇 §10）；`steer(text)`；`followUp(text)`；`abort(reason)`；`approve(id, decision)`（P3a 前 no-op + 自动放行徽标）；`requestCommands()`；`requestFiles(query)`；`close()`。
 - 语义：event 经 40ms 合帧（接线篇 §7）；断档 UI 走 `open` 重取 snapshot resync；mock 实现须覆盖 lab 四场景（tour/stream/stress/long）事件时间线。
+- **修订（会话串台修复）**：单例信号无会话归属、命令投给「最后 open 的会话」，与 SheetHost 多 sheet 常驻（跨容器 / 分屏）冲突——别的会话的事件会广播进本 sheet 的转录、在非活跃 sheet 输入会落到别的会话。接线面改为**每会话端点** `ThinkingSession`（C++ 契约类，`src/backend/ThinkingSession.h`）：sheet 经 `ThinkingPort.attach(sessionId, workspaceRoot)` 取得端点并注入子件（Composer / TranscriptView / RowActions / ToolCard / SuggestTriggers），端点的信号恒属本会话、方法恒投递本会话（`close` / `forceClose` 只回收本会话）。上文五信号 + 方法面逐字保留在端点上；单例 `ThinkingPort` 退化为端点工厂（mock 返回自身）+ 遗留面（绑定最近一次 attach 的会话，仅供自检 / 契约测试 / 台架观测）。
 
 - 稳定块 ID 与锚点 schema（§2/§4）→ 接线篇回放快照须保留 blockId 映射（JSONL entries → 块 seq 重建规则：按消息内块序确定性重建）。
 - quote payload 随 `user_message` 注入格式：`{cmd:"user_message", text, quotes:[{text, comment, source{rowId, blockId, start, end}, anchors?}]}` → business 侧以引用块形式进 prompt（格式对齐 conversation_quote 语义）。
