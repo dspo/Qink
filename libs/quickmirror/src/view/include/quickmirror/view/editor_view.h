@@ -75,8 +75,10 @@
 #include <QTextLayout>
 #include <QTimer>
 #include <QVariantList>
+#include <QVariantMap>
 #include <QtQmlIntegration/qqmlintegration.h>
 
+#include <algorithm>
 #include <functional>
 #include <optional>
 #include <utility>
@@ -317,7 +319,7 @@ public:
     // 按 source id 管理：只替换该 source 对应的类别（其他 source 保持）；
     // 绘制由视图统一完成，与语法高亮/搜索/选区/折叠共存。装饰不进入
     // EditorState/undo 历史；消费方负责在文档/事件变化时更新。
-    void setMarkDecorations(const QString& source, std::vector<MarkDecoration> marks);
+    void setMarkDecorations(const QString& source, const std::vector<MarkDecoration>& marks);
     void setLineDecorations(const QString& source, std::vector<LineDecoration> lines);
     void setGutterDecorations(const QString& source, std::vector<GutterDecoration> marks);
     // inlay hint 注入布局文本（影响换行/命中/光标几何）；widget 作为只读
@@ -354,6 +356,8 @@ public:
     Q_INVOKABLE QString cancelLinkedEdit();
     // 测试/调试探针：当前视口内实际绘制的装饰矩形（与场景几何同源）。
     Q_INVOKABLE QVariantList debugDecorationRects() const;
+    // 测试/调试探针：内部缓存与渲染结构计数（不改变现有 debug API 语义）。
+    Q_INVOKABLE QVariantMap debugCacheStats() const;
 
     // ---- 键位处理器扩展点（QM-004）----
     // 在一切内置键位处理之前调用；返回 true 表示事件已消费（内置行为跳过），
@@ -524,14 +528,23 @@ private:
     void notifySearchStateChanged(int oldMatchCount, int oldCurrentMatch);
 
     // 每文档行布局的 FormatRange 合并 + 应用（语法前景色在前、搜索背景次之、
-    // 括号配对背景最后）。
+    // 括号配对背景最后）。formatsForLine 为纯合并；cachedFormatsForLine 按行缓存
+    // （签名覆盖全局格式代与语法缓存代，行级依赖通过定向失效维护）；
+    // applyLineFormats 仅当该行缓存失效/签名变化且输出与布局不同才 setFormats。
     [[nodiscard]] QList<QTextLayout::FormatRange> formatsForLine(int docLine) const;
+    [[nodiscard]] const QList<QTextLayout::FormatRange>& cachedFormatsForLine(int docLine) const;
     void applyLineFormats(QTextLayout* layout, int docLine) const;
+    [[nodiscard]] quint64 currentFormatSignature() const;
+    void invalidateAllFormats();
+    [[nodiscard]] bool invalidateFormatsForLine(int docLine);
+    void invalidateFormatsForLines(const std::vector<int>& lines);
+    [[nodiscard]] std::vector<int> cachedLinesWithForegroundMarks() const;
 
     // ---- 括号匹配与自动闭合（M2/S4，设计稿 §7）----
     // 按主光标位置重算配对：语法落后（待解析事务非空）、组合输入或非空选区
-    // 时清空（与语法高亮暂停一致）；光标/选区/文档变化后调用。
-    void recomputeBracketMatch();
+    // 时清空（与语法高亮暂停一致）；光标/选区/文档变化后调用。配对变化时失效
+    // 受影响行的格式缓存（docChanged 时旧坐标不可靠，保守失效全部格式缓存）。
+    void recomputeBracketMatch(bool docChanged = false);
     // 可打印字符自动闭合拦截；返回 true 表示事件已消费（否则走通用插入）。
     // 规则：([{ 补对；引号成对/右侧同种引号跳过；有选区时包裹；) ] } 右侧
     // 恰为同种闭合符时只右移。不做语言感知（字符串/注释内也会触发，已知
@@ -556,7 +569,122 @@ private:
     // 查询前都会调用（开销与视口成正比，与文档总行数无关）。
     void ensureVisibleMeasured() const;
 
+    // ---- 行渲染缓存（QTextLayout + 每行 FormatRange 缓存）----
+    struct LineRenderCache
+    {
+        QTextLayout* layout = nullptr;
+        QList<QTextLayout::FormatRange> formats;
+        quint64 formatSignature = 0;
+        bool hasFormats = false;
+    };
+
+    // 排序后的 marks 视图：单 source 时直接读 source vector（零拷贝），
+    // 多 source 时读合并后的指针数组（保留 source 优先级 + 稳定排序顺序）。
+    struct MarkListView
+    {
+        const std::vector<const MarkDecoration*>* pointers = nullptr;
+        const std::vector<MarkDecoration>* direct = nullptr;
+
+        [[nodiscard]] int size() const
+        {
+            if (direct != nullptr) {
+                return static_cast<int>(direct->size());
+            }
+            return pointers != nullptr ? static_cast<int>(pointers->size()) : 0;
+        }
+
+        [[nodiscard]] const MarkDecoration* at(int index) const
+        {
+            if (direct != nullptr) {
+                return &(*direct)[static_cast<std::size_t>(index)];
+            }
+            return (*pointers)[static_cast<std::size_t>(index)];
+        }
+    };
+
+    // marks 行索引：marks 按 (from,to) 排序后，块内记录最大 to，
+    // 块级线段树支持 O(log B + 命中块) 顺序遍历与查询区间相交的 marks。
+    // 超大跨行 mark 只占一个条目，不做逐行复制。
+    struct MarkLineIndex
+    {
+        static constexpr int kBlockSize = 64;
+        std::vector<int> blockMaxTo;
+        int treeBase = 1;
+        std::vector<int> tree;
+        bool hasInverted = false;
+
+        void build(const std::vector<const MarkDecoration*>& marks);
+        // 已排序 marks 可在填充/检测阶段同步得到每块最大 to：直接构建线段树，
+        // 避免二次全表扫描。
+        void buildTreeFromBlockMax(std::vector<int> blockMax, bool inverted);
+        [[nodiscard]] int findFirstBlockAtLeast(int startBlock, int endBlock,
+                                                int minValue) const;
+
+        template <typename Fn>
+        void forEachIntersecting(const MarkListView& marks, int rangeFrom, int rangeTo,
+                                 bool inclusiveBounds, Fn&& fn) const
+        {
+            if (rangeTo < rangeFrom) {
+                return;
+            }
+            const int count = marks.size();
+            if (count <= 0) {
+                return;
+            }
+            if (hasInverted) {
+                for (int i = 0; i < count; ++i) {
+                    const MarkDecoration& mark = *marks.at(i);
+                    const int lo = std::min(mark.from, mark.to);
+                    const int hi = std::max(mark.from, mark.to);
+                    const bool hit = inclusiveBounds ? (lo <= rangeTo && hi >= rangeFrom)
+                                                     : (lo < rangeTo && hi > rangeFrom);
+                    if (hit) {
+                        fn(mark);
+                    }
+                }
+                return;
+            }
+            int lo = 0;
+            int hi = count;
+            while (lo < hi) {
+                const int mid = lo + (hi - lo) / 2;
+                const int from = marks.at(mid)->from;
+                const bool before = inclusiveBounds ? (from <= rangeTo) : (from < rangeTo);
+                if (before) {
+                    lo = mid + 1;
+                } else {
+                    hi = mid;
+                }
+            }
+            const int limit = lo;
+            if (limit <= 0) {
+                return;
+            }
+            const int lastBlock = (limit - 1) / kBlockSize;
+            const int minValue = inclusiveBounds ? rangeFrom : rangeFrom + 1;
+            int block = findFirstBlockAtLeast(0, lastBlock + 1, minValue);
+            while (block >= 0) {
+                const int begin = block * kBlockSize;
+                const int end = std::min(begin + kBlockSize, limit);
+                for (int i = begin; i < end; ++i) {
+                    const MarkDecoration& mark = *marks.at(i);
+                    const bool hit = inclusiveBounds
+                                         ? (mark.from <= rangeTo && mark.to >= rangeFrom)
+                                         : (mark.from < rangeTo && mark.to > rangeFrom);
+                    if (hit) {
+                        fn(mark);
+                    }
+                }
+                if (block >= lastBlock) {
+                    break;
+                }
+                block = findFirstBlockAtLeast(block + 1, lastBlock + 1, minValue);
+            }
+        }
+    };
     void invalidateLayouts();
+    void invalidateLineCache(int docLine);
+    void remapLineCachesForTransaction(const Transaction& tr);
     [[nodiscard]] QTextLayout* layoutForLine(int docLine) const;
     [[nodiscard]] PositionInfo positionInfo(int pos) const;
     [[nodiscard]] QRectF rectForPosition(int pos) const;
@@ -567,8 +695,15 @@ private:
     // 装饰：合并缓存 + 视口几何生成（updatePaintNode 与 debug 探针共用）。
     void rebuildDecorationCache();
     [[nodiscard]] std::vector<ColoredRect> collectDecorationRects() const;
-    void appendMarkRects(const MarkDecoration& mark, std::vector<ColoredRect>& out) const;
-    void refreshDecorationMetrics();
+    void appendMarkRects(const MarkDecoration& mark, std::vector<ColoredRect>& out,
+                         int visibleFirstDocLine, int visibleLastDocLine) const;
+    // 仅失效 affectedDocLines 的行布局/格式/DisplayMap 测量；传入当前文档行号。
+    void refreshDecorationMetrics(const std::vector<int>& affectedDocLines);
+    [[nodiscard]] std::vector<int> decorationLinesForInlays(
+        const std::vector<InlayDecoration>& inlays) const;
+    [[nodiscard]] std::vector<int> decorationLinesForWidgets(
+        const std::vector<WidgetDecoration>& widgets) const;
+    void invalidateDecorationFormatLinesTouchingMarks();
 
     // ---- inlay / widget（QM-005）----
     struct InlayPlacement
@@ -602,8 +737,8 @@ private:
     [[nodiscard]] std::vector<DecorationHit> collectDecorationHits() const;
     [[nodiscard]] bool tryHandleDecorationClick(const QPointF& point);
 
-    // 统一事务采纳：DisplayMap 增量应用（docChanged 时）→ 失效布局 →
-    // m_state = tr.state() → 测量/光标可见 → 信号 → update()。
+    // 统一事务采纳：DisplayMap 增量应用（docChanged 时）→ 按 ChangeSet 行编辑
+    // 增量失效/重映射行缓存 → m_state = tr.state() → 测量/光标可见 → 信号 → update()。
     // emitTextSignal=false 用于 preedit 暂态事务（对外 text() 不变，不发布）。
     // emitChangesSignal=false 用于 applyChanges（外部应用不回显）。
     void adoptTransaction(const Transaction& tr, bool emitTextSignal = true,
@@ -676,10 +811,36 @@ private:
 
     // DisplayMap 的测量会写回缓存，故在 const 查询里以 mutable 持有。
     mutable DisplayMap m_displayMap;
-    // 布局缓存（GUI 线程对象，裸指针自持；失效/析构时 qDeleteAll）。
-    mutable QHash<int, QTextLayout*> m_layouts;
+    // 行渲染缓存：QTextLayout（GUI 线程对象，裸指针自持）+ 每行格式缓存。
+    mutable QHash<int, LineRenderCache> m_lineCaches;
+    // 可复用的测量用 QTextLayout（measureWrapCount 不再每次新建布局）。
+    mutable QTextLayout m_measureLayout;
     // 行号布局缓存（键为行号文本；与正文同字体）。
     mutable QHash<QString, QTextLayout*> m_gutterLayouts;
+
+    // 格式缓存签名：m_formatEpoch 覆盖全局格式依赖（主题/搜索/预编辑/字号宽度/
+    // 前景 mark 等）；m_syntaxFormatEpoch/m_syntaxVersion 仅在语法开启时进入签名。
+    quint64 m_formatEpoch = 1;
+    mutable quint64 m_syntaxFormatEpoch = 0;
+
+    // 渲染脏标记：文本节点（内容/布局/格式/选区/可见范围/gutter/widget 文本）、
+    // 装饰几何、背景。无相关变化时 updatePaintNode 不清空重建文本节点。
+    enum PaintDirty : quint32
+    {
+        kPaintText = 1u << 0,
+        kPaintDecoration = 1u << 1,
+        kPaintBackground = 1u << 2,
+    };
+    mutable quint32 m_paintDirty = kPaintText | kPaintDecoration | kPaintBackground;
+    QRectF m_paintedCursorRect;
+    bool m_paintedCursorValid = false;
+
+    // 调试/结构测试计数（仅在缓存未命中/真实重建路径递增）。
+    mutable quint64 m_debugTextNodeRebuilds = 0;
+    mutable quint64 m_debugDecorationRebuilds = 0;
+    mutable quint64 m_debugLayoutCreations = 0;
+    mutable quint64 m_debugFormatComputations = 0;
+    mutable quint64 m_debugFormatSetCalls = 0;
 
     // 场景图节点（OwnedByParent；invalidateSceneGraph 时置空交由场景图析构）。
     QSGTextNode* m_textNode = nullptr;
@@ -692,7 +853,12 @@ private:
 
     // 装饰：按 source 存储 + 合并缓存（每次 set/clear 重建缓存）。
     QHash<QString, DecorationSet> m_decorations;
-    std::vector<MarkDecoration> m_cachedMarks;
+    // 多 source 时合并缓存只保存指向 m_decorations 内各 source marks 的指针
+    //（重建时按 source 优先级 + 稳定排序建立索引）；单 source 走零拷贝直读视图。
+    std::vector<const MarkDecoration*> m_cachedMarks;
+    MarkListView m_markView;
+    MarkLineIndex m_markIndex;
+    bool m_hasForegroundMarks = false;
     QHash<int, QColor> m_cachedLineBackgrounds;
     QHash<int, QVector<GutterDecoration>> m_cachedGutterMarks;
     std::vector<InlayDecoration> m_cachedInlays;

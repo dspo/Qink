@@ -38,6 +38,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
+#include <limits>
+#include <type_traits>
 #include <utility>
 
 namespace quickmirror::view {
@@ -134,6 +137,64 @@ void configureLayout(QTextLayout& layout, qreal width)
     layout.endLayout();
 }
 
+// 行级编辑区间：与 DisplayMap::applyTransaction 同口径（旧/新行号闭区间，
+// 相邻或重叠的旧区间合并），用于增量失效与重映射 EditorView 的行渲染缓存。
+struct LineEditRange
+{
+    int oldFirst = 0;
+    int oldLast = 0;
+    int newFirst = 0;
+    int newLast = 0;
+};
+
+[[nodiscard]] std::vector<LineEditRange> lineEditsForTransaction(const Transaction& tr)
+{
+    const Text& oldDoc = tr.startState().doc();
+    const Text& newDoc = tr.state().doc();
+    std::vector<LineEditRange> edits;
+    tr.changes().iterChangedRanges([&](int fromA, int toA, int fromB, int toB) {
+        LineEditRange edit;
+        edit.oldFirst = oldDoc.lineAt(fromA).number - 1;
+        edit.oldLast = oldDoc.lineAt(toA).number - 1;
+        edit.newFirst = newDoc.lineAt(fromB).number - 1;
+        edit.newLast = newDoc.lineAt(toB).number - 1;
+        if (!edits.empty() && edit.oldFirst <= edits.back().oldLast + 1) {
+            edits.back().oldLast = std::max(edits.back().oldLast, edit.oldLast);
+            edits.back().newLast = std::max(edits.back().newLast, edit.newLast);
+        } else {
+            edits.push_back(edit);
+        }
+    });
+    return edits;
+}
+
+[[nodiscard]] int findFirstBlockRec(const std::vector<int>& tree, int node, int left, int right,
+                                    int queryLeft, int queryRight, int minValue)
+{
+    if (right <= queryLeft || queryRight <= left || tree[static_cast<std::size_t>(node)] < minValue) {
+        return -1;
+    }
+    if (right - left == 1) {
+        return left;
+    }
+    const int mid = left + (right - left) / 2;
+    const int found = findFirstBlockRec(tree, node * 2, left, mid, queryLeft, queryRight, minValue);
+    if (found >= 0) {
+        return found;
+    }
+    return findFirstBlockRec(tree, node * 2 + 1, mid, right, queryLeft, queryRight, minValue);
+}
+
+[[nodiscard]] bool marksContainForeground(const std::vector<MarkDecoration>& marks)
+{
+    for (const MarkDecoration& mark : marks) {
+        if (mark.style == MarkStyle::Foreground) {
+            return true;
+        }
+    }
+    return false;
+}
+
 } // namespace
 
 EditorView::EditorView(QQuickItem* parent)
@@ -157,6 +218,7 @@ EditorView::EditorView(QQuickItem* parent)
     installEditorViewAccessibleFactory();
     m_font = QFontDatabase::systemFont(QFontDatabase::FixedFont);
     m_font.setPixelSize(14);
+    m_measureLayout.setFont(m_font);
     m_appliedContentWidth = contentWidth();
     m_displayMap.setWidth(m_appliedContentWidth);
     m_displayMap.setIndexedMeasure(
@@ -179,7 +241,9 @@ EditorView::~EditorView()
     if (m_sharedState != nullptr) {
         m_sharedState->detach(this);
     }
-    qDeleteAll(m_layouts);
+    for (LineRenderCache& cache : m_lineCaches) {
+        delete cache.layout;
+    }
     qDeleteAll(m_gutterLayouts);
 }
 
@@ -197,9 +261,11 @@ qreal EditorView::contentHeightRaw() const
 
 int EditorView::measureWrapCount(const QString& line) const
 {
-    QTextLayout layout(line, m_font);
-    configureLayout(layout, contentWidth());
-    return std::max(1, layout.lineCount());
+    // 复用同一测量 QTextLayout 对象（字体/宽度由外部失效与 configureLayout
+    // 统一驱动），避免每次 DisplayMap 测量都新建布局的分配开销。
+    m_measureLayout.setText(line);
+    configureLayout(m_measureLayout, contentWidth());
+    return std::max(1, m_measureLayout.lineCount());
 }
 
 int EditorView::measureWrapCountForLine(int docLine) const
@@ -243,10 +309,13 @@ EditorView::LineDisplay EditorView::lineDisplay(int docLine) const
         const InlayDecoration* decoration = nullptr;
     };
     QVector<Pending> pending;
-    for (const InlayDecoration& inlay : m_cachedInlays) {
-        if (inlay.pos < line.from || inlay.pos > line.to) {
-            continue;
-        }
+    // m_cachedInlays 按 pos 稳定排序：二分定位本行区间，只访问落在本行的 inlay。
+    auto inlayIt = std::lower_bound(m_cachedInlays.begin(), m_cachedInlays.end(), line.from,
+                                    [](const InlayDecoration& inlay, int value) {
+                                        return inlay.pos < value;
+                                    });
+    for (; inlayIt != m_cachedInlays.end() && inlayIt->pos <= line.to; ++inlayIt) {
+        const InlayDecoration& inlay = *inlayIt;
         const QString display = inlayDisplayText(inlay);
         if (display.isEmpty()) {
             continue;
@@ -463,22 +532,219 @@ int EditorView::selectionEnd() const
 
 void EditorView::invalidateLayouts()
 {
-    qDeleteAll(m_layouts);
-    m_layouts.clear();
+    for (LineRenderCache& cache : m_lineCaches) {
+        delete cache.layout;
+    }
+    m_lineCaches.clear();
+    invalidateAllFormats();
+    m_paintDirty |= kPaintText | kPaintDecoration;
+}
+
+void EditorView::invalidateLineCache(int docLine)
+{
+    auto it = m_lineCaches.find(docLine);
+    if (it == m_lineCaches.end()) {
+        return;
+    }
+    delete it->layout;
+    m_lineCaches.erase(it);
+    m_paintDirty |= kPaintText | kPaintDecoration;
 }
 
 QTextLayout* EditorView::layoutForLine(int docLine) const
 {
-    auto it = m_layouts.find(docLine);
-    if (it != m_layouts.end()) {
-        return it.value();
+    auto it = m_lineCaches.find(docLine);
+    if (it != m_lineCaches.end() && it->layout != nullptr) {
+        return it->layout;
     }
-    auto* layout = new QTextLayout(lineDisplay(docLine).text, m_font);
+    const LineDisplay display = lineDisplay(docLine);
+    auto* layout = new QTextLayout(display.text, m_font);
     // 格式必须在排版前写入：QTextEngine::setFormats 会清空已排行的行数据。
-    layout->setFormats(formatsForLine(docLine));
+    const QList<QTextLayout::FormatRange>& cached = cachedFormatsForLine(docLine);
+    layout->setFormats(cached);
     configureLayout(*layout, contentWidth());
-    m_layouts.insert(docLine, layout);
+    ++m_debugLayoutCreations;
+    auto inserted = m_lineCaches.find(docLine);
+    if (inserted == m_lineCaches.end()) {
+        LineRenderCache cache;
+        cache.layout = layout;
+        m_lineCaches.insert(docLine, cache);
+    } else {
+        inserted->layout = layout;
+    }
     return layout;
+}
+
+void EditorView::remapLineCachesForTransaction(const Transaction& tr)
+{
+    const Text& oldDoc = tr.startState().doc();
+    const Text& newDoc = tr.state().doc();
+    const std::vector<LineEditRange> edits = lineEditsForTransaction(tr);
+    std::vector<int> offsetsAfter(edits.size(), 0);
+    int offset = 0;
+    bool mappingOk = true;
+    for (std::size_t i = 0; i < edits.size(); ++i) {
+        if (edits[i].newFirst - edits[i].oldFirst != offset) {
+            mappingOk = false;
+            break;
+        }
+        offset = edits[i].newLast - edits[i].oldLast;
+        offsetsAfter[i] = offset;
+    }
+    if (!mappingOk) {
+        // 防御：行编辑区间不再满足简单位移映射（正常事务不会发生），保守全清。
+        invalidateLayouts();
+        if (!m_cachedInlays.empty()) {
+            m_displayMap.invalidateMeasurements();
+        }
+        return;
+    }
+    const auto mapOldLine = [&edits, &offsetsAfter](int oldLine) -> int {
+        const auto it = std::upper_bound(
+            edits.begin(), edits.end(), oldLine,
+            [](int value, const LineEditRange& edit) { return value < edit.oldFirst; });
+        if (it == edits.begin()) {
+            return oldLine;
+        }
+        const std::size_t index = static_cast<std::size_t>(it - edits.begin() - 1);
+        const LineEditRange& edit = edits[index];
+        if (oldLine <= edit.oldLast) {
+            return -1; // 落在被替换/修改的旧行区间：缓存失效
+        }
+        return oldLine + offsetsAfter[index];
+    };
+
+    // inlay 以绝对文档位置附着在行布局文本上，文档编辑后其所在旧行/新行都可能
+    // 变化：只失效这些受影响行（以及变更行），其余未修改行继续复用缓存。
+    std::vector<int> extraInvalidLines;
+    if (!m_cachedInlays.empty()) {
+        extraInvalidLines.reserve(m_cachedInlays.size() * 2);
+        for (const InlayDecoration& inlay : m_cachedInlays) {
+            const int oldPos = std::clamp(inlay.pos, 0, oldDoc.length());
+            const int oldLine = oldDoc.lineAt(oldPos).number - 1;
+            const int mapped = mapOldLine(oldLine);
+            if (mapped >= 0 && mapped < newDoc.lines()) {
+                extraInvalidLines.push_back(mapped);
+            }
+            const int newPos = std::clamp(inlay.pos, 0, newDoc.length());
+            const int newLine = newDoc.lineAt(newPos).number - 1;
+            if (newLine >= 0 && newLine < newDoc.lines()) {
+                extraInvalidLines.push_back(newLine);
+            }
+        }
+    }
+
+    QHash<int, LineRenderCache> next;
+    next.reserve(m_lineCaches.size());
+    for (auto it = m_lineCaches.begin(); it != m_lineCaches.end(); ++it) {
+        const int oldLine = it.key();
+        const int newLine = mapOldLine(oldLine);
+        if (newLine < 0 || newLine >= newDoc.lines()) {
+            delete it.value().layout;
+            continue;
+        }
+        LineRenderCache cache = it.value();
+        it.value().layout = nullptr; // 所有权转移
+        if (next.contains(newLine)) {
+            delete cache.layout;
+            continue;
+        }
+        next.insert(newLine, cache);
+    }
+    m_lineCaches = std::move(next);
+
+    if (!extraInvalidLines.empty()) {
+        std::sort(extraInvalidLines.begin(), extraInvalidLines.end());
+        extraInvalidLines.erase(std::unique(extraInvalidLines.begin(), extraInvalidLines.end()),
+                                extraInvalidLines.end());
+        int rangeFirst = -1;
+        int rangeLast = -1;
+        for (const int line : extraInvalidLines) {
+            if (line < 0 || line >= newDoc.lines()) {
+                continue;
+            }
+            invalidateLineCache(line);
+            if (rangeFirst < 0) {
+                rangeFirst = line;
+                rangeLast = line;
+            } else if (line == rangeLast + 1) {
+                rangeLast = line;
+            } else {
+                m_displayMap.invalidateLineRange(rangeFirst, rangeLast);
+                rangeFirst = line;
+                rangeLast = line;
+            }
+        }
+        if (rangeFirst >= 0) {
+            m_displayMap.invalidateLineRange(rangeFirst, rangeLast);
+        }
+    }
+}
+
+void EditorView::MarkLineIndex::build(const std::vector<const MarkDecoration*>& marks)
+{
+    const int count = static_cast<int>(marks.size());
+    if (count == 0) {
+        buildTreeFromBlockMax({}, false);
+        return;
+    }
+    const int blockCount = (count + kBlockSize - 1) / kBlockSize;
+    std::vector<int> blocks(static_cast<std::size_t>(blockCount),
+                            std::numeric_limits<int>::min());
+    bool inverted = false;
+    int index = 0;
+    for (int block = 0; block < blockCount; ++block) {
+        const int end = std::min(index + kBlockSize, count);
+        int maxTo = std::numeric_limits<int>::min();
+        for (; index < end; ++index) {
+            const MarkDecoration* mark = marks[static_cast<std::size_t>(index)];
+            if (mark->from > mark->to) {
+                inverted = true;
+            }
+            if (mark->to > maxTo) {
+                maxTo = mark->to;
+            }
+        }
+        blocks[static_cast<std::size_t>(block)] = maxTo;
+    }
+    buildTreeFromBlockMax(std::move(blocks), inverted);
+}
+
+void EditorView::MarkLineIndex::buildTreeFromBlockMax(std::vector<int> blockMax, bool inverted)
+{
+    hasInverted = inverted;
+    blockMaxTo = std::move(blockMax);
+    tree.clear();
+    treeBase = 1;
+    const int blockCount = static_cast<int>(blockMaxTo.size());
+    if (blockCount == 0) {
+        return;
+    }
+    while (treeBase < blockCount) {
+        treeBase *= 2;
+    }
+    tree.assign(static_cast<std::size_t>(treeBase * 2), std::numeric_limits<int>::min());
+    for (int i = 0; i < blockCount; ++i) {
+        tree[static_cast<std::size_t>(treeBase + i)] = blockMaxTo[static_cast<std::size_t>(i)];
+    }
+    for (int i = treeBase - 1; i >= 1; --i) {
+        tree[static_cast<std::size_t>(i)] =
+            std::max(tree[static_cast<std::size_t>(i * 2)], tree[static_cast<std::size_t>(i * 2 + 1)]);
+    }
+}
+int EditorView::MarkLineIndex::findFirstBlockAtLeast(int startBlock, int endBlock,
+                                                     int minValue) const
+{
+    const int blockCount = static_cast<int>(blockMaxTo.size());
+    if (blockCount == 0) {
+        return -1;
+    }
+    startBlock = std::clamp(startBlock, 0, blockCount);
+    endBlock = std::clamp(endBlock, 0, blockCount);
+    if (startBlock >= endBlock) {
+        return -1;
+    }
+    return findFirstBlockRec(tree, 1, 0, treeBase, startBlock, endBlock, minValue);
 }
 
 void EditorView::ensureVisibleMeasured() const
@@ -673,9 +939,9 @@ bool EditorView::isFoldAnchor(int docLine) const
 void EditorView::applyFoldState()
 {
     m_displayMap.setFoldedLines(m_folds);
-    // 折叠不改变文档行内容，但行布局缓存与可见窗口测量都按视觉行组织；
-    // 折叠是低频操作，整体失效最简单且不会留下跨状态的布局。
-    invalidateLayouts();
+    // 折叠只改变可见行集合，不改变行内容/换行/格式缓存：保留布局与格式缓存，
+    // 仅标记文本/装饰需要按新可见范围重绘。
+    m_paintDirty |= kPaintText | kPaintDecoration;
 }
 
 void EditorView::commitFoldState(int oldDisplayLineCount, qreal oldContentY)
@@ -1052,10 +1318,41 @@ bool EditorView::tryRunKeyBinding(QKeyEvent* event)
     return false;
 }
 
-void EditorView::setMarkDecorations(const QString& source, std::vector<MarkDecoration> marks)
+void EditorView::setMarkDecorations(const QString& source, const std::vector<MarkDecoration>& marks)
 {
-    m_decorations[source].marks = std::move(marks);
+    // 只有变更前后该 source 含 Foreground mark 时才可能影响文本格式（Background/
+    // Underline 等只影响装饰几何）；先记旧覆盖缓存行，重建后再记新覆盖行。
+    const bool hasCachedLines = !m_lineCaches.isEmpty();
+    bool oldForeground = false;
+    if (hasCachedLines) {
+        const auto oldIt = m_decorations.constFind(source);
+        oldForeground = oldIt != m_decorations.cend() && marksContainForeground(oldIt.value().marks);
+    }
+    if (oldForeground) {
+        invalidateDecorationFormatLinesTouchingMarks();
+    }
+    // 复用同 source 既有 vector 容量（size 相同时原地 memcpy，避免每轮释放/
+    // 重建整块 marks 存储）；rebuildDecorationCache 随后重建指针缓存与行索引。
+    static_assert(std::is_trivially_copyable_v<MarkDecoration>);
+    std::vector<MarkDecoration>& target = m_decorations[source].marks;
+    if (target.capacity() < marks.size()) {
+        // 首次/扩容：用拷贝构造一次性分配并复制，避免 resize 对 6 万条
+        // MarkDecoration 逐个默认构造的高开销。
+        std::vector<MarkDecoration> replacement(marks);
+        target.swap(replacement);
+    } else {
+        if (target.size() != marks.size()) {
+            target.resize(marks.size());
+        }
+        if (!marks.empty()) {
+            std::memcpy(target.data(), marks.data(), marks.size() * sizeof(MarkDecoration));
+        }
+    }
     rebuildDecorationCache();
+    if (hasCachedLines && marksContainForeground(marks)) {
+        invalidateDecorationFormatLinesTouchingMarks();
+    }
+    m_paintDirty |= kPaintDecoration;
     update();
 }
 
@@ -1063,6 +1360,7 @@ void EditorView::setLineDecorations(const QString& source, std::vector<LineDecor
 {
     m_decorations[source].lines = std::move(lines);
     rebuildDecorationCache();
+    m_paintDirty |= kPaintDecoration;
     update();
 }
 
@@ -1070,21 +1368,40 @@ void EditorView::setGutterDecorations(const QString& source, std::vector<GutterD
 {
     m_decorations[source].gutter = std::move(marks);
     rebuildDecorationCache();
+    m_paintDirty |= kPaintDecoration;
     update();
 }
 
 void EditorView::setInlayDecorations(const QString& source, std::vector<InlayDecoration> inlays)
 {
+    std::vector<int> affected;
+    if (const auto it = m_decorations.constFind(source); it != m_decorations.cend()) {
+        std::vector<int> oldLines = decorationLinesForInlays(it.value().inlays);
+        affected.insert(affected.end(), oldLines.begin(), oldLines.end());
+    }
+    {
+        std::vector<int> newLines = decorationLinesForInlays(inlays);
+        affected.insert(affected.end(), newLines.begin(), newLines.end());
+    }
     m_decorations[source].inlays = std::move(inlays);
     rebuildDecorationCache();
-    refreshDecorationMetrics();
+    refreshDecorationMetrics(affected);
 }
 
 void EditorView::setWidgetDecorations(const QString& source, std::vector<WidgetDecoration> widgets)
 {
+    std::vector<int> affected;
+    if (const auto it = m_decorations.constFind(source); it != m_decorations.cend()) {
+        std::vector<int> oldLines = decorationLinesForWidgets(it.value().widgets);
+        affected.insert(affected.end(), oldLines.begin(), oldLines.end());
+    }
+    {
+        std::vector<int> newLines = decorationLinesForWidgets(widgets);
+        affected.insert(affected.end(), newLines.begin(), newLines.end());
+    }
     m_decorations[source].widgets = std::move(widgets);
     rebuildDecorationCache();
-    refreshDecorationMetrics();
+    refreshDecorationMetrics(affected);
 }
 
 QString EditorView::linkedEditTypedName() const
@@ -1285,7 +1602,7 @@ void EditorView::setSyntaxHighlightingEnabled(bool enabled)
     }
     m_syntaxHighlightingEnabled = enabled;
     invalidateSyntaxHighlightCache();
-    invalidateLayouts();
+    invalidateAllFormats();
     emit syntaxHighlightingEnabledChanged();
     update();
 }
@@ -1304,8 +1621,12 @@ void EditorView::setDecorationPriority(const QString& source, int priority)
     if (m_decorations[source].priority == priority) {
         return;
     }
+    if (!m_lineCaches.isEmpty()) {
+        invalidateDecorationFormatLinesTouchingMarks();
+    }
     m_decorations[source].priority = priority;
     rebuildDecorationCache();
+    m_paintDirty |= kPaintDecoration;
     update();
 }
 
@@ -1315,23 +1636,100 @@ void EditorView::clearDecorations(const QString& source)
     if (it == m_decorations.cend()) {
         return;
     }
+    const bool removedForeground = !m_lineCaches.isEmpty()
+                                   && marksContainForeground(it.value().marks);
     const bool layoutAffecting = !it.value().inlays.empty() || !it.value().widgets.empty();
+    std::vector<int> affected;
+    if (!it.value().inlays.empty()) {
+        std::vector<int> lines = decorationLinesForInlays(it.value().inlays);
+        affected.insert(affected.end(), lines.begin(), lines.end());
+    }
+    if (!it.value().widgets.empty()) {
+        std::vector<int> lines = decorationLinesForWidgets(it.value().widgets);
+        affected.insert(affected.end(), lines.begin(), lines.end());
+    }
+    if (removedForeground) {
+        invalidateDecorationFormatLinesTouchingMarks();
+    }
     m_decorations.remove(source);
     rebuildDecorationCache();
+    m_paintDirty |= kPaintDecoration;
     if (layoutAffecting) {
-        refreshDecorationMetrics();
+        refreshDecorationMetrics(affected);
     } else {
         update();
     }
 }
 
-void EditorView::refreshDecorationMetrics()
+std::vector<int> EditorView::decorationLinesForInlays(
+    const std::vector<InlayDecoration>& inlays) const
+{
+    std::vector<int> lines;
+    if (inlays.empty()) {
+        return lines;
+    }
+    const Text& doc = m_state.doc();
+    const int docLength = doc.length();
+    lines.reserve(inlays.size());
+    for (const InlayDecoration& inlay : inlays) {
+        const int pos = std::clamp(inlay.pos, 0, docLength);
+        lines.push_back(doc.lineAt(pos).number - 1);
+    }
+    return lines;
+}
+
+std::vector<int> EditorView::decorationLinesForWidgets(
+    const std::vector<WidgetDecoration>& widgets) const
+{
+    std::vector<int> lines;
+    if (widgets.empty()) {
+        return lines;
+    }
+    const Text& doc = m_state.doc();
+    const int docLength = doc.length();
+    lines.reserve(widgets.size());
+    for (const WidgetDecoration& widget : widgets) {
+        const int pos = std::clamp(widget.pos, 0, docLength);
+        lines.push_back(doc.lineAt(pos).number - 1);
+    }
+    return lines;
+}
+
+void EditorView::refreshDecorationMetrics(const std::vector<int>& affectedDocLines)
 {
     const int oldDisplayLineCount = displayLineCount();
     const qreal oldContentY = m_contentY;
-    invalidateLayouts();
-    invalidateSyntaxHighlightCache();
-    m_displayMap.invalidateMeasurements();
+    std::vector<int> lines;
+    lines.reserve(affectedDocLines.size());
+    const int docLines = std::max(1, m_state.doc().lines());
+    for (const int line : affectedDocLines) {
+        if (line >= 0 && line < docLines) {
+            lines.push_back(line);
+        }
+    }
+    std::sort(lines.begin(), lines.end());
+    lines.erase(std::unique(lines.begin(), lines.end()), lines.end());
+    for (const int line : lines) {
+        invalidateLineCache(line);
+    }
+    int rangeFirst = -1;
+    int rangeLast = -1;
+    for (const int line : lines) {
+        if (rangeFirst < 0) {
+            rangeFirst = line;
+            rangeLast = line;
+        } else if (line == rangeLast + 1) {
+            rangeLast = line;
+        } else {
+            m_displayMap.invalidateLineRange(rangeFirst, rangeLast);
+            rangeFirst = line;
+            rangeLast = line;
+        }
+    }
+    if (rangeFirst >= 0) {
+        m_displayMap.invalidateLineRange(rangeFirst, rangeLast);
+    }
+    m_paintDirty |= kPaintText | kPaintDecoration;
     ensureVisibleMeasured();
     if (displayLineCount() != oldDisplayLineCount) {
         emit displayLineCountChanged();
@@ -1347,24 +1745,171 @@ void EditorView::refreshDecorationMetrics()
 void EditorView::rebuildDecorationCache()
 {
     m_cachedMarks.clear();
+    m_markView = MarkListView {};
     m_cachedLineBackgrounds.clear();
     m_cachedGutterMarks.clear();
     m_cachedInlays.clear();
     m_cachedWidgets.clear();
+    m_hasForegroundMarks = false;
     QStringList sources = m_decorations.keys();
     std::sort(sources.begin(), sources.end(), [this](const QString& a, const QString& b) {
-        const int pa = m_decorations.value(a).priority;
-        const int pb = m_decorations.value(b).priority;
+        const auto itA = m_decorations.constFind(a);
+        const auto itB = m_decorations.constFind(b);
+        const int pa = itA == m_decorations.cend() ? 0 : itA->priority;
+        const int pb = itB == m_decorations.cend() ? 0 : itB->priority;
         if (pa != pb) {
             return pa < pb; // 低优先级先加入，高优先级后绘制覆盖在上
         }
         return a < b; // 同级按 source 字典序，跨平台确定
     });
+    std::size_t markCount = 0;
     for (const QString& source : sources) {
-        const DecorationSet& set = m_decorations.value(source);
-        for (const MarkDecoration& mark : set.marks) {
-            m_cachedMarks.push_back(mark);
+        const auto setIt = m_decorations.constFind(source);
+        if (setIt != m_decorations.cend()) {
+            markCount += setIt->marks.size();
         }
+    }
+    static_assert(MarkLineIndex::kBlockSize == 64);
+    const auto scanMarks = [this](const MarkDecoration* data, std::size_t count, bool* sorted,
+                                  bool* inverted, std::vector<int>* blockMax) {
+        const int blockCount = static_cast<int>((count + MarkLineIndex::kBlockSize - 1)
+                                                / MarkLineIndex::kBlockSize);
+        blockMax->assign(static_cast<std::size_t>(blockCount), std::numeric_limits<int>::min());
+        int* blockMaxPtr = blockMax->data();
+        int currentBlockMax = std::numeric_limits<int>::min();
+        int blockRemaining = MarkLineIndex::kBlockSize;
+        int lastFrom = std::numeric_limits<int>::min();
+        int lastTo = std::numeric_limits<int>::min();
+        bool marksSorted = true;
+        bool marksInverted = false;
+        for (const MarkDecoration* markPtr = data; markPtr != data + count; ++markPtr) {
+            const MarkDecoration& mark = *markPtr;
+            if (mark.to > currentBlockMax) {
+                currentBlockMax = mark.to;
+            }
+            if (--blockRemaining == 0) {
+                *blockMaxPtr++ = currentBlockMax;
+                currentBlockMax = std::numeric_limits<int>::min();
+                blockRemaining = MarkLineIndex::kBlockSize;
+            }
+            if (mark.from > mark.to) {
+                marksInverted = true;
+            }
+            if (mark.style == MarkStyle::Foreground) {
+                m_hasForegroundMarks = true;
+            }
+            if (mark.from < lastFrom || (mark.from == lastFrom && mark.to < lastTo)) {
+                marksSorted = false;
+            }
+            lastFrom = mark.from;
+            lastTo = mark.to;
+        }
+        if (blockRemaining != MarkLineIndex::kBlockSize) {
+            *blockMaxPtr = currentBlockMax;
+        }
+        *sorted = marksSorted;
+        *inverted = marksInverted;
+    };
+    if (sources.size() == 1) {
+        // 单 source：零拷贝直读（source marks 已按文档顺序时仅一次顺序扫描；
+        // 乱序时就地 stable_sort）。多 source 才维护合并指针数组。
+        auto setIt = m_decorations.find(sources.first());
+        if (setIt != m_decorations.end()) {
+            std::vector<MarkDecoration>& marks = setIt.value().marks;
+            bool sorted = true;
+            bool inverted = false;
+            std::vector<int> blockMax;
+            scanMarks(marks.data(), marks.size(), &sorted, &inverted, &blockMax);
+            if (!sorted) {
+                const auto markLessValue = [](const MarkDecoration& a, const MarkDecoration& b) {
+                    if (a.from != b.from) {
+                        return a.from < b.from;
+                    }
+                    return a.to < b.to;
+                };
+                std::stable_sort(marks.begin(), marks.end(), markLessValue);
+                scanMarks(marks.data(), marks.size(), &sorted, &inverted, &blockMax);
+            }
+            m_markView.direct = &marks;
+            m_markIndex.buildTreeFromBlockMax(std::move(blockMax), inverted);
+        } else {
+            m_markIndex.buildTreeFromBlockMax({}, false);
+        }
+    } else if (markCount > 0) {
+        // 多 source：一次遍历填充指针缓存，同时判断是否已按 (from,to) 有序、
+        // 标记前景 mark，并在有序路径顺带累积每块最大 to（避免再跑全表索引）。
+        m_cachedMarks.resize(markCount);
+        const MarkDecoration** outPtr = m_cachedMarks.data();
+        const int blockCount = static_cast<int>((markCount + MarkLineIndex::kBlockSize - 1)
+                                                / MarkLineIndex::kBlockSize);
+        std::vector<int> sortedBlockMax(static_cast<std::size_t>(blockCount),
+                                        std::numeric_limits<int>::min());
+        int* blockMaxPtr = sortedBlockMax.data();
+        int currentBlockMax = std::numeric_limits<int>::min();
+        int blockRemaining = MarkLineIndex::kBlockSize;
+        int lastFrom = std::numeric_limits<int>::min();
+        int lastTo = std::numeric_limits<int>::min();
+        bool marksSorted = true;
+        bool marksInverted = false;
+        for (const QString& source : sources) {
+            const auto setIt = m_decorations.constFind(source);
+            if (setIt == m_decorations.cend()) {
+                continue;
+            }
+            const std::vector<MarkDecoration>& marks = setIt.value().marks;
+            const MarkDecoration* markPtr = marks.data();
+            const MarkDecoration* const markEnd = markPtr + marks.size();
+            for (; markPtr != markEnd; ++markPtr, ++outPtr) {
+                const MarkDecoration& mark = *markPtr;
+                *outPtr = &mark;
+                if (mark.to > currentBlockMax) {
+                    currentBlockMax = mark.to;
+                }
+                if (--blockRemaining == 0) {
+                    *blockMaxPtr++ = currentBlockMax;
+                    currentBlockMax = std::numeric_limits<int>::min();
+                    blockRemaining = MarkLineIndex::kBlockSize;
+                }
+                if (mark.from > mark.to) {
+                    marksInverted = true;
+                }
+                if (mark.style == MarkStyle::Foreground) {
+                    m_hasForegroundMarks = true;
+                }
+                if (mark.from < lastFrom || (mark.from == lastFrom && mark.to < lastTo)) {
+                    marksSorted = false;
+                }
+                lastFrom = mark.from;
+                lastTo = mark.to;
+            }
+        }
+        if (blockRemaining != MarkLineIndex::kBlockSize) {
+            *blockMaxPtr = currentBlockMax;
+        }
+        const auto markLess = [](const MarkDecoration* a, const MarkDecoration* b) {
+            if (a->from != b->from) {
+                return a->from < b->from;
+            }
+            return a->to < b->to;
+        };
+        if (marksSorted) {
+            m_markIndex.buildTreeFromBlockMax(std::move(sortedBlockMax), marksInverted);
+        } else {
+            std::stable_sort(m_cachedMarks.begin(), m_cachedMarks.end(), markLess);
+            m_markIndex.build(m_cachedMarks);
+        }
+        m_markView.pointers = &m_cachedMarks;
+    } else {
+        m_markIndex.buildTreeFromBlockMax({}, false);
+    }
+    // 其余装饰类别（行背景 / gutter 标记 / inlay / widget）按 source 优先级
+    // 合并到缓存（marks 已在上面按 source 顺序/优先级建立视图与索引）。
+    for (const QString& source : sources) {
+        const auto setIt = m_decorations.constFind(source);
+        if (setIt == m_decorations.cend()) {
+            continue;
+        }
+        const DecorationSet& set = setIt.value();
         for (const LineDecoration& line : set.lines) {
             m_cachedLineBackgrounds.insert(line.line, line.background);
         }
@@ -1378,23 +1923,25 @@ void EditorView::rebuildDecorationCache()
             m_cachedWidgets.push_back(WidgetDecoration(widget));
         }
     }
-    std::stable_sort(m_cachedMarks.begin(), m_cachedMarks.end(),
-                     [](const MarkDecoration& a, const MarkDecoration& b) {
-                         if (a.from != b.from) {
-                             return a.from < b.from;
-                         }
-                         return a.to < b.to;
-                     });
-    std::stable_sort(
-        m_cachedInlays.begin(), m_cachedInlays.end(),
-        [](const InlayDecoration& a, const InlayDecoration& b) { return a.pos < b.pos; });
-    std::stable_sort(
-        m_cachedWidgets.begin(), m_cachedWidgets.end(),
-        [](const WidgetDecoration& a, const WidgetDecoration& b) { return a.pos < b.pos; });
+    const auto inlayLess = [](const InlayDecoration& a, const InlayDecoration& b) {
+        return a.pos < b.pos;
+    };
+    if (!std::is_sorted(m_cachedInlays.begin(), m_cachedInlays.end(), inlayLess)) {
+        std::stable_sort(m_cachedInlays.begin(), m_cachedInlays.end(), inlayLess);
+    }
+    const auto widgetLess = [](const WidgetDecoration& a, const WidgetDecoration& b) {
+        return a.pos < b.pos;
+    };
+    if (!std::is_sorted(m_cachedWidgets.begin(), m_cachedWidgets.end(), widgetLess)) {
+        std::stable_sort(m_cachedWidgets.begin(), m_cachedWidgets.end(), widgetLess);
+    }
 }
-
-void EditorView::appendMarkRects(const MarkDecoration& mark, std::vector<ColoredRect>& out) const
+void EditorView::appendMarkRects(const MarkDecoration& mark, std::vector<ColoredRect>& out,
+                                 int visibleFirstDocLine, int visibleLastDocLine) const
 {
+    if (mark.style == MarkStyle::Foreground) {
+        return; // 前景 mark 走每行格式缓存，不产生装饰几何
+    }
     const Text& doc = m_state.doc();
     const int docLength = doc.length();
     int from = std::clamp(mark.from, 0, docLength);
@@ -1410,8 +1957,8 @@ void EditorView::appendMarkRects(const MarkDecoration& mark, std::vector<Colored
         return;
     }
     const qreal originX = textOriginX();
-    const int firstLine = doc.lineAt(from).number - 1;
-    const int lastLine = doc.lineAt(to - 1).number - 1;
+    const int firstLine = std::max(doc.lineAt(from).number - 1, visibleFirstDocLine);
+    const int lastLine = std::min(doc.lineAt(to - 1).number - 1, visibleLastDocLine);
     for (int docLine = firstLine; docLine <= lastLine; ++docLine) {
         const Line line = doc.line(docLine + 1);
         const int segFrom = layoutColumnFor(docLine, std::max(from, line.from) - line.from);
@@ -1646,12 +2193,18 @@ std::vector<ColoredRect> EditorView::collectDecorationRects() const
     const Line lastLineInfo = m_state.doc().line(lastDocLine + 1);
     const int visibleFrom = firstLineInfo.from;
     const int visibleTo = lastLineInfo.to;
-    for (const MarkDecoration& mark : m_cachedMarks) {
-        if (mark.to < visibleFrom || mark.from > visibleTo) {
-            continue;
-        }
-        appendMarkRects(mark, out);
-    }
+    // 行索引只遍历与可见字符范围相交的 marks（宽松边界与旧过滤条件等价：
+    // mark.to >= visibleFrom && mark.from <= visibleTo）。
+    m_markIndex.forEachIntersecting(
+        m_markView, visibleFrom, visibleTo, true, [&](const MarkDecoration& mark) {
+            if (mark.style == MarkStyle::Foreground) {
+                return;
+            }
+            if (mark.to < visibleFrom || mark.from > visibleTo) {
+                return;
+            }
+            appendMarkRects(mark, out, firstDocLine, lastDocLine);
+        });
     for (const DecorationHit& hit : collectDecorationHits()) {
         out.push_back(ColoredRect {hit.rect, hit.color, hit.kind});
     }
@@ -1732,6 +2285,7 @@ void EditorView::adoptTransaction(const Transaction& tr, bool emitTextSignal,
     const int oldSelectionStart = selectionStart();
     const int oldSelectionEnd = selectionEnd();
     const int oldSelectionRangeCount = static_cast<int>(m_state.selection().ranges().size());
+    const int oldDisplayRevision = m_displayMap.revision();
     const bool docChanged = tr.docChanged();
 
     // 读屏文本事件：只针对真实文本事务（preedit 暂态不发）；以变更区间包络
@@ -1776,8 +2330,14 @@ void EditorView::adoptTransaction(const Transaction& tr, bool emitTextSignal,
             m_displayMap.setFoldedLines(m_folds);
             foldsChanged = true;
         }
-        // 保守全清：可见行重建成本有界（设计稿 §4）。
-        invalidateLayouts();
+        // 按 ChangeSet 的行编辑区间增量失效受影响行，并重映射未修改行号；
+        // 宽度/字体/主题变化才在对应 setter 中全清（设计稿 §4）。
+        remapLineCachesForTransaction(tr);
+        // 外部前景 mark 以绝对文档坐标存储，文档内容/偏移变化后缓存格式可能
+        // 失效：只失效格式缓存（布局几何无关），避免全量重建布局。
+        if (m_hasForegroundMarks) {
+            invalidateAllFormats();
+        }
         // 语法解析不同步做：事务按序入队，16ms single-shot 后重放
         // （flushSyntax 可立即重放；组合输入暂态事务同样入队，保持镜像同步）。
         const bool syntaxWasBusy = syntaxBusy();
@@ -1805,7 +2365,7 @@ void EditorView::adoptTransaction(const Transaction& tr, bool emitTextSignal,
     }
     // 括号配对随光标/选区/文档重算：语法落后（刚入队的变更未解析）或组合
     // 输入期自动清空，flushSyntax 后恢复（与语法高亮暂停一致）。
-    recomputeBracketMatch();
+    recomputeBracketMatch(docChanged);
     if (docChanged) {
         // 行号位数变化 → gutter 宽度与内容宽度变化：重设 DisplayMap 宽度。
         syncContentWidth();
@@ -1813,7 +2373,11 @@ void EditorView::adoptTransaction(const Transaction& tr, bool emitTextSignal,
         if (m_preeditLength == 0) {
             const int oldMatchCount = searchMatchCount();
             const int oldCurrentMatch = m_currentMatch;
+            const bool searchWasActive = !m_searchQuery.isEmpty() || !m_matches.empty();
             recomputeSearchMatches();
+            if (searchWasActive || !m_searchQuery.isEmpty() || !m_matches.empty()) {
+                invalidateAllFormats();
+            }
             notifySearchStateChanged(oldMatchCount, oldCurrentMatch);
         }
     }
@@ -1830,8 +2394,28 @@ void EditorView::adoptTransaction(const Transaction& tr, bool emitTextSignal,
                                     newSelectionRangeCount != oldSelectionRangeCount;
     const bool contentYDidChange = !qFuzzyCompare(oldContentY, m_contentY);
     const bool displayLinesChanged = displayLineCount() != oldDisplayLineCount;
+    const bool displayRevisionChanged = m_displayMap.revision() != oldDisplayRevision;
     const bool cursorRectChanged = docChanged || cursorChanged || selectionDidChange ||
                                    contentYDidChange || displayLinesChanged || foldsChanged;
+    if (docChanged) {
+        m_paintDirty |= kPaintText | kPaintDecoration;
+    }
+    if (foldsChanged || contentYDidChange || displayRevisionChanged) {
+        m_paintDirty |= kPaintText | kPaintDecoration;
+    }
+    if (selectionDidChange) {
+        const bool oldHasSelection = oldSelectionStart != oldSelectionEnd;
+        const bool newHasSelection = newSelectionStart != newSelectionEnd;
+        if (oldHasSelection || newHasSelection) {
+            m_paintDirty |= kPaintText;
+        }
+        if (oldSelectionRangeCount > 1 || newSelectionRangeCount > 1) {
+            m_paintDirty |= kPaintDecoration;
+        }
+    }
+    if (newSelectionRangeCount > 1 && (cursorChanged || selectionDidChange)) {
+        m_paintDirty |= kPaintDecoration;
+    }
     if (docChanged && emitTextSignal) {
         emit textChanged();
     }
@@ -1936,7 +2520,7 @@ void EditorView::setText(const QString& text)
         emit syntaxBusyChanged();
     }
     // 新文档光标在 0：按重建后的语法树重算括号配对。
-    recomputeBracketMatch();
+    recomputeBracketMatch(true);
     // 新文档：按当前查询重算匹配（无查询时立即返回）。
     const int oldMatchCount = searchMatchCount();
     const int oldCurrentMatch = m_currentMatch;
@@ -1996,6 +2580,7 @@ void EditorView::setContentY(qreal y)
         return;
     }
     m_contentY = y;
+    m_paintDirty |= kPaintText | kPaintDecoration;
     // 滚动后立即按新视口测量：让 displayLineCount/contentHeight 在 GUI 线程
     // 收敛，而不是等下一次渲染（渲染线程只能悄悄改缓存，发不了信号）。
     ensureVisibleMeasured();
@@ -2014,6 +2599,7 @@ void EditorView::setFontFamily(const QString& family)
     const int oldDisplayLineCount = displayLineCount();
     const qreal oldContentY = m_contentY;
     m_font.setFamily(family);
+    m_measureLayout.setFont(m_font);
     m_digitWidthCache = -1.0;
     invalidateLayouts();
     invalidateGutterLayouts();
@@ -2042,6 +2628,7 @@ void EditorView::setFontSize(int size)
     const int oldDisplayLineCount = displayLineCount();
     const qreal oldContentY = m_contentY;
     m_font.setPixelSize(size);
+    m_measureLayout.setFont(m_font);
     m_digitWidthCache = -1.0;
     invalidateLayouts();
     invalidateGutterLayouts();
@@ -2067,6 +2654,7 @@ void EditorView::setLineHeight(qreal factor)
     // lineHeight 只影响行距（pitch），不参与折行，故不作废 DisplayMap。
     const qreal oldContentY = m_contentY;
     m_lineHeight = factor;
+    m_paintDirty |= kPaintText | kPaintDecoration;
     ensureVisibleMeasured();
     emit lineHeightChanged();
     emit lineHeightPxChanged();
@@ -2100,6 +2688,7 @@ void EditorView::setGutterVisible(bool visible)
     const int oldDisplayLineCount = displayLineCount();
     const qreal oldContentY = m_contentY;
     m_gutterVisible = visible;
+    m_paintDirty |= kPaintText | kPaintDecoration;
     // gutter 宽度变化改变内容宽度 → DisplayMap 宽度与行布局都要重来。
     syncContentWidth();
     ensureVisibleMeasured();
@@ -2193,8 +2782,8 @@ void EditorView::notifySearchStateChanged(int oldMatchCount, int oldCurrentMatch
     if (oldMatchCount == searchMatchCount() && oldCurrentMatch == m_currentMatch) {
         return;
     }
-    // 不在这里失效布局：渲染每帧经 applyLineFormats 对可见行比对格式并按需
-    // 重排（setFormats 会清空行数据），缓存里暂时过期的格式不会被画出来。
+    // 搜索背景属于每行格式缓存依赖：失效格式缓存（保留布局，按需重排）。
+    invalidateAllFormats();
     emit searchMatchesChanged();
     update();
 }
@@ -2207,9 +2796,11 @@ int EditorView::find(const QString& query, bool caseSensitive, bool regex, int f
     }
     const int oldMatchCount = searchMatchCount();
     const int oldCurrentMatch = m_currentMatch;
+    const QString oldQuery = m_searchQuery;
     const bool queryChanged = query != m_searchQuery;
     const bool optionsChanged =
         queryChanged || caseSensitive != m_searchCaseSensitive || regex != m_searchRegex;
+    const bool searchActiveBefore = !oldQuery.isEmpty() || oldMatchCount > 0;
     m_searchQuery = query;
     m_searchCaseSensitive = caseSensitive;
     m_searchRegex = regex;
@@ -2218,6 +2809,9 @@ int EditorView::find(const QString& query, bool caseSensitive, bool regex, int f
     if (query.isEmpty()) {
         m_matches.clear();
         m_currentMatch = -1;
+        if (searchActiveBefore || oldCurrentMatch >= 0) {
+            invalidateAllFormats();
+        }
         notifySearchStateChanged(oldMatchCount, oldCurrentMatch);
         return -1;
     }
@@ -2245,6 +2839,9 @@ int EditorView::find(const QString& query, bool caseSensitive, bool regex, int f
     } else {
         m_currentMatch = -1;
     }
+    if (optionsChanged || oldCurrentMatch != m_currentMatch) {
+        invalidateAllFormats();
+    }
     notifySearchStateChanged(oldMatchCount, oldCurrentMatch);
     return result;
 }
@@ -2271,9 +2868,13 @@ void EditorView::clearSearch()
 {
     const int oldMatchCount = searchMatchCount();
     const int oldCurrentMatch = m_currentMatch;
+    const bool hadQuery = !m_searchQuery.isEmpty();
     m_searchQuery.clear();
     m_matches.clear();
     m_currentMatch = -1;
+    if (hadQuery || oldMatchCount > 0 || oldCurrentMatch >= 0) {
+        invalidateAllFormats();
+    }
     notifySearchStateChanged(oldMatchCount, oldCurrentMatch);
 }
 
@@ -2342,6 +2943,7 @@ void EditorView::applyThemeColors(const QColor& background, const QColor& foregr
     // 行布局的 FormatRange 与主题色绑定：整体失效，下次渲染按新色重建。
     invalidateLayouts();
     invalidateSyntaxHighlightCache();
+    m_paintDirty |= kPaintBackground;
     emit themeChanged();
     update();
 }
@@ -2353,7 +2955,7 @@ void EditorView::setSearchHighlightColor(const QColor& color)
     }
     // 显式覆盖：只持续到下次 setTheme（主题切换会重置为 m_theme.searchHighlight）。
     m_searchHighlightColor = color;
-    // 可见行由渲染路径的 applyLineFormats 比对后换色；无需被动失效布局。
+    invalidateAllFormats();
     emit searchHighlightColorChanged();
     update();
 }
@@ -2384,6 +2986,7 @@ void EditorView::setTheme(const QString& name)
     // 行布局的 FormatRange 与主题色绑定：整体失效，下次渲染按新色重建。
     invalidateLayouts();
     invalidateSyntaxHighlightCache();
+    m_paintDirty |= kPaintBackground;
     if (m_searchHighlightColor != oldSearchHighlight) {
         emit searchHighlightColorChanged();
     }
@@ -2415,6 +3018,8 @@ void EditorView::flushSyntax()
     refreshFoldAnchors();
     // 语法树已跟上文档：按当前光标重算括号配对（落后期间不显示）。
     recomputeBracketMatch();
+    // 语法格式与 gutter 折叠标记都可能随语法树更新；标记文本重绘。
+    m_paintDirty |= kPaintText;
     emit syntaxBusyChanged();
     update();
 }
@@ -2457,11 +3062,15 @@ void EditorView::ensureSyntaxHighlightCache() const
     const int wantFirst = std::max(0, firstVisibleDoc - kSyntaxCacheMargin);
     const int wantLast =
         std::min(std::max(0, lineCount() - 1), lastVisibleDoc + kSyntaxCacheMargin);
-    if (m_highlightCache.built && m_highlightCache.syntaxVersion == m_syntaxVersion
-        && m_highlightCache.firstDoc == wantFirst && m_highlightCache.lastDoc == wantLast
-        && !syntaxLagging) {
+    if (syntaxLagging) {
+        if (!m_highlightCache.built && m_highlightCache.syntaxVersion == m_syntaxVersion) {
+            return; // 已是同一代落后状态：保持空缓存，不重复重置/递增格式代
+        }
+    } else if (m_highlightCache.built && m_highlightCache.syntaxVersion == m_syntaxVersion
+               && m_highlightCache.firstDoc == wantFirst && m_highlightCache.lastDoc == wantLast) {
         return;
     }
+    ++m_syntaxFormatEpoch;
     m_highlightCache.built = !syntaxLagging;
     m_highlightCache.firstDoc = wantFirst;
     m_highlightCache.lastDoc = wantLast;
@@ -2498,6 +3107,7 @@ void EditorView::invalidateSyntaxHighlightCache() const
 {
     m_highlightCache.built = false;
     m_highlightCache.byLine.clear();
+    ++m_syntaxFormatEpoch;
 }
 
 QColor EditorView::syntaxForegroundAt(int docLine, int lineOffset) const
@@ -2514,6 +3124,10 @@ QColor EditorView::syntaxForegroundAt(int docLine, int lineOffset) const
 QList<QTextLayout::FormatRange> EditorView::formatsForLine(int docLine) const
 {
     QList<QTextLayout::FormatRange> formats;
+    if (m_syntaxHighlightingEnabled || m_hasForegroundMarks || !m_matches.empty()
+        || m_bracketPair || !m_cachedInlays.empty()) {
+        formats.reserve(8);
+    }
     // 1) 语法前景色：先写入，重叠时后写入的 span 覆盖（查询顺序即覆盖顺序）。
     if (m_syntaxHighlightingEnabled)
         for (const SyntaxSpan& span : syntaxSpansForLine(docLine)) {
@@ -2523,18 +3137,18 @@ QList<QTextLayout::FormatRange> EditorView::formatsForLine(int docLine) const
             range.format.setForeground(m_theme.colorForCapture(span.capture));
             formats.append(range);
         }
+    const Line lineInfo = m_state.doc().line(docLine + 1);
     // 2) 搜索背景：S3 语义保持（全部匹配以背景色高亮）。前景与背景是
     // QTextFormat 的不同属性，重叠时互不覆盖（QTextEngine 合并只填已设属性）。
     // 组合输入期文档坐标含 preedit 暂态，搜索偏移不可靠：不画搜索高亮。
     if (!m_matches.empty() && m_preeditLength == 0) {
-        const Line line = m_state.doc().line(docLine + 1);
         // 匹配升序且互不重叠：二分定位首个覆盖该行的匹配，再顺序收集。
         auto it = std::lower_bound(
-            m_matches.begin(), m_matches.end(), line.from,
+            m_matches.begin(), m_matches.end(), lineInfo.from,
             [](const std::pair<int, int>& match, int value) { return match.second <= value; });
-        for (; it != m_matches.end() && it->first < line.to; ++it) {
-            const int start = std::max(it->first, line.from) - line.from;
-            const int end = std::min(it->second, line.to) - line.from;
+        for (; it != m_matches.end() && it->first < lineInfo.to; ++it) {
+            const int start = std::max(it->first, lineInfo.from) - lineInfo.from;
+            const int end = std::min(it->second, lineInfo.to) - lineInfo.from;
             if (end <= start) {
                 continue;
             }
@@ -2549,13 +3163,12 @@ QList<QTextLayout::FormatRange> EditorView::formatsForLine(int docLine) const
     // 单个 UTF-16 code unit）。最后写入：与搜索背景重叠时括号色覆盖搜索色。
     // 语法落后 / 组合输入时 m_bracketPair 为空，自然不画。
     if (m_bracketPair && m_preeditLength == 0) {
-        const Line line = m_state.doc().line(docLine + 1);
         for (const int pos : {m_bracketPair->first, m_bracketPair->second}) {
-            if (pos < line.from || pos >= line.to) {
+            if (pos < lineInfo.from || pos >= lineInfo.to) {
                 continue; // 配对括号跨行：只画落在本行的那个
             }
             QTextLayout::FormatRange range;
-            range.start = pos - line.from;
+            range.start = pos - lineInfo.from;
             range.length = 1;
             range.format.setBackground(m_theme.bracketMatch);
             range.format.setProperty(kBracketFormatProperty, 1);
@@ -2563,47 +3176,135 @@ QList<QTextLayout::FormatRange> EditorView::formatsForLine(int docLine) const
         }
     }
     // 4) 逻辑列 → 注入 inlay 后的布局列迁移，再叠上 inlay 自身格式。
-    const LineDisplay display = lineDisplay(docLine);
-    for (QTextLayout::FormatRange& range : formats) {
-        const int start = layoutColumnFor(docLine, range.start, &display);
-        const int end = layoutColumnFor(docLine, range.start + range.length, &display);
-        range.start = start;
-        range.length = std::max(0, end - start);
+    // 无 inlay 行（绝大多数）直接走恒等映射，避免每条 range 查文档行。
+    LineDisplay display;
+    if (!m_cachedInlays.empty()) {
+        display = lineDisplay(docLine);
     }
-    for (const InlayPlacement& placement : display.placements) {
-        if (placement.decoration == nullptr || placement.layoutLength <= 0) {
-            continue;
+    const bool hasInlays = !display.placements.isEmpty();
+    const int lineLength = static_cast<int>(lineInfo.text.size());
+    const auto toLayoutColumn = [&display, lineLength](int logicalCol) {
+        const int col = std::clamp(logicalCol, 0, lineLength);
+        int shift = 0;
+        for (const InlayPlacement& placement : display.placements) {
+            const bool trailing = placement.logicalOffset == col && col == lineLength;
+            if (placement.logicalOffset < col || trailing) {
+                shift += placement.layoutLength;
+            } else {
+                break;
+            }
         }
-        QTextLayout::FormatRange range;
-        range.start = placement.layoutStart;
-        range.length = placement.layoutLength;
-        range.format.setForeground(placement.decoration->color.isValid()
-                                       ? placement.decoration->color
-                                       : QColor(110, 110, 110));
-        if (placement.decoration->background.isValid()) {
-            range.format.setBackground(placement.decoration->background);
+        return col + shift;
+    };
+    if (hasInlays) {
+        for (QTextLayout::FormatRange& range : formats) {
+            const int start = toLayoutColumn(range.start);
+            const int end = toLayoutColumn(range.start + range.length);
+            range.start = start;
+            range.length = std::max(0, end - start);
         }
-        formats.append(range);
+        for (const InlayPlacement& placement : display.placements) {
+            if (placement.decoration == nullptr || placement.layoutLength <= 0) {
+                continue;
+            }
+            QTextLayout::FormatRange range;
+            range.start = placement.layoutStart;
+            range.length = placement.layoutLength;
+            range.format.setForeground(placement.decoration->color.isValid()
+                                           ? placement.decoration->color
+                                           : QColor(110, 110, 110));
+            if (placement.decoration->background.isValid()) {
+                range.format.setBackground(placement.decoration->background);
+            }
+            formats.append(range);
+        }
     }
     // 5) 外部前景色 mark（如多语言语法高亮）：最后写入覆盖语法/普通前景。
-    const Line lineInfo = m_state.doc().line(docLine + 1);
-    for (const MarkDecoration& mark : m_cachedMarks) {
-        if (mark.style != MarkStyle::Foreground || mark.to <= lineInfo.from
-            || mark.from >= lineInfo.to) {
-            continue;
-        }
-        const int from = std::max(mark.from, lineInfo.from) - lineInfo.from;
-        const int to = std::min(mark.to, lineInfo.to) - lineInfo.from;
-        if (to <= from) {
-            continue;
-        }
-        QTextLayout::FormatRange range;
-        range.start = layoutColumnFor(docLine, from, &display);
-        range.length = layoutColumnFor(docLine, to, &display) - range.start;
-        range.format.setForeground(mark.color);
-        formats.append(range);
-    }
+    m_markIndex.forEachIntersecting(
+        m_markView, lineInfo.from, lineInfo.to, false, [&](const MarkDecoration& mark) {
+            if (mark.style != MarkStyle::Foreground || mark.to <= lineInfo.from
+                || mark.from >= lineInfo.to) {
+                return;
+            }
+            const int from = std::max(mark.from, lineInfo.from) - lineInfo.from;
+            const int to = std::min(mark.to, lineInfo.to) - lineInfo.from;
+            if (to <= from) {
+                return;
+            }
+            QTextLayout::FormatRange range;
+            if (hasInlays) {
+                range.start = toLayoutColumn(from);
+                range.length = toLayoutColumn(to) - range.start;
+            } else {
+                range.start = from;
+                range.length = to - from;
+            }
+            range.format.setForeground(mark.color);
+            formats.append(range);
+        });
     return formats;
+}
+
+quint64 EditorView::currentFormatSignature() const
+{
+    quint64 signature = m_formatEpoch;
+    if (m_syntaxHighlightingEnabled) {
+        signature ^= m_syntaxFormatEpoch * 0x9e3779b97f4a7c15ULL;
+        signature ^= static_cast<quint64>(m_syntaxVersion) * 0xbf58476d1ce4e5b9ULL;
+    }
+    return signature;
+}
+
+void EditorView::invalidateAllFormats()
+{
+    ++m_formatEpoch;
+    if (m_formatEpoch == 0) {
+        m_formatEpoch = 1;
+    }
+    m_paintDirty |= kPaintText;
+}
+
+bool EditorView::invalidateFormatsForLine(int docLine)
+{
+    auto it = m_lineCaches.find(docLine);
+    if (it == m_lineCaches.end()) {
+        return false;
+    }
+    const bool touched = it->hasFormats || it->layout != nullptr;
+    // 保留旧 formats 以便重新计算后做等值比较（相同则跳过 setFormats 重排），
+    // 仅作废签名使缓存失效。
+    it->formatSignature = 0;
+    return touched;
+}
+
+void EditorView::invalidateFormatsForLines(const std::vector<int>& lines)
+{
+    if (lines.empty()) {
+        return;
+    }
+    std::vector<int> uniqueLines = lines;
+    std::sort(uniqueLines.begin(), uniqueLines.end());
+    uniqueLines.erase(std::unique(uniqueLines.begin(), uniqueLines.end()), uniqueLines.end());
+    bool touched = false;
+    for (const int line : uniqueLines) {
+        touched = invalidateFormatsForLine(line) || touched;
+    }
+    if (touched) {
+        m_paintDirty |= kPaintText;
+    }
+}
+
+const QList<QTextLayout::FormatRange>& EditorView::cachedFormatsForLine(int docLine) const
+{
+    LineRenderCache& cache = m_lineCaches[docLine];
+    const quint64 signature = currentFormatSignature();
+    if (!cache.hasFormats || cache.formatSignature != signature) {
+        cache.formats = formatsForLine(docLine);
+        cache.formatSignature = currentFormatSignature();
+        cache.hasFormats = true;
+        ++m_debugFormatComputations;
+    }
+    return cache.formats;
 }
 
 void EditorView::applyLineFormats(QTextLayout* layout, int docLine) const
@@ -2611,15 +3312,69 @@ void EditorView::applyLineFormats(QTextLayout* layout, int docLine) const
     if (!layout) {
         return;
     }
+    auto it = m_lineCaches.find(docLine);
+    if (it == m_lineCaches.end()) {
+        it = m_lineCaches.insert(docLine, LineRenderCache {});
+    }
+    const quint64 signature = currentFormatSignature();
+    if (it->hasFormats && it->formatSignature == signature) {
+        return;
+    }
     // 前景/背景格式与选区共存：选区由 addTextLayout 的 selection 参数绘制在上层。
     const QList<QTextLayout::FormatRange> formats = formatsForLine(docLine);
-    if (layout->formats() == formats) {
+    const quint64 signatureAfter = currentFormatSignature();
+    auto target = m_lineCaches.find(docLine);
+    if (target == m_lineCaches.end()) {
+        target = m_lineCaches.insert(docLine, LineRenderCache {});
+    }
+    const bool sameFormats = target->hasFormats && target->formats == formats;
+    target->formats = formats;
+    target->formatSignature = signatureAfter;
+    target->hasFormats = true;
+    ++m_debugFormatComputations;
+    if (sameFormats) {
         return;
     }
     // QTextEngine::setFormats 末尾 invalidate + clearLineData：已排好的行数据被
     // 清空，必须按同一宽度重新排版（布局缓存因此与格式绑定）。
     layout->setFormats(formats);
     configureLayout(*layout, contentWidth());
+    ++m_debugFormatSetCalls;
+    m_paintDirty |= kPaintText;
+}
+
+std::vector<int> EditorView::cachedLinesWithForegroundMarks() const
+{
+    std::vector<int> lines;
+    if (!m_hasForegroundMarks || m_lineCaches.isEmpty()) {
+        return lines;
+    }
+    const int docLines = m_state.doc().lines();
+    lines.reserve(static_cast<std::size_t>(m_lineCaches.size()));
+    for (auto it = m_lineCaches.constBegin(); it != m_lineCaches.constEnd(); ++it) {
+        const int docLine = it.key();
+        if (docLine < 0 || docLine >= docLines) {
+            continue;
+        }
+        const Line line = m_state.doc().line(docLine + 1);
+        bool hasForeground = false;
+        m_markIndex.forEachIntersecting(
+            m_markView, line.from, line.to, false, [&](const MarkDecoration& mark) {
+                if (!hasForeground && mark.style == MarkStyle::Foreground
+                    && mark.to > line.from && mark.from < line.to) {
+                    hasForeground = true;
+                }
+            });
+        if (hasForeground) {
+            lines.push_back(docLine);
+        }
+    }
+    return lines;
+}
+
+void EditorView::invalidateDecorationFormatLinesTouchingMarks()
+{
+    invalidateFormatsForLines(cachedLinesWithForegroundMarks());
 }
 
 QVariantList EditorView::debugVisibleFormats() const
@@ -2637,6 +3392,10 @@ QVariantList EditorView::debugVisibleFormats() const
     const int firstVisual = std::max(0, static_cast<int>(std::floor(m_contentY / pitch)));
     const int lastVisual =
         std::min(totalVisual - 1, static_cast<int>(std::floor((m_contentY + height()) / pitch)));
+    if (m_syntaxHighlightingEnabled || m_hasForegroundMarks || !m_matches.empty()
+        || m_bracketPair || !m_cachedInlays.empty()) {
+        result.reserve(static_cast<qsizetype>(lastVisual - firstVisual + 1) * 8);
+    }
     int lastDocLine = -1;
     for (int visual = firstVisual; visual <= lastVisual; ++visual) {
         const int docLine = m_displayMap.docLineForVisualLine(visual);
@@ -2646,8 +3405,8 @@ QVariantList EditorView::debugVisibleFormats() const
         lastDocLine = docLine;
         QTextLayout* layout = layoutForLine(docLine);
         applyLineFormats(layout, docLine);
-        const QList<QTextLayout::FormatRange> formats =
-            layout ? layout->formats() : QList<QTextLayout::FormatRange> {};
+        const QList<QTextLayout::FormatRange>& formats = cachedFormatsForLine(docLine);
+        const std::vector<SyntaxSpan>* lineSyntaxSpans = nullptr;
         for (const QTextLayout::FormatRange& range : formats) {
             const bool isSyntax = range.format.hasProperty(QTextFormat::ForegroundBrush);
             const bool isBracket = range.format.intProperty(kBracketFormatProperty) == 1;
@@ -2655,34 +3414,46 @@ QVariantList EditorView::debugVisibleFormats() const
             entry.insert(QStringLiteral("docLine"), docLine);
             entry.insert(QStringLiteral("start"), range.start);
             entry.insert(QStringLiteral("length"), range.length);
-            QString kind = QStringLiteral("search");
             if (isSyntax) {
-                kind = QStringLiteral("syntax");
-            } else if (isBracket) {
-                kind = QStringLiteral("bracket");
-            }
-            entry.insert(QStringLiteral("kind"), kind);
-            if (isSyntax) {
-                entry.insert(QStringLiteral("foreground"), range.format.foreground().color());
+                entry.insert(QStringLiteral("kind"), QStringLiteral("syntax"));
+                const QColor foreground = range.format.foreground().color();
+                entry.insert(QStringLiteral("foreground"), foreground);
                 // 按 (行内区间, 颜色) 反查 span 的 capture；同区间多层捕获取最后
-                // 写入且颜色一致的（与渲染覆盖顺序一致）。
-                QString capture;
-                for (const SyntaxSpan& span : syntaxSpansForLine(docLine)) {
-                    if (span.from == range.start && span.to == range.start + range.length
-                        && m_theme.colorForCapture(span.capture)
-                               == range.format.foreground().color()) {
-                        capture = span.capture;
+                // 写入且颜色一致的（与渲染覆盖顺序一致）。语法高亮关闭时渲染
+                // 并不会应用语法 span，跳过 cache 查询避免滚动时重建高亮缓存。
+                if (m_syntaxHighlightingEnabled) {
+                    if (lineSyntaxSpans == nullptr) {
+                        lineSyntaxSpans = &syntaxSpansForLine(docLine);
+                    }
+                    QString capture;
+                    for (const SyntaxSpan& span : *lineSyntaxSpans) {
+                        if (span.from == range.start && span.to == range.start + range.length
+                            && m_theme.colorForCapture(span.capture) == foreground) {
+                            capture = span.capture;
+                        }
+                    }
+                    if (!capture.isEmpty()) {
+                        entry.insert(QStringLiteral("capture"), capture);
                     }
                 }
-                if (!capture.isEmpty()) {
-                    entry.insert(QStringLiteral("capture"), capture);
-                }
             } else {
+                entry.insert(QStringLiteral("kind"), isBracket ? QStringLiteral("bracket")
+                                                               : QStringLiteral("search"));
                 entry.insert(QStringLiteral("background"), range.format.background().color());
                 if (!isBracket) {
                     // 搜索片段自身不设前景：报出该位置实际生效的语法前景色。
-                    entry.insert(QStringLiteral("foreground"),
-                                 syntaxForegroundAt(docLine, range.start));
+                    QColor foreground = m_theme.foreground;
+                    if (m_syntaxHighlightingEnabled) {
+                        if (lineSyntaxSpans == nullptr) {
+                            lineSyntaxSpans = &syntaxSpansForLine(docLine);
+                        }
+                        for (const SyntaxSpan& span : *lineSyntaxSpans) {
+                            if (span.from <= range.start && range.start < span.to) {
+                                foreground = m_theme.colorForCapture(span.capture);
+                            }
+                        }
+                    }
+                    entry.insert(QStringLiteral("foreground"), foreground);
                 }
             }
             result.append(entry);
@@ -2690,7 +3461,6 @@ QVariantList EditorView::debugVisibleFormats() const
     }
     return result;
 }
-
 void EditorView::moveCursor(int pos, bool keepAnchor)
 {
     pos = std::clamp(pos, 0, m_state.doc().length());
@@ -2835,21 +3605,44 @@ void EditorView::deleteSelectionOrGrapheme(bool forward, const QString& userEven
 // 括号匹配与自动闭合（M2/S4，设计稿 §7）
 // ---------------------------------------------------------------------------
 
-void EditorView::recomputeBracketMatch()
+void EditorView::recomputeBracketMatch(bool docChanged)
 {
+    const std::optional<std::pair<int, int>> oldPair = m_bracketPair;
     m_bracketPair.reset();
     // 语法落后（16ms 去抖窗口内）或组合输入期：不显示，与语法高亮暂停一致；
     // flushSyntax 后会再调用本函数恢复。
-    if (!m_pendingSyntaxChanges.empty() || m_preeditLength > 0) {
+    if (m_pendingSyntaxChanges.empty() && m_preeditLength == 0) {
+        // 非空选区不显示配对高亮（常见编辑器口径；也避免包裹选区后残留高亮）。
+        const SelectionRange& main = m_state.selection().main();
+        if (main.empty()) {
+            // bracketPairAt 自带「pos 处优先、否则紧邻左侧」的判定，并跳过字符串/注释。
+            m_bracketPair = m_syntax.bracketPairAt(main.head());
+        }
+    }
+    if (oldPair == m_bracketPair) {
         return;
     }
-    // 非空选区不显示配对高亮（常见编辑器口径；也避免包裹选区后残留高亮）。
-    const SelectionRange& main = m_state.selection().main();
-    if (!main.empty()) {
+    if (docChanged) {
+        // 旧配对坐标属于旧文档：行号可能已重映射，保守失效全部格式缓存。
+        invalidateAllFormats();
         return;
     }
-    // bracketPairAt 自带「pos 处优先、否则紧邻左侧」的判定，并跳过字符串/注释。
-    m_bracketPair = m_syntax.bracketPairAt(main.head());
+    std::vector<int> lines;
+    const int docLength = m_state.doc().length();
+    const auto addPosition = [&](int pos) {
+        if (pos >= 0 && pos <= docLength) {
+            lines.push_back(m_state.doc().lineAt(pos).number - 1);
+        }
+    };
+    if (oldPair) {
+        addPosition(oldPair->first);
+        addPosition(oldPair->second);
+    }
+    if (m_bracketPair) {
+        addPosition(m_bracketPair->first);
+        addPosition(m_bracketPair->second);
+    }
+    invalidateFormatsForLines(lines);
 }
 
 bool EditorView::tryAutoCloseTyped(const QString& typed)
@@ -3088,6 +3881,8 @@ void EditorView::applyPreedit(const QString& preedit, int caretInPreedit)
     const int caret = std::clamp(caretInPreedit >= 0 ? caretInPreedit : length, 0, length);
     m_preeditPos = from;
     m_preeditLength = length;
+    // 组合态切换/更新会抑制搜索与括号高亮格式：失效格式缓存后重算。
+    invalidateAllFormats();
     // preedit 是暂态：不进 history，且对外 text() 不含它（不发布 textChanged）。
     adoptTransaction(m_state.update(TransactionSpec {
                          .changes = ChangeSpec(SingleChangeSpec {from, to, insert}),
@@ -3106,6 +3901,7 @@ void EditorView::clearPreedit()
     const int from = m_preeditPos;
     const int length = m_preeditLength;
     m_preeditLength = 0;
+    invalidateAllFormats();
     adoptTransaction(m_state.update(TransactionSpec {
                          .changes = ChangeSpec(
                              SingleChangeSpec {from, from + length, Text::fromString(QString())}),
@@ -3540,6 +4336,7 @@ void EditorView::geometryChange(const QRectF& newGeometry, const QRectF& oldGeom
     const int oldLineCount = lineCount();
     const int oldDisplayLineCount = displayLineCount();
     const qreal oldContentY = m_contentY;
+    m_paintDirty |= kPaintText | kPaintDecoration | kPaintBackground;
     if (widthChanged) {
         invalidateLayouts();
         // 窗口宽度或 gutter 宽度（内容宽度）变化：重设 DisplayMap 宽度。
@@ -3565,6 +4362,8 @@ void EditorView::invalidateSceneGraph()
     m_cursorNode = nullptr;
     m_backgroundNode = nullptr;
     m_decorationNode = nullptr;
+    m_paintDirty = kPaintText | kPaintDecoration | kPaintBackground;
+    m_paintedCursorValid = false;
 }
 
 QSGNode* EditorView::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*)
@@ -3580,6 +4379,8 @@ QSGNode* EditorView::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*)
         m_cursorNode = nullptr;
         m_backgroundNode = nullptr;
         m_decorationNode = nullptr;
+        m_paintDirty = kPaintText | kPaintDecoration | kPaintBackground;
+        m_paintedCursorValid = false;
     }
     // 背景矩形：铺满 item，作为 root 的首个子节点（先于文字/gutter/光标绘制）。
     if (!m_backgroundNode) {
@@ -3593,14 +4394,18 @@ QSGNode* EditorView::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*)
         m_backgroundNode->setFlag(QSGNode::OwnsGeometry, true);
         m_backgroundNode->setFlag(QSGNode::OwnsMaterial, true);
         root->prependChildNode(m_backgroundNode);
+        m_paintDirty |= kPaintBackground;
     }
-    QSGGeometry::updateRectGeometry(m_backgroundNode->geometry(),
-                                    QRectF(0.0, 0.0, width(), height()));
-    m_backgroundNode->markDirty(QSGNode::DirtyGeometry);
-    auto* backgroundMaterial = static_cast<QSGFlatColorMaterial*>(m_backgroundNode->material());
-    if (backgroundMaterial->color() != m_theme.background) {
-        backgroundMaterial->setColor(m_theme.background);
-        m_backgroundNode->markDirty(QSGNode::DirtyMaterial);
+    if (m_paintDirty & kPaintBackground) {
+        QSGGeometry::updateRectGeometry(m_backgroundNode->geometry(),
+                                        QRectF(0.0, 0.0, width(), height()));
+        m_backgroundNode->markDirty(QSGNode::DirtyGeometry);
+        auto* backgroundMaterial = static_cast<QSGFlatColorMaterial*>(m_backgroundNode->material());
+        if (backgroundMaterial->color() != m_theme.background) {
+            backgroundMaterial->setColor(m_theme.background);
+            m_backgroundNode->markDirty(QSGNode::DirtyMaterial);
+        }
+        m_paintDirty &= ~kPaintBackground;
     }
     // 装饰几何节点（背景之后、文字之前）：行背景 / mark / gutter 标记。
     if (!m_decorationNode) {
@@ -3617,9 +4422,11 @@ QSGNode* EditorView::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*)
         } else {
             root->prependChildNode(m_decorationNode);
         }
+        m_paintDirty |= kPaintDecoration;
     }
-    {
+    if (m_paintDirty & kPaintDecoration) {
         const std::vector<ColoredRect> rects = collectDecorationRects();
+        ++m_debugDecorationRebuilds;
         QSGGeometry* geometry = m_decorationNode->geometry();
         geometry->allocate(static_cast<int>(rects.size()) * 6, 0);
         geometry->setDrawingMode(QSGGeometry::DrawTriangles);
@@ -3643,7 +4450,9 @@ QSGNode* EditorView::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*)
         }
         geometry->markVertexDataDirty();
         m_decorationNode->markDirty(QSGNode::DirtyGeometry);
+        m_paintDirty &= ~kPaintDecoration;
     }
+    bool textNodeCreated = false;
     if (!m_textNode) {
         m_textNode = window()->createTextNode();
         if (!m_textNode) {
@@ -3655,6 +4464,7 @@ QSGNode* EditorView::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*)
             return nullptr;
         }
         root->appendChildNode(m_textNode);
+        textNodeCreated = true;
     }
     if (!m_gutterNode) {
         m_gutterNode = window()->createTextNode();
@@ -3667,95 +4477,106 @@ QSGNode* EditorView::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*)
             return nullptr;
         }
         root->appendChildNode(m_gutterNode);
+        textNodeCreated = true;
     }
-    m_textNode->clear();
-    m_textNode->setColor(m_foreground);
-    m_textNode->setSelectionColor(m_selectionBackground);
-    m_textNode->setSelectionTextColor(m_theme.selectionForeground);
-    m_gutterNode->clear();
-    m_gutterNode->setColor(m_theme.gutterForeground);
+    if (textNodeCreated) {
+        m_paintDirty |= kPaintText;
+    }
+    if (m_paintDirty & kPaintText) {
+        ++m_debugTextNodeRebuilds;
+        m_textNode->clear();
+        m_textNode->setColor(m_foreground);
+        m_textNode->setSelectionColor(m_selectionBackground);
+        m_textNode->setSelectionTextColor(m_theme.selectionForeground);
+        m_gutterNode->clear();
+        m_gutterNode->setColor(m_theme.gutterForeground);
 
-    ensureVisibleMeasured();
-    const qreal pitch = rowPitch();
-    const int totalVisual = m_displayMap.displayLineCount();
-    const qreal originX = textOriginX();
-    if (pitch > 0.0 && height() > 0.0 && totalVisual > 0) {
-        const int firstVisual = std::max(0, static_cast<int>(std::floor(m_contentY / pitch)));
-        const int lastVisual = std::min(
-            totalVisual - 1, static_cast<int>(std::floor((m_contentY + height()) / pitch)));
-        const int selStart = selectionStart();
-        const int selEnd = selectionEnd();
-        const qreal gutterRight = gutterWidth() - kGutterPaddingRight;
-        for (int visual = firstVisual; visual <= lastVisual; ++visual) {
-            const int docLine = m_displayMap.docLineForVisualLine(visual);
-            const int localLine = visual - m_displayMap.firstVisualLine(docLine);
-            QTextLayout* layout = layoutForLine(docLine);
-            if (!layout || localLine < 0 || localLine >= layout->lineCount()) {
-                continue;
-            }
-            const qreal y = static_cast<qreal>(visual) * pitch - m_contentY;
-            // 行号只画在文档行的首视觉行（折行续行留空）。
-            if (m_gutterVisible && localLine == 0) {
-                const QString number = QString::number(docLine + 1);
-                if (QTextLayout* numberLayout = gutterLayoutFor(number)) {
-                    const qreal advance = numberLayout->lineAt(0).naturalTextWidth();
-                    m_gutterNode->addTextLayout(QPointF(gutterRight - advance, y), numberLayout, -1,
-                                                -1, 0, 1);
+        ensureVisibleMeasured();
+        const qreal pitch = rowPitch();
+        const int totalVisual = m_displayMap.displayLineCount();
+        const qreal originX = textOriginX();
+        if (pitch > 0.0 && height() > 0.0 && totalVisual > 0) {
+            const int firstVisual = std::max(0, static_cast<int>(std::floor(m_contentY / pitch)));
+            const int lastVisual = std::min(
+                totalVisual - 1, static_cast<int>(std::floor((m_contentY + height()) / pitch)));
+            const int selStart = selectionStart();
+            const int selEnd = selectionEnd();
+            const qreal gutterRight = gutterWidth() - kGutterPaddingRight;
+            for (int visual = firstVisual; visual <= lastVisual; ++visual) {
+                const int docLine = m_displayMap.docLineForVisualLine(visual);
+                const int localLine = visual - m_displayMap.firstVisualLine(docLine);
+                QTextLayout* layout = layoutForLine(docLine);
+                if (!layout || localLine < 0 || localLine >= layout->lineCount()) {
+                    continue;
                 }
-                // 折叠标记（M2/S5b）：可折叠锚点画 ▾/▸，水平居中于 14px 标记区。
-                const bool folded = isFolded(docLine);
-                if (folded || isFoldable(docLine)) {
-                    const QString marker(folded ? kFoldClosedMarker : kFoldOpenMarker);
-                    if (QTextLayout* markerLayout = gutterLayoutFor(marker)) {
-                        const qreal advance = markerLayout->lineAt(0).naturalTextWidth();
-                        const qreal markerX =
-                            kGutterPaddingLeft + (kFoldMarkerWidth - advance) / 2.0;
-                        m_gutterNode->addTextLayout(QPointF(markerX, y), markerLayout, -1, -1, 0,
-                                                    1);
+                const qreal y = static_cast<qreal>(visual) * pitch - m_contentY;
+                // 行号只画在文档行的首视觉行（折行续行留空）。
+                if (m_gutterVisible && localLine == 0) {
+                    const QString number = QString::number(docLine + 1);
+                    if (QTextLayout* numberLayout = gutterLayoutFor(number)) {
+                        const qreal advance = numberLayout->lineAt(0).naturalTextWidth();
+                        m_gutterNode->addTextLayout(QPointF(gutterRight - advance, y),
+                                                    numberLayout, -1, -1, 0, 1);
+                    }
+                    // 折叠标记（M2/S5b）：可折叠锚点画 ▾/▸，水平居中于 14px 标记区。
+                    const bool folded = isFolded(docLine);
+                    if (folded || isFoldable(docLine)) {
+                        const QString marker(folded ? kFoldClosedMarker : kFoldOpenMarker);
+                        if (QTextLayout* markerLayout = gutterLayoutFor(marker)) {
+                            const qreal advance = markerLayout->lineAt(0).naturalTextWidth();
+                            const qreal markerX =
+                                kGutterPaddingLeft + (kFoldMarkerWidth - advance) / 2.0;
+                            m_gutterNode->addTextLayout(QPointF(markerX, y), markerLayout, -1, -1,
+                                                        0, 1);
+                        }
                     }
                 }
-            }
-            const Line line = m_state.doc().line(docLine + 1);
-            int selectionStartInLine = -1;
-            int selectionLength = -1;
-            if (selEnd > selStart) {
-                const int overlapStart = std::max(selStart, line.from);
-                const int overlapEnd = std::min(selEnd, line.to);
-                if (overlapEnd > overlapStart) {
-                    selectionStartInLine = layoutColumnFor(docLine, overlapStart - line.from);
-                    selectionLength =
-                        layoutColumnFor(docLine, overlapEnd - line.from) - selectionStartInLine;
+                const Line line = m_state.doc().line(docLine + 1);
+                int selectionStartInLine = -1;
+                int selectionLength = -1;
+                if (selEnd > selStart) {
+                    const int overlapStart = std::max(selStart, line.from);
+                    const int overlapEnd = std::min(selEnd, line.to);
+                    if (overlapEnd > overlapStart) {
+                        selectionStartInLine = layoutColumnFor(docLine, overlapStart - line.from);
+                        selectionLength =
+                            layoutColumnFor(docLine, overlapEnd - line.from) - selectionStartInLine;
+                    }
                 }
-            }
-            // 格式（语法前景色 + 搜索背景 + 括号配对背景）在提交布局前合并。
-            // 折行同一文档行只应用一次即可（布局是复用的）。
-            if (localLine == 0 || visual == firstVisual) {
-                applyLineFormats(layout, docLine);
-            }
-            // addTextLayout 会叠加 QTextLayout 内部行偏移 lineAt(local).y()；
-            // 减去它，让每个视觉行精确落在 visual*pitch，折行行不与下一文档行
-            // 粘连（与 spike 同口径）。
-            m_textNode->addTextLayout(QPointF(originX, y - layout->lineAt(localLine).y()), layout,
-                                      selectionStartInLine, selectionLength, localLine, 1);
-        }
-        // widget 文字（覆盖层，背景由装饰几何节点绘制）。
-        for (const WidgetDecoration& widget : m_cachedWidgets) {
-            if (widget.text.isEmpty()) {
-                continue;
-            }
-            const QRectF rect = widgetRect(widget);
-            if (rect.bottom() < 0.0 || rect.top() > height()) {
-                continue;
-            }
-            if (QTextLayout* widgetLayout = gutterLayoutFor(widget.text)) {
-                const qreal textY =
-                    rect.y() + std::max<qreal>(0.0, (rect.height() - rowPitch()) / 2.0);
-                m_textNode->addTextLayout(QPointF(rect.x() + 4.0, textY), widgetLayout, -1, -1, 0,
+                // 格式（语法前景色 + 搜索背景 + 括号配对背景）在提交布局前合并。
+                // 折行同一文档行只应用一次即可（布局是复用的）。
+                if (localLine == 0 || visual == firstVisual) {
+                    applyLineFormats(layout, docLine);
+                }
+                // addTextLayout 会叠加 QTextLayout 内部行偏移 lineAt(local).y()；
+                // 减去它，让每个视觉行精确落在 visual*pitch，折行行不与下一文档行
+                // 粘连（与 spike 同口径）。
+                m_textNode->addTextLayout(QPointF(originX, y - layout->lineAt(localLine).y()),
+                                          layout, selectionStartInLine, selectionLength, localLine,
                                           1);
             }
+            // widget 文字（覆盖层，背景由装饰几何节点绘制）。
+            for (const WidgetDecoration& widget : m_cachedWidgets) {
+                if (widget.text.isEmpty()) {
+                    continue;
+                }
+                const QRectF rect = widgetRect(widget);
+                if (rect.bottom() < 0.0 || rect.top() > height()) {
+                    continue;
+                }
+                if (QTextLayout* widgetLayout = gutterLayoutFor(widget.text)) {
+                    const qreal textY =
+                        rect.y() + std::max<qreal>(0.0, (rect.height() - rowPitch()) / 2.0);
+                    m_textNode->addTextLayout(QPointF(rect.x() + 4.0, textY), widgetLayout, -1, -1,
+                                              0, 1);
+                }
+            }
         }
+        // 本帧已按最新格式重建文本节点；清掉重建期间 applyLineFormats 触发的脏位。
+        m_paintDirty &= ~kPaintText;
     }
 
+    // 光标节点独立更新：光标移动/闪烁/主题换色只更新本节点，不牵动文本/装饰。
     const QRectF cursorRect = cursorRectangle();
     if (!m_cursorNode) {
         m_cursorNode = new QSGGeometryNode;
@@ -3768,11 +4589,39 @@ QSGNode* EditorView::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*)
         m_cursorNode->setFlag(QSGNode::OwnsGeometry, true);
         m_cursorNode->setFlag(QSGNode::OwnsMaterial, true);
         root->appendChildNode(m_cursorNode);
+        m_paintedCursorValid = false;
     }
-    QSGGeometry::updateRectGeometry(m_cursorNode->geometry(), cursorRect);
-    m_cursorNode->markDirty(QSGNode::DirtyGeometry);
+    auto* cursorMaterial = static_cast<QSGFlatColorMaterial*>(m_cursorNode->material());
+    if (cursorMaterial->color() != m_foreground) {
+        cursorMaterial->setColor(m_foreground);
+        m_cursorNode->markDirty(QSGNode::DirtyMaterial);
+    }
+    if (!m_paintedCursorValid || cursorRect != m_paintedCursorRect) {
+        QSGGeometry::updateRectGeometry(m_cursorNode->geometry(), cursorRect);
+        m_cursorNode->markDirty(QSGNode::DirtyGeometry);
+        m_paintedCursorRect = cursorRect;
+        m_paintedCursorValid = true;
+    }
 
     return root;
 }
 
+QVariantMap EditorView::debugCacheStats() const
+{
+    QVariantMap stats;
+    stats.insert(QStringLiteral("text_node_rebuilds"),
+                 static_cast<qulonglong>(m_debugTextNodeRebuilds));
+    stats.insert(QStringLiteral("decoration_rebuilds"),
+                 static_cast<qulonglong>(m_debugDecorationRebuilds));
+    stats.insert(QStringLiteral("layout_creations"),
+                 static_cast<qulonglong>(m_debugLayoutCreations));
+    stats.insert(QStringLiteral("format_computations"),
+                 static_cast<qulonglong>(m_debugFormatComputations));
+    stats.insert(QStringLiteral("format_set_calls"),
+                 static_cast<qulonglong>(m_debugFormatSetCalls));
+    stats.insert(QStringLiteral("cached_lines"), m_lineCaches.size());
+    stats.insert(QStringLiteral("mark_blocks"),
+                 static_cast<int>(m_markIndex.blockMaxTo.size()));
+    return stats;
+}
 } // namespace quickmirror::view

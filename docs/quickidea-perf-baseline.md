@@ -233,3 +233,64 @@ python3 script/perf-compare.py .perf-runs/before.render8.json .perf-runs/after.r
 - C++ 与 QML 门禁：`script/lint-cpp.sh`、`script/check-cpp-boundaries.py`、
   `script/check-thinking-boundary.sh`、`script/check-host-boundary.sh`、
   `script/lint.sh`、`script/check-qml-js-hygiene.py` 全部通过。
+
+## 7. MR2 进展（同机改前/改后，2026-12-22）
+
+> 范围：marks 行/区间索引、每行格式缓存、`updatePaintNode` 脏标记、增量布局失效与测量复用。
+> 实现：`EditorView` 增 `MarkLineIndex`（分块最大 to + 块级线段树，单 source 零拷贝/多 source 指针缓存，保留 source 优先级与稳定顺序）、`LineRenderCache`（每行 `QTextLayout*` + `FormatRange` 缓存与签名，定向失效）、`m_paintDirty`（文本/装饰/背景/光标节点分脏，光标独立节点更新）、`remapLineCachesForTransaction`（按 ChangeSet 行编辑区间增量失效与行号重映射）、`m_measureLayout` 复用与 `DisplayMap::invalidateLineRange`；新增 `debugCacheStats()` 探针与 60+ 项结构/正确性测试；未改 MR3/MR4/MR5 范围。
+
+### 7.1 命令
+
+```sh
+# 改前 / 改后同命令、同机
+QT_QPA_PLATFORM=offscreen ./build/quickmirror_bench --json .perf-runs/mr2-final.quickmirror.json
+./build/quickmirror_render_bench --iterations 6 --json .perf-runs/mr2-final.render6.json
+QT_QPA_PLATFORM=offscreen ./build/quickidea_bench --json .perf-runs/mr2-final.quickidea.json
+python3 script/perf-compare.py .perf-runs/mr2-before.render6.json .perf-runs/mr2-final.render6.json
+```
+
+### 7.2 完整帧 / 输入→帧（`quickmirror_render_bench --iterations 6` 同机）
+
+| 场景 | 阶段 | 改前 p50 / p95 (ms) | 改后 p50 / p95 (ms) | 超 8.33ms |
+| --- | --- | ---: | ---: | --- |
+| `render_typing_10k_plain` | frame | 1.893 / 3.242 | 1.185 / 1.576 | — |
+| | input_to_frame | 2.106 / 3.575 | **1.359 / 1.864** | 0/6 → 0/6 |
+| `render_move_10k_plain` | input_to_frame | 1.272 / 1.389 | **0.822 / 0.979** | 0/6 → 0/6 |
+| `render_move_10k_highlighted_marks`（60k marks） | frame | 14.108 / 14.282 | 1.052 / 1.239 | — |
+| | input_to_frame | 14.245 / 14.387 | **1.113 / 1.343** | 4/4 → 0/4 |
+| `render_move_10k_highlighted_syntax` | input_to_frame | 2.722 / 3.441 | **0.754 / 0.958** | 0/4 → 0/4 |
+| `render_scroll_10k_marks_60k` | frame | 15.190 / 15.274 | 2.804 / 3.062 | — |
+| | input_to_frame | 15.265 / 15.369 | **2.876 / 3.153** | 4/4 → 0/4 |
+
+- 验收：`render_move_10k_highlighted_marks` input→frame p95 14.387 → **1.343ms ≤ 8.33ms**；`render_scroll_10k_marks_60k` 15.369 → **3.153ms ≤ 8.33ms**；plain 键入/移动 p95 均大幅下降（0/6 超 8.33ms）。
+- 多光标 `render_multi_cursor_input_1k/10k` input→frame p95 +1.3% / +1.2%（83.5/108.2 → 84.6/109.7ms；1419.6/1716.5 → 1427.8/1737.9ms），在噪声量级且属 MR4 范围，如实记录；未恶化普通编辑路径。
+
+### 7.3 CPU 切片（`quickmirror_bench`）
+
+| 场景/阶段 | 改前 p50 / p95 (ms) | 改后 p50 / p95 (ms) | Δp50 / Δp95 |
+| --- | ---: | ---: | ---: |
+| `typing_10k_marks_60k` frame | 24.945 / 25.493 | 1.708 / 1.775 | -93.2% / -93.0% |
+| `typing_100k_marks_600k` frame | 206.170 / 208.682 | 1.692 / 1.712 | -99.2% / -99.2% |
+| `scroll_10k_marks_60k` frame | 21.833 / 23.135 | 1.187 / 1.296 | -94.6% / -94.4% |
+| `marks_apply_10k_60k` apply | 7.499 / 7.723 | 0.301 / 0.417 | -96.0% / -94.6% |
+| `typing_10k_plain` total | 0.887 / 0.971 | 0.292 / 0.321 | -67.0% / -67.0% |
+| `typing_100k_plain` total | 0.958 / 1.077 | 0.317 / 0.353 | -66.9% / -67.3% |
+| `set_text_100k` | 1504.785 / 1504.828 | 1494.705 / 1500.158 | -0.7% / -0.3%（MR3） |
+| `flush_syntax_100k` | 454.824 / 468.049 | 444.543 / 455.889 | -2.3% / -2.6%（MR3） |
+
+- 验收：`typing_100k_marks_600k` frame p50/p95 **1.692 / 1.712ms ≤ 2ms**；`marks_apply_10k_60k` **0.301 / 0.417ms ≤ 1ms**；`typing_10k_marks_60k` 1.708/1.775ms。
+
+### 7.4 QuickIdea 控制层（`quickidea_bench`）
+
+| 场景/阶段 | 改前 p50 / p95 (ms) | 改后 p50 / p95 (ms) |
+| --- | ---: | ---: |
+| `quickidea_typing_10k` total | 1.019 / 1.153 | 0.417 / 0.434 |
+| `quickidea_typing_100k` total | 1.098 / 1.254 | 0.469 / 0.475 |
+
+- MR1 后已脱钩全文拷贝；MR2 的格式/布局/脏位缓存进一步降低每键完整帧成本，无回归。
+
+### 7.5 回归与门禁
+
+- `quickmirror_editor_test`：全量 PASS（新增 marks 行索引/跨行/优先级/多 source/四样式/清空/更新、格式缓存失效、inlay/widget 局部布局/测量、增量布局单行/换行/删行/多段/undo/redo、折叠、共享视图、多光标、DisplayMap 局部失效、`debugCacheStats` 结构断言）。
+- `quickmirror_bench --gate`：13/13；`ctest -R "quickmirror_editor_test|quickmirror_bench_gate|quickidea_editor_layout|quickidea_server|quickidea_navigation"`：5/5。
+- `script/lint-cpp.sh`（clang-format + clang-tidy）、`script/check-cpp-boundaries.py`、`script/check-thinking-boundary.sh`、`script/check-host-boundary.sh`、`script/check-qml-js-hygiene.py`、`script/lint.sh` 全部通过（`lint.sh` 在 rebase 到最新 main 后补齐同版 `Steer.qmltypes/qmldir` 复验）。

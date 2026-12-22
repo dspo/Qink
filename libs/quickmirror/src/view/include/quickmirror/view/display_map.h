@@ -87,6 +87,10 @@ public:
     // 宽度以外发生变化的情形（如视图换字体）：与 setWidth 的「同宽无操作」
     // 不同，本调用恒递增代与修订号。
     void invalidateMeasurements();
+    // 作废闭区间 [first, last] 内文档行的当前代测量结果（重置为未测量，端点
+    // 夹取；first > last 无操作）。用于 inlay/widget 等只影响部分行的场景：
+    // 仅被触及的块/节点重算摘要，其余行测量结果保持不变；有写回时修订号 +1。
+    void invalidateLineRange(int first, int last);
 
     // 折叠区间：每项是文档行闭区间 [first, last]（0-based）。区间内从第二行
     // 起隐藏，首行始终可见（锚点）。输入可以是乱序、重叠或越界的：端点夹取

@@ -494,6 +494,42 @@ struct DisplayMap::Impl
         return true;
     }
 
+    // 递归作废 [qFirst, qLast] 内条目的测量代（重置为未测量）。返回是否有写回；
+    // 仅沿受影响路径 pull 摘要，未触及子树保持原样。
+    [[nodiscard]] bool invalidateRangeRec(Node* node, int base, int qFirst, int qLast)
+    {
+        if (!node) {
+            return false;
+        }
+        const int leftLines = linesOf(node->left.get());
+        const int blockStart = base + leftLines;
+        const int blockLines = blockSize(node);
+        bool changed = false;
+        if (node->left && qFirst < blockStart && qLast >= base) {
+            changed = invalidateRangeRec(node->left.get(), base, qFirst, qLast) || changed;
+        }
+        const int entryBegin = std::max(0, qFirst - blockStart);
+        const int entryEnd = std::min(blockLines - 1, qLast - blockStart);
+        if (entryBegin <= entryEnd) {
+            for (int i = entryBegin; i <= entryEnd; ++i) {
+                Entry& entry = node->entries[static_cast<std::size_t>(i)];
+                if (entry.generation != 0) {
+                    entry.generation = 0;
+                    entry.wraps = 1;
+                    changed = true;
+                }
+            }
+        }
+        const int rightBase = blockStart + blockLines;
+        if (node->right && qLast >= rightBase && qFirst < rightBase + linesOf(node->right.get())) {
+            changed = invalidateRangeRec(node->right.get(), rightBase, qFirst, qLast) || changed;
+        }
+        if (changed) {
+            pull(node);
+        }
+        return changed;
+    }
+
     [[nodiscard]] int lineCount() const { return text.lines(); }
 };
 
@@ -533,6 +569,22 @@ void DisplayMap::invalidateMeasurements()
 {
     ++m_impl->generation;
     ++m_impl->revision;
+}
+
+void DisplayMap::invalidateLineRange(int first, int last)
+{
+    const int total = m_impl->lineCount();
+    if (total <= 0) {
+        return;
+    }
+    const int begin = std::clamp(first, 0, total - 1);
+    const int end = std::clamp(last, 0, total - 1);
+    if (begin > end) {
+        return;
+    }
+    if (m_impl->invalidateRangeRec(m_impl->root.get(), 0, begin, end)) {
+        ++m_impl->revision;
+    }
 }
 
 void DisplayMap::setFoldedLines(std::vector<std::pair<int, int>> ranges)
