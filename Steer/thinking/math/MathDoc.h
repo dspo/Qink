@@ -101,7 +101,7 @@ public:
     Q_INVOKABLE int setHtml(QQuickTextDocument *textDocument, const QString &html, bool dark);
     // markdown 源 + 数学段清单 → Qt 原生 setMarkdown 解析后按令牌嵌对象；
     // spans 每项 {tex, display}（QML 侧行内切分产物），返回写入的对象数。
-    // md 块行内数学路径（MarkdownBlocks→MathRichText）走此入口：Qt 解析
+    // 遗留行内数学文本路径（StreamMathText）走此入口：Qt 解析
     // CommonMark/GFM 富文本，私有区令牌作纯文本穿过解析器不受实体化损伤。
     Q_INVOKABLE int setMarkdown(QQuickTextDocument *textDocument, const QString &markdown,
                                 const QVariantList &spans, bool dark);

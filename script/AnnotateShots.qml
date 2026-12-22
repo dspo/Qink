@@ -1,6 +1,6 @@
 // P2 泳道 N 注释矩阵截图台架（bench 工具，不进应用模块、不过 qmllint 门槛）。
 //
-// 生产组件面：MarkdownBlocks（selectionController 真钩子，注释模式 md 块
+// 生产组件面：StreamHostMarkdown（StreamSelectableTextEdit 真钩子，注释模式 md 块
 // 注册契约三元组）+ SelectionController / SelectionMenu / QuoteComposer /
 // QuoteChip 全部经 Steer 模块直用生产版。选区由 beginAtMeta/updateAtMeta
 // 程序化驱动（生产注册面，与 in-app 契约同路）。
@@ -13,6 +13,7 @@ import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import Steer
+import StreamDown
 
 ApplicationWindow {
     id: root
@@ -30,7 +31,7 @@ ApplicationWindow {
     readonly property string step: cfg ? (cfg.step || "") : ""
 
     property string payloadText: ""
-    property string statusText: "生产块面台架：MarkdownBlocks（selectionController 真钩子）× 生产 annotate 组件"
+    property string statusText: "生产块面台架：StreamHostMarkdown（selectionController 真钩子）× 生产 annotate 组件"
 
     title: "annotate bench"
 
@@ -98,7 +99,7 @@ ApplicationWindow {
         }
     }
 
-    // 生产转录：每行一个生产 MarkdownBlocks（MarkdownSplit 稳定块 ID
+    // 生产转录：每行一个 StreamHostMarkdown（StreamDown 块 ID rowId:index
     // rowId:seq；含表格行验证私有区清洗）。锚定演练只动文本，rowId 不变。
     // ListElement 不吃脚本值，运行时 append 构建。
     ListModel { id: rows }
@@ -112,10 +113,10 @@ ApplicationWindow {
         rows.append({ rowId: "a6", text: "第五段：滚动位移使已提交选区作废；已入 composer 的引用不受影响。" })
     }
 
-    // 期望登记数：生产 MarkdownSplit 的 md 块不按空行细分，每行文本
-    // （含标题+段落、表格）各产生 1 个 md 块，无代码/公式分隔块
+    // 期望登记数：StreamDown 按 AST 顶层块拆分——a1 标题+段落 2 块，
+    // a3 表格 header+2 行 3 块，其余各 1 块，共 2+1+3+1+1+1=9。
     function expectedBlocks() {
-        return rows.count
+        return 9
     }
 
     SelectionController {
@@ -138,7 +139,7 @@ ApplicationWindow {
                 spacing: 8
 
                 Text {
-                    text: qsTr("注释矩阵（生产 MarkdownBlocks 块面 × 生产 annotate 组件）")
+                    text: qsTr("注释矩阵（生产 StreamHostMarkdown 块面 × 生产 annotate 组件）")
                     color: Theme.foreground
                     font.pixelSize: 14
                     font.bold: true
@@ -174,7 +175,7 @@ ApplicationWindow {
                         clip: true
                         spacing: 14
                         model: rows
-                        // 角色门：MarkdownBlocks 是 Bound 组件，作 delegate 根
+                        // 角色门：StreamHostMarkdown 绑定角色文档
                         // 不参与隐式注入——外置 Item 门接角色，显式传给它
                         // （与 TranscriptView assistantGate 同款模式）
                         delegate: Item {
@@ -184,16 +185,22 @@ ApplicationWindow {
                             width: ListView.view ? ListView.view.width : 0
                             height: mdb.implicitHeight
 
-                            MarkdownBlocks {
+                            StreamDocument {
+                                id: rowDoc
+                                breaks: true
+                            }
+
+                            StreamHostMarkdown {
                                 id: mdb
                                 width: parent.width
                                 rowId: rowGate.rowId
-                                text: rowGate.text
-                                // 内联 delegate 引外层 id（动态作用域有意为之，
-                                // 不加 ComponentBehavior: Bound 免得改语义）
                                 // qmllint disable unqualified
                                 selectionController: selector
+                                // qmllint enable unqualified
+                                document: rowDoc
                             }
+
+                            Component.onCompleted: rowDoc.setMarkdown(rowGate.text)
                         }
                     }
 

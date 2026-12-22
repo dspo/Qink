@@ -26,7 +26,7 @@ Rectangle {
         anchors.right: parent.right
         anchors.top: parent.top
         anchors.margins: Theme.space4
-        text: MarkdownSplit.escapeHtmlTags(root.hover.hoverText)
+        text: MarkdownCompat.escapeHtmlTags(root.hover.hoverText)
         textFormat: Text.MarkdownText
         wrapMode: Text.Wrap
         font.pixelSize: Theme.uiSm

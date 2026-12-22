@@ -6,7 +6,7 @@ import Steer
 // 两态各一张（mermaid6-light.png / mermaid6-dark.png）＋深色 cjk 特写。
 // 产物落 build/shots/mathmermaid/（进程 CWD 相对路径）。
 // 取证口径（评审 th_7G85D9）：块 dark 绑 Theme.dark，与产品消费面
-// （MarkdownBlocks）同接线——两态各张忠实于该态；服务 SVG 墨色随 job
+// （StreamHostMarkdown）同接线——两态各张忠实于该态；服务 SVG 墨色随 job
 // 缓存键、原生 Shapes 随 Theme，同态内两者必须一致。
 Window {
     id: root

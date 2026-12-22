@@ -13,6 +13,11 @@ Item {
 
     // 行模型（C++ TranscriptRowModel，保留 ListModel get/setProperty/count 消费面）
     property TranscriptRowModel rowsModel: TranscriptRowModel {}
+    TranscriptViewportModel {
+        id: viewport
+        rowsModel: root.rowsModel
+    }
+    readonly property alias viewportModel: viewport
     readonly property int rowCount: rowsModel.count
 
     // 跟随权在手：内容生长时程序化贴底（不夺权）
@@ -20,7 +25,7 @@ Item {
 
     // ---- 注释面（P2，跨泳道契约消费）----
     // SelectionController 实例由 ThinkingSheet 注入（QtObject，sheet 级装配）。
-    // MarkdownBlocks 的 selectionController 属性由 R2 泳道交付——这里守卫式
+    // 块组件的 selectionController 属性由 R2 泳道交付——这里守卫式
     // 注入（属性未落地时 no-op，落地即激活）， TranscriptView 自身只消费
     // 控制器的 current/dragging 面驱动菜单与清选。
     // BND-1 豁免：注入的 QtObject 控制器（跨泳道契约面，静态类型不可知）
@@ -79,6 +84,10 @@ Item {
         _refreshRail()
     }
 
+    function setStreamActive(active) {
+        rowsModel.setStreamActive(active)
+    }
+
     function _railShapeEqual(a, b) {
         if (a.length !== b.length)
             return false
@@ -107,10 +116,31 @@ Item {
     // 没盖住顶缘、上一行以残量盖住；不足 1px 的覆盖视为未覆盖。
     readonly property real _topEdgeSlack: 0.99
 
+    function itemIndexForRow(rowIndex) {
+        return viewport.anchorIndexForRow(rowIndex)
+    }
+
+    function rowIndexForItem(itemIndex) {
+        return viewport.rowIndexForItem(itemIndex)
+    }
+
+    function itemIndexForRowEntry(rowIndex, entryKind) {
+        return viewport.itemIndexForRowEntry(rowIndex, entryKind)
+    }
+
+    function blockIndexForRow(rowIndex, thoughts, block = 0) {
+        return viewport.blockIndexForRow(rowIndex, thoughts, block)
+    }
+
+    function itemAtIndexForRow(rowIndex) {
+        const at = viewport.itemIndexForRow(rowIndex)
+        return at >= 0 ? list.itemAtIndex(at) : null
+    }
+
     function _overlappingRailIndex() {
         const top = list.contentY + root._topEdgeSlack
         for (let i = 0; i < railItems.length; i++) {
-            const item = list.itemAtIndex(railItems[i].rowIndex)
+            const item = list.itemAtIndex(root.itemIndexForRow(railItems[i].rowIndex))
             if (item === null || item.height <= 0) continue
             if (item.y <= top && item.y + item.height > top) return i
         }
@@ -149,14 +179,16 @@ Item {
         }
         const overlap = _overlappingRailIndex()
         if (overlap >= 0) { activeIndex = overlap; return }
-        const found = _railIndexForRow(_topVisibleRow())
+        const found = _railIndexForRow(root.rowIndexForItem(_topVisibleRow()))
         if (found >= 0) activeIndex = found
     }
 
     // ---- 导航跳转（虚拟定位：positionViewAtIndex 直达未实例化行）----
     function jumpToRow(i) {
         follow = false
-        list.positionViewAtIndex(Math.max(0, Math.min(rowsModel.count - 1, i)), ListView.Beginning)
+        const row = Math.max(0, Math.min(rowsModel.count - 1, i))
+        const at = root.itemIndexForRow(row)
+        if (at >= 0) list.positionViewAtIndex(at, ListView.Beginning)
         Qt.callLater(_updateActive)
     }
 
@@ -280,7 +312,7 @@ Item {
             hitRing.visible = false
             return
         }
-        const item = list.itemAtIndex(_hits[_hitCursor].row)
+        const item = root.itemAtIndexForRow(_hits[_hitCursor].row)
         if (!item) {
             hitRing.visible = false
             return
@@ -347,7 +379,7 @@ Item {
             // I-402：queue 面板浮在下缘时宿主抬 bottomInset，末行让出面板高度
             bottomMargin: 16 + root.bottomInset
         }
-        model: root.rowsModel
+        model: viewport
         spacing: 0
         reuseItems: true
         cacheBuffer: 1200
@@ -621,97 +653,249 @@ Item {
             }
 
             DelegateChoice {
-                roleValue: "assistant"
+                roleValue: "thinkingHead"
 
                 Item {
-                    id: assistantGate
+                    id: thinkingHeadGate
                     required property int index
+                    required property int rowIndex
                     required property string rowId
-                    required property string text
-                    required property string thoughts
-                    required property string turnId
+                    required property string headTitle
+                    required property bool headVisible
+                    required property bool thoughtsOpen
                     required property bool streaming
                     required property bool hit
                     required property int hitSeq
                     readonly property bool hitActive: hit && root.hitCursor === hitSeq
-                    readonly property var rowSnapshot: ({
-                        kind: "assistant", rowId: assistantGate.rowId, text: assistantGate.text,
-                        thoughts: assistantGate.thoughts, streaming: assistantGate.streaming,
-                        turnId: assistantGate.turnId
-                    })
                     width: ListView.view ? ListView.view.width : 0
-                    height: assistantDel.height
-                        + (assistantActionsLoader.active ? assistantActionsLoader.height + 4 : 0)
-                        + root.rowGap
+                    visible: headVisible
+                    height: visible ? headRow.height + 8 : 0
 
-                    // 复用池复位（评审 D-403/D-102）：思考卡手动开合记忆与正文
-                    // 增量游标/块表随行身份切换整体归零，动作锚点一并重注入
-                    // qmllint disable missing-property
-                    ListView.onReused: {
-                        thinkingCard.resetForReuse()
-                        mdb.resetForReuse()
-                        if (assistantActionsLoader.item !== null
-                                && assistantActionsLoader.item.row !== undefined)
-                            assistantActionsLoader.item.row = assistantGate.rowSnapshot
+                    Rectangle {
+                        anchors.fill: parent
+                        z: -1
+                        visible: thinkingHeadGate.hitActive
+                        color: root.hitTint
                     }
+
+                    Row {
+                        id: headRow
+                        x: 4
+                        y: 4
+                        width: parent.width - 8
+                        spacing: 4
+                        opacity: toggleMouse.pressed ? 0.7 : 1
+
+                        Item {
+                            width: 16
+                            height: 20
+
+                            Glyph {
+                                anchors.centerIn: parent
+                                name: "sparkles"
+                                size: 14
+                                tint: toggleMouse.containsMouse ? Theme.foreground
+                                    : Theme.mutedForeground
+                            }
+                        }
+
+                        Text {
+                            width: parent.width - 20
+                            text: thinkingHeadGate.headTitle !== ""
+                                ? thinkingHeadGate.headTitle
+                                : (thinkingHeadGate.streaming ? qsTr("思考中…")
+                                                              : qsTr("思考过程"))
+                            color: toggleMouse.containsMouse ? Theme.foreground
+                                : Theme.mutedForeground
+                            font.family: ThinkTokens.sans
+                            font.pixelSize: Theme.uiBase
+                            font.weight: Theme.weightRegular
+                            lineHeightMode: Text.FixedHeight
+                            lineHeight: Theme.uiBase * 1.6
+                            wrapMode: thinkingHeadGate.thoughtsOpen ? Text.Wrap : Text.NoWrap
+                            elide: thinkingHeadGate.thoughtsOpen ? Text.ElideNone : Text.ElideRight
+                            maximumLineCount: thinkingHeadGate.thoughtsOpen ? 1000 : 1
+                            textFormat: Text.PlainText
+                        }
+                    }
+
+                    MouseArea {
+                        id: toggleMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: viewport.toggleThinking(thinkingHeadGate.rowIndex)
+                    }
+
+                    Accessible.role: Accessible.Button
+                    Accessible.name: qsTr("思考：%1").arg(thinkingHeadGate.headTitle)
+                    Accessible.expanded: thinkingHeadGate.thoughtsOpen
+                }
+            }
+
+            DelegateChoice {
+                roleValue: "assistantBlock"
+
+                Item {
+                    id: blockGate
+
+                    required property int index
+                    required property int rowIndex
+                    required property string rowId
+                    required property string blockId
+                    required property int blockKind
+                    required property string blockHtml
+                    required property string blockText
+                    required property string blockLanguage
+                    required property bool blockHasMath
+                    required property int blockStatus
+                    required property bool blockStreaming
+                    required property bool blockPlainText
+                    required property int blockHeadingLevel
+                    required property bool blockIsThoughts
+                    required property bool hit
+                    required property int hitSeq
+                    readonly property bool hitActive: hit && root.hitCursor === hitSeq
+                    width: ListView.view ? ListView.view.width : 0
+                    height: blockView.implicitHeight + 4
+
+                    Rectangle {
+                        anchors.fill: parent
+                        anchors.bottomMargin: 4
+                        z: -1
+                        visible: blockGate.hitActive
+                        color: root.hitTint
+                    }
+
+                    StreamHostBlock {
+                        id: blockView
+                        width: parent.width
+                        blockKind: blockGate.blockKind
+                        blockHtml: blockGate.blockHtml
+                        blockText: blockGate.blockText
+                        blockLanguage: blockGate.blockLanguage
+                        blockHasMath: blockGate.blockHasMath
+                        blockStatus: blockGate.blockStatus
+                        blockStreaming: blockGate.blockStreaming
+                        blockPlainText: blockGate.blockPlainText
+                        blockHeadingLevel: blockGate.blockHeadingLevel
+                        rowId: blockGate.rowId
+                        blockId: blockGate.blockId
+                        selectionController: root.annotationController
+                        foregroundColor: blockGate.blockIsThoughts ? Theme.mutedForeground
+                            : Theme.foreground
+                        pixelSize: blockGate.blockIsThoughts ? Theme.uiBase : Theme.uiLg
+                        fontFamily: ThinkTokens.sans
+                        lineHeightFactor: 1.6
+                    }
+                }
+            }
+
+            DelegateChoice {
+                roleValue: "assistantCaret"
+
+                Item {
+                    id: assistantCaretGate
+                    required property int index
+                    required property int rowIndex
+                    required property string rowId
+                    required property bool streaming
+                    required property bool hit
+                    required property int hitSeq
+                    width: ListView.view ? ListView.view.width : 0
+                    visible: streaming
+                    height: visible ? 20 : 0
+
+                    Rectangle {
+                        id: caretBar
+                        readonly property bool pulseEnabled: assistantCaretGate.streaming
+                            && !Theme.reduceMotion
+                        visible: assistantCaretGate.streaming
+                        opacity: 1
+                        width: 7
+                        height: 16
+                        radius: 4
+                        color: Theme.brand
+
+                        Timer {
+                            interval: 500
+                            repeat: true
+                            running: caretBar.pulseEnabled
+                            onTriggered: caretBar.opacity = caretBar.opacity > 0.5 ? 0.25 : 1
+                        }
+                    }
+                }
+            }
+
+            DelegateChoice {
+                roleValue: "assistantActions"
+
+                Item {
+                    id: assistantActionsGate
+                    required property int index
+                    required property int rowIndex
+                    required property string rowId
+                    required property bool streaming
+                    required property bool hit
+                    required property int hitSeq
+                    required property bool rowTruncated
+                    readonly property bool hitActive: hit && root.hitCursor === hitSeq
+                    readonly property bool actionsVisible: root.rowActionsComp !== null && !streaming
+                    width: ListView.view ? ListView.view.width : 0
+                    visible: actionsVisible || rowTruncated
+                    // qmllint disable missing-property
+                    height: visible
+                        ? (actionsVisible && assistantActionsLoader.item
+                            ? assistantActionsLoader.item.implicitHeight + 4 : 0)
+                            + (rowTruncated ? truncatedNotice.implicitHeight + 4 : 0)
+                            + root.rowGap : 0
                     // qmllint enable missing-property
 
                     Rectangle {
                         anchors.fill: parent
                         anchors.bottomMargin: root.rowGap
                         z: -1
-                        visible: assistantGate.hitActive
+                        visible: assistantActionsGate.hitActive
                         color: root.hitTint
-                    }
-
-                    Column {
-                        id: assistantDel
-                        width: parent.width
-                        spacing: 4
-
-                        ThinkingCard {
-                            id: thinkingCard
-                            width: parent.width
-                            visible: assistantGate.thoughts !== ""
-                            thoughts: assistantGate.thoughts
-                            streaming: assistantGate.streaming
-                        }
-                        MarkdownBlocks {
-                            id: mdb
-                            width: parent.width
-                            rowId: assistantGate.rowId
-                            text: assistantGate.text
-                            streaming: assistantGate.streaming
-                            Component.onCompleted: root.attachSelection(mdb)
-                        }
-                        Rectangle {
-                            visible: assistantGate.streaming
-                            width: 7
-                            height: 16
-                            radius: 4
-                            color: Theme.brand
-                            SequentialAnimation on opacity {
-                                running: assistantGate.streaming && !Theme.reduceMotion
-                                loops: Animation.Infinite
-                                NumberAnimation { from: 1; to: 0.25; duration: 450; easing.type: Easing.InOutSine }
-                                NumberAnimation { from: 0.25; to: 1; duration: 450; easing.type: Easing.InOutSine }
-                            }
-                        }
                     }
 
                     Loader {
                         id: assistantActionsLoader
                         objectName: "assistantActionsHost"
-                        y: assistantDel.height + 4
                         width: parent.width
-                        active: root.rowActionsComp !== null && !assistantGate.streaming
+                        active: root.rowActionsComp !== null && !assistantActionsGate.streaming
                         sourceComponent: root.rowActionsComp
                         // qmllint disable missing-property
                         onLoaded: {
                             if (item.row !== undefined)
-                                item.row = assistantGate.rowSnapshot
+                                item.row = root.rowsModel.get(assistantActionsGate.rowIndex)
                         }
                         // qmllint enable missing-property
+                    }
+
+                    // qmllint disable missing-property
+                    ListView.onReused: {
+                        if (assistantActionsLoader.item !== null
+                                && assistantActionsLoader.item.row !== undefined)
+                            assistantActionsLoader.item.row = root.rowsModel.get(assistantActionsGate.rowIndex)
+                    }
+                    // qmllint enable missing-property
+
+                    Text {
+                        id: truncatedNotice
+                        objectName: "assistantTruncatedNotice"
+                        // qmllint disable missing-property
+                        y: assistantActionsGate.actionsVisible && assistantActionsLoader.item
+                            ? assistantActionsLoader.item.implicitHeight + 4 : 0
+                        // qmllint enable missing-property
+                        visible: assistantActionsGate.rowTruncated
+                        width: parent.width
+                        text: qsTr("内容过长，已截断")
+                        color: Theme.mutedForeground
+                        font.family: ThinkTokens.sans
+                        font.pixelSize: Theme.uiXs
+                        wrapMode: Text.Wrap
+                        textFormat: Text.PlainText
                     }
                 }
             }
@@ -726,6 +910,7 @@ Item {
                 Item {
                     id: toolGate
                     required property int index
+                    required property int rowIndex
                     required property string rowId
                     required property string text
                     required property string toolName
@@ -780,7 +965,7 @@ Item {
                     ToolCard {
                         id: toolDel
                         width: parent.width
-                        index: toolGate.index
+                        index: toolGate.rowIndex
                         text: toolGate.text
                         toolName: toolGate.toolName
                         toolKind: toolGate.toolKind
@@ -936,6 +1121,7 @@ Item {
                 Item {
                     id: subDel
                     required property int index
+                    required property int rowIndex
                     required property string rowId
                     required property string text
                     required property string toolName
@@ -1028,7 +1214,7 @@ Item {
                             anchors.fill: parent
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
-                            onClicked: subDel.ListView.view.model.setProperty(subDel.index, "open", !subDel.open)
+                            onClicked: subDel.ListView.view.model.setProperty(subDel.rowIndex, "open", !subDel.open)
                         }
                         Accessible.role: Accessible.Button
                         Accessible.name: qsTr("子代理 %1（%2 步），点击展开下钻转录")

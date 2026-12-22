@@ -89,7 +89,7 @@ Rectangle {
                         visible: blockColumn.block.kind === "heading"
                         width: parent.width
                         text: blockColumn.block.kind === "heading"
-                            ? MarkdownSplit.escapeHtmlTags(String(blockColumn.block.text)) : ""
+                            ? MarkdownCompat.escapeHtmlTags(String(blockColumn.block.text)) : ""
                         textFormat: Text.MarkdownText
                         wrapMode: Text.Wrap
                         font.pixelSize: blockColumn.block.level === 1 ? Theme.readingLg
@@ -103,7 +103,7 @@ Rectangle {
                         visible: blockColumn.block.kind === "paragraph"
                         width: parent.width
                         text: blockColumn.block.kind === "paragraph"
-                            ? MarkdownSplit.escapeHtmlTags(String(blockColumn.block.text)) : ""
+                            ? MarkdownCompat.escapeHtmlTags(String(blockColumn.block.text)) : ""
                         textFormat: Text.MarkdownText
                         wrapMode: Text.Wrap
                         font.pixelSize: Theme.readingBase
@@ -125,7 +125,7 @@ Rectangle {
                         Text {
                             width: parent.width - 24
                             text: blockColumn.block.kind === "list"
-                                ? MarkdownSplit.escapeHtmlTags(String(blockColumn.block.text)) : ""
+                                ? MarkdownCompat.escapeHtmlTags(String(blockColumn.block.text)) : ""
                             textFormat: Text.MarkdownText
                             wrapMode: Text.Wrap
                             font.pixelSize: Theme.readingBase
@@ -156,7 +156,7 @@ Rectangle {
                             anchors.leftMargin: Theme.space4
                             anchors.rightMargin: Theme.space4
                             text: blockColumn.block.kind === "quote"
-                                ? MarkdownSplit.escapeHtmlTags(String(blockColumn.block.text)) : ""
+                                ? MarkdownCompat.escapeHtmlTags(String(blockColumn.block.text)) : ""
                             textFormat: Text.MarkdownText
                             wrapMode: Text.Wrap
                             font.pixelSize: Theme.uiBase
@@ -243,7 +243,7 @@ Rectangle {
                                                 id: cellLabel
                                                 anchors.fill: parent
                                                 anchors.margins: Theme.space2
-                                                text: MarkdownSplit.escapeHtmlTags(String(cell.modelData))
+                                                text: MarkdownCompat.escapeHtmlTags(String(cell.modelData))
                                                 textFormat: Text.MarkdownText
                                                 wrapMode: Text.Wrap
                                                 font.pixelSize: Theme.uiXs

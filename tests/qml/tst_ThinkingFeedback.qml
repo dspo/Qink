@@ -1,5 +1,5 @@
 // thinking 子树点击反馈审计（issues-1208 issue_3 / issues-1207 issue_6 返工）
-// 的注入级回归：可实例化件的 hover/pressed 视觉响应（MarkdownSplit 等 C++
+// 的注入级回归：可实例化件的 hover/pressed 视觉响应（MarkdownCompat 等 C++
 // 单例由 steer_qmltest_runner 注册）。
 // 依赖 ThinkingLink/ThinkingPort/TsHighlighter/AnsiHighlighter/QuickMirror 的面
 //（TranscriptView/ToolCard/Composer/AnsiOutput/CodeCard 等）由构建门禁 +
@@ -109,13 +109,22 @@ Item {
         }
 
         function test_thinking_card_escapes_html_tags() {
-            const body = root.findAll(tcHtml, function(o) {
-                return o instanceof Text && o.textFormat === Text.MarkdownText
-            })[0]
-            verify(body !== null && body !== undefined)
-            verify(body.text.indexOf("A &lt;path> B plain text.") >= 0)
-            verify(body.text.indexOf("A <path>") < 0)
-            verify(body.text.indexOf("- bullet one") >= 0)
+            const bodies = root.findAll(tcHtml, function(o) {
+                return o instanceof Text
+                    && (o.textFormat === Text.RichText || o.textFormat === Text.PlainText)
+            })
+            const joined = bodies.map(function(o) { return o.text }).join("\n")
+            verify(joined.indexOf("A &lt;path&gt; B plain text.") >= 0)
+            verify(joined.indexOf("A <path>") < 0)
+            verify(joined.indexOf("bullet one") >= 0)
+            verify(joined.indexOf("bullet two") >= 0)
+        }
+
+        function test_thinking_card_body_starts_after_title_block() {
+            const body = findChild(tcHtml, "thinkingBody")
+            verify(body !== null)
+            compare(body.startIndex, 1)
+            verify(tcHtml.firstLine === "思考标题")
         }
 
         function test_thinking_card_keyboard_toggle() {

@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import QtQuick.Window
 import Steer
 import "annotate"
 
@@ -73,6 +74,7 @@ Item {
         composer.quoteComposer = quoteComposerComp
         if (root.autoOpen)
             root.begin()
+        transcript.setStreamActive(root.shown && (!Window.window || Window.window.active))
     }
 
     // 「引用并批注」落点：info 经 Composer 托管访问面进 QuoteComposer
@@ -259,6 +261,14 @@ Item {
     onShownChanged: {
         if (!ThinkingPort.mockMode)
             ThinkingLink.notifyShown(root.shown)
+        transcript.setStreamActive(root.shown && (!Window.window || Window.window.active))
+    }
+
+    Connections {
+        target: Window.window
+        function onActiveChanged() {
+            transcript.setStreamActive(root.shown && Window.window.active)
+        }
     }
 
     // 终止契约（graceful，docs/sheet-termination-protocol.md）：进程内会话、工作落
@@ -274,6 +284,30 @@ Item {
             if (root.lifecycle)
                 root.lifecycle.done()
         }
+    }
+
+    function publishHandleState(busy, failed) {
+        if (!root.handle || !root.shellReporting) return
+        root.handle.busy = busy
+        root.handle.failed = failed
+        if (failed) root.handle.unread = true
+    }
+
+    function settleDrain(busy) {
+        if (!root.draining || busy) return
+        root.draining = false
+        root.drainWatch.stop()
+        if (root.lifecycle) root.lifecycle.done()
+    }
+
+    function finishClose() {
+        if (root.lifecycle) root.lifecycle.done()
+    }
+
+    function beginDrain(graceMs) {
+        root.draining = true
+        if (graceMs > 0) root.drainWatch.interval = graceMs
+        root.drainWatch.restart()
     }
 
     Connections {
@@ -301,22 +335,8 @@ Item {
         function onStateChanged(busy, unread, failed) {
             root.busy = busy
             root.failed = failed
-            // 停止/打断：队列不再随 busy=false 清空（run 落定快照为停靠架保留，面板显示
-            //「已暂停」徽标）；快照由后端 queue 事件驱动（停靠/领取/drain）。
-            if (root.handle && root.shellReporting) {
-                root.handle.busy = busy
-                root.handle.failed = failed
-                if (failed)
-                    root.handle.unread = true
-            }
-            // 终止编排（draining）：busy 落定 = 后事办完（agent_end/aborted/槽位
-            // 扫除都会归 busy=false），这里发 done；宽限到点由 drainWatch 兜底
-            if (root.draining && !busy) {
-                root.draining = false
-                root.drainWatch.stop()
-                if (root.lifecycle)
-                    root.lifecycle.done()
-            }
+            root.publishHandleState(busy, failed)
+            root.settleDrain(busy)
         }
     }
 
@@ -329,22 +349,9 @@ Item {
                 root.lifecycle.needsTime()
         }
         function onProceed(graceMs) {
-            // close 内部自带 abort("sheet_close")（real：ThinkingLink::close
-            // 先 abort 再发 close 命令；mock：close() 清场复位 busy）——外层
-            // 不再补发 abort，免得真实模式双发（评审 N-1）
             ThinkingPort.close()
-            // 空闲表（!busy：无运行中会话可等）——后事已毕即 done，不等宽限
-            //（评审 D-405：stateChanged 落定信号在空闲态不会再发，干等只会
-            // 耗满 graceMs 才由 drainWatch 兜底）
-            if (!root.busy) {
-                if (root.lifecycle)
-                    root.lifecycle.done()
-                return
-            }
-            root.draining = true
-            if (graceMs > 0)
-                root.drainWatch.interval = graceMs
-            root.drainWatch.restart()
+            if (!root.busy) { root.finishClose(); return }
+            root.beginDrain(graceMs)
         }
         function onAborted() {
             // 用户取消：一切照旧，尚未开始的收尾不开始

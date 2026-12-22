@@ -1,6 +1,6 @@
 // P2 收尾 F：注释交互式拖选 QtQuick.Test 用例（qmltestrunner，QML 事件注入级
 // 证据——mousePress/mouseMove/mouseRelease/mouseDrag 走真实事件投递管线，
-// 非 OS 级真鼠标，如实披露）。生产组件面：MarkdownBlocks（mdEditComp 块面
+// 非 OS 级真鼠标，如实披露）。生产组件面：StreamHostMarkdown（StreamSelectableTextEdit 块面
 // MouseArea）× SelectionController × SelectionMenu × QuoteComposer 全经
 // Steer 模块直用生产版。
 //
@@ -13,6 +13,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtTest
 import Steer
+import StreamDown
 
 Item {
     id: root
@@ -55,7 +56,7 @@ Item {
             spacing: 14
             model: rows
 
-            // 角色门：MarkdownBlocks 是 Bound 组件，作 delegate 根不参与隐式
+            // 角色门：StreamHostMarkdown 绑定角色文档，外置 Item 门接角色
             // 注入——外置 Item 门接角色，显式传给它（与生产 assistantGate 同款）
             delegate: Item {
                 id: rowGate
@@ -66,14 +67,20 @@ Item {
                 width: ListView.view ? ListView.view.width : 0
                 height: mdb.implicitHeight
 
-                MarkdownBlocks {
-                    id: mdb
+                StreamDocument {
+                    id: rowDoc
+                    breaks: true
+                }
 
+                StreamHostMarkdown {
+                    id: mdb
                     width: parent.width
                     rowId: rowGate.rowId
-                    text: rowGate.text
                     selectionController: selector
+                    document: rowDoc
                 }
+
+                Component.onCompleted: rowDoc.setMarkdown(rowGate.text)
             }
         }
     }
@@ -212,18 +219,14 @@ Item {
             tryCompare(selector, "registeredCount", 3)
             const b = blockMeta("r3:0")
             verify(b !== null, "Object exists")
-            b.te.linkOpener = function(link) {
-                const next = root.openedLinks.slice()
-                next.push(link)
-                root.openedLinks = next
-            }
+            b.te.handleLinksExternally = false
+            b.te.lastActivatedLink = ""
             const display = b.te.getText(0, b.te.length)
             const idx = display.indexOf("Qt 官网")
             verify(idx >= 0)
             const r = b.te.positionToRectangle(idx + 1)
             mouseClick(b.te, r.x + r.width / 2, r.y + r.height / 2, Qt.LeftButton)
-            tryVerify(function() { return root.openedLinks.length === 1 })
-            compare(root.openedLinks[0], "https://example.org/qt")
+            tryVerify(function() { return b.te.lastActivatedLink === "https://example.org/qt" })
             verify(selector.current === null)
             verify(!menu.visible)
         }
@@ -342,8 +345,30 @@ Item {
     Component {
         id: mdbDyn
 
-        MarkdownBlocks {
+        Item {
+            id: dynRoot
+
+            property string rowId: ""
+            property string text: ""
+            property QtObject selectionController: null
+
             width: 400
+            height: mdb.implicitHeight
+
+            StreamDocument {
+                id: dynDoc
+                breaks: true
+            }
+
+            StreamHostMarkdown {
+                id: mdb
+                width: parent.width
+                rowId: dynRoot.rowId
+                selectionController: dynRoot.selectionController
+                document: dynDoc
+            }
+
+            Component.onCompleted: dynDoc.setMarkdown(dynRoot.text)
         }
     }
 }

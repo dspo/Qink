@@ -11,7 +11,7 @@ import QtQuick
 // 路径），而隐藏子树 grab 走独立渲染通路、内容完整（mathvisual 内部
 // 缓存对照实证）；grabToImage 不依赖可见性。
 //
-// 唯一 renderer（D-601）：每条助手消息的 MarkdownBlocks 各挂一实例时，
+// 唯一 renderer（D-601）：每条助手消息的 StreamHostMarkdown 各挂一实例时，
 // 只允许首个完成注册者服务全局队列（MathDoc.acquireRenderer 重复注册
 // 拒绝），败者不订阅不泵不补发——消 N× 广播重复渲染；胜者注销（随消息
 // 行销毁）后 rendererChanged 广播，闲置实例 callLater 竞争接管。

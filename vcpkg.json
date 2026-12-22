@@ -9,7 +9,8 @@
       "name": "curl",
       "$comment": "TLS 后端走端口默认 ssl feature（按 platform 解析）：Windows=schannel+sspi，macOS/Linux=OpenSSL。本端口无独立 schannel feature（显式 backend feature 只有 gnutls/openssl/wolfssl 等备用档），故不写 features。"
     },
-    "sqlite3"
+    "sqlite3",
+    "cmark-gfm"
   ],
   "builtin-baseline": "3a05e733cb7f1740214b9e3476b6bf5b7a6aaae6",
   "overrides": [
@@ -24,6 +25,10 @@
     {
       "name": "xxhash",
       "version": "0.8.4"
+    },
+    {
+      "name": "cmark-gfm",
+      "version": "0.29.0.13"
     }
   ]
 }

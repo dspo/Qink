@@ -256,7 +256,7 @@ Item {
             view.reduce({ type: "tool_execution_update", toolCallId: "tw",
                 delta: _longText("输出行", 6), at: 2008 })
             view.reduce({ type: "tool_execution_end", toolCallId: "tw", isError: false, at: 2009 })
-            for (let i = 0; i < 8; i++) {
+            for (let i = 0; i < 10; i++) {
                 view.reduce({ type: "message_start", entryId: "filler" + i, at: 2100 + i * 10 })
                 view.reduce({ type: "message_update", delta: _longText("旧正文", 20), at: 2101 + i * 10 })
                 view.reduce({ type: "message_end", at: 2102 + i * 10 })
@@ -368,7 +368,7 @@ Item {
         function test_rail_jump_and_scroll_spy_tracks_visible_turn() {
             _makeView()
             view.follow = false
-            for (let i = 0; i < 18; i++) {
+            for (let i = 0; i < 24; i++) {
                 view.reduce({ type: "turn_start", id: String(i + 1), at: 1000 + i * 100 })
                 view.reduce({ type: "user", text: "问题 " + (i + 1), at: 1001 + i * 100 })
                 view.reduce({ type: "message_start", at: 1002 + i * 100 })
@@ -376,7 +376,7 @@ Item {
                 view.reduce({ type: "message_end", at: 1004 + i * 100 })
                 view.reduce({ type: "turn_end", id: String(i + 1), at: 1005 + i * 100 })
             }
-            tryVerify(function() { return view.railItems.length === 18 })
+            tryVerify(function() { return view.railItems.length === 24 })
             // 行序：turn i 的隐藏头=3i、user=3i+1、assistant=3i+2
             view.jumpToRow(3 * 4 + 1)
             tryVerify(function() { return view.activeIndex === 4 }, 1000)
@@ -422,72 +422,97 @@ Item {
             const gate = view.listView.itemAtIndex(1)
             const blocks = root.findAll(gate, function(o) {
                 return o.selectionController !== undefined
+                    && o.selectionController === mockCtl
             })
-            compare(blocks.length, 1)
+            verify(blocks.length >= 1, "至少一个块挂载 annotationController")
             compare(blocks[0].selectionController, mockCtl)
             _teardownView()
         }
 
         function test_assistant_gate_reuse_resets_card_blocks_and_anchor() {
-            // D-102/D-403/D-101 ListView 级回归：池件复用（上一行手动展开 +
-            // 旧增量游标 + 上一行动作锚点残形）后，onReused 必须复位思考卡
-            // 展开态、归零块表游标按新行全量重建，并重注入新行快照
+            // §C 扁平 row×block 后的 ListView 级回归：assistant 行拆成
+            // thinkingHead / 块 / caret / actions 视口项；块与动作挂载点
+            // 池化复用时必须按新行角色重投影（旧文本/旧动作锚点不泄漏），
+            // 思考展开态由视口模型按行持有（不再存放在 delegate 局部状态）。
             _makeView()
             _seedReuseRows()
             const list = view.listView
             const idxA0 = _indexOfRow("assistant", "ra0x")
             verify(idxA0 > 0)
             _instantiateAll(list)
-            verify(list.itemAtIndex(idxA0) !== null, "A0 门套就位")
-            // 全量捕获助手池件并布脏（旧游标同起点：全行同文，改写行是本文
-            // 前缀的延长——复位缺失时旧游标参与的增量切分会留下可辨残迹）
-            const captured = []
+            const blockIdxA0 = view.blockIndexForRow(idxA0, false, 0)
+            const actionsIdxA0 = view.itemIndexForRowEntry(idxA0, "assistantActions")
+            verify(blockIdxA0 >= 0 && actionsIdxA0 >= 0, "A0 块与动作项就位")
+            // 全量捕获助手块/动作池件并布脏（块文本同起点，改写行是本文
+            // 前缀的延长——复用若未换值会留下可辨旧内容）
+            const capturedBlocks = []
+            const capturedActions = []
             for (let i = 0; i < view.rowCount; i++) {
                 if (String(view.rowsModel.get(i).kind) !== "assistant")
                     continue
-                const g = list.itemAtIndex(i)
+                const bidx = view.blockIndexForRow(i, false, 0)
+                const aidx = view.itemIndexForRowEntry(i, "assistantActions")
+                const b = list.itemAtIndex(bidx)
+                const g = list.itemAtIndex(aidx)
+                verify(b !== null && b !== undefined, "assistant 块项已实例化")
                 verify(g !== null && g !== undefined)
+                capturedBlocks.push(b)
                 const host = findChild(g, "assistantActionsHost")
                 verify(host !== null && host.item !== null, "assistant 挂载点已实例化")
                 // 生产 onLoaded 注入面 sanity（D-101）：槽持本行快照
                 compare(String(host.item.row.rowId), String(view.rowsModel.get(i).rowId))
-                const card = _deepFind(g, "userToggled")
-                verify(card !== null)
-                card.userToggled = true // 上一行手动展开记忆（D-102 泄漏形态）
-                card.open = true
                 host.item.row = { rowId: "stale-anchor", kind: "assistant" }
-                captured.push(g)
+                capturedActions.push(g)
             }
-            verify(captured.length >= 5, "捕获池件须覆盖全助手行: n=" + captured.length)
-            // A0 出池（缓冲下缘越过行底 → itemAtIndex 归 null）
-            const gateA0 = list.itemAtIndex(idxA0)
-            _poolRow(list, idxA0, gateA0)
+            verify(capturedBlocks.length >= 5 && capturedActions.length >= 5,
+                "捕获池件须覆盖全助手行: n=" + capturedBlocks.length)
+            // A0 块与动作项一起出池（缓冲下缘越过行底 → itemAtIndex 归 null）
+            const blockA0 = list.itemAtIndex(blockIdxA0)
+            _poolRow(list, blockIdxA0, blockA0)
             // 出池期间行身份原位改写（池件重挂时角色换新值）
             const newText = _longText("旧正文", 20) + "\n复用后追加的全新尾段"
             view.rowsModel.setProperty(idxA0, "rowId", "rb1x")
-            view.rowsModel.setProperty(idxA0, "thoughts", "新行思考")
+            view.rowsModel.setProperty(idxA0, "thoughts", "新行思考\n\n新行思考正文")
             view.rowsModel.setProperty(idxA0, "text", newText)
-            // 回顶：池件重挂 → onReused（角色先换新值、旧游标参与过增量切分，
-            // 处理器随后归零重建——生产注释声明的时序，本用例一并钉住）
-            _reacquire(list, [idxA0])
-            const serving = list.itemAtIndex(idxA0)
-            verify(captured.indexOf(serving) >= 0, "回挂实例须来自捕获池件（复用确实发生）")
-            // 思考卡：手动开合记忆归零、开态随新行流式态重判（D-102）
-            const card2 = _deepFind(serving, "userToggled")
-            compare(card2.userToggled, false, "手动开合记忆须随复用归零")
-            compare(card2.open, false, "开态须随新行流式态重判")
-            // 块表/游标：复位后按新行文本全量重建，块 id 随新行 rowId 归零（D-403）
-            const mdb2 = _deepFind(serving, "_syncedText")
-            compare(mdb2._syncedText, newText)
-            const ids = _bIds(mdb2)
-            compare(ids.length, 1, "复位后重建单块: " + JSON.stringify(ids))
-            compare(ids[0], "rb1x:0", "块 id 游标随行身份切换从 0 起算（残迹=" + JSON.stringify(ids) + "）")
-            compare(mdb2._seq, 1)
+            // 回顶：池件重挂 → onReused（角色先换新值，动作挂载点重新注入）
+            _reacquire(list, [blockIdxA0, actionsIdxA0])
+            const blockServing = list.itemAtIndex(blockIdxA0)
+            verify(capturedBlocks.indexOf(blockServing) >= 0,
+                "块回挂实例须来自捕获池件（复用确实发生）")
+            // 块角色：按新行文本更新（不再有全文 Markdown 块表游标）
+            verify(String(blockServing.blockText).indexOf("复用后追加的全新尾段") >= 0,
+                "块文本须换为新行内容")
+            verify(String(blockServing.blockHtml).indexOf("复用后追加的全新尾段") >= 0,
+                "块 HTML 须换为新行内容")
+            compare(String(view.rowsModel.get(idxA0).text), newText)
             // 动作锚点：stale-anchor 残形必被新行快照覆盖（onReused 供数）
-            const host2 = findChild(serving, "assistantActionsHost")
+            const actionsServing = list.itemAtIndex(actionsIdxA0)
+            verify(capturedActions.indexOf(actionsServing) >= 0)
+            const host2 = findChild(actionsServing, "assistantActionsHost")
             verify(host2 !== null && host2.item !== null)
             compare(String(host2.item.row.rowId), "rb1x")
             compare(String(host2.item.row.text), newText)
+            // 思考展开态改由视口模型按行持有：toggle 驱动块插入/移除且落在
+            // 该行 thinkingHead 角色上（D-102 语义在 §C 模型层继续成立）
+            view.viewportModel.toggleThinking(idxA0)
+            tryVerify(function() {
+                const ti = view.blockIndexForRow(idxA0, true, 0)
+                if (ti < 0) return false
+                const it = list.itemAtIndex(ti)
+                return it !== null && it !== undefined
+                    && String(it.blockText).indexOf("新行思考正文") >= 0
+            })
+            const headIdx = view.itemIndexForRowEntry(idxA0, "thinkingHead")
+            const headItem = list.itemAtIndex(headIdx)
+            compare(headItem.thoughtsOpen, true)
+            const tidx = view.blockIndexForRow(idxA0, true, 0)
+            compare(tidx > headIdx, true)
+            const bodyItem = list.itemAtIndex(tidx)
+            verify(bodyItem !== null && bodyItem !== undefined)
+            compare(String(headItem.headTitle), "新行思考")
+            verify(String(bodyItem.blockText) !== String(headItem.headTitle),
+                "思考正文首块不得重复 ThinkingHead 标题")
+            verify(String(bodyItem.blockText).indexOf("新行思考正文") >= 0)
             _teardownView()
         }
 
@@ -501,8 +526,9 @@ Item {
             const idxTool = _indexOfRow("tool", "tw")
             verify(idxTool > 0)
             _instantiateAll(list)
+            const toolItem = view.itemIndexForRow(idxTool)
             // 行内展开泳道挂载（open 存行模型；Loader active 门挂 AnsiOutput）
-            const gate = list.itemAtIndex(idxTool)
+            const gate = list.itemAtIndex(toolItem)
             verify(gate !== null)
             view.rowsModel.setProperty(idxTool, "open", true)
             tryVerify(function() { return _deepFind(gate, "lineCache") !== null })
@@ -513,12 +539,12 @@ Item {
             ansi.expanded = true // 上一行「展开全部」自由态（泄漏形态）
             // 出池（qmltestrunner 注不了 C++ AnsiHighlighter，输出内容重着色
             // 不可断言——展开态复位与同件存活即本用例断言面）
-            _poolRow(list, idxTool, gate)
+            _poolRow(list, toolItem, gate)
             // 池化期间原位换行：输出全文替换 + 摘要改写
             view.rowsModel.setProperty(idxTool, "output", _longText("新输出", 6))
             view.rowsModel.setProperty(idxTool, "text", "bash 新命令")
-            _reacquire(list, [idxTool])
-            verify(list.itemAtIndex(idxTool) === gate, "工具行回挂须为池中同件")
+            _reacquire(list, [toolItem])
+            verify(list.itemAtIndex(toolItem) === gate, "工具行回挂须为池中同件")
             const ansi2 = _deepFind(gate, "lineCache")
             verify(ansi2 === ansi, "输出泳道件须跨复用存活（open 未翻转，Loader 不重造）")
             compare(ansi2.expanded, false, "展开态须随复用归零（D-703）")

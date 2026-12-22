@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import Steer
+import StreamDown
 
 // 用户消息横幅（pi-app v2）：整宽 muted 底 + 左侧 3px primary 色条 + 4px 圆角 +
 // 8×12 内边距；正文走 Markdown 管线（14/22、breaks 保留换行）；复制与编辑由
@@ -37,11 +38,22 @@ Rectangle {
         implicitHeight: markdown.implicitHeight
         height: implicitHeight
 
-        MarkdownBlocks {
+        StreamDocument {
+            id: userDoc
+            breaks: true
+        }
+
+        StreamHostMarkdown {
             id: markdown
             width: parent.width
             rowId: root.rowId
-            text: root.text
+            document: userDoc
+        }
+
+        Component.onCompleted: userDoc.setMarkdown(root.text)
+        Connections {
+            target: root
+            function onTextChanged() { userDoc.setMarkdown(root.text) }
         }
     }
 }

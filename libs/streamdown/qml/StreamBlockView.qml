@@ -1,0 +1,78 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+
+// Dispatches one StreamDocument block to the appropriate host-injectable
+// component (text / code / math / custom fence).
+Item {
+    id: root
+
+    property int kind: 0
+    property string html: ""
+    property string source: ""
+    property string text: ""
+    property string language: ""
+    property bool hasMath: false
+    property int status: 0
+    property bool streaming: false
+    property bool plainTextOnly: false
+    property int headingLevel: 0
+    property bool selectable: false
+    property color foreground: "black"
+    property string fontFamily: ""
+    property real pixelSize: 15
+    property real lineHeightFactor: 1.6
+    property bool dark: false
+    property string rowId: ""
+    property string blockId: ""
+    property QtObject selectionController: null
+    property Component textComponent: null
+    property Component codeComponent: null
+    property Component mathComponent: null
+
+    readonly property bool incomplete: status === StreamDocument.Incomplete
+    readonly property bool completed: !streaming && !incomplete
+
+    implicitWidth: loader.item ? loader.item.implicitWidth : 0
+    implicitHeight: loader.item ? loader.item.implicitHeight : 0
+
+    Loader {
+        id: loader
+        width: root.width
+        sourceComponent: {
+            if (root.kind === StreamDocument.CodeBlock)
+                return root.codeComponent !== null ? root.codeComponent : defaultCodeComp
+            if (root.kind === StreamDocument.MathBlock)
+                return root.mathComponent !== null ? root.mathComponent : defaultMathComp
+            return root.textComponent !== null ? root.textComponent : defaultTextComp
+        }
+        onLoaded: {
+            if (item !== null) {
+                // qmllint disable missing-property
+                item.host = root
+                // qmllint enable missing-property
+            }
+        }
+    }
+
+    // selectionController stays a single binding because its host-side type is
+    // the app-level SelectionController while the library component is generic.
+    Binding {
+        target: loader.item
+        property: "selectionController"
+        value: root.selectionController
+        when: loader.status === Loader.Ready && root.selectionController !== null
+    }
+
+    Component {
+        id: defaultTextComp
+        StreamBlockText {}
+    }
+    Component {
+        id: defaultCodeComp
+        StreamBlockCode {}
+    }
+    Component {
+        id: defaultMathComp
+        StreamBlockMath {}
+    }
+}

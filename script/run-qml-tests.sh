@@ -1,7 +1,7 @@
 #!/bin/sh
 # QtQuick.Test 用例跑法（steer_qmltest_runner，offscreen 不弹窗）。
 # 原理：Steer 模块按 bench 同构拷进 build/testmod（qrc 化 qmldir 改写后以
-# -I 暴露给用例），自定义 runner 注册迁入 C++ 的 QML 单例（MarkdownSplit 等）
+# -I 暴露给用例），自定义 runner 注册迁入 C++ 的 QML 单例（MarkdownCompat 等）
 # 后跑 tests/qml/tst_*.qml；stock qmltestrunner 无法注册 C++ 类型。
 # 用法：script/run-qml-tests.sh（需先完成一次 cmake 构建）
 # 产物：交互拖选截图落 build/shots/finish/（用例内 grabToImage 驱动）。
@@ -22,14 +22,15 @@ TESTMOD=build/testmod
 # 整目录重建（评审三轮应修项 6）：旧写法只清 math/mermaid、其余纯 cp 覆盖——
 # 源码已删/改名的组件在 testmod 留幽灵文件，用例可能误加载旧组件假绿。
 # rm -rf 后全量重拷（qmldir 剥离逻辑不变）。
-rm -rf "$TESTMOD/Steer" "$TESTMOD/QuickMirror"
+rm -rf "$TESTMOD/Steer" "$TESTMOD/QuickMirror" "$TESTMOD/StreamDown"
 mkdir -p "$TESTMOD/Steer/thinking/annotate" "$TESTMOD/Steer/thinking/suggest" "$TESTMOD/QuickMirror/Editor" build/shots/finish
+mkdir -p "$TESTMOD/StreamDown"
 
 cp "$QMLMOD/qmldir" "$TESTMOD/Steer/qmldir"
 cp "$QMLMOD/Steer.qmltypes" "$TESTMOD/Steer/Steer.qmltypes"
 cp Steer/*.qml "$TESTMOD/Steer/"
 cp Steer/thinking/*.qml "$TESTMOD/Steer/thinking/"
-# 生产 MarkdownBlocks 静态 import "math"/"mermaid"：子目录整树随拷贝
+# 生产 thinking 子树（math/mermaid/annotate/suggest）整树随拷贝
 #（目录已重建，无幽灵残留，直接 cp -R）
 cp -R Steer/thinking/math "$TESTMOD/Steer/thinking/math"
 cp -R Steer/thinking/mermaid "$TESTMOD/Steer/thinking/mermaid"
@@ -42,6 +43,12 @@ cp Steer/thinking/suggest/*.qml "$TESTMOD/Steer/thinking/suggest/"
 mkdir -p "$TESTMOD/Steer/thinking/editor"
 cp Steer/thinking/editor/EditorInput.qml "$TESTMOD/Steer/thinking/editor/"
 cp script/bench-shims/QuickMirror/Editor/EditorView.qml script/bench-shims/QuickMirror/Editor/qmldir "$TESTMOD/QuickMirror/Editor/"
+cp libs/streamdown/qml/*.qml "$TESTMOD/StreamDown/"
+# 复用 qt_add_qml_module 产出的 qmldir（避免手写清单与模块漂移）：
+# 去掉可执行/插件/typeinfo 与 prefer 行，重写版本号与 qml/ 相对路径。
+sed -e '/^prefer /d' -e '/^linktarget /d' -e '/^optional plugin /d' \
+    -e '/^classname /d' -e '/^typeinfo /d' -e 's/ 1\.0 / /' -e 's| qml/| |g' \
+    "$ROOT/build/StreamDown/qmldir" > "$TESTMOD/StreamDown/qmldir"
 sed -e '/^prefer /d' -e 's/ 1\.0 / /' -e 's| Steer/| |g' \
     "$TESTMOD/Steer/qmldir" > "$TESTMOD/Steer/qmldir.tmp"
 mv "$TESTMOD/Steer/qmldir.tmp" "$TESTMOD/Steer/qmldir"

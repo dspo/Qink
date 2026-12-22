@@ -339,15 +339,7 @@ QString toolPreview(const QString &name, const QVariant &argsValue) {
     return name;
 }
 
-int draftIndex(const TranscriptRowModel &model) {
-    for (int i = model.count() - 1; i >= 0; --i) {
-        const QVariantMap r = model.rowAt(i);
-        if (r.value(QStringLiteral("kind")).toString() == QLatin1String("assistant") &&
-            r.value(QStringLiteral("streaming")).toBool())
-            return i;
-    }
-    return -1;
-}
+int draftIndex(const TranscriptRowModel &model) { return model.lastDraftAssistantIndex(); }
 
 int toolIndex(const TranscriptRowModel &model, const QVariant &id) {
     if (!id.isValid() || id.isNull()) return -1;
@@ -571,23 +563,21 @@ void reduceEvent(TranscriptRowModel &model, const QVariantMap &ev) {
                 {QStringLiteral("delta"), ev.value(QStringLiteral("delta"))},
             };
         }
-        const QVariantMap row = model.rowAt(idx);
-        QVariantMap patch;
         const QString aeType = ae.value(QStringLiteral("type")).toString();
         if (aeType == QLatin1String("text_delta")) {
-            patch.insert(QStringLiteral("text"),
-                         row.value(QStringLiteral("text")).toString() +
-                             truthyString(ae.value(QStringLiteral("delta"))));
-            if (truthy(ae.value(QStringLiteral("thinkingDelta"))))
-                patch.insert(QStringLiteral("thoughts"),
-                             row.value(QStringLiteral("thoughts")).toString() +
-                                 variantString(ae.value(QStringLiteral("thinkingDelta"))));
+            const QString textDelta = truthyString(ae.value(QStringLiteral("delta")));
+            if (!textDelta.isEmpty()) model.appendText(idx, QStringLiteral("text"), textDelta);
+            if (truthy(ae.value(QStringLiteral("thinkingDelta")))) {
+                const QString thinkingDelta =
+                    variantString(ae.value(QStringLiteral("thinkingDelta")));
+                if (!thinkingDelta.isEmpty())
+                    model.appendText(idx, QStringLiteral("thoughts"), thinkingDelta);
+            }
         } else if (aeType == QLatin1String("thinking_delta")) {
-            patch.insert(QStringLiteral("thoughts"),
-                         row.value(QStringLiteral("thoughts")).toString() +
-                             truthyString(ae.value(QStringLiteral("delta"))));
+            const QString thinkingDelta = truthyString(ae.value(QStringLiteral("delta")));
+            if (!thinkingDelta.isEmpty())
+                model.appendText(idx, QStringLiteral("thoughts"), thinkingDelta);
         }
-        if (!patch.isEmpty()) model.set(idx, patch);
         return;
     }
     if (type == QLatin1String("message_end")) {

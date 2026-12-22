@@ -18,11 +18,16 @@ mkdir -p "$BENCH_DIR/Steer/thinking/suggest" "$SHOTS_DIR" "$BENCH_DIR/Steer/thin
 
 cp build/Steer/qmldir "$BENCH_DIR/Steer/qmldir"
 cp build/Steer/Steer.qmltypes "$BENCH_DIR/Steer/Steer.qmltypes"
+rm -rf "$BENCH_DIR/StreamDown"
+mkdir -p "$BENCH_DIR/StreamDown"
+cp libs/streamdown/qml/*.qml "$BENCH_DIR/StreamDown/"
+sed -e '/^prefer /d' -e '/^linktarget /d' -e '/^optional plugin /d' \
+    -e '/^classname /d' -e '/^typeinfo /d' -e 's/ 1\.0 / /' -e 's| qml/| |g' \
+    build/StreamDown/qmldir > "$BENCH_DIR/StreamDown/qmldir"
 cp Steer/*.qml "$BENCH_DIR/Steer/"
 cp Steer/thinking/*.qml "$BENCH_DIR/Steer/thinking/"
 cp Steer/thinking/suggest/*.qml "$BENCH_DIR/Steer/thinking/suggest/"
-# MarkdownBlocks 静态 import "math"/"mermaid"：子目录整树必须随拷贝，
-# 否则 bench 加载 MarkdownBlocks 即失败（P1 场景全崩）
+# 生产 thinking 子树（math/mermaid/annotate/suggest）整树必须随拷贝
 rm -rf "$BENCH_DIR/Steer/thinking/math" "$BENCH_DIR/Steer/thinking/mermaid"
 cp -R Steer/thinking/math "$BENCH_DIR/Steer/thinking/math"
 cp -R Steer/thinking/mermaid "$BENCH_DIR/Steer/thinking/mermaid"

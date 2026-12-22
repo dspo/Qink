@@ -86,7 +86,7 @@ Window {
             color: Theme.background
             border.width: 1
             border.color: Theme.borderColor
-            MathRichText {
+            StreamMathText {
                 id: protoRich
 
                 x: 8

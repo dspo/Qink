@@ -10,7 +10,7 @@ web 侧（bun workspaces）不在此管辖，见根 package.json / bun.lock。
 | 层 | 取料路线 | 覆盖范围 | 钉法 |
 |---|---|---|---|
 | 1 | Qt 官方开源二进制（aqt / install-qt-action） | Qt 6.12.1（Core/Gui/Quick/Qml/QuickControls2/ShaderTools/WebEngine/WebChannel） | 版本号双锚：`script/setup-qt.sh` 的 `QT_VERSION` 与 `.github/workflows/ci.yml` install-qt-action `version`（互指同源，升级同 PR 同步改） |
-| 2 | vcpkg 清单模式（manifest mode） | libuv / simdjson / xxhash / curl | `vcpkg.json`：`builtin-baseline` 钉 registry 快照 commit + `overrides` 钉包版本（首轮与原工程 FetchContent 同版）；curl 不 override，取 baseline 最新 |
+| 2 | vcpkg 清单模式（manifest mode） | libuv / simdjson / xxhash / curl / cmark-gfm | `vcpkg.json`：`builtin-baseline` 钉 registry 快照 commit + `overrides` 钉包版本（首轮与原工程 FetchContent 同版）；curl 不 override，取 baseline 最新 |
 | 3 | FetchContent 兜底（URL+SHA256 钉上游发布工件） | vcpkg 没有合意版本的包：quickjs-ng、tree-sitter 族 | URL 指上游官方发布工件 + SHA256 双锚纪律（见下）；SOURCE_SUBDIR 指不存在目录 = 只解包不执行（tree-sitter 族先例） |
 | 4 | vendor / 资产 | 字体（JetBrains Mono / Geist / KaTeX）、vendor JS（mermaid / happy-dom）、ghostty-vt（D3 例外） | 各目录 README 台账，范围外不动；ghostty-vt 1.4.0 上游无官方预编译工件，三平台源码构建 vendored（见 D3） |
 
@@ -86,6 +86,7 @@ preset 不设 `CMAKE_BUILD_TYPE`，与改造前 `cmake -B build -G Ninja` 的开
 | simdjson | 3.13.0 | 第 2 层 | vcpkg.json overrides | Apache-2.0 |
 | xxhash | 0.8.4 | 第 2 层 | vcpkg.json overrides | BSD-2-Clause |
 | curl | 8.23.0（随 baseline） | 第 2 层 | vcpkg.json baseline（不 override） | curl license（MIT 衍生） |
+| cmark-gfm | 0.29.0.13（随 baseline） | 第 2 层 | vcpkg.json（StreamDown 解析内核，BSD-2-Clause；vcpkg port 已存在） | BSD-2-Clause（GitHub cmark-gfm；分发随附许可证文本） |
 | OpenSSL（curl 传递依赖） | 随 baseline | 第 2 层 | 由 vcpkg 解析 | Apache-2.0 |
 | quickjs-ng | v0.18.0 | 第 3 层例外 D1 | src/thinking/CMakeLists.txt FetchContent | MIT |
 | tree-sitter core | v0.27.2 | 第 3 层例外 D2 | 根 CMakeLists FetchContent | MIT |

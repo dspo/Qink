@@ -29,7 +29,7 @@ cp Steer/*.qml "$LINT_DIR/"
 cp Steer/thinking/*.qml "$LINT_DIR/thinking/"
 # thinking/suggest/ 子目录同构拷贝（Composer 以相对导入 import "suggest" 引用）
 cp Steer/thinking/suggest/*.qml "$LINT_DIR/thinking/suggest/"
-# math/ 与 mermaid/ 子目录整树拷贝（MarkdownBlocks 静态 import "math"/"mermaid"，
+# math/ 与 mermaid/ 子目录整树拷贝（StreamHost 组件引用 math/mermaid，
 # vendor JS 与字体随目录就位；bench-only 验收页也一并过 lint）
 cp -R Steer/thinking/math "$LINT_DIR/thinking/math"
 cp -R Steer/thinking/mermaid "$LINT_DIR/thinking/mermaid"

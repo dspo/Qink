@@ -8,7 +8,7 @@
 #include "Highlight.h"
 #include "HostNotifier.h"
 #include "LayoutLogic.h"
-#include "MarkdownSplit.h"
+#include "MarkdownCompat.h"
 #include "MathMetrics.h"
 #include "MathMl.h"
 #include "MermaidLayout.h"
@@ -26,6 +26,8 @@
 #include "ThinkingPort.h"
 #include "TranscriptRowModel.h"
 #include "TranscriptStore.h"
+#include "TranscriptViewportModel.h"
+#include "streamdown/document.h"
 
 // qml CLI / qmltestrunner 无 C++ 类型注册入口：把迁入 C++ 的 QML 单例以 URI
 // "Steer" 显式注册，和 build/bench、build/testmod 的 QML 模块副本并存。
@@ -35,6 +37,8 @@ inline void registerSteerQmlRunnerTypes() {
     qmlRegisterType<SheetLifecycle>("Steer", 1, 0, "SheetLifecycle");
     qmlRegisterType<SelectionController>("Steer", 1, 0, "SelectionController");
     qmlRegisterType<TranscriptRowModel>("Steer", 1, 0, "TranscriptRowModel");
+    qmlRegisterType<TranscriptViewportModel>("Steer", 1, 0, "TranscriptViewportModel");
+    qmlRegisterType<streamdown::StreamDocument>("StreamDown", 1, 0, "StreamDocument");
     qmlRegisterSingletonType<HostNotifier>(
         "Steer", 1, 0, "HostNotifier", [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {
             return HostNotifier::create(engine, jsEngine);
@@ -80,9 +84,9 @@ inline void registerSteerQmlRunnerTypes() {
         "Steer", 1, 0, "SidebarLogic", [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {
             return SidebarLogic::create(engine, jsEngine);
         });
-    qmlRegisterSingletonType<MarkdownSplit>(
-        "Steer", 1, 0, "MarkdownSplit", [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {
-            return MarkdownSplit::create(engine, jsEngine);
+    qmlRegisterSingletonType<MarkdownCompat>(
+        "Steer", 1, 0, "MarkdownCompat", [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {
+            return MarkdownCompat::create(engine, jsEngine);
         });
     qmlRegisterSingletonType<Highlight>("Steer", 1, 0, "Highlight",
                                         [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {

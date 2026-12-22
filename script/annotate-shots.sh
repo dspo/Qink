@@ -1,5 +1,5 @@
 #!/bin/sh
-# P2 泳道 N 验收截图：注释矩阵（生产 MarkdownBlocks 块面 × 生产 annotate 组件）+
+# P2 泳道 N 验收截图：注释矩阵（生产 StreamHostMarkdown 块面 × 生产 annotate 组件）+
 # 左侧 user rail / 查找（生产 ThinkingSheet）+ recap chips（生产 tour）。
 # 用法：script/annotate-shots.sh（需先完成一次 cmake 构建）
 # 产物落 build/shots/annotate/：
@@ -26,10 +26,15 @@ mkdir -p "$BENCH_DIR/Steer/thinking/annotate" "$BENCH_DIR/Steer/thinking/suggest
 
 cp build/Steer/qmldir "$BENCH_DIR/Steer/qmldir"
 cp build/Steer/Steer.qmltypes "$BENCH_DIR/Steer/Steer.qmltypes"
+rm -rf "$BENCH_DIR/StreamDown"
+mkdir -p "$BENCH_DIR/StreamDown"
+cp libs/streamdown/qml/*.qml "$BENCH_DIR/StreamDown/"
+sed -e '/^prefer /d' -e '/^linktarget /d' -e '/^optional plugin /d' \
+    -e '/^classname /d' -e '/^typeinfo /d' -e 's/ 1\.0 / /' -e 's| qml/| |g' \
+    build/StreamDown/qmldir > "$BENCH_DIR/StreamDown/qmldir"
 cp Steer/*.qml "$BENCH_DIR/Steer/"
 cp Steer/thinking/*.qml "$BENCH_DIR/Steer/thinking/"
-# 生产 MarkdownBlocks 静态 import "math"/"mermaid"：子目录整树必须随拷贝
-# （否则 bench 加载 MarkdownBlocks 即失败，同 thinking-shots.sh）
+# 生产 thinking 子树（math/mermaid/annotate/suggest）整树必须随拷贝
 rm -rf "$BENCH_DIR/Steer/thinking/math" "$BENCH_DIR/Steer/thinking/mermaid"
 cp -R Steer/thinking/math "$BENCH_DIR/Steer/thinking/math"
 cp -R Steer/thinking/mermaid "$BENCH_DIR/Steer/thinking/mermaid"

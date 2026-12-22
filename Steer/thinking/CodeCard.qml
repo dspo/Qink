@@ -64,7 +64,7 @@ Rectangle {
     }
     property bool wrap: false
 
-    // 稳定段模型（同 MarkdownBlocks 四件套范式）：前缀段零接触，尾段
+    // 稳定段模型：前缀段零接触，尾段
     // setProperty——delegate 实例跨流式 flush 存活；内容相同的段直接跳过
     ListModel { id: segmentModel }
 

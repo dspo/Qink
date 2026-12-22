@@ -4,7 +4,7 @@
 // 组合→提交的 TextEdit 处理路径与真机同径）。
 //
 // 生产组件面：SuggestWidget（inputMethodComposing 守卫）× SelectionController
-// × MarkdownBlocks × QuoteComposer（批注框）全经 Steer 模块直用生产版。
+// × StreamHostMarkdown × QuoteComposer（批注框）全经 Steer 模块直用生产版。
 //
 // 覆盖：
 //   1. suggest 组合态不触发：preedit 中的触发符不弹层；commit 后恢复评估弹层
@@ -16,6 +16,7 @@ import QtQuick
 import QtQuick.Controls.Basic
 import QtTest
 import Steer
+import StreamDown
 import SteerIme 1.0
 
 Item {
@@ -65,14 +66,20 @@ Item {
                 width: ListView.view ? ListView.view.width : 0
                 height: mdb.implicitHeight
 
-                MarkdownBlocks {
-                    id: mdb
+                StreamDocument {
+                    id: rowDoc
+                    breaks: true
+                }
 
+                StreamHostMarkdown {
+                    id: mdb
                     width: parent.width
                     rowId: rowGate.rowId
-                    text: rowGate.text
                     selectionController: selector
+                    document: rowDoc
                 }
+
+                Component.onCompleted: rowDoc.setMarkdown(rowGate.text)
             }
         }
 

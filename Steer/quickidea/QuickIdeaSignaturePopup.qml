@@ -39,7 +39,7 @@ Rectangle {
         }
         Text {
             width: parent.width
-            text: MarkdownSplit.escapeHtmlTags(root.hover.signatureDocumentation)
+            text: MarkdownCompat.escapeHtmlTags(root.hover.signatureDocumentation)
             visible: text.length > 0
             textFormat: Text.MarkdownText
             wrapMode: Text.Wrap

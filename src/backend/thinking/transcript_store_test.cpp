@@ -71,6 +71,20 @@ int main(int argc, char *argv[]) {
         check(model.count() == 0, "model clear");
     }
 
+    // ---- streamDocument/appendText field 白名单 ----
+    {
+        TranscriptRowModel model;
+        model.append(QVariantMap{{QStringLiteral("kind"), QStringLiteral("assistant")},
+                                 {QStringLiteral("rowId"), QStringLiteral("a1")},
+                                 {QStringLiteral("streaming"), true}});
+        check(model.streamDocument(0, QStringLiteral("bogus")) == nullptr,
+              "unknown streamDocument field returns nullptr");
+        model.streamDocument(0, QStringLiteral("text"))->append(QStringLiteral("x"));
+        model.appendText(0, QStringLiteral("bogus"), QStringLiteral("ignored"));
+        check(model.get(0).value(QStringLiteral("text")).toString() == QStringLiteral("x"),
+              "unknown appendText field is ignored");
+    }
+
     // ---- user message rail 快照 ----
     {
         TranscriptRowModel model;

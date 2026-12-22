@@ -90,7 +90,7 @@ Window {
             color: "#f7f7f9"
             radius: 8
 
-            MathRichText {
+            StreamMathText {
                 id: probeRich
                 x: 16
                 y: 12
@@ -107,7 +107,7 @@ Window {
             color: "#f7f7f9"
             radius: 8
 
-            MathRichText {
+            StreamMathText {
                 id: copyRich
                 x: 16
                 y: 12

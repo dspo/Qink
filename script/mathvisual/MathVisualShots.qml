@@ -1,9 +1,10 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import Steer
+import StreamDown
 
 // 泳道 G 视觉残差清零验收页（bench-only 产物台架）：md 块行内数学接线
-// （MarkdownBlocks→MathRichText 真路径 + copy 重建证明）、mermaid 深色四图
+// （StreamHostMarkdown→StreamMathText 真路径 + copy 重建证明）、mermaid 深色四图
 // （sequence alt/class/gantt/state 逐图对照，class viewBox padding 补偿）、
 // display Σ 基线探针（行内机制 B 对照块级 MathBlock）、0.5px 档栅格清晰度
 // 对照。自存截图到 build/shots/mathvisual/（CWD 相对路径，从 worktree 根跑）。
@@ -29,7 +30,7 @@ Window {
 
     // MathCache 必须挂在可见场景里（隐藏页的子树无 scene graph 节点，
     // grabToImage 拿不到图）——挪出视口。声明置于各页之前：唯一 renderer
-    // 所有权（D-601）归首个完成注册者，页内 MarkdownBlocks 惰性挂载的
+    // 所有权（D-601）归首个完成注册者，页内 StreamHostMarkdown 惰性挂载的
     // 缓存实例在完成波次晚于本实例，只会闲置
     MathCache {
         id: mathCache
@@ -64,14 +65,28 @@ Window {
             font.pixelSize: 12
         }
 
-        Caption { text: "① 行内数学流动（MarkdownBlocks md 块 → MathRichText 机制 B 真路径）" }
-        MarkdownBlocks {
+        Caption { text: "① 行内数学流动（StreamDown AST→RichText + MathDoc 机制 B 真路径）" }
+        Item {
             width: inlinePage.width - 32
-            rowId: "mathvisual-inline"
-            text: "行内数学接线：质能方程写作 $E=mc^2$，行内分式 $\\frac{a}{b+1}$，上标 $x^{2n}$。\n\n" +
+            height: mdb.implicitHeight
+
+            StreamDocument {
+                id: inlineDoc
+                breaks: true
+            }
+
+            StreamHostMarkdown {
+                id: mdb
+                width: parent.width
+                rowId: "mathvisual-inline"
+                document: inlineDoc
+            }
+
+            Component.onCompleted: inlineDoc.setMarkdown(
+                "行内数学接线：质能方程写作 $E=mc^2$，行内分式 $\\frac{a}{b+1}$，上标 $x^{2n}$。\n\n" +
                 "价格与代码不误判：一杯 $5 与 $10、`cost $x$ per unit` 保持字面。\n\n" +
                 "display 内嵌：伽马和 $$\\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}$$ 应与正文基线对齐。\n\n" +
-                "**粗体**、`行内代码`、[链接](https://example.com) 与中文混排保真。"
+                "**粗体**、`行内代码`、[链接](https://example.com) 与中文混排保真。")
         }
 
         Caption { text: "② copy 重建证明（markdown 源路径全选 + Ctrl+C → 重建回显）" }
@@ -81,7 +96,7 @@ Window {
             radius: 8
             color: "#f7f7f9"
 
-            MathRichText {
+            StreamMathText {
                 id: copyRich
 
                 x: 16
@@ -204,7 +219,7 @@ Window {
             radius: 8
             color: "#f7f7f9"
 
-            MathRichText {
+            StreamMathText {
                 id: probeRich
 
                 x: 16
@@ -246,7 +261,7 @@ Window {
             radius: 8
             color: "#f7f7f9"
 
-            MathRichText {
+            StreamMathText {
                 x: 16
                 y: 14
                 width: parent.width - 32
@@ -262,7 +277,7 @@ Window {
             radius: 8
             color: "#f7f7f9"
 
-            MathRichText {
+            StreamMathText {
                 x: 16
                 y: 14
                 width: parent.width - 32
@@ -274,7 +289,7 @@ Window {
     }
 
     // MathCache 挂可见场景的实例已声明于页前（唯一 renderer 所有权，
-    // 见文件头注）；MarkdownBlocks 内的按需缓存实例闲置不抢注
+    // 见文件头注）；StreamHostMarkdown 内的按需缓存实例闲置不抢注
     // ---- 就绪判定与截图编排 ----
     property int mermaidReady: 0
     // copy 重建回显（浅/深两阶段各采一次，一致性断言在 shell 层比对日志）
@@ -312,7 +327,7 @@ Window {
         }
     }
 
-    // 深色阶段（P3 泳道 G 续：颜色维度取证）——切主题后 MathRichText.dark
+    // 深色阶段（P3 泳道 G 续：颜色维度取证）——切主题后 StreamMathText.dark
     // binding 更新 → applyDoc 重嵌（跨色借用即时换浅色字形，新色档渲染后
     // relayout 换真档）；浅色页其余内容不受影响（mermaid 页显式 dark:true）
     Timer {

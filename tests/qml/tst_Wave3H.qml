@@ -6,6 +6,7 @@ import QtQuick
 import QtTest
 import "../fixtures/session_v3_asset.js" as SessionFixture
 import Steer
+import StreamDown
 
 Item {
     id: root
@@ -389,11 +390,11 @@ Item {
             })
             const lv = tv.listView
             tryVerify(function() {
-                const it = lv.itemAtIndex(userRow)
+                const it = lv.itemAtIndex(tv.itemIndexForRow(userRow))
                 return it !== null && it !== undefined
                     && findChild(it, "rowActionsHost") !== null
             })
-            const host = findChild(lv.itemAtIndex(userRow), "rowActionsHost")
+            const host = findChild(lv.itemAtIndex(tv.itemIndexForRow(userRow)), "rowActionsHost")
             verify(host !== null)
             verify(host.item !== null, "生产 RowActions 已实例化（ThinkingSheet 注入）：active="
                 + host.active + " compNull=" + (tv.rowActionsComp === null)
@@ -452,12 +453,14 @@ Item {
             compare(tv.rowsModel.get(0).turnId, "u0")
             compare(tv.rowsModel.get(1).turnId, "u0")
             tryVerify(function() {
-                const a = tv.listView.itemAtIndex(1)
+                const ai = tv.itemIndexForRowEntry(1, "assistantActions")
+                const a = ai >= 0 ? tv.listView.itemAtIndex(ai) : null
                 return a !== null && a !== undefined
                     && findChild(a, "assistantActionsHost") !== null
                     && findChild(a, "assistantActionsHost").item !== null
             })
-            const ahost = findChild(tv.listView.itemAtIndex(1), "assistantActionsHost")
+            const aidx = tv.itemIndexForRowEntry(1, "assistantActions")
+            const ahost = findChild(tv.listView.itemAtIndex(aidx), "assistantActionsHost")
             compare(String(ahost.item.row.turnId), "u0")
             verify(findChild(ahost.item, "rowActionRetry").visible)
             verify(findChild(ahost.item, "rowActionRetry").enabled)
@@ -501,13 +504,16 @@ Item {
             tv.reduce({ type: "user", id: "u2", text: "第二问" })
             tv.reduce({ type: "message", role: "assistant", rowSeq: 9, text: "助手回答" })
             tv.jumpToRow(0)
+            const lastRow = tv.rowCount - 1
             tryVerify(function() {
-                const a = tv.listView.itemAtIndex(tv.rowCount - 1)
+                const ai = tv.itemIndexForRowEntry(lastRow, "assistantActions")
+                const a = ai >= 0 ? tv.listView.itemAtIndex(ai) : null
                 return a !== null && a !== undefined
                     && findChild(a, "assistantActionsHost") !== null
                     && findChild(a, "assistantActionsHost").item !== null
             })
-            const arow = tv.listView.itemAtIndex(tv.rowCount - 1)
+            const arow = tv.listView.itemAtIndex(
+                tv.itemIndexForRowEntry(lastRow, "assistantActions"))
             verify(arow !== null)
             const ahost = findChild(arow, "assistantActionsHost")
             verify(ahost !== null && ahost.item !== null, "assistant 挂载点已实例化")
@@ -646,56 +652,25 @@ Item {
         signalName: "done"
     }
 
-    // ---- D-403/D-102：MarkdownBlocks 复用池复位单元回归 ----
-    // 生产 delegate 同构绑定（rowId/text 绑到宿主已就位的属性——required
-    // 属性的字面量绑定实测晚于普通属性生效，text 先触发首拍 _sync 时
-    // rowId 尚空，块 id 会落 ":0"；生产 delegate 绑的是门套注入角色，
-    // 首拍即有值，此处按同构写法保证首拍语义一致）
-    readonly property string probeRowId: "reuse-row"
-    readonly property string probeText: "第一行文本"
-
-    MarkdownBlocks {
-        id: reuseProbe
-        visible: false
-        width: 400
-        rowId: root.probeRowId
-        text: root.probeText
+    // ---- D-403/D-102：StreamDocument 复位/重建单元回归 ----
+    StreamDocument {
+        id: reuseDoc
     }
 
     TestCase {
-        name: "MarkdownBlocksReuse"
+        name: "StreamDocumentReuse"
 
-        function _blockIds(m) {
-            const out = []
-            for (let i = 0; i < m.children.length; i++) {
-                const c = m.children[i]
-                if (c.bId !== undefined)
-                    out.push(String(c.bId))
-            }
-            return out
-        }
-
-        function test_reset_for_reuse_rebuilds_from_current_text() {
-            const m = reuseProbe
-            tryVerify(function() { return _blockIds(m).length === 1 })
-            verify(_blockIds(m)[0] === "reuse-row:0",
-                "初始块 id: ids=" + JSON.stringify(_blockIds(m)) + " rowId=" + String(m.rowId))
-            // 复用池换行：游标/块表/数学缓存整体归零（评审 D-403），随后
-            // _sync 按新行文本全量重建——块 id 游标从 0 起算（流式增量
-            // 游标不随行身份切换归位会把上一行的块表/锚点带给新行）
-            m.resetForReuse()
-            // 复位 = 游标归零 + 立即按当前文本全量重建（不留空帧）：
-            // _syncedText/_seq 随重建重算，块表回到单块、id 从 0 起算
-            compare(m._syncedText, "第一行文本")
-            compare(m._seq, 1)
-            tryVerify(function() { return _blockIds(m).length === 1 })
-            verify(_blockIds(m)[0] === "reuse-row:0",
-                "块 id 游标已复位: ids=" + JSON.stringify(_blockIds(m)) + " seq=" + m._seq)
-            m.text = "第二行不同文本"
-            tryVerify(function() { return _blockIds(m).length === 1 })
-            verify(_blockIds(m)[0] === "reuse-row:0",
-                "换行重建 id 仍从 0 起算: ids=" + JSON.stringify(_blockIds(m)))
-            m.text = "第一行文本"
+        function test_reset_rebuilds_from_current_text() {
+            reuseDoc.setMarkdown("第一行文本")
+            compare(reuseDoc.count, 1)
+            compare(reuseDoc.firstBlockText, "第一行文本")
+            reuseDoc.clear()
+            compare(reuseDoc.count, 0)
+            reuseDoc.setMarkdown("第二行不同文本")
+            compare(reuseDoc.count, 1)
+            compare(reuseDoc.firstBlockText, "第二行不同文本")
+            compare(reuseDoc.source(), "第二行不同文本")
+            reuseDoc.clear()
         }
     }
 

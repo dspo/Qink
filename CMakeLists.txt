@@ -341,6 +341,9 @@ steer_enable_strict_warnings_directory()
 # vendored katex-qml.js；位于严格警告目录配置之后，套用本仓告警集。
 add_subdirectory(src/backend/quicktex)
 
+# ---- StreamDown（libs/streamdown，C++/QML 流式 Markdown 渲染库）----
+add_subdirectory(libs/streamdown)
+
 set_source_files_properties(Steer/Theme.qml Steer/ShellStore.qml Steer/WebAppProfile.qml
     Steer/BrowserProfile.qml
     Steer/PixelGrid.qml Steer/HostNotifier.qml
@@ -592,9 +595,9 @@ qt_add_qml_module(Steer
         # attention 事实的单一登记，toast/系统通知/dock badge 只读消费
         src/backend/host/AttentionRegistry.h
         src/backend/host/AttentionRegistry.cpp
-        # markdown 块级/行内数学切分（原 Steer/thinking/MarkdownSplit.js 迁入 C++）
-        Steer/thinking/MarkdownSplit.h
-        Steer/thinking/MarkdownSplit.cpp
+        # 遗留 Text.MarkdownText 原始 HTML 标签转义桥（QuickIdea 旧调用点）
+        Steer/thinking/MarkdownCompat.h
+        Steer/thinking/MarkdownCompat.cpp
         # suggest 触发形状/模糊排序/参数与文件源（原 SuggestSources.js 迁入 C++）
         Steer/thinking/suggest/SuggestSources.h
         Steer/thinking/suggest/SuggestSources.cpp
@@ -616,6 +619,8 @@ qt_add_qml_module(Steer
         # 转录行模型与归约器（原 TranscriptStore.js 迁入 C++）
         src/backend/thinking/TranscriptRowModel.h
         src/backend/thinking/TranscriptRowModel.cpp
+        src/backend/thinking/TranscriptViewportModel.h
+        src/backend/thinking/TranscriptViewportModel.cpp
         src/backend/thinking/TranscriptStore.h
         src/backend/thinking/TranscriptStore.cpp
         src/backend/thinking/SelectionController.h
@@ -922,7 +927,6 @@ qt_add_qml_module(Steer
         Steer/thinking/QueuePanel.qml
         Steer/thinking/SubagentCard.qml
         Steer/thinking/TodoCard.qml
-        Steer/thinking/MarkdownBlocks.qml
         Steer/thinking/CodeCard.qml
         Steer/thinking/ToolCard.qml
         # P2：diff 红绿块（双行号 gutter，clean-room unified 解析行为移植）+
@@ -930,6 +934,13 @@ qt_add_qml_module(Steer
         Steer/thinking/DiffBlock.qml
         Steer/thinking/AnsiOutput.qml
         Steer/thinking/ThinkingCard.qml
+        Steer/thinking/StreamHostMarkdown.qml
+        Steer/thinking/StreamHostBlock.qml
+        Steer/thinking/StreamHostText.qml
+        Steer/thinking/StreamSelectableTextEdit.qml
+        Steer/thinking/StreamMathText.qml
+        Steer/thinking/StreamHostCode.qml
+        Steer/thinking/StreamHostMath.qml
         Steer/thinking/UserBubble.qml
         Steer/thinking/Composer.qml
         # OpenCode UI 三交互（登录卡 + 用量气泡）：TranscriptStore login 行/Composer
@@ -979,7 +990,6 @@ qt_add_qml_module(Steer
         # 行内数学机制 B（P2 wave2 泳道 Q）：QTextObjectInterface +
         # ObjectReplacementCharacter 经 textDocument 嵌入；copy/Cut 钩子
         # 重建 $tex$；按需离屏渲染缓存（MathDoc C++ 单例 + QML 三件套）
-        Steer/thinking/math/MathRichText.qml
         Steer/thinking/math/MathRenderItem.qml
         Steer/thinking/math/MathCache.qml
         # QuickIdea 子应用 QML Sheet：文件浏览器 / 编辑区 / 侧面板 / 状态栏 /
@@ -1013,6 +1023,7 @@ qt_add_qml_module(Steer
         Steer/quickidea/QuickIdeaSearchEverywhere.qml
     IMPORTS
         TARGET quickmirror_editor
+        TARGET streamdown_quick
 )
 
 # 集成终端渲染 shader（PR4a）：Vulkan 风格 GLSL 440 经 qsb 产 .qsb，跨后端
@@ -1401,6 +1412,7 @@ target_include_directories(Steer PRIVATE src/backend src/backend/browser src/bac
 # 白名单 10 语言全 MIT 实证；queries 已按上文名单进 qrc）
 target_link_libraries(Steer PRIVATE
     ${TS_GRAMMAR_LIBS}
+    StreamDown::Quick
 )
 
 # ---- 版本事实源（About 窗口）----
@@ -2200,23 +2212,22 @@ set_target_properties(attention_registry_test PROPERTIES
 )
 add_test(NAME attention_registry COMMAND attention_registry_test)
 
-# ---- markdown_split_test：块级 markdown / 行内数学切分 C++ 单例回归 ----
-# 原 Steer/thinking/MarkdownSplit.js 迁入 C++ 后语义锁定（split/
-# splitIncremental/inlineSegments/hasInlineMath）；纯控制台。
-qt_add_executable(markdown_split_test
-    Steer/thinking/markdown_split_test.cpp
-    Steer/thinking/MarkdownSplit.h
-    Steer/thinking/MarkdownSplit.cpp
+# ---- markdown_compat_test：遗留 escapeHtmlTags 语义回归 ----
+# QuickIdea 旧 Text.MarkdownText 调用点的原始 HTML 标签防护；纯控制台。
+qt_add_executable(markdown_compat_test
+    Steer/thinking/markdown_compat_test.cpp
+    Steer/thinking/MarkdownCompat.h
+    Steer/thinking/MarkdownCompat.cpp
 )
-target_include_directories(markdown_split_test PRIVATE src/backend Steer/thinking)
-target_link_libraries(markdown_split_test PRIVATE
+target_include_directories(markdown_compat_test PRIVATE src/backend Steer/thinking)
+target_link_libraries(markdown_compat_test PRIVATE
     Qt6::Core
     Qt6::Qml
 )
-set_target_properties(markdown_split_test PROPERTIES
+set_target_properties(markdown_compat_test PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
 )
-add_test(NAME markdown_split COMMAND markdown_split_test)
+add_test(NAME markdown_compat COMMAND markdown_compat_test)
 
 # ---- suggest_sources_test：原 SuggestSources.js 迁入 C++ 后的语义锁定 ----
 # 覆盖触发形状（slash/file）、命令/参数/文件源排序与富文本标注、mock 文件表
@@ -2334,6 +2345,8 @@ qt_add_executable(transcript_store_test
     src/backend/thinking/transcript_store_test.cpp
     src/backend/thinking/TranscriptRowModel.h
     src/backend/thinking/TranscriptRowModel.cpp
+    src/backend/thinking/TranscriptViewportModel.h
+    src/backend/thinking/TranscriptViewportModel.cpp
     src/backend/thinking/TranscriptStore.h
     src/backend/thinking/TranscriptStore.cpp
 )
@@ -2341,6 +2354,7 @@ target_include_directories(transcript_store_test PRIVATE src/backend src/backend
 target_link_libraries(transcript_store_test PRIVATE
     Qt6::Core
     Qt6::Qml
+    StreamDown::Quick
 )
 set_target_properties(transcript_store_test PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
@@ -2348,13 +2362,13 @@ set_target_properties(transcript_store_test PROPERTIES
 add_test(NAME transcript_store COMMAND transcript_store_test)
 
 # ---- qml 直跑台架运行器（qml CLI 无 C++ 类型注册；替换 $QML_BIN 默认）----
-# 显式注册迁入 C++ 的 QML 单例（MarkdownSplit / Highlight / SuggestSources）
+# 显式注册迁入 C++ 的 QML 单例（MarkdownCompat / Highlight / SuggestSources）
 # 后加载 QML 文件；与 build/Steer/qmldir 公共 QML 类型并存（Phase 2 迁移基础设施）。
 qt_add_executable(steer_qml_runner
     tests/support/steer_qml_runner_main.cpp
     tests/support/steer_qml_runner_types.h
-    Steer/thinking/MarkdownSplit.h
-    Steer/thinking/MarkdownSplit.cpp
+    Steer/thinking/MarkdownCompat.h
+    Steer/thinking/MarkdownCompat.cpp
     Steer/thinking/hl/Highlight.h
     Steer/thinking/hl/Highlight.cpp
     Steer/thinking/suggest/SuggestSources.h
@@ -2371,6 +2385,8 @@ qt_add_executable(steer_qml_runner
     Steer/thinking/annotate/QuoteComposerLogic.cpp
     src/backend/thinking/TranscriptRowModel.h
     src/backend/thinking/TranscriptRowModel.cpp
+    src/backend/thinking/TranscriptViewportModel.h
+    src/backend/thinking/TranscriptViewportModel.cpp
     src/backend/thinking/TranscriptStore.h
     src/backend/thinking/TranscriptStore.cpp
     src/backend/thinking/SelectionController.h
@@ -2411,6 +2427,7 @@ target_link_libraries(steer_qml_runner PRIVATE
     Qt6::Qml
     Qt6::Quick
     steer-quicktex
+    StreamDown::Quick
 )
 set_target_properties(steer_qml_runner PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
@@ -2904,7 +2921,8 @@ qt_add_qml_module(render2_shots
         script/render2/Render2Shots.qml
         Steer/Theme.qml
         Steer/thinking/mermaid/MermaidBlock.qml
-        Steer/thinking/math/MathRichText.qml
+        Steer/thinking/StreamMathText.qml
+        Steer/thinking/StreamSelectableTextEdit.qml
         Steer/thinking/math/MathCache.qml
         Steer/thinking/math/MathRenderItem.qml
         Steer/thinking/math/MathBlock.qml
@@ -2933,8 +2951,8 @@ qt_add_qml_module(render2_shots
         Steer/thinking/math/MathMl.cpp
         Steer/thinking/math/QuickTex.h
         Steer/thinking/math/QuickTex.cpp
-        Steer/thinking/MarkdownSplit.h
-        Steer/thinking/MarkdownSplit.cpp
+        Steer/thinking/MarkdownCompat.h
+        Steer/thinking/MarkdownCompat.cpp
 )
 set_source_files_properties(Steer/Theme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
 qt_add_resources(render2_shots "mermaid-host"
@@ -2971,6 +2989,7 @@ target_link_libraries(render2_shots PRIVATE
     Qt6::Gui
     qjs
     steer-quicktex
+    StreamDown::Quick
 )
 # qmltyperegistrations 以裸文件名 include C++ 类型头（<MermaidService.h> 等）
 target_include_directories(render2_shots PRIVATE
@@ -2984,7 +3003,7 @@ set_target_properties(render2_shots PROPERTIES
 )
 
 # ---- mathvisual_shots：泳道 G 视觉残差清零验收截图台架（offscreen 不弹窗，
-# 产物型不进 ctest）。md 块行内数学真路径（MarkdownBlocks→MathRichText）+
+# 产物型不进 ctest）。md 块行内数学真路径（StreamDown→StreamHostMarkdown）+
 # mermaid 深色四图 + display Σ 基线探针 + 0.5px 档栅格对照。产物落
 # build/shots/mathvisual/。运行：QT_QPA_PLATFORM=offscreen ./build/mathvisual_shots
 # （worktree 根执行）
@@ -3014,9 +3033,14 @@ qt_add_qml_module(mathvisual_shots
         script/mathvisual/MathVisualShots.qml
         Steer/Theme.qml
         Steer/thinking/ThinkTokens.qml
-        # MarkdownBlocks 真路径依赖面：md 块分派（code/quote/hr 组件存在但
-        # 本页不实例化 code，CodeCard 类型面随带保型）+ math/mermaid 子树
-        Steer/thinking/MarkdownBlocks.qml
+        Steer/thinking/StreamHostMarkdown.qml
+        Steer/thinking/StreamHostBlock.qml
+        Steer/thinking/StreamHostText.qml
+        Steer/thinking/StreamHostCode.qml
+        Steer/thinking/StreamHostMath.qml
+        Steer/thinking/StreamSelectableTextEdit.qml
+        Steer/thinking/StreamMathText.qml
+        # StreamDown 真路径依赖面：块分派 + math/mermaid 子树
         Steer/thinking/CodeCard.qml
         Steer/thinking/math/MathBlock.qml
         Steer/thinking/math/MathNode.qml
@@ -3029,7 +3053,6 @@ qt_add_qml_module(mathvisual_shots
         Steer/thinking/math/MathFence.qml
         Steer/thinking/math/MathTable.qml
         Steer/thinking/math/MathUnderOver.qml
-        Steer/thinking/math/MathRichText.qml
         Steer/thinking/math/MathRenderItem.qml
         Steer/thinking/math/MathCache.qml
         Steer/thinking/mermaid/MermaidBlock.qml
@@ -3053,8 +3076,8 @@ qt_add_qml_module(mathvisual_shots
         Steer/thinking/math/MathMl.cpp
         Steer/thinking/math/QuickTex.h
         Steer/thinking/math/QuickTex.cpp
-        Steer/thinking/MarkdownSplit.h
-        Steer/thinking/MarkdownSplit.cpp
+        Steer/thinking/MarkdownCompat.h
+        Steer/thinking/MarkdownCompat.cpp
         Steer/thinking/hl/Highlight.h
         Steer/thinking/hl/Highlight.cpp
 )
@@ -3098,6 +3121,7 @@ target_link_libraries(mathvisual_shots PRIVATE
     Qt6::Gui
     qjs
     steer-quicktex
+    StreamDown::Quick
 )
 target_include_directories(mathvisual_shots PRIVATE
     src/backend
@@ -3183,14 +3207,14 @@ endif()
 # tests/ime/（不入 tests/qml/），stock runner（run-qml-tests.sh）不见它。
 # 模块副本依赖 annotate_selection_qmltest 先建（build/testmod 作 -import）。
 # ---- steer_qmltest_runner：qmltestrunner 无 C++ 类型注册，迁入 C++ 的 QML
-# 单例（MarkdownSplit / Highlight / SuggestSources，后续 Phase 2 继续追加）
+# 单例（MarkdownCompat / Highlight / SuggestSources，后续 Phase 2 继续追加）
 # 由此 runner 注册后跑 tests/qml。
 if(TARGET Qt6::QuickTest)
     qt_add_executable(steer_qmltest_runner
         tests/support/steer_qmltest_runner_main.cpp
         tests/support/steer_qml_runner_types.h
-        Steer/thinking/MarkdownSplit.h
-        Steer/thinking/MarkdownSplit.cpp
+        Steer/thinking/MarkdownCompat.h
+        Steer/thinking/MarkdownCompat.cpp
         Steer/thinking/hl/Highlight.h
         Steer/thinking/hl/Highlight.cpp
         Steer/thinking/suggest/SuggestSources.h
@@ -3207,6 +3231,8 @@ if(TARGET Qt6::QuickTest)
         Steer/thinking/annotate/QuoteComposerLogic.cpp
         src/backend/thinking/TranscriptRowModel.h
         src/backend/thinking/TranscriptRowModel.cpp
+        src/backend/thinking/TranscriptViewportModel.h
+        src/backend/thinking/TranscriptViewportModel.cpp
         src/backend/thinking/TranscriptStore.h
         src/backend/thinking/TranscriptStore.cpp
         src/backend/thinking/SelectionController.h
@@ -3248,7 +3274,8 @@ if(TARGET Qt6::QuickTest)
         Qt6::Qml
         Qt6::Gui
         steer-quicktex
-    )
+        StreamDown::Quick
+)
     set_target_properties(steer_qmltest_runner PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
     )
@@ -3261,8 +3288,8 @@ if(TARGET Qt6::QuickTest)
         # ImeInject 为 Q_OBJECT 头文件单例：列进目标源 AUTOMOC 才生成 moc
         tests/ime/imeinject.h
         tests/support/steer_qml_runner_types.h
-        Steer/thinking/MarkdownSplit.h
-        Steer/thinking/MarkdownSplit.cpp
+        Steer/thinking/MarkdownCompat.h
+        Steer/thinking/MarkdownCompat.cpp
         Steer/thinking/hl/Highlight.h
         Steer/thinking/hl/Highlight.cpp
         Steer/thinking/suggest/SuggestSources.h
@@ -3279,6 +3306,8 @@ if(TARGET Qt6::QuickTest)
         Steer/thinking/annotate/QuoteComposerLogic.cpp
         src/backend/thinking/TranscriptRowModel.h
         src/backend/thinking/TranscriptRowModel.cpp
+        src/backend/thinking/TranscriptViewportModel.h
+        src/backend/thinking/TranscriptViewportModel.cpp
         src/backend/thinking/TranscriptStore.h
         src/backend/thinking/TranscriptStore.cpp
         src/backend/thinking/SelectionController.h
@@ -3315,7 +3344,9 @@ if(TARGET Qt6::QuickTest)
         Qt6::Quick
         Qt6::Qml
         Qt6::Gui
-        steer-quicktex)
+        steer-quicktex
+        StreamDown::Quick
+)
     target_include_directories(ime_guards_runner PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/ime"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/support"
