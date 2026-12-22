@@ -9,6 +9,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { InkRenderer } from "./ink";
 
 const inkPath = join(dirname(fileURLToPath(import.meta.url)), "ink.tsx");
 
@@ -82,5 +83,44 @@ describe.skipIf(process.platform !== "darwin")("InkRenderer 收尾不吞最后�
     `);
     expect(output).toContain("SUMMARY_MARKER");
     expect(code).toBe(0);
+  });
+});
+
+describe("InkRenderer 无尺寸终端的 fd 泄漏防线", () => {
+  test("columns/rows 为 0 时垫 COLUMNS/LINES env，绕开 terminal-size 每帧 openSync('/dev/tty')", () => {
+    // @types/bun 把 COLUMNS/LINES 收窄成 undefined-only，读写都经 Record 视图
+    const env = process.env as Record<string, string | undefined>;
+    const prev = { COLUMNS: env.COLUMNS, LINES: env.LINES };
+    delete env.COLUMNS;
+    delete env.LINES;
+    try {
+      // bun test 下 stdout 是管道（columns/rows undefined），正是触发回落的无尺寸形态
+      const r = new InkRenderer();
+      // bun-types 的 toBe 泛型会顺着 undefined-only 的 env 类型把期望值收窄成 undefined：
+      // 断言前先 String() 落到 string
+      expect(String(env.COLUMNS)).toBe("80");
+      expect(String(env.LINES)).toBe("24");
+      return r.dispose();
+    } finally {
+      if (prev.COLUMNS === undefined) delete env.COLUMNS;
+      else env.COLUMNS = prev.COLUMNS;
+      if (prev.LINES === undefined) delete env.LINES;
+      else env.LINES = prev.LINES;
+    }
+  });
+
+  test("COLUMNS/LINES 已在场时不覆写（terminal-size 认 env，本就不泄漏）", () => {
+    const env = process.env as Record<string, string | undefined>;
+    env.COLUMNS = "123";
+    env.LINES = "45";
+    try {
+      const r = new InkRenderer();
+      expect(String(env.COLUMNS)).toBe("123");
+      expect(String(env.LINES)).toBe("45");
+      return r.dispose();
+    } finally {
+      delete env.COLUMNS;
+      delete env.LINES;
+    }
   });
 });

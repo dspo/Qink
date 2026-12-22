@@ -146,6 +146,27 @@ export class InkRenderer implements Renderer {
   private disposePromise: Promise<void> | null = null;
 
   constructor() {
+    // Bun 在无窗口尺寸的 pty（script(1) 裸起、部分 CI/agent 环境）下 stdout.columns/rows
+    // 为 0，Ink 每帧调 getWindowSize 时会落到 terminal-size 的 darwin 回落 devTty()：
+    // 每次调用 fs.openSync('/dev/tty') 开一个 fd 且从不关闭（terminal-size@4.0.1 与
+    // ink@8.0.0 均未修）。fd 数越过 Darwin OPEN_MAX(10240) 后，任何 pipe 型子进程 spawn
+    // 都报 EBADF——管线实测 ~17-22 fds/s，约 8 分钟打包即在 Deploy 起点崩溃。
+    // terminal-size 在碰 /dev/tty 之前先认 COLUMNS/LINES env：这里垫上真实尺寸
+    // （stty 可读则用之，否则 Ink 自身的 80×24 缺省），渲染结果不变、泄漏路径整个消失。
+    if (
+      (!process.stdout.columns || !process.stdout.rows)
+      && !(process.env.COLUMNS && process.env.LINES)
+    ) {
+      const stty = Bun.spawnSync({
+        cmd: ["stty", "size"],
+        stdin: "inherit",
+        stdout: "pipe",
+        stderr: "ignore",
+      });
+      const [rows, cols] = stty.stdout.toString().trim().split(/\s+/).map(Number);
+      process.env.LINES = String(rows !== undefined && rows > 0 ? rows : 24);
+      process.env.COLUMNS = String(cols !== undefined && cols > 0 ? cols : 80);
+    }
     this.instance = render(<App state={this.state} />);
   }
 
