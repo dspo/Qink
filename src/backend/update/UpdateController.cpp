@@ -514,21 +514,29 @@ void UpdateController::onDownloadFinished(QNetworkReply *reply) {
     emit stateChanged();
 }
 
+std::optional<QString> resolveMacInstallRoot(const QString &appDir, const QString &appsRoot,
+                                             QString *error) {
+    // absoluteFilePath("../..") 只拼接不规范化，必须先 cleanPath，否则末尾为 ".."，
+    // fileName() 恒不等于 *.app。
+    const QString bundle = QDir::cleanPath(QDir(appDir).absoluteFilePath(QStringLiteral("../..")));
+    const QFileInfo info(bundle);
+    if (!info.isDir() || !info.fileName().endsWith(QLatin1String(".app")) ||
+        QDir::cleanPath(info.absolutePath()) != QDir::cleanPath(appsRoot)) {
+        if (error) {
+            *error = QStringLiteral("自动更新仅支持安装在 %1 下的 Steer.app").arg(appsRoot);
+        }
+        return std::nullopt;
+    }
+    return info.absoluteFilePath();
+}
+
 QString UpdateController::resolveInstallRoot(QString *error) const {
     if (!m_options.installRoot.isEmpty()) return m_options.installRoot;
     const QString platform = m_options.platform;
     if (platform == QLatin1String("macos")) {
-        const QString appDir = QCoreApplication::applicationDirPath();
-        const QString bundle = QDir(appDir).absoluteFilePath(QStringLiteral("../.."));
-        const QFileInfo info(bundle);
-        if (!info.isDir() || !info.fileName().endsWith(QLatin1String(".app")) ||
-            QDir::cleanPath(info.absolutePath()) != QLatin1String("/Applications")) {
-            if (error) {
-                *error = QStringLiteral("自动更新仅支持安装在 /Applications 下的 Steer.app");
-            }
-            return QString();
-        }
-        return info.absoluteFilePath();
+        const std::optional<QString> bundle = resolveMacInstallRoot(
+            QCoreApplication::applicationDirPath(), QStringLiteral("/Applications"), error);
+        return bundle.value_or(QString());
     }
     if (platform == QLatin1String("linux")) {
         QString root = QDir(QDir::homePath()).filePath(QStringLiteral(".local/opt/Steer"));

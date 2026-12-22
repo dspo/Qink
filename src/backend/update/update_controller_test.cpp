@@ -24,6 +24,7 @@
 
 #include "update/UpdateController.h"
 
+using steer::update::resolveMacInstallRoot;
 using steer::update::UpdateController;
 
 namespace {
@@ -407,12 +408,53 @@ void testCancelTamperAndResult() {
           QStringLiteral("Flatpak 沙箱内 supported=false 不参与自动更新"));
 }
 
+void testMacInstallRoot() {
+    QTemporaryDir rootDir;
+    check(rootDir.isValid(), QStringLiteral("安装根夹具临时目录创建"));
+    const QString appsRoot = QDir(rootDir.path()).filePath(QStringLiteral("Applications"));
+    const QString bundleDir = QDir(appsRoot).filePath(QStringLiteral("Steer.app"));
+    const QString appDir = QDir(bundleDir).filePath(QStringLiteral("Contents/MacOS"));
+    check(QDir().mkpath(appDir), QStringLiteral("安装根夹具创建 Steer.app/Contents/MacOS"));
+    const QString expectedBundle = QDir::cleanPath(bundleDir);
+
+    QString error;
+    const std::optional<QString> resolved = resolveMacInstallRoot(appDir, appsRoot, &error);
+    check(resolved.has_value() && QDir::cleanPath(*resolved) == expectedBundle &&
+              !resolved->contains(QStringLiteral("..")),
+          QStringLiteral("macOS 安装根由 applicationDirPath 规范化推导且不含 .. 残留"));
+    check(error.isEmpty(), QStringLiteral("合法安装根不写错误"));
+
+    const std::optional<QString> trailing =
+        resolveMacInstallRoot(appDir + QLatin1Char('/'), appsRoot);
+    check(trailing.has_value() && QDir::cleanPath(*trailing) == expectedBundle,
+          QStringLiteral("尾部斜杠 applicationDirPath 同样规范化"));
+
+    const QString otherAppDir =
+        QDir(rootDir.path()).filePath(QStringLiteral("Downloads/Steer.app/Contents/MacOS"));
+    check(QDir().mkpath(otherAppDir), QStringLiteral("安装根夹具创建非 Applications bundle"));
+    error.clear();
+    check(!resolveMacInstallRoot(otherAppDir, appsRoot, &error).has_value() &&
+              error.contains(QStringLiteral("自动更新仅支持安装在")),
+          QStringLiteral("Applications 之外的 bundle 拒绝并给出提示"));
+
+    const QString nonAppDir = QDir(appsRoot).filePath(QStringLiteral("Steer/Contents/MacOS"));
+    check(QDir().mkpath(nonAppDir), QStringLiteral("安装根夹具创建非 .app 目录"));
+    check(!resolveMacInstallRoot(nonAppDir, appsRoot).has_value(),
+          QStringLiteral("非 .app 目录拒绝"));
+
+    const QString missingAppDir =
+        QDir(appsRoot).filePath(QStringLiteral("Missing.app/Contents/MacOS"));
+    check(!resolveMacInstallRoot(missingAppDir, appsRoot).has_value(),
+          QStringLiteral("不存在的 bundle 拒绝"));
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     testHappyPath();
     testCancelTamperAndResult();
+    testMacInstallRoot();
     qDebug().noquote() << (s_failures == 0 ? QStringLiteral("ALL PASS")
                                            : QStringLiteral("%1 FAILURES").arg(s_failures));
     return s_failures == 0 ? 0 : 1;

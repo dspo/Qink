@@ -30,6 +30,12 @@ class QTimer;
 
 namespace steer::update {
 
+// macOS 安装根推导：由 applicationDirPath 规范化出 .app bundle，并校验其为
+// appsRoot（生产为 /Applications）下已存在的 .app 目录。失败返回 nullopt 并写 error。
+[[nodiscard]] std::optional<QString> resolveMacInstallRoot(const QString &appDir,
+                                                           const QString &appsRoot,
+                                                           QString *error = nullptr);
+
 class UpdateController : public QObject {
     Q_OBJECT
     QML_ELEMENT
