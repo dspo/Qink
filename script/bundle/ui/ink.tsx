@@ -141,7 +141,9 @@ export class InkRenderer implements Renderer {
   private instance: ReturnType<typeof render>;
   private seq = 0;
   private pending = false;
+  private timer: ReturnType<typeof setTimeout> | null = null;
   private disposed = false;
+  private disposePromise: Promise<void> | null = null;
 
   constructor() {
     this.instance = render(<App state={this.state} />);
@@ -151,8 +153,9 @@ export class InkRenderer implements Renderer {
   private bump(): void {
     if (this.pending || this.disposed) return;
     this.pending = true;
-    setTimeout(() => {
+    this.timer = setTimeout(() => {
       this.pending = false;
+      this.timer = null;
       if (!this.disposed) this.instance.rerender(<App state={this.state} />);
     }, 16);
   }
@@ -203,9 +206,37 @@ export class InkRenderer implements Renderer {
     this.bump();
   }
 
-  async dispose(): Promise<void> {
+  dispose(): Promise<void> {
+    // 收尾前的最后一批事件（失败步骤的 done + 日志尾、error、成功时的 summary）只更新了
+    // state，还没提交给 React：合并定时器被 disposed 拦下，而 Ink 的 unmount 只冲刷「已提交
+    // 但被节流」的那一帧——直接卸载会把这些行整个吞掉，终端里只剩进程莫名退出。所以先
+    // 取消定时器、同步重绘并等这一帧真正写到终端，再卸载。
     this.disposed = true;
-    this.instance.unmount();
-    await this.instance.waitUntilExit();
+    if (this.timer !== null) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+    this.pending = false;
+    // Ctrl-C 会先后触发两条收尾路径（信号处理 + 在跑步骤被打断后抛出的 StepError）：
+    // 重绘与卸载只做一次——对已卸载的实例重绘会静默重挂载组件树（副作用重跑，App 的
+    // 120ms 时钟被重建且无人清理），只因 index.ts 收尾即 process.exit 才无害
+    this.disposePromise ??= this.flushAndUnmount();
+    return this.disposePromise;
+  }
+
+  private async flushAndUnmount(): Promise<void> {
+    // 渲染异常（Ink ErrorBoundary → exitPromise reject）不得反噬收尾：dispose 的职责只是
+    // 尽力画出最后一帧并恢复终端，管线自身的错误由 index.ts 上报——若让冲刷/卸载的拒绝
+    // 穿透，index.ts catch 里第二次 dispose 会再抛，变成 unhandled rejection 掩盖原始错误
+    try {
+      this.instance.rerender(<App state={this.state} />);
+      await this.instance.waitUntilRenderFlush();
+    } catch (e) {
+      process.stderr.write(`bundle: renderer flush failed: ${e instanceof Error ? e.message : String(e)}\n`);
+    }
+    try {
+      this.instance.unmount();
+      await this.instance.waitUntilExit();
+    } catch { /* Ink 已恢复终端；exitPromise 的拒绝吞掉即可 */ }
   }
 }
