@@ -5,7 +5,7 @@
 
 ## 1. 一句话
 
-Composer 输入区 = 树内拷贝的 **QuickMirror** 编辑器底座（`QuickMirror::Core /
+Composer 输入区 = 本仓自研的 **QuickMirror** 编辑器底座（`libs/quickmirror/`，原隔离 spike 搬回本仓；`QuickMirror::Core /
 Syntax / View / Editor` 静态库 + QML 模块 `QuickMirror.Editor` 的 `EditorView`
 QQuickItem）+ QML 包装面 `EditorInput.qml`（视觉纪律与键道分派）。不再有
 Scintilla、隐藏 QWidget 宿主或光栅代理。
@@ -14,7 +14,7 @@ Scintilla、隐藏 QWidget 宿主或光栅代理。
 
 | 层 | 选型 | 判定 | 依据 |
 |---|---|---|---|
-| 编辑引擎 | QuickMirror `EditorView`（in-tree `libs/quickmirror/`，Apache-2.0） | ✅ | 不可变状态/事务/历史 + DisplayMap 软换行 + IME + 选区剪贴板 + undo/redo + QAccessible 读屏 + 只追加场景图 `QSGTextNode` 渲染；C++23/Qt 6.12 与本体同代；自有仓库直接拷贝（保留 LICENSE/NOTICE） |
+| 编辑引擎 | QuickMirror `EditorView`（in-tree `libs/quickmirror/`，Apache-2.0） | ✅ | 不可变状态/事务/历史 + DisplayMap 软换行 + IME + 选区剪贴板 + undo/redo + QAccessible 读屏 + 只追加场景图 `QSGTextNode` 渲染；C++23/Qt 6.12 与本体同代；本仓自研（原隔离 spike 搬回），LICENSE/NOTICE 随源码保留 |
 | 语法层 | QuickMirror `Syntax`（tree-sitter + cpp grammar） | 复用既有 | 直接链接 Root CMakeLists 既有 `tree-sitter` v0.27.2 / `ts_grammar_cpp` v0.23.4，不新增网络/依赖；Composer 输入区关闭语法高亮与自动闭合（`syntaxHighlightingEnabled: false` / `autoCloseEnabled: false`） |
 | QML 承载 | `EditorView`（QQuickItem）+ `QSGTextNode` | ✅ | 原生 Qt Quick 场景图，GUI 线程渲染；无隐藏 QWidget、无 `QApplication` 依赖、无跨线程 raster 交接/DPR 自校准 |
 | QML 包装 | `Steer/thinking/editor/EditorInput.qml` | ✅ | placeholder/单一 margins、主题令牌（`applyThemeColors`）、21px 行框反解、键道分派（suggest / Enter 发送 / IME 守卫）、FocusScope 焦点转发与宿主旧 TextArea 契约兼容 |
@@ -37,18 +37,21 @@ flowchart TB
 ```
 
 ```
-libs/quickmirror/                     树内拷贝（Apache-2.0；母仓 commit f6fe78c）
+libs/quickmirror/                     本仓自研编辑器底座（原隔离 spike，搬回本仓；Apache-2.0）
   src/core/                           Text / ChangeSet / Selection / EditorState / Transaction / Extension / history
   src/syntax/                         tree-sitter 增量语法层（复用根 FetchContent 目标）
   src/view/                           DisplayMap + EditorView（+ SharedEditorState / SyntaxTheme / QAccessible）
 Steer/thinking/editor/EditorInput.qml  QML 包装面（FocusScope，键道分派）
 ```
 
-集成附加面（相对母仓，见 `libs/quickmirror/README.md`）：`EditorView` 增加 QML
-可设 `keyHandler`（`function(event)->bool`，C++ 键位之前）、`syntaxHighlightingEnabled`
-/ `autoCloseEnabled` / `inputMethodComposing` Q_PROPERTY、`applyThemeColors()`、
-`foregroundColor`、`lineHeightPx`（NOTIFY 属性）与编辑族 Q_INVOKABLE（`clear/insertAt/undo/
-redo/copy/cut/paste/selectAll`）。
+`EditorView` 的 QML 集成面（见 `libs/quickmirror/README.md`）：可设 `keyHandler`
+（`function(event)->bool`，C++ 键位之前）、`mouseHandler`（鼠标按下过滤，内置处理之前）、
+`syntaxHighlightingEnabled` / `autoCloseEnabled` / `inputMethodComposing` Q_PROPERTY、
+`applyThemeColors()`、`foregroundColor`、`lineHeightPx`（NOTIFY 属性）与编辑族 Q_INVOKABLE
+（`clear/insertAt/undo/redo/copy/cut/paste/selectAll`）。
+
+Core 层的 rope / ChangeSet / Selection / 扩展机制 / history 移植自 CodeMirror 6
+（MIT，Marijn Haverbeke），出处与许可见 `libs/quickmirror/src/core/NOTICE`；其余为本仓实现。
 
 ## 4. 键道与 IME
 
@@ -94,7 +97,7 @@ OpenGL）呈现。自动化截图断言覆盖文本/几何/颜色属性，光标
 
 ## 7. 许可与随包
 
-- QuickMirror 树内拷贝 Apache-2.0，`libs/quickmirror/LICENSE` + `NOTICE`（含
+- QuickMirror 为本仓代码（Apache-2.0），`libs/quickmirror/LICENSE` + `NOTICE`（含
   CodeMirror 6 MIT 移植与 tree-sitter MIT 出处声明）随源码保留；分发时随包
   携带 `quickmirror-LICENSE` / `quickmirror-NOTICE`（macOS Resources/licenses、
   Unix `share/doc/steer/licenses`、flatpak 审计清单）。

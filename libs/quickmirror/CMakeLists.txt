@@ -1,8 +1,8 @@
-# QuickMirror — Qt Quick 编辑器底座（从内部 QuickMirror 母仓 commit
-# f6fe78c 拷入树内，Apache-2.0；出处与许可见 README.md / LICENSE / NOTICE）。
-# 分层与母仓一致：Core（不可变状态/事务/历史）→ Syntax（tree-sitter 语法层）
+# QuickMirror — Qt Quick 编辑器底座（Steer.app 本仓自研，隔离 spike 完成后搬回；
+# 许可与第三方出处见 README.md / LICENSE / NOTICE）。
+# 分层：Core（不可变状态/事务/历史）→ Syntax（tree-sitter 语法层）
 # → View（DisplayMap）→ Editor（EditorView QQuickItem + QML 模块 QuickMirror.Editor）。
-# 根 CMakeLists 已备好 tree-sitter 核心与 ts_grammar_cpp（与母仓同版本）。
+# 根 CMakeLists 已备好 tree-sitter 核心与 ts_grammar_cpp。
 
 # ---- Core：不可变文档模型与事务层（仅 QtCore）----
 qt_add_library(quickmirror_core STATIC
@@ -134,9 +134,10 @@ target_link_libraries(quickmirror_editor
         QuickMirror::Core
 )
 
-# 母仓警告口径（-Wall -Wextra -Wpedantic -Werror -Wconversion -Wsign-conversion
-# -Wformat=2）：不套 Steer 目录级额外告警（-Wshadow 等），保持上游源码零改动
-# 可同步；第三方 tree-sitter / grammar 头经 SYSTEM include 隔离。
+# QuickMirror 警告口径（-Wall -Wextra -Wpedantic -Werror -Wconversion -Wsign-conversion
+# -Wformat=2）：暂不套 Steer 目录级额外告警（-Wshadow 等），与其现有代码风格基线
+# 保持一致（见 script/lint-cpp.sh 对 libs/quickmirror 的说明）；第三方 tree-sitter /
+# grammar 头经 SYSTEM include 隔离。
 foreach(_qm_target quickmirror_core quickmirror_view quickmirror_syntax quickmirror_editor)
     if(MSVC)
         target_compile_options(${_qm_target} PRIVATE /W4 /permissive-)

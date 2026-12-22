@@ -1,13 +1,4 @@
-// Modified by Steer (2026-12-18), relative to quickmirror upstream @ f6fe78c
-// (libs/quickmirror/README.md):
-//   - QML-facing integration additions, not in upstream: keyHandler,
-//     syntaxHighlightingEnabled, autoCloseEnabled, inputMethodComposing
-//     Q_PROPERTYs; applyThemeColors(), foregroundColor, lineHeightPx,
-//     wheelEvent(); editing Q_INVOKABLEs clear/insertAt/undo/redo/copy/cut/
-//     paste/selectAll; insertAt uses non-joinable userEvent "input.insert";
-//     lineHeightPx NOTIFY property; setText measures visible lines on GUI
-//     thread before metric signals (QML height chain).
-//   - Apache-2.0 modification notice (Section 4(b)); LICENSE/NOTICE retained.
+// QuickMirror EditorView 实现 — Steer.app 本仓代码（QML 集成面见对应头文件）。
 #include "quickmirror/view/editor_view.h"
 
 #include "quickmirror/view/shared_editor_state.h"

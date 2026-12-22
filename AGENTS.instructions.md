@@ -6,7 +6,9 @@
 
 # C++ & QML 工程规约（Strict C++23 Subset）
 
-> 适用范围：本仓 One 级 C++ 目标（`src/backend/`、`src/thinking/`、根级测试/台架目标）与 `Steer/`、`script/` 下的 QML 源。`third_party/`、FetchContent/vcpkg 依赖、`libs/quickmirror/` 拷贝库等外来源码不受本规约约束（通过 CMake SYSTEM include 隔离警告）。Web 子应用（`pi-app/`、`framework/`、`subapps/` 等 TypeScript/JS 工程）按各自工程规范执行，不适用第 3.4 条 QML 约束。
+> 适用范围：本仓 One 级 C++ 目标（`src/backend/`、`src/thinking/`、根级测试/台架目标）与 `Steer/`、`script/` 下的 QML 源。`third_party/`、FetchContent/vcpkg 依赖等外来源码不受本规约约束（通过 CMake SYSTEM include 隔离警告）。
+>
+> `libs/quickmirror/` 是本仓自研的编辑器底座（原隔离 spike，完成后搬回本仓），**不是外部拷贝库**；其 Core 层移植自 CodeMirror 6 的部分按 MIT 要求在 `src/core/NOTICE` 保留出处。它是本仓代码，原则上受本规约约束，但现有代码风格（大括号换行、`const T&` 紧贴）与本仓 `.clang-format` 不同，在一次性格式化基线落地前，clang-format / clang-tidy 暂对其豁免（见 `script/lint-cpp.sh` 与 `.clang-tidy` 的 `ExcludeHeaderFilterRegex`）；修改该目录时沿用其现有风格，不混入功能 MR 做全量重排。Web 子应用（`pi-app/`、`framework/`、`subapps/` 等 TypeScript/JS 工程）按各自工程规范执行，不适用第 3.4 条 QML 约束。
 
 本规约是目标状态；存量债务按模块迁移。凡本规约允许的例外，**必须收口在本文列出的隔离边界内**，业务代码中不得散落 `// NOLINT`、全局宏开关或个人风格豁免。
 

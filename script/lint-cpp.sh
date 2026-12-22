@@ -19,9 +19,32 @@ fi
 
 TMPFILE=$(mktemp)
 trap 'rm -f "$TMPFILE"' EXIT
+# 可受检文件筛选：扩展名 + 排除目录。显式传参（pre-commit）与默认选取共用同一规则，
+# 保证豁免在两种模式下一致（此前显式传参路径绕过豁免，会把 libs/quickmirror 按本仓
+# .clang-format 误判）。
+filter_lintable() {
+    while IFS= read -r f; do
+        [ -f "$f" ] || continue
+        case "$f" in
+            *.cpp|*.cc|*.cxx|*.h|*.hpp|*.mm) ;;
+            *) continue ;;
+        esac
+        case "$f" in
+            third_party/*|build/*|build-*/*|node_modules/*|*/node_modules/*) continue ;;
+        esac
+        # libs/quickmirror 是本仓代码（非第三方），受本规约约束；其现有风格（大括号换行、
+        # `const T&` 紧贴）与本仓 .clang-format 不同，全量重排须作为独立的一次性格式化基线
+        # 提交（见 AGENTS.instructions.md §1.2），不混入功能 MR。基线落地前暂按原样豁免
+        # 格式检查，clang-tidy 同步豁免；修改该目录时请沿用其现有风格，避免扩大待重排面。
+        case "$f" in
+            libs/quickmirror/*) continue ;;
+        esac
+        printf '%s\n' "$f"
+    done
+}
 FILES=""
 if [ "$#" -gt 0 ]; then
-    FILES=$(printf '%s\n' "$@")
+    FILES=$(printf '%s\n' "$@" | filter_lintable)
 else
     BASE=${LINT_CPP_BASE:-main}
     if ! git rev-parse --verify --quiet "$BASE^{commit}" >/dev/null 2>&1; then
@@ -31,17 +54,7 @@ else
         git diff --name-only --diff-filter=ACMR "$BASE"...HEAD -- 2>/dev/null || true
         git diff --name-only --diff-filter=ACMR HEAD -- 2>/dev/null || true
         git ls-files --others --exclude-standard -- 2>/dev/null || true
-    } | sort -u | while IFS= read -r f; do
-        [ -f "$f" ] || continue
-        case "$f" in
-            *.cpp|*.cc|*.cxx|*.h|*.hpp|*.mm) ;;
-            *) continue ;;
-        esac
-        case "$f" in
-            third_party/*|libs/quickmirror/*|build/*|build-*/*|node_modules/*|*/node_modules/*) continue ;;
-        esac
-        printf '%s\n' "$f"
-    done > "$TMPFILE"
+    } | sort -u | filter_lintable > "$TMPFILE"
     FILES=$(cat "$TMPFILE")
 fi
 

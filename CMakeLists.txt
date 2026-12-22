@@ -323,10 +323,10 @@ set(HARNESS_BUILD_CLI ON CACHE BOOL "thinking CLI（构建期测试 runner，不
 enable_testing()
 add_subdirectory(src/thinking)
 
-# ---- QuickMirror 编辑器底座（libs/quickmirror，树内拷贝 Apache-2.0）----
+# ---- QuickMirror 编辑器底座（libs/quickmirror，本仓自研，Apache-2.0）----
 # Composer 输入区编辑引擎：Core/Syntax/View/Editor 静态库 +
 # QML 模块 QuickMirror.Editor。依赖上文 FetchContent 的 tree-sitter /
-# ts_grammar_cpp。位于严格警告目录配置之前：沿用母仓自己的警告集
+# ts_grammar_cpp。位于严格警告目录配置之前：沿用该目录现有警告集（与其代码风格基线同批收敛）
 # （libs/quickmirror/CMakeLists.txt 内），不叠加 Steer 额外告警项。
 add_subdirectory(libs/quickmirror)
 

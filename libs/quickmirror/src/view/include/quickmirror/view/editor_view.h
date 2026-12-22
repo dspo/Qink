@@ -1,13 +1,11 @@
-// Modified by Steer (2026-12-18), relative to quickmirror upstream @ f6fe78c
-// (libs/quickmirror/README.md):
-//   - QML-facing integration additions, not in upstream: keyHandler,
-//     syntaxHighlightingEnabled, autoCloseEnabled, inputMethodComposing
-//     Q_PROPERTYs; applyThemeColors(), foregroundColor, lineHeightPx,
-//     wheelEvent(); editing Q_INVOKABLEs clear/insertAt/undo/redo/copy/cut/
-//     paste/selectAll; insertAt uses non-joinable userEvent "input.insert";
-//     lineHeightPx NOTIFY property; setText measures visible lines on GUI
-//     thread before metric signals (QML height chain).
-//   - Apache-2.0 modification notice (Section 4(b)); LICENSE/NOTICE retained.
+// QuickMirror EditorView — Steer.app 本仓代码（libs/quickmirror，见其 README.md）。
+// QML 集成面（本仓宿主定制）：
+//   - 可注入过滤器 keyHandler（键位）/ mouseHandler（鼠标按下），返回 true 消费事件；
+//   - Q_PROPERTY：syntaxHighlightingEnabled / autoCloseEnabled / inputMethodComposing /
+//     lineHeightPx（NOTIFY）；
+//   - Q_INVOKABLE：applyThemeColors() / foregroundColor / 编辑族 clear/insertAt/undo/redo/
+//     copy/cut/paste/selectAll；insertAt 用 non-joinable userEvent "input.insert"；
+//   - setText 在 GUI 线程先量测可见行再发度量信号（QML 高度链）。
 // M1.5 视图层：EditorView（QQuickItem）——状态集成、渲染骨架、输入接线与读屏（V4）。
 //
 // 范围：EditorState + DisplayMap（已有）+ QSGTextNode 视口虚拟化 + 光标/选区
