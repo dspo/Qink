@@ -56,6 +56,18 @@ Rectangle {
         _syncQuotes()
     }
 
+    // 恢复批注（编辑移回等场景）：逐行 append + 同步 quotes，不置 activeIndex
+    // （不抢输入框焦点；pi-app takeEntryForEdit 语义）。
+    function restoreQuotes(list) {
+        if (list === null || list === undefined) return
+        for (let i = 0; i < list.length; i++) {
+            const row = QuoteComposerLogic.rowFromQuote(list[i] || ({}))
+            if (row !== undefined)
+                quoteStore.append(row)
+        }
+        _syncQuotes()
+    }
+
     function setComment(i, value) {
         if (i >= 0 && i < quoteStore.count) {
             quoteStore.setProperty(i, "comment", value)

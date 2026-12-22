@@ -25,18 +25,18 @@ import "editor"
 //            C2 未落地 / bench 无单例时本地镜像兜底，不报错）
 //   middle   弹性 spacer（Layout.fillWidth）+ 键位提示（贴右端、窄宽隐藏，
 //            恒在工具条行内——不浮于输入区、不压正文）
-//   trailing 上下文用量触发钮（用量气泡入口）| 发送模式选择器（仅 busy 态可见：
-//            打断 / 引导 / 排队，默认排队）| 推理力度触发钮（off/low/medium/high/max
-//            五档菜单）| 模型触发钮（ModelPicker 自持）| 发送钮
+//   trailing 上下文用量触发钮（用量气泡入口）| 推理力度触发钮（off/low/medium/
+//            high/max 五档菜单）| 模型触发钮（ModelPicker 自持）| 发送区三态
+//            （空闲=圆形发送钮；busy+草稿=56×32 split 钮：左=排队、右 caret 拉出
+//            排队/引导/打断；busy 无草稿=停止钮）
 //
 // 折叠优先级（原型 data-composer-collapse-priority 语义，窄宽自右向左收）：
 //   模型钮标签先 elide（唯一可缩件，Layout.minimumWidth 56 吸收缺额至 icon+▾
-//   下限）→ effort 转 icon+值（「推理力度」前缀隐藏）→ 模式组收 StyledMenu
-//   单钮 → 单钮 icon-only → 访问钮/上下文用量钮 icon-only → micro（effort/模型
-//   icon-only，I-206 极窄地板再降一档）→ 仍不够工具条 clip 兜底 → 发送钮永不截断
-//  （Layout minimum=maximum=32）。级判全读布局外层 colLayout.width（读
-//  toolbar.width 已实证成环）；阈值全按自然宽（implicitWidth，内容驱动）推，
-//  与赋宽解耦无环；字体/locale 变化自动跟随。
+//   下限）→ effort 转 icon+值（「推理力度」前缀隐藏）→ 访问钮/上下文用量钮
+//   icon-only → micro（effort/模型 icon-only，I-206 极窄地板再降一档）→ 仍不够
+//   工具条 clip 兜底 → 发送区永不截断（Layout minimum=maximum=sendSlotNat）。
+//   级判全读布局外层 colLayout.width（读 toolbar.width 已实证成环）；阈值全按
+//   自然宽（implicitWidth，内容驱动）推，与赋宽解耦无环；字体/locale 变化自动跟随。
 //
 // suggest：SuggestWidget 锚定 input.editor.cursorRectangle（只出现在光标上方，高度帽
 // 不翻面）；键盘经 Keys.BeforeItem 优先喂 defaultKeymap——suggest 开启时
@@ -66,10 +66,13 @@ Rectangle {
     property Component quoteComposer: null
     // 引用 chips 槽：[{text, comment, source{...}}]，发送后清空（内建通道）
     property list<var> quotes: []
-    // 活态注入（ThinkingSheet 绑定）：busy 态显示发送模式选择器 + placeholder 换文案
+    // 活态注入（ThinkingSheet 绑定）：busy 态发送区按草稿态切 split/停止，placeholder 换文案
     property bool busy: false
-    // 发送模式（busy 态）：打断 / 引导 / 排队，默认排队；发送后归位默认
-    property string sendMode: "queue"
+    // 待决审批守卫（ThinkingSheet 镜像 control_request/control_resolved）：阻止空草稿
+    // Enter 的 fast-track（等待应答时 Enter 不像放弃回答并打断）
+    property bool approvalPending: false
+    // 暂存队首 id（""=无暂存；空草稿 busy Enter 立即发送队首 = fast-track）
+    property string queueHeadId: ""
     // 模型清单镜像（models 事件按 source 装填；current 取清单 current 标记项）
     property list<var> thinkingModels: []
     property list<var> piModels: []
@@ -120,8 +123,12 @@ Rectangle {
 
     // ---- 契约面（signal 置 property 声明之后）----
     // 发送信号：quotes 来自 quoteComposer 槽位组件（未注入时内建 quotes）；
-    // sendMode 为 busy 态发送模式（"interrupt"|"steer"|"queue"）
+    // sendMode 为本次发送道（"interrupt"|"steer"|"queue"；空闲态 routeSend 忽略）
     signal compose(string text, var quotes, string sendMode)
+    // 停止钮：中止当前轮（不发送新消息）
+    signal stopRequested()
+    // fast-track / 行尾 Zap：立即发送队首/指定暂存条目
+    signal sendNowRequested(string id)
 
     // ---- 派生面 ----
     readonly property bool hasQuotes: quotes !== null && quotes !== undefined && quotes.length > 0
@@ -177,8 +184,8 @@ Rectangle {
     // toolbar 宽是 Layout 分配结果，级判→子件隐宽→行隐宽→分配宽反馈闭环）；
     // colLayout 宽只随宿主赋宽，与工具条子件赋宽无反馈通路。
     // 收拢顺序（窄→宽恢复）：模型钮标签 elide（min 56 吸收）→ effort 转
-    // icon+值 → 模式组收 StyledMenu 单钮 → 单钮 icon-only → 访问钮 icon-only
-    // → micro（effort/模型 icon-only）→ 仍不够则卡 clip 兜底（I-206 地板）。
+    // icon+值 → 访问钮 icon-only → micro（effort/模型 icon-only）→ 仍不够则
+    // 工具条 clip 兜底（I-206 地板）。
     // 阈值专用常量（文本 metrics 测，无 flag/implicitWidth 反馈——级判阈值若引
     // 用按钮 implicitWidth，经子件 visible→flag→阈值回环成 Binding loop 实证）
     readonly property real accessNatConst: accessLabelMetrics.advanceWidth
@@ -193,16 +200,17 @@ Rectangle {
     readonly property real usageNatConst: usageIconMetrics.advanceWidth
         + 4 + usageLabelMetrics.advanceWidth + 16
     readonly property real usageIconNat: usageIconMetrics.advanceWidth + 16
-    // 发送模式组三态自然宽：全组（三钮）/ 菜单单钮带标签 / 菜单单钮 icon
-    readonly property real modeRowNat: sendModeRow.implicitWidth
-    readonly property string sendModeLabel: {
-        const labels = { interrupt: qsTr("打断"), steer: qsTr("引导"), queue: qsTr("排队") }
-        return labels[root.sendMode] !== undefined ? labels[root.sendMode] : qsTr("排队")
-    }
-    readonly property real modeMenuBtnNat: modeMenuLabelMetrics.advanceWidth
-        + root.caretBox + 21
-    readonly property real modeMenuBtnIconNat: modeMenuIconMetrics.advanceWidth
-        + root.caretBox + 21
+    // 发送区三态：空闲=32 圆形发送钮；busy+草稿=56×32 split（主体排队+caret）；
+    // busy 无草稿=32 停止钮
+    readonly property bool sendSplit: root.busy && root.hasDraft
+    readonly property bool sendStop: root.busy && !root.hasDraft
+    readonly property real splitMainW: 32
+    readonly property real splitCaretW: 24
+    readonly property real splitSendNat: root.splitMainW + root.splitCaretW // 56
+    readonly property bool _isMac: Qt.platform.os === "osx"
+    readonly property string keyQueue: "Enter"
+    readonly property string keySteer: root._isMac ? "⌘ Enter" : "Ctrl Enter"
+    readonly property string keyInterrupt: root._isMac ? "⇧ ⌘ Enter" : "Shift Ctrl Enter"
     readonly property real modelNat: root.levelMicro ? root.modelIconOnlyNat
         : Math.min(modelBtn.implicitWidth, 200)
     // 模型钮「布局宽」：min(max(隐宽, 收缩下限))——分配现实（下限保底），
@@ -213,15 +221,10 @@ Rectangle {
     readonly property real hintW: root.hintShown ? hintMetrics.advanceWidth : 0
     readonly property real modelIconOnlyNat: modelIconMetrics.advanceWidth
         + root.caretBox + 26 // 内衬 16 + 缝×2
-    readonly property real sendNat: sendBtn.implicitWidth // 32，永不截断
-    // busy 簇布局宽（实际隐宽：菜单钮随级变式，全组为三钮 Row 隐宽）
-    readonly property real busyNat: !root.busy ? 0
-        : (root.levelModeMenu ? modeMenuBtn.implicitWidth : sendModeRow.implicitWidth)
-    // busy 簇阈值常量（全组宽，无 flag 反馈；菜单单钮级阈值用其 metrics 常量）
-    readonly property real busyNatConst: root.modeRowNat
-    // 缝隙常量：busy 7 项 6 缝 / idle 6 项 5 缝 × spacing 4（提示行不入式，
-    // 阈值差半缝为安全余量；hintShown 与本常量无引用环）
-    readonly property real toolbarGaps: root.busy ? 24 : 20
+    readonly property real sendNat: 32 // 空闲发送 / 停止钮宽度，永不截断（常量无隐宽回环）
+    readonly property real sendSlotNat: root.sendSplit ? root.splitSendNat : root.sendNat
+    // 缝隙常量：去掉模式组后恒 6 项 5 缝 × spacing 4（提示行不入式）
+    readonly property real toolbarGaps: 20
     // effort 三态自然宽（文本 TextMetrics 测 + icon 固定 Glyph 盒；态间公式同源无回摆）
     readonly property real effortCompactNat: root.effortIconBox
         + effortValueMetrics.advanceWidth + root.caretBox + 10
@@ -232,27 +235,21 @@ Rectangle {
     // 级判（U3 三级 + micro 地板）：全项自然宽 + 缝 + 8px 余量容不下即降级；
     // 各级阈值以「上一级的项宽」计（降级态逐级替换对应项），无自引用环
     // 级判阈值输入一律常量（accessNatConst/usageNatConst/modelNatConst/modeRowNat/
-    // 三态 effort metrics）——不引 effort/访问钮/用量钮隐宽与 modelLayoutW/busyNat
-    // 等隐宽反馈值，否则经子件 visible 级联回环（Composer.qml:177 Binding loop 实证）
+    // 三态 effort metrics）——不引 effort/访问钮/用量钮隐宽与 modelLayoutW/
+    // sendSlotNat 等隐宽反馈值，否则经子件 visible 级联回环（Composer.qml:177 实证）
     readonly property bool effortCompact:
         colLayout.width < accessNatConst + usageNatConst + effortFullNat + modelLayoutConst
-            + sendNat + busyNatConst + toolbarGaps + 8
-    readonly property bool levelModeMenu:
-        colLayout.width < accessNatConst + usageNatConst + modeRowNat + effortFullNat
-            + modelLayoutConst + sendNat + toolbarGaps + 8
-    readonly property bool levelModeIcon:
-        colLayout.width < accessNatConst + usageNatConst + modeMenuBtnNat + effortCompactNat
-            + modelLayoutConst + sendNat + toolbarGaps + 8
+            + sendSlotNat + toolbarGaps + 8
     readonly property bool levelAccessIcon:
-        colLayout.width < accessNatConst + usageNatConst + modeMenuBtnIconNat + effortCompactNat
-            + modelLayoutConst + sendNat + toolbarGaps + 8
+        colLayout.width < accessNatConst + usageNatConst + effortCompactNat + modelLayoutConst
+            + sendSlotNat + toolbarGaps + 8
     // I-206 极窄再降一档：effort/模型都转 icon-only；低于 micro 阈值的自然宽
     // 再切工具条 clip 兜底（溢出收容在行内；浮层越卡顶可见，不受裁）
     readonly property bool levelMicro:
-        colLayout.width < accessIconNat + usageIconNat + modeMenuBtnIconNat + effortIconOnlyNat
-            + modelIconOnlyNat + sendNat + toolbarGaps + 8
-    readonly property real microFloor: accessIconNat + usageIconNat + modeMenuBtnIconNat
-        + effortIconOnlyNat + modelIconOnlyNat + sendNat + toolbarGaps
+        colLayout.width < accessIconNat + usageIconNat + effortIconOnlyNat + modelIconOnlyNat
+            + sendSlotNat + toolbarGaps + 8
+    readonly property real microFloor: accessIconNat + usageIconNat + effortIconOnlyNat
+        + modelIconOnlyNat + sendSlotNat + toolbarGaps
     // 模型钮吸收下限：icon + ▾ + 内衬 + 省略号余量
     readonly property real modelMinNat: 56
     // 键位提示（工具条右端）：窄宽隐藏——扣除非提示项自然宽后余量容不下
@@ -262,7 +259,7 @@ Rectangle {
     // effortCompact 翻转，回读即环，故级判不可用 effort 钮隐宽）
     readonly property bool hintShown:
         colLayout.width - (accessBtn.implicitWidth + usageBtn.implicitWidth
-            + effortBtn.implicitWidth + modelLayoutW + sendNat + busyNat + toolbarGaps)
+            + effortBtn.implicitWidth + modelLayoutW + sendSlotNat + toolbarGaps)
         >= hintMetrics.advanceWidth + 16 // 运行时布局真相（阈值修常量后链收敛）
 
     // 验收面（bench/截图驱动用）：输入框与 suggest 弹层句柄；
@@ -271,7 +268,7 @@ Rectangle {
     readonly property alias suggestWidget: suggest
     readonly property alias benchAccessMenu: accessMenu
     readonly property alias benchEffortMenu: effortMenu
-    readonly property alias benchSendModeMenu: sendModeMenu
+    readonly property alias benchLaneMenu: laneMenu
     readonly property alias benchModelPopover: modelPopover // 模型弹层探针（抓 contentItem / 锚定断言）
     readonly property alias benchToolbar: toolbar // clip 下沉验收探针（qmltest）
 
@@ -339,18 +336,6 @@ Rectangle {
         font.family: ThinkTokens.sans
         font.pixelSize: Theme.uiSm
         text: "◈"
-    }
-    TextMetrics {
-        id: modeMenuLabelMetrics
-        font.family: ThinkTokens.sans
-        font.pixelSize: Theme.uiSm
-        text: root.sendModeLabel
-    }
-    TextMetrics {
-        id: modeMenuIconMetrics
-        font.family: ThinkTokens.sans
-        font.pixelSize: Theme.uiSm
-        text: "⇥"
     }
     TextMetrics {
         id: usageIconMetrics
@@ -522,14 +507,14 @@ Rectangle {
                 keyHandler: (event) => suggest.handleKey(event)
                 Accessible.role: Accessible.Grouping // 外壳降普通 role（nit2，真接口在 EditorView 真件）
                 Accessible.name: qsTr("消息输入区")
-                onSendRequested: root.fire()
+                onSendRequested: (modifiers) => root.handleEditorSend(modifiers)
             }
             // 键位提示已归位工具条行（右端、窄宽隐藏）——不浮于输入区、不压正文
         }
 
         // 工具条（原型 .toolbar：gap 4px、padding-top 2px、tool-btn 高 28、钮字
         // uiSm 与菜单项同档）：访问模式左置 | 弹性 spacer + 键位提示 | 上下文 |
-        // 发送模式组（busy）| 推理力度 | 模型触发钮（发送钮左邻）| 发送钮
+        // 推理力度 | 模型触发钮 | 发送区（空闲发送 / busy+草稿 split / busy 无稿停止）
         RowLayout {
             id: toolbar
             objectName: "composerToolbar" // 验收探针（contain 断言明细）
@@ -628,8 +613,8 @@ Rectangle {
             }
 
             // 上下文用量触发钮（用量气泡入口）：右簇首项（用户裁决：左侧只留访问
-            // 模式，右侧依次 上下文 / 推理力度 / 模型 / 发送；busy 的发送模式组紧随
-            // 上下文，保持常驻项相对次序不随 busy 变）。窄宽收 icon-only（与访问钮同档）
+            // 模式，右侧依次 上下文 / 推理力度 / 模型 / 发送区；发送区三态同槽不变序）。
+            // 窄宽收 icon-only（与访问钮同档）
             Button {
                 id: usageBtn
                 objectName: "contextUsageButton"
@@ -672,124 +657,6 @@ Rectangle {
                 Accessible.name: qsTr("上下文用量")
                 Accessible.onPressAction: root.toggleUsageBubble()
                 onClicked: root.toggleUsageBubble()
-            }
-
-            // 发送模式选择器（busy 态三模式：打断 / 引导 / 排队，默认排队）；
-            // idle 态整组隐藏（Enter 即发送，无需选择）。U3 收拢第一级：窄宽
-            // 整组让位给 StyledMenu 单钮（sendModeMenu）
-            Row {
-                id: sendModeRow
-                objectName: "sendModeGroup" // 验收探针（busy 态右簇次序断言）
-                spacing: Theme.space1
-                visible: root.busy && !root.levelModeMenu
-
-                Repeater {
-                    model: [
-                        { key: "interrupt", label: qsTr("打断"), color: Theme.destructive },
-                        { key: "steer", label: qsTr("引导"), color: Theme.warn },
-                        { key: "queue", label: qsTr("排队"), color: Theme.info }
-                    ]
-
-                    // 默认子件即 delegate（Repeater 默认属性；显式 delegate: 关键字
-                    // 会让包装行计入子件块，id 前置即被判序违例）
-                    Button {
-                        id: sendModeBtn
-                        opacity: sendModeBtn.down ? 0.7 : 1
-                        required property var modelData
-                        readonly property bool selected: root.sendMode === modelData.key
-
-                        text: modelData.label
-                        font.family: ThinkTokens.sans
-                        font.pixelSize: Theme.uiSm
-                        implicitHeight: 28
-                        leftPadding: 8
-                        rightPadding: 8
-                        hoverEnabled: true
-                        background: Rectangle {
-                            radius: Theme.radiusControl
-                            color: sendModeBtn.selected ? Qt.alpha(sendModeBtn.modelData.color, 0.16)
-                                 : (sendModeBtn.hovered ? Theme.hover : Theme.hoverOff)
-                            border.width: 1
-                            border.color: sendModeBtn.selected ? sendModeBtn.modelData.color : Theme.lineOff
-                        }
-                        contentItem: Text {
-                            text: sendModeBtn.text
-                            font.family: ThinkTokens.sans
-                            font.pixelSize: Theme.uiSm
-                            color: sendModeBtn.selected ? sendModeBtn.modelData.color : Theme.mutedForeground
-                            textFormat: Text.PlainText
-                            verticalAlignment: Text.AlignVCenter
-                            horizontalAlignment: Text.AlignHCenter
-                        }
-                        Accessible.role: Accessible.Button
-                        Accessible.name: modelData.label
-                            + (sendModeBtn.selected ? qsTr("（当前发送模式）") : qsTr(""))
-                        Accessible.onPressAction: root.sendMode = sendModeBtn.modelData.key
-                        onClicked: root.sendMode = sendModeBtn.modelData.key
-                    }
-                }
-            }
-
-            // 发送模式收拢单钮（U3 第一级）：busy 态窄宽时整组三钮让位——单钮
-            // 弹 StyledMenu（sendModeMenu，对钩当前模式）。第二级转 icon-only。
-            Button {
-                id: modeMenuBtn
-                opacity: modeMenuBtn.down ? 0.7 : 1
-                objectName: "sendModeMenuButton"
-                implicitHeight: 28
-                // 自然宽（内容驱动显式计隐；读 implicit/visible 不读 width）
-                implicitWidth: (modeMenuFace.visible ? modeMenuFace.implicitWidth
-                    : modeMenuGlyph.implicitWidth) + 5 + modeMenuCaret.implicitWidth + 16
-                visible: root.busy && root.levelModeMenu
-                leftPadding: 8
-                rightPadding: 8
-                hoverEnabled: true
-                background: Rectangle {
-                    radius: Theme.radiusControl
-                    color: modeMenuBtn.hovered ? Theme.hover : Theme.hoverOff
-                    border.width: 0
-                }
-                contentItem: Item {
-                    implicitWidth: (modeMenuFace.visible ? modeMenuFace.implicitWidth
-                        : modeMenuGlyph.implicitWidth) + 5 + modeMenuCaret.implicitWidth
-                    implicitHeight: 20
-
-                    Row {
-                        anchors.verticalCenter: parent.verticalCenter
-                        spacing: Theme.space2
-
-                        Text {
-                            id: modeMenuFace
-                            visible: !root.levelModeIcon
-                            text: root.sendModeLabel
-                            font.family: ThinkTokens.sans
-                            font.pixelSize: Theme.uiSm
-                            color: Theme.mutedForeground
-                            textFormat: Text.PlainText
-                            anchors.verticalCenter: parent.verticalCenter
-                        }
-                        Text {
-                            id: modeMenuGlyph
-                            visible: root.levelModeIcon
-                            text: "⇥"
-                            font.family: ThinkTokens.sans
-                            font.pixelSize: Theme.uiSm
-                            color: Theme.mutedForeground
-                            anchors.verticalCenter: parent.verticalCenter
-                        }
-                        Glyph {
-                            id: modeMenuCaret
-                            name: "caret-down"
-                            size: root.caretBox
-                            tint: Theme.faint
-                            anchors.verticalCenter: parent.verticalCenter
-                        }
-                    }
-                }
-                Accessible.role: Accessible.Button
-                Accessible.name: qsTr("发送模式：当前 %1（点击更换）").arg(root.sendModeLabel)
-                Accessible.onPressAction: root.toggleSendModeMenu()
-                onClicked: root.toggleSendModeMenu()
             }
 
             // 推理力度触发钮（effort 选择器，模型钮左邻）：点开五档菜单
@@ -892,7 +759,7 @@ Rectangle {
                 Layout.maximumWidth: Math.max(
                     root.levelMicro ? root.modelIconOnlyNat : root.modelMinNat,
                     colLayout.width - (accessBtn.implicitWidth + usageBtn.implicitWidth
-                        + effortBtn.implicitWidth + root.sendNat + root.busyNat
+                        + effortBtn.implicitWidth + root.sendSlotNat
                         + root.hintW + 4 /* spacer 下限 */ + root.toolbarGaps))
                 background: Rectangle {
                     radius: Theme.radiusControl
@@ -955,38 +822,164 @@ Rectangle {
                 onClicked: root.toggleModelPicker()
             }
 
-            // 发送钮（原型 .send-btn：32×32 圆形 brand 面，箭头 on-brand；空草稿
-            // 禁用 = surface 底 + subtlest 箭头 + 1px 边）。永不截断：min=max=32
-            Button {
-                id: sendBtn
-                objectName: "sendButton" // 验收探针（工具条次序断言）
-                opacity: sendBtn.down ? 0.8 : 1
-                implicitWidth: 32
+            // 发送区（pi-app 三态；永不截断）：空闲=32 圆形发送钮；busy+草稿=
+            // 56×32 split（左 32 上箭头=排队，右 24 caret 拉出排队/引导/打断）；
+            // busy 无草稿=32 停止钮。槽宽随三态（sendSlotNat），布局常量级判无环。
+            Item {
+                id: sendSlot
+                objectName: "sendSlot"
+                implicitWidth: root.sendSlotNat
                 implicitHeight: 32
-                enabled: root.hasDraft
-                hoverEnabled: true
-                Layout.minimumWidth: 32
-                Layout.maximumWidth: 32
-                background: Rectangle {
-                    radius: Theme.radiusFull
-                    color: sendBtn.enabled ? (sendBtn.hovered ? Qt.darker(Theme.brand, 1.08)
-                                                              : Theme.brand)
-                                           : Theme.inset
-                    border.width: sendBtn.enabled ? 0 : 1
-                    border.color: Theme.borderColor
+                Layout.minimumWidth: root.sendSlotNat
+                Layout.maximumWidth: root.sendSlotNat
+                Layout.alignment: Qt.AlignVCenter
+
+                Button {
+                    id: sendBtn
+                    objectName: "sendButton" // 空闲态探针（工具条次序断言）
+                    visible: !root.busy
+                    anchors.fill: parent
+                    opacity: sendBtn.down ? 0.8 : 1
+                    enabled: root.hasDraft
+                    hoverEnabled: true
+                    leftPadding: 0
+                    rightPadding: 0
+                    topPadding: 0
+                    bottomPadding: 0
+                    background: Rectangle {
+                        radius: Theme.radiusFull
+                        color: sendBtn.enabled ? (sendBtn.hovered ? Qt.darker(Theme.brand, 1.08)
+                                                                  : Theme.brand)
+                                               : Theme.inset
+                        border.width: sendBtn.enabled ? 0 : 1
+                        border.color: Theme.borderColor
+                    }
+                    contentItem: Item {
+                        Glyph {
+                            anchors.centerIn: parent
+                            name: "arrow-up"
+                            size: 16
+                            tint: sendBtn.enabled ? Theme.primaryForeground : Theme.faint
+                        }
+                    }
+                    Accessible.role: Accessible.Button
+                    Accessible.name: root.busy ? qsTr("发送 · 排队（%1）").arg(root.keyQueue)
+                        : qsTr("发送（%1）").arg(root.keyQueue)
+                    Accessible.onPressAction: root.fire("queue")
+                    onClicked: root.fire("queue")
                 }
-                contentItem: Item {
-                    Glyph {
-                        anchors.centerIn: parent
-                        name: "arrow-up"
-                        size: 16
-                        tint: sendBtn.enabled ? Theme.primaryForeground : Theme.faint
+
+                Rectangle {
+                    id: splitSend
+                    objectName: "sendSplitButton"
+                    visible: root.sendSplit
+                    anchors.fill: parent
+                    radius: Theme.radiusControl
+                    color: Theme.brand
+                    clip: true
+
+                    Row {
+                        anchors.fill: parent
+                        spacing: 0
+
+                        Button {
+                            id: splitMainBtn
+                            objectName: "sendSplitMain"
+                            width: root.splitMainW
+                            height: 32
+                            opacity: splitMainBtn.down ? 0.8 : 1
+                            hoverEnabled: true
+                            leftPadding: 0
+                            rightPadding: 0
+                            topPadding: 0
+                            bottomPadding: 0
+                            background: Rectangle {
+                                color: splitMainBtn.hovered ? Qt.darker(Theme.brand, 1.08)
+                                                            : "transparent"
+                                border.width: 0
+                            }
+                            contentItem: Item {
+                                Glyph {
+                                    anchors.centerIn: parent
+                                    name: "arrow-up"
+                                    size: 16
+                                    tint: Theme.primaryForeground
+                                }
+                            }
+                            Accessible.role: Accessible.Button
+                            Accessible.name: qsTr("发送 · 排队（%1）").arg(root.keyQueue)
+                            Accessible.onPressAction: root.fire("queue")
+                            onClicked: root.fire("queue")
+                        }
+                        Button {
+                            id: splitCaretBtn
+                            objectName: "sendSplitCaret"
+                            width: root.splitCaretW
+                            height: 32
+                            opacity: splitCaretBtn.down ? 0.8 : 1
+                            hoverEnabled: true
+                            leftPadding: 0
+                            rightPadding: 0
+                            topPadding: 0
+                            bottomPadding: 0
+                            background: Rectangle {
+                                color: splitCaretBtn.hovered ? Qt.darker(Theme.brand, 1.08)
+                                                             : "transparent"
+                                border.width: 0
+                            }
+                            contentItem: Item {
+                                Glyph {
+                                    anchors.centerIn: parent
+                                    name: "caret-down"
+                                    size: 12
+                                    tint: Theme.primaryForeground
+                                }
+                            }
+                            Accessible.role: Accessible.Button
+                            Accessible.name: qsTr("更多消息操作")
+                            Accessible.onPressAction: root.toggleLaneMenu()
+                            onClicked: root.toggleLaneMenu()
+                        }
+                    }
+                    Rectangle {
+                        x: root.splitMainW - 0.5
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 1
+                        height: 16
+                        color: Qt.alpha(Theme.primaryForeground, 0.25)
                     }
                 }
-                Accessible.role: Accessible.Button
-                Accessible.name: root.busy ? qsTr("发送（将入队）") : qsTr("发送")
-                Accessible.onPressAction: root.fire()
-                onClicked: root.fire()
+
+                Button {
+                    id: stopBtn
+                    objectName: "stopButton"
+                    visible: root.sendStop
+                    anchors.fill: parent
+                    opacity: stopBtn.down ? 0.8 : 1
+                    hoverEnabled: true
+                    leftPadding: 0
+                    rightPadding: 0
+                    topPadding: 0
+                    bottomPadding: 0
+                    background: Rectangle {
+                        radius: Theme.radiusFull
+                        color: stopBtn.hovered ? Theme.hover : Theme.inset
+                        border.width: 1
+                        border.color: Theme.borderColor
+                    }
+                    contentItem: Item {
+                        Glyph {
+                            anchors.centerIn: parent
+                            name: "stop"
+                            size: 14
+                            tint: Theme.foreground
+                        }
+                    }
+                    Accessible.role: Accessible.Button
+                    Accessible.name: qsTr("停止")
+                    Accessible.onPressAction: root.stopRequested()
+                    onClicked: root.stopRequested()
+                }
             }
         }
     }
@@ -1017,30 +1010,30 @@ Rectangle {
         }
     }
 
-    // 发送模式三档菜单（U3 第一级收拢单钮的弹层）：打断/引导/排队，当前档
-    // 对钩；选择即置 root.sendMode（发送时随 compose 上抛宿主路由）
+    // 发送道动作菜单（split caret 锚定、右缘对齐、上翻）：点选立即以该道发送当前草稿
     StyledMenu {
-        id: sendModeMenu
-        objectName: "sendModeMenu" // bench 断言探针（开态/窗口内定位）
+        id: laneMenu
+        objectName: "sendLaneMenu"
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
+        onAboutToHide: root.releasePopoverFocus()
 
         StyledMenuItem {
-            readonly property string level: "interrupt"
-            text: qsTr("打断（立即中止当前轮并发送）")
-            checked: root.sendMode === level
-            onTriggered: root.sendMode = level
+            readonly property string level: "queue"
+            text: qsTr("排队")
+            shortcutText: root.keyQueue
+            onTriggered: root.fire(level)
         }
         StyledMenuItem {
             readonly property string level: "steer"
-            text: qsTr("引导（工具批间注入）")
-            checked: root.sendMode === level
-            onTriggered: root.sendMode = level
+            text: qsTr("引导")
+            shortcutText: root.keySteer
+            onTriggered: root.fire(level)
         }
         StyledMenuItem {
-            readonly property string level: "queue"
-            text: qsTr("排队（本轮结束后执行）")
-            checked: root.sendMode === level
-            onTriggered: root.sendMode = level
+            readonly property string level: "interrupt"
+            text: qsTr("打断")
+            shortcutText: root.keyInterrupt
+            onTriggered: root.fire(level)
         }
     }
 
@@ -1176,19 +1169,49 @@ Rectangle {
         triggers: suggestTriggers.triggers
     }
 
-    function fire() {
+    function fire(lane) {
+        const mode = lane === "steer" || lane === "interrupt" ? lane : "queue"
         const text = input.text.trim()
         const q = root.activeQuotes
         const hasQ = q !== null && q !== undefined && q.length > 0
         if (text === "" && !hasQ)
             return
-        root.compose(text, q, root.sendMode)
+        root.compose(text, q, mode)
         input.clear()
         root.quotes = []
-        root.sendMode = "queue" // 默认排队：发送后归位（「默认排队」口径）
         // 槽位清钩：QuoteComposer 暴露 clear() 才调（annotate 泳道契约）
         if (root.slotItem !== null && root.slotItem.clear)
             root.slotItem.clear()
+    }
+
+    // 键盘发送道：无修饰=排队、⌘/Ctrl=引导、⇧⌘/Ctrl+Shift=打断（Enter 为主）；
+    // 空草稿 busy + 队首 + 无待决审批时无修饰 Enter = fast-track 立即发送队首。
+    function laneForModifiers(modifiers) {
+        if ((modifiers & Qt.ControlModifier) === 0)
+            return "queue"
+        return (modifiers & Qt.ShiftModifier) !== 0 ? "interrupt" : "steer"
+    }
+    function handleEditorSend(modifiers) {
+        const plain = (modifiers & (Qt.ControlModifier | Qt.ShiftModifier)) === 0
+        if (plain && root.busy && !root.hasDraft && root.queueHeadId !== ""
+                && !root.approvalPending) {
+            root.sendNowRequested(root.queueHeadId)
+            return
+        }
+        root.fire(root.laneForModifiers(modifiers))
+    }
+
+    // 编辑移回（QueuePanel.editRequested → ThinkingSheet.takeQueueEntry）：追加草稿；
+    // 当前草稿非空时空两行相接（pi-app appendComposerDraft 同款）。
+    function appendDraft(text) {
+        if (text === "")
+            return
+        const current = input.text
+        input.text = current.trim() === "" ? text : current + "\n\n" + text
+        input.cursorPosition = input.text.length
+    }
+    function focusInput() {
+        input.forceActiveFocus()
     }
 
     // 访问模式切换：C2 运维面即时生效；无面时本地镜像兜底（bench 可驱动）
@@ -1237,9 +1260,12 @@ Rectangle {
         root.togglePopup(accessMenu, accessBtn)
     }
 
-    // 发送模式收拢单钮弹层（U3）
-    function toggleSendModeMenu() {
-        root.togglePopup(sendModeMenu, modeMenuBtn)
+    // 发送道菜单（split caret 锚定、右缘对齐；开则收，否则上翻弹出）
+    function toggleLaneMenu() {
+        if (laneMenu.visible)
+            laneMenu.close()
+        else
+            laneMenu.popupAttachedTo(splitCaretBtn, root.popoverGap, true)
     }
 
     function toggleEffortMenu() {
@@ -1308,12 +1334,23 @@ Rectangle {
             root.opLink.requestUsage()
     }
 
-    // 托管 QuoteComposer 访问面（跨泳道对接点）：选区「引用并批注」落点与
-    // 清空入口，转发槽位 Loader.item（QuoteComposer 冻结 API quotes/compose/
-    // clear）；槽位未就绪时 no-op。
+    // 托管 QuoteComposer 访问面（跨泳道对接点）：选区「引用并批注」落点、
+    // 恢复批注（编辑移回不抢焦点）与清空入口，转发槽位 Loader.item
+    //（QuoteComposer 冻结 API quotes/compose/clear/restoreQuotes）；槽位未就绪 no-op。
     function addQuote(q) {
         if (root.slotItem !== null && root.slotItem.addQuote)
             root.slotItem.addQuote(q)
+    }
+
+    function restoreQuotes(list) {
+        if (list === null || list === undefined || list.length === 0)
+            return
+        if (root.slotItem !== null && root.slotItem.restoreQuotes) {
+            root.slotItem.restoreQuotes(list)
+            return
+        }
+        for (let i = 0; i < list.length; i++)
+            root.addQuote(list[i])
     }
 
     function clearQuotes() {

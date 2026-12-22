@@ -257,9 +257,9 @@ async function main() {
       entry.inbox.length === 0 && sentResult !== null && sentResult.isError === false &&
       messageTexts(run.requests[0]).includes("bg research") &&
       messageTexts(run.requests[0]).includes("INJECTED-INSTRUCTION") === false &&
-      followUps.length === 1 && followUps[0].role === "user" &&
-      String(followUps[0].content).includes(entry.id) &&
-      String(followUps[0].content).includes("BG-FINAL") &&
+      followUps.length === 1 && followUps[0].message.role === "user" &&
+      String(followUps[0].message.content).includes(entry.id) &&
+      String(followUps[0].message.content).includes("BG-FINAL") &&
       entry.notified === true && scope.pending.isEmpty === true &&
       outputEntry.isError === false && outputEntry.output.includes("status: done") &&
       outputEntry.output.includes("BG-FINAL") &&

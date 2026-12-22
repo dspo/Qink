@@ -92,21 +92,28 @@ public:
     Q_INVOKABLE void sendWithMode(const QString &text, const QString &mode, const QVariant &quotes);
     // 优雅中止：RequestAbort(reason)（分类透传业务 abort 守卫，aborted 事件恰一次）。
     Q_INVOKABLE void abort(const QString &reason);
-    // ---- P3-H queue 面板（契约外运维面，冻结契约不因之改动）----
-    // 运行态待发消息（steering / follow-up 双队列，业务只入队、安全边界 drain）的
-    // 观测/编辑面：requestQueue 拉一份快照；queueEdit/queueRemove 按 id 改写/摘除；
-    // queueSetMode 按 id 改发送模式（sendWithMode 面：steer↔queue，业务侧做
-    // steering↔follow_up 泳道迁移——复用双队列实例）。业务 dispatch 在入队/改写/
-    // 摘除/迁移/drain 后主动推 {"type":"queue","items":[...]}，经 queueReady(list)
-    // 外发（active 会话；后台槽位静默）。items 元素：
-    // {id, lane: "steering"|"follow_up", text, mode: "steer"|"queue"}
-    //（lane 序 = drain 序；mode 为冻结契约新字段）。
+    // ---- queue 面板（契约外运维面，冻结契约不因之改动）----
+    // 待发消息（steering / follow-up 双泳道，业务只入队、安全边界 drain；活动队列 +
+    // 会话级停靠架 parkedQueue）的观测/运维面：requestQueue 拉快照；queueRemove 按 id
+    // 摘除；queueSetMode 改发送模式（steer↔queue，泳道迁移）；queueReorder 同泳道重排
+    // （beforeId 缺省/空 = 泳道尾）；queueClear 清空；queueSendNow 立即发送（运行态
+    // 打断接管、空闲直发新 turn）；queue_edit 已退役（编辑移回 UI 侧 appendDraft）。
+    // 运行态操作 scope.pending、空闲操作 parkedQueue；业务 dispatch 在入队/摘除/
+    // 迁移/重排/清空/drain/停靠/领取后主动推 {"type":"queue","items":[...]}，经
+    // queueReady(list) 外发（active 会话；后台槽位静默）。items 元素：
+    // {id, lane: "steering"|"follow_up", text, mode: "steer"|"queue", quotes: [...]}
+    //（lane 序 = drain 序；quotes 为入队冻结批注）。
     Q_INVOKABLE void requestQueue();
-    Q_INVOKABLE void queueEdit(const QString &id, const QString &text);
     Q_INVOKABLE void queueRemove(const QString &id);
     // 发送模式改写（sendWithMode 面，冻结契约）：{cmd:"queue_set_mode", id, mode} →
     // 业务 dispatch → PendingMessageQueue.setQueuedMode（泳道迁移 + mode 改写）。
     Q_INVOKABLE void queueSetMode(const QString &id, const QString &mode);
+    // 同泳道重排：{cmd:"queue_reorder", id, beforeId?}（beforeId 空 = 泳道尾；跨泳道拒绝）。
+    Q_INVOKABLE void queueReorder(const QString &id, const QString &beforeId);
+    // 清空全部待发：{cmd:"queue_clear"}（运行态活动队列 / 空闲停靠架）。
+    Q_INVOKABLE void queueClear();
+    // 立即发送某条：{cmd:"queue_send_now", id}（运行态摘条目+打断+新 turn；空闲直发新 turn）。
+    Q_INVOKABLE void queueSendNow(const QString &id);
     // 审批决策回流（P3a，方案 §3.3）：UI 审批卡三态（allow/deny/allow_session）→
     // PostCommand{cmd:"approve", id, decision} → 业务 dispatch → ApprovalGate 结算
     // await 中的工具调用（control_request 事件经 sessionEvent 信号外发，payload 带 kind）。

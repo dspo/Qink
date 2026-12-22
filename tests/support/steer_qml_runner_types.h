@@ -15,6 +15,7 @@
 #include "MermaidParse.h"
 #include "MockAgent.h"
 #include "ModelPickerLogic.h"
+#include "QueueReorderLogic.h"
 #include "QuickTex.h"
 #include "QuoteComposerLogic.h"
 #include "SelectionController.h"
@@ -103,6 +104,11 @@ inline void registerSteerQmlRunnerTypes() {
     qmlRegisterSingletonType<ThinkingPort>(
         "Steer", 1, 0, "ThinkingPort", [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {
             return ThinkingPort::create(engine, jsEngine);
+        });
+    qmlRegisterSingletonType<QueueReorderLogic>(
+        "Steer", 1, 0, "QueueReorderLogic",
+        [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {
+            return QueueReorderLogic::create(engine, jsEngine);
         });
     qmlRegisterSingletonType<QuoteComposerLogic>(
         "Steer", 1, 0, "QuoteComposerLogic",

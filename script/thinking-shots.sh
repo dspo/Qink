@@ -67,7 +67,7 @@ run long long.png false false false
 run stream stream.png false true false
 
 # ---- P3-H 泳道（queue/steer 面板 + subagent 下钻 + todo 卡）：build/shots/queue/ ----
-# runext：带附加 config 的场景（queue 种子 / queueEdit 编辑态 / open 按类开卡）
+# runext：带附加 config 的场景（queue 种子 / open 按类开卡）
 QUEUE_DIR="$ROOT/build/shots/queue"
 mkdir -p "$QUEUE_DIR"
 runext() {
@@ -88,9 +88,9 @@ runext() {
     fi
     printf '%s\n' "$out" | grep -Ev "^$|Populating font" || true
 }
-# queue 面板编辑态（注入待发队列 + 首条行内编辑）
-runext wave3h "$QUEUE_DIR/queue-edit.png" \
-    ',"queue":["先跑 lint 与 qmllint 再继续","补充 todo 快照恢复用例"],"queueEdit":true'
+# 暂存面板（注入两条暂存：已暂停徽标 + 双泳道分隔线 + 批注摘要）
+runext wave3h "$QUEUE_DIR/queue-paused.png" \
+    ',"queue":["先跑 lint 与 qmllint 再继续","补充 todo 快照恢复用例"]'
 # subagent 下钻（task 工具行 agent 泳道 + 子会话行展开）
 runext wave3h "$QUEUE_DIR/subagent-drill.png" ',"open":["agent","subagent"]'
 # todo 卡三态（todo_write 工具行展开 TodoCard：completed / in_progress / pending）

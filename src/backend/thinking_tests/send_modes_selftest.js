@@ -220,8 +220,8 @@ function collector() {
 
   // drain 各归其位（迁移后泳道即 drain 时点）：steering 先走（含迁入的 f1）、
   // follow-up 剩下 s1 在自然停止点走。
-  const drainedSteer = scope.pending.drainSteering().map((m) => m.content);
-  const drainedFollow = scope.pending.drainFollowUp().map((m) => m.content);
+  const drainedSteer = scope.pending.drainSteering().map((m) => m.message.content);
+  const drainedFollow = scope.pending.drainFollowUp().map((m) => m.message.content);
   check("qsm.drain_after_migrate", drainedSteer.join(",") === "s2,f1" && drainedFollow.join(",") === "s1");
 
   // 未命中 id 如实拒绝（宿主误投可见）。
@@ -246,11 +246,13 @@ function collector() {
   check("legacy.modes_aligned", items.length === 3 &&
     items[0].mode === "steer" && items[1].mode === "queue" && items[2].mode === "queue");
   const fid = items[1].id;
+  const fid2 = items[2].id;
   check(
-    "legacy.edit_still_works",
-    handleCommand(JSON.stringify({ cmd: "queue_edit", id: fid, text: "legacy-edited" }), c.routes).ok === true,
+    "legacy.reorder_still_works",
+    handleCommand(JSON.stringify({ cmd: "queue_reorder", id: fid2, beforeId: fid }), c.routes).ok === true,
   );
-  check("legacy.edit_text", scope.pending.listQueued()[1].text === "legacy-edited");
+  check("legacy.reorder_text",
+    scope.pending.listQueued().map((it) => it.text).join(",") === "legacy-steer,legacy-user,legacy-follow");
   check(
     "legacy.remove_still_works",
     handleCommand(JSON.stringify({ cmd: "queue_remove", id: fid }), c.routes).ok === true,

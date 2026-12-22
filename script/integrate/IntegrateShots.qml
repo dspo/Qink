@@ -7,9 +7,9 @@ import Steer
 // 真引擎装配的完整 Composer（工具条 G2 面 + suggest + 外点收起 + IME）逐帧
 // 断言抓图。integrate_shots main 装载；配置走 JSON 文件路径（shotConfigPath）。
 // config: { "shot": "落盘路径", "light": true|false,
-//           "kind": "empty|suggest|ime|mono|toolbar|outside|contain|accessmenu|effortmenu|sendmodemenu",
+//           "kind": "empty|suggest|ime|mono|toolbar|outside|contain|accessmenu|effortmenu|lanemenu",
 //           "text": "种子文本", "width": composer 卡宽（contain/menu 用）,
-//           "busy": true|false, "sendMode": "interrupt"|"steer"|"queue"（busy 态注入）,
+//           "busy": true|false, "text": 草稿（busy+草稿=split / 无草稿=停止钮）,
 //           "lines": N（多行增高种子）, "clickAt": [x,y]（outside 真鼠标投递，main 消费） }
 ApplicationWindow {
     id: root
@@ -107,11 +107,8 @@ ApplicationWindow {
         // 生产路径：宿主对输入区 FocusScope 调 forceActiveFocus（焦点转发给引擎件）
         input.forceActiveFocus()
         // busy 先于宽变注入（可见性切换与宽变同拍会叠加重排触发）
-        if (root.cfg.busy === true) {
+        if (root.cfg.busy === true)
             composer.busy = true
-            if (root.cfg.sendMode !== undefined && root.cfg.sendMode !== "")
-                composer.sendMode = root.cfg.sendMode
-        }
         if (root.cfg.width !== undefined) {
             root.composerWidth = root.cfg.width
             // 卡宽超过窗宽时抬窗（卡自身不裁切，containment 帧观感完整）
@@ -136,7 +133,6 @@ ApplicationWindow {
             composer.piCurrent = "bailian/qwen3.8-flash"
             composer.setAccess("full")
             composer.setEffort("high")
-            composer.sendMode = "steer"
             composer.busy = true
         } else if (root.kind === "outside") {
             composer.piModels = [
@@ -203,7 +199,7 @@ ApplicationWindow {
         }
     }
 
-    // 菜单帧（accessmenu/effortmenu/sendmodemenu）：开态 + 窗口内定位断言
+    // 菜单帧（accessmenu/effortmenu/lanemenu）：开态 + 窗口内定位断言
     //（选边由 popupAttachedTo 判定：Composer 贴 sheet 底部 → 菜单翻到触发钮
     // 上方，坐标恒在窗口界内），抓窗口层（Popup 挂 overlay 不在 sheet 树）
     // placeholder 探针（五轮评审 nit3：objectName 定位，插队子件不静默取错）
@@ -216,7 +212,7 @@ ApplicationWindow {
     function assertAndShootMenu(menuName) {
         // Popup 非 Item（不入 composer item children 树），经 bench 别名直取
         const menu = menuName === "accessMenu" ? composer.benchAccessMenu
-            : menuName === "sendModeMenu" ? composer.benchSendModeMenu
+            : menuName === "laneMenu" ? composer.benchLaneMenu
             : composer.benchEffortMenu
         if (menu === undefined || menu === null) {
             root.assertLine("menu_found_" + menuName, false, "别名未找到")
@@ -248,8 +244,8 @@ ApplicationWindow {
             // 容纳面（mandate）：colLayout 子树全部可见子件不出根卡 + 多行增高
             // 链路（lineCount → implicitHeight 帽 280）+ 提示行随动不压正文
             console.log("DBG:", "effortCompact=" + composer.effortCompact,
-                "levelModeMenu=" + composer.levelModeMenu,
-                "busyNat=" + Math.round(composer.busyNat))
+                "sendSplit=" + composer.sendSplit, "sendStop=" + composer.sendStop,
+                "sendSlotNat=" + Math.round(composer.sendSlotNat))
             const issues = []
             collectOverflow(composer, issues)
             // 溢出时附工具条各行宽明细（implicit/assigned 对，级判回归定位用）
@@ -271,11 +267,12 @@ ApplicationWindow {
                 }
                 detail += " toolbar[i/w] " + names.join(" ")
                 detail += " flags ec=" + composer.effortCompact
-                    + " lmm=" + composer.levelModeMenu + " lmi=" + composer.levelModeIcon
                     + " lai=" + composer.levelAccessIcon + " lmicro=" + composer.levelMicro
                     + " hint=" + composer.hintShown
-                    + " mN=" + Math.round(composer.modelNat) + " sN=" + Math.round(composer.sendNat)
-                    + " bN=" + Math.round(composer.busyNat) + " g=" + composer.toolbarGaps
+                    + " mN=" + Math.round(composer.modelNat)
+                    + " sSlot=" + Math.round(composer.sendSlotNat)
+                    + " split=" + composer.sendSplit + " stop=" + composer.sendStop
+                    + " g=" + composer.toolbarGaps
                     + " col=" + Math.round(composer.children[0].width)
             }
             root.assertLine("contain_children", issues.length === 0,
@@ -302,15 +299,15 @@ ApplicationWindow {
             return
         }
         if (root.kind === "accessmenu" || root.kind === "effortmenu"
-                || root.kind === "sendmodemenu") {
+                || root.kind === "lanemenu") {
             if (root.kind === "accessmenu")
                 composer.toggleAccessMenu()
             else if (root.kind === "effortmenu")
                 composer.toggleEffortMenu()
             else
-                composer.toggleSendModeMenu()
+                composer.toggleLaneMenu()
             assertAndShootMenu(root.kind === "accessmenu" ? "accessMenu"
-                : root.kind === "effortmenu" ? "effortMenu" : "sendModeMenu")
+                : root.kind === "effortmenu" ? "effortMenu" : "laneMenu")
             return
         }
         if (root.kind === "empty") {
@@ -349,9 +346,12 @@ ApplicationWindow {
             root.assertLine("mono_line_height", Math.abs(ed.lineHeightPx - 21) <= 1,
                 "lineHeightPx=" + ed.lineHeightPx)
         } else if (root.kind === "toolbar") {
-            // ⑥ 工具条 G2 面：busy 三段 + effort/模型/访问镜像注入读回
-            root.assertLine("toolbar_busy_row", composer.busy && composer.sendMode === "steer",
-                "busy=" + composer.busy + " sendMode=" + composer.sendMode)
+            // ⑥ 工具条 G2 面：busy 发送区三态（split/stop）+ effort/模型/访问镜像注入读回
+            root.assertLine("toolbar_busy_row",
+                composer.busy && (composer.sendSplit || composer.sendStop)
+                    && composer.sendSlotNat === (composer.sendSplit ? 56 : 32),
+                "busy=" + composer.busy + " split=" + composer.sendSplit
+                    + " stop=" + composer.sendStop + " slot=" + composer.sendSlotNat)
             root.assertLine("toolbar_effort_model",
                 composer.effort === "high" && composer.piCurrent !== "",
                 "effort=" + composer.effort + " current=" + composer.piCurrent)

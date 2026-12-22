@@ -17,6 +17,9 @@ MenuItem {
     // 不叫 icon——AbstractButton.icon 是 final 组属性，不可遮蔽）
     property string glyphName: ""
 
+    // 尾随快捷键标注（动作菜单；空串不占位不渲染）
+    property string shortcutText: ""
+
     // 读屏听当前档位（N-8）：非 checkable 菜单的 checked 只是视觉对钩，
     // Controls 缺省不把它带进 Accessible 状态——显式补上
     Accessible.checked: root.checked
@@ -39,36 +42,55 @@ MenuItem {
     leftPadding: 10
     rightPadding: 10
 
-    contentItem: Row {
-        spacing: Theme.space3
+    contentItem: Item {
+        implicitWidth: labelRow.implicitWidth + (shortcutLabel.visible
+            ? 16 + shortcutLabel.implicitWidth : 0)
+        implicitHeight: labelRow.implicitHeight
 
-        Glyph {
-            // 可见性即让位（Row 定位器跳过不可见子项）
+        Row {
+            id: labelRow
             anchors.verticalCenter: parent.verticalCenter
-            name: root.glyphName
-            size: 12
-            tint: root.enabled ? Theme.mutedForeground : Theme.faint
-            visible: root.glyphName !== ""
+            spacing: Theme.space3
+
+            Glyph {
+                // 可见性即让位（Row 定位器跳过不可见子项）
+                anchors.verticalCenter: parent.verticalCenter
+                name: root.glyphName
+                size: 12
+                tint: root.enabled ? Theme.mutedForeground : Theme.faint
+                visible: root.glyphName !== ""
+            }
+            Text {
+                text: root.glyph
+                font.pixelSize: Theme.uiSm
+                color: root.enabled ? Theme.mutedForeground : Theme.faint
+                visible: root.glyph !== "" && root.glyphName === ""
+            }
+            Text {
+                text: root.text
+                font.pixelSize: Theme.uiSm
+                color: root.enabled ? Theme.foreground : Theme.mutedForeground
+                verticalAlignment: Text.AlignVCenter
+                elide: Text.ElideRight
+            }
+            Glyph {
+                anchors.verticalCenter: parent.verticalCenter
+                name: "check"
+                size: 12
+                tint: Theme.primary
+                visible: root.checked
+            }
         }
         Text {
-            text: root.glyph
-            font.pixelSize: Theme.uiSm
-            color: root.enabled ? Theme.mutedForeground : Theme.faint
-            visible: root.glyph !== "" && root.glyphName === ""
-        }
-        Text {
-            text: root.text
-            font.pixelSize: Theme.uiSm
-            color: root.enabled ? Theme.foreground : Theme.mutedForeground
-            verticalAlignment: Text.AlignVCenter
-            elide: Text.ElideRight
-        }
-        Glyph {
+            id: shortcutLabel
+            visible: root.shortcutText !== ""
+            anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
-            name: "check"
-            size: 12
-            tint: Theme.primary
-            visible: root.checked
+            text: root.shortcutText
+            font.family: Theme.monoFont
+            font.pixelSize: Theme.uiXs
+            color: Theme.faint
+            textFormat: Text.PlainText
         }
     }
 

@@ -184,9 +184,7 @@ ApplicationWindow {
                 sheet.routeSend("为什么这段代码会死循环？", null, "queue")
                 driveEdit.restart()
             } else if (root.step === "queuechip") {
-                // 芯片点击进编辑（点击通路由 qmltest mouseClick 证据；
-                // 本帧目视编辑面渲染）
-                queuePanel.beginEdit("q1")
+                // 暂存面板行/暂停/批注态目视帧（行内编辑已退役）
                 shootTimer.restart()
             } else if (root.step === "picker") {
                 // 开态断言步（不拍帧）：模型弹层是挂窗口 overlay 的 Popup，board 抓帧

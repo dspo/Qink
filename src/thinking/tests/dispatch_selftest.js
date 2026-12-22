@@ -4,7 +4,7 @@
 // 写 stdout，失败抛错（非零退出）。
 import { exit, print, sleep } from "engine:runtime";
 import { exec } from "engine:process";
-import { createRunScope, currentRunScope, setCurrentRunScope } from "../business/control.js";
+import { createRunScope, currentRunScope, parkedQueue, setCurrentRunScope } from "../business/control.js";
 import { handleCommand, parseCommand, queryPiModels } from "../business/dispatch.js";
 import { inflightCount, register as registerInflight } from "../business/providers/inflight.js";
 
@@ -57,8 +57,8 @@ const drainedSteer = scope.pending.drainSteering(); // agent loop 安全边界�
 check(
   "running_steer_fifo_reuses_queue",
   drainedSteer.length === 2 &&
-    drainedSteer[0].content === "steer-1" &&
-    drainedSteer[1].content === "steer-2",
+    drainedSteer[0].message.content === "steer-1" &&
+    drainedSteer[1].message.content === "steer-2",
 );
 const rFollow = handleCommand('{"cmd":"follow_up","text":"follow-1"}');
 check("running_follow_up_enqueued", rFollow.ok === true && rFollow.queued === "follow_up");
@@ -72,8 +72,8 @@ const drainedFollow = scope.pending.drainFollowUp();
 check(
   "running_follow_up_fifo",
   drainedFollow.length === 2 &&
-    drainedFollow[0].content === "follow-1" &&
-    drainedFollow[1].content === "while-running",
+    drainedFollow[0].message.content === "follow-1" &&
+    drainedFollow[1].message.content === "while-running",
 );
 
 // ---- 3. abort：RunScope 取消贯穿；幂等；已取消 run 不再入队 ----
@@ -484,67 +484,156 @@ check("set_model_no_session_rejected", smNoSession.ok === false && smNoSession.e
   );
 }
 
-// ---- 7. queue 命令族（P3-H queue 面板，契约外运维面）：list/edit/remove 复用
-//        既有双队列实例（PendingMessageQueue），入队/改写/摘除后推最新快照 ----
+// ---- 7. queue 命令族（queue 面板运维面）：运行态活动队列 / 空闲停靠架双目标；
+//    list/remove/set_mode/reorder/clear/send_now；入队冻结 quotes；queue_edit 已退役 ----
 
+parkedQueue.clearQueued();
 // 无接线（非交互会话）：拒绝，不假装有面板。
 const qNoRoute = handleCommand('{"cmd":"queue_list"}');
 check("queue_list_without_route_rejected", qNoRoute.ok === false && qNoRoute.error === "idle_no_queueList");
-// 空闲态 + 接线：空清单照回（run 结束即丢，面板据此收拢）。
+
 let qSnapshots = [];
-const qRoutes = { queueList: (items) => (qSnapshots.push([...items])) };
+const qStarted = [];
+const qRoutes = {
+  queueList: (items) => qSnapshots.push([...items]),
+  startTurn: (text, quotes) => qStarted.push({ text, quotes }),
+};
+const lastSnap = () => qSnapshots[qSnapshots.length - 1];
+// 空闲态：list 命中停靠架（空清单照回）；未知 remove/reorder/send_now 拒绝且不推快照；
+// clear 清空停靠架并推空快照。
 const qIdleList = handleCommand('{"cmd":"queue_list"}', qRoutes);
 check("queue_list_idle_empty_ok", qIdleList.ok === true && qIdleList.queued === "queue"
   && qSnapshots.length === 1 && qSnapshots[0].length === 0);
-// 空闲态 edit/remove：无处可改（队列随 run 消亡）→ idle_no_run，不静默。
-const qIdleEdit = handleCommand('{"cmd":"queue_edit","id":"q1","text":"x"}', qRoutes);
 const qIdleRemove = handleCommand('{"cmd":"queue_remove","id":"q1"}', qRoutes);
-check("queue_edit_idle_rejected", qIdleEdit.ok === false && qIdleEdit.error === "idle_no_run");
-check("queue_remove_idle_rejected", qIdleRemove.ok === false && qIdleRemove.error === "idle_no_run");
+const qIdleReorder = handleCommand('{"cmd":"queue_reorder","id":"q1","beforeId":""}', qRoutes);
+const qIdleSendNow = handleCommand('{"cmd":"queue_send_now","id":"q1"}', qRoutes);
+check("queue_idle_unknown_rejected", qIdleRemove.error === "unknown_queue_item"
+  && qIdleReorder.error === "unknown_queue_item" && qIdleSendNow.error === "unknown_queue_item");
+check("queue_idle_unknown_no_snapshot", qSnapshots.length === 1 && qStarted.length === 0);
+const qIdleClear = handleCommand('{"cmd":"queue_clear"}', qRoutes);
+check("queue_idle_clear_ok", qIdleClear.ok === true && qSnapshots.length === 2
+  && lastSnap().length === 0);
 
-// 运行态：steer/follow_up 入队后各推一份快照（steering 在前 = drain 序）。
+// 空闲停靠架非空：list/remove 命中 parkedQueue（停止后条目可编辑）。
+parkedQueue.importQueued([{
+  id: "q7", lane: "follow_up", message: { role: "user", content: "parked" },
+  text: "parked", quotes: [], mode: "queue",
+}]);
+handleCommand('{"cmd":"queue_list"}', qRoutes);
+check("queue_idle_list_parked", lastSnap().length === 1 && lastSnap()[0].id === "q7"
+  && lastSnap()[0].text === "parked");
+const qIdleRemoveParked = handleCommand('{"cmd":"queue_remove","id":"q7"}', qRoutes);
+check("queue_idle_remove_parked", qIdleRemoveParked.ok === true && lastSnap().length === 0
+  && parkedQueue.isEmpty === true);
+
+// 运行态：steer/follow_up 入队后各推一份快照（含 quotes 冻结字段；steering 在前 = drain 序）。
 setCurrentRunScope(createRunScope());
 const qScope = currentRunScope();
-const qSteer = handleCommand('{"cmd":"steer","text":"steer-a"}', qRoutes);
+const qSteer = handleCommand('{"cmd":"steer","text":"steer-a","quotes":[{"text":"q"}]}', qRoutes);
 const qFollow = handleCommand('{"cmd":"follow_up","text":"follow-a"}', qRoutes);
 check("queue_enqueue_ok", qSteer.queued === "steering" && qFollow.queued === "follow_up");
 check(
   "queue_snapshot_after_enqueue",
-  qSnapshots.length === 3
-    && JSON.stringify(qSnapshots[2]) === JSON.stringify([
-      // sendWithMode 面快照新增 mode 字段（steer 命令缺省 "steer"、follow_up 缺省 "queue"）。
-      { id: "q1", lane: "steering", text: "steer-a", mode: "steer" },
-      { id: "q2", lane: "follow_up", text: "follow-a", mode: "queue" },
+  qSnapshots.length >= 2
+    && JSON.stringify(lastSnap()) === JSON.stringify([
+      { id: "q1", lane: "steering", text: "steer-a", mode: "steer", quotes: [{ text: "q" }] },
+      { id: "q2", lane: "follow_up", text: "follow-a", mode: "queue", quotes: [] },
     ]),
 );
 // queue_list：显式拉一份同形快照。
 const qList = handleCommand('{"cmd":"queue_list"}', qRoutes);
 check("queue_list_running_same_shape", qList.ok === true
-  && qSnapshots[qSnapshots.length - 1].length === 2
-  && qSnapshots[qSnapshots.length - 1][0].id === "q1");
-// queue_edit：按 id 改写文本（改写后快照反映新文本）；缺参/未知 id 拒绝。
-const qEditBad = handleCommand('{"cmd":"queue_edit","id":"q1"}', qRoutes);
-const qEditUnknown = handleCommand('{"cmd":"queue_edit","id":"zz","text":"x"}', qRoutes);
-const qEditOk = handleCommand('{"cmd":"queue_edit","id":"q2","text":"follow-a2"}', qRoutes);
-check("queue_edit_missing_text_rejected", qEditBad.ok === false && qEditBad.error === "missing_id_or_text");
-check("queue_edit_unknown_id_rejected", qEditUnknown.ok === false && qEditUnknown.error === "unknown_queue_item");
-check("queue_edit_ok_and_snapshot", qEditOk.ok === true && qEditOk.queued === "queue"
-  && qSnapshots[qSnapshots.length - 1][1].text === "follow-a2");
-// 改写直达既有队列实例（drain 后即新文本——dispatch 只入队/改写，不直插安全边界）。
-const drainedEdit = qScope.pending.drainFollowUp();
-check("queue_edit_hits_same_queue_instance", drainedEdit.length === 1
-  && drainedEdit[0].content === "follow-a2");
-// queue_remove：按 id 摘除；drain 清空 id（面板整表替换为空）。
+  && lastSnap().length === 2 && lastSnap()[0].id === "q1");
+// queue_set_mode：同泳道归一 / 跨泳道迁移到目标泳道尾（复用双队列实例）。
+const qModeCross = handleCommand('{"cmd":"queue_set_mode","id":"q1","mode":"queue"}', qRoutes);
+check("queue_set_mode_migrate", qModeCross.ok === true
+  && lastSnap().map((it) => it.text).join(",") === "follow-a,steer-a"
+  && lastSnap()[1].lane === "follow_up");
+const qModeBack = handleCommand('{"cmd":"queue_set_mode","id":"q1","mode":"steer"}', qRoutes);
+check("queue_set_mode_migrate_back", qModeBack.ok === true
+  && lastSnap().map((it) => it.text).join(",") === "steer-a,follow-a");
+// queue_reorder：同泳道重排；跨泳道/未知/缺 id 拒绝；no-op 不推快照。
+handleCommand('{"cmd":"follow_up","text":"follow-b"}', qRoutes);
+const qReorder = handleCommand('{"cmd":"queue_reorder","id":"q3","beforeId":"q2"}', qRoutes);
+check("queue_reorder_ok", qReorder.ok === true
+  && lastSnap().map((it) => it.text).join(",") === "steer-a,follow-b,follow-a");
+const snapBeforeNoop = qSnapshots.length;
+const qReorderNoop = handleCommand('{"cmd":"queue_reorder","id":"q3","beforeId":"q2"}', qRoutes);
+check("queue_reorder_noop_no_snapshot", qReorderNoop.ok === true && qSnapshots.length === snapBeforeNoop);
+const qReorderCross = handleCommand('{"cmd":"queue_reorder","id":"q1","beforeId":"q2"}', qRoutes);
+const qReorderUnknown = handleCommand('{"cmd":"queue_reorder","id":"q1","beforeId":"zz"}', qRoutes);
+const qReorderMissing = handleCommand('{"cmd":"queue_reorder","beforeId":""}', qRoutes);
+check("queue_reorder_rejected", qReorderCross.error === "cross_lane"
+  && qReorderUnknown.error === "unknown_queue_item" && qReorderMissing.error === "missing_id");
+// queue_remove：按 id 摘除；未知 id 拒绝。
 const qRemoveBad = handleCommand('{"cmd":"queue_remove"}', qRoutes);
-const qRemoveOk = handleCommand('{"cmd":"queue_remove","id":"q1"}', qRoutes);
-const qRemoveUnknown = handleCommand('{"cmd":"queue_remove","id":"q1"}', qRoutes);
+const qRemoveOk = handleCommand('{"cmd":"queue_remove","id":"q2"}', qRoutes);
+const qRemoveUnknown = handleCommand('{"cmd":"queue_remove","id":"q2"}', qRoutes);
 check("queue_remove_missing_id_rejected", qRemoveBad.ok === false && qRemoveBad.error === "missing_id");
-check("queue_remove_ok", qRemoveOk.ok === true
-  && qSnapshots[qSnapshots.length - 1].length === 0);
+check("queue_remove_ok", qRemoveOk.ok === true && !lastSnap().some((it) => it.id === "q2"));
 check("queue_remove_unknown_after_gone", qRemoveUnknown.ok === false
   && qRemoveUnknown.error === "unknown_queue_item");
-check("queue_removed_never_drained", qScope.pending.drainSteering().length === 0);
+// queue_clear：清空活动队列并推空快照。
+const qClearRun = handleCommand('{"cmd":"queue_clear"}', qRoutes);
+check("queue_clear_running_ok", qClearRun.ok === true && lastSnap().length === 0
+  && qScope.pending.isEmpty === true);
+// queue_send_now（运行态）：摘条目 → 检查点（无 session 路径跳过）→ abort → startTurn；
+// 其余条目保留在活动队列（由 run 落定停靠→新 run 领取）。
+handleCommand('{"cmd":"steer","text":"now-a","quotes":[{"text":"q2"}]}', qRoutes);
+handleCommand('{"cmd":"follow_up","text":"stay-b"}', qRoutes);
+const qSendA = lastSnap().find((it) => it.text === "now-a");
+const qSendNow = handleCommand(JSON.stringify({ cmd: "queue_send_now", id: qSendA.id }), qRoutes);
+check("queue_send_now_running", qSendNow.ok === true && qSendNow.queued === "queue_send_now"
+  && qScope.aborted === true && qStarted.length === 1
+  && qStarted[0].text === "now-a" && qStarted[0].quotes.length === 1
+  && qScope.pending.listQueued().map((it) => it.text).join(",") === "stay-b");
+// queue_send_now（空闲停靠架）：摘条目 → startIdleTurn（剩余停靠条目由新 run 开头领取）。
 setCurrentRunScope(undefined);
+parkedQueue.importQueued([
+  { id: "p1", lane: "follow_up", message: { role: "user", content: "p-one" },
+    text: "p-one", quotes: [{ text: "qp" }], mode: "queue" },
+  { id: "p2", lane: "follow_up", message: { role: "user", content: "p-two" },
+    text: "p-two", quotes: [], mode: "queue" },
+]);
+const qSendNowIdle = handleCommand('{"cmd":"queue_send_now","id":"p1"}', qRoutes);
+check("queue_send_now_idle", qSendNowIdle.ok === true && qSendNowIdle.queued === "turn_start"
+  && qStarted.length === 2 && qStarted[1].text === "p-one" && qStarted[1].quotes.length === 1
+  && parkedQueue.listQueued().map((it) => it.id).join(",") === "p2");
+parkedQueue.clearQueued();
+
+// ---- 7b. 停靠换手属主单一：scope 存在（含 aborted 落定窗口）→ scope.pending；
+//        无 await 原子换手后（scope 清空）→ parkedQueue 同一份 ----
+
+{
+  parkedQueue.clearQueued();
+  setCurrentRunScope(createRunScope());
+  const handoffScope = currentRunScope();
+  handleCommand('{"cmd":"send","text":"handoff-remove","mode":"queue"}', qRoutes);
+  const handoffItem = lastSnap().find((it) => it.text === "handoff-remove");
+  handoffScope.abort(); // 模拟落定后的 aborted 窗口：scope 仍在
+  const removed = handleCommand(JSON.stringify({ cmd: "queue_remove", id: handoffItem.id }), qRoutes);
+  check("handoff.scope_owner_remove",
+    removed.ok === true && handoffScope.pending.isEmpty === true && parkedQueue.isEmpty === true
+      && lastSnap().length === 0);
+  // clear 同理命中 scope.pending（不落在空 parkedQueue 上）
+  setCurrentRunScope(createRunScope());
+  const handoffScope2 = currentRunScope();
+  handleCommand('{"cmd":"send","text":"handoff-clear","mode":"queue"}', qRoutes);
+  const cleared = handleCommand('{"cmd":"queue_clear"}', qRoutes);
+  check("handoff.scope_owner_clear", cleared.ok === true && handoffScope2.pending.isEmpty === true
+    && parkedQueue.isEmpty === true && lastSnap().length === 0);
+  // 原子换手（agent.ts finally 同序）：parked import → pending clear → setCurrentRunScope(undefined)
+  handleCommand('{"cmd":"send","text":"parked-keep","mode":"queue"}', qRoutes);
+  parkedQueue.clearQueued();
+  parkedQueue.importQueued(handoffScope2.pending.exportQueued());
+  handoffScope2.pending.clearQueued();
+  setCurrentRunScope(undefined);
+  const parkedItem = parkedQueue.listQueued()[0];
+  const removeParked = handleCommand(JSON.stringify({ cmd: "queue_remove", id: parkedItem.id }), qRoutes);
+  check("handoff.parked_owner_after_clear", removeParked.ok === true
+    && parkedQueue.isEmpty === true && lastSnap().length === 0);
+  parkedQueue.clearQueued();
+}
 
 // ---- 汇总 ----
 

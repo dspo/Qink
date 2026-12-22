@@ -112,6 +112,30 @@ export interface ChatMessage {
   content: string | ContentBlock[];
 }
 
+// quotes 元素形状（UI 篇 §10 反向契约；业务只透传装配，不强校验）。
+type QuotePayload = {
+  text?: string;
+  comment?: string;
+  source?: { rowId?: string; blockId?: string; start?: number; end?: number };
+};
+
+/**
+ * turn 输入 / 待发队列消息的 wire 装配：引用块文本追加进同一 user 消息，
+ * content 保持 string（落盘/缓存路径与既有形状逐位一致）。
+ */
+export function buildUserTurnMessage(input: string, quotes?: unknown): ChatMessage {
+  let content = input;
+  for (const q of (Array.isArray(quotes) ? quotes : []) as QuotePayload[]) {
+    const src = q?.source;
+    const where = src
+      ? `（引用自 ${String(src.rowId ?? "")}:${String(src.blockId ?? "")}[${String(src.start ?? "")},${String(src.end ?? "")}]）`
+      : "";
+    content += "\n<quote>" + String(q?.text ?? "") + where +
+      (q?.comment ? ` — ${q.comment}` : "") + "</quote>";
+  }
+  return { role: "user", content };
+}
+
 // ---- pi AgentMessage（session entry.message 的盘上形状）----
 
 /** usage 全量核算字段（§20.4；cost 可选，业务/厂商方言填写）。 */

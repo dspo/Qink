@@ -27,20 +27,42 @@ export type SendMode = "interrupt" | "steer" | "queue";
 /** 待发条目可携的发送模式（interrupt 不入队——abort 即清，队列里只有 steer/queue）。 */
 export type QueuedSendMode = "steer" | "queue";
 
-/** 待发条目观测面（P3-H queue 面板：id/泳道/文本/发送模式；drain 序 = 展示序）。 */
+/** 待发条目观测面（P3-H queue 面板：id/泳道/可见正文/发送模式/冻结批注；drain 序 = 展示序）。 */
 export interface QueuedEntry {
-  /** 队列内稳定 id（queue_edit / queue_remove / queue_set_mode 的定位键；"q"+单调序号）。 */
+  /** 队列内稳定 id（queue_remove / queue_set_mode / queue_reorder / queue_send_now 的定位键；"q"+单调序号）。 */
   id: string;
   /** 泳道：steering（模型请求边界 drain）在前，follow_up（自然停止点 drain）在后。 */
   lane: "steering" | "follow_up";
-  /** 消息文本（ChatMessage.content 投影；待发消息恒为文本，块数组兜底序列化）。 */
+  /** 可见正文（面板展示；wire 的 <quote> 块在 message.content，不混入展示文本）。 */
   text: string;
   /** 发送模式（queue_set_mode 可改；与 lane 联动迁移——steer→steering 队列、queue→follow_up 队列）。 */
   mode: QueuedSendMode;
+  /** 入队时冻结的批注（UI 篇 §10 schema；缺省 []；随 drain 送达行与 move-back/send-now 透传）。 */
+  quotes: unknown[];
 }
 
+/** drain 返回条目：wire message + 可见正文 + 冻结批注（emitUserRows 携带 quotesJson）。 */
+export interface QueuedDrainItem {
+  message: ChatMessage;
+  text: string;
+  quotes: unknown[];
+}
+
+/** 停靠架换手 / 快照导出导入传输单元（保留 id，避免停靠切换触发 UI 身份抖动/误闪光）。 */
+export interface QueuedTransfer {
+  id: string;
+  lane: "steering" | "follow_up";
+  message: ChatMessage;
+  text: string;
+  quotes: unknown[];
+  mode: QueuedSendMode;
+}
+
+/** queue_reorder 结果：ok/noop 正常；其余映射 dispatch 错误码。 */
+export type ReorderResult = "ok" | "noop" | "unknown_id" | "unknown_before" | "cross_lane";
+
 /**
- * 双 FIFO 待发队列（每个 run 一个；run 结束即丢弃——不落盘、不跨 run 残留）。
+ * 双 FIFO 待发队列（每个 run 一个活动实例 + 会话级停靠架 parkedQueue；不落盘）。
  *
  * drain 语义（与 loop 的安全边界一一对应）：
  * - steering：在下一次**模型请求边界** drain，条件是历史以「完整工具批结果」结尾
@@ -57,46 +79,78 @@ export interface QueuedEntry {
 export class PendingMessageQueue {
   private steeringQueue: ChatMessage[] = [];
   private followUpQueue: ChatMessage[] = [];
-  // 队列内稳定 id（P3-H queue 面板定位键）：入队时分配、随条目同生命周期；
-  // drain 即随消息一起丢弃（id 不跨 drain 存活，队列面板据此清空）。
+  // 队列内稳定 id（queue 面板定位键）：入队时分配、随条目同生命周期；
+  // drain 即随消息一起丢弃（id 不跨 drain 存活）。
   private readonly steeringIds: string[] = [];
   private readonly followUpIds: string[] = [];
   // 发送模式（sendWithMode 三模式面）：与消息/id 同位对齐；queue_set_mode 改写，
-  // steering↔follow_up 迁移复用双队列实例（同位三数组整体搬移，不新造结构）。
+  // steering↔follow_up 迁移复用双队列实例（同位数组整体搬移，不新造结构）。
   private readonly steeringModes: QueuedSendMode[] = [];
   private readonly followUpModes: QueuedSendMode[] = [];
+  // 入队冻结批注（UI 篇 §10 schema）与可见正文（与 wire content 分离：content 可含
+  // <quote> 引用块，text 是用户在面板看到/编辑移回的原文）。
+  private readonly steeringQuotes: unknown[][] = [];
+  private readonly followUpQuotes: unknown[][] = [];
+  private readonly steeringTexts: string[] = [];
+  private readonly followUpTexts: string[] = [];
   private seq = 0;
 
   /** 入队一条中途 steering 消息（下一次安全模型请求边界 drain；mode 缺省 steer——既有调用零变化）。 */
-  steer(message: ChatMessage, mode: QueuedSendMode = "steer"): void {
+  steer(message: ChatMessage, mode: QueuedSendMode = "steer", quotes: unknown[] = [], text?: string): void {
     this.steeringQueue.push(message);
     this.steeringIds.push("q" + ++this.seq);
     this.steeringModes.push(mode);
+    this.steeringQuotes.push(Array.isArray(quotes) ? quotes.slice() : []);
+    this.steeringTexts.push(text !== undefined ? text : contentText(message.content));
   }
 
   /** 入队一条 follow-up 消息（自然停止点 drain；非空则继续跑；mode 缺省 queue——既有调用零变化）。 */
-  followUp(message: ChatMessage, mode: QueuedSendMode = "queue"): void {
+  followUp(message: ChatMessage, mode: QueuedSendMode = "queue", quotes: unknown[] = [], text?: string): void {
     this.followUpQueue.push(message);
     this.followUpIds.push("q" + ++this.seq);
     this.followUpModes.push(mode);
+    this.followUpQuotes.push(Array.isArray(quotes) ? quotes.slice() : []);
+    this.followUpTexts.push(text !== undefined ? text : contentText(message.content));
   }
 
   /** 取走全部待发 steering（FIFO；队列清空）。 */
-  drainSteering(): ChatMessage[] {
+  drainSteering(): QueuedDrainItem[] {
+    const out: QueuedDrainItem[] = [];
+    for (let i = 0; i < this.steeringQueue.length; i++) {
+      out.push({
+        message: this.steeringQueue[i],
+        text: this.steeringTexts[i],
+        quotes: this.steeringQuotes[i],
+      });
+    }
+    this.steeringQueue.length = 0;
     this.steeringIds.length = 0;
     this.steeringModes.length = 0;
-    return this.steeringQueue.splice(0);
+    this.steeringQuotes.length = 0;
+    this.steeringTexts.length = 0;
+    return out;
   }
 
   /** 取走全部待发 follow-up（FIFO；队列清空）。 */
-  drainFollowUp(): ChatMessage[] {
+  drainFollowUp(): QueuedDrainItem[] {
+    const out: QueuedDrainItem[] = [];
+    for (let i = 0; i < this.followUpQueue.length; i++) {
+      out.push({
+        message: this.followUpQueue[i],
+        text: this.followUpTexts[i],
+        quotes: this.followUpQuotes[i],
+      });
+    }
+    this.followUpQueue.length = 0;
     this.followUpIds.length = 0;
     this.followUpModes.length = 0;
-    return this.followUpQueue.splice(0);
+    this.followUpQuotes.length = 0;
+    this.followUpTexts.length = 0;
+    return out;
   }
 
   /**
-   * 待发快照（P3-H queue 面板）：steering 在前、follow-up 在后，各自 FIFO——
+   * 待发快照（queue 面板）：steering 在前、follow-up 在后，各自 FIFO——
    * 与 drain 次序同构（steering 在下一次模型请求边界先走，follow-up 在自然停止点）。
    */
   listQueued(): QueuedEntry[] {
@@ -105,42 +159,31 @@ export class PendingMessageQueue {
       out.push({
         id: this.steeringIds[i],
         lane: "steering",
-        text: contentText(this.steeringQueue[i].content),
+        text: this.steeringTexts[i],
         mode: this.steeringModes[i],
+        quotes: this.steeringQuotes[i].slice(),
       });
     }
     for (let i = 0; i < this.followUpQueue.length; i++) {
       out.push({
         id: this.followUpIds[i],
         lane: "follow_up",
-        text: contentText(this.followUpQueue[i].content),
+        text: this.followUpTexts[i],
         mode: this.followUpModes[i],
+        quotes: this.followUpQuotes[i].slice(),
       });
     }
     return out;
   }
 
-  /** 按 id 改写待发文本（P3-H queue_edit；命中改写返回 true，未命中 false）。 */
-  editQueued(id: string, text: string): boolean {
-    const si = this.steeringIds.indexOf(id);
-    if (si >= 0) {
-      this.steeringQueue[si] = { role: this.steeringQueue[si].role, content: text };
-      return true;
-    }
-    const fi = this.followUpIds.indexOf(id);
-    if (fi >= 0) {
-      this.followUpQueue[fi] = { role: this.followUpQueue[fi].role, content: text };
-      return true;
-    }
-    return false;
-  }
-
-  /** 按 id 摘除一条待发消息（P3-H queue_remove；命中摘除返回 true，未命中 false）。 */
+  /** 按 id 摘除一条待发消息（queue_remove；命中摘除返回 true，未命中 false）。 */
   removeQueued(id: string): boolean {
     const si = this.steeringIds.indexOf(id);
     if (si >= 0) {
       this.steeringIds.splice(si, 1);
       this.steeringModes.splice(si, 1);
+      this.steeringQuotes.splice(si, 1);
+      this.steeringTexts.splice(si, 1);
       this.steeringQueue.splice(si, 1);
       return true;
     }
@@ -148,6 +191,8 @@ export class PendingMessageQueue {
     if (fi >= 0) {
       this.followUpIds.splice(fi, 1);
       this.followUpModes.splice(fi, 1);
+      this.followUpQuotes.splice(fi, 1);
+      this.followUpTexts.splice(fi, 1);
       this.followUpQueue.splice(fi, 1);
       return true;
     }
@@ -156,7 +201,7 @@ export class PendingMessageQueue {
 
   /**
    * 按 id 改写发送模式（sendWithMode 面 queue_set_mode；命中返回 true，未命中 false）。
-   * steering↔follow_up 迁移复用双队列实例：消息/id/mode 三数组整体搬移到目标队列尾
+   * steering↔follow_up 迁移复用双队列实例：同位数组整体搬移到目标队列尾
    *（FIFO 语义不变——迁移条目按操作时刻重新排队，不插队）；同泳道仅改写 mode。
    */
   setQueuedMode(id: string, mode: QueuedSendMode): boolean {
@@ -164,17 +209,25 @@ export class PendingMessageQueue {
       fromQ: ChatMessage[],
       fromIds: string[],
       fromModes: QueuedSendMode[],
+      fromQuotes: unknown[][],
+      fromTexts: string[],
       toQ: ChatMessage[],
       toIds: string[],
       toModes: QueuedSendMode[],
+      toQuotes: unknown[][],
+      toTexts: string[],
       at: number,
     ): void => {
       toQ.push(fromQ[at]);
       toIds.push(fromIds[at]);
       toModes.push(mode);
+      toQuotes.push(fromQuotes[at]);
+      toTexts.push(fromTexts[at]);
       fromQ.splice(at, 1);
       fromIds.splice(at, 1);
       fromModes.splice(at, 1);
+      fromQuotes.splice(at, 1);
+      fromTexts.splice(at, 1);
     };
     const si = this.steeringIds.indexOf(id);
     if (si >= 0) {
@@ -185,9 +238,13 @@ export class PendingMessageQueue {
           this.steeringQueue,
           this.steeringIds,
           this.steeringModes,
+          this.steeringQuotes,
+          this.steeringTexts,
           this.followUpQueue,
           this.followUpIds,
           this.followUpModes,
+          this.followUpQuotes,
+          this.followUpTexts,
           si,
         );
       }
@@ -202,15 +259,143 @@ export class PendingMessageQueue {
           this.followUpQueue,
           this.followUpIds,
           this.followUpModes,
+          this.followUpQuotes,
+          this.followUpTexts,
           this.steeringQueue,
           this.steeringIds,
           this.steeringModes,
+          this.steeringQuotes,
+          this.steeringTexts,
           fi,
         );
       }
       return true;
     }
     return false;
+  }
+
+  /** 同泳道重排：移到 beforeId 之前；beforeId="" 移到泳道尾；跨泳道拒绝。 */
+  reorderQueued(id: string, beforeId: string): ReorderResult {
+    const si = this.steeringIds.indexOf(id);
+    if (si >= 0) return this.reorderLane("steering", si, id, beforeId);
+    const fi = this.followUpIds.indexOf(id);
+    if (fi >= 0) return this.reorderLane("follow_up", fi, id, beforeId);
+    return "unknown_id";
+  }
+
+  private reorderLane(
+    lane: "steering" | "follow_up",
+    from: number,
+    id: string,
+    beforeId: string,
+  ): ReorderResult {
+    const ids = lane === "steering" ? this.steeringIds : this.followUpIds;
+    const queues = lane === "steering" ? this.steeringQueue : this.followUpQueue;
+    const modes = lane === "steering" ? this.steeringModes : this.followUpModes;
+    const quotes = lane === "steering" ? this.steeringQuotes : this.followUpQuotes;
+    const texts = lane === "steering" ? this.steeringTexts : this.followUpTexts;
+    if (beforeId === id) return "noop";
+    if (beforeId === "") {
+      if (from === ids.length - 1) return "noop";
+      const msg = queues.splice(from, 1)[0];
+      const mode = modes.splice(from, 1)[0];
+      const quote = quotes.splice(from, 1)[0];
+      const text = texts.splice(from, 1)[0];
+      ids.splice(from, 1);
+      queues.push(msg);
+      ids.push(id);
+      modes.push(mode);
+      quotes.push(quote);
+      texts.push(text);
+      return "ok";
+    }
+    const target = ids.indexOf(beforeId);
+    if (target < 0) {
+      const otherIds = lane === "steering" ? this.followUpIds : this.steeringIds;
+      return otherIds.indexOf(beforeId) >= 0 ? "cross_lane" : "unknown_before";
+    }
+    if (target === from + 1) return "noop";
+    const msg = queues.splice(from, 1)[0];
+    const mode = modes.splice(from, 1)[0];
+    const quote = quotes.splice(from, 1)[0];
+    const text = texts.splice(from, 1)[0];
+    ids.splice(from, 1);
+    const at = ids.indexOf(beforeId);
+    queues.splice(at, 0, msg);
+    ids.splice(at, 0, id);
+    modes.splice(at, 0, mode);
+    quotes.splice(at, 0, quote);
+    texts.splice(at, 0, text);
+    return "ok";
+  }
+
+  /** 清空两泳道全部数组（停靠架换手 / queue_clear）。 */
+  clearQueued(): void {
+    this.steeringQueue.length = 0;
+    this.steeringIds.length = 0;
+    this.steeringModes.length = 0;
+    this.steeringQuotes.length = 0;
+    this.steeringTexts.length = 0;
+    this.followUpQueue.length = 0;
+    this.followUpIds.length = 0;
+    this.followUpModes.length = 0;
+    this.followUpQuotes.length = 0;
+    this.followUpTexts.length = 0;
+  }
+
+  /** 导出全部待发（steering 序在前、follow-up 序在后；保留 id/文本/批注/模式/lane）。 */
+  exportQueued(): QueuedTransfer[] {
+    const out: QueuedTransfer[] = [];
+    for (let i = 0; i < this.steeringQueue.length; i++) {
+      out.push({
+        id: this.steeringIds[i],
+        lane: "steering",
+        message: this.steeringQueue[i],
+        text: this.steeringTexts[i],
+        quotes: this.steeringQuotes[i].slice(),
+        mode: this.steeringModes[i],
+      });
+    }
+    for (let i = 0; i < this.followUpQueue.length; i++) {
+      out.push({
+        id: this.followUpIds[i],
+        lane: "follow_up",
+        message: this.followUpQueue[i],
+        text: this.followUpTexts[i],
+        quotes: this.followUpQuotes[i].slice(),
+        mode: this.followUpModes[i],
+      });
+    }
+    return out;
+  }
+
+  /** 导入停靠条目（保留 id/文本/批注/模式/lane；seq 推进到不撞已用 id）。 */
+  importQueued(entries: readonly QueuedTransfer[]): void {
+    for (const entry of entries) {
+      const lane = entry.lane === "steering" ? "steering" : "follow_up";
+      const mode: QueuedSendMode = entry.mode === "steer" ? "steer" : "queue";
+      const ids = lane === "steering" ? this.steeringIds : this.followUpIds;
+      let id = typeof entry.id === "string" && entry.id !== "" ? entry.id : "";
+      if (id === "" || ids.indexOf(id) >= 0 || this.steeringIds.indexOf(id) >= 0 || this.followUpIds.indexOf(id) >= 0)
+        id = "q" + ++this.seq;
+      const matched = /^q(\d+)$/.exec(id);
+      if (matched !== null) this.seq = Math.max(this.seq, Number(matched[1]));
+      const quotes = Array.isArray(entry.quotes) ? entry.quotes.slice() : [];
+      const text = typeof entry.text === "string" ? entry.text : contentText(entry.message.content);
+      if (lane === "steering") {
+        this.steeringQueue.push(entry.message);
+        this.steeringIds.push(id);
+        this.steeringModes.push(mode);
+        this.steeringQuotes.push(quotes);
+        this.steeringTexts.push(text);
+      } else {
+        this.followUpQueue.push(entry.message);
+        this.followUpIds.push(id);
+        this.followUpModes.push(mode);
+        this.followUpQuotes.push(quotes);
+        this.followUpTexts.push(text);
+      }
+    }
   }
 
   /** 两个队列都为空（run 可真正结束的判据之一）。 */
@@ -228,6 +413,12 @@ export class PendingMessageQueue {
     return this.followUpQueue.length;
   }
 }
+
+/**
+ * 会话级停靠架（每交互会话 worker 一份；不落盘）：run 落定把残留待发停靠于此，
+ * 下一 run 开头领取；停止/打断不再丢弃队列，空闲态队列运维命令直接操作它。
+ */
+export const parkedQueue = new PendingMessageQueue();
 
 // ---- doom-loop 守卫 ----
 
@@ -555,6 +746,12 @@ export class ApprovalGate {
         }
       },
     );
+    // 审批结算回流（UI 待决镜像：ThinkingSheet 的 approvalPending 计数；fast-track Enter 守卫）。
+    this.emitFn("control_resolved", {
+      kind: "permission",
+      id,
+      decision: result.aborted ? "aborted" : result.decision,
+    });
     // 等待期间取消 → aborted（调用方收敛 aborted 错误面，与取消语义同形，不冒充用户拒绝）。
     if (result.aborted) return "aborted";
     if (result.decision === "allow_session") {

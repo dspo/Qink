@@ -30,14 +30,12 @@ ApplicationWindow {
     readonly property bool topMode: cfg ? cfg.top === true : false
     // query 非空：截图前按查询开查找（FindBar + 命中环目视验收）
     readonly property string findQuery: cfg ? (cfg.query || "") : ""
-    // P3-H：queue 非空 → 截图前注入 mock 待发队列（queue/steer 面板目视验收）；
-    // queueEdit=1 → 再进首条行内编辑态
+    // 暂存队列：queue 非空 → 截图前注入 mock 暂存条目（暂停/分隔线/批注摘要目视验收）
     readonly property var queueSeed: cfg && cfg.queue ? cfg.queue : []
-    readonly property bool queueEditMode: cfg ? cfg.queueEdit === true : false
     // open 数组：截图前展开第一张匹配卡（"todo" / "agent" / "subagent"，P3-H 泳道目视验收）
     readonly property var openCards: cfg && cfg.open ? cfg.open : []
     // assert=1：截图前跑 fixc 断言组（find_hits / queue_inset /
-    // queue_chips_contained），stdout 报 ASSERT 行
+    // queue_rows_contained），stdout 报 ASSERT 行
     readonly property bool assertMode: cfg ? cfg.assert === true : false
 
     // 断言失败计数（评审三轮阻断项 5）：fixc ASSERT 行 FAIL 累计于此，
@@ -118,16 +116,15 @@ ApplicationWindow {
         if (root.queueSeed.length > 0 || root.openCards.length > 0) {
             const items = []
             for (let i = 0; i < root.queueSeed.length; i++)
-                items.push({ id: "mq" + (i + 1), lane: i === 0 ? "steering" : "follow_up", text: root.queueSeed[i] })
+                items.push({ id: "mq" + (i + 1), lane: i === 0 ? "steering" : "follow_up",
+                    text: root.queueSeed[i], mode: i === 0 ? "steer" : "queue",
+                    quotes: i === 0 ? [{ text: "被引用的片段", comment: "批注摘要" }] : [] })
             if (items.length > 0)
                 // qmllint disable missing-property
                 s.queueItems = items
             for (let k = 0; k < root.openCards.length; k++)
                 // qmllint disable missing-property
                 s.transcriptView.openFirstCard(String(root.openCards[k]))
-            if (items.length > 0 && root.queueEditMode)
-                // qmllint disable missing-property
-                s.queuePanel.beginEdit(items[0].id)
             topSettle.restart()
             return
         }
@@ -208,26 +205,22 @@ ApplicationWindow {
                 "w=" + Math.round(fb !== null ? fb.width : -1)
                 + " cap=" + Math.round(tv.width - 16)))
         }
-        // I-402：queue 可见时转录 bottomInset 补偿
+        // queue 可见时转录 bottomInset 补偿（面板高 + bottomMargin space3 + 12）
         if (root.queueSeed.length > 0 && s.queuePanel.visible) {
-            const insetOk = tv.bottomInset === s.queuePanel.height + 12
+            const insetOk = tv.bottomInset === s.queuePanel.height + Theme.space3 + 12
             lines.push(root.assertResult("queue_inset", insetOk,
                 "inset=" + tv.bottomInset + " panelH=" + s.queuePanel.height))
-            // I-401：收起态芯片行不溢面板内宽（芯片行缺失同样判 FAIL——
-            // queue 可见时芯片行必须存在，找不到即回归）
-            const chipRow = findChipRow(s.queuePanel)
-            lines.push(root.assertResult("queue_chips_contained",
-                chipRow !== null && chipRow.width <= s.queuePanel.width - 24 + 1,
-                "rowW=" + Math.round(chipRow !== null ? chipRow.width : -1)
-                + " innerW=" + (s.queuePanel.width - 24)
-                + " kids=" + (chipRow !== null ? chipRow.children.length : -1)
-                + " maxChips=" + s.queuePanel.maxChips))
+            // 行 containment + 双泳道分隔线（旧芯片/折叠断言退役）
+            const row0 = findNamed(s.queuePanel, "queueRow_0")
+            const sep = findNamed(s.queuePanel, "queueLaneSeparator")
+            const rowOk = row0 !== null && row0.width <= s.queuePanel.width - 8 + 1
+            const sepOk = root.queueSeed.length < 2 || (sep !== null && sep.visible)
+            lines.push(root.assertResult("queue_rows_contained", rowOk && sepOk,
+                "rowW=" + Math.round(row0 !== null ? row0.width : -1)
+                + " innerW=" + (s.queuePanel.width - 8)
+                + " sep=" + (sep !== null && sep.visible)))
         }
         console.log("ASSERT fixc " + (lines.join(" | ") || "no-op"))
-    }
-
-    function findChipRow(item) {
-        return findNamed(item, "queueChipRow")
     }
 
     function findNamed(item, name) {

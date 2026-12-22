@@ -337,13 +337,14 @@ const post = (json) => {{
   const fn = globalThis.__postCommand;
   return fn !== undefined ? fn(json) : {{ ok: false, error: "not_interactive" }};
 }};
-// 判闲无副作用：queue_edit 未知 id——空闲 idle_no_run、运行态 unknown_queue_item
-//（两态都不入队不推快照；steer 探测会在运行态入队探针文本，污染轮数）。
+// 判闲无副作用：edit_user 未知 rowId——运行态 editFamilyBusy 回 busy_run，空闲回
+// unknown_row / idle_no_session_path（不切支不落盘；queue_* 已改操作停靠架，不再
+// 以 idle_no_run 区分运行态）。
 const waitIdle = async () => {{
   for (let i = 0; i < 120; ++i) {{
     await sleep(50);
-    const probe = post(JSON.stringify({{ cmd: "queue_edit", id: "__idle_probe__", text: "x" }}));
-    if (probe.ok === false && probe.error === "idle_no_run") return true;
+    const probe = post(JSON.stringify({{ cmd: "edit_user", rowId: "__idle_probe__", newText: "x" }}));
+    if (probe.ok === false && probe.error !== "busy_run") return true;
   }}
   return false;
 }};

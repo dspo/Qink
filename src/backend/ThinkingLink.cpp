@@ -67,8 +67,8 @@ QVariant payloadToVariant(const std::string &payload) {
     return doc.isObject() ? doc.object().toVariantMap() : QVariant{};
 }
 
-// P3-H queue 面板：{"items":[{id,lane,text,mode},...]} → QVariantList
-//（坏 payload → 空清单，不外发垃圾）。
+// queue 面板：{"items":[{id,lane,text,mode,quotes},...]} → QVariantList
+//（坏 payload → 空清单，不外发垃圾；quotes 为入队冻结批注数组）。
 QVariantList queuePayloadToList(const std::string &payload) {
     const QJsonDocument doc = QJsonDocument::fromJson(
         QByteArray::fromRawData(payload.data(), static_cast<qsizetype>(payload.size())));
@@ -82,6 +82,7 @@ QVariantList queuePayloadToList(const std::string &payload) {
             {"lane", o.value("lane").toString()},
             {"text", o.value("text").toString()},
             {"mode", o.value("mode").toString()},
+            {"quotes", o.value("quotes").toArray().toVariantList()},
         });
     }
     return list;
@@ -313,6 +314,7 @@ void ThinkingLink::open(const QString &sessionId, const QString &workspaceRoot) 
             QStringLiteral("link_error"),
             QVariantMap{
                 {"message", QStringLiteral("sessions dir create failed: %1").arg(sessionsDir)}});
+        emit queueReady(QVariantList{});
         emitStateChanged();
         return;
     }
@@ -352,6 +354,7 @@ void ThinkingLink::startSession(SessionSlot *slotPtr) {
         emit sessionEvent(QStringLiteral("link_error"),
                           QVariantMap{{"message", QStringLiteral("thinking entry not found: %1")
                                                       .arg(QString::fromStdString(entry))}});
+        emit queueReady(QVariantList{});
         slot.failed = true;
         emitStateChanged();
         return;
@@ -439,6 +442,7 @@ void ThinkingLink::startSession(SessionSlot *slotPtr) {
         emit sessionEvent(QStringLiteral("link_error"),
                           QVariantMap{{"message", QStringLiteral("StartEntry failed (entry: %1)")
                                                       .arg(QString::fromStdString(entry))}});
+        emit queueReady(QVariantList{});
         slot.failed = true;
         emitStateChanged();
         return;
@@ -655,14 +659,6 @@ void ThinkingLink::requestQueue() {
     pushCommand(QStringLiteral(R"({"cmd":"queue_list"})"));
 }
 
-void ThinkingLink::queueEdit(const QString &id, const QString &text) {
-    QJsonObject cmd;
-    cmd.insert("cmd", QStringLiteral("queue_edit"));
-    cmd.insert("id", id);
-    cmd.insert("text", text);
-    pushCommand(QString::fromUtf8(QJsonDocument(cmd).toJson(QJsonDocument::Compact)));
-}
-
 void ThinkingLink::queueRemove(const QString &id) {
     QJsonObject cmd;
     cmd.insert("cmd", QStringLiteral("queue_remove"));
@@ -678,6 +674,25 @@ void ThinkingLink::queueSetMode(const QString &id, const QString &mode) {
     cmd.insert("cmd", QStringLiteral("queue_set_mode"));
     cmd.insert("id", id);
     cmd.insert("mode", mode);
+    pushCommand(QString::fromUtf8(QJsonDocument(cmd).toJson(QJsonDocument::Compact)));
+}
+
+void ThinkingLink::queueReorder(const QString &id, const QString &beforeId) {
+    // 同泳道重排：{cmd:"queue_reorder", id, beforeId?}；beforeId 空串不插字段 = 泳道尾。
+    QJsonObject cmd;
+    cmd.insert("cmd", QStringLiteral("queue_reorder"));
+    cmd.insert("id", id);
+    if (!beforeId.isEmpty()) cmd.insert("beforeId", beforeId);
+    pushCommand(QString::fromUtf8(QJsonDocument(cmd).toJson(QJsonDocument::Compact)));
+}
+
+void ThinkingLink::queueClear() { pushCommand(QStringLiteral(R"({"cmd":"queue_clear"})")); }
+
+void ThinkingLink::queueSendNow(const QString &id) {
+    // 立即发送某条：运行态摘条目+打断+预约新 turn；空闲直发新 turn（业务 dispatch 原子）。
+    QJsonObject cmd;
+    cmd.insert("cmd", QStringLiteral("queue_send_now"));
+    cmd.insert("id", id);
     pushCommand(QString::fromUtf8(QJsonDocument(cmd).toJson(QJsonDocument::Compact)));
 }
 

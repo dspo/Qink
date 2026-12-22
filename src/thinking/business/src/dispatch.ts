@@ -30,11 +30,11 @@
 //     ThinkingLink.setApprovalMode → PostCommand）——routes.setApproval 由交互式
 //     入口接线到 ApprovalGate.setMode，会话存活期即时生效（新 open 的会话经
 //     config["approval"] 初值下发，同一成员真源）；mode 非法或接线未挂 → ok:false。
-//   - queue_list / queue_edit / queue_remove（P3-H queue 面板，契约外运维面）：待发
-//     消息快照 / 按 id 改写文本 / 按 id 摘除——全部复用既有双队列实例（control.ts
-//     PendingMessageQueue，不新造）；每次入队/改写/摘除后经 routes.queueList 推最新
-//     快照（emit("queue",{items}) → ThinkingLink queueReady）。steer/follow-up 只在
-//     运行态存在，空闲态 edit/remove 拒绝（idle_no_run），list 空清单照回。
+//   - queue_list / queue_remove / queue_set_mode / queue_reorder / queue_clear /
+//     queue_send_now（queue 面板运维面）：目标 = 运行态 scope.pending / 空闲停靠架
+//     parkedQueue（run 落定统一停靠，下一 run 开头领取）；每次操作后经 routes.queueList
+//     推最新快照（emit("queue",{items}) → ThinkingLink queueReady）。queue_edit 已退役
+//     （编辑改走移回 composer）。send 入队冻结 quotes（与 turn 输入共享 wire 组装）。
 //   - send（sendWithMode 三模式，文件尾区块）：{cmd:"send", text, quotes, mode}——
 //     mode="queue" → 既有 follow-up 队列（空闲态开新 turn）；mode="steer" → 既有
 //     steering 队列（安全边界 drain 语义不变，空闲态拒绝）；mode="interrupt" →
@@ -54,8 +54,8 @@
 //
 // 空闲判定复用 control.ts 的 currentRunScope()：agent loop 进入时设置、结束即清空
 // （agent.ts run 结束处 setCurrentRunScope(undefined)），无额外状态。
-import { currentRunScope } from "./control.js";
-import type { QueuedEntry, RunScope } from "./control.js";
+import { currentRunScope, parkedQueue } from "./control.js";
+import type { PendingMessageQueue, QueuedEntry, RunScope } from "./control.js";
 import { createAbortController, emit } from "engine:runtime";
 import type { AbortSignal } from "engine:runtime";
 import { exec } from "engine:process";
@@ -87,13 +87,13 @@ import { abortAll, inflightCount, register, settleAll } from "./providers/inflig
 /** 宿主命令（PostCommand 注入的 JSON 反序列化形态）。 */
 export interface HostCommand {
   cmd: string;
-  /** user_message / steer / follow_up 的文本内容；queue_edit 的新文本。 */
+  /** user_message / steer / follow_up / send 的文本内容。 */
   text?: string;
   /** abort 的原因（透传业务分类；引擎侧不作解释）。 */
   reason?: string;
   /** user_message 的引用块（P0b-2，UI 篇 §10 schema；透传业务装配，不强校验）。 */
   quotes?: unknown;
-  /** approve 的待决请求 id（control_request 载荷回传）；queue_edit / queue_remove 同用。 */
+  /** approve 的待决请求 id（control_request 载荷回传）；queue_remove / queue_set_mode / queue_reorder / queue_send_now 同用。 */
   id?: string;
   /** approve 的决策：allow / deny / allow_session（未知值 gate 侧拒绝）。 */
   decision?: string;
@@ -122,6 +122,8 @@ export interface HostCommand {
   key?: string;
   /** set_effort 的推理力度档位（fix6）：off / low / medium / high / max（effort.ts 真源）。 */
   effort?: string;
+  /** queue_reorder 目标位置的后一条同泳道条目 id（缺省/空串 = 泳道尾）。 */
+  beforeId?: string;
 }
 
 /** 分发结果（业务面板/测试观测用；ok=false 时 error 说明原因）。 */
@@ -152,7 +154,8 @@ export interface DispatchResult {
     | "login_api_key"
     | "models"
     | "usage"
-    | "queue";
+    | "queue"
+    | "queue_send_now";
   error?: string;
 }
 
@@ -183,9 +186,24 @@ export interface DispatchRoutes {
   queueList?: (items: readonly QueuedEntry[]) => void;
 }
 
-// 命令文本 → user 消息（steering / follow-up 队列元素；与 agent loop 落盘路径同构）。
-function userMessage(text: unknown): ChatMessage | null {
-  return typeof text === "string" && text.length > 0 ? { role: "user", content: text } : null;
+// 命令文本 + 引用批注 → 队列 wire 消息 / 可见正文 / 冻结批注（与 turn 输入共享装配；
+// content 含 <quote> 引用块，text 供面板展示与编辑移回，quotes 随条目冻结）。
+interface QueuedInput {
+  message: ChatMessage;
+  quotes: unknown[];
+  text: string;
+}
+
+function queuedInput(text: unknown, quotes: unknown): QueuedInput | null {
+  if (typeof text !== "string" || text.length === 0) return null;
+  const list = Array.isArray(quotes) ? quotes : [];
+  return { message: session.buildUserTurnMessage(text, list), quotes: list, text };
+}
+
+// 队列运维目标：scope 存在（含 aborted 换手前窗口）→ scope.pending；scope 已清空
+// （run 落定原子换手之后/空闲）→ 会话级 parkedQueue。候选与 UI 快照同一份，无窗口。
+function queueTarget(scope: RunScope | undefined): PendingMessageQueue {
+  return scope !== undefined ? scope.pending : parkedQueue;
 }
 
 // 解析宿主命令 JSON（畸形输入返回 null，不抛异常穿越分发边界）。
@@ -514,50 +532,49 @@ export function handleCommand(json: string, routes: DispatchRoutes = {}): Dispat
   const scope: RunScope | undefined = currentRunScope();
   switch (cmd.cmd) {
     case "user_message": {
-      const message = userMessage(cmd.text);
-      if (message === null) return { ok: false, error: "missing_text" };
+      const input = queuedInput(cmd.text, cmd.quotes);
+      if (input === null) return { ok: false, error: "missing_text" };
       if (scope === undefined || scope.aborted) {
         // 空闲态：开新 turn（宿主接线；无接线 → 拒绝，不静默丢弃）。quotes（UI 篇
         // §10 引用块 schema）随 turn 注入，业务以引用块形式进 prompt。轮前检查点
         // （P3 泳道 I）与 send 共用 startIdleTurn——语义逐位不变（op 记账不同）。
         return startIdleTurn(routes, cmd, "user_message");
       }
-      scope.pending.followUp(message); // pi 语义：运行中的用户消息非打断（自然停止点送达）
-      routes.queueList?.(scope.pending.listQueued()); // P3-H：入队后推最新快照（面板免轮询）
+      scope.pending.followUp(input.message, "queue", input.quotes, input.text);
+      routes.queueList?.(scope.pending.listQueued());
       return { ok: true, queued: "follow_up" };
     }
     case "steer": {
-      const message = userMessage(cmd.text);
-      if (message === null) return { ok: false, error: "missing_text" };
+      const input = queuedInput(cmd.text, cmd.quotes);
+      if (input === null) return { ok: false, error: "missing_text" };
       if (scope === undefined || scope.aborted) return { ok: false, error: "idle_no_run" };
-      scope.pending.steer(message); // 中途改道：下一次模型请求边界 drain（control.ts 契约）
-      routes.queueList?.(scope.pending.listQueued()); // P3-H：入队后推最新快照
+      scope.pending.steer(input.message, "steer", input.quotes, input.text);
+      routes.queueList?.(scope.pending.listQueued());
       return { ok: true, queued: "steering" };
     }
     case "follow_up": {
-      const message = userMessage(cmd.text);
-      if (message === null) return { ok: false, error: "missing_text" };
+      const input = queuedInput(cmd.text, cmd.quotes);
+      if (input === null) return { ok: false, error: "missing_text" };
       if (scope === undefined || scope.aborted) {
         if (routes.startTurn === undefined) return { ok: false, error: "idle_no_startTurn" };
-        routes.startTurn(cmd.text as string);
+        routes.startTurn(cmd.text as string, cmd.quotes);
         return { ok: true, queued: "turn_start" };
       }
-      scope.pending.followUp(message);
-      routes.queueList?.(scope.pending.listQueued()); // P3-H：入队后推最新快照
+      scope.pending.followUp(input.message, "queue", input.quotes, input.text);
+      routes.queueList?.(scope.pending.listQueued());
       return { ok: true, queued: "follow_up" };
     }
     case "send": {
-      // sendWithMode 三模式（文件尾区块）：queue → 既有 follow-up 队列；steer → 既有
-      // steering 队列（安全边界 drain 语义不变）；interrupt → abort + 落定后新 turn。
-      // mode 严格校验（不静默归一，与 set_approval 同纪律）；队列元素携 mode。
-      const message = userMessage(cmd.text);
-      if (message === null) return { ok: false, error: "missing_text" };
+      // sendWithMode 三模式：queue → follow-up 队列；steer → steering 队列；
+      // interrupt → abort + 落定后新 turn。mode 严格校验；队列条目冻结 quotes。
+      const input = queuedInput(cmd.text, cmd.quotes);
+      if (input === null) return { ok: false, error: "missing_text" };
       if (cmd.mode !== "interrupt" && cmd.mode !== "steer" && cmd.mode !== "queue")
         return { ok: false, error: "invalid_mode" };
       if (cmd.mode === "steer") {
         // 中途改道：空闲态无处可改道（同既有 steer，拒绝不重定向）。
         if (scope === undefined || scope.aborted) return { ok: false, error: "idle_no_run" };
-        scope.pending.steer(message, "steer");
+        scope.pending.steer(input.message, "steer", input.quotes, input.text);
         routes.queueList?.(scope.pending.listQueued());
         return { ok: true, queued: "steering" };
       }
@@ -567,8 +584,7 @@ export function handleCommand(json: string, routes: DispatchRoutes = {}): Dispat
         // 运行态：先确认新 turn 可落地（无接线拒绝，绝不只 abort 不投递——不留半做
         // 状态），再 abort（aborted 恰一次语义保留）并复用 startTurn 预约新 turn
         //（交互入口 runTurn 的 waiting 兜底：本 run 落定后自动开新 turn）。轮前检查
-        // 点在此刻捕获：被中断 run 收尾还可能追加落盘条目，parentEntryId 或漂移——
-        // rewind 命中键有 preText 兜底（latest-wins），不静默失效。
+        // 点在此刻捕获。剩余队列由旧 run 落定停靠架保留、新 run 开头领取。
         if (routes.startTurn === undefined) return { ok: false, error: "idle_no_startTurn" };
         const spathI = editSessionPath();
         if (spathI !== null) {
@@ -580,47 +596,82 @@ export function handleCommand(json: string, routes: DispatchRoutes = {}): Dispat
       }
       // mode === "queue"：空闲态开新 turn；运行态入 follow-up 队列（自然停止点送达）。
       if (scope === undefined || scope.aborted) return startIdleTurn(routes, cmd, "send_queue");
-      scope.pending.followUp(message, "queue");
+      scope.pending.followUp(input.message, "queue", input.quotes, input.text);
       routes.queueList?.(scope.pending.listQueued());
       return { ok: true, queued: "follow_up" };
     }
     case "queue_list": {
-      // P3-H queue 面板（契约外运维面）：待发快照回流（queueList 接线 → emit
-      // "queue" → ThinkingLink queueReady）。空闲态 = 空清单照回（run 结束即丢，
-      // 面板据此清空）；接线未挂 → 拒绝，不假装有面板。
+      // 待发快照：运行态活动队列 / 空闲停靠架；接线未挂 → 拒绝，不假装有面板。
       if (routes.queueList === undefined) return { ok: false, error: "idle_no_queueList" };
-      routes.queueList(scope === undefined || scope.aborted ? [] : scope.pending.listQueued());
-      return { ok: true, queued: "queue" };
-    }
-    case "queue_edit": {
-      // P3-H：按 id 改写待发文本（复用既有双队列实例，不新造）；改写后推最新快照。
-      if (typeof cmd.id !== "string" || cmd.id === "" || typeof cmd.text !== "string" || cmd.text === "")
-        return { ok: false, error: "missing_id_or_text" };
-      if (scope === undefined || scope.aborted) return { ok: false, error: "idle_no_run" };
-      if (!scope.pending.editQueued(cmd.id, cmd.text)) return { ok: false, error: "unknown_queue_item" };
-      routes.queueList?.(scope.pending.listQueued());
+      routes.queueList(queueTarget(scope).listQueued());
       return { ok: true, queued: "queue" };
     }
     case "queue_remove": {
-      // P3-H：按 id 摘除一条待发消息；摘除后推最新快照（面板整表替换）。
+      // 按 id 摘除一条待发消息（运行态活动队列 / 空闲停靠架）；摘除后推最新快照。
       if (typeof cmd.id !== "string" || cmd.id === "") return { ok: false, error: "missing_id" };
-      if (scope === undefined || scope.aborted) return { ok: false, error: "idle_no_run" };
-      if (!scope.pending.removeQueued(cmd.id)) return { ok: false, error: "unknown_queue_item" };
-      routes.queueList?.(scope.pending.listQueued());
+      const q = queueTarget(scope);
+      if (!q.removeQueued(cmd.id)) return { ok: false, error: "unknown_queue_item" };
+      routes.queueList?.(q.listQueued());
       return { ok: true, queued: "queue" };
     }
     case "queue_set_mode": {
-      // sendWithMode 面队列运维：按 id 改发送模式（steer↔queue）——steering↔follow_up
-      // 泳道迁移复用双队列实例（control.ts setQueuedMode，不新造）；改后推最新快照。
-      // 空闲态拒绝（队列随 run 存亡，与 queue_edit/remove 同纪律）。
+      // 按 id 改发送模式（steer↔queue）：steering↔follow_up 泳道迁移复用双队列实例；
+      // 运行态活动队列 / 空闲停靠架均可操作；改后推最新快照。
       if (typeof cmd.id !== "string" || cmd.id === "") return { ok: false, error: "missing_id" };
       if (cmd.mode !== "steer" && cmd.mode !== "queue")
         return { ok: false, error: "invalid_mode" };
-      if (scope === undefined || scope.aborted) return { ok: false, error: "idle_no_run" };
-      if (!scope.pending.setQueuedMode(cmd.id, cmd.mode))
+      const q = queueTarget(scope);
+      if (!q.setQueuedMode(cmd.id, cmd.mode))
         return { ok: false, error: "unknown_queue_item" };
-      routes.queueList?.(scope.pending.listQueued());
+      routes.queueList?.(q.listQueued());
       return { ok: true, queued: "queue" };
+    }
+    case "queue_reorder": {
+      // 同泳道重排：移到 beforeId 之前（""=泳道尾）；跨泳道/未知拒绝。
+      if (typeof cmd.id !== "string" || cmd.id === "") return { ok: false, error: "missing_id" };
+      const q = queueTarget(scope);
+      const beforeId = typeof cmd.beforeId === "string" ? cmd.beforeId : "";
+      const result = q.reorderQueued(cmd.id, beforeId);
+      if (result === "unknown_id" || result === "unknown_before")
+        return { ok: false, error: "unknown_queue_item" };
+      if (result === "cross_lane") return { ok: false, error: "cross_lane" };
+      if (result === "ok") routes.queueList?.(q.listQueued());
+      return { ok: true, queued: "queue" };
+    }
+    case "queue_clear": {
+      // 清空全部待发（运行态活动队列 / 空闲停靠架）；推空快照。
+      const q = queueTarget(scope);
+      q.clearQueued();
+      routes.queueList?.(q.listQueued());
+      return { ok: true, queued: "queue" };
+    }
+    case "queue_send_now": {
+      // 立即发送某条：摘条目与起跑同一命令处理器内原子完成。运行态 = 打断接管
+      //（检查点 → abort → startTurn；其余条目由落定停靠→新 run 领取）；空闲 =
+      // 摘停靠条目 → startIdleTurn（剩余停靠条目由新 run 开头领取）。
+      if (typeof cmd.id !== "string" || cmd.id === "") return { ok: false, error: "missing_id" };
+      if (routes.startTurn === undefined) return { ok: false, error: "idle_no_startTurn" };
+      const q = queueTarget(scope);
+      const entry = q.listQueued().find((item) => item.id === cmd.id);
+      if (entry === undefined) return { ok: false, error: "unknown_queue_item" };
+      if (scope !== undefined && !scope.aborted) {
+        const spathQ = editSessionPath();
+        if (spathQ !== null) {
+          captureTurnCheckpoint(spathQ, session.leafId(spathQ), entry.text, "queue_send_now");
+        }
+        q.removeQueued(cmd.id);
+        routes.queueList?.(q.listQueued());
+        scope.abort();
+        routes.startTurn(entry.text, entry.quotes);
+        return { ok: true, queued: "queue_send_now" };
+      }
+      q.removeQueued(cmd.id);
+      routes.queueList?.(q.listQueued());
+      return startIdleTurn(
+        routes,
+        { cmd: "queue_send_now", text: entry.text, quotes: entry.quotes },
+        "queue_send_now",
+      );
     }
     case "abort": {
       if (scope === undefined || scope.aborted) return { ok: true, queued: "noop" }; // 幂等

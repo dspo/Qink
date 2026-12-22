@@ -105,10 +105,10 @@ async function waitFor(cond: () => boolean, timeoutMs: number): Promise<boolean>
 
 async function waitIdle(): Promise<boolean> {
   for (let i = 0; i < 200; i++) {
-    // queue_edit 对不存在的 id 在运行态回 unknown_queue_item、空闲态回 idle_no_run——
-    // 无副作用探活（不向运行中队列写入哨兵消息）。
-    const probe = post({ cmd: "queue_edit", id: "__idle_probe__", text: "__idle_probe__" });
-    if (probe.ok === false && probe.error === "idle_no_run") return true;
+    // 无副作用判闲：edit_user 未知 rowId——运行态 editFamilyBusy 回 busy_run，空闲回
+    // unknown_row / idle_no_session_path（不切支不落盘，不写队列哨兵）。
+    const probe = post({ cmd: "edit_user", rowId: "__idle_probe__", newText: "x" });
+    if (probe.ok === false && probe.error !== "busy_run") return true;
     await sleep(25);
   }
   return false;

@@ -48,6 +48,9 @@ Item {
         function onSendRequested() { root.sendCount++ }
     }
 
+    SignalSpy { id: composeSpy; target: comp; signalName: "compose" }
+    SignalSpy { id: sendNowSpy; target: comp; signalName: "sendNowRequested" }
+
     TestCase {
         name: "EffortPublicSurface"
         when: windowShown
@@ -121,6 +124,87 @@ Item {
             verify(comp.benchToolbar.clip, "极窄档工具条 clip 兜底")
             comp.width = 680
             verify(!comp.benchToolbar.clip, "正常宽不进渲染裁剪通路")
+        }
+    }
+
+    TestCase {
+        name: "KeyboardLanesAndFastTrack"
+        when: windowShown
+
+        function init() {
+            comp.busy = false
+            comp.inputArea.clear()
+            comp.queueHeadId = ""
+            comp.approvalPending = false
+            composeSpy.clear()
+            sendNowSpy.clear()
+            wait(20)
+        }
+
+        function test_keyboard_lanes() {
+            const ed = comp.inputArea.editor
+            comp.busy = true
+            ed.forceActiveFocus()
+            ed.text = "draft-q"
+            wait(30)
+            keyClick(Qt.Key_Return)
+            compare(composeSpy.count, 1)
+            compare(composeSpy.signalArguments[0][2], "queue", "Enter = 排队")
+
+            composeSpy.clear()
+            ed.text = "draft-s"
+            wait(30)
+            keyClick(Qt.Key_Return, Qt.ControlModifier)
+            compare(composeSpy.count, 1)
+            compare(composeSpy.signalArguments[0][2], "steer", "⌘/Ctrl+Enter = 引导")
+
+            composeSpy.clear()
+            ed.text = "draft-i"
+            wait(30)
+            keyClick(Qt.Key_Return, Qt.ControlModifier | Qt.ShiftModifier)
+            compare(composeSpy.count, 1)
+            compare(composeSpy.signalArguments[0][2], "interrupt", "⇧⌘/Ctrl+Shift+Enter = 打断")
+
+            composeSpy.clear()
+            ed.text = "line"
+            wait(30)
+            keyClick(Qt.Key_Return, Qt.ShiftModifier)
+            compare(composeSpy.count, 0, "Shift+Enter 换行不发送")
+            comp.inputArea.clear()
+        }
+
+        function test_suggest_open_ctrl_enter_not_hijacked() {
+            const ed = comp.inputArea.editor
+            const sug = comp.suggestWidget
+            comp.busy = true
+            ed.forceActiveFocus()
+            ed.text = "/"
+            ed.cursorPosition = 1
+            tryVerify(function() { return sug.open })
+            composeSpy.clear()
+            keyClick(Qt.Key_Return, Qt.ControlModifier)
+            compare(composeSpy.count, 1, "suggest 开态 ⌘/Ctrl+Enter 仍发引导")
+            compare(composeSpy.signalArguments[0][2], "steer")
+            ed.clear()
+            sug.close()
+        }
+
+        function test_fast_track_empty_draft_head_and_approval_guard() {
+            const ed = comp.inputArea.editor
+            comp.busy = true
+            comp.inputArea.clear()
+            comp.queueHeadId = "q1"
+            comp.approvalPending = false
+            ed.forceActiveFocus()
+            sendNowSpy.clear()
+            keyClick(Qt.Key_Return)
+            compare(sendNowSpy.count, 1, "空草稿 Enter → fast-track 立即发送队首")
+            compare(sendNowSpy.signalArguments[0][0], "q1")
+
+            comp.approvalPending = true
+            sendNowSpy.clear()
+            keyClick(Qt.Key_Return)
+            compare(sendNowSpy.count, 0, "待决审批时不 fast-track")
         }
     }
 

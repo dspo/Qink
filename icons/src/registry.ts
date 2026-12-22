@@ -164,6 +164,18 @@ export const registry = {
   diff: { box: 20, stroke: ["M5 5.5 L15 5.5 M10 3 L10 8 M5 14.5 L15 14.5"], fill: [] },
 
   // ---- lucide "settings" + tool-kind icons (ISC, 24-box; see README ledger) ----
+  "grip-vertical": {
+    box: 24,
+    stroke: [
+      circlePath(9, 5, 1),
+      circlePath(9, 12, 1),
+      circlePath(9, 19, 1),
+      circlePath(15, 5, 1),
+      circlePath(15, 12, 1),
+      circlePath(15, 19, 1),
+    ],
+    fill: [],
+  },
   gear: {
     box: 24,
     stroke: [

@@ -601,6 +601,9 @@ qt_add_qml_module(Steer
         # ModelPicker 纯逻辑（原 ModelPicker.qml 内嵌 JS 迁入 C++）
         Steer/thinking/ModelPickerLogic.h
         Steer/thinking/ModelPickerLogic.cpp
+        # QueuePanel 纯逻辑（拖拽落点/重排/mock 归一/分隔线/闪光差分）
+        Steer/thinking/QueueReorderLogic.h
+        Steer/thinking/QueueReorderLogic.cpp
         # mock 会话时间线（原 MockAgent.js 迁入 C++）
         Steer/thinking/MockAgent.h
         Steer/thinking/MockAgent.cpp
@@ -2168,6 +2171,24 @@ set_target_properties(model_picker_logic_test PROPERTIES
 )
 add_test(NAME model_picker_logic COMMAND model_picker_logic_test)
 
+# ---- queue_reorder_logic_test：QueuePanel 拖拽/重排/归一/闪光纯逻辑单测 ----
+# 覆盖 resolveDrop 同泳道槽/钳制/no-op、applyReorder 字段保留、snapshotOrder、
+# stepBeforeId、laneBoundaryIndex、freshIdsJson/mergeSeenIdsJson/isFlashing。
+qt_add_executable(queue_reorder_logic_test
+    Steer/thinking/queue_reorder_logic_test.cpp
+    Steer/thinking/QueueReorderLogic.h
+    Steer/thinking/QueueReorderLogic.cpp
+)
+target_include_directories(queue_reorder_logic_test PRIVATE src/backend Steer/thinking)
+target_link_libraries(queue_reorder_logic_test PRIVATE
+    Qt6::Core
+    Qt6::Qml
+)
+set_target_properties(queue_reorder_logic_test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+)
+add_test(NAME queue_reorder_logic COMMAND queue_reorder_logic_test)
+
 # ---- mock_agent_test：MockAgent.js 迁入 C++ 后的语义锁定 ----
 # 覆盖各 mock 场景事件数/类型序列/文本与工具输出哈希、快照 entries 特例与
 # replyTurn 动态应答结构。纯控制台。
@@ -2257,6 +2278,8 @@ qt_add_executable(steer_qml_runner
     Steer/thinking/suggest/SuggestSources.cpp
     Steer/thinking/ModelPickerLogic.h
     Steer/thinking/ModelPickerLogic.cpp
+    Steer/thinking/QueueReorderLogic.h
+    Steer/thinking/QueueReorderLogic.cpp
     Steer/thinking/MockAgent.h
     Steer/thinking/MockAgent.cpp
     src/backend/ThinkingPort.h
@@ -2628,7 +2651,9 @@ add_test(NAME access_fence COMMAND access_fence_test)
 
 # ---- send_modes_e2e：send 三模式端到端（sendWithMode 面，mock SSE 零网络）----
 # （interactive_entry 同款骨架）interactive=1 全链：steer 落 wire 尾块、queue 自然
-# 停止点送达、interrupt aborted 恰一次 + 新 turn 落 wire、queue 快照 items 携 mode。
+# 停止点送达、interrupt aborted 恰一次 + 新 turn 落 wire、queue 快照 items 携 mode；
+# 追加停靠架场景（入队→abort 停靠→再发领取→follow-up 送达→末次快照空）。
+find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_EXECUTABLE)
     add_test(NAME send_modes_e2e
              COMMAND ${Python3_EXECUTABLE}
@@ -3089,6 +3114,8 @@ if(TARGET Qt6::QuickTest)
         Steer/thinking/suggest/SuggestSources.cpp
         Steer/thinking/ModelPickerLogic.h
         Steer/thinking/ModelPickerLogic.cpp
+        Steer/thinking/QueueReorderLogic.h
+        Steer/thinking/QueueReorderLogic.cpp
         Steer/thinking/MockAgent.h
         Steer/thinking/MockAgent.cpp
         src/backend/ThinkingPort.h
@@ -3159,6 +3186,8 @@ if(TARGET Qt6::QuickTest)
         Steer/thinking/suggest/SuggestSources.cpp
         Steer/thinking/ModelPickerLogic.h
         Steer/thinking/ModelPickerLogic.cpp
+        Steer/thinking/QueueReorderLogic.h
+        Steer/thinking/QueueReorderLogic.cpp
         Steer/thinking/MockAgent.h
         Steer/thinking/MockAgent.cpp
         src/backend/ThinkingPort.h

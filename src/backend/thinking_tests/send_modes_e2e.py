@@ -30,6 +30,7 @@ REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.a
 ROOT = os.path.join(REPO, "src", "thinking")
 HARNESS = os.environ.get("HARNESS_BIN") or os.path.join(REPO, "build", "src", "thinking", "harness")
 PROBE = os.path.join(REPO, "src", "backend", "thinking_tests", "send_probe.js")
+PARKED_PROBE = os.path.join(REPO, "src", "backend", "thinking_tests", "parked_probe.js")
 
 # 与 send_probe.js 保持一致的标记常量。
 IDLE_TEXT = "SEND-TURN-ONE: weather?"
@@ -38,6 +39,11 @@ QUEUE_TEXT = "SEND-QUEUE: one more thing."
 INTERRUPT_TEXT = "SEND-INTERRUPT: stop that, do this."
 ANSWER_ONE = "SEND-ANSWER-ONE after the tool batch."
 INTERRUPT_ANSWER = "SEND-INTERRUPT-ANSWER new turn done."
+PARKED_SEED = "PARKED-SEED: start run one."
+PARKED_ITEM = "PARKED-ITEM: survive abort and deliver."
+PARKED_SECOND = "PARKED-SECOND: start run two."
+PARKED_ANSWER_ONE = "PARKED-ANSWER-ONE after run two turn one."
+PARKED_ANSWER_TWO = "PARKED-ANSWER-TWO after parked drain."
 
 FAIL = 0
 def check(cond, name):
@@ -114,6 +120,24 @@ class Handler(BaseHTTPRequestHandler):
             pass
 
 
+class ParkedHandler(Handler):
+    """停靠架 e2e：run1 在 turn-start 即 abort（零请求）；run2 两轮文本响应。"""
+
+    def do_POST(self):
+        try:
+            body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+            self.server.bodies.append(body)
+            n = len(self.server.bodies)
+            if n == 1:
+                self.send_sse(text_sse("msg_p1", PARKED_ANSWER_ONE))
+            elif n == 2:
+                self.send_sse(text_sse("msg_p2", PARKED_ANSWER_TWO))
+            else:
+                self.send_sse(text_sse("msg_pX", "SHOULD-NOT-BE-REQUESTED"))
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+
 def run(args, env, timeout=90):
     return subprocess.run([HARNESS] + args, capture_output=True, text=True, env=env,
                           timeout=timeout, cwd=ROOT)
@@ -159,6 +183,83 @@ def message_prefix_stable(bodies):
 
 def message_text_of(msg):
     return "".join(b.get("text", "") for b in blocks_of(msg) if b.get("type") == "text")
+
+
+def run_parked_scenario():
+    """停靠架 e2e（真实 main()）：入队 → abort 停靠 → 再发领取 → follow-up 送达。"""
+    server = ThreadingHTTPServer(("127.0.0.1", 0), ParkedHandler)
+    server.bodies = []
+    port = server.server_address[1]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    with tempfile.TemporaryDirectory() as tmp:
+        env = dict(os.environ,
+                   ANTHROPIC_BASE_URL=f"http://127.0.0.1:{port}",
+                   ANTHROPIC_API_KEY="test-key",
+                   ANTHROPIC_MODEL="claude-test",
+                   HARNESS_SESSIONS=tmp,
+                   HARNESS_INTERACTIVE="1")
+
+        r = run(["new", "--cwd", "/tmp/proj", "--dir", tmp], env)
+        check(r.returncode == 0, "parked.new_exit")
+        sid = json.loads(r.stdout.strip())["id"]
+        path = os.path.join(tmp, sid + ".jsonl")
+        server.bodies = []
+        t0 = time.monotonic()
+        r = run(["prompt", sid, PARKED_SEED, "--script", PARKED_PROBE, "--dir", tmp], env)
+        elapsed = time.monotonic() - t0
+        check(r.returncode == 0, "parked.prompt_exit")
+        check(elapsed < 10.0, "parked.fast_settle")
+
+        bodies = list(server.bodies)
+        check(len(bodies) == 2, "parked.two_requests")
+        if len(bodies) >= 2:
+            req1 = "".join(b.get("text", "") for m in bodies[0].get("messages", [])
+                           for b in blocks_of(m) if b.get("type") == "text")
+            req2 = "".join(b.get("text", "") for m in bodies[1].get("messages", [])
+                           for b in blocks_of(m) if b.get("type") == "text")
+            check(PARKED_SECOND in req1 and PARKED_ITEM not in req1,
+                  "parked.req1_before_followup_drain")
+            check(PARKED_ITEM in req2, "parked.req2_parked_item_delivered")
+
+        evs = events(r.stdout)
+        types = [e.get("type") for e in evs]
+        check("fatal" not in types, "parked.no_fatal")
+        check(types.count("aborted") == 1, "parked.aborted_once")
+        probe = next((e.get("payload") for e in evs if e.get("type") == "parked_probe"), None)
+        check(probe is not None and probe.get("queued") is True and probe.get("aborted") is True,
+              "parked.probe_enqueued_and_aborted")
+        check(probe is not None and probe.get("secondSendOk") is True
+              and probe.get("closed") is True, "parked.probe_second_and_closed")
+        check(probe is not None and probe.get("run2TurnEnds") == 2, "parked.probe_two_turns")
+
+        has_item = lambda e: any(PARKED_ITEM in str(it.get("text", ""))
+                                 for it in ((e.get("payload") or {}).get("items") or []))
+        queue_idx = [i for i, e in enumerate(evs) if e.get("type") == "queue"]
+        abort_idx = next((i for i, e in enumerate(evs) if e.get("type") == "aborted"), -1)
+        parked_snaps = [i for i in queue_idx if i > abort_idx and has_item(evs[i])]
+        check(abort_idx >= 0 and len(parked_snaps) >= 2,
+              "parked.queue_parked_and_claimed_snapshots")
+        if parked_snaps:
+            first_parked = parked_snaps[0]
+            claim_idx = next((i for i in parked_snaps if i > first_parked
+                              and any(e.get("type") == "agent_start" for e in evs[first_parked:i])), -1)
+            check(claim_idx >= 0, "parked.claim_snapshot_after_agent_start")
+        if queue_idx:
+            check(((evs[queue_idx[-1]].get("payload") or {}).get("items") or []) == [],
+                  "parked.final_snapshot_empty")
+        max_count = max((sum(1 for it in ((evs[i].get("payload") or {}).get("items") or [])
+                             if PARKED_ITEM in str(it.get("text", ""))) for i in queue_idx), default=0)
+        check(max_count == 1, "parked.no_duplicate_ownership")
+
+        records = session_records(path)
+        messages = [e for e in records if e.get("type") == "message"]
+        texts = [message_text_of(m.get("message") or {}) for m in messages]
+        roles = [(m.get("message") or {}).get("role") for m in messages]
+        check(any(PARKED_ITEM in t for t in texts), "parked.persisted_parked_item")
+        check(not any(e.get("type") == "fatal" for e in records), "parked.persisted_no_fatal")
+        check(bool(roles) and roles[-1] == "assistant" and PARKED_ANSWER_TWO in texts[-1],
+              "parked.answer_two_last")
 
 
 def main():
@@ -266,6 +367,8 @@ def main():
                   "send.queue_before_interrupt")
         check(roles[-1] == "assistant" and INTERRUPT_ANSWER in texts[-1],
               "send.interrupt_answer_is_last")
+
+    run_parked_scenario()
 
     print()
     if FAIL:

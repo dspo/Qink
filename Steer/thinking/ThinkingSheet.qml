@@ -51,13 +51,16 @@ Item {
     // 验收面：Composer 句柄（截图驱动模型弹层/访问模式等目视路径用）
     readonly property alias composerItem: composer
 
-    // ---- queue/steer 面板（P3-H，UI 篇 §4）----
-    // 待发消息快照（[{id, lane, text}]）：real 模式随 ThinkingLink.queueReady 整表
-    // 替换（dispatch 入队/改写/摘除与 agent drain 后业务侧主动推）；busy 落定即
-    // 队列消亡（每 run 一个 PendingMessageQueue）→ 面板收拢清空。mock 模式本地
-    // 镜像（routeSend 入队、面板编辑/删除直改），bench 可直接注入驱动截图。
+    // ---- 暂存（待发）队列（pi-app StagingRows；停靠架 §5.1）----
+    // 快照 [{id, lane, text, mode, quotes}]：real 随 ThinkingLink.queueReady 整表
+    // 替换（运行态活动队列 / 空闲停靠架 parkedQueue：停止/打断/doom/fatal 停靠保留，
+    // 下一 run 开头领取；自然停止为空）；mock 本地镜像（routeSend 入队、操作直改）。
     property var queueItems: []
     property int _mockQueueSeq: 0
+    // 待决审批镜像（fast-track Enter 守卫）：control_request(kind=permission) 计数 +1，
+    // control_resolved 计数 -1，run 落定事件归零（mock 无审批事件恒 false）。
+    property int _pendingApprovalCount: 0
+    property bool approvalPending: false
     // real 模式才挂 ThinkingLink（bench 短路：标识符不求值，ThinkingPort 同款惯例）
     readonly property var _queueLink: ThinkingPort.mockMode ? null : ThinkingLink
 
@@ -86,91 +89,112 @@ Item {
     // mock 模式入队后本地镜像一份（real 由业务 dispatch 推 queue 快照回流）。
     function routeSend(text, quotes, mode) {
         const m = mode === undefined || mode === null || mode === "" ? "queue" : String(mode)
+        const quoteList = quotes !== null && quotes !== undefined ? quotes : []
         if (root.busy) {
             const link = root._queueLink
-            if (link !== null && typeof link.sendWithMode === "function") {
-                link.sendWithMode(text, m, quotes !== null && quotes !== undefined ? quotes : [])
-            } else if (m === "steer") {
+            if (link !== null && typeof link.sendWithMode === "function")
+                link.sendWithMode(text, m, quoteList)
+            else if (m === "steer")
                 ThinkingPort.steer(text)
-            } else if (m === "interrupt") {
+            else if (m === "interrupt") {
                 ThinkingPort.abort("interrupt")
-                ThinkingPort.sendUser(text, quotes)
-            } else {
+                ThinkingPort.sendUser(text, quoteList)
+            } else
                 ThinkingPort.followUp(text)
-            }
             if (ThinkingPort.mockMode && m !== "interrupt") {
                 root._mockQueueSeq++
-                root.queueItems = root.queueItems.concat([{
+                const next = root.queueItems.concat([{
                     id: "mq" + root._mockQueueSeq,
                     lane: m === "steer" ? "steering" : "follow_up",
-                    text: text,
-                    mode: m
+                    text: text, mode: m, quotes: quoteList
                 }])
+                root.queueItems = QueueReorderLogic.snapshotOrder(next)
             }
         } else {
-            ThinkingPort.sendUser(text, quotes)
+            ThinkingPort.sendUser(text, quoteList)
         }
     }
 
-    // queue 面板编辑/删除回流：real → ThinkingLink queue_edit/queue_remove 命令
-    //（业务改队列后推最新快照）；mock → 直改本地镜像（整表替换，同一渲染面；
-    // mode 字段随行保留——编辑不改发送模式，mode 是 C2 契约面真源）。
-    function queueEdit(id, text) {
-        if (ThinkingPort.mockMode) {
-            const next = []
-            for (let i = 0; i < root.queueItems.length; i++) {
-                const it = root.queueItems[i]
-                next.push(String(it.id) === String(id)
-                    ? { id: it.id, lane: it.lane, text: text, mode: it.mode }
-                    : it)
-            }
-            root.queueItems = next
-            return
-        }
-        ThinkingLink.queueEdit(id, text)
+    function _queueItem(id) {
+        for (let i = 0; i < root.queueItems.length; i++)
+            if (String(root.queueItems[i].id) === String(id)) return root.queueItems[i]
+        return null
+    }
+
+    // 编辑移回 composer：摘条目 → 追加草稿 → 批注 chips 回填 → 聚焦输入框（pi-app 同款）
+    function takeQueueEntry(id) {
+        const item = root._queueItem(id)
+        if (item === null) return
+        root.queueRemove(id)
+        composer.appendDraft(String(item.text || ""))
+        const qs = item.quotes !== undefined && item.quotes !== null ? item.quotes : []
+        composer.restoreQuotes(qs)
+        composer.focusInput()
     }
 
     function queueRemove(id) {
         if (ThinkingPort.mockMode) {
-            const next = []
-            for (let i = 0; i < root.queueItems.length; i++) {
-                if (String(root.queueItems[i].id) !== String(id))
-                    next.push(root.queueItems[i])
-            }
-            root.queueItems = next
-            return
-        }
-        ThinkingLink.queueRemove(id)
-    }
-
-    // queue 行内换模式回流（QueuePanel modeChangeRequested）：real → C2 运维面
-    // queueSetMode（未落地时 no-op，面板徽标回退快照真源）；mock → 直改本地镜像
-    //（mode 与 lane 同步翻转，同一渲染面）。档位仅 steer|queue（业务
-    // queue_set_mode 契约面）；「打断」只属 Composer 发送模式（routeSend 的
-    // sendWithMode 三档），不在队列改写档位内（评审 M-4）。
-    function queueSetMode(id, mode) {
-        const m = mode === "steer" || mode === "queue" ? mode : "queue"
-        if (ThinkingPort.mockMode) {
-            const next = []
-            for (let i = 0; i < root.queueItems.length; i++) {
-                const it = root.queueItems[i]
-                if (String(it.id) === String(id)) {
-                    next.push({
-                        id: it.id,
-                        lane: m === "steer" ? "steering" : it.lane,
-                        text: it.text,
-                        mode: m
-                    })
-                } else {
-                    next.push(it)
-                }
-            }
-            root.queueItems = next
+            root.queueItems = root.queueItems.filter(function(it) {
+                return String(it.id) !== String(id)
+            })
             return
         }
         const link = root._queueLink
-        if (link !== null && typeof link.queueSetMode === "function")
-            link.queueSetMode(id, m)
+        if (link !== null && typeof link.queueRemove === "function") link.queueRemove(id)
+    }
+
+    function queueSetMode(id, mode) {
+        const m = mode === "steer" || mode === "queue" ? mode : "queue"
+        if (ThinkingPort.mockMode) {
+            root.queueItems = root._mockSetMode(id, m)
+            return
+        }
+        const link = root._queueLink
+        if (link !== null && typeof link.queueSetMode === "function") link.queueSetMode(id, m)
+    }
+
+    // mock 镜像：翻转 lane（steer→steering / queue→follow_up）、保留 quotes、迁入目标泳道尾
+    function _mockSetMode(id, mode) {
+        const old = root._queueItem(id)
+        if (old === null) return root.queueItems
+        const rest = root.queueItems.filter(function(it) { return String(it.id) !== String(id) })
+        rest.push({ id: old.id, lane: mode === "steer" ? "steering" : "follow_up",
+            text: old.text, mode: mode, quotes: old.quotes !== undefined ? old.quotes : [] })
+        return QueueReorderLogic.snapshotOrder(rest)
+    }
+
+    function queueReorder(id, beforeId) {
+        if (ThinkingPort.mockMode) {
+            root.queueItems = QueueReorderLogic.applyReorder(root.queueItems, id, beforeId)
+            return
+        }
+        const link = root._queueLink
+        if (link !== null && typeof link.queueReorder === "function") link.queueReorder(id, beforeId)
+    }
+
+    function queueClear() {
+        if (ThinkingPort.mockMode) {
+            root.queueItems = []
+            return
+        }
+        const link = root._queueLink
+        if (link !== null && typeof link.queueClear === "function") link.queueClear()
+    }
+
+    function queueSendNow(id) {
+        const item = root._queueItem(id)
+        if (item === null) return
+        if (!ThinkingPort.mockMode) {
+            root._sendNowReal(id)
+            return
+        }
+        root.queueRemove(id)
+        root.routeSend(String(item.text || ""), item.quotes, root.busy ? "interrupt" : "queue")
+    }
+
+    function _sendNowReal(id) {
+        const link = root._queueLink
+        if (link !== null && typeof link.queueSendNow === "function") link.queueSendNow(id)
     }
 
     // 显式启动：open 会话 + 登记终止兜底钩。sessionId 约定：sheetId
@@ -183,9 +207,13 @@ Item {
         root.contextModel = ""
         root.goUsageJson = ""
         root.goUsageError = ""
+        root._pendingApprovalCount = 0
+        root.approvalPending = false
         ThinkingPort.open(sid !== "" ? sid : null, workspaceRoot)
-        if (!ThinkingPort.mockMode)
+        if (!ThinkingPort.mockMode) {
             ThinkingLink.notifyShown(root.shown)
+            ThinkingLink.requestQueue()
+        }
         // 终止契约（graceful）兜底钩：宽限到点宿主直接调用——真强释
         //（forceClose 运维面，镜像 PiSessionSheet/TerminalSheet 的 forceHook：
         // Spawn 台账统一 kill，不等 graceful 落定）
@@ -217,6 +245,16 @@ Item {
         }
     }
 
+    function captureApproval(type, ev) {
+        if (type === "control_request" && ev.kind === "permission")
+            root._pendingApprovalCount++
+        else if (type === "control_resolved")
+            root._pendingApprovalCount = Math.max(0, root._pendingApprovalCount - 1)
+        else if (type === "agent_end" || type === "aborted" || type === "fatal" || type === "error")
+            root._pendingApprovalCount = 0
+        root.approvalPending = root._pendingApprovalCount > 0
+    }
+
     // 后台收尾 unread 徽标：shown 面经 ThinkingLink 运维面注入（real 模式）。
     onShownChanged: {
         if (!ThinkingPort.mockMode)
@@ -246,6 +284,7 @@ Item {
             ev.type = type
             transcript.reduce(ev)
             root.captureUsage(type, ev)
+            root.captureApproval(type, ev)
             if (type === "user" && root.shellReporting && !root._titleSet && ev.text) {
                 root._titleSet = true
                 if (root.handle) root.handle.title = String(ev.text).slice(0, 40)
@@ -262,10 +301,8 @@ Item {
         function onStateChanged(busy, unread, failed) {
             root.busy = busy
             root.failed = failed
-            // P3-H：busy 落定 = 本 run 队列消亡（每 run 一个队列）→ 面板收拢清空
-            //（real 的 agent_end 空快照照推，这里兜 abort/落定双路径；mock 同步收敛）
-            if (!busy)
-                root.queueItems = []
+            // 停止/打断：队列不再随 busy=false 清空（run 落定快照为停靠架保留，面板显示
+            //「已暂停」徽标）；快照由后端 queue 事件驱动（停靠/领取/drain）。
             if (root.handle && root.shellReporting) {
                 root.handle.busy = busy
                 root.handle.failed = failed
@@ -342,7 +379,7 @@ Item {
         annotationController: selector
         // I-402：queue 面板浮在转录下缘（锚 composer.top，向上生长）——面板
         // 可见时抬转录底部补偿，末行不被面板盖住
-        bottomInset: queueStrip.visible ? queueStrip.height + 12 : 0
+        bottomInset: queueStrip.visible ? queueStrip.height + Theme.space3 + 12 : 0
         onQuoteRequested: (info) => {
             root.addQuote(info)
             selector.clearSelection()
@@ -361,20 +398,26 @@ Item {
         }
     }
 
-    // queue/steer 面板：运行态待发消息（有内容才占位，置于 composer 上缘）
+    // 暂存面板：运行态/停靠态待发消息（有内容才占位，堆放在 composer 正上方）
     QueuePanel {
         id: queueStrip
         anchors {
             left: parent.left
             right: parent.right
             bottom: composer.top
-            margins: Theme.space6
+            leftMargin: Theme.space6
+            rightMargin: Theme.space6
+            bottomMargin: Theme.space3
         }
         visible: root.queueItems.length > 0
         items: root.queueItems
-        onEditRequested: (id, text) => root.queueEdit(id, text)
+        paused: !root.busy && root.queueItems.length > 0
+        onEditRequested: (id) => root.takeQueueEntry(id)
         onRemoveRequested: (id) => root.queueRemove(id)
         onModeChangeRequested: (id, mode) => root.queueSetMode(id, mode)
+        onReorderRequested: (id, beforeId) => root.queueReorder(id, beforeId)
+        onSendNowRequested: (id) => root.queueSendNow(id)
+        onClearRequested: () => root.queueClear()
     }
 
     // 选区控制器（P2 注释链路）：坐标根 = 转录视图（菜单贴选区包围盒）
@@ -404,6 +447,8 @@ Item {
             margins: Theme.space6
         }
         busy: root.busy
+        approvalPending: root.approvalPending
+        queueHeadId: root.queueItems.length > 0 ? String(root.queueItems[0].id) : ""
         hasContextUsage: root.hasContextUsage
         contextUsed: root.contextUsed
         contextWindowTokens: root.contextWindowTokens
@@ -411,6 +456,8 @@ Item {
         goUsageJson: root.goUsageJson
         goUsageError: root.goUsageError
         onCompose: (text, quotes, sendMode) => root.routeSend(text, quotes, sendMode)
+        onStopRequested: ThinkingPort.abort("user")
+        onSendNowRequested: (id) => root.queueSendNow(id)
     }
 
     // 活态条：busy 时在 composer 上缘给细进度线（Doherty 400ms 反馈）

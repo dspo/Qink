@@ -56,6 +56,9 @@ Item {
         opLink: mockPort
     }
 
+    SignalSpy { id: composeSpy; target: comp; signalName: "compose" }
+    SignalSpy { id: stopSpy; target: comp; signalName: "stopRequested" }
+
     // ---- 探针与判据（根作用域拿不到 TestCase 方法：断言件以 tc 传入）----
     // Popup 非 Item：parent 为触发钮，x/y 相对它——按触发钮场景坐标合成窗口系矩形
     function popupSceneRect(p) {
@@ -92,7 +95,7 @@ Item {
         c.closeUsageBubble()
         c.benchAccessMenu.close()
         c.benchEffortMenu.close()
-        c.benchSendModeMenu.close()
+        c.benchLaneMenu.close()
     }
     function clickItem(tc, it) {
         tc.mouseClick(it, it.width / 2, it.height / 2)
@@ -125,12 +128,13 @@ Item {
         tc.verify(pr.y >= 0, "不出窗顶：" + pr.y)
         tc.verify(pr.x >= 0 && pr.x + pr.width <= win.width, "横向不出窗")
     }
-    function assertMenuAbove(tc, openMenu, menu, btnName) {
+    function assertMenuAbove(tc, openMenu, menu, btnName, alignRight) {
         openMenu()
         tc.tryVerify(function() { return menu.visible }, 500)
         const btn = tc.findChild(comp, btnName)
         assertAboveTrigger(tc, menu, btn, root)
-        near(tc, popupSceneRect(menu).x, sceneRect(btn).x, "左缘对齐触发钮")
+        const wantX = alignRight ? sceneRect(btn).x + btn.width - menu.width : sceneRect(btn).x
+        near(tc, popupSceneRect(menu).x, wantX, alignRight ? "右缘对齐触发钮" : "左缘对齐触发钮")
     }
     // 隐宽量尺的对照量具（与 ModelPicker 同样本、同字体档）
     TextMetrics {
@@ -148,12 +152,21 @@ Item {
             text: "probe"
         }
     }
-    function probeItemLabel() {
-        const kids = probeItem.contentItem.children
-        for (let i = 0; i < kids.length; i++)
-            if (kids[i].text === "probe")
-                return kids[i]
+    function findTextIn(item, text) {
+        for (let i = 0; i < item.children.length; i++) {
+            const c = item.children[i]
+            if (c.text === text) return c
+            if (c.children && c.children.length > 0) {
+                const deep = findTextIn(c, text)
+                if (deep !== null) return deep
+            }
+        }
         return null
+    }
+    function probeItemLabel() {
+        // StyledMenuItem 内容件改为 Item（labelRow + 右对齐 shortcutText 尾标）：
+        // 递归找 label Text（text === "probe"）。
+        return findTextIn(probeItem.contentItem, "probe")
     }
     function assertRowContained(tc, row) {
         const picker = tc.findChild(comp, "modelPicker")
@@ -201,6 +214,7 @@ Item {
         function cleanup() {
             closeAll(comp)
             comp.busy = false
+            comp.inputArea.clear()
             comp.width = 680
         }
 
@@ -208,11 +222,11 @@ Item {
             assertMenuAbove(this, comp.toggleAccessMenu, comp.benchAccessMenu, "accessModeButton")
             assertMenuAbove(this, comp.toggleEffortMenu, comp.benchEffortMenu, "effortButton")
             near(this, comp.benchAccessMenu.background.width, comp.benchAccessMenu.width, "菜单底板铺满")
-            // 发送模式收拢单钮仅 busy + 窄宽可见
+            // 发送道菜单仅 busy+草稿（split caret 触发）可见/可开，右缘对齐、上翻
             comp.busy = true
-            comp.width = 560
+            comp.inputArea.text = "草稿"
             wait(50)
-            assertMenuAbove(this, comp.toggleSendModeMenu, comp.benchSendModeMenu, "sendModeMenuButton")
+            assertMenuAbove(this, comp.toggleLaneMenu, comp.benchLaneMenu, "sendSplitCaret", true)
         }
 
         function test_trigger_click_toggles_menu() {
@@ -494,7 +508,13 @@ Item {
         name: "ToolbarLayout"
 
         function cleanup() {
+            closeAll(comp)
             comp.busy = false
+            comp.inputArea.clear()
+            comp.approvalPending = false
+            comp.queueHeadId = ""
+            composeSpy.clear()
+            stopSpy.clear()
         }
 
         // 用户裁决：工具条左侧只留访问模式；右侧依次 上下文 / 推理力度 / 模型 / 发送
@@ -509,21 +529,71 @@ Item {
             verify(xs[1] < xs[2] && xs[2] < xs[3] && xs[3] < xs[4], "右簇次序：上下文 / 推理力度 / 模型 / 发送")
         }
 
-        // busy 态：发送模式组（窄宽收拢单钮时即单钮）紧随上下文，常驻项相对次序不变
-        function test_trailing_cluster_order_when_busy() {
+        // busy 态三态：空草稿=停止钮；有草稿=56×32 split（主体排队 + caret）；右簇次序不变
+        function test_busy_split_and_stop_states() {
             comp.busy = true
+            comp.inputArea.clear()
             wait(50)
-            const group = findChild(comp, "sendModeGroup")
-            const menuBtn = findChild(comp, "sendModeMenuButton")
-            verify(group !== null && menuBtn !== null, "发送模式组 / 收拢单钮可达")
-            verify(group.visible !== menuBtn.visible, "全组与收拢单钮二选一")
-            const modeX = group.visible ? sceneRect(group).x : sceneRect(menuBtn).x
+            const stop = findChild(comp, "stopButton")
+            const split = findChild(comp, "sendSplitButton")
+            const idleSend = findChild(comp, "sendButton")
+            verify(stop !== null && stop.visible, "busy 无草稿 → 停止钮可见")
+            verify(split !== null && !split.visible, "busy 无草稿 → split 收起")
+            verify(!idleSend.visible, "空闲发送钮隐藏")
+            verify(findChild(comp, "sendSplitMain") !== null)
+            verify(findChild(comp, "sendSplitCaret") !== null)
+
+            comp.inputArea.text = "草稿"
+            wait(50)
+            verify(split.visible, "busy+草稿 → split 可见")
+            verify(!stop.visible, "有草稿不再显示停止钮")
+            near(this, split.width, 56, "split 槽宽 56（32+24）")
             const usageX = sceneRect(findChild(comp, "contextUsageButton")).x
             const effortX = sceneRect(findChild(comp, "effortButton")).x
             const modelX = sceneRect(findChild(comp, "modelPickerButton")).x
-            const sendX = sceneRect(findChild(comp, "sendButton")).x
-            verify(usageX < modeX && modeX < effortX && effortX < modelX && modelX < sendX,
-                "busy 态右簇：上下文 / 发送模式 / 推理力度 / 模型 / 发送")
+            const sendX = sceneRect(split).x
+            verify(usageX < effortX && effortX < modelX && modelX < sendX,
+                "busy 态右簇：上下文 / 推理力度 / 模型 / 发送区")
+        }
+
+        function test_split_click_and_lane_menu_actions() {
+            comp.busy = true
+            comp.inputArea.text = "消息一"
+            wait(50)
+            composeSpy.clear()
+            mouseClick(findChild(comp, "sendSplitMain"), 16, 16)
+            compare(composeSpy.count, 1, "split 主体 = 排队发送")
+            compare(composeSpy.signalArguments[0][0], "消息一")
+            compare(composeSpy.signalArguments[0][2], "queue")
+            compare(comp.inputArea.text, "", "发送清框")
+
+            comp.inputArea.text = "消息二"
+            wait(50)
+            composeSpy.clear()
+            comp.benchLaneMenu.itemAt(1).trigger()
+            compare(composeSpy.count, 1)
+            compare(composeSpy.signalArguments[0][2], "steer", "菜单第二项 = 引导")
+
+            comp.inputArea.text = "消息三"
+            wait(50)
+            composeSpy.clear()
+            comp.benchLaneMenu.itemAt(2).trigger()
+            compare(composeSpy.count, 1)
+            compare(composeSpy.signalArguments[0][2], "interrupt", "菜单第三项 = 打断")
+
+            const keys = comp.benchLaneMenu
+            verify(keys.itemAt(0).shortcutText !== "", "菜单项带快捷键尾标")
+            verify(keys.itemAt(1).shortcutText !== "")
+            verify(keys.itemAt(2).shortcutText !== "")
+        }
+
+        function test_stop_button_emits_stop_requested() {
+            comp.busy = true
+            comp.inputArea.clear()
+            wait(50)
+            stopSpy.clear()
+            mouseClick(findChild(comp, "stopButton"), 16, 16)
+            compare(stopSpy.count, 1, "停止钮 → stopRequested")
         }
     }
 

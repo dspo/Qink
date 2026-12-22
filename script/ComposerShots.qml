@@ -10,9 +10,9 @@ import Steer
 // config: { "shot": "落盘路径", "light": true|false,
 //           "text": "输入框种子文本", "focus": true|false,
 //           "accessMenu": true|false,
-//           "accessMode": "full"|"sandbox", "sendMode": "interrupt"|"steer"|"queue",
+//           "accessMode": "full"|"sandbox",
 //           "effort": "off|low|medium|high|max", "effortMenu": true|false,
-//           "busy": true|false, "queue": ["待发1", "待发2"], "queueExpanded": true|false,
+//           "busy": true|false, "queue": ["暂存1", "暂存2"],
 //           "models": [{provider, id, name, ...}]（种子落 pi 源，验工具条模型钮态），
 //           "quote": {text, anchors, ...},
 //           "width": 窗宽（缺省 880）, "height": 窗高（缺省 820） }
@@ -39,10 +39,8 @@ ApplicationWindow {
     // 推理力度选择器（fix6）：档位注入选 + 菜单开态帧
     readonly property string effortCfg: cfg ? (cfg.effort || "") : ""
     readonly property bool effortMenuMode: cfg ? cfg.effortMenu === true : false
-    readonly property string sendModeCfg: cfg ? (cfg.sendMode || "") : ""
     readonly property bool busyMode: cfg ? cfg.busy === true : false
     readonly property var queueSeed: cfg && cfg.queue ? cfg.queue : []
-    readonly property bool queueExpandedMode: cfg ? cfg.queueExpanded === true : false
     readonly property var modelsSeed: cfg && cfg.models ? cfg.models : []
     // 批注 chip 注入（走 Composer.addQuote 托管通路，与生产「引用并批注」同路径）
     readonly property var quoteSeed: cfg && cfg.quote ? cfg.quote : null
@@ -123,21 +121,18 @@ ApplicationWindow {
                 c.inputArea.text = root.seedText
             if (root.quoteSeed !== null)
                 c.addQuote(root.quoteSeed)
-            if (root.sendModeCfg !== "")
-                c.sendMode = root.sendModeCfg
             if (root.busyMode)
                 // qmllint disable missing-property
                 s.busy = true
             if (root.queueSeed.length > 0) {
                 const items = []
-                const modes = ["interrupt", "steer", "queue"]
+                const modes = ["steer", "queue"]
                 for (let i = 0; i < root.queueSeed.length; i++)
                     items.push({ id: "mq" + (i + 1), lane: i === 0 ? "steering" : "follow_up",
-                                 text: root.queueSeed[i], mode: modes[i % 3] })
+                                 text: root.queueSeed[i], mode: modes[i % 2],
+                                 quotes: i === 0 ? [{ text: "引用片段", comment: "批注" }] : [] })
                 // qmllint disable missing-property
                 s.queueItems = items
-                // qmllint disable missing-property
-                s.queuePanel.expanded = root.queueExpandedMode
             }
             if (root.focusMode)
                 c.inputArea.forceActiveFocus()

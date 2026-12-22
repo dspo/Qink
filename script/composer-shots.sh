@@ -82,8 +82,8 @@ run composer-model.png ',"models":[{"provider":"zhipu","providerName":"智谱 GL
 run composer-access-full.png ',"accessMode":"full"'
 # 3b) 沙箱访问对照（触发钮 brand 着色）
 run composer-access-sandbox.png ''
-# 4) 队列三模式：busy 态发送模式选择器 + 队列行三模式徽标（红/琥珀/蓝）
-run composer-queue-modes.png ',"busy":true,"sendMode":"steer","queue":["打断徽标红：立即中止当前轮","引导徽标琥珀：工具批间注入","排队徽标蓝：本轮结束后执行"],"queueExpanded":true'
+# 4) 暂存面板 + busy split 发送钮（草稿态）：逐行堆放 + 批注摘要 + 引导切换
+run composer-queue-modes.png ',"busy":true,"text":"待发草稿","queue":["引导：工具批间注入","排队：本轮结束后执行"]'
 # 5) 无焦点描边对照：失焦态（与 1 同边界同底色）
 run composer-unfocused.png ',"text":"对照：失焦态边框与聚焦态一致，无描边"'
 # 6) 浅色对照

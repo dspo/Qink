@@ -1,10 +1,7 @@
-// QueuePanel 行内模式菜单档位用例（评审 M-4 回归）：菜单只留业务
-// queue_set_mode 接受的两档（引导/排队）——「打断」是 Composer 发送模式
-//（sendWithMode），不是队列改写档位，业务会以 invalid_mode 拒绝并回退。
-// 断言面：菜单条目数 = 2、无「打断」文案、条目触发只发 steer|queue。
-// 另含展开态行内编辑三键面（评审缺口）：beginEdit → editField 的
-// Enter 提交 / Esc 取消 / Shift+Enter 换行（Wave3H 只测 sheet.queueEdit
-// 数据面，键盘面在此钉住）。
+// QueuePanel（pi-app StagingRows 同款）qmltest：
+//   行尾动作（引导切换/编辑/立即发送/移除/清空）信号面、暂停徽标、批注摘要、
+//   泳道分隔线、拖拽重排（同泳道、钳制、松手 commit 视觉/快照回流复位/400ms 超时、
+//   A1 拖拽中快照回流 cancelDrag 无信号）、单条抓柄禁用。
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtTest
@@ -13,233 +10,261 @@ import Steer
 Item {
     id: root
 
-    width: 480
-    height: 360
+    width: 520
+    height: 480
 
     QueuePanel {
         id: panel
-        width: 400
-        expanded: true
+        x: 0
+        y: 0
+        width: 480
+        paused: true
         items: [
-            { id: "q1", lane: "steering", text: "先跑 lint", mode: "steer" },
-            { id: "q2", lane: "follow_up", text: "补充用例", mode: "queue" }
+            { id: "q1", lane: "steering", text: "先跑 lint", mode: "steer",
+              quotes: [{ text: "引用段", comment: "批注一" }] },
+            { id: "q2", lane: "follow_up", text: "补充用例", mode: "queue", quotes: [] },
+            { id: "q3", lane: "follow_up", text: "再补一条", mode: "queue", quotes: [] }
         ]
     }
 
-    SignalSpy {
-        id: modeSpy
-        target: panel
-        signalName: "modeChangeRequested"
-    }
+    SignalSpy { id: modeSpy; target: panel; signalName: "modeChangeRequested" }
+    SignalSpy { id: editSpy; target: panel; signalName: "editRequested" }
+    SignalSpy { id: removeSpy; target: panel; signalName: "removeRequested" }
+    SignalSpy { id: reorderSpy; target: panel; signalName: "reorderRequested" }
+    SignalSpy { id: sendNowSpy; target: panel; signalName: "sendNowRequested" }
+    SignalSpy { id: clearSpy; target: panel; signalName: "clearRequested" }
 
-    SignalSpy {
-        id: editSpy
-        target: panel
-        signalName: "editRequested"
+    // 拖拽坐标辅助：rowsColumn 局部 y → 场景 y（updateDrag 走 mapFromItem 反查）
+    // Quick Test 的 findChild 是 TestCase 方法：经 tc 传入（root Item 无此方法）。
+    function sceneYForRowOffset(tc, yInRows) {
+        const rows = tc.findChild(panel, "queueRowsColumn")
+        tc.verify(rows !== null)
+        return rows.mapToItem(null, 0, yInRows).y
     }
 
     TestCase {
-        name: "QueueModeMenu"
+        name: "QueuePanelFace"
+        when: windowShown
 
-        function test_menu_offers_only_steer_and_queue() {
-            const menu = findChild(panel, "queueModeMenu")
-            verify(menu !== null, "模式菜单在位")
-            // 仅两档：引导 / 排队
-            compare(menu.count, 2)
-            const texts = []
-            for (let i = 0; i < menu.count; i++)
-                texts.push(menu.itemAt(i).text)
-            verify(texts[0].indexOf("引导") >= 0, "第一档 = 引导")
-            verify(texts[1].indexOf("排队") >= 0, "第二档 = 排队")
-            for (let j = 0; j < texts.length; j++)
-                verify(texts[j].indexOf("打断") < 0, "无「打断」死选项")
+        function init() {
+            panel.items = [
+                { id: "q1", lane: "steering", text: "先跑 lint", mode: "steer",
+                  quotes: [{ text: "引用段", comment: "批注一" }] },
+                { id: "q2", lane: "follow_up", text: "补充用例", mode: "queue", quotes: [] },
+                { id: "q3", lane: "follow_up", text: "再补一条", mode: "queue", quotes: [] }
+            ]
+            panel.paused = true
+            panel.flashIdsJson = "[]"
+            panel.cancelDrag()
+            modeSpy.clear()
+            editSpy.clear()
+            removeSpy.clear()
+            reorderSpy.clear()
+            sendNowSpy.clear()
+            clearSpy.clear()
+            wait(20)
         }
 
-        function test_row_triggers_emit_valid_modes_only() {
-            const menu = findChild(panel, "queueModeMenu")
-            verify(menu !== null)
-            // 徽标点击开菜单并带上行身份（rowId/rowMode 随开随带）
-            const badge = findChild(panel, "queueModeBadge_0")
-            verify(badge !== null)
-            mouseClick(badge, 5, 5)
-            tryVerify(function() { return menu.opened })
-            compare(menu.rowId, "q1")
-            compare(menu.rowMode, "steer")
-            // 当前档位对钩：第一行是 steer → 第一条 checked
-            verify(menu.itemAt(0).checked, "当前档位条目带对钩")
-            // 触发两档：modeChangeRequested 只发 steer|queue
+        function test_paused_first_snapshot_registers_without_flash() {
+            panel.paused = true
+            panel.items = [{ id: "p1", lane: "follow_up", text: "暂停态条目", mode: "queue", quotes: [] }]
+            wait(30)
+            compare(panel.flashIdsJson, "[]", "暂停态首帧只登记不闪光")
+            panel.paused = false
+            panel.items = [
+                { id: "p1", lane: "follow_up", text: "暂停态条目", mode: "queue", quotes: [] },
+                { id: "p2", lane: "follow_up", text: "新入列条目", mode: "queue", quotes: [] }
+            ]
+            wait(20)
+            verify(QueueReorderLogic.isFlashing(panel.flashIdsJson, "p2"), "运行态新入列闪光")
+        }
+
+        function test_clear_and_row_actions_tab_and_keys() {
+            const clear = findChild(panel, "queueClearButton")
+            verify(clear.activeFocusOnTab, "清空可 Tab 聚焦")
+            clear.forceActiveFocus()
+            tryVerify(function() { return clear.activeFocus })
+            clearSpy.clear()
+            keyClick(Qt.Key_Return)
+            compare(clearSpy.count, 1, "清空 Enter 触发")
+
+            const toggle = findChild(panel, "queueSteerToggle_0")
+            verify(toggle.activeFocusOnTab, "引导开关可 Tab 聚焦")
+            toggle.forceActiveFocus()
+            tryVerify(function() { return toggle.activeFocus })
             modeSpy.clear()
-            menu.itemAt(0).triggered()
+            keyClick(Qt.Key_Space)
+            compare(modeSpy.count, 1, "引导开关 Space 触发")
+
+            const edit = findChild(panel, "queueEditBtn")
+            verify(edit.activeFocusOnTab, "编辑可 Tab 聚焦")
+            const zap = findChild(panel, "queueSendNowBtn_1")
+            verify(zap.activeFocusOnTab, "立即发送可 Tab 聚焦")
+            const del = findChild(panel, "queueDeleteBtn")
+            verify(del.activeFocusOnTab, "移除可 Tab 聚焦")
+        }
+
+        function test_header_badge_and_lane_separator() {
+            const badge = findChild(panel, "queuePausedBadge")
+            verify(badge !== null && badge.visible, "已暂停徽标可见（!busy && items 非空）")
+            panel.paused = false
+            compare(badge.visible, false, "paused=false 徽标收起")
+            const sep = findChild(panel, "queueLaneSeparator")
+            verify(sep !== null && sep.visible, "双泳道非空 → 分隔线可见")
+            verify(sep.height <= 2, "分隔线落在 2px 行距内，不占步长")
+            compare(panel.rowStride, 34, "行步长仍 32+2")
+        }
+
+        function test_quotes_summary_and_rows() {
+            const q0 = findChild(panel, "queueQuotes_0")
+            verify(q0 !== null && q0.visible, "冻结批注摘要可见")
+            verify(q0.text.indexOf("引用段") >= 0 && q0.text.indexOf("批注一") >= 0)
+            const q1 = findChild(panel, "queueQuotes_1")
+            verify(q1 !== null && !q1.visible, "无批注不显示摘要")
+            verify(findChild(panel, "queueRow_0") !== null)
+            verify(findChild(panel, "queueRow_2") !== null)
+        }
+
+        function test_mode_toggle_emits_only_steer_queue() {
+            const t0 = findChild(panel, "queueSteerToggle_0")
+            verify(t0 !== null)
+            mouseClick(t0, 11, 11)
             compare(modeSpy.count, 1)
             compare(modeSpy.signalArguments[0][0], "q1")
-            compare(modeSpy.signalArguments[0][1], "steer")
-            menu.itemAt(1).triggered()
+            compare(modeSpy.signalArguments[0][1], "queue")
+            const t1 = findChild(panel, "queueSteerToggle_1")
+            mouseClick(t1, 11, 11)
             compare(modeSpy.count, 2)
-            compare(modeSpy.signalArguments[1][0], "q1")
-            compare(modeSpy.signalArguments[1][1], "queue")
+            compare(modeSpy.signalArguments[1][0], "q2")
+            compare(modeSpy.signalArguments[1][1], "steer")
         }
 
-        function test_badge_second_row_defaults_queue() {
-            const menu = findChild(panel, "queueModeMenu")
-            verify(menu !== null)
-            const badge = findChild(panel, "queueModeBadge_1")
-            verify(badge !== null)
-            mouseClick(badge, 5, 5)
-            tryVerify(function() { return menu.opened })
-            // I-10：行身份同断言——popupModeMenu 取错行时 rowMode 也可能偶合
-            compare(menu.rowId, "q2")
-            compare(menu.rowMode, "queue")
-            verify(menu.itemAt(1).checked, "queue 档对钩在第二档")
-            menu.close()
+        function test_row_actions_emit_signals() {
+            const editBtn = findChild(panel, "queueEditBtn")
+            verify(editBtn !== null)
+            mouseClick(editBtn, 11, 11)
+            compare(editSpy.count, 1)
+            compare(editSpy.signalArguments[0][0], "q1")
+            compare(editSpy.signalArguments[0].length, 1, "编辑移回只带 id（不再带 text）")
+
+            const delBtn = findChild(panel, "queueDeleteBtn")
+            verify(delBtn !== null)
+            mouseClick(delBtn, 11, 11)
+            compare(removeSpy.count, 1)
+            compare(removeSpy.signalArguments[0][0], "q1")
+
+            const zap = findChild(panel, "queueSendNowBtn_1")
+            verify(zap !== null)
+            mouseClick(zap, 11, 11)
+            compare(sendNowSpy.count, 1)
+            compare(sendNowSpy.signalArguments[0][0], "q2")
+
+            const clear = findChild(panel, "queueClearButton")
+            verify(clear !== null)
+            mouseClick(clear, 5, 5)
+            compare(clearSpy.count, 1)
+        }
+
+        function test_drag_reorder_flow_and_snapshot_return() {
+            reorderSpy.clear()
+            panel.beginDrag("q3", 2)
+            compare(panel.dragPhase, "drag")
+            // 指针落在第 1 行中心（y=20 附近）→ 目标槽在 q2 之前（同 follow_up 泳道）
+            panel.updateDrag(sceneYForRowOffset(this, 20))
+            verify(panel.dropChanged, "同泳道前移 = 有效落点")
+            compare(panel.dropBeforeId, "q2")
+            compare(panel.indicatorIndex, 1)
+            const indicator = findChild(panel, "queueDropIndicator")
+            verify(indicator !== null && indicator.visible)
+            panel.endDrag()
+            compare(reorderSpy.count, 1)
+            compare(reorderSpy.signalArguments[0][0], "q3")
+            compare(reorderSpy.signalArguments[0][1], "q2")
+            compare(panel.dragPhase, "commit", "松手保留拖拽视觉至快照回流")
+            // 快照回流（items 整表替换）→ 视觉复位
+            panel.items = [
+                { id: "q1", lane: "steering", text: "先跑 lint", mode: "steer", quotes: [] },
+                { id: "q3", lane: "follow_up", text: "再补一条", mode: "queue", quotes: [] },
+                { id: "q2", lane: "follow_up", text: "补充用例", mode: "queue", quotes: [] }
+            ]
+            compare(panel.dragPhase, "idle", "快照回流后拖拽态复位")
+            compare(panel.dragging, false)
+        }
+
+        function test_drag_commit_timeout_resets() {
+            panel.beginDrag("q3", 2)
+            panel.updateDrag(sceneYForRowOffset(this, 20))
+            panel.endDrag()
+            compare(panel.dragPhase, "commit")
+            tryVerify(function() { return panel.dragPhase === "idle" }, 900)
+            verify(findChild(panel, "queueDropIndicator").visible === false)
+        }
+
+        function test_drag_noop_emits_nothing() {
+            reorderSpy.clear()
+            panel.beginDrag("q2", 1)
+            // 原位槽（follow_up 泳道首条与下一条之间；q2 已是首条 → beforeId 指向自身之后无位移）
+            panel.updateDrag(sceneYForRowOffset(this, 60))
+            panel.endDrag()
+            compare(reorderSpy.count, 0, "原位落点不得发 reorderRequested")
+            compare(panel.dragPhase, "idle")
+        }
+
+        function test_drag_snapshot_change_cancels_without_signal() {
+            // A1：拖拽中快照回流 → 一律 cancelDrag，态复位且不发 reorderRequested
+            reorderSpy.clear()
+            panel.beginDrag("q1", 0)
+            panel.updateDrag(sceneYForRowOffset(this, 60))
+            compare(panel.dragPhase, "drag")
+            panel.items = [
+                { id: "q2", lane: "follow_up", text: "补充用例", mode: "queue", quotes: [] },
+                { id: "q3", lane: "follow_up", text: "再补一条", mode: "queue", quotes: [] }
+            ]
+            compare(panel.dragPhase, "idle", "items 替换 → cancelDrag")
+            compare(reorderSpy.count, 0, "拖拽中止不发 reorderRequested")
+        }
+
+        function test_drag_cross_lane_clamped() {
+            panel.items = [
+                { id: "q1", lane: "steering", text: "引导一", mode: "steer", quotes: [] },
+                { id: "q2", lane: "steering", text: "引导二", mode: "steer", quotes: [] },
+                { id: "q3", lane: "follow_up", text: "排队一", mode: "queue", quotes: [] }
+            ]
+            wait(20)
+            reorderSpy.clear()
+            panel.beginDrag("q1", 0)
+            // 指针拖到 follow_up 区域（y=100）：钳制在 steering 泳道尾（在两泳道边界前）
+            panel.updateDrag(sceneYForRowOffset(this, 100))
+            verify(panel.dropChanged)
+            compare(panel.dropBeforeId, "")
+            compare(panel.indicatorIndex, 2, "steering 泳道尾（下一泳道首行前）")
+            panel.endDrag()
+            compare(reorderSpy.count, 1)
+            compare(reorderSpy.signalArguments[0][1], "")
         }
     }
 
     Component {
-        id: budgetPanelComp
+        id: oneItemPanelComp
 
         QueuePanel {
             width: 400
+            items: [{ id: "solo", lane: "follow_up", text: "单条", mode: "queue", quotes: [] }]
         }
     }
 
-    // I-401 芯片预算锚（ThinkingBench queue_chips_contained 断言转 qmltest）：
-    // 收起态芯片行不溢面板内宽；长文本多条收折 +N，宽面板全量容纳
     TestCase {
-        name: "QueueChipBudget"
-
-        function test_chip_row_contained_and_folds() {
-            const p = budgetPanelComp.createObject(root)
-            verify(p !== null, "Component exists")
-            const long = []
-            for (let i = 0; i < 8; i++)
-                long.push({ id: "b" + i, lane: "follow_up",
-                    text: "这是一条比较长的待发消息文本用于芯片预算断言 " + i })
-            p.items = long
-            // 窄面板：容不下的收折为 +N（预算实测 glyph/量宽件，非魔数）
-            tryVerify(function() { return p.maxChips > 0 && p.maxChips < long.length })
-            const row = findChild(p, "queueChipRow")
-            verify(row !== null, "Object exists")
-            verify(row.width <= p.width - 24 + 1,
-                "芯片行不溢面板内宽: rowW=" + row.width + " innerW=" + (p.width - 24))
-            const plus = findChild(p, "queuePlusLabel")
-            verify(plus !== null, "Object exists")
-            verify(plus.visible, "收折尾款 +N 可见")
-            // 宽面板：全量容纳，+N 隐没，行宽仍不溢内宽
-            p.width = 2400
-            tryVerify(function() { return p.maxChips === long.length })
-            verify(!plus.visible)
-            verify(row.width <= p.width - 24 + 1)
-            p.destroy()
-        }
-    }
-
-    // 展开态行内编辑三键面（评审缺口回归）：beginEdit 进编辑态后，
-    // editField 的 Enter 提交 / Esc 取消 / Shift+Enter 换行
-    TestCase {
-        name: "QueueEditKeys"
+        name: "QueueSingleItem"
         when: windowShown
 
-        // 行内查找（不可见行的编辑面同样实例化，panel 级 findChild 会命中错行）
-        function _editingField(rowObjName) {
-            const row = findChild(panel, rowObjName)
-            verify(row !== null)
-            const field = findChild(row, "queueEditField")
-            verify(field !== null)
-            return field
-        }
-
-        function test_enter_commits_and_exits_editing() {
-            editSpy.clear()
-            panel.expanded = true
-            panel.editingId = ""
-            panel.beginEdit("q1")
-            compare(panel.editingId, "q1")
-            const field = _editingField("queueRow_0")
-            verify(field.visible)
-            compare(field.text, "先跑 lint", "编辑面按行模型文本初始化")
-            field.forceActiveFocus()
-            verify(field.activeFocus)
-            field.text = "改写后的引导词"
-            keyClick(Qt.Key_Return)
-            compare(editSpy.count, 1, "Return 提交发行 editRequested")
-            compare(editSpy.signalArguments[0][0], "q1")
-            compare(editSpy.signalArguments[0][1], "改写后的引导词")
-            compare(panel.editingId, "", "提交后退出编辑态")
-            tryVerify(function() { return !field.visible })
-            // 面板不持业务状态：items 只经信号上抛、由宿主回流改写
-            compare(String(panel.items[0].text), "先跑 lint", "面板不得本地改写 items")
-            panel.editingId = ""
-        }
-
-        function test_escape_cancels_without_commit() {
-            editSpy.clear()
-            panel.expanded = true
-            panel.editingId = ""
-            panel.beginEdit("q2")
-            compare(panel.editingId, "q2")
-            const field = _editingField("queueRow_1")
-            field.forceActiveFocus()
-            verify(field.activeFocus)
-            field.text = "不保存的草稿"
-            keyClick(Qt.Key_Escape)
-            compare(panel.editingId, "", "Esc 退出编辑态")
-            compare(editSpy.count, 0, "Esc 不得发行 editRequested")
-            compare(String(panel.items[1].text), "补充用例", "取消不改写 items")
-        }
-
-        function test_shift_enter_inserts_newline_and_keeps_editing() {
-            editSpy.clear()
-            panel.expanded = true
-            panel.editingId = ""
-            panel.beginEdit("q1")
-            const field = _editingField("queueRow_0")
-            field.forceActiveFocus()
-            verify(field.activeFocus)
-            field.text = "第一段"
-            field.cursorPosition = field.text.length
-            keyClick(Qt.Key_Return, Qt.ShiftModifier)
-            compare(panel.editingId, "q1", "Shift+Enter 保持编辑态")
-            compare(editSpy.count, 0, "Shift+Enter 不得提交")
-            compare(field.text, "第一段\n", "换行保留")
-            // 随后 Return 提交：换行随文本上抛（宿主回流 queue_edit 保全换行）
-            keyClick(Qt.Key_Return)
-            compare(editSpy.count, 1)
-            compare(editSpy.signalArguments[0][0], "q1")
-            compare(editSpy.signalArguments[0][1], "第一段\n", "提交文本保留换行")
-            compare(panel.editingId, "")
-        }
-
-        function test_blank_enter_exits_without_commit() {
-            editSpy.clear()
-            panel.expanded = true
-            panel.editingId = ""
-            panel.beginEdit("q2")
-            const field = _editingField("queueRow_1")
-            field.forceActiveFocus()
-            verify(field.activeFocus)
-            field.text = "   "
-            keyClick(Qt.Key_Return)
-            compare(panel.editingId, "", "空白文本提交仍退出编辑态")
-            compare(editSpy.count, 0, "空白文本不得发行 editRequested")
-        }
-
-        // 小键盘 Enter 与主区 Return 同语义提交（评审补漏：Key_Enter 只落
-        // Keys.onPressed，此前漏成 TextArea 换行默认）
-        function test_keypad_enter_commits() {
-            editSpy.clear()
-            panel.expanded = true
-            panel.editingId = ""
-            panel.beginEdit("q1")
-            const field = _editingField("queueRow_0")
-            field.forceActiveFocus()
-            verify(field.activeFocus)
-            field.text = "小键盘提交"
-            keyClick(Qt.Key_Enter)
-            compare(editSpy.count, 1, "小键盘 Enter 提交发行 editRequested")
-            compare(editSpy.signalArguments[0][0], "q1")
-            compare(editSpy.signalArguments[0][1], "小键盘提交")
-            compare(panel.editingId, "", "提交后退出编辑态")
-            compare(String(panel.items[0].text), "先跑 lint", "面板不得本地改写 items")
+        function test_grip_disabled_for_single_item() {
+            const p = oneItemPanelComp.createObject(root)
+            verify(p !== null)
+            wait(20)
+            const grip = findChild(p, "queueGrip_0")
+            verify(grip !== null)
+            compare(grip.enabled, false, "单条队列抓柄禁用")
+            p.destroy()
         }
     }
 }

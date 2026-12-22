@@ -20,7 +20,9 @@ import QuickMirror.Editor
  *      suggest 键道——组合态 Return 由引擎侧守卫吞掉（不换行/不发送）
  *   1) 外部键过滤器 keyHandler(event)->bool（suggest 开态优先喂
  *      SuggestWidget.handleKey 同语义；由宿主注入，null 时跳过）
- *   2) Enter/Return 分派：无 Shift → sendRequested 上抛宿主 fire；
+ *   2) Enter/Return 分派：无 Shift → sendRequested(modifiers) 上抛宿主 fire
+ *      （无修饰=排队、⌘/Ctrl=引导、⇧⌘/Ctrl+Shift=打断；带 ControlModifier 的
+ *      Enter 先于外部 keyHandler 分派，不被 suggest 劫持）；
  *      Shift+Enter 落回 EditorView 换行；undo/redo/剪贴板/方向键等由
  *      EditorView 内置键位处理
  *
@@ -68,7 +70,7 @@ FocusScope {
     readonly property int editorLineCount: ed.displayLineCount
 
     // 发送信号：无 Shift Enter 上抛（宿主 fire），组合中不触发
-    signal sendRequested()
+    signal sendRequested(int modifiers)
 
     implicitWidth: 400
     implicitHeight: Math.min(280, Math.max(34, editorRowHeight + vPad * 2))
@@ -126,11 +128,19 @@ FocusScope {
         keyHandler: (event) => {
             if (root.composing || root.inputMethodComposing)
                 return false
+            const isEnter = event.key === Qt.Key_Return || event.key === Qt.Key_Enter
+            const primary = (event.modifiers & Qt.ControlModifier) !== 0
+            // 修饰键发送道先于外部 keyHandler（suggest）：⌘/Ctrl+Enter 引导、
+            // ⇧⌘/Ctrl+Shift+Enter 打断，不被 suggest 的 Enter accept 劫持。
+            if (isEnter && primary) {
+                root.sendRequested(event.modifiers)
+                return true
+            }
             if (root.keyHandler !== null && root.keyHandler(event))
                 return true
-            if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+            if (isEnter) {
                 if (!(event.modifiers & Qt.ShiftModifier)) {
-                    root.sendRequested()
+                    root.sendRequested(event.modifiers)
                     return true
                 }
             }

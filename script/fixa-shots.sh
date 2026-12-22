@@ -4,7 +4,7 @@
 # 产物落 build/shots/fixa/：
 #   01-user-row-buttons.png   用户行命令排（改 / 分叉，D-101 接线）
 #   02-row-inline-editing.png 行内编辑态（编辑器撑高不溢出，D-203）
-#   03-queue-chip-edit.png    待发芯片编辑面（D-401 点击通路见 qmltest）
+#   03-queue-panel.png    暂存面板（逐行堆放 / 已暂停徽标 / 批注摘要）
 #   （模型弹层开态不落帧：弹层是挂窗口 overlay 的 Popup，board 抓帧拍不到；
 #     picker 步只出 ASSERT 行——开态 + 锚定几何；开态帧见自检 fix5_model_panel.png）
 #   05-esc-after-close.png    Esc 后：面板关、焦点回输入框（键盘活；附关态 ASSERT 行）
@@ -68,7 +68,7 @@ run_step() {
 
 run_step buttons 01-user-row-buttons.png
 run_step editing 02-row-inline-editing.png
-run_step queuechip 03-queue-chip-edit.png
+run_step queuechip 03-queue-panel.png
 run_step picker "" # 纯断言步（开态 + 锚定几何），不落帧
 run_step escafter 05-esc-after-close.png
 run_step reuse 06-reuse-selection-anchor.png

@@ -85,7 +85,7 @@ import {
 import type { CompactionOptions } from "./compaction.js";
 import { hooks } from "./hooks.js";
 import { onCommand } from "engine:host";
-import { handleCommand } from "./dispatch.js";
+import { handleCommand, parseCommand } from "./dispatch.js";
 import type { DispatchRoutes } from "./dispatch.js";
 import {
   HOOK_LLM_STREAM,
@@ -118,7 +118,8 @@ import type { AnthropicTool, ToolResult } from "./tools.js";
 import { runBatch } from "./scheduler.js";
 import { ToolCallAccumulator, parseToolArgs } from "./stream-json.js";
 import type { ToolArgsParse } from "./stream-json.js";
-import { ApprovalGate, DoomLoopGuard, RunScope, setCurrentApprovalGate, setCurrentRunScope } from "./control.js";
+import { ApprovalGate, DoomLoopGuard, RunScope, currentRunScope, parkedQueue, setCurrentApprovalGate, setCurrentRunScope } from "./control.js";
+import type { QueuedDrainItem } from "./control.js";
 import { loadPluginTools } from "./plugins.js"; // 第三方插件工具（M7-c；缺省不加载）
 import { closeMcpServers, configureMcpLlmRoute, loadMcpServers } from "./mcp.js"; // MCP 客户端（M15-b；缺省不加载）
 import type { McpServerConfig } from "./mcp.js";
@@ -1117,24 +1118,6 @@ function isContextOverflowError(e: unknown): boolean {
   return errorMessage(e).startsWith("context_overflow:");
 }
 
-// quotes 元素形状（UI 篇 §10 反向契约；业务只透传装配，不强校验）。
-type QuotePayload = { text?: string; comment?: string; source?: { rowId?: string; blockId?: string; start?: number; end?: number } };
-
-// turn 输入的 wire 消息装配（引用块文本追加进同一 user 消息，content 保持 string：
-// 落盘/缓存路径与既有形状逐位一致）。
-function buildUserTurnMessage(input: string, quotes?: unknown): ChatMessage {
-  let content = input;
-  for (const q of (Array.isArray(quotes) ? quotes : []) as QuotePayload[]) {
-    const src = q?.source;
-    const where = src
-      ? `（引用自 ${String(src.rowId ?? "")}:${String(src.blockId ?? "")}[${String(src.start ?? "")},${String(src.end ?? "")}]）`
-      : "";
-    content += "\n<quote>" + String(q?.text ?? "") + where +
-      (q?.comment ? ` — ${q.comment}` : "") + "</quote>";
-  }
-  return { role: "user", content };
-}
-
 // input/quotes（P0b-2）：可重入入口的 turn 输入（routes.startTurn 注入）；缺省时
 // 回落 cfg.input（CLI 单 run）。run 内语义逐位不变。
 async function main(input?: string, quotes?: unknown): Promise<void> {
@@ -1150,6 +1133,12 @@ async function main(input?: string, quotes?: unknown): Promise<void> {
   const scope = new RunScope();
   setCurrentRunScope(scope);
   const pending = scope.pending;
+  // 停靠架领取：上一 run 落定停靠的待发条目并入本 run 活动队列（不丢队列、不传参）。
+  if (!parkedQueue.isEmpty) {
+    pending.importQueued(parkedQueue.exportQueued());
+    parkedQueue.clearQueued();
+    emit("queue", { items: pending.listQueued() });
+  }
   const doomGuard = new DoomLoopGuard();
   let loopOk = true;
   try {
@@ -1213,7 +1202,7 @@ async function main(input?: string, quotes?: unknown): Promise<void> {
     // prompt 装配序不变（仍排在 loadContext 之后入活序列）。
     const turnInput: string | undefined = input ?? cfg.input;
     const userTurn: ChatMessage | null = turnInput
-      ? buildUserTurnMessage(turnInput, quotes)
+      ? session.buildUserTurnMessage(turnInput, quotes)
       : null;
     if (userTurn !== null) {
       // B-2：turn_start 先于 user 发行（评审 B-2 真实发送序 user→turn_start 会让
@@ -1309,17 +1298,22 @@ async function main(input?: string, quotes?: unknown): Promise<void> {
     // tool_result 之间（§20.3 缓存不变量）。P3-H：drain 后推 queue 快照（面板随 drain
     // 收敛清空，与 dispatch 入队侧的推送对称）。user 事件随落盘发行（fix6：drain 的
     // 待发消息送达时行即时上屏，与快照回放同词汇）。
-    const emitUserRows = (queued: readonly ChatMessage[], ids: readonly string[]): void => {
+    const emitUserRows = (queued: readonly QueuedDrainItem[], ids: readonly string[]): void => {
       for (let i = 0; i < queued.length; i++) {
-        const message = queued[i];
-        if (typeof message.content !== "string") continue; // tool_result 块不属 user 行
-        // B-4：随落盘发行并携 entryId（与 JSONL 记录同源，live 行可解析）
-        emit("user", { text: message.content, quotesJson: "[]", entryId: ids[i] });
+        const item = queued[i];
+        if (typeof item.message.content !== "string") continue; // tool_result 块不属 user 行
+        // B-4：随落盘发行并携 entryId（与 JSONL 记录同源，live 行可解析）；quotesJson 携带
+        // 条目入队时冻结的批注（可见正文 text 不含 wire 的 <quote> 块，与 turn 输入同构）。
+        emit("user", {
+          text: item.text,
+          quotesJson: JSON.stringify(item.quotes ?? []),
+          entryId: ids[i],
+        });
       }
     };
     const drainSteering = (): number => {
       const queued = pending.drainSteering();
-      const ids = queued.map(appendPersisted);
+      const ids = queued.map((item) => appendPersisted(item.message));
       emitUserRows(queued, ids);
       if (queued.length > 0) emit("queue", { items: pending.listQueued() });
       return queued.length;
@@ -1327,7 +1321,7 @@ async function main(input?: string, quotes?: unknown): Promise<void> {
     // follow-up drain：只在自然停止点调用；非空 → loop 继续（用户「再说一句」语义）。
     const drainFollowUp = (): number => {
       const queued = pending.drainFollowUp();
-      const ids = queued.map(appendPersisted);
+      const ids = queued.map((item) => appendPersisted(item.message));
       emitUserRows(queued, ids);
       if (queued.length > 0) emit("queue", { items: pending.listQueued() });
       return queued.length;
@@ -1674,8 +1668,6 @@ async function main(input?: string, quotes?: unknown): Promise<void> {
     }
     // 收尾前最终检查：取消可能恰落在最后一个 turn 的收尾窗口（自然停止 / doom 判定后）。
     if (scope.aborted) emitAborted(turn, "run_end");
-    // P3-H：run 落定即队列消亡（每 run 一个 PendingMessageQueue）——推空快照收拢面板。
-    emit("queue", { items: pending.listQueued() });
     emit("agent_end", { messages: messages.length });
     // 用量刷新（仅 Go 订阅）：agent_end 后当前 activeRoute 属 opencode-go 且已登录时
     // 拉一次用量并 emit opencode_usage（观测面，失败不阻断收尾）。fire-and-forget：
@@ -1691,6 +1683,12 @@ async function main(input?: string, quotes?: unknown): Promise<void> {
   } finally {
     // MCP 传输回收（M15-b）：stdio 子进程 kill + reap（HTTP 无长活资源）；幂等，失败已内部记录。
     await closeMcpServers();
+    // 停靠架换手：紧贴 scope 清空前的无 await 原子段（换手前队列属主恒为 scope.pending，
+    // 换手后恒为 parkedQueue；export 后清空 pending，以免 await/换手窗口双持有）。
+    parkedQueue.clearQueued();
+    parkedQueue.importQueued(pending.exportQueued());
+    pending.clearQueued();
+    emit("queue", { items: parkedQueue.listQueued() });
     setCurrentRunScope(undefined); // run 结束：扩展拿不到已死作用域
     configureSubagentParentHistory(null); // M22：父历史读取器不跨 run 残留
     endSpan(loopSpan, {}, loopOk ? "ok" : "error");
@@ -1771,7 +1769,17 @@ if (cfg.interactive === "1") {
   // 宿主命令通道（engine:host）：SessionHandle::PostCommand 注入，worker 线程串行
   // 到达；dispatch 只入队，安全边界 drain 语义全在既有 loop。
   onCommand((json: string) => {
-    handleCommand(json, __interactiveRoutes);
+    const result = handleCommand(json, __interactiveRoutes);
+    if (result.ok) return;
+    // R18 拒绝反馈仅无活动 run 时复用 error 事件：ThinkingLink::applyState 把 error
+    // 映射为 busy=false+failed=true，运行态拒绝对话命令（如仅批注无正文→missing_text）
+    // 会在 run 仍在跑时翻空闲；运行态保持 main 的静默语义。
+    if (currentRunScope() !== undefined) return;
+    const cmd = parseCommand(json);
+    if (cmd !== null &&
+        (cmd.cmd === "send" || cmd.cmd === "user_message" || cmd.cmd === "steer" || cmd.cmd === "follow_up")) {
+      emit("error", { message: result.error ?? "command_rejected" });
+    }
   });
   // 探针/测试面：模块在 `await closed` 处长活，importer 顶层拿不到模块绑定——
   // 挂到 globalThis（cfg.globalThis.__config 同款惯例）供 hook 回调直驱。

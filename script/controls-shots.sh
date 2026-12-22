@@ -65,23 +65,24 @@ run controls-idle-664-dark.png ',"kind":"contain","width":664'
 runlight controls-idle-664-light.png ',"kind":"contain","width":664'
 runlight controls-idle-480-light.png ',"kind":"contain","width":480'
 
-# ①b busy 态窄宽（480 收纳实证）：320/384 busy 极档为已知残差
-# （RowLayout 多可缩项比例分配 + bench 度量边缘，见 PR 报告残差节）
-run controls-busy-480-dark.png ',"kind":"contain","width":480,"busy":true,"sendMode":"steer"'
+# ①b busy 态窄宽（480 收纳实证）：有草稿=56px split 槽
+run controls-busy-480-dark.png ',"kind":"contain","width":480,"busy":true,"text":"草稿"'
 
 # ② 多行 4 行（键位提示在工具条行内随动，不浮不压；含 containment 断言）
 run controls-4lines-480-dark.png ',"kind":"contain","width":480,"lines":4'
 runlight controls-4lines-664-light.png ',"kind":"contain","width":664,"lines":4'
 
 # ②' busy 极档收纳（fixc U3/I-206）：320/384 busy 帧子件不出根卡断言
-#    （320 → 收拢级全落：模式组菜单 icon-only + 访问钮 icon；384 → 菜单单钮级）
+#    无草稿=32px 停止钮；有草稿=56px split 槽（320/384/480 双态对照）
 run controls-busy-320-dark.png ',"kind":"contain","width":320,"busy":true'
 run controls-busy-384-dark.png ',"kind":"contain","width":384,"busy":true'
+run controls-busy-split-320-dark.png ',"kind":"contain","width":320,"busy":true,"text":"草稿"'
+run controls-busy-split-384-dark.png ',"kind":"contain","width":384,"busy":true,"text":"草稿"'
 
 # ③ 菜单 Controls 化：锚定触发钮弹出 + 窗口内定位（翻面）断言，抓窗口层
 run controls-menu-access-dark.png ',"kind":"accessmenu","width":480'
 runlight controls-menu-effort-light.png ',"kind":"effortmenu","width":664'
-# ③' 发送模式收拢单钮弹层（fixc U3 第一级）：busy 态锚定弹出断言
-run controls-menu-sendmode-dark.png ',"kind":"sendmodemenu","width":480,"busy":true'
+# ③' 发送道动作菜单（split caret 锚定、右缘对齐、上翻）：busy+草稿态弹出断言
+run controls-menu-lane-dark.png ',"kind":"lanemenu","width":480,"busy":true,"text":"草稿"'
 
 ls -la "$SHOTS_DIR"

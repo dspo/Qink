@@ -645,9 +645,9 @@ void ScenarioFilesAsync(const QString &entry) {
     WaitFor([&] { return h.link.activeSessions() == 0; }, 10000);
 }
 
-// ⑧ queue 面板（P3-H，契约外运维面）：requestQueue → dispatch queue_list →
-// queue 事件 → queueReady。空闲态空清单照回（接线端到端打通）；空闲态编辑/摘除
-// 被业务拒绝（idle_no_run），不产生快照、不悬空。
+// ⑧ queue 面板（契约外运维面）：requestQueue → dispatch queue_list → queue 事件 →
+// queueReady。空闲态停靠架空清单照回；空闲态摘除/重排未知 id 被业务拒绝
+//（unknown_queue_item），不产生快照；空闲态清空推空快照（停靠架语义）。
 void ScenarioQueue(const QString &businessEntry) {
     QTemporaryDir dir;
     const QString root = dir.path();
@@ -661,10 +661,15 @@ void ScenarioQueue(const QString &businessEntry) {
     h.link.requestQueue();
     Check(WaitFor([&] { return !queueLists.empty(); }, 15000), "queue.idle_snapshot_reply");
     if (!queueLists.isEmpty()) Check(queueLists.back().isEmpty(), "queue.idle_items_empty");
-    h.link.queueEdit(QStringLiteral("q1"), QStringLiteral("x"));
     h.link.queueRemove(QStringLiteral("q1"));
+    h.link.queueReorder(QStringLiteral("q1"), QString());
+    h.link.queueSendNow(QStringLiteral("q1"));
     Settle(800);
-    Check(queueLists.size() == 1, "queue.idle_mutations_rejected_without_snapshot");
+    Check(queueLists.size() == 1, "queue.idle_unknown_mutations_rejected_without_snapshot");
+    h.link.queueClear();
+    Check(WaitFor([&] { return queueLists.size() >= 2; }, 15000), "queue.idle_clear_reply");
+    if (!queueLists.isEmpty())
+        Check(queueLists.back().isEmpty(), "queue.idle_clear_empty_snapshot");
     h.link.close();
     WaitFor([&] { return h.link.activeSessions() == 0; }, 15000);
 }

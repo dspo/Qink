@@ -37,14 +37,14 @@ const steerDrained = q.drainSteering();
 check(
   "queue_steer_fifo",
   steerDrained.length === 2 &&
-    steerDrained[0].content === "steer-1" &&
-    steerDrained[1].content === "steer-2",
+    steerDrained[0].message.content === "steer-1" &&
+    steerDrained[1].message.content === "steer-2",
 );
 check("queue_steer_drain_clears_only_steering", q.steeringCount === 0 && q.followUpCount === 1);
 check("queue_steer_second_drain_empty", q.drainSteering().length === 0);
 
 const followDrained = q.drainFollowUp();
-check("queue_followup_fifo", followDrained.length === 1 && followDrained[0].content === "follow-1");
+check("queue_followup_fifo", followDrained.length === 1 && followDrained[0].message.content === "follow-1");
 check("queue_empty_after_both_drains", q.isEmpty === true);
 
 // 再次入队（drain 后可复用）+ drain 返回快照（追加不影响已取走的数组）。
@@ -53,8 +53,49 @@ const snapshot = q.drainFollowUp();
 q.followUp({ role: "user", content: "follow-3" });
 check(
   "queue_drain_returns_snapshot",
-  snapshot.length === 1 && snapshot[0].content === "follow-2" && q.followUpCount === 1,
+  snapshot.length === 1 && snapshot[0].message.content === "follow-2" && q.followUpCount === 1,
 );
+
+// ---- 1b. 队列运维：quotes 冻结 / 重排（同泳道）/ 清空 / 导出导入（停靠架换手）----
+
+{
+  const pq = new PendingMessageQueue();
+  const quotes = [{ text: "引用", comment: "批注" }];
+  pq.steer({ role: "user", content: "s1 <quote>" }, "steer", quotes, "s1");
+  pq.steer({ role: "user", content: "s2" }, "steer", [], "s2");
+  pq.followUp({ role: "user", content: "f1" }, "queue", [], "f1");
+  const ids = pq.listQueued().map((it) => it.id);
+  const snapshot = pq.listQueued();
+  check("queue_item_quotes_text", snapshot[0].text === "s1" &&
+    snapshot[0].quotes.length === 1 && snapshot[0].quotes[0].text === "引用");
+  check("queue_item_visible_text_separate", snapshot[0].text === "s1" &&
+    !String(snapshot[0].text).includes("<quote>"));
+  check("queue_reorder_up", pq.reorderQueued(ids[1], ids[0]) === "ok" &&
+    pq.listQueued().map((it) => it.text).join(",") === "s2,s1,f1");
+  check("queue_reorder_noop", pq.reorderQueued(ids[1], ids[0]) === "noop");
+  check("queue_reorder_tail", pq.reorderQueued(ids[0], "") === "ok" &&
+    pq.listQueued().map((it) => it.text).join(",") === "s1,s2,f1");
+  check("queue_reorder_cross_lane", pq.reorderQueued(ids[0], ids[2]) === "cross_lane");
+  check("queue_reorder_unknown", pq.reorderQueued("zz", "") === "unknown_id" &&
+    pq.reorderQueued(ids[0], "zz") === "unknown_before");
+  const exported = pq.exportQueued();
+  check("queue_export_shape", exported.length === 3 && exported[0].id === ids[0] &&
+    exported[0].lane === "steering" && exported[0].quotes.length === 1);
+  const parked = new PendingMessageQueue();
+  parked.importQueued(exported);
+  check("queue_import_preserves", parked.listQueued().map((it) => it.text).join(",") === "s1,s2,f1" &&
+    parked.listQueued()[0].id === ids[0] && parked.listQueued()[0].quotes.length === 1);
+  pq.clearQueued();
+  check("queue_clear", pq.isEmpty === true);
+  parked.drainSteering();
+  check("queue_drain_quotes", parked.listQueued().length === 1 &&
+    parked.listQueued()[0].lane === "follow_up");
+  const follow2 = new PendingMessageQueue();
+  follow2.followUp({ role: "user", content: "wire" }, "queue", quotes, "vis");
+  const di = follow2.drainFollowUp();
+  check("queue_drain_item_fields", di.length === 1 && di[0].text === "vis" &&
+    di[0].message.content === "wire" && di[0].quotes.length === 1);
+}
 
 // ---- 2. DoomLoopGuard：连续相同批 streak + 阈值 + 不同批次/reset 归零 ----
 

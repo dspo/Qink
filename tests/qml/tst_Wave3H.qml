@@ -181,51 +181,51 @@ Item {
 
     TestCase {
         name: "QueuePanelFace"
+        when: windowShown
 
-        function test_queue_panel_edit_and_remove_signals() {
-            panel.expanded = true
-            panel.editingId = ""
-            wait(100)
-            const row0 = findChild(panel, "queueDeleteBtn")
-            verify(row0 !== null)
-            // 删除：信号上抛宿主（real → queue_remove 命令；mock → 本地镜像）
-            mouseClick(row0, 11, 11)
+        function init() {
+            panel.items = [
+                { id: "q1", lane: "steering", text: "先跑 lint", mode: "steer", quotes: [] },
+                { id: "q2", lane: "follow_up", text: "补充用例", mode: "queue", quotes: [] }
+            ]
+            panel.cancelDrag()
+            wait(20)
+        }
+
+        function test_queue_panel_edit_remove_and_mode_signals() {
+            const delBtn = findChild(panel, "queueDeleteBtn")
+            verify(delBtn !== null)
+            mouseClick(delBtn, 11, 11)
             verify(panelRemoveSpy.valid)
             compare(panelRemoveSpy.count, 1)
             compare(panelRemoveSpy.signalArguments[0][0], "q1")
 
-            // 编辑：beginEdit 进行内编辑态，Return 提交 editRequested
-            panel.beginEdit("q2")
-            compare(panel.editingId, "q2")
-            const editingRow = findChild(panel, "queueRow_1")
-            verify(editingRow !== null)
-            // 行内查找（不可见行的编辑面同样实例化，panel 级 findChild 会命中错行）
-            const field = findChild(editingRow, "queueEditField")
-            verify(field !== null)
-            field.text = field.text + "X" // 编辑面置尾文本（键入面归手测；提交走真实按钮）
-            const saveBtn = findChild(editingRow, "queueSaveBtn")
-            verify(saveBtn !== null)
-            mouseClick(saveBtn, 10, 10)
+            // 编辑移回：只发 id（文本与批注由宿主从快照取出回填 composer）
+            const editBtn = findChild(panel, "queueEditBtn")
+            verify(editBtn !== null)
+            mouseClick(editBtn, 11, 11)
             verify(panelEditSpy.valid)
             compare(panelEditSpy.count, 1)
-            compare(panelEditSpy.signalArguments[0][0], "q2")
-            compare(panelEditSpy.signalArguments[0][1], "补充用例X")
-            compare(panel.editingId, "")
+            compare(panelEditSpy.signalArguments[0][0], "q1")
+            compare(panelEditSpy.signalArguments[0].length, 1)
+
+            // 引导切换：两档直达（无「打断」死选项）
+            const toggle = findChild(panel, "queueSteerToggle_1")
+            verify(toggle !== null)
+            mouseClick(toggle, 11, 11)
+            verify(panelModeSpy.valid)
+            compare(panelModeSpy.count, 1)
+            compare(panelModeSpy.signalArguments[0][0], "q2")
+            compare(panelModeSpy.signalArguments[0][1], "steer")
         }
 
-        function test_chip_click_enters_edit() {
-            // D-401：折叠态点击待发芯片直接进该条编辑（芯片行 z 已提到面部
-            // 命中区之上；旧实现被面部 MouseArea 吞掉只展开不进编辑）
-            panel.expanded = false
-            panel.editingId = ""
-            wait(50)
-            const chip = findChild(panel, "queueChip_0")
-            verify(chip !== null)
-            mouseClick(chip, 5, 5)
-            tryCompare(panel, "expanded", true)
-            compare(panel.editingId, "q1")
-            panel.editingId = ""
-            panel.expanded = false
+        function test_paused_badge_driven_by_host() {
+            panel.paused = true
+            wait(20)
+            const badge = findChild(panel, "queuePausedBadge")
+            verify(badge !== null && badge.visible, "paused → 已暂停徽标")
+            panel.paused = false
+            compare(badge.visible, false)
         }
     }
 
@@ -285,19 +285,41 @@ Item {
             sheet.queueItems = []
         }
 
-        function test_mock_queue_edit_keeps_mode() {
-            // D-402：mock 镜像链——入队（mode=queue）→ 行内换模式（steer，
-            // lane 同步翻转）→ 编辑文本。编辑不得吞 mode（旧实现重建条目丢
-            // mode 字段，_effectiveMode 回落 lane 推导，跨泳道改模式后编辑
-            // 即把引导徽标悄悄翻回排队）。
-            sheet.queueItems = [{ id: "q1", lane: "follow_up", text: "旧文本", mode: "queue" }]
-            sheet.queueSetMode("q1", "steer")
+        function test_mock_queue_ops_quotes_and_move_back() {
+            // mock 镜像（B2）：入队冻结 quotes、改模式翻转 lane/premove、重排、编辑移回、
+            // 清空；面板本身不持业务状态。
+            sheet.busy = true
+            sheet.queueItems = []
+            sheet.routeSend("第一条", [{ text: "引用", comment: "批注" }], "queue")
+            compare(sheet.queueItems.length, 1)
+            compare(sheet.queueItems[0].quotes.length, 1, "入队冻结 quotes")
+            compare(sheet.queueItems[0].lane, "follow_up")
+            sheet.queueSetMode(String(sheet.queueItems[0].id), "steer")
             compare(sheet.queueItems[0].mode, "steer")
-            compare(sheet.queueItems[0].lane, "steering")
-            sheet.queueEdit("q1", "新文本")
-            compare(sheet.queueItems[0].text, "新文本")
-            compare(sheet.queueItems[0].mode, "steer")
-            compare(sheet.queueItems[0].lane, "steering")
+            compare(sheet.queueItems[0].lane, "steering", "mock 改模式翻转 lane（F4）")
+            compare(sheet.queueItems[0].quotes.length, 1, "改模式保留 quotes")
+
+            sheet.queueItems = [
+                { id: "q1", lane: "steering", text: "一", mode: "steer",
+                  quotes: [{ text: "引用", comment: "批注" }] },
+                { id: "q2", lane: "follow_up", text: "二", mode: "queue", quotes: [] },
+                { id: "q3", lane: "follow_up", text: "三", mode: "queue", quotes: [] }
+            ]
+            sheet.queueReorder("q3", "q2")
+            compare(String(sheet.queueItems[1].id), "q3")
+            compare(String(sheet.queueItems[2].id), "q2")
+
+            const comp = sheet.composerItem
+            comp.inputArea.clear()
+            sheet.takeQueueEntry("q1")
+            compare(sheet.queueItems.length, 2, "编辑移回从暂存摘除")
+            verify(comp.inputArea.text.indexOf("一") >= 0, "文本回填输入框")
+            compare(comp.activeQuotes.length, 1, "批注 chips 回填")
+            wait(80)
+            verify(comp.inputArea.activeFocus, "移回后焦点留输入框（restoreQuotes 不抢焦）")
+            sheet.queueClear()
+            compare(sheet.queueItems.length, 0, "清空")
+            sheet.busy = false
         }
 
         function test_suggest_param_replace_keeps_command_prefix() {
@@ -686,6 +708,11 @@ Item {
         id: panelEditSpy
         target: panel
         signalName: "editRequested"
+    }
+    SignalSpy {
+        id: panelModeSpy
+        target: panel
+        signalName: "modeChangeRequested"
     }
 
     // 评审 A3/A2 回归：abort/错误收尾开放轮、轮次身份守卫复用、错误便签可见

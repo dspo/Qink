@@ -50,13 +50,32 @@ Menu {
         popup(anchor, anchor.width - root.width, anchor.height + gap)
     }
 
-    // 触发钮锚定下拉：左缘对齐 anchor，下方放得下贴其底缘，否则翻到其上方（选边
-    // 见 PopupAnchor——Popup 自带的边界重定位只平移不换边，贴窗口底的触发钮若只
-    // 平移会被菜单盖住）。越窗余量仍由 Popup 边界重定位兜底。
-    function popupAttachedTo(anchor: Item, gap: real) {
+    function _anchorAbove(anchor, gap) {
         const top = anchor.mapToItem(null, 0, 0).y
-        const above = PopupAnchor.opensAbove(root.implicitHeight, top, anchor.height, gap,
-                                             anchor.Window.height)
+        return PopupAnchor.opensAbove(root.implicitHeight, top, anchor.height, gap,
+                                      anchor.Window.height)
+    }
+
+    // 右缘对齐用持久绑定：Menu 打开后自然宽才最终化（一次性 popup(anchor,x,y)
+    // 的 x 会按开前宽度算死，右缘对齐漂移）。
+    function _openRightAligned(anchor, gap) {
+        root.parent = anchor
+        root.x = Qt.binding(function() { return anchor.width - root.width })
+        root.y = Qt.binding(function() {
+            return root._anchorAbove(anchor, gap) ? -gap - root.height : anchor.height + gap
+        })
+        root.open()
+    }
+
+    // 触发钮锚定下拉：默认左缘对齐 anchor；alignRight 时右缘对齐 anchor。下方放得下
+    // 贴其底缘，否则翻到其上方（选边见 PopupAnchor——Popup 自带的边界重定位只平移
+    // 不换边，贴窗口底的触发钮若只平移会被菜单盖住）。越窗余量仍由边界重定位兜底。
+    function popupAttachedTo(anchor: Item, gap: real, alignRight) {
+        if (alignRight === true) {
+            root._openRightAligned(anchor, gap)
+            return
+        }
+        const above = root._anchorAbove(anchor, gap)
         popup(anchor, 0, above ? -gap - root.implicitHeight : anchor.height + gap)
     }
 }
