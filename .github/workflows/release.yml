@@ -89,7 +89,7 @@ jobs:
       # vcpkg 清单模式（根 CMakeLists 从 VCPKG_ROOT 解析工具链文件；bundle 管线
       # 的 resolveVcpkgRoot 也认它）+ files 后端二进制缓存，与 ci.yml 两腿同款。
       VCPKG_ROOT: ${{ github.workspace }}/vcpkg
-      VCPKG_BINARY_SOURCES: "clear;files,${{ github.workspace }}/vcpkg-binary-cache,read-write"
+      VCPKG_BINARY_SOURCES: "clear;files,${{ github.workspace }}/vcpkg-binary-cache,readwrite"
       # 可信更新公钥（公钥不是秘密）：缺失或仍是仓库 dev 夹具公钥时 bundle 管线
       # requireUpdatePublicKey 在构建前 fail-fast，不会产出编着测试公钥的分发包。
       STEER_UPDATE_PUBLIC_KEY_B64: ${{ vars.STEER_UPDATE_PUBLIC_KEY_B64 }}

@@ -73,7 +73,7 @@ jobs:
       # 缓存用 files 后端挂 actions/cache（见下方 vcpkg binary cache 步骤）：
       # x-gha 后端已被 vcpkg 移除（本 pin 的 baseline 直接报 removed），不要用。
       VCPKG_ROOT: ${{ github.workspace }}/vcpkg
-      VCPKG_BINARY_SOURCES: "clear;files,${{ github.workspace }}/vcpkg-binary-cache,read-write"
+      VCPKG_BINARY_SOURCES: "clear;files,${{ github.workspace }}/vcpkg-binary-cache,readwrite"
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -235,7 +235,7 @@ jobs:
       QT_QPA_PLATFORM: offscreen
       # vcpkg 清单模式（与 Linux 腿同款：工具链 + files 后端的 actions/cache）。
       VCPKG_ROOT: ${{ github.workspace }}/vcpkg
-      VCPKG_BINARY_SOURCES: "clear;files,${{ github.workspace }}/vcpkg-binary-cache,read-write"
+      VCPKG_BINARY_SOURCES: "clear;files,${{ github.workspace }}/vcpkg-binary-cache,readwrite"
     steps:
       - name: Checkout
         uses: actions/checkout@v7
