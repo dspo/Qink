@@ -159,6 +159,8 @@ jobs:
           repository: microsoft/vcpkg
           ref: 3a05e733cb7f1740214b9e3476b6bf5b7a6aaae6
           path: vcpkg
+          # 版本覆盖可能引用旧 port tree，浅克隆不包含这些对象。
+          fetch-depth: 0
 
       - name: Bootstrap vcpkg
         run: sh vcpkg/bootstrap-vcpkg.sh
@@ -295,6 +297,8 @@ jobs:
           repository: microsoft/vcpkg
           ref: 3a05e733cb7f1740214b9e3476b6bf5b7a6aaae6
           path: vcpkg
+          # 版本覆盖可能引用旧 port tree，浅克隆不包含这些对象。
+          fetch-depth: 0
 
       - name: Bootstrap vcpkg
         run: sh vcpkg/bootstrap-vcpkg.sh
