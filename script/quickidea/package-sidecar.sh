@@ -4,7 +4,7 @@
 # 校验/更新 CHECKSUMS；默认校验输入制品与 CHECKSUMS 一致；升级时显式
 # --update-checksums 更新 pin。分发时把整个 <os>-<arch>/ 目录内容放入
 # Contents/Resources/quickidea/（或自行提供等价的 LICENSE/NOTICE）。
-# 许可文本来源：OPENIDEA_SOURCE_DIR，未设置时使用本地已克隆的 .source。
+# 许可文本来源：OPENIDEA_SOURCE_DIR，未设置时使用本地 .source（手动打包辅助脚本）。
 # 用法：script/quickidea/package-sidecar.sh [--os macos|linux|windows] [--arch arm64|x64]
 #        [--dry-run] [--update-checksums] [--verify] [binary]
 set -euo pipefail
@@ -93,7 +93,7 @@ fi
 OPENIDEA_SRC="${OPENIDEA_SOURCE_DIR:-$REPO_ROOT/third_party/openidea-server/.source}"
 if [[ ! -d "$OPENIDEA_SRC" ]]; then
     echo "error: 找不到许可文本来源目录：$OPENIDEA_SRC" >&2
-    echo "  请设置 OPENIDEA_SOURCE_DIR，或先运行 script/quickidea/build-sidecar.sh 克隆 .source" >&2
+    echo "  请设置 OPENIDEA_SOURCE_DIR，或准备本地 .source 许可文本" >&2
     exit 1
 fi
 if [[ ! -f "$OPENIDEA_SRC/LICENSE" && ! -f "$OPENIDEA_SRC/LICENSE-APACHE" ]]; then

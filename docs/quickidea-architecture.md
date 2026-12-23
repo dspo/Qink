@@ -144,24 +144,21 @@ tests/quickidea/fake_server.py             假 sidecar 测试夹具
 - CMake 登记 opt-in 的 `quickidea-sidecar` 目标（`option(STEER_BUILD_QUICKIDEA_SIDECAR
   ... OFF)`，默认不挂 ALL、Steer 不依赖，脚本失败不阻断 Steer）；显式构建用
   `make quickidea-sidecar` / `cmake --build --target quickidea-sidecar`，CI/发版在 macOS
-  腿执行 `script/quickidea/build-sidecar.sh`。默认所有流程复用/下载 `PREBUILT` 固定版本
+  腿执行 `script/quickidea/build-sidecar.sh`。所有流程复用/下载 `PREBUILT` 固定版本
   预构建制品（本地已有且 `CHECKSUMS`/许可 pin 通过就免下载；否则下载并校验压缩包与
-  二进制 sha256），不跑 cargo；仅显式 `--from-source` 才按 `OPENIDEA_SOURCE_DIR` 或
-  ignored `.source/`（`.source/.pin` 跟踪 repo+commit）走源码构建，源码构建前校验源码
-  pin（`git rev-parse HEAD == OPENIDEA_COMMIT` + 干净 `Cargo.lock`）且产物不比对
-  `CHECKSUMS` sha256。
+  二进制 sha256），不提供 cargo/源码构建入口。
 - 校验：预构建下载双校验压缩包 sha256 + 解压后二进制 `CHECKSUMS` sha256，并按
   `OPENIDEA_COMMIT` 拉取上游许可文本；落盘先写 `.tmp` 再原子替换。
-- 分发目录：`build-sidecar.sh` 构建/校验通过即 `<os>-<arch>/` = 二进制 + `licenses/`
-  （上游 `OPENIDEA_SOURCE_DIR` 或 `.source` 的 Apache-2.0 `LICENSE`/`NOTICE` 等存在者）+
-  `.source-pin` + `.licenses-pin`（登记许可来源 pin 与实际落盘清单，完整性判据的事实源；
-  无标记的旧目录按三份齐全的最严口径）。缓存命中而许可不完整（缺失或只落一部分）时
-  按同一源码 pin 补齐——显式检出的 `HEAD` 必须等于 pin，错 pin、源码不在、缺许可文本
-  都失败——不带许可文本的二进制不放行。
-- 随包分发：`script/bundle-mac` 在 Build 阶段调用 `build-sidecar.sh` 确保就位（缓存
-  命中跳过，否则 cargo；旧 tag 无该脚本按组件不在场跳过），Deploy 阶段把二进制 +
+- 分发目录：`build-sidecar.sh` 下载/校验通过即 `<os>-<arch>/` = 二进制 + `licenses/`
+  （按 `OPENIDEA_COMMIT` 从上游 raw 拉取的 Apache-2.0 `LICENSE`/`NOTICE` 等存在者）+
+  `.licenses-pin`（登记许可来源 pin 与实际落盘清单，缓存复用完整性判据的事实源）。
+  本地缺失、版本过期、checksum 错误或许可不完整时重新下载固定版本预构建制品；不带
+  许可文本的二进制不放行。
+- 随包分发：`script/bundle-mac` 在 Build 阶段调用 `build-sidecar.sh` 确保就位（本地
+  缓存校验通过则免下载复用，否则下载固定版本预构建制品；旧 tag 无该脚本按组件不在场
+  跳过），Deploy 阶段把二进制 +
   `licenses/` 整体放进 `Contents/Resources/quickidea/`（放置前清空目标目录）并登记进
-  bundle 自包含审计与 ad-hoc 签名；缺 cargo / pin 不符 / 缺主许可文本即打包失败。
+  bundle 自包含审计与 ad-hoc 签名；下载/校验失败或缺主许可文本即打包失败。
   升级 pin：`package-sidecar.sh --verify` 校验分发包，默认拒绝不一致输入，用
   `--update-checksums` 更新。
 - 平台：macOS arm64 为验收目标；Linux/Windows 代码盲写编译，不带二进制；

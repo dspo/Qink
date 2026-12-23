@@ -93,7 +93,7 @@ preset 不设 `CMAKE_BUILD_TYPE`，与改造前 `cmake -B build -G Ninja` 的开
 | tree-sitter 语法库 ×10 | 见根 CMakeLists 白名单注释 | 第 3 层例外 D2 | 根 CMakeLists FetchContent | MIT（逐仓实证） |
 | QuickMirror（本仓自研） | 随主仓（原隔离 spike，完成后搬回） | 本仓代码（libs/quickmirror），非第三方依赖 | 随主仓源码；README/LICENSE/NOTICE 同目录 | 随主仓 Apache-2.0；其中 `src/core/` 的 rope/ChangeSet/Selection/扩展机制/history 移植自 CodeMirror 6（MIT，Marijn Haverbeke），`src/core/NOTICE` 保留出处，NOTICE 随分发 |
 | QuickIdea（in-tree 子应用） | 0.1.0（随主仓） | 树内子应用（随主仓源码；后端复用外部 `openidea-server` 依赖，见下） | 落点：`subapps/quickidea.ts` + `src/backend/quickidea/` + `Steer/quickidea/`；manifest `id: "quickidea"`；原生 QML Sheet + C++ 后端；不另引 QSettings | 随主仓（QuickMirror 共享底座另列；sidecar 许可见下） |
-| OpenIDEA `openidea-server`（外部依赖） | `0.1.62-nightly.20261219`（commit `521e991cbaa7539e617fc8765d4eb698074d2d43`） | 外部依赖：upstream release 固定版本预构建制品（不入 Git；third_party/openidea-server 只留说明/CHECKSUMS/PREBUILT/忽略规则；`script/bundle-mac` 随包打入 `Contents/Resources/quickidea/`） | CMake opt-in `quickidea-sidecar` 目标（默认 OFF、不阻断 Steer）与打包/CI/本地统一调用 `script/quickidea/build-sidecar.sh`：本地缓存 `CHECKSUMS` + 许可 pin 通过则免下载复用，缺失/过期/校验失败则下载 `PREBUILT` 固定版本制品并双校验压缩包/二进制 sha256，再按 commit 拉取许可文本；仅显式 `--from-source` 才用钉定 Rust 1.100.1 走 cargo 源码构建 | Apache-2.0（`build-sidecar.sh` / `package-sidecar.sh` 产出二进制 + `licenses/` 完整分发目录，打包随二进制进包，仓库不存许可文本） |
+| OpenIDEA `openidea-server`（外部依赖） | `0.1.62-nightly.20261219`（commit `521e991cbaa7539e617fc8765d4eb698074d2d43`） | 外部依赖：upstream release 固定版本预构建制品（不入 Git；third_party/openidea-server 只留说明/CHECKSUMS/PREBUILT/忽略规则；`script/bundle-mac` 随包打入 `Contents/Resources/quickidea/`） | CMake opt-in `quickidea-sidecar` 目标（默认 OFF、不阻断 Steer）与打包/CI/本地统一调用 `script/quickidea/build-sidecar.sh`：本地缓存 `CHECKSUMS` + 许可 pin 通过则免下载复用，缺失/过期/校验失败则下载 `PREBUILT` 固定版本制品并双校验压缩包/二进制 sha256，再按 commit 拉取许可文本；不提供 cargo/源码构建入口 | Apache-2.0（`build-sidecar.sh` / `package-sidecar.sh` 产出二进制 + `licenses/` 完整分发目录，打包随二进制进包，仓库不存许可文本） |
 | QuickTeX（in-tree） | KaTeX 0.19.1 移植 | 树内实现（src/backend/quicktex，例外 D4） | 随主仓源码；README/LICENSE 同目录；上游版本钉 pi-app 的 katex | MIT（KaTeX 版权声明保留，见 LICENSE） |
 | ghostty-vt | vt-1.4.0（pin 83fb9562…，ABI `0.1.0-dev`） | 第 3 层例外 D3（三平台 vendored 安装树） | third_party/ghostty-vt/README.md + 胶水 CMakeLists | MIT + 内置件 LICENSES/（simdutf/highway/wuffs/uucode/terminfo） |
 
@@ -160,26 +160,23 @@ bump 复核清单：除 `third_party/ghostty-vt/README.md` 升级流程外，必
   `script/quickidea/build-sidecar.sh`。所有默认流程（本地/CI/发版）复用或下载 `PREBUILT`
   固定版本预构建制品：本地已有且 `CHECKSUMS` 二进制 sha256 + `.licenses-pin` pin 通过则
   免下载复用，否则下载官方 release 压缩包并校验压缩包 sha256 + 二进制 sha256，按
-  `OPENIDEA_COMMIT` 拉取上游许可文本；不跑 cargo。仅显式 `--from-source` 才用钉定 Rust
-  `1.100.1` 从 `OPENIDEA_SOURCE_DIR` / ignored `.source/` 源码构建并校验源码 pin。
+  `OPENIDEA_COMMIT` 拉取上游许可文本；不提供 cargo/源码构建入口。
 - 校验：预构建下载双校验压缩包 sha256 与 `CHECKSUMS` 二进制 sha256；落盘先写 `.tmp`
   再原子替换；`package-sidecar.sh` 默认拒绝不一致输入，升级需显式 `--update-checksums`
   更新 `CHECKSUMS`/`PREBUILT` 并重跑真 sidecar 验收。
-- 分发目录不变式：`build-sidecar.sh` 构建/校验通过即
+- 分发目录不变式：`build-sidecar.sh` 下载/校验通过即
   `third_party/openidea-server/<os>-<arch>/` = 二进制 + `licenses/`（上游
-  `LICENSE`/`NOTICE`/`THIRD_PARTY_LICENSES.md` 存在者）+ `.source-pin` + `.licenses-pin`
-  （登记许可来源 pin 与实际落盘清单，是完整性判据的事实源；无标记的旧目录按三份齐全的
-  最严口径）。缓存命中而许可不完整（缺失或只落一部分）时按同一源码 pin 就地补齐——
-  显式检出的 `HEAD` 必须等于 pin，错 pin、源码不在、缺许可文本都失败——不带许可文本
-  的二进制不放行。
+  `LICENSE`/`NOTICE`/`THIRD_PARTY_LICENSES.md` 存在者）+ `.licenses-pin`（登记许可来源
+  pin 与实际落盘清单，是缓存复用完整性判据的事实源）。缓存缺失/版本过期/checksum
+  错误/许可不完整时重新下载固定版本预构建制品并校验；不带许可文本的二进制不放行。
 - 打包/分发：`script/bundle-mac` 把 sidecar 当随包组件——Build 阶段调用构建源里的
-  `script/quickidea/build-sidecar.sh` 确保就位（缓存命中跳过，否则 cargo；旧 tag 无该
-  脚本则按组件不在场跳过），Deploy 阶段把二进制 + `licenses/` 整体放进
-  `Contents/Resources/quickidea/`（运行时唯一认可的放置位），登记进 bundle 自包含审计
-  与 ad-hoc 签名，入口尾部再兜底一次（仅工作区模式；tag 模式由管线内放置校验保证）；
-  缺 cargo / pin 不符 / 缺许可即打包失败，履行
-  Apache-2.0 §4。平台验收范围 macOS arm64；Linux/Windows 盲写编译，缺省给出明确不可用
-  提示，可经 `STEER_QUICKIDEA_SIDECAR` 指定外部二进制。
+  `script/quickidea/build-sidecar.sh` 确保就位（本地缓存校验通过则免下载复用，否则下载
+  `PREBUILT` 固定版本预构建制品；旧 tag 无该脚本则按组件不在场跳过），Deploy 阶段把
+  二进制 + `licenses/` 整体放进 `Contents/Resources/quickidea/`（运行时唯一认可的放置
+  位），登记进 bundle 自包含审计与 ad-hoc 签名，入口尾部再兜底一次（仅工作区模式；tag
+  模式由管线内放置校验保证）；下载/校验/缺许可即打包失败，履行 Apache-2.0 §4。平台
+  验收范围 macOS arm64；Linux/Windows 盲写编译，缺省给出明确不可用提示，可经
+  `STEER_QUICKIDEA_SIDECAR` 指定外部二进制。
 ### D4：QuickTeX——KaTeX 解析路径的树内 C++ 实现（取代 vendored katex-qml.js）
 
 原生公式管线原先靠 vendored 的 `katex-qml.js`（npm `katex@0.19.1` 压缩包
@@ -235,8 +232,7 @@ FetchContent 版本一致（libuv 1.53.0 / simdjson 3.13.0 / xxhash 0.8.4），
   成功退出即保证分发目录完整（许可证随缓存一并落盘/补齐）。二进制与许可仍不入仓。
 - 2026-12（QuickIdea 子应用）：新增 QuickIdea 原生 QML Sheet 子应用，复用树内
   QuickMirror；后端复用外部依赖 OpenIDEA `openidea-server`（Apache-2.0，
-  CMake opt-in 目标 + CI 显式钉定 Rust 构建、本地缓存按 CHECKSUMS 跳过、新构建校验
-  源码 pin，不入仓不内嵌）。不复用已移除的 OpenIDEA WebUI 整窗集成（见
+  CMake opt-in 目标 + 固定版本预构建制品按 CHECKSUMS 校验复用/重新下载，不入仓不内嵌）。不复用已移除的 OpenIDEA WebUI 整窗集成（见
   docs/openidea-removal.md）与旧胶水/资产。
 - 2026-12（公式解析 C++ 化）：原生公式管线的 vendored `katex-qml.js` 由树内
   C++ 库 QuickTeX 取代（D4）；`Steer/` 下不再有独立 JS 模块。

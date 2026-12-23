@@ -37,8 +37,8 @@ name: ci
 #                 同源双锚；包版本 overrides 一并列在 vcpkg.json，政策见
 #                 docs/dependency-management.md）
 #   Node        = runner 镜像自带（自检桩以 `#!/usr/bin/env node` 拉起）
-#   Rust 1.100.1 = QuickIdea 外部 openidea-server sidecar 构建工具链（CI 钉定，
-#                  macOS 腿显式构建；来源 pin 见 third_party/openidea-server/README.md）
+#   QuickIdea sidecar = 固定版本预构建制品（PREBUILT/CHECKSUMS 双 sha256 校验，
+#                      CI/本地/发版都不跑 cargo；见 third_party/openidea-server/README.md）
 #
 # checks_pass 是分支保护要求的 check 之一：always() fan-in，skipped 算绿，
 # 之后加腿、拆腿、改名都不用动仓库设置。另一条 required check 是独立的

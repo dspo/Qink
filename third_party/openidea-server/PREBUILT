@@ -1,6 +1,6 @@
 # QuickIdea 外部 sidecar 的固定版本预构建制品（OpenIDEA release v0.1.62-nightly.20261219）。
-# 普通发版直接下载此资产（校验压缩包 sha256 + 解压后二进制与 CHECKSUMS 的 sha256），
-# 不再在 CI 里 cargo 构建；需要从源码重建时使用 script/quickidea/build-sidecar.sh --from-source。
+# 所有流程（本地/CI/发版）直接复用或下载此资产（校验压缩包 sha256 + 解压后二进制与
+# CHECKSUMS 的 sha256），不提供 cargo/源码构建入口。
 # 格式：<platform>_url=<下载地址> / <platform>_sha256=<压缩包 sha256>
 macos-arm64_url=https://github.com/l0ng-ai/openidea/releases/download/v0.1.62-nightly.20261219/openidea-server-macos-aarch64.gz
 macos-arm64_sha256=3a6b981d9e4cb40ced74fd399b159ae26b8cf013e218ba022c04cbc11eba6263

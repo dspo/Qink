@@ -124,7 +124,7 @@ jobs:
           # bundle-mac --git-tag 要 git rev-parse --verify refs/tags/<tag>，以及
           # git-common-dir 推导主仓根平级 .vcpkg/.worktrees 惯例位，需要完整 refs
           fetch-depth: 0
-          # 本腿执行仓库脚本、外部 sidecar 的 cargo 构建与第三方 action，不留写权限
+          # 本腿执行仓库脚本、外部 sidecar 下载校验与第三方 action，不留写权限
           # token 在 .git/config 里（最小权限；本腿不需要再 push/fetch 任何东西）
           persist-credentials: false
 
