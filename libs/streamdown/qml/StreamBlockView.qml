@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import StreamDown
 
 // Dispatches one StreamDocument block to the appropriate host-injectable
 // component (text / code / math / custom fence).
@@ -32,12 +33,14 @@ Item {
     readonly property bool incomplete: status === StreamDocument.Incomplete
     readonly property bool completed: !streaming && !incomplete
 
-    implicitWidth: loader.item ? loader.item.implicitWidth : 0
-    implicitHeight: loader.item ? loader.item.implicitHeight : 0
+    implicitWidth: loader.loadedItem ? loader.loadedItem.implicitWidth : 0
+    implicitHeight: loader.loadedItem ? loader.loadedItem.implicitHeight : 0
 
     Loader {
         id: loader
         width: root.width
+        // 加载件是 StreamBlock* / 宿主注入件（Item 派生）；显式收窄供 qmllint 静态解析隐式尺寸
+        readonly property Item loadedItem: item as Item
         sourceComponent: {
             if (root.kind === StreamDocument.CodeBlock)
                 return root.codeComponent !== null ? root.codeComponent : defaultCodeComp

@@ -3,8 +3,8 @@ import QtQuick
 import Steer
 
 // Host RichText block for StreamDown: uses TextEdit.RichText + MathDoc.setHtml
-// for inline math (data-tex spans from the cmark AST renderer); no
-// Text.MarkdownText / md4c path is involved in streaming blocks.
+// for inline math (data-tex spans from the cmark AST renderer); no Qt markdown
+// importer (QTextDocument::setMarkdown / md4c) is involved in streaming blocks.
 Item {
     id: root
 

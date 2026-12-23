@@ -3,7 +3,10 @@
 //   2. selectionMenu 三信号接线（I-306：updated 隐匿/committed 落位/canceled 作废）
 //   3. FindBar 关闭路径防抖守卫（M-1：Esc/宿主关闭后 250ms 窗到点不得幽灵检索）
 //   4. 复用池接线（D-102/D-403/D-703/D-101）：reuseItems 真实池化复用后
-//      展开态复位（思考卡/块表/输出泳道）+ 行快照重注入（四挂载点锚点）
+//      展开态复位（思考展开态/块表/输出泳道）+ 行快照重注入（四挂载点锚点）
+//   5. 思考块生产路径（原 ThinkingCard 退役，回归意图迁此）：thinkingHead 点击 /
+//      无障碍 press 开合插入移除思考块视口项、hover/pressed 视觉反馈、正文经
+//      StreamHostBlock 渲染且原始 HTML 字面显示
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtTest
@@ -595,6 +598,181 @@ Item {
             compare(String(q4.item.row.rowId), "uq2x")
             compare(String(q4.item.row.text), "引用问改")
             _teardownView()
+        }
+    }
+
+    // ---- 思考块生产路径：thinkingHead delegate（MouseArea + Accessible）开合，
+    // 思考正文以 assistantBlock(blockIsThoughts) 经 StreamHostBlock 渲染。与
+    // ReusePoolWiring 同理每用例自建视图：静态 tv 上 clearAll 后立即播种会拿到
+    // 池化陈旧委托（visible/高度未随新模型重投影），断言面失真。
+    Component {
+        id: thinkingViewComp
+
+        TranscriptView {
+            width: 720
+            height: 600
+        }
+    }
+
+    TestCase {
+        name: "ThinkingBlockWiring"
+        when: windowShown
+
+        property Item view: null
+
+        function _assistantRow() {
+            for (let i = 0; i < view.rowCount; i++) {
+                const r = view.rowsModel.get(i)
+                if (String(r.kind) === "assistant")
+                    return i
+            }
+            return -1
+        }
+
+        function _seedThinking() {
+            if (view !== null)
+                view.destroy()
+            const v = thinkingViewComp.createObject(root)
+            verify(v !== null, "Component exists")
+            v.follow = false
+            v.listView.forceLayout()
+            wait(100)
+            view = v
+            v.reduce({ type: "turn_start", id: "1", at: 1 })
+            v.reduce({ type: "user", text: "问一下 <T> 泛型", at: 2 })
+            v.reduce({ type: "message_start", at: 3 })
+            v.reduce({ type: "reasoning_update", delta: "思考标题\n\n先看 <path> 的定义，再比较 1 < 2", at: 4 })
+            v.reduce({ type: "message_update", delta: "回答正文", at: 5 })
+            v.reduce({ type: "message_end", at: 6 })
+            v.listView.forceLayout()
+            const row = _assistantRow()
+            verify(row >= 0)
+            return row
+        }
+
+        function _teardown() {
+            if (view === null)
+                return
+            view.clearAll()
+            view.destroy()
+            view = null
+        }
+
+        function cleanupTestCase() {
+            _teardown()
+        }
+
+        function _head(rowIndex) {
+            const idx = view.itemIndexForRowEntry(rowIndex, "thinkingHead")
+            verify(idx >= 0)
+            tryVerify(function() { return view.listView.itemAtIndex(idx) !== null })
+            return view.listView.itemAtIndex(idx)
+        }
+
+        // 思考块视口项；折叠时（模型同步移除）返回 null。ListView 对 rowsInserted
+        // 的重投影是异步的：插入前该索引位仍挂着助手正文块，须等到 blockIsThoughts
+        // 命中的委托就位再取证
+        function _thoughtsBlock(rowIndex) {
+            const idx = view.blockIndexForRow(rowIndex, true, 0)
+            if (idx < 0)
+                return null
+            let found = null
+            tryVerify(function() {
+                const it = view.listView.itemAtIndex(idx)
+                if (it !== null && it !== undefined && it.blockIsThoughts === true) {
+                    found = it
+                    return true
+                }
+                return false
+            })
+            return found
+        }
+
+        function test_thinking_head_click_toggles_thoughts_blocks() {
+            const row = _seedThinking()
+            const head = _head(row)
+            verify(head !== null, "Object exists")
+            tryCompare(head, "visible", true)
+            // 块 0 是标题，由 head 承载（PlainText 字面显示）
+            compare(String(head.headTitle), "思考标题")
+            compare(head.thoughtsOpen, false)
+            compare(_thoughtsBlock(row), null)
+            mouseClick(head, head.width / 2, head.height / 2)
+            tryCompare(head, "thoughtsOpen", true)
+            const body = _thoughtsBlock(row)
+            verify(body !== null && body !== undefined)
+            compare(body.blockIsThoughts, true)
+            compare(view.blockIndexForRow(row, true, 0) > view.itemIndexForRowEntry(row, "thinkingHead"), true)
+            // 再点收起：思考块视口项移除，助手正文块不动
+            mouseClick(head, head.width / 2, head.height / 2)
+            tryCompare(head, "thoughtsOpen", false)
+            compare(_thoughtsBlock(row), null)
+            verify(view.blockIndexForRow(row, false, 0) >= 0)
+            _teardown()
+        }
+
+        function test_thinking_head_accessible_press_toggles() {
+            const row = _seedThinking()
+            const head = _head(row)
+            verify(head !== null, "Object exists")
+            compare(head.Accessible.role, Accessible.Button)
+            verify(String(head.Accessible.name).indexOf("思考：") === 0)
+            compare(head.Accessible.expanded, false)
+            head.Accessible.pressAction()
+            tryCompare(head, "thoughtsOpen", true)
+            compare(head.Accessible.expanded, true)
+            verify(_thoughtsBlock(row) !== null)
+            head.Accessible.pressAction()
+            tryCompare(head, "thoughtsOpen", false)
+            compare(head.Accessible.expanded, false)
+            compare(_thoughtsBlock(row), null)
+            _teardown()
+        }
+
+        function test_thinking_head_hover_press_feedback() {
+            _seedThinking()
+            const head = _head(_assistantRow())
+            verify(head !== null, "Object exists")
+            const headRow = root.findAll(head, function(o) { return o instanceof Row })[0]
+            const ma = root.findAll(head, function(o) { return o instanceof MouseArea })[0]
+            const title = root.findAll(head, function(o) {
+                return o instanceof Text && o.textFormat === Text.PlainText
+            })[0]
+            verify(headRow !== null && headRow !== undefined)
+            verify(ma !== null && ma !== undefined)
+            verify(title !== null && title !== undefined)
+            compare(headRow.opacity, 1)
+            compare(title.color, Theme.mutedForeground)
+            mouseMove(ma, ma.width / 2, ma.height / 2)
+            tryCompare(title, "color", Theme.foreground)
+            mousePress(ma, ma.width / 2, ma.height / 2)
+            tryCompare(headRow, "opacity", 0.7)
+            mouseRelease(ma, ma.width / 2, ma.height / 2)
+            tryCompare(headRow, "opacity", 1)
+            mouseMove(ma, -10, -10)
+            tryCompare(title, "color", Theme.mutedForeground)
+            _teardown()
+        }
+
+        function test_thoughts_body_renders_raw_html_literally() {
+            const row = _seedThinking()
+            const head = _head(row)
+            head.Accessible.pressAction()
+            tryCompare(head, "thoughtsOpen", true)
+            const body = _thoughtsBlock(row)
+            verify(body !== null && body !== undefined)
+            compare(body.blockIsThoughts, true)
+            const rich = root.findAll(body, function(o) {
+                return o instanceof Text && o.textFormat === Text.RichText
+            })
+            verify(rich.length >= 1)
+            const html = rich.map(function(o) { return String(o.text) }).join("\n")
+            verify(html.indexOf("&lt;path&gt;") >= 0)
+            verify(html.indexOf("<path>") < 0)
+            verify(html.indexOf("1 &lt; 2") >= 0)
+            // 思考正文走次级墨色（与助手正文 foreground 区分）
+            compare(rich[0].color, Theme.mutedForeground)
+            _teardown()
         }
     }
 }

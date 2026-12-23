@@ -90,14 +90,15 @@ Window {
             color: "#f7f7f9"
             radius: 8
 
-            StreamMathText {
+            StreamSelectableTextEdit {
                 id: probeRich
                 x: 16
                 y: 12
                 width: parent.width - 32
-                bodySize: probeSlider.value
-                color: "#111111"
-                bodyHtml: "<p>H <span data-tex=\"E=mc^2\">emc2</span> <span data-tex=\"\\frac{a}{b}\">frac</span> <span data-tex=\"\\sum_{i=1}^{n} i\" data-display=\"true\">sum</span> Hh  基线探针 baseline probe</p><p>正文随行：动能 E=mc² 与行内分式 a/b 应与中文基线对齐。</p>"
+                pixelSize: probeSlider.value
+                foreground: "#111111"
+                mathMode: true
+                richHtml: "<p>H <span data-tex=\"E=mc^2\">emc2</span> <span data-tex=\"\\frac{a}{b}\">frac</span> <span data-tex=\"\\sum_{i=1}^{n} i\" data-display=\"true\">sum</span> Hh  基线探针 baseline probe</p><p>正文随行：动能 E=mc² 与行内分式 a/b 应与中文基线对齐。</p>"
             }
         }
         Label { text: "⑥ copy 重建证明（全选 + Ctrl+C → 重建 markdown 回显）" }
@@ -107,14 +108,15 @@ Window {
             color: "#f7f7f9"
             radius: 8
 
-            StreamMathText {
+            StreamSelectableTextEdit {
                 id: copyRich
                 x: 16
                 y: 12
                 width: parent.width - 32
-                bodySize: 16
-                color: "#111111"
-                bodyHtml: "<p>前文 <span data-tex=\"E=mc^2\">emc2</span> 后文，行内分式 <span data-tex=\"\\frac{a}{b}\">frac</span>。</p>"
+                pixelSize: 16
+                foreground: "#111111"
+                mathMode: true
+                richHtml: "<p>前文 <span data-tex=\"E=mc^2\">emc2</span> 后文，行内分式 <span data-tex=\"\\frac{a}{b}\">frac</span>。</p>"
                 Component.onCompleted: {
                     selectAll()
                     MathDoc.copySelection(textDocument, selectionStart, selectionEnd)

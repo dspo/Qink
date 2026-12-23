@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import Steer
+import StreamDown
 
 // LSP 签名帮助弹层：signatureHtml（RichText）+ 可选文档；随光标/参数更新。
 Rectangle {
@@ -37,11 +38,10 @@ Rectangle {
             font.pixelSize: Theme.uiSm
             color: Theme.foreground
         }
-        Text {
+        StreamRichText {
             width: parent.width
-            text: MarkdownCompat.escapeHtmlTags(root.hover.signatureDocumentation)
-            visible: text.length > 0
-            textFormat: Text.MarkdownText
+            markdown: root.hover.signatureDocumentation
+            visible: markdown.length > 0
             wrapMode: Text.Wrap
             font.pixelSize: Theme.uiXs
             color: Theme.mutedForeground

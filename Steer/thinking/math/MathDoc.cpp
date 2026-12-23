@@ -238,7 +238,7 @@ int MathDoc::setMarkdownDoc(QTextDocument *doc, const QString &markdown,
     QFont font = doc->defaultFont();
     font.setPixelSize(qRound(m_fontPixels));
     doc->setDefaultFont(font);
-    // GitHub 方言（表格/任务列表）与 Text.MarkdownText 默认一致；私有区令牌
+    // GitHub 方言（表格/任务列表），与 Qt QML Text 的 Markdown 导入默认一致；私有区令牌
     // 是普通文本字符，穿过解析器不损伤——放置内核按纯文本回扫定位
     doc->setMarkdown(markdown, QTextDocument::MarkdownDialectGitHub);
     return placeTokens(doc, spans);

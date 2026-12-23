@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import Steer
+import StreamDown
 
 // LSP hover 弹层：展示类型/文档 Markdown 文本；定位由宿主按 cursorRectangle 计算。
 Rectangle {
@@ -19,15 +20,14 @@ Rectangle {
     border.color: Theme.borderColor
     clip: true
 
-    Text {
+    StreamRichText {
         id: hoverLabel
 
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
         anchors.margins: Theme.space4
-        text: MarkdownCompat.escapeHtmlTags(root.hover.hoverText)
-        textFormat: Text.MarkdownText
+        markdown: root.hover.hoverText
         wrapMode: Text.Wrap
         font.pixelSize: Theme.uiSm
         color: Theme.foreground

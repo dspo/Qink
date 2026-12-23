@@ -100,9 +100,10 @@ public:
     // 语义）；返回写入的对象数
     Q_INVOKABLE int setHtml(QQuickTextDocument *textDocument, const QString &html, bool dark);
     // markdown 源 + 数学段清单 → Qt 原生 setMarkdown 解析后按令牌嵌对象；
-    // spans 每项 {tex, display}（QML 侧行内切分产物），返回写入的对象数。
-    // 遗留行内数学文本路径（StreamMathText）走此入口：Qt 解析
-    // CommonMark/GFM 富文本，私有区令牌作纯文本穿过解析器不受实体化损伤。
+    // spans 每项 {tex, display}，返回写入的对象数。历史行内数学文本路径已退役
+    // （生产走 setHtml：StreamDown AST→RichText 的 data-tex 占位），本入口保留给
+    // headless 测试与直接面调用：Qt 解析 CommonMark/GFM 富文本，私有区令牌作纯
+    // 文本穿过解析器不受实体化损伤。
     Q_INVOKABLE int setMarkdown(QQuickTextDocument *textDocument, const QString &markdown,
                                 const QVariantList &spans, bool dark);
     // 基线探针（验收页）：多字号 H 对象 Hh 行

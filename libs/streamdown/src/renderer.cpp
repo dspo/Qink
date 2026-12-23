@@ -452,9 +452,13 @@ QString renderBlockNode(cmark_node *node, bool *hasMath, const RenderOptions &op
         }
         case CMARK_NODE_HTML_BLOCK: {
             QString literal = fromUtf8(cmark_node_get_literal(node));
-            literal.replace(QLatin1Char('\n'), QStringLiteral("<br/>"));
-            return QStringLiteral("<p>") + internal::escapeText(QStringView(literal)) +
-                   QStringLiteral("</p>");
+            // cmark 的 HTML block 字面量含块尾换行；先去掉再按行切 <br/>，否则块尾
+            // 多出一个空行（仅保留行内结构，不保留块终止符）。先转义再切行：
+            // 插入的 <br/> 必须是标记而非字面文本。
+            if (literal.endsWith(QLatin1Char('\n'))) literal.chop(1);
+            QString escaped = internal::escapeText(QStringView(literal));
+            escaped.replace(QLatin1Char('\n'), QStringLiteral("<br/>"));
+            return QStringLiteral("<p>") + escaped + QStringLiteral("</p>");
         }
         case CMARK_NODE_THEMATIC_BREAK:
             return QStringLiteral("<hr/>");

@@ -35,7 +35,9 @@ target_link_libraries(streamdown_core
 
 qt_add_library(streamdown_quick STATIC
     include/streamdown/document.h
+    include/streamdown/renderer_singleton.h
     src/document.cpp
+    src/renderer_singleton.cpp
 )
 qt_add_qml_module(streamdown_quick
     URI StreamDown
@@ -44,12 +46,15 @@ qt_add_qml_module(streamdown_quick
     SOURCES
         include/streamdown/document.h
         src/document.cpp
+        include/streamdown/renderer_singleton.h
+        src/renderer_singleton.cpp
     QML_FILES
         qml/StreamBlockText.qml
         qml/StreamBlockCode.qml
         qml/StreamBlockMath.qml
         qml/StreamBlockView.qml
         qml/StreamMarkdown.qml
+        qml/StreamRichText.qml
 )
 add_library(StreamDown::Quick ALIAS streamdown_quick)
 target_include_directories(streamdown_quick

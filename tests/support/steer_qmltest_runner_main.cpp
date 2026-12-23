@@ -3,9 +3,11 @@
 // 注册 C++ 类型，run-qml-tests.sh 优先使用本 runner。
 #include <QtQuickTest/quicktest.h>
 
+#include "quickidea_qml_mocks.h"
 #include "steer_qml_runner_types.h"
 
 int main(int argc, char *argv[]) {
     registerSteerQmlRunnerTypes();
+    steer::test::registerQuickIdeaQmlMockTypes();
     return quick_test_main(argc, argv, "steer_qmltest", nullptr);
 }

@@ -4,7 +4,8 @@ import Steer
 import StreamDown
 
 // 泳道 G 视觉残差清零验收页（bench-only 产物台架）：md 块行内数学接线
-// （StreamHostMarkdown→StreamMathText 真路径 + copy 重建证明）、mermaid 深色四图
+// （StreamHostMarkdown 真路径 + copy 重建证明 / 基线探针直接驱动
+// StreamSelectableTextEdit(mathMode)，与 StreamHostText.mathComp 同款）、mermaid 深色四图
 // （sequence alt/class/gantt/state 逐图对照，class viewBox padding 补偿）、
 // display Σ 基线探针（行内机制 B 对照块级 MathBlock）、0.5px 档栅格清晰度
 // 对照。自存截图到 build/shots/mathvisual/（CWD 相对路径，从 worktree 根跑）。
@@ -96,15 +97,20 @@ Window {
             radius: 8
             color: "#f7f7f9"
 
-            StreamMathText {
+            StreamDocument {
+                id: copyRenderer
+                breaks: true
+            }
+            StreamSelectableTextEdit {
                 id: copyRich
 
                 x: 16
                 y: 12
                 width: parent.width - 32
-                bodySize: 14
-                color: "#111111"
-                bodyMarkdown: "选区重建：动能 $E=mc^2$ 与行内分式 $\\frac{a}{b}$，display 态 $$\\sum_{i=1}^{n} i$$ 计数。"
+                pixelSize: 14
+                foreground: "#111111"
+                mathMode: true
+                richHtml: copyRenderer.renderHtml("选区重建：动能 $E=mc^2$ 与行内分式 $\\frac{a}{b}$，display 态 $$\\sum_{i=1}^{n} i$$ 计数。")
                 Component.onCompleted: {
                     copyRich.selectAll()
                     MathDoc.copySelection(copyRich.textDocument, copyRich.selectionStart, copyRich.selectionEnd)
@@ -219,15 +225,16 @@ Window {
             radius: 8
             color: "#f7f7f9"
 
-            StreamMathText {
+            StreamSelectableTextEdit {
                 id: probeRich
 
                 x: 16
                 y: 14
                 width: parent.width - 32
-                bodySize: 16
-                color: "#111111"
-                bodyHtml: "<p>H <span data-tex=\"E=mc^2\">emc2</span> <span data-tex=\"\\frac{a}{b}\">frac</span> " +
+                pixelSize: 16
+                foreground: "#111111"
+                mathMode: true
+                richHtml: "<p>H <span data-tex=\"E=mc^2\">emc2</span> <span data-tex=\"\\frac{a}{b}\">frac</span> " +
                     "<span data-tex=\"\\sum_{i=1}^{n} i\" data-display=\"true\">sum</span> Hh 基线探针 baseline probe</p>" +
                     "<p>正文随行：display Σ 的数学基线应与中文正文基线重合。</p>"
             }
@@ -245,6 +252,10 @@ Window {
     }
 
     // ---- ⑧⑨ 0.5px 档栅格清晰度对照（整数档 21 / 量化档 20.5 同屏） ----
+    // 像素尺寸直接下发不取整，与生产 StreamHostText.mathComp 口径一致（生产把
+    // pixelSize 原值交给 StreamSelectableTextEdit，MathDoc 内部按半像素档量化；
+    // 只有 textComp 的标题缩放才 Math.round）；render2 基线探针同口径。原
+    // StreamMathText 包装层的 Math.round 取整已随其退役。
     ShotPage {
         id: halfPixPage
 
@@ -261,13 +272,14 @@ Window {
             radius: 8
             color: "#f7f7f9"
 
-            StreamMathText {
+            StreamSelectableTextEdit {
                 x: 16
                 y: 14
                 width: parent.width - 32
-                bodySize: 21
-                color: "#111111"
-                bodyHtml: "<p>动能 <span data-tex=\"E=mc^2\">emc2</span> 分式 <span data-tex=\"\\frac{a}{b}\">frac</span> 上标 <span data-tex=\"x^{2n}\">x2n</span></p>"
+                pixelSize: 21
+                foreground: "#111111"
+                mathMode: true
+                richHtml: "<p>动能 <span data-tex=\"E=mc^2\">emc2</span> 分式 <span data-tex=\"\\frac{a}{b}\">frac</span> 上标 <span data-tex=\"x^{2n}\">x2n</span></p>"
             }
         }
         Caption3 { text: "⑨ 量化档 20.5px（raster 邻整数档 3x 超采样 + 量化逻辑尺寸 Image 缩放）" }
@@ -277,13 +289,14 @@ Window {
             radius: 8
             color: "#f7f7f9"
 
-            StreamMathText {
+            StreamSelectableTextEdit {
                 x: 16
                 y: 14
                 width: parent.width - 32
-                bodySize: 20.5
-                color: "#111111"
-                bodyHtml: "<p>动能 <span data-tex=\"E=mc^2\">emc2</span> 分式 <span data-tex=\"\\frac{a}{b}\">frac</span> 上标 <span data-tex=\"x^{2n}\">x2n</span></p>"
+                pixelSize: 20.5
+                foreground: "#111111"
+                mathMode: true
+                richHtml: "<p>动能 <span data-tex=\"E=mc^2\">emc2</span> 分式 <span data-tex=\"\\frac{a}{b}\">frac</span> 上标 <span data-tex=\"x^{2n}\">x2n</span></p>"
             }
         }
     }
@@ -327,8 +340,8 @@ Window {
         }
     }
 
-    // 深色阶段（P3 泳道 G 续：颜色维度取证）——切主题后 StreamMathText.dark
-    // binding 更新 → applyDoc 重嵌（跨色借用即时换浅色字形，新色档渲染后
+    // 深色阶段（P3 泳道 G 续：颜色维度取证）——切主题后行内数学件
+    // StreamSelectableTextEdit.dark binding 更新 → applyDoc 重嵌（跨色借用即时换浅色字形，新色档渲染后
     // relayout 换真档）；浅色页其余内容不受影响（mermaid 页显式 dark:true）
     Timer {
         id: themeSwitch

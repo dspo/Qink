@@ -1,10 +1,12 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import Steer
+import StreamDown
 import QuickMirror.Editor
 
 // Markdown 预览：复用后端块级解析（标题/段落/列表/代码块/表格/图片/引用/分隔线），
-// 代码块用只读 EditorView 复用 QuickMirror 语法高亮；编辑同步刷新。
+// 代码块用只读 EditorView 复用 QuickMirror 语法高亮；编辑同步刷新。块内 inline
+// 内容经 StreamRichText（StreamDown AST→RichText，原始 HTML 字面转义）渲染。
 Rectangle {
     id: root
 
@@ -85,12 +87,12 @@ Rectangle {
                     width: column.width
                     spacing: Theme.space3
 
-                    Text {
+                    StreamRichText {
                         visible: blockColumn.block.kind === "heading"
                         width: parent.width
-                        text: blockColumn.block.kind === "heading"
-                            ? MarkdownCompat.escapeHtmlTags(String(blockColumn.block.text)) : ""
-                        textFormat: Text.MarkdownText
+                        markdown: blockColumn.block.kind === "heading"
+                            ? String(blockColumn.block.text) : ""
+                        allowRemoteImages: root.doc.allowRemoteImages
                         wrapMode: Text.Wrap
                         font.pixelSize: blockColumn.block.level === 1 ? Theme.readingLg
                             : blockColumn.block.level === 2 ? Theme.uiLg : Theme.readingBase
@@ -99,12 +101,12 @@ Rectangle {
                         onLinkActivated: function(link) { root.doc.openLink(link) }
                     }
 
-                    Text {
+                    StreamRichText {
                         visible: blockColumn.block.kind === "paragraph"
                         width: parent.width
-                        text: blockColumn.block.kind === "paragraph"
-                            ? MarkdownCompat.escapeHtmlTags(String(blockColumn.block.text)) : ""
-                        textFormat: Text.MarkdownText
+                        markdown: blockColumn.block.kind === "paragraph"
+                            ? String(blockColumn.block.text) : ""
+                        allowRemoteImages: root.doc.allowRemoteImages
                         wrapMode: Text.Wrap
                         font.pixelSize: Theme.readingBase
                         color: Theme.foreground
@@ -122,11 +124,11 @@ Rectangle {
                             font.pixelSize: Theme.readingBase
                             color: Theme.mutedForeground
                         }
-                        Text {
+                        StreamRichText {
                             width: parent.width - 24
-                            text: blockColumn.block.kind === "list"
-                                ? MarkdownCompat.escapeHtmlTags(String(blockColumn.block.text)) : ""
-                            textFormat: Text.MarkdownText
+                            markdown: blockColumn.block.kind === "list"
+                                ? String(blockColumn.block.text) : ""
+                            allowRemoteImages: root.doc.allowRemoteImages
                             wrapMode: Text.Wrap
                             font.pixelSize: Theme.readingBase
                             color: Theme.foreground
@@ -148,16 +150,16 @@ Rectangle {
                             width: 2
                             color: Theme.primary
                         }
-                        Text {
+                        StreamRichText {
                             id: quoteLabel
                             anchors.left: parent.left
                             anchors.right: parent.right
                             anchors.verticalCenter: parent.verticalCenter
                             anchors.leftMargin: Theme.space4
                             anchors.rightMargin: Theme.space4
-                            text: blockColumn.block.kind === "quote"
-                                ? MarkdownCompat.escapeHtmlTags(String(blockColumn.block.text)) : ""
-                            textFormat: Text.MarkdownText
+                            markdown: blockColumn.block.kind === "quote"
+                                ? String(blockColumn.block.text) : ""
+                            allowRemoteImages: root.doc.allowRemoteImages
                             wrapMode: Text.Wrap
                             font.pixelSize: Theme.uiBase
                             font.italic: true
@@ -239,12 +241,12 @@ Rectangle {
                                             height: cellLabel.implicitHeight + Theme.space3
                                             color: tableRow.index === 0 ? Theme.muted : Theme.background
 
-                                            Text {
+                                            StreamRichText {
                                                 id: cellLabel
                                                 anchors.fill: parent
                                                 anchors.margins: Theme.space2
-                                                text: MarkdownCompat.escapeHtmlTags(String(cell.modelData))
-                                                textFormat: Text.MarkdownText
+                                                markdown: String(cell.modelData)
+                                                allowRemoteImages: root.doc.allowRemoteImages
                                                 wrapMode: Text.Wrap
                                                 font.pixelSize: Theme.uiXs
                                                 font.weight: tableRow.index === 0

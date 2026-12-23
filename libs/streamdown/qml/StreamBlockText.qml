@@ -27,8 +27,8 @@ Item {
     property real lineHeightFactor: host ? host.lineHeightFactor : 1.6
     width: host ? host.width : 0
 
-    implicitWidth: loader.item ? loader.item.implicitWidth : 0
-    implicitHeight: loader.item ? loader.item.implicitHeight : 0
+    implicitWidth: loader.loadedItem ? loader.loadedItem.implicitWidth : 0
+    implicitHeight: loader.loadedItem ? loader.loadedItem.implicitHeight : 0
 
     readonly property real headingScale: root.headingLevel === 1 ? 1.6
         : root.headingLevel === 2 ? 1.4 : root.headingLevel === 3 ? 1.2 : 1.0
@@ -36,6 +36,8 @@ Item {
     Loader {
         id: loader
         width: root.width
+        // 加载件是 Text / TextEdit（Item 派生）；显式收窄供 qmllint 静态解析隐式尺寸
+        readonly property Item loadedItem: item as Item
         sourceComponent: root.selectable ? editComp : textComp
     }
 
@@ -44,9 +46,10 @@ Item {
         Text {
             width: root.width
             color: root.foreground
+            // 流式态 / 纯文本块走 PlainText 轻量渲染（本层属性，供本层绑定读取）
             readonly property bool plain: root.streaming || root.plainTextOnly
-            textFormat: root.plain ? Text.PlainText : Text.RichText
-            text: root.plain ? root.text : root.html
+            textFormat: plain ? Text.PlainText : Text.RichText
+            text: plain ? root.text : root.html
             wrapMode: Text.Wrap
             font.family: root.fontFamily
             font.pixelSize: Math.round(root.pixelSize

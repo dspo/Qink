@@ -1,5 +1,5 @@
 // mathvisual 截图台架主程序（P3 wave3 泳道 G，offscreen 不弹窗）：md 块
-// 行内数学接线（StreamHostMarkdown→StreamMathText 真路径 + copy 重建）、mermaid
+// 行内数学接线（StreamHostMarkdown 真路径 + copy 重建 / 基线探针）、mermaid
 // 深色四图（sequence alt/class/gantt/state）、display Σ 基线探针、0.5px
 // 档栅格对照。QML 页在 script/mathvisual/MathVisualShots.qml（自存截图到
 // build/shots/mathvisual/）。argv[1]=mermaid 切 mermaid 六图页

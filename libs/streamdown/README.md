@@ -24,9 +24,14 @@ C++/QML streaming Markdown rendering library for Steer Thinking sheets.
     as `truncated`/`errorString` + UI notice, never silently dropping text.
 - `StreamDown::Quick` (`include/streamdown/document.h`, `qml/*.qml`):
   `StreamDocument` QAbstractListModel + QML module `StreamDown`
-  (`StreamMarkdown`, `StreamBlockView`, generic Text/Code/Math blocks). Host apps
-  inject theme/code/math/fence components. No JSON string payloads for
-  structured data.
+  (`StreamMarkdown`, `StreamBlockView`, generic Text/Code/Math blocks, and
+  `StreamRichText` — a `Text` for static Markdown: `markdown` in, rich text out
+  via the stateless `StreamRenderer` singleton
+  (`renderHtml(markdown, breaks, allowRemoteImages)` → core renderer, no model),
+  raw HTML escaped as literal text, links via the inherited `linkActivated`;
+  all three inputs are captured by the `text` binding so toggling re-renders).
+  Host apps inject theme/code/math/fence components. No JSON string payloads
+  for structured data.
 
 ## Host integration
 
@@ -44,16 +49,17 @@ C++/QML streaming Markdown rendering library for Steer Thinking sheets.
 - `Steer/thinking/StreamHost*.qml` injects `MathDoc.setHtml` (inline math
   `data-tex` spans through `StreamSelectableTextEdit` with copy/cut math rebuild
   and cross-block selection drag), QuickTex `MathBlock`, `CodeCard`/TsHighlighter,
-  and theme tokens. Truncated documents show a visible notice in ThinkingCard
-  and assistant rows.
-- Raw HTML is always escaped as literal text; `MarkdownCompat.escapeHtmlTags`
-  remains only as a legacy bridge for QuickIdea's `Text.MarkdownText` property
-  popups. Old `MarkdownBlocks`/`MarkdownSplit`/`MathRichText` paths are removed.
+  and theme tokens. Truncated documents show a visible notice in assistant rows.
+- Raw HTML is always escaped as literal text. QuickIdea's hover/signature popups
+  and Markdown preview render inline content through `StreamRichText` (block
+  layout stays with `MarkdownDocument`). The former `MarkdownCompat` +
+  `Text.MarkdownText` bridge, `ThinkingCard`, `StreamMathText` and the old
+  `MarkdownBlocks`/`MarkdownSplit`/`MathRichText` paths are removed.
 
 ## Build & tests
 
 ```sh
-cmake --build build --target streamdown_core_test streamdown_bench markdown_compat_test
+cmake --build build --target streamdown_core_test streamdown_bench
 QT_QPA_PLATFORM=offscreen ./build/libs/streamdown/streamdown_core_test
 sh script/run-streamdown-spec.sh        # 672 official spec.txt examples (STREAMDOWN_SPEC_TXT overrides path)
 QT_QPA_PLATFORM=offscreen ./build/streamdown_bench

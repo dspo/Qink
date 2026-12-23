@@ -595,9 +595,6 @@ qt_add_qml_module(Steer
         # attention 事实的单一登记，toast/系统通知/dock badge 只读消费
         src/backend/host/AttentionRegistry.h
         src/backend/host/AttentionRegistry.cpp
-        # 遗留 Text.MarkdownText 原始 HTML 标签转义桥（QuickIdea 旧调用点）
-        Steer/thinking/MarkdownCompat.h
-        Steer/thinking/MarkdownCompat.cpp
         # suggest 触发形状/模糊排序/参数与文件源（原 SuggestSources.js 迁入 C++）
         Steer/thinking/suggest/SuggestSources.h
         Steer/thinking/suggest/SuggestSources.cpp
@@ -935,12 +932,10 @@ qt_add_qml_module(Steer
         # 工具输出泳道升级（AnsiBlock → AnsiOutput，ghostty-vt SGR 全集解析）
         Steer/thinking/DiffBlock.qml
         Steer/thinking/AnsiOutput.qml
-        Steer/thinking/ThinkingCard.qml
         Steer/thinking/StreamHostMarkdown.qml
         Steer/thinking/StreamHostBlock.qml
         Steer/thinking/StreamHostText.qml
         Steer/thinking/StreamSelectableTextEdit.qml
-        Steer/thinking/StreamMathText.qml
         Steer/thinking/StreamHostCode.qml
         Steer/thinking/StreamHostMath.qml
         Steer/thinking/UserBubble.qml
@@ -2214,23 +2209,6 @@ set_target_properties(attention_registry_test PROPERTIES
 )
 add_test(NAME attention_registry COMMAND attention_registry_test)
 
-# ---- markdown_compat_test：遗留 escapeHtmlTags 语义回归 ----
-# QuickIdea 旧 Text.MarkdownText 调用点的原始 HTML 标签防护；纯控制台。
-qt_add_executable(markdown_compat_test
-    Steer/thinking/markdown_compat_test.cpp
-    Steer/thinking/MarkdownCompat.h
-    Steer/thinking/MarkdownCompat.cpp
-)
-target_include_directories(markdown_compat_test PRIVATE src/backend Steer/thinking)
-target_link_libraries(markdown_compat_test PRIVATE
-    Qt6::Core
-    Qt6::Qml
-)
-set_target_properties(markdown_compat_test PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
-)
-add_test(NAME markdown_compat COMMAND markdown_compat_test)
-
 # ---- suggest_sources_test：原 SuggestSources.js 迁入 C++ 后的语义锁定 ----
 # 覆盖触发形状（slash/file）、命令/参数/文件源排序与富文本标注、mock 文件表
 # 与上限。纯控制台。
@@ -2368,13 +2346,11 @@ set_target_properties(transcript_store_test PROPERTIES
 add_test(NAME transcript_store COMMAND transcript_store_test)
 
 # ---- qml 直跑台架运行器（qml CLI 无 C++ 类型注册；替换 $QML_BIN 默认）----
-# 显式注册迁入 C++ 的 QML 单例（MarkdownCompat / Highlight / SuggestSources）
+# 显式注册迁入 C++ 的 QML 单例（Highlight / SuggestSources 等）
 # 后加载 QML 文件；与 build/Steer/qmldir 公共 QML 类型并存（Phase 2 迁移基础设施）。
 qt_add_executable(steer_qml_runner
     tests/support/steer_qml_runner_main.cpp
     tests/support/steer_qml_runner_types.h
-    Steer/thinking/MarkdownCompat.h
-    Steer/thinking/MarkdownCompat.cpp
     Steer/thinking/hl/Highlight.h
     Steer/thinking/hl/Highlight.cpp
     Steer/thinking/suggest/SuggestSources.h
@@ -2930,8 +2906,9 @@ qt_add_qml_module(render2_shots
     QML_FILES
         script/render2/Render2Shots.qml
         Steer/Theme.qml
+        # StreamSelectableTextEdit 默认字体走 ThinkTokens 单例
+        Steer/thinking/ThinkTokens.qml
         Steer/thinking/mermaid/MermaidBlock.qml
-        Steer/thinking/StreamMathText.qml
         Steer/thinking/StreamSelectableTextEdit.qml
         Steer/thinking/math/MathCache.qml
         Steer/thinking/math/MathRenderItem.qml
@@ -2961,8 +2938,10 @@ qt_add_qml_module(render2_shots
         Steer/thinking/math/MathMl.cpp
         Steer/thinking/math/QuickTex.h
         Steer/thinking/math/QuickTex.cpp
-        Steer/thinking/MarkdownCompat.h
-        Steer/thinking/MarkdownCompat.cpp
+        # StreamSelectableTextEdit 的 SelectionController 静态类型面（QML_ELEMENT 注册；
+        # 行内数学探针直接驱动该宿主件）
+        src/backend/thinking/SelectionController.h
+        src/backend/thinking/SelectionController.cpp
 )
 set_source_files_properties(Steer/Theme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
 qt_add_resources(render2_shots "mermaid-host"
@@ -3005,6 +2984,7 @@ target_link_libraries(render2_shots PRIVATE
 target_include_directories(render2_shots PRIVATE
     src/backend
     src/backend/mermaid
+    src/backend/thinking
     Steer/thinking
     Steer/thinking/math
 )
@@ -3049,7 +3029,6 @@ qt_add_qml_module(mathvisual_shots
         Steer/thinking/StreamHostCode.qml
         Steer/thinking/StreamHostMath.qml
         Steer/thinking/StreamSelectableTextEdit.qml
-        Steer/thinking/StreamMathText.qml
         # StreamDown 真路径依赖面：块分派 + math/mermaid 子树
         Steer/thinking/CodeCard.qml
         Steer/thinking/math/MathBlock.qml
@@ -3086,10 +3065,16 @@ qt_add_qml_module(mathvisual_shots
         Steer/thinking/math/MathMl.cpp
         Steer/thinking/math/QuickTex.h
         Steer/thinking/math/QuickTex.cpp
-        Steer/thinking/MarkdownCompat.h
-        Steer/thinking/MarkdownCompat.cpp
         Steer/thinking/hl/Highlight.h
         Steer/thinking/hl/Highlight.cpp
+        # StreamSelectableTextEdit 的 SelectionController 静态类型面（QML_ELEMENT 注册；
+        # 行内数学探针直接驱动该宿主件）
+        src/backend/thinking/SelectionController.h
+        src/backend/thinking/SelectionController.cpp
+    # StreamHostText/Block 引用 StreamBlockView：模块级 import StreamDown 与主模块
+    # 同口径（IMPORTS TARGET），否则页内 StreamHostMarkdown 解析不到 StreamDown 类型
+    IMPORTS
+        TARGET streamdown_quick
 )
 set_source_files_properties(Steer/Theme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
 qt_add_resources(mathvisual_shots "geist-fonts"
@@ -3136,6 +3121,7 @@ target_link_libraries(mathvisual_shots PRIVATE
 target_include_directories(mathvisual_shots PRIVATE
     src/backend
     src/backend/mermaid
+    src/backend/thinking
     Steer/thinking
     Steer/thinking/math
     Steer/thinking/hl
@@ -3217,14 +3203,17 @@ endif()
 # tests/ime/（不入 tests/qml/），stock runner（run-qml-tests.sh）不见它。
 # 模块副本依赖 annotate_selection_qmltest 先建（build/testmod 作 -import）。
 # ---- steer_qmltest_runner：qmltestrunner 无 C++ 类型注册，迁入 C++ 的 QML
-# 单例（MarkdownCompat / Highlight / SuggestSources，后续 Phase 2 继续追加）
-# 由此 runner 注册后跑 tests/qml。
+# 单例（Highlight / SuggestSources 等，后续 Phase 2 继续追加）由此 runner 注册后
+# 跑 tests/qml；QuickIdea 弹层用例的 controller/hover 测试替身见
+# tests/support/quickidea_qml_mocks.h（MarkdownDocument 用真解析器）。
 if(TARGET Qt6::QuickTest)
     qt_add_executable(steer_qmltest_runner
         tests/support/steer_qmltest_runner_main.cpp
         tests/support/steer_qml_runner_types.h
-        Steer/thinking/MarkdownCompat.h
-        Steer/thinking/MarkdownCompat.cpp
+        tests/support/quickidea_qml_mocks.h
+        tests/support/quickidea_qml_mocks.cpp
+        src/backend/quickidea/markdown_document.h
+        src/backend/quickidea/markdown_document.cpp
         Steer/thinking/hl/Highlight.h
         Steer/thinking/hl/Highlight.cpp
         Steer/thinking/suggest/SuggestSources.h
@@ -3277,7 +3266,7 @@ if(TARGET Qt6::QuickTest)
         src/backend/mermaid/MermaidLayout.cpp
     )
     target_include_directories(steer_qmltest_runner PRIVATE
-        src/backend src/backend/host src/backend/thinking src/backend/mermaid
+        src/backend src/backend/host src/backend/thinking src/backend/mermaid src/backend/quickidea
         Steer/thinking Steer/thinking/math Steer/thinking/annotate
         Steer/thinking/hl Steer/thinking/suggest tests/support)
     target_link_libraries(steer_qmltest_runner PRIVATE
@@ -3300,8 +3289,6 @@ if(TARGET Qt6::QuickTest)
         # ImeInject 为 Q_OBJECT 头文件单例：列进目标源 AUTOMOC 才生成 moc
         tests/ime/imeinject.h
         tests/support/steer_qml_runner_types.h
-        Steer/thinking/MarkdownCompat.h
-        Steer/thinking/MarkdownCompat.cpp
         Steer/thinking/hl/Highlight.h
         Steer/thinking/hl/Highlight.cpp
         Steer/thinking/suggest/SuggestSources.h

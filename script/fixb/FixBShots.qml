@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import Steer
+import StreamDown
 
 // 泳道 B 修复验收帧（bench-only，offscreen 不弹窗）：四组证据帧落
 // build/shots/fixb/（CWD 相对路径，worktree 根执行）：
@@ -86,15 +87,21 @@ Window {
             color: Theme.background
             border.width: 1
             border.color: Theme.borderColor
-            StreamMathText {
+            // 行内数学真路径（StreamHostText.mathComp 同款件）：StreamDown AST→RichText
+            // 产 data-tex 占位，MathDoc 经 StreamSelectableTextEdit(mathMode) 嵌对象
+            StreamDocument {
+                id: protoRenderer
+            }
+            StreamSelectableTextEdit {
                 id: protoRich
 
                 x: 8
                 y: 8
                 width: parent.width - 16
-                bodyMarkdown: "原型键名变量写作 $\\underline{\\text{\\_\\_proto\\_\\_}}$ 与 $constructor$ 不再卡住按需渲染队列。"
-                bodySize: 16
-                color: Theme.foreground
+                richHtml: protoRenderer.renderHtml("原型键名变量写作 $\\underline{\\text{\\_\\_proto\\_\\_}}$ 与 $constructor$ 不再卡住按需渲染队列。")
+                mathMode: true
+                pixelSize: 16
+                foreground: Theme.foreground
                 dark: Theme.dark
             }
         }

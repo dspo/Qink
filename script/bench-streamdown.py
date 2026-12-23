@@ -2,7 +2,7 @@
 """Automated end-to-end streaming performance bench for StreamDown / Thinking.
 
 Runs the real QML streaming path (TranscriptView.reduce -> TranscriptStore ->
-streamdown::StreamDocument append -> ThinkingCard/StreamHostMarkdown RichText)
+streamdown::StreamDocument append -> thinkingHead/StreamHostBlock RichText)
 under offscreen Qt, measures process CPU% / peak RSS via rusage and reports
 frame stats emitted by the QML bench.
 

@@ -5,7 +5,7 @@ import Steer
 
 // Automated streaming performance bench for the Thinking path:
 // real TranscriptView + TranscriptStore.reduce -> StreamDocument append ->
-// ThinkingCard / StreamHostMarkdown -> Text.RichText blocks.
+// thinkingHead / StreamHostBlock -> Text.RichText blocks.
 // Run via script/bench-streamdown.py (offscreen, measures process CPU/RSS).
 Window {
     id: root

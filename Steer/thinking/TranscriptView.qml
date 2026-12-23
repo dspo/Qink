@@ -746,6 +746,8 @@ Item {
                     Accessible.role: Accessible.Button
                     Accessible.name: qsTr("思考：%1").arg(thinkingHeadGate.headTitle)
                     Accessible.expanded: thinkingHeadGate.thoughtsOpen
+                    // 键盘/读屏 toggle 入口（原 ThinkingCard 用例迁入；可点击自定义件须有 onPressAction）
+                    Accessible.onPressAction: viewport.toggleThinking(thinkingHeadGate.rowIndex)
                 }
             }
 

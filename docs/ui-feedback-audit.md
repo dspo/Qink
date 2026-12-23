@@ -266,7 +266,7 @@ HoverHandler + 内建 Controls（Button/ToolButton/MenuItem/ItemDelegate/TextAre
 | # | 面 | 文件 | 修复 |
 |---|---|---|---|
 | T1 | 引用 chip × 删除 | annotate/QuoteChip.qml | × 文字 hover→destructive、pressed opacity 0.6；MouseArea 加 id+hoverEnabled |
-| T2 | 思考卡开合 | ThinkingCard.qml | head Row pressed opacity 0.7；caret hover→primary；MouseArea 加 id+hoverEnabled |
+| T2 | 思考卡开合 | TranscriptView.qml（thinkingHead delegate） | head Row pressed opacity 0.7；sparkles Glyph tint 与标题色 hover→foreground；MouseArea 点击与 Accessible.onPressAction（本 MR 补，键盘/读屏 toggle 入口）开合。ThinkingCard 已随 streamdown 退役，思考卡开合见 TranscriptView thinkingHead（回归：tst_TranscriptView `ThinkingBlockWiring`） |
 | T3 | 队列收起 chip | QueuePanel.qml | chip hover 底色、pressed opacity 0.7 |
 | T4 | 队列收起面部 | QueuePanel.qml | chipFace pressed opacity 0.7；▸ hover→primary |
 | T5 | 队列列表头 | QueuePanel.qml | listHeader pressed opacity 0.7；▾ hover→primary |
@@ -364,7 +364,7 @@ codespace app.css 无 `display:none` 尺寸切换；blame 占位用 visibility:h
   修复后全绿；全套 **401 pass**（基线 397＋新增 4）、typecheck 干净。
 - thinking QML：`tests/qml/tst_ThinkingFeedback.qml` 5 例注入级（QuoteChip ×/
   ThinkingCard/SelectionMenu/FindBar ×/QuoteComposer 发送），先红 5 fail／修复后
-  全绿；qmltestrunner 全套 **173 pass**（含首轮 166＋新增 7 条目）。
+  全绿（ThinkingCard 例已随组件退役迁 `tst_TranscriptView.qml` ThinkingBlockWiring）；qmltestrunner 全套 **173 pass**（含首轮 166＋新增 7 条目）。
 - 依赖 C++ 单例的 thinking 修复面（TranscriptView/ToolCard/Composer/AnsiOutput/
   CodeCard/RowActions 运维面）qmltestrunner 注不了，由构建＋qmllint＋STEER_SELFTEST
   承跑（tst_ThinkingFeedback 覆盖可实例化件）。

@@ -215,6 +215,103 @@ void testRawHtmlEscaping() {
     check(allPlain.contains(QStringLiteral("bullet two")), "list item two preserved");
 }
 
+// 旧 MarkdownCompat.escapeHtmlTags（QuickIdea Text.MarkdownText 预转义桥，已退役）的
+// 回归用例按 StreamDown 语义迁此：原始 HTML 由 core 渲染器转义为字面文本；code
+// span / fence / 缩进代码内容不被二次处理；自动链接、邮箱与尖括号链接目的地仍是
+// 链接；链接引用定义按 CommonMark 消费且不泄漏字面量。断言面从「预转义后的
+// Markdown 串」改为 renderMarkdownToRichText 输出的 HTML（空串即无输出）。
+void testRawHtmlBridgeRegressions() {
+    RenderOptions options;
+
+    const std::vector<std::pair<QString, QString>> htmlCases{
+        // 比较运算符的 < 不是标签，与普通文本一起转义
+        {QStringLiteral("a < b and 1 < 2"), QStringLiteral("<p>a &lt; b and 1 &lt; 2</p>")},
+        {QStringLiteral("plain <path> tail"), QStringLiteral("<p>plain &lt;path&gt; tail</p>")},
+        // 行内代码内容只转义不解析（多行 code span 换行按 CommonMark 折叠为空格）
+        {QStringLiteral("keep `a <path> b` intact"),
+         QStringLiteral("<p>keep <code>a &lt;path&gt; b</code> intact</p>")},
+        {QStringLiteral("use `<code>` and <path> then plain"),
+         QStringLiteral("<p>use <code>&lt;code&gt;</code> and &lt;path&gt; then plain</p>")},
+        {QStringLiteral("a `open\n<path>` and <path>"),
+         QStringLiteral("<p>a <code>open &lt;path&gt;</code> and &lt;path&gt;</p>")},
+        {QStringLiteral("`unclosed <path>"), QStringLiteral("<p>`unclosed &lt;path&gt;</p>")},
+        // 模板标签与流式半截标签都字面显示
+        {QStringLiteral("<T> and <path"), QStringLiteral("<p>&lt;T&gt; and &lt;path</p>")},
+        // 反斜杠转义与实体都渲染为字面 <path>
+        {QStringLiteral("\\<path> and &lt;path&gt;"),
+         QStringLiteral("<p>&lt;path&gt; and &lt;path&gt;</p>")},
+        // 缩进代码 / 围栏代码（含围栏紧接缩进代码、私有区令牌不破围栏上下文）
+        {QStringLiteral("text\n\n    <path>\n"),
+         QStringLiteral("<p>text</p><pre>&lt;path&gt;\n</pre>")},
+        {QStringLiteral("```js\nlet p = a <b>;\n```\n\n~~~\n<path>\n~~~\n"),
+         QStringLiteral("<pre>let p = a &lt;b&gt;;\n</pre><pre>&lt;path&gt;\n</pre>")},
+        {QStringLiteral("```\ncode\n```\n    <path>\n"),
+         QStringLiteral("<pre>code\n</pre><pre>&lt;path&gt;\n</pre>")},
+        {QStringLiteral("~~~\nuse \uE0000\uE001 then <path>\n~~~\n"),
+         QStringLiteral("<pre>use \uE0000\uE001 then &lt;path&gt;\n</pre>")},
+        // 自动链接 / 邮箱保持为链接（mailto 在 scheme 白名单内）
+        {QStringLiteral("<https://example.com/a> <a@b.com> <mailto:a@b.com>"),
+         QStringLiteral("<p><a href=\"https://example.com/a\">https://example.com/a</a> "
+                        "<a href=\"mailto:a@b.com\">a@b.com</a> "
+                        "<a href=\"mailto:a@b.com\">mailto:a@b.com</a></p>")},
+        // 尖括号链接目的地是 Markdown 语法而非 HTML 标签：链接 / 图片不被破坏
+        {QStringLiteral("[x](<path>) and ![y](<docs/a.md>)"),
+         QStringLiteral("<p><a href=\"path\">x</a> and <img src=\"docs/a.md\" alt=\"y\"/></p>")},
+        {QStringLiteral("[x](\n  <path>)"), QStringLiteral("<p><a href=\"path\">x</a></p>")},
+        // 未闭合 / 不成链接的尖括号文本按字面转义（软换行渲染为空格）
+        {QStringLiteral("see [x](<path> tail"), QStringLiteral("<p>see [x](&lt;path&gt; tail</p>")},
+        {QStringLiteral("see [x](\n<path> tail"),
+         QStringLiteral("<p>see [x]( &lt;path&gt; tail</p>")},
+        {QStringLiteral("see [x](\n\n<path> tail"),
+         QStringLiteral("<p>see [x](</p><p>&lt;path&gt; tail</p>")},
+        // 段落中间 / 正文之后的 [id]: 不是引用定义
+        {QStringLiteral("foo\n[id]:\n<path> tail"),
+         QStringLiteral("<p>foo [id]: &lt;path&gt; tail</p>")},
+        {QStringLiteral("foo [id]: <path> tail"),
+         QStringLiteral("<p>foo [id]: &lt;path&gt; tail</p>")},
+        // 引用定义被消费，不输出任何内容（含目的地换行、连续定义、标题 / 围栏之后）
+        {QStringLiteral("[id]: <path>\n"), QString()},
+        {QStringLiteral("[id]:\n<path>\n"), QString()},
+        {QStringLiteral("[a]: <path>\n[b]: <path>\n"), QString()},
+        {QStringLiteral("# Title\n[id]: <path>\n"), QStringLiteral("<h1>Title</h1>")},
+        {QStringLiteral("```\ncode\n```\n[id]: <path>\n"), QStringLiteral("<pre>code\n</pre>")},
+        {QString(), QString()},
+    };
+    for (const auto &[input, expectedHtml] : htmlCases) {
+        const auto result = renderMarkdownToRichText(input, options);
+        if (result.html != expectedHtml) {
+            std::fprintf(stderr, "html mismatch for: %s\n  got:      %s\n  expected: %s\n",
+                         qPrintable(input), qPrintable(result.html), qPrintable(expectedHtml));
+        }
+        check(result.html == expectedHtml, "retired bridge case renders expected html");
+        check(!result.hasMath, "retired bridge case has no math");
+    }
+
+    // 行首闭合标签起 HTML block：整块字面转义、不作为标记透传；块内换行以真
+    // <br/> 保留行结构（非字面文本），块尾换行（cmark 字面量的块终止符）不产生空行。
+    const std::vector<std::pair<QString, QString>> blockCases{
+        {QStringLiteral("</div> <!-- c --> <!DOCTYPE html> <?xml?>"),
+         QStringLiteral(
+             "<p>&lt;/div&gt; &lt;!-- c --&gt; &lt;!DOCTYPE html&gt; &lt;?xml?&gt;</p>")},
+        {QStringLiteral("<div>\nline 2\n</div>\n"),
+         QStringLiteral("<p>&lt;div&gt;<br/>line 2<br/>&lt;/div&gt;</p>")},
+        {QStringLiteral("<!-- note -->\n\nafter"),
+         QStringLiteral("<p>&lt;!-- note --&gt;</p><p>after</p>")},
+    };
+    for (const auto &[input, expectedHtml] : blockCases) {
+        const auto result = renderMarkdownToRichText(input, options);
+        if (result.html != expectedHtml) {
+            std::fprintf(stderr, "html block mismatch for: %s\n  got:      %s\n  expected: %s\n",
+                         qPrintable(input), qPrintable(result.html), qPrintable(expectedHtml));
+        }
+        check(result.html == expectedHtml, "raw html block escaped, no trailing break");
+        check(!result.html.contains(QStringLiteral("</div>")) &&
+                  !result.html.contains(QStringLiteral("<!--")) &&
+                  !result.html.contains(QStringLiteral("<!DOCTYPE")),
+              "raw html block never passed through as markup");
+    }
+}
+
 void testParserStreaming() {
     const QString markdown = QStringLiteral(
         "# Heading\n\n"
@@ -811,6 +908,7 @@ int main(int argc, char **argv) {
     QGuiApplication app(argc, argv);
     testRendererBasics();
     testRawHtmlEscaping();
+    testRawHtmlBridgeRegressions();
     testParserStreaming();
     testLimitsAndDocument();
     testListTableTail();

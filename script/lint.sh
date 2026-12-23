@@ -16,6 +16,18 @@ cd "$ROOT"
 # LoginShellEnv.h 是共享机制白名单（SidecarRuntime 与集成终端共用），放行。
 sh script/check-host-boundary.sh
 
+# ---- 旧 Markdown 桥退役守卫（issues-1223 #4）----
+# QuickIdea 弹层/预览改走 StreamDown StreamRichText 后，Steer/ libs/ script/ src/ 与根
+# CMakeLists 活代码不得再出现 MarkdownCompat / escapeHtmlTags / Text(.Edit).MarkdownText（注释与
+# *.md 豁免，口径见脚本头注）。纯源码 grep，无需构建，与 host 边界守卫同为快速失败。
+python3 script/check-markdown-bridge-retired.py
+
+# ---- Steer QML 主模块登记守卫 ----
+# 被其他 Steer QML 引用的类型，源文件必须在主模块 qt_add_qml_module(Steer …) QML_FILES 里：
+# run-qml-tests.sh 整目录拷进 testmod、qmllint 按目录解析类型，都抓不到 CMake 漏登记，
+# 只在真机 qrc 模块里表现为 Type X unavailable。解析 CMakeLists 文本，无需构建。
+python3 script/check-steer-qml-registered.py
+
 LINT_DIR=build/lint/Steer
 rm -rf "$LINT_DIR"
 mkdir -p "$LINT_DIR/thinking/suggest" "$LINT_DIR/thinking/annotate" "$LINT_DIR/thinking/editor"
@@ -39,6 +51,16 @@ cp Steer/thinking/editor/*.qml "$LINT_DIR/thinking/editor/"
 # quickidea/ 子目录同构拷贝（QuickIdea 原型 Sheet 组件）
 cp Steer/quickidea/*.qml "$LINT_DIR/quickidea/"
 
+# StreamDown 模块 QML 同口径纳入门禁（StreamRichText 等）；构建产物的 qmldir 经同样
+# 改写后指向源码拷贝，typeinfo 文件名须与 qmldir 的 typeinfo 行一致
+SD_LINT_DIR=build/lint-streamdown/StreamDown
+rm -rf build/lint-streamdown
+mkdir -p "$SD_LINT_DIR"
+cp libs/streamdown/qml/*.qml "$SD_LINT_DIR/"
+cp build/StreamDown/streamdown_quick.qmltypes "$SD_LINT_DIR/"
+sed -e '/^prefer /d' -e '/^linktarget /d' -e '/^optional plugin /d' -e 's/ 1\.0 / /' \
+    -e 's| qml/| |g' build/StreamDown/qmldir > "$SD_LINT_DIR/qmldir"
+
 # 源码路径改写：去掉版本号与 Steer/ 前缀（保留 typeinfo，它声明 C++ singleton）
 sed -e '/^prefer /d' -e 's/ 1\.0 / /' -e 's| Steer/| |g' "$LINT_DIR/qmldir" > "$LINT_DIR/qmldir.tmp"
 mv "$LINT_DIR/qmldir.tmp" "$LINT_DIR/qmldir"
@@ -55,6 +77,16 @@ OUT=$(qmllint -I "$ROOT/build" -i "$LINT_DIR/qmldir" "$LINT_DIR"/*.qml "$LINT_DI
     "$LINT_DIR"/thinking/suggest/*.qml "$LINT_DIR"/thinking/math/*.qml \
     "$LINT_DIR"/thinking/mermaid/*.qml "$LINT_DIR"/thinking/annotate/*.qml \
     "$LINT_DIR"/thinking/editor/*.qml "$LINT_DIR"/quickidea/*.qml 2>&1) || rc=$?
+# StreamDown 模块 QML（同一 .qmllint.ini 定档）
+rc_sd=0
+OUT_SD=$(qmllint -I "$ROOT/build/lint-streamdown" -I "$ROOT/build" -i "$SD_LINT_DIR/qmldir" \
+    "$SD_LINT_DIR"/*.qml 2>&1) || rc_sd=$?
+if [ -n "$OUT_SD" ]; then
+    echo "$OUT_SD"
+elif [ "$rc_sd" -ne 0 ]; then
+    echo "qmllint StreamDown 模块退出码 $rc_sd（无诊断输出）" >&2
+fi
+[ "$rc_sd" -eq 0 ] || exit 1
 if [ -n "$OUT" ]; then
     echo "$OUT"
 elif [ "$rc" -ne 0 ]; then
