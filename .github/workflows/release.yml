@@ -1,0 +1,375 @@
+name: release
+
+# 发布管线：git tag vX.Y.Z 推送到 origin 即触发，产出 macOS arm64 安装包并以
+# GitHub Release 为更新源（客户端默认 endpoint = https://github.com/dspo/Qink，
+# 见 src/backend/update/UpdateProtocol.h 与 docs/local-release-update.md）。
+#
+# 编排（两段，刻意不拆成多 job 并行——目前只有 macOS 一个平台，后续加平台时
+# 把 bundle 腿按平台拆开、publish 腿 needs 全部 bundle 腿即可）：
+#
+#   bundle (macOS arm64, macos-26)
+#     install-qt-action 6.12.1（与 ci.yml / script/setup-qt.sh 的 QT_VERSION 双锚同源）
+#     → vcpkg 清单（baseline 同 ci.yml）→ script/bundle-mac --git-tag $TAG
+#     → 产物 Steer.dmg（内含 Contents/Helpers/SteerUpdater）。
+#     bundle-mac 自带 6 阶段管线（依赖 → 构建 → 部署 → 自包含审计与 ad-hoc 签名
+#     → dmg），版本 = tag 本身（临时 worktree 干净检出），并以
+#     STEER_UPDATE_PUBLIC_KEY_B64 固定可信更新公钥（变量，非 secret——公钥本就要
+#     编进每个可分发二进制，日志可见无妨；缺失/仍是仓库 dev 夹具公钥由管线拒绝出包）。
+#
+#   publish
+#     script/local-release publish 把 dmg 复制为版本化资产名、流式计算 sha256、
+#     以 Ed25519 私钥（secret STEER_UPDATE_SIGNING_KEY）对
+#     steer-update-v1 规范载荷签名，合并同 tag 清单并原子写 steer-update.json——
+#     这是本地发布源与 GitHub 共用的同一份清单生成逻辑，不在 workflow 里重写。
+#     随后 gh release create --draft → 上传 dmg + steer-update.json → 发布：
+#     draft 期间 GitHub 的 releases/latest/download/* 不会指向该 release，客户端
+#     在资产齐全前看不到半成品；发布后 latest 路由自然切到新 tag。
+#
+# 不在范围内（刻意的裁剪）：
+#   - Linux 制品：用户级 tar.zst 自更新管线尚未在 CI 上落地（flatpak 沙箱构建
+#     与 vcpkg 清单模式不兼容，直出 tar.zst 的 Linux 部署管线另立 MR）。本次只发
+#     macOS arm64；Linux 客户端拉到清单后 selectUpdatePackage 找不到 linux 条目
+#     会报「当前平台无可用更新包」，不进入下载。
+#   - Developer ID 签名/公证：仍是 ad-hoc 签名（docs/local-release-update.md §8）。
+#   - 前置 CI：tag 触发的 release 自身即完整构建门禁，不要求 tag 指向的 commit
+#     事先在 ci.yml 上跑绿（main 上的 push CI 与发布无关）。
+#
+# 触发口径：
+#   push tags v*.*.*   —— 正式发布。glob 无锚定，带后缀的 tag（v0.2.0-rc1、
+#                         v1.2.3.4）也会触发，但 Resolve tag 步以协议同一正则
+#                         （isStrictReleaseTag / validateTag）校验，不合规即
+#                         fail-fast、不出任何制品——真正的门禁在那一步，不在 glob。
+#   workflow_dispatch  —— 本地/手动干跑：inputs.publish=false 只构建并把 dmg
+#                         作为 workflow artifact 上传供目检，不创建 release、
+#                         不动 latest；publish=true 与 tag 推送同口径。
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing git tag to build (strict vX.Y.Z)"
+        required: true
+        type: string
+      publish:
+        description: "Create the GitHub Release (false = build only, attach dmg as workflow artifact)"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read   # workflow 级默认：bundle 腿只需读；写权限只下沉给 publish 腿
+
+# 同一 tag 的重复触发串行排队、不取消在途 run：publish 腿中途被杀会留下缺资产的
+# draft release（下面的幂等处理能收敛，但能不发生最好）。不同 tag 互不阻塞。
+# job 级 concurrency 会整体覆盖 workflow 级，无法只给 bundle 腿开取消，故统一不取消。
+concurrency:
+  group: release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  # 与 ci.yml 同源双锚：vcpkg checkout ref == vcpkg.json 的 builtin-baseline
+  VCPKG_BASELINE: 3a05e733cb7f1740214b9e3476b6bf5b7a6aaae6
+  QT_VERSION: "6.12.1"
+  BUN_VERSION: "1.4.5"
+
+jobs:
+  bundle_macos:
+    name: bundle (macOS arm64)
+    runs-on: macos-26
+    timeout-minutes: 90
+    permissions:
+      contents: read   # 构建腿不发布；显式收窄（workflow 级默认已是 read，此处写明意图）
+    outputs:
+      # 经严格校验后的 tag，publish 腿按它检出与命名（dispatch 事件没有 ref_name 可用）
+      tag: ${{ steps.tag.outputs.tag }}
+    env:
+      # vcpkg 清单模式（根 CMakeLists 从 VCPKG_ROOT 解析工具链文件；bundle 管线
+      # 的 resolveVcpkgRoot 也认它）+ files 后端二进制缓存，与 ci.yml 两腿同款。
+      VCPKG_ROOT: ${{ github.workspace }}/vcpkg
+      VCPKG_BINARY_SOURCES: "clear;files,${{ github.workspace }}/vcpkg-binary-cache,read-write"
+      # 可信更新公钥（公钥不是秘密）：缺失或仍是仓库 dev 夹具公钥时 bundle 管线
+      # requireUpdatePublicKey 在构建前 fail-fast，不会产出编着测试公钥的分发包。
+      STEER_UPDATE_PUBLIC_KEY_B64: ${{ vars.STEER_UPDATE_PUBLIC_KEY_B64 }}
+      # CI 环境变量已由 runner 置位；不弹 GUI（quickidea sidecar 脚本据 CI 强制
+      # cargo 完整构建；selftest 不在本 workflow 跑，无窗口需求）
+      QT_QPA_PLATFORM: offscreen
+      NO_COLOR: "1"
+    steps:
+      - name: Resolve tag
+        id: tag
+        shell: bash
+        env:
+          # 经 env 而非表达式内插：dispatch 的手输值不进脚本字面量
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          tag="${INPUT_TAG:-$REF_NAME}"
+          # 与 UpdateProtocol::isStrictReleaseTag / release-local protocol.ts validateTag
+          # 同一正则：严格三段，不接受 -rc/-dirty/构建号后缀
+          if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::tag '$tag' is not a strict release tag (expected vX.Y.Z)"
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          # 按触发 tag 检出（push 事件 ref 已是该 tag；dispatch 显式指 ref）
+          ref: ${{ steps.tag.outputs.tag }}
+          # bundle-mac --git-tag 要 git rev-parse --verify refs/tags/<tag>，以及
+          # git-common-dir 推导主仓根平级 .vcpkg/.worktrees 惯例位，需要完整 refs
+          fetch-depth: 0
+          # 本腿执行仓库脚本、外部 sidecar 的 cargo 构建与第三方 action，不留写权限
+          # token 在 .git/config 里（最小权限；本腿不需要再 push/fetch 任何东西）
+          persist-credentials: false
+
+      - name: Install build tools (ninja / cmake / llvm@22)
+        # README 开发环境同款；Qt 走下方 install-qt-action 官方二进制。
+        run: |
+          set -euo pipefail
+          brew install ninja cmake llvm@22
+          echo "$(brew --prefix llvm@22)/bin" >> "$GITHUB_PATH"
+
+      - name: Install Rust toolchain (pinned 1.100.1)
+        # QuickIdea 外部 sidecar（openidea-server）构建工具链；bundle-mac 管线在
+        # Build 阶段调用 script/quickidea/build-sidecar.sh，CI 变量非空即强制
+        # cargo 完整构建并校验源码 pin（与 ci.yml macOS 腿同版本钉定）。
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+          rustc --version
+
+      - name: Install bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+
+      - name: vcpkg toolchain (pinned baseline)
+        uses: actions/checkout@v7
+        with:
+          repository: microsoft/vcpkg
+          ref: ${{ env.VCPKG_BASELINE }}
+          path: vcpkg
+
+      - name: Bootstrap vcpkg
+        run: sh vcpkg/bootstrap-vcpkg.sh
+
+      - name: vcpkg binary cache (files backend)
+        # 与 ci.yml 同款：清单不变即命中，省掉 OpenSSL/curl 首编的 15–30 分钟。
+        uses: actions/cache@v6
+        with:
+          path: vcpkg-binary-cache
+          key: vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('vcpkg.json') }}
+          restore-keys: |
+            vcpkg-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Install Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_VERSION }}
+          cache: true
+          cache-key-prefix: qt-${{ env.QT_VERSION }}-macos
+
+      - name: Bundle (script/bundle-mac --git-tag)
+        # 版本单一事实源 = tag：临时 worktree 干净检出 tag 指向的 commit，产物版本
+        # 恒为 tag 本身（无 -hash/-dirty 后缀），与协议的严格 tag 校验一致。
+        # 不传 -i/-o：不安装、不打开。
+        run: script/bundle-mac --git-tag "${{ steps.tag.outputs.tag }}" "$RUNNER_TEMP/dist"
+
+      - name: Rename to versioned asset name
+        # 资产名由发布协议单源给出（protocol.ts assetFileName）：
+        # Steer-<tag>-macos-arm64.dmg；local-release publish 会按同一规则再次命名。
+        run: |
+          set -euo pipefail
+          tag="${{ steps.tag.outputs.tag }}"
+          cp "$RUNNER_TEMP/dist/Steer.dmg" "$RUNNER_TEMP/Steer-${tag}-macos-arm64.dmg"
+          ls -la "$RUNNER_TEMP"
+
+      - name: Upload dmg (workflow artifact)
+        # 干跑（publish=false）时这是唯一产物；正式发布时也保留一份便于排查。
+        uses: actions/upload-artifact@v4
+        with:
+          name: Steer-${{ steps.tag.outputs.tag }}-macos-arm64
+          path: ${{ runner.temp }}/Steer-${{ steps.tag.outputs.tag }}-macos-arm64.dmg
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    name: publish (GitHub Release)
+    needs: bundle_macos
+    if: github.event_name == 'push' || github.event.inputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write   # 只有本腿创建/上传/编辑 release；bundle 腿保持只读
+    env:
+      TAG: ${{ needs.bundle_macos.outputs.tag }}
+    steps:
+      - name: Checkout
+        # 按经校验的 tag 检出：local-release publish 的实现（script/release-local/）
+        # 来自 tag 指向的树，与构建产物同源；dispatch 事件的 ref_name 是分支名，不能用。
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG }}
+          # 下一步 git tag --list --merged 要全历史与全部 tag 才能定位上一个 vX.Y.Z
+          fetch-depth: 0
+
+      - name: Install bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+
+      - name: Install GitHub CLI
+        run: |
+          set -euo pipefail
+          command -v gh >/dev/null && gh --version && exit 0
+          # ubuntu-24.04 镜像自带 gh；缺了才装（钉官方 apt 源）
+          sudo mkdir -p -m 755 /etc/apt/keyrings
+          curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
+            | sudo tee /etc/apt/keyrings/githubcli-archive-keyring.gpg >/dev/null
+          sudo chmod go+r /etc/apt/keyrings/githubcli-archive-keyring.gpg
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
+            | sudo tee /etc/apt/sources.list.d/github-cli.list >/dev/null
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gh
+
+      - name: Download dmg
+        uses: actions/download-artifact@v5
+        with:
+          name: Steer-${{ env.TAG }}-macos-arm64
+          path: ${{ runner.temp }}/dist
+
+      - name: Write signing key
+        # 私钥只在此 step 落盘到 runner 临时目录（0600，job 结束随 runner 回收），
+        # 不进任何日志；gh secret 在日志里自动打码。缺配置在此点名失败，不等
+        # publish 读私钥时才报模糊错误：非空 + 含 PEM 头，二者都要过。
+        env:
+          STEER_UPDATE_SIGNING_KEY_PEM: ${{ secrets.STEER_UPDATE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          [ -n "$STEER_UPDATE_SIGNING_KEY_PEM" ] || {
+            echo "::error::secret STEER_UPDATE_SIGNING_KEY is not configured (gh secret set STEER_UPDATE_SIGNING_KEY --repo $GITHUB_REPOSITORY < key.pem)"; exit 1; }
+          case "$STEER_UPDATE_SIGNING_KEY_PEM" in
+            *"BEGIN PRIVATE KEY"*) ;;
+            *) echo "::error::secret STEER_UPDATE_SIGNING_KEY is not a PEM private key"; exit 1 ;;
+          esac
+          install -m 0600 /dev/null "$RUNNER_TEMP/signing-key.pem"
+          printf '%s\n' "$STEER_UPDATE_SIGNING_KEY_PEM" > "$RUNNER_TEMP/signing-key.pem"
+
+      - name: Generate release notes
+        # 发布说明双写同文：GitHub 自动生成（自上一个严格 vX.Y.Z tag 起）→ 作为
+        # Release 页面正文（下一步 --notes-file），同时喂给清单 notes 字段——
+        # 应用内「发现新版本」对话框读的是清单 notes，不是 Release 页面。
+        # 首个 release（无更早严格 tag）时 generate-notes 不传 previous_tag_name，
+        # 由 GitHub 自行决定起点。
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # 前驱 tag 必须是严格三段（协议同一正则）：git 的 glob 与 on.tags 同源无锚定，
+          # 'v*.*.*' 会命中 v0.2.0-rc1 / v0.1.9-dirty 之类，必须再过一道正则。
+          start_tag="$(git tag --list 'v*' --merged "$TAG^" --sort=-v:refname \
+            | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)"
+          api_args=(-X POST "repos/${GITHUB_REPOSITORY}/releases/generate-notes" -f tag_name="$TAG")
+          [ -n "$start_tag" ] && api_args+=(-f previous_tag_name="$start_tag")
+          gh api "${api_args[@]}" --jq '.body' > "$RUNNER_TEMP/release-notes.md"
+          test -s "$RUNNER_TEMP/release-notes.md"
+          echo "--- release notes ($TAG, since ${start_tag:-<first release>}) ---"
+          cat "$RUNNER_TEMP/release-notes.md"
+
+      - name: Publish to release root (sha256 + Ed25519 manifest)
+        # 复用本地发布源：复制为版本化资产名、流式 sha256、Ed25519 签名、写
+        # releases/<tag>/steer-update.json（notes = 上一步生成的发布说明）。
+        run: |
+          set -euo pipefail
+          script/local-release publish \
+            "$RUNNER_TEMP/dist/Steer-${TAG}-macos-arm64.dmg" \
+            --key "$RUNNER_TEMP/signing-key.pem" \
+            --tag "$TAG" --platform macos --arch arm64 --kind dmg \
+            --root "$RUNNER_TEMP/releases" \
+            --notes "$(cat "$RUNNER_TEMP/release-notes.md")"
+          cat "$RUNNER_TEMP/releases/releases/$TAG/steer-update.json"
+
+      - name: Create or reuse draft GitHub Release
+        # 幂等：同 tag 重跑（上次在 upload/edit 中途失败）时 release 可能已存在——
+        # draft 直接复用；已发布则拒绝（已发布的 release 不该被 CI 重写，人工处置）。
+        # --verify-tag 拒绝隐式建 tag（tag 必须已存在）。
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if existing="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,name 2>/dev/null)"; then
+            if [ "$(jq -r .isDraft <<<"$existing")" = "true" ]; then
+              echo "reusing existing draft release $TAG"
+            else
+              echo "::error::release $TAG already exists and is published; refusing to overwrite (delete it manually to re-release)"
+              exit 1
+            fi
+          else
+            gh release create "$TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --verify-tag \
+              --draft \
+              --title "Steer $TAG" \
+              --notes-file "$RUNNER_TEMP/release-notes.md"
+          fi
+
+      - name: Upload assets (clobber)
+        # --clobber：重跑时同名资产直接覆盖，不因「资产已存在」失败。draft 期间
+        # releases/latest/download/* 不指向该 release，客户端看不到半成品。
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          release_dir="$RUNNER_TEMP/releases/releases/$TAG"
+          gh release upload "$TAG" \
+            --repo "$GITHUB_REPOSITORY" --clobber \
+            "$release_dir/Steer-${TAG}-macos-arm64.dmg" \
+            "$release_dir/steer-update.json"
+
+      - name: Publish release (draft → latest)
+        # 两件资产齐全后再对外发布：draft → published 并标 latest，latest 路由
+        # 随之切到本 tag。
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+
+      - name: Verify latest route and signatures
+        # 端到端核对客户端真正会请求的 URL。验签逻辑不在 yml 里内联：走
+        # script/local-release verify（与 publish / 客户端 UpdateProtocol 共用
+        # signingPayload 同一载荷事实源，且有单测覆盖篡改拒绝）。
+        # --expect-tag 精确比较 manifest.tag（不依赖 JSON 排版）；短重试吸收
+        # GitHub latest 路由在 un-draft 后的短暂传播延迟。
+        env:
+          STEER_UPDATE_PUBLIC_KEY_B64: ${{ vars.STEER_UPDATE_PUBLIC_KEY_B64 }}
+        run: |
+          set -euo pipefail
+          manifest_url="https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/steer-update.json"
+          ok=0
+          for attempt in 1 2 3 4 5 6; do
+            if script/local-release verify "$manifest_url" --json \
+                 --expect-tag "$TAG" --platform macos --arch arm64 > "$RUNNER_TEMP/verified.json"; then
+              ok=1; break
+            fi
+            echo "latest route not yet at $TAG (attempt $attempt/6); retrying in 10s"
+            sleep 10
+          done
+          [ "$ok" = 1 ] || { echo "::error::latest route did not switch to $TAG"; exit 1; }
+          jq . "$RUNNER_TEMP/verified.json"
+
+          # 资产可下载且字节数与清单一致（同一条 macos/arm64 条目）
+          file="$(jq -r '.packages[0].file' "$RUNNER_TEMP/verified.json")"
+          declared="$(jq -r '.packages[0].size' "$RUNNER_TEMP/verified.json")"
+          curl -fsSL -o "$RUNNER_TEMP/pkg.dmg" \
+            "https://github.com/${GITHUB_REPOSITORY}/releases/download/$TAG/$file"
+          actual="$(stat -c %s "$RUNNER_TEMP/pkg.dmg")"
+          [ "$actual" = "$declared" ] || { echo "::error::size mismatch: downloaded $actual, manifest $declared"; exit 1; }
+          echo "asset download ok: $file ($actual bytes)"

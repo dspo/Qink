@@ -1,8 +1,10 @@
-// release-local 可执行入口：解析 CLI、调用 publish / serve / keygen，并给出明确错误与非零退出。
+// release-local 可执行入口：解析 CLI、调用 publish / verify / serve / keygen，并给出明确
+// 错误与非零退出。
 import { parseCli, USAGE } from "./cli";
 import { generateUpdateSigningKey } from "./keys";
 import { publishArtifact } from "./publish";
 import { startReleaseServer } from "./serve";
+import { verifyFromSource } from "./verify";
 
 async function main(): Promise<number> {
   const parsed = parseCli(process.argv.slice(2));
@@ -23,6 +25,23 @@ async function main(): Promise<number> {
       + `  public:  ${result.publicKeyPath}\n`
       + `  build with: STEER_UPDATE_PUBLIC_KEY_B64=${result.publicKeyBase64}\n`,
     );
+    return 0;
+  }
+  if (cfg.kind === "verify") {
+    const { manifest, finalUrl, packages } = await verifyFromSource(cfg.source, cfg.publicKeyBase64, {
+      platform: cfg.platform ?? undefined,
+      arch: cfg.arch ?? undefined,
+      expectTag: cfg.expectTag,
+    });
+    if (cfg.json) {
+      process.stdout.write(`${JSON.stringify({ tag: manifest.tag, finalUrl, packages }, null, 2)}\n`);
+    } else {
+      process.stdout.write(
+        `verified ${manifest.tag} (${finalUrl})\n`
+        + packages.map((p) => `  ${p.platform}/${p.arch}/${p.kind} ${p.file} size=${p.size} sha256=${p.sha256}`).join("\n")
+        + "\n",
+      );
+    }
     return 0;
   }
   if (cfg.kind === "publish") {
