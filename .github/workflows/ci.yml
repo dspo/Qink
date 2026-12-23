@@ -28,9 +28,10 @@ name: ci
 #
 # 版本 pin（AGENTS.md「喜新厌旧」：能 pin 的显式 pin，浮动的注明浮动来源）：
 #   bun 1.4.5   = bun.lock 的写出者（本地 `bun --version` 同值）
-#   Qt 6.12.1   = Qt 官方开源二进制最新稳定，两腿同走 install-qt-action（与
-#                 script/setup-qt.sh 的 QT_VERSION 双锚同源；ubuntu-24.04 仓库
-#                 里的 Qt 6.4 不满足 CMakeLists 的 REQUIRES 6.12，不用 apt；
+#   Qt 6.12.0   = Qt 官方开源二进制（6.12.1 起官方二进制不再提供 qtwebengine
+#                 模块，必须钉 6.12.0 并显式装模块），两腿同走 install-qt-action
+#                 （与 script/setup-qt.sh 的 QT_VERSION 双锚同源；ubuntu-24.04
+#                 仓库里的 Qt 6.4 不满足 CMakeLists 的 REQUIRES 6.12，不用 apt；
 #                 macOS 也不再用 brew qt 漂浮来源）
 #   vcpkg       = vcpkg.json 的 builtin-baseline（下方 checkout ref 与之同值
 #                 同源双锚；包版本 overrides 一并列在 vcpkg.json，政策见
@@ -176,12 +177,14 @@ jobs:
           restore-keys: |
             vcpkg-${{ runner.os }}-${{ runner.arch }}-
 
-      - name: Install Qt 6.12.1
+      - name: Install Qt 6.12.0
         uses: jurplel/install-qt-action@v4
         with:
-          version: "6.12.1"
+          version: "6.12.0"
+          # Qt 6.12 起 WebEngine 拆成独立模块；6.12.1 官方二进制已不含它。
+          modules: qtwebengine qtwebchannel qtshadertools qtpositioning qttasktree
           cache: true
-          cache-key-prefix: "qt-6.12.1-linux"
+          cache-key-prefix: "qt-6.12.0-linux"
 
       - name: Configure (cmake)
         # preset（CMakePresets.json）：带 vcpkg 工具链（清单模式）与
@@ -312,15 +315,17 @@ jobs:
           restore-keys: |
             vcpkg-${{ runner.os }}-${{ runner.arch }}-
 
-      - name: Install Qt 6.12.1
+      - name: Install Qt 6.12.0
         # 与 Linux 腿同源同版本（script/setup-qt.sh 双锚）：官方二进制统一
         # 三平台，淘汰 brew qt 漂浮来源。action 会设 QT_ROOT_DIR/PATH，
         # preset 的 CMAKE_PREFIX_PATH 从它取值。
         uses: jurplel/install-qt-action@v4
         with:
-          version: "6.12.1"
+          version: "6.12.0"
+          # 与 Linux 腿同款：WebEngine 等模块随 Qt 6.12 拆出，须显式安装。
+          modules: qtwebengine qtwebchannel qtshadertools qtpositioning qttasktree
           cache: true
-          cache-key-prefix: "qt-6.12.1-macos"
+          cache-key-prefix: "qt-6.12.0-macos"
 
       # sidecar 是 macOS 应用真正 spawn 的东西，按它的发布形态构建并冒烟；
       # copy-skills / check-version 的断言都在这一步生效。

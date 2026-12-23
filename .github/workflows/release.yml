@@ -8,7 +8,7 @@ name: release
 # 把 bundle 腿按平台拆开、publish 腿 needs 全部 bundle 腿即可）：
 #
 #   bundle (macOS arm64, macos-26)
-#     install-qt-action 6.12.1（与 ci.yml / script/setup-qt.sh 的 QT_VERSION 双锚同源）
+#     install-qt-action 6.12.0（与 ci.yml / script/setup-qt.sh 的 QT_VERSION 双锚同源）
 #     → vcpkg 清单（baseline 同 ci.yml）→ script/bundle-mac --git-tag $TAG
 #     → 产物 Steer.dmg（内含 Contents/Helpers/SteerUpdater）。
 #     bundle-mac 自带 6 阶段管线（依赖 → 构建 → 部署 → 自包含审计与 ad-hoc 签名
@@ -72,7 +72,7 @@ concurrency:
 env:
   # 与 ci.yml 同源双锚：vcpkg checkout ref == vcpkg.json 的 builtin-baseline
   VCPKG_BASELINE: 3a05e733cb7f1740214b9e3476b6bf5b7a6aaae6
-  QT_VERSION: "6.12.1"
+  QT_VERSION: "6.12.0"
   BUN_VERSION: "1.4.5"
 
 jobs:
@@ -175,6 +175,9 @@ jobs:
         uses: jurplel/install-qt-action@v4
         with:
           version: ${{ env.QT_VERSION }}
+          # Qt 6.12 起 WebEngine 不在 desktop 基础包里；不装模块 configure 会在
+          # find_package(Qt6 ... WebEngineQuick) 失败。
+          modules: qtwebengine qtwebchannel qtshadertools qtpositioning qttasktree
           cache: true
           cache-key-prefix: qt-${{ env.QT_VERSION }}-macos
 

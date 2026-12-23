@@ -9,7 +9,7 @@ web 侧（bun workspaces）不在此管辖，见根 package.json / bun.lock。
 
 | 层 | 取料路线 | 覆盖范围 | 钉法 |
 |---|---|---|---|
-| 1 | Qt 官方开源二进制（aqt / install-qt-action） | Qt 6.12.1（Core/Gui/Quick/Qml/QuickControls2/ShaderTools/WebEngine/WebChannel） | 版本号双锚：`script/setup-qt.sh` 的 `QT_VERSION` 与 `.github/workflows/ci.yml` install-qt-action `version`（互指同源，升级同 PR 同步改） |
+| 1 | Qt 官方开源二进制（aqt / install-qt-action） | Qt 6.12.0（Core/Gui/Quick/Qml/QuickControls2/ShaderTools/WebEngine/WebChannel） | 版本号双锚：`script/setup-qt.sh` 的 `QT_VERSION` 与 `.github/workflows/ci.yml` install-qt-action `version`（互指同源，升级同 PR 同步改） |
 | 2 | vcpkg 清单模式（manifest mode） | libuv / simdjson / xxhash / curl / cmark-gfm | `vcpkg.json`：`builtin-baseline` 钉 registry 快照 commit + `overrides` 钉包版本（首轮与原工程 FetchContent 同版）；curl 不 override，取 baseline 最新 |
 | 3 | FetchContent 兜底（URL+SHA256 钉上游发布工件） | vcpkg 没有合意版本的包：quickjs-ng、tree-sitter 族 | URL 指上游官方发布工件 + SHA256 双锚纪律（见下）；SOURCE_SUBDIR 指不存在目录 = 只解包不执行（tree-sitter 族先例） |
 | 4 | vendor / 资产 | 字体（JetBrains Mono / Geist / KaTeX）、vendor JS（mermaid / happy-dom）、ghostty-vt（D3 例外） | 各目录 README 台账，范围外不动；ghostty-vt 1.4.0 上游无官方预编译工件，三平台源码构建 vendored（见 D3） |
@@ -81,7 +81,7 @@ preset 不设 `CMAKE_BUILD_TYPE`，与改造前 `cmake -B build -G Ninja` 的开
 
 | 依赖 | 版本 | 路线 | 钉法位置 | 许可 |
 |---|---|---|---|---|
-| Qt6（Quick/WebEngine/...） | 6.12.1 | 第 1 层 | setup-qt.sh + ci.yml 双锚 | LGPL v3（动态链接） |
+| Qt6（Quick/WebEngine/...） | 6.12.0（含 qtwebengine/qtwebchannel/qtshadertools/qtpositioning/qttasktree） | 第 1 层 | setup-qt.sh + ci.yml 双锚 | LGPL v3（动态链接） |
 | libuv | 1.53.0 | 第 2 层 | vcpkg.json overrides | MIT 等宽松（BSD-2/3） |
 | simdjson | 3.13.0 | 第 2 层 | vcpkg.json overrides | Apache-2.0 |
 | xxhash | 0.8.4 | 第 2 层 | vcpkg.json overrides | BSD-2-Clause |
@@ -218,6 +218,10 @@ FetchContent 版本一致（libuv 1.53.0 / simdjson 3.13.0 / xxhash 0.8.4），
 后续提升按「喜新厌旧、最新稳定版」政策逐包推进，一次一包过 ctest。
 
 ### Qt 6.12.x 小步跟升
+
+> 当前钉 Qt 6.12.0：6.12.1 官方二进制把 WebEngine 拆到 extensions 渠道但该渠道
+> 尚无 6.12.1 目录（aqt/desktop 基础包不含 qtwebengine），装上后 configure 会缺
+> `Qt6WebEngineQuick`。升级前先确认目标版本官方二进制提供 `qtwebengine` 等模块。
 
 1. `script/setup-qt.sh` 的 `QT_VERSION` 与 `ci.yml` install-qt-action
    `version`/`cache-key-prefix` 同 PR 同步改（双锚纪律）；
