@@ -54,7 +54,7 @@ CMake 开关：`-DHARNESS_DELIVERY=ON`（业务 .js→.qbc 字节码）`-DHARNES
 - `capabilities.cpp` — engine:runtime（emit/log/traceId/now/sleep/setTimeout/exit/print）。
 - `io/` — jsonl（flock 并发追加）+ fs（ExecutionEnv 文件操作）。
 - `llm/` — sse_parser + anthropic/openai 适配器（统一 StreamEvent）+ llm_module（wire 选择，后台 curl + Promise）。
-- `edit/` — hashline（XXH32 tag + SWAP/DEL/INS + 回前向应用 + stale 拒绝）。
+- `edit/` — hashline（对齐 oh-my-pi：XXH32 tag + PUT/CUT/gap/MV/REM + 寄存器 + 回前向应用 + 快照库 seen-line 守卫 + stale Recovery + mismatch 回赠行；`{input}` 单串多 section）。
 - `process/` — shell exec（setsid 进程组 kill/timeout/reap + Sandbox seatbelt/landlock）。
 - `codemode/` — 隔离沙箱 + 跨运行时工具桥（CallQueue/ResultQueue）。
 - `net/`/`crypto/`/`json/` — fetch+sse / CommonCrypto / simdjson DOM。
@@ -91,7 +91,7 @@ M1-a `1cc68e4` / M1-b `9c14f55` / M2-a1 `c1810ce` / M2-a2 `b51dad1` / TS管线 `
 
 - **Linux 路径**（seccomp/landlock）编译守卫但本机 macOS 未运行时实证 → 留 Linux CI。
 - **macOS RLIMIT_AS** 系统拒绝（EINVAL），如实 applied=false；内存兜底经 JS 限额。
-- 延后 stretch：hashline CUT/PASTE/BLK/REM/MV/3-way 恢复 + seen-line gate；engine:state 外部持久化；**多模态像素 resize**（host-provided，无新原生依赖）。
+- 延后 stretch：hashline 块操作 `PUT N*:`（需 tree-sitter）；engine:state 外部持久化；**多模态像素 resize**（host-provided，无新原生依赖）。
 - **已交付（原延后项）**：Bash AbortSignal cancel（M13）；request-error/system-prompt/llm-stream hook（M14）；compaction/branching/context_edit（M10/M12）；MCP/provider 路由降级（M15）；子代理委派/多模态/cache warming（M16）。
 - macOS Bash 沙箱用 `sandbox-exec -p`（非 sandbox_init，因多线程 fork 安全）；缺 sandbox-exec → fail-closed。
 
@@ -105,8 +105,7 @@ M1-a `1cc68e4` / M1-b `9c14f55` / M2-a1 `c1810ce` / M2-a2 `b51dad1` / TS管线 `
 
 ## 9. 下一步候选（非本仓必做）
 
-- **todo 改走会话虚拟路径（Round 27 决策，待交付）**：`--THINKING-TODO--` 句柄 → 真实文件 `<状态根>/todos/<sessionId>.json`，经 read/write/edit 操作；harness 仅对句柄写入做 schema 校验，真实路径刻意不校验（逃生口：允许、不提倡、不告知）；提示词只教句柄，不告知路径与校验。
-- **M9–M16 已交付**（见 architecture.md §19.2/§19.5/§20，§6 提交链）。剩余候选：多模态像素 resize、hashline 高级 ops、engine:state 外部持久化（均延后，非核心）。
+- **M9–M16 已交付**（见 architecture.md §19.2/§19.5/§20，§6 提交链）。剩余候选：多模态像素 resize、hashline 块操作（`PUT N*:`，需 tree-sitter）、engine:state 外部持久化（均延后，非核心）。
 - 接入 Steer.app：Pi-RPC sidecar 门面（stdio 行协议：路由信封 /sessions/<id> + Pi RPC 信纸 + _zu 扩展）或进程内 C++ 嵌入。
 - 补延后 stretch 项（见 §7）。
 - Linux CI 实证 seccomp/landlock + ASan detect_leaks。

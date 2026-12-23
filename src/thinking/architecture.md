@@ -1391,7 +1391,7 @@ harness list                                      # 会话列表
 |---|---|---|---|---|
 | **M0** ✅ | MVP | 单 Worker harness + Anthropic SDK + 事件/沙箱/延迟销毁 | agent loop + 工具 + CLI | 三套测试全过 |
 | **M1** ✅ | 契约不变量 + 持久化分层 | `engine:jsonl`（append flock 并发安全 / read / writeAtomic / exists）+ `engine:fs`（readdir/mkdir）+ `engine:runtime.print`；Pi 事件词汇对齐 | pi-format store 迁 `business/session.js`；C++ SessionStore 移除 | JS 产 pi 会话；8 线程并发追加无撕裂；session_selftest + e2e（已交付） |
-| **M2** ✅ | FS + Bash 工具原语 | engine:fs 文件操作 + engine:edit hashline（tag/SWAP/DEL/INS/stale 拒绝/风格还原）+ engine:process（setsid 进程组 kill/timeout/reap）+ TS 工具框架 + Read/Write/Edit/Ls/Grep/Glob/Bash；Full Access | TS 工具定义 | 真实改文件 + bash + hashline 编辑；ctest 6/6（已交付） |
+| **M2** ✅ | FS + Bash 工具原语 | engine:fs 文件操作 + engine:edit hashline（tag/PUT/CUT/MV/REM/寄存器/seen-line 守卫/stale Recovery/风格还原）+ engine:process（setsid 进程组 kill/timeout/reap）+ TS 工具框架 + Read/Write/Edit/Ls/Grep/Glob/Bash；Full Access | TS 工具定义 | 真实改文件 + bash + hashline 编辑；ctest 6/6（已交付） |
 | **M3** ✅ | 生命周期 hook + 工具调度 | HookBus 五分发模式（emit/waterfall/serial/bail/parallel）+ 可逆 scoped 注册 + tool pre/post-execute 拦截 + agent pre-step/turn-stopping/turn 观察 + DAG 批调度（滚动池）+ per-file 锁 | TS 扩展经 hook 拦截 | deny 不执行 / 改写上下文 / steer 续 turn / 并发调度（已交付） |
 | **M4** ✅ | Codemode / ToolsPipe | engine:codemode 隔离沙箱（fresh runtime/limits/interrupt/hang）+ 跨运行时工具桥（CallQueue/ResultQueue + cv）+ sibling adapter（嵌套隔离/递归守卫/Sequential 串行）+ TS codemode 工具 | TS 脚本策略 | 模型写 JS fan-out 工具并聚合（已交付） |
 | **M5** ✅ | 能力补全 + LLM 拓宽 | engine:net（fetch+sse）/ crypto（CommonCrypto）/ json（simdjson DOM）+ OpenAI Chat/Responses 适配器（三 wire 统一 StreamEvent，wire 选择） | TS provider 方言 | 多模型 + 工具用 net（已交付） |
@@ -1425,7 +1425,7 @@ harness list                                      # 会话列表
 - **集成就绪贯穿**：每个里程碑保持 headless C++ API + Pi-RPC 协议形状兼容 Steer，但不做接入工作。
 - **权限模型（Round 11）**：仅 **Full Access / Sandbox** 两态，无通用 ACL/审批。M2 只做 Full Access（工具直接执行，无审批门控）；Sandbox 访问模式（OS 沙箱 + writable roots）延后到 M8。
 - **工具实现（Round 11）**：定为 **C++ 移植自有仓库设计**（自有仓库源码，直接 port 算法，无 license 问题）；保持纯 C++ + 单一 quickjs-ng + 单一 libuv。hashline Edit 为主要移植量；Grep 可 shell-out `rg`；Bash 用 `sh -c` + 进程组 kill。**不静态链接 Rust**（避 QuickJS `JS_*` 符号冲突 + tokio↔libuv 桥 + 双异步运行时）。
-- **已交付与延后（Round 15）**：M1（jsonl/fs 原语 + pi 持久化迁 JS）、M2（FS 全套 + hashline Edit CORE + Bash）已交付。**延后跟踪**：hashline CUT/PASTE/BLK/REM/MV/3-way 恢复 + snapshot seen-line gate；Bash AbortSignal cancel；DAG 批调度 + per-file 锁 + tool hook（并入 M3）。
+- **已交付与延后（Round 15）**：M1（jsonl/fs 原语 + pi 持久化迁 JS）、M2（FS 全套 + hashline Edit CORE + Bash）已交付。**延后跟踪**：hashline 块操作 `PUT N*:`（需 tree-sitter）；Bash AbortSignal cancel；DAG 批调度 + per-file 锁 + tool hook（并入 M3）。
 
 ### 19.4 JS-first 提炼纪律
 
@@ -1639,7 +1639,7 @@ pi 的 harness/业务切分与本方案同构，业务层设计直接参照：
 
 - **ExecutionEnv seam**：`cwd / absolute_path / read_file(offset,limit) / write_file / exists / file_info / list_dir / create_dir / remove / exec / exec_at`。host 可供给实现（默认 TokioExecutionEnv）。
 - **BashOperations seam**：`exec(command, cwd, timeout, signal, on_data)`；默认 `sh -c` + `process_group(0)`，`kill(-pgid)` 整树，timeout/cancel/exit 三路竞争 + Drop guard。
-- **Read**：编号行 `N:TEXT` + `[path#tag]` 快照指纹（xxh32）；**Edit**：hashline patch（`SWAP/DEL/INS/CUT/PASTE` + 行号锚定 original + tag 校验 + stale 3-way 恢复，全有或全无）；**Write**：unified diff + 快照。
+- **Read**：编号行 `N:TEXT` + `[path#tag]` 快照指纹（xxh32）；**Edit**：hashline patch（对齐 oh-my-pi：`PUT N.=M:` / `PUT <N:` / `PUT >N:` / `CUT` / 寄存器 / `MV` / `REM` + 行号锚定 original + tag 校验 + seen-line 守卫 + stale Recovery + 响应即新行号编号行，全有或全无）；**Write**：`[path#tag]` 头 + Authored 快照；**Grep**：按文件分组头（可作 Edit 锚头）。
 - **Ls/Grep/Glob** 只读免审批；Grep 内置 ripgrep 引擎尊重 gitignore。
 - **工具 hints**：`is_read_only / requires_approval / mutates_through_fs_paths / execution_mode(Parallel|Sequential)`；批调度 **DAG**（共享路径串行，Sequential 与所有冲突）；per-file mutation 锁；fs fence（writable roots）。
 - **ToolsPipe/Codemode**：QuickJS 沙箱脚本唯一能力 `tools.<name>(args)`，**嵌套结果不进模型上下文**，仅 `text()/return` 返回；prelude：`tools/text/console/image/store/load/ALL_TOOLS/describeTool`；无 timer/fetch/fs/process。加固：每次 fresh runtime、mem 256MiB / stack 1MiB、interrupt、hang 检测（空 job 队列无 pending tool）、并发上限。

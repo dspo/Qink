@@ -215,6 +215,9 @@ add_library(harness STATIC
     src/harness/io/granted_module.cpp
     src/harness/io/granted_store.cpp
     src/harness/edit/hashline.cpp
+    src/harness/edit/hashline_apply.cpp
+    src/harness/edit/snapshot_store.cpp
+    src/harness/edit/edit_patch.cpp
     src/harness/edit/edit_module.cpp
     src/harness/process/process.cpp
     src/harness/process/spawn.cpp

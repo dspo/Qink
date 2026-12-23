@@ -2,14 +2,17 @@
 // 机制来自 engine:fs / engine:edit（同步 C 原语）；遍历策略、格式化、截断、错误面全在本文件
 // （业务层策略）。M8-b 访问模式：Full Access（缺省，无约束）| Sandbox（Write/Edit 落盘目标
 // 必须落在 writable roots 之内，见 ../sandbox.ts；Read/Ls/Grep/Glob 读取面不设围栏）。
-// 路径相对进程 cwd 解析（engine:fs 语义），对外统一绝对路径。Edit 为 hashline patch（行锚定 + TAG 校验，机制在 engine:edit，M2-b）；
+// 路径相对进程 cwd 解析（engine:fs 语义），对外统一绝对路径。Edit 为 hashline patch（对齐
+// oh-my-pi：行锚定 + TAG 校验 + seen-lines 出处 + stale Recovery；机制在 engine:edit）。
+// 每个展示文件的工具都铸造 tag 并登记出处：Read 登记展示过的行（部分读取只许可那些行），
+// Write 整文件（Authored，不设限），Grep 只登记命中行；Edit 的响应行同样登记。
 // Grep/Glob 不尊重 gitignore（后续）。
 // 遍历协程化（每若干文件 / 每层目录 await sleep(0)）：切续体重置引擎 200ms 中断 SLA 时钟。
 import * as fs from "engine:fs";
 import type { FileInfo, DirEntry } from "engine:fs";
 import * as edit from "engine:edit";
 import { sleep } from "engine:runtime";
-import { checkWrite, isSandbox } from "../sandbox.js";
+import { checkWrite, isSandbox, writableRoots } from "../sandbox.js";
 import { defineTool, type ToolResult } from "../tools.js";
 
 // 错误结果（isError 由 dispatch 透传，agent loop 据此打 tool_result.is_error）。
@@ -45,8 +48,10 @@ function formatSize(bytes: number): string {
 }
 
 // ---- Read：[path#tag] 头 + 编号行读取 + head 连续截断（编号行 1..N 必须可信，不掏中间）----
-// 首行 [绝对路径#TAG] 由 engine:edit.hash 对整文件内容铸造：模型把头原样复制进 Edit patch
-// 即完成 tag 校验闭环（Edit 侧对同一文件算同一 tag——结尾换行不参与指纹）。
+// 首行 [绝对路径#TAG] 由 engine:edit.record 对整文件内容铸造并登记「展示过的行」：模型把头
+// 原样复制进 Edit patch 即完成 tag 校验闭环；Edit 侧对同一文件算同一 tag（结尾换行不参与
+// 指纹）。部分读取（offset/limit/截断）只许可展示过的行——Edit 锚定到未展示的行会被拒绝并
+// 回赠那些行的真实内容（见 engine:edit）。
 // 调度 hints（M3-b2）：只读 + 单路径 → 与其它读任意并发，与同路径变异串行。
 
 const READ_MAX_LINES = 2000;
@@ -65,7 +70,8 @@ defineTool({
     "into the Edit patch to anchor edits on this snapshot. Remaining rows are `N:TEXT` " +
     "(1-indexed). offset is the 1-based first line; limit caps returned lines. " +
     "Output caps at 2000 lines / 128KiB (head-contiguous); when truncated a note names the " +
-    "next offset to continue from.",
+    "next offset to continue from. Only the rows you were shown may be anchored by an Edit under " +
+    "this tag: touch undisplayed lines and the edit is rejected with their real content revealed.",
   input_schema: {
     type: "object",
     properties: {
@@ -94,14 +100,12 @@ defineTool({
     if (text === "") {
       return { output: start > 1 ? "[no content: " + path + " from line " + start + "]" : "[empty file: " + path + "]" };
     }
-    const header = "[" + path + "#" + edit.hash(text) + "]";
     const allLines = text.split("\n");
     const from = start - 1;
-    if (from >= allLines.length) {
-      return { output: header + "\n[no content: " + path + " from line " + start + "]" };
-    }
+    // 先切行再铸 tag：登记的 seen = 真正会展示的行。
     const lines = allLines.slice(from, args.limit === undefined ? undefined : from + args.limit);
     const rows: string[] = [];
+    const seen: number[] = [];
     let bytes = 0;
     let truncated = false;
     for (let i = 0; i < lines.length; i++) {
@@ -112,7 +116,16 @@ defineTool({
         break;
       }
       rows.push(row);
+      seen.push(start + i);
       bytes += rowBytes;
+    }
+    // 什么都没展示（offset 越界 / 首行即超字节上限）：登记哨兵行 0（无任何可锚定行，与
+    // oh-my-pi 的 NO_FULL_LINE 同义），而不是把整文件当作「无出处记录」放行。
+    if (seen.length === 0) seen.push(0);
+    const tag = edit.record(path, seen);  // 引擎读盘登记（与编辑侧同一读取语义）
+    const header = tag === null ? "[" + path + "]" : "[" + path + "#" + tag + "]";
+    if (rows.length === 0) {
+      return { output: header + "\n[no content: " + path + " from line " + start + "]" };
     }
     let out = header + "\n" + rows.join("\n");
     if (truncated) {
@@ -127,6 +140,7 @@ defineTool({
 });
 
 // ---- Write：覆盖写（父目录自动创建）。调度 hints：变异 + 单路径（同路径写互斥/串行）----
+// 响应首行返回新内容的 [path#tag] 头（Authored：整文件都是模型写的，之后可编辑任意行）。
 
 interface WriteArgs {
   path: string;
@@ -137,7 +151,8 @@ defineTool({
   name: "Write",
   description:
     "Write content to a file, overwriting it (parent dirs auto-created). " +
-    "Output confirms the absolute path and byte count.",
+    "Output's first line is the fresh `[<abs-path>#<tag>]` header (usable by Edit), followed by " +
+    "the absolute path and byte count.",
   input_schema: {
     type: "object",
     properties: { path: { type: "string" }, content: { type: "string" } },
@@ -160,90 +175,113 @@ defineTool({
     } catch (e) {
       return err("Write: cannot write " + path + ": " + e);
     }
-    return { output: "Wrote file: " + path + " (" + utf8Bytes(args.content) + " bytes)" };
+    // 铸 tag 并登记为 Authored（整文件由模型写入）。
+    let header = "";
+    try {
+      const tag = edit.record(path, null, args.content);
+      if (tag !== null) header = "[" + path + "#" + tag + "]\n";
+    } catch {
+      header = "";  // 铸 tag 失败不影响已完成的写入
+    }
+    return { output: header + "Wrote file: " + path + " (" + utf8Bytes(args.content) + " bytes)" };
   },
 });
 
-// ---- Edit：hashline patch（行锚定 + TAG 校验；机制在 engine:edit，本文件只管策略与错误面） ----
-// patch 的 [path#TAG] 头来自最新 Read（或上一次 Edit 自身返回的头）；行号引用该次读取的
-// 原始文件、跨 hunk 不漂移；引擎全量校验通过才原子落盘。输出新 [path#newtag] 头 + diff，
-// 模型据此直接连编下一发编辑（RE-GROUND AFTER EVERY EDIT）。
+// ---- Edit：hashline patch（对齐 oh-my-pi；机制在 engine:edit，本文件只管策略与错误面） ----
+// input 是整个 patch：每个文件一个 `[<abs-path>#<tag>]` section（可多文件），tag 来自最新
+// read/write/grep 的头。路径与 tag 只在头里（没有可漏的顶层字段）。响应是每个文件的
+// `[path#newtag]` + 以新行号编号的预览行（`N:text`，被删行 `-N:text`），模型据此直接连编
+// 下一发编辑（RE-GROUND AFTER EVERY EDIT）。
 
 interface EditArgs {
-  path: string;
-  patch: string;
+  input: string;
 }
 
-// patch 字段文档 = 模型可见的 hashline 文法参考（与 engine:edit 实现的 CORE 子集同步）。
+const HEADER_RE = /^\[([^#\]]+)#([0-9A-Fa-f]{6})\]\s*$/;
+const MV_RE = /^MV\s+(.+?)\s*$/;
+
+// patch 里的全部落盘目标（section 路径 + MV 目标），供调度与 Sandbox 围栏用。
+function patchTargets(input: string): string[] {
+  const out: string[] = [];
+  for (const raw of input.split("\n")) {
+    const line = raw.replace(/\r$/, "").trim();
+    const h = HEADER_RE.exec(line);
+    if (h) {
+      out.push(h[1].replace(/^["']|["']$/g, ""));
+      continue;
+    }
+    const mv = MV_RE.exec(line);
+    if (mv) out.push(mv[1].replace(/^["']|["']$/g, ""));
+  }
+  return out;
+}
+
+// 模型可见的文法参考（与 oh-my-pi hashline 紧凑版同步；6-hex tag；无块操作）。
 const PATCH_DOC =
-  "Hashline patch text. Each file section starts with a header `[<abs-path>#<tag>]` — paste " +
-  "the exact path and 6-hex tag returned by your latest Read of that file (or by the last " +
-  "Edit's own response header); do NOT write the literal word PATH. Example: " +
-  "`[/Users/me/proj/main.py#A55789]`. " +
-  "Operations: `SWAP N.=M:` replace lines N..=M (inclusive) with the `+TEXT` body rows that " +
-  "start on the NEXT line; `DEL N.=M` delete lines N..=M (no body); " +
-  "`INS.PRE N:` / `INS.POST N:` / `INS.HEAD:` / `INS.TAIL:` insert body rows before line N / " +
-  "after line N / at file start / at file end. " +
-  "Body rows are `+TEXT` (`+` alone = a blank line; `+-x`/`++x` escape a literal leading " +
-  "`-`/`+`). Never put body rows on the same line as the directive. " +
-  "Line numbers reference the ORIGINAL file from Read and do NOT shift across hunks. Ranges " +
-  "cover only the changed lines; pure additions use INS, never a widened SWAP. " +
-  "Format gotchas: the range separator is `.=` not `:` — write `SWAP 37.=38:`; " +
-  "anti-patterns: WRONG: empty SWAP to delete — RIGHT: `DEL N.=M`. WRONG: range sized to the " +
-  "post-edit content — RIGHT: range covers only the ORIGINAL touched lines; body length is " +
-  "irrelevant. WRONG: pure insertion as a widened SWAP — RIGHT: `INS.POST N:`. " +
-  "WRONG: pasting Read output rows (`N:TEXT`) as the body — RIGHT: plain `+TEXT` rows. " +
-  "Critical: RE-GROUND AFTER EVERY EDIT — each edit renumbers lines and changes the #TAG; " +
-  "take the next line numbers and tag from the edit's own `[path#newtag]` response, or " +
-  "re-Read. On a stale-TAG rejection, re-Read the file and retry with a fresh header.\n" +
+  "Hashline patch. Use only lines visible in the latest `read`/`write`/`grep` output; elisions " +
+  "(`…`) and undisplayed lines are UNSEEN and will be rejected.\n" +
+  "Each file: a `[PATH#TAG]` section header (paste the exact header from that file's latest " +
+  "read/write/grep; TAG is a 6-hex snapshot, REQUIRED; new files: `write`), then hunks:\n" +
+  "- `PUT N.=M:` replace original inclusive lines N–M with `+TEXT` body rows (`N.=N` for one line).\n" +
+  "- `PUT <N:` insert body before line N (`PUT <1:` = file head); `PUT >N:` insert after line N; " +
+  "`PUT >$:` append.\n" +
+  "- `CUT N.=M` delete lines N–M and capture them, optionally as `@name`; `PUT <N @name` / " +
+  "`PUT >N @name` / `PUT N.=M @name` paste a register (named registers persist across calls; " +
+  "an unlabeled `CUT` feeds the next bare `PUT <N` / `PUT >N` in the same patch). Register " +
+  "pastes have NO body.\n" +
+  "- `MV DEST` (after line hunks) writes the result to DEST and removes the source; `REM` deletes " +
+  "the file.\n" +
+  "Body rows: `+TEXT` verbatim including indent; a lone `+` is a blank line. Never `-old`, bare, " +
+  "or `N:text` read rows. Literal leading `-`/`+`: `+- item` / `++ item`; a line that itself " +
+  "looks like an op must be escaped `+\\PUT …` (an unescaped `+PUT …` is REJECTED, never written " +
+  "as text).\n" +
+  "Rules: numbers are original lines and never shift across hunks; tight ranges (changed lines " +
+  "only, split nonadjacent changes, pure additions use gap PUT); after EVERY edit the tag and " +
+  "numbers change — take the next numbers from the edit response (numbered rows) or a fresh " +
+  "read; on a stale tag the engine re-anchors through unchanged lines, otherwise it rejects " +
+  "with the current tag and the rows around your anchors.\n" +
   "Example:\n" +
   "[/Users/me/proj/main.py#A55789]\n" +
-  "SWAP 37.=38:\n" +
-  '+    if args.command == "add":\n' +
-  "+        handler.add(args.title)";
+  "PUT 37.=38:\n" +
+  "+    if args.command == \"add\":\n" +
+  "+        handler.add(args.title)\n" +
+  "PUT >40:\n" +
+  "+    return handler.result()";
 
 defineTool({
   name: "Edit",
   description:
-    "Edit an existing file via a hashline patch (line-anchored ops + content-TAG validation; " +
-    "all-or-nothing, crash-atomic write). See the patch field docs for the grammar. Output is " +
-    "a fresh `[<abs-path>#<newtag>]` header (the anchor for your next edit) followed by a " +
-    "unified diff.",
+    "Edit existing files via a hashline patch (line-anchored ops + content-tag validation + " +
+    "seen-line guard + stale-tag recovery; all-or-nothing across files, crash-atomic writes). " +
+    "See the input field docs for the grammar. Output per file: a fresh `[<abs-path>#<newtag>]` " +
+    "header (the anchor for your next edit) followed by preview rows numbered with the NEW line " +
+    "numbers (`N:text`; removed rows as `-N:text`).",
   input_schema: {
     type: "object",
     properties: {
-      path: { type: "string", description: "absolute target file path" },
-      patch: { type: "string", description: PATCH_DOC },
+      input: { type: "string", description: PATCH_DOC },
     },
-    required: ["path", "patch"],
+    required: ["input"],
   },
   isReadOnly: false,
-  extractPaths: (args: EditArgs) => [args.path],
+  extractPaths: (args: EditArgs) => patchTargets(args.input),
   async execute(args: EditArgs): Promise<ToolResult> {
-    // 访问围栏（M8-b）：Edit 的落盘文件以 path 参数为准（patch 头仅展示），
-    // 故围栏判定 path；越界 → isError 且不解析/不落盘。Full Access 走原 abs 路径。
-    let path = abs(args.path);
-    if (isSandbox()) {
-      const verdict = checkWrite(path);
-      if (!verdict.ok) return err(verdict.message ?? "Edit: file access denied");
-      path = verdict.path;
+    let input = args.input;
+    if (typeof input !== "string" || input === "") {
+      return err("Edit: `input` (the hashline patch text) is required");
     }
-    let r: { tag: string; diff: string; warnings?: string[] };
+    // 访问围栏（M8-b）：Sandbox 模式把 writable roots 交给引擎——围栏按解析后的真实落盘目标
+    // （含按 tag 重绑定的源路径、MV 目标）在引擎侧判定，JS 侧对 patch 字面路径的检查不能替代
+    // （字面路径可能被重绑定改变）。越界 → 引擎抛拒绝文案，不解析/不落盘。
+    const opts = isSandbox() ? { writableRoots: writableRoots() } : undefined;
+    let r: { text: string };
     try {
-      r = edit.edit(path, args.patch);
+      r = edit.edit(input, opts);
     } catch (e) {
-      // stale / 解析 / IO 错误（engine:edit 抛可捕获 PlainError）→ 工具错误面。
+      // 拒绝 / 解析 / IO 错误（engine:edit 抛可捕获 PlainError，文案面向模型）→ 工具错误面。
       return err("Edit: " + e);
     }
-    let out =
-      "[" + path + "#" + r.tag + "]\n" +
-      (r.diff === ""
-        ? "(no changes — the targeted lines already match the body; re-read before another edit)"
-        : r.diff);
-    if (r.warnings !== undefined && r.warnings.length > 0) {
-      out += "\n\nWarnings:\n" + r.warnings.join("\n");
-    }
-    return { output: out };
+    return { output: r.text };
   },
 });
 
@@ -286,7 +324,9 @@ defineTool({
 });
 
 // ---- Grep：递归走树 + JS RegExp 逐行匹配 ----
-
+// 输出按文件分组：`[<abs-path>#<tag>]` 头 + 命中行 `N:content`（与 Read 同形，可直接作为 Edit
+// 的锚头）。每个命中文件在快照库登记为「只看过命中行」（列截断的行不算看过）——之后 Edit
+// 锚定到未命中的行会被 seen 守卫拒绝并回赠内容。
 const GREP_MAX_FILE_BYTES = 512 * 1024; // 大文件跳过
 const GREP_BINARY_PROBE = 8192;         // 头部 NUL 探测窗口
 const GREP_DEFAULT_LIMIT = 100;
@@ -299,12 +339,18 @@ interface GrepArgs {
   limit?: number;
 }
 
-// 递归遍历普通文件，逐个 visit({rel, text})；visit 返回 "stop" 即剪枝。
+interface WalkFile {
+  absPath: string;
+  rel: string;
+  text: string;
+}
+
+// 递归遍历普通文件，逐个 visit(file)；visit 返回 "stop" 即剪枝。
 // 协程化：每层目录与每 16 个文件 await sleep(0)，重置中断 SLA 时钟。
 async function walkFiles(
   dir: string,
   rel: string,
-  visit: (f: { rel: string; text: string }) => "stop" | undefined
+  visit: (f: WalkFile) => "stop" | undefined
 ): Promise<"stop" | undefined> {
   let entries: DirEntry[];
   try {
@@ -329,7 +375,7 @@ async function walkFiles(
         continue;
       }
       if (text.slice(0, GREP_BINARY_PROBE).indexOf("\u0000") !== -1) continue; // 疑似二进制
-      if (visit({ rel: childRel, text }) === "stop") return "stop";
+      if (visit({ absPath: childAbs, rel: childRel, text }) === "stop") return "stop";
     }
   }
 }
@@ -338,8 +384,10 @@ defineTool({
   name: "Grep",
   description:
     "Search file contents with a JS RegExp (per-line). Recursively walks path (default cwd); " +
-    "a file path searches that file only. Output rows are `file:line:content` (1-based). " +
-    "Skips large (>512KiB) and binary-ish files; default limit 100 matches. gitignore not respected.",
+    "a file path searches that file only. Output is grouped per file: a `[<abs-path>#<tag>]` " +
+    "header (usable as an Edit anchor) followed by the hit rows `N:content` (1-based). Only hit " +
+    "lines count as seen for Edit. Skips large (>512KiB) and binary-ish files; default limit " +
+    "100 matches. gitignore not respected.",
   input_schema: {
     type: "object",
     properties: {
@@ -367,19 +415,30 @@ defineTool({
     } catch { /* 下面统一报错 */ }
     if (info === null) return err("Grep: no such path: " + root);
 
-    const rows: string[] = [];
     let limited = false;
-    const visit = ({ rel, text }: { rel: string; text: string }): "stop" | undefined => {
+    const sections: string[] = [];
+    const visit = ({ absPath, text }: WalkFile): "stop" | undefined => {
       const lines = text.split("\n");
+      const rows: string[] = [];
+      const seen: number[] = [];
       for (let i = 0; i < lines.length; i++) {
         if (!re.test(lines[i])) continue;
-        const content = lines[i].length > GREP_MAX_COLS ? lines[i].slice(0, GREP_MAX_COLS) + "…" : lines[i];
-        rows.push(rel + ":" + (i + 1) + ":" + content);
+        const cut = lines[i].length > GREP_MAX_COLS;
+        const content = cut ? lines[i].slice(0, GREP_MAX_COLS) + "…" : lines[i];
+        rows.push((i + 1) + ":" + content);
+        if (!cut) seen.push(i + 1);  // 列截断的行未完整展示，不登记为 seen
         if (rows.length >= limit) {
           limited = true;
-          return "stop";
+          break;
         }
       }
+      if (rows.length === 0) return;
+      let header = "[" + absPath + "]";
+      try {
+        header = "[" + absPath + "#" + edit.record(absPath, seen) + "]";
+      } catch { /* 铸 tag 失败只影响头的 anchor 价值 */ }
+      sections.push(header + "\n" + rows.join("\n"));
+      return limited ? "stop" : undefined;
     };
 
     if (info.isFile) {
@@ -389,13 +448,13 @@ defineTool({
       } catch (e) {
         return err("Grep: cannot read " + root + ": " + e);
       }
-      visit({ rel: root.slice(root.lastIndexOf("/") + 1), text });
+      visit({ absPath: root, rel: root.slice(root.lastIndexOf("/") + 1), text });
     } else {
       await walkFiles(root, "", visit);
     }
 
-    if (rows.length === 0) return { output: "No matches found" };
-    let out = rows.join("\n");
+    if (sections.length === 0) return { output: "No matches found" };
+    let out = sections.join("\n");
     if (limited) out += "\n[results limited to " + limit + " matches — refine pattern or raise limit]";
     return { output: out };
   },

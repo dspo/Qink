@@ -185,20 +185,40 @@ declare module "engine:jsonl" {
 declare module "engine:edit" {
   /** 6 位大写 hex 内容指纹 tag：LF 归一（剥 BOM / CRLF→LF）+ 逐行去行尾空白 +
    *  忽略结尾换行后取 XXH32 低 24 位。同一内容恒得同一 tag；CRLF 与行尾截尾不漂移。
-   *  每次铸造都会登记（EditFile 的 stale 文案据此区分「漂移」与「本会话从未铸造」）。 */
+   *  纯指纹，不登记出处（铸造并登记请用 record）。 */
   export function hash(content: string): string;
-  /** hashline 编辑结果。 */
-  export interface EditOutput {
+  /** 登记一版文件并返回其 tag。`seenLines` 为数组（Read / Grep）→ 引擎自己读盘取全文并登记
+   *  「模型真正看到过的 1 起始行号」（Read 的展示行 / Grep 的命中行）；读盘失败返回 null。
+   *  `seenLines` 为 null（Write）→ `content` 为写入的完整内容，整文件可见（Authored），之后不被
+   *  部分展示收窄。同 tag 同内容重复登记时合并 seen。行号与 Read 的 `N:` 编号一致。 */
+  export function record(path: string, seenLines: number[] | null, content?: string): string | null;
+  /** hashline 编辑的单文件响应。 */
+  export interface EditFile {
+    /** 落盘后的绝对路径（MV 为目标）。 */
+    path: string;
     /** 编辑后内容的 tag（下一次 Edit 的 `[path#tag]` 头锚点）。 */
     tag: string;
-    /** unified diff（空串 = 无变化）。 */
-    diff: string;
-    /** parser 容错警告（如裸体行被当作字面内容）。 */
-    warnings: string[];
+    /** 模型可读响应：`[path#tag]` 头 + 以新行号编号的预览行（`N:text`，被删行 `-N:text`）+ 警告。 */
+    text: string;
+    /** 是否实际写盘（false = no-op）。 */
+    changed: boolean;
   }
-  /** hashline 编辑（M2-b）：patch 的 `[<path>#<tag>]` section 校验 tag → SWAP/DEL/INS
-   *  按原始行号回前向应用 → 原子写。stale / 解析 / IO 错误抛可捕获异常。 */
-  export function edit(path: string, patch: string): EditOutput;
+  /** hashline 编辑输出。 */
+  export interface EditOutput {
+    /** 各文件响应以空行相接（直接作为工具输出）。 */
+    text: string;
+    files: EditFile[];
+  }
+  /** hashline 编辑选项。 */
+  export interface EditOptions {
+    /** Sandbox 写围栏 roots（Full Access 省略）：引擎按解析后的真实落盘目标（含按 tag 重绑定的
+     *  源路径、MV 目标）判定，越界拒绝且不落盘；拒绝文案与 sandbox.ts 的 denialMessage 同形。 */
+    writableRoots?: string[];
+  }
+  /** 应用一个 hashline patch（对齐 oh-my-pi）：`[<path>#<tag>]` section（可多文件）+
+   *  PUT / CUT / MV / REM → tag 校验（stale 走 Recovery）→ seen-line 守卫 → 全部 section
+   *  内存应用 → 按序原子写 → 登记快照。任一环节失败抛可捕获异常，文案面向模型，且不落盘。 */
+  export function edit(input: string, opts?: EditOptions): EditOutput;
 }
 
 declare module "engine:process" {

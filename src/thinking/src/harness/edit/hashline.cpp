@@ -1,27 +1,20 @@
-// hashline Edit 机制实现。接口与契约见 hashline.h（CORE 子集）。
-// 错误一律 std::expected / std::string（std::format 拼装），无可捕获异常；
-// JS 绑定层（edit_module.cpp）把错误转成可捕获的 PlainError。
+// hashline Edit 机制：内容指纹 / 归一 / persist / 内部工具 / patch 文法解析。
+// 契约见 hashline.h。错误一律 std::expected（模型可读文案），无可捕获异常。
 #include "harness/edit/hashline.h"
 
 #include <xxhash.h>
 
 #include <algorithm>
-#include <cerrno>
 #include <charconv>
 #include <cstdint>
-#include <cstring>
-#include <deque>
+#include <filesystem>
 #include <format>
 #include <fstream>
 #include <iterator>
-#include <mutex>
-#include <numeric>
 #include <optional>
-#include <set>
-#include <tuple>
 #include <utility>
 
-#include "harness/io/jsonl.h"
+#include "harness/edit/hashline_internal.h"
 
 namespace harness::edit {
 
@@ -29,153 +22,9 @@ namespace {
 
 constexpr std::string_view kBom = "\xEF\xBB\xBF";  // U+FEFF
 
-// getline 语义切行：'\n' 分隔，结尾换行不产空行，'\r' 保留原样。
-[[nodiscard]] std::vector<std::string_view> SplitLines(std::string_view text) {
-    std::vector<std::string_view> lines;
-    for (size_t beg = 0; beg < text.size();) {
-        const size_t nl = text.find('\n', beg);
-        if (nl == std::string_view::npos) {
-            lines.emplace_back(text.substr(beg));
-            break;
-        }
-        lines.emplace_back(text.substr(beg, nl - beg));
-        beg = nl + 1;
-    }
-    return lines;
-}
-
 [[nodiscard]] bool IsSpace(const char c) { return c == ' ' || c == '\t' || c == '\r'; }
 
-// ASCII 首尾去空白（Rust str::trim 的 ASCII 子集：' '、'\t'、'\r'）。
-[[nodiscard]] std::string_view Trim(std::string_view s) {
-    while (!s.empty() && IsSpace(s.front())) s.remove_prefix(1);
-    while (!s.empty() && IsSpace(s.back())) s.remove_suffix(1);
-    return s;
-}
-
-[[nodiscard]] std::string_view TrimStart(std::string_view s) {
-    while (!s.empty() && IsSpace(s.front())) s.remove_prefix(1);
-    return s;
-}
-
-void AddWarning(std::vector<std::string> *warningsPtr, const std::string_view msg) {
-    auto &warnings = *warningsPtr;
-    if (std::find(warnings.begin(), warnings.end(), msg) == warnings.end()) {
-        warnings.emplace_back(msg);
-    }
-}
-
-// ---- tag 出身登记（进程局部；区分「漂移」与「从未铸造」，见 hashline.h）----
-
-constexpr size_t kMaxMintedTags = 4096;
-std::mutex g_tag_mu;
-std::deque<std::string> g_tag_order;  // FIFO 淘汰序
-std::set<std::string> g_tag_set;
-
-}  // namespace
-
-void RecordMintedTag(std::string tag) {
-    const std::scoped_lock lock(g_tag_mu);
-    if (g_tag_set.insert(tag).second) {
-        g_tag_order.push_back(std::move(tag));
-        if (g_tag_order.size() > kMaxMintedTags) {
-            g_tag_set.erase(g_tag_order.front());
-            g_tag_order.pop_front();
-        }
-    }
-}
-
-bool TagMinted(const std::string_view tag) {
-    const std::scoped_lock lock(g_tag_mu);
-    return g_tag_set.contains(std::string(tag));
-}
-
-// ---- 内容指纹 ----
-
-bool HasBom(const std::string_view raw) { return raw.starts_with(kBom); }
-
-bool DetectCrlf(const std::string_view raw) { return raw.contains("\r\n"); }
-
-std::string NormalizeToLf(const std::string_view raw) {
-    const std::string_view body = HasBom(raw) ? raw.substr(kBom.size()) : raw;
-    std::string out;
-    out.reserve(body.size());
-    for (size_t i = 0; i < body.size(); ++i) {
-        if (body[i] == '\r') {
-            if (i + 1 < body.size() && body[i + 1] == '\n') continue;  // CRLF：弃 \r 留 \n
-            out.push_back('\n');                                       // 孤立 CR → LF
-        } else {
-            out.push_back(body[i]);
-        }
-    }
-    return out;
-}
-
-std::string Tag(const std::string_view content) {
-    const std::string lf = NormalizeToLf(content);
-    std::string normalized;
-    normalized.reserve(lf.size());
-    bool first = true;
-    for (std::string_view line : SplitLines(lf)) {
-        while (!line.empty() &&
-               (line.back() == ' ' || line.back() == '\t' || line.back() == '\r')) {
-            line.remove_suffix(1);  // 行尾空白（空格/tab/'\r'）不参与指纹
-        }
-        if (!first) normalized.push_back('\n');
-        normalized.append(line);
-        first = false;
-    }
-    // 结尾换行符不参与指纹（见 hashline.h 注）：getline 语义切行天然丢弃它，
-    // 使 engine:fs read_file 形状（JS Read 侧）与原始字节形状（EditFile 侧）同 tag。
-    const uint32_t h = XXH32(normalized.data(), normalized.size(), 0);
-    return std::format("{:06X}", h & 0xFFFFFFu);
-}
-
-std::string TagOfRawFile(const std::string_view raw) {
-    // read_file 投影：getline 语义 join '\n'（保留 '\r'），再走 Tag()。
-    std::string projected;
-    projected.reserve(raw.size());
-    bool first = true;
-    for (std::string_view line : SplitLines(raw)) {
-        if (!first) projected.push_back('\n');
-        projected.append(line);
-        first = false;
-    }
-    return Tag(projected);
-}
-
-std::string Persist(const std::string_view lf_text, const bool crlf, const bool bom,
-                    const bool trailing_nl) {
-    std::string out;
-    out.reserve(lf_text.size() + kBom.size() + 2);
-    if (bom) out.append(kBom);
-    if (crlf) {
-        // split('\n') 语义：段间放 CRLF（结尾换行产生的末尾空段恰好多一个 CRLF，
-        // 与「结尾换行」需求吻合）。
-        size_t beg = 0;
-        bool first = true;
-        for (;;) {
-            const size_t nl = lf_text.find('\n', beg);
-            const std::string_view seg =
-                nl == std::string_view::npos ? lf_text.substr(beg) : lf_text.substr(beg, nl - beg);
-            if (!first) out.append("\r\n");
-            out.append(seg);
-            first = false;
-            if (nl == std::string_view::npos) break;
-            beg = nl + 1;
-        }
-    } else {
-        out.append(lf_text);
-    }
-    if (trailing_nl && !lf_text.empty()) out.append(crlf ? "\r\n" : "\n");
-    return out;
-}
-
-// ---- patch 解析（parser.rs CORE 子集）----
-
-namespace {
-
-// 容错警告文案（模型可读，逐 patch 去重；仅保留 CORE 分支对应的条目）。
+// 容错警告文案（模型可读，逐 patch 去重）。
 constexpr std::string_view kWarnBareBody =
     "Accepted body row(s) without the `+` prefix as literal content. Prefer explicit `+TEXT` "
     "rows so intent is unambiguous.";
@@ -183,24 +32,23 @@ constexpr std::string_view kWarnMinusBullet =
     "Kept `- `-prefixed Markdown bullet row(s) as literal content. The explicit form is "
     "`+- item`.";
 constexpr std::string_view kWarnDiffOldRows =
-    "Discarded `-old` row(s) from a hunk body: the SWAP/DEL range already removes the old "
-    "lines; the body carries only the NEW content as `+TEXT` rows.";
-constexpr std::string_view kWarnEmptySwap =
-    "Interpreted an empty `SWAP` body as deletion. Use `DEL N.=M` for bodyless deletes.";
+    "Discarded `-old` row(s) from a hunk body: the PUT/CUT range already removes the old lines; "
+    "the body carries only the NEW content as `+TEXT` rows.";
 constexpr std::string_view kWarnBodylessColon =
-    "Ignored a trailing `:` on a bodyless `DEL`. Body-less directives take no colon "
-    "(e.g. `DEL N.=M`).";
+    "Ignored a trailing `:` on a bodyless `CUT`. Body-less directives take no colon (e.g. "
+    "`CUT N.=M`).";
+constexpr std::string_view kWarnSnapshotRows =
+    "Stripped read-output line-number prefixes (`N:` / `N|`) from every body row of a hunk; "
+    "body rows are plain `+TEXT`, never pasted read rows.";
+constexpr std::string_view kWarnEmptyPut =
+    "Interpreted an empty `PUT N.=M:` body as deletion. Use `CUT N.=M` for bodyless deletes.";
 
 // 体行：流式收集 + 出处行号（错误定位用）。
 struct BodyRow {
     std::string text;
-    size_t line_no = 0;
+    std::size_t line_no = 0;
     bool bare = false;  // false = 模型显式写了 `+` 前缀
 };
-
-[[nodiscard]] bool IsMinusRow(const BodyRow &r) {
-    return r.bare && TrimStart(r.text).starts_with('-');
-}
 
 // 待归属体：已收行 + 悬空空行（后续体行证明其为体内容时才提交）。
 struct PendingBody {
@@ -208,10 +56,8 @@ struct PendingBody {
     std::vector<BodyRow> deferred_blanks;
 };
 
-[[nodiscard]] bool IsValidTag(const std::string_view tag) {
-    if (tag.size() != 6) return false;
-    const auto isUpperHex = [](char c) { return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'F'); };
-    return std::ranges::all_of(tag, isUpperHex);
+[[nodiscard]] bool IsMinusRow(const BodyRow &r) {
+    return r.bare && internal::TrimStart(r.text).starts_with('-');
 }
 
 // 剥引号（"..." / '...'）——路径含空格时的显式形状。
@@ -223,48 +69,454 @@ struct PendingBody {
     return std::string(s);
 }
 
-// `[PATH#TAG]` → section；不是合法头 → nullopt。
-[[nodiscard]] std::optional<FilePatch> ParseSectionHeader(const std::string_view trimmed) {
-    if (trimmed.size() < 2 || trimmed.front() != '[' || trimmed.back() != ']') return std::nullopt;
-    const std::string_view inner = trimmed.substr(1, trimmed.size() - 2);
-    const size_t hash = inner.rfind('#');
-    if (hash == std::string_view::npos) return std::nullopt;
-    const std::string_view tag = inner.substr(hash + 1);
-    if (!IsValidTag(tag)) return std::nullopt;
-    FilePatch fp;
-    fp.path = Unquote(Trim(inner.substr(0, hash)));
-    fp.tag = std::string(tag);
-    return fp;
+[[nodiscard]] std::string Clip(std::string_view s, std::size_t max_chars) {
+    return std::string(s.substr(0, std::min(s.size(), max_chars)));
 }
 
-// 1 起始行号（[1-9]\d*）→ (n, 余下文本)。
-[[nodiscard]] std::expected<std::pair<size_t, std::string_view>, std::string> ParseLid(
+[[nodiscard]] std::expected<void, std::string> ExpectColon(const std::string_view s) {
+    const std::string_view t = internal::Trim(s);
+    if (t == ":") return {};
+    return std::unexpected(std::format(
+        "expected `:` terminator, got \"{}\". Body-bearing directives end with `:`: "
+        "`PUT N.=M:` / `PUT <N:` / `PUT >N:`; body-less `CUT` has no colon (e.g. `CUT N.=M`). "
+        "If you wrote `N:M` you most likely mistyped `N.=M:`.",
+        Clip(t, 40)));
+}
+
+[[nodiscard]] std::expected<void, std::string> ExpectBodyless(const std::string_view s) {
+    const std::string_view t = internal::Trim(s);
+    if (t.empty() || t == ":") return {};  // 游离 `:` 由调用方出警告
+    return std::unexpected(std::format(
+        "expected end of line, got \"{}\". `CUT N.=M` takes no body: drop the `+TEXT` rows or "
+        "put them under a `PUT N.=M:` / `PUT >N:` header.",
+        Clip(t, 40)));
+}
+
+// `@name` 寄存器后缀：`N.=M @fn` / `<3 @fn`。返回 (name, 余下文本)；无 `@` → name 为空。
+[[nodiscard]] std::expected<std::pair<std::string, std::string_view>, std::string> ParseRegister(
+    const std::string_view tail) {
+    const std::string_view t = internal::Trim(tail);
+    if (!t.starts_with('@')) return std::make_pair(std::string(), t);
+    std::string_view name = t.substr(1);
+    const std::size_t sp = name.find_first_of(" \t");
+    std::string_view rest;
+    if (sp != std::string_view::npos) {
+        rest = name.substr(sp);
+        name = name.substr(0, sp);
+    }
+    const auto ok = [](char c) {
+        return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+               c == '_' || c == '-';
+    };
+    if (name.empty() || !std::ranges::all_of(name, ok)) {
+        return std::unexpected(
+            std::format("register name \"{}\" may not be empty and may only contain "
+                        "[A-Za-z0-9_-]",
+                        Clip(name, 40)));
+    }
+    return std::make_pair(std::string(name), rest);
+}
+
+// gap 定位符：`<N` / `>N` / `>$`。
+struct GapLocator {
+    Gap gap = Gap::None;
+    std::size_t anchor = 0;
+    std::string_view rest;
+};
+
+[[nodiscard]] std::expected<GapLocator, std::string> ParseGapLocator(const std::string_view s) {
+    if (s.starts_with(">$")) return GapLocator{Gap::Tail, 0, s.substr(2)};
+    const Gap pos = s.starts_with('<') ? Gap::Before : Gap::After;
+    auto lid = internal::ParseLid(s.substr(1));
+    if (!lid) {
+        return std::unexpected(std::format("expected a line number after `{}` (e.g. `{}`)",
+                                           s.front(), pos == Gap::Before ? "PUT <3:" : "PUT >3:"));
+    }
+    return GapLocator{pos, lid->first, lid->second};
+}
+
+// 块操作 `N*`：本实现不解析语法树，fail closed 并给出替代写法。
+[[nodiscard]] std::optional<std::string> RejectBlock(const std::string_view rest,
+                                                     const std::string_view verb) {
+    if (!rest.starts_with('*')) return std::nullopt;
+    return std::format(
+        "block ops (`{} N*`) are not supported here; name the lines explicitly with `{} N.=M:` "
+        "(replace) or `{} >M:` (insert after line M)",
+        verb, verb, verb);
+}
+
+// PUT：`N.=M:` + 体 / `N.=M @r` / `<N:` / `<N @r` / `>N:` / `>N @r` / `>$:` / `>$ @r` /
+// `<N`（匿名 gap 粘贴）。区间粘贴必须具名；gap 粘贴可匿名。
+[[nodiscard]] std::expected<Op, std::string> ParsePut(std::string_view rest,
+                                                      const std::size_t line_no) {
+    Op op;
+    op.kind = Op::Kind::Put;
+    op.line_no = line_no;
+    std::string_view tail;
+    if (rest.starts_with('<') || rest.starts_with('>')) {
+        auto gap = ParseGapLocator(rest);
+        if (!gap) return std::unexpected(gap.error());
+        if (auto blk = RejectBlock(gap->rest, "PUT")) return std::unexpected(*blk);
+        op.gap = gap->gap;
+        op.anchor = gap->anchor;
+        tail = gap->rest;
+    } else {
+        auto range = internal::ParseRange(rest);
+        if (!range) return std::unexpected(range.error());
+        if (auto blk = RejectBlock(range->rest, "PUT")) return std::unexpected(*blk);
+        op.span = true;
+        op.start = range->start;
+        op.end = range->end;
+        tail = range->rest;
+    }
+    const bool has_reg = internal::Trim(tail).starts_with('@');
+    auto reg = ParseRegister(tail);
+    if (!reg) return std::unexpected(reg.error());
+    if (has_reg) {
+        op.kind = Op::Kind::Paste;
+        op.reg = reg->first;
+        if (!internal::Trim(reg->second).empty()) {
+            return std::unexpected(
+                std::format("register paste takes no body and nothing else after `@{}`; got \"{}\"",
+                            op.reg, Clip(reg->second, 40)));
+        }
+        return op;
+    }
+    if (internal::Trim(reg->second).empty()) {
+        if (op.span) {
+            return std::unexpected(
+                "a span `PUT N.=M` needs either `:` + `+TEXT` body rows (replace), or "
+                "` @name` (paste a named register); to delete use `CUT N.=M`");
+        }
+        op.kind = Op::Kind::Paste;  // 匿名 gap 粘贴：`PUT <N` / `PUT >N`
+        return op;
+    }
+    auto colon = ExpectColon(reg->second);
+    if (!colon) return std::unexpected(colon.error());
+    return op;
+}
+
+// CUT：`N.=M` / `N.=M @r`（别名 DEL）。
+[[nodiscard]] std::expected<Op, std::string> ParseCut(std::string_view rest,
+                                                      const std::size_t line_no) {
+    Op op;
+    op.kind = Op::Kind::Cut;
+    op.line_no = line_no;
+    op.span = true;
+    auto range = internal::ParseRange(rest);
+    if (!range) return std::unexpected(range.error());
+    if (auto blk = RejectBlock(range->rest, "CUT")) return std::unexpected(*blk);
+    op.start = range->start;
+    op.end = range->end;
+    auto reg = ParseRegister(range->rest);
+    if (!reg) return std::unexpected(reg.error());
+    op.reg = reg->first;
+    auto bodyless = ExpectBodyless(reg->second);
+    if (!bodyless) return std::unexpected(bodyless.error());
+    return op;
+}
+
+// INS.* 别名 → gap PUT（`INS.PRE N:` ≡ `PUT <N:`，`INS.POST N:` ≡ `PUT >N:`，
+// `INS.HEAD:` ≡ `PUT <1:`，`INS.TAIL:` ≡ `PUT >$:`）。
+[[nodiscard]] std::expected<Op, std::string> ParseInsAlias(std::string_view rest,
+                                                           const std::size_t line_no) {
+    Op op;
+    op.kind = Op::Kind::Put;
+    op.line_no = line_no;
+    std::expected<std::pair<std::size_t, std::string_view>, std::string> lid =
+        std::make_pair(std::size_t{0}, std::string_view());
+    if (rest.starts_with("PRE ")) {
+        op.gap = Gap::Before;
+        lid = internal::ParseLid(rest.substr(4));
+    } else if (rest.starts_with("POST ")) {
+        op.gap = Gap::After;
+        lid = internal::ParseLid(rest.substr(5));
+    } else if (rest.starts_with("HEAD")) {
+        op.gap = Gap::Head;
+        lid = std::make_pair(std::size_t{1}, rest.substr(4));
+    } else if (rest.starts_with("TAIL")) {
+        op.gap = Gap::Tail;
+        lid = std::make_pair(std::size_t{0}, rest.substr(4));
+    } else {
+        return std::unexpected("unknown INS position (expected PRE/POST/HEAD/TAIL)");
+    }
+    if (!lid) return std::unexpected(lid.error());
+    op.anchor = lid->first;
+    auto colon = ExpectColon(lid->second);
+    if (!colon) return std::unexpected(colon.error());
+    return op;
+}
+
+// 一行的指令解析结果：op / 非指令 / 指令形状但畸形。
+struct HeaderResult {
+    std::optional<Op> op;
+    std::optional<std::string> error;
+    bool bodyless_colon = false;  // CUT 后跟游离 `:`
+};
+
+[[nodiscard]] HeaderResult Finish(std::expected<Op, std::string> parsed) {
+    HeaderResult r;
+    if (!parsed)
+        r.error = parsed.error();
+    else
+        r.op = std::move(*parsed);
+    return r;
+}
+
+[[nodiscard]] HeaderResult ParseOpHeader(const std::string_view trimmed,
+                                         const std::size_t line_no) {
+    HeaderResult r;
+    if (trimmed.starts_with("PUT ")) return Finish(ParsePut(trimmed.substr(4), line_no));
+    if (trimmed.starts_with("SWAP ")) return Finish(ParsePut(trimmed.substr(5), line_no));
+    if (trimmed.starts_with("CUT ")) return Finish(ParseCut(trimmed.substr(4), line_no));
+    if (trimmed.starts_with("DEL ")) {
+        HeaderResult h = Finish(ParseCut(trimmed.substr(4), line_no));
+        if (h.op && trimmed.ends_with(':')) h.bodyless_colon = true;
+        return h;
+    }
+    if (trimmed.starts_with("INS.")) return Finish(ParseInsAlias(trimmed.substr(4), line_no));
+    if (trimmed == "REM") {
+        Op op;
+        op.kind = Op::Kind::Rem;
+        op.line_no = line_no;
+        r.op = op;
+        return r;
+    }
+    if (trimmed.starts_with("MV ")) {
+        Op op;
+        op.kind = Op::Kind::Mv;
+        op.line_no = line_no;
+        op.dest = Unquote(internal::Trim(trimmed.substr(3)));
+        if (op.dest.empty())
+            r.error = "`MV` needs a destination path";
+        else
+            r.op = op;
+        return r;
+    }
+    if (trimmed == "MV") {
+        r.error = "`MV` needs a destination path";
+        return r;
+    }
+    return r;  // 非指令
+}
+
+// Markdown bullet：可选缩进 + `-` + 恰一个空格 + 内容。
+[[nodiscard]] bool IsMdBullet(std::string_view t) {
+    t = internal::TrimStart(t);
+    if (!t.starts_with('-')) return false;
+    t.remove_prefix(1);
+    if (!t.starts_with(' ')) return false;
+    t.remove_prefix(1);
+    return !t.empty() && t.front() != ' ';
+}
+
+// 裸 `-` 行处置（resolve_minus_rows）。
+[[nodiscard]] std::expected<void, ParseError> ResolveMinusRows(
+    std::vector<BodyRow> *rowsPtr, std::vector<std::string> *warningsPtr) {
+    auto &rows = *rowsPtr;
+    auto &warnings = *warningsPtr;
+    const auto first_minus =
+        std::find_if(rows.begin(), rows.end(), [](const BodyRow &r) { return IsMinusRow(r); });
+    if (first_minus == rows.end()) return {};
+
+    bool all_bullet = true;
+    bool has_explicit = false;
+    bool has_explicit_bullet = false;
+    for (const BodyRow &r : rows) {
+        if (IsMinusRow(r) && !IsMdBullet(r.text)) all_bullet = false;
+        if (!r.bare) {
+            has_explicit = true;
+            if (IsMdBullet(r.text)) has_explicit_bullet = true;
+        }
+    }
+    if (all_bullet && (!has_explicit || has_explicit_bullet)) {
+        internal::AddWarning(&warnings, kWarnMinusBullet);
+        return {};
+    }
+    if (has_explicit && !all_bullet) {
+        std::erase_if(rows, [](const BodyRow &r) { return IsMinusRow(r); });
+        internal::AddWarning(&warnings, kWarnDiffOldRows);
+        return {};
+    }
+    return std::unexpected(ParseError{
+        first_minus->line_no,
+        "`-` rows are unified-diff deletions, not hashline body content. The PUT/CUT range "
+        "already removes the old lines; the body carries only the NEW content as `+TEXT` rows. "
+        "For a literal Markdown bullet write `+- item`."});
+}
+
+// 读输出行号前缀 `N:` / `N|`。
+[[nodiscard]] std::optional<std::pair<std::size_t, std::string_view>> StripLineNumberPrefix(
+    const std::string_view s) {
+    const std::string_view t = internal::TrimStart(s);
+    std::size_t i = 0;
+    while (i < t.size() && t[i] >= '0' && t[i] <= '9') ++i;
+    if (i == 0 || i == t.size() || (t[i] != ':' && t[i] != '|')) return std::nullopt;
+    std::size_t n = 0;
+    const auto *digits = t.begin();
+    std::from_chars(digits, digits + i, n);
+    return std::make_pair(n, t.substr(i + 1));
+}
+
+// 裸体行若全部带读输出前缀则剥掉（stripBarePrefixesIfUniform）。
+// 比纯 oh-my-pi 更宽容一点：显式 `+N:text`（模型把 Read 行加了 `+` 直接粘）也剥——
+// 条件是全部非空行都带前缀且行号连续递增（读输出粘贴的强特征；`1: one` 这类字面映射
+// 不会连续）。
+void StripSnapshotPrefixesIfUniform(std::vector<BodyRow> *rowsPtr,
+                                    std::vector<std::string> *warningsPtr,
+                                    const std::optional<std::size_t> span_start) {
+    auto &rows = *rowsPtr;
+    std::optional<std::size_t> first;
+    std::size_t expect = 0;
+    bool any = false;
+    bool all_bare = true;
+    for (const BodyRow &r : rows) {
+        if (internal::Trim(r.text).empty()) continue;
+        const auto prefix = StripLineNumberPrefix(r.text);
+        if (!prefix) return;
+        if (!first) {
+            first = prefix->first;
+        } else if (prefix->first != expect) {
+            return;  // 行号不连续递增：不是粘贴的读输出
+        }
+        expect = prefix->first + 1;
+        any = true;
+        all_bare = all_bare && r.bare;
+    }
+    if (!any) return;
+    // 显式 `+N:text` 行只在首行编号恰等于本区间的起始行时才视为粘贴的读输出：否则
+    // `+0:00 Intro` 这类时间/章节形状的合法内容会被误剥（oh-my-pi 只剥裸行）。
+    if (!all_bare && (!span_start || first.value_or(0) != *span_start)) return;
+    for (BodyRow &r : rows) {
+        if (internal::Trim(r.text).empty()) continue;
+        if (auto stripped = StripLineNumberPrefix(r.text)) r.text = std::string(stripped->second);
+    }
+    internal::AddWarning(warningsPtr, kWarnSnapshotRows);
+}
+
+// 裸区间头 `N.=M:` / `N-M:`（模型漏写 PUT）。
+[[nodiscard]] bool IsBareRangeHeader(const std::string_view trimmed) {
+    std::size_t i = 0;
+    while (i < trimmed.size() && trimmed[i] >= '0' && trimmed[i] <= '9') ++i;
+    if (i == 0) return false;
+    std::size_t j = i;
+    while (j < trimmed.size() &&
+           (trimmed[j] == '.' || trimmed[j] == '=' || trimmed[j] == '-' || trimmed[j] == ' ')) {
+        ++j;
+    }
+    if (j == i) return false;
+    std::size_t k = j;
+    while (k < trimmed.size() && trimmed[k] >= '0' && trimmed[k] <= '9') ++k;
+    return k > j && internal::Trim(trimmed.substr(k)) == ":";
+}
+
+// apply_patch / 统一 diff 信封 / 裸区间头 / 裸行号污染检测。
+[[nodiscard]] std::optional<std::string> DetectContamination(const std::string_view trimmed) {
+    if (trimmed.starts_with("*** Update File:") || trimmed.starts_with("*** Add File:") ||
+        trimmed.starts_with("*** Delete File:") || trimmed.starts_with("*** Move to:")) {
+        return std::format(
+            "\"{}\" is an apply_patch envelope; this is hashline grammar. Open each file with a "
+            "`[path#TAG]` header (from your latest `read`) and edit with `PUT N.=M:` / "
+            "`CUT N.=M` / `PUT >N:`.",
+            Clip(trimmed, 48));
+    }
+    if (trimmed.starts_with("@@")) {
+        return std::string(
+            "unified-diff hunk header (`@@ -N,M +N,M @@`) is not valid in hashline. Drop the "
+            "`@@` line and write `PUT N.=M:` for the lines you replace; body rows are `+TEXT` "
+            "only, never `-old` or context rows.");
+    }
+    if (IsBareRangeHeader(trimmed)) {
+        const std::string_view range = trimmed.substr(0, trimmed.size() - 1);
+        return std::format(
+            "bare range header \"{}\" is missing its verb: write `PUT {}:` to replace those "
+            "lines with `+TEXT` body rows, or `CUT {}` to delete them.",
+            Clip(trimmed, 48), Clip(range, 40), Clip(range, 40));
+    }
+    std::size_t i = 0;
+    while (i < trimmed.size() && trimmed[i] >= '0' && trimmed[i] <= '9') ++i;
+    if (i > 0 && i == trimmed.size()) {
+        return std::format(
+            "a bare line number needs a verb and both endpoints: `PUT {0}.={0}:` to replace line "
+            "{0}, or `CUT {0}.={0}` to delete it.",
+            trimmed);
+    }
+    return std::nullopt;
+}
+
+// 路径的词法归一（`./a.ts` ≡ `a.ts`），只用于 section 合并比较；绝对化在引擎编辑侧。
+[[nodiscard]] std::string LexicalPath(const std::string_view p) {
+    return std::filesystem::path(p).lexically_normal().string();
+}
+
+[[nodiscard]] bool IsFileLevel(const Op &op) {
+    return op.kind == Op::Kind::Rem || op.kind == Op::Kind::Mv;
+}
+
+}  // namespace
+
+// ---- 内部工具 ----
+
+namespace internal {
+
+std::string_view Trim(std::string_view s) {
+    while (!s.empty() && IsSpace(s.front())) s.remove_prefix(1);
+    while (!s.empty() && IsSpace(s.back())) s.remove_suffix(1);
+    return s;
+}
+
+std::string_view TrimStart(std::string_view s) {
+    while (!s.empty() && IsSpace(s.front())) s.remove_prefix(1);
+    return s;
+}
+
+bool IsValidTag(const std::string_view tag) {
+    if (tag.size() != 6) return false;
+    const auto is_hex = [](char c) {
+        return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f');
+    };
+    return std::ranges::all_of(tag, is_hex);
+}
+
+void AddWarning(std::vector<std::string> *warnings, const std::string_view msg) {
+    if (std::find(warnings->begin(), warnings->end(), msg) == warnings->end()) {
+        warnings->emplace_back(msg);
+    }
+}
+
+std::string Join(const std::vector<std::string> &parts, const std::string_view sep) {
+    std::string out;
+    for (const std::string &p : parts) {
+        if (!out.empty()) out.append(sep);
+        out.append(p);
+    }
+    return out;
+}
+
+std::expected<std::pair<std::size_t, std::string_view>, std::string> ParseLid(
     const std::string_view s) {
     std::string_view t = s;
     if (!t.empty() && t.front() == ' ') t.remove_prefix(1);
     if (t.empty() || t.front() < '1' || t.front() > '9') {
         return std::unexpected(
-            std::format("expected a line number (non-zero digit prefix): \"{}\"", t));
+            std::format("expected a line number (non-zero digit prefix): \"{}\"", Clip(t, 40)));
     }
-    size_t end = 0;
+    std::size_t end = 0;
     while (end < t.size() && t[end] >= '0' && t[end] <= '9') ++end;
-    size_t n = 0;
-    const auto *begin = t.begin();
-    const auto r = std::from_chars(begin, begin + end, n);
-    if (r.ec != std::errc{} || std::cmp_not_equal(r.ptr - t.data(), end)) {
-        return std::unexpected(std::format("line number overflow: \"{}\"", t));
+    std::size_t n = 0;
+    const auto *digits = t.begin();
+    const auto r = std::from_chars(digits, digits + end, n);
+    if (r.ec != std::errc{} || std::cmp_not_equal(r.ptr - digits, end)) {
+        return std::unexpected(std::format("line number overflow: \"{}\"", Clip(t, 40)));
     }
     return std::make_pair(n, t.substr(end));
 }
 
-// 区间分隔符宽容解析（parse_range）：`-`/`=`/`.`/空格/`…` 混连皆可，悬空分隔符
-// （后无终止行号）坍缩为 N.=N。返回 (start, end, 余下文本)。
-[[nodiscard]] std::expected<std::tuple<size_t, size_t, std::string_view>, std::string> ParseRange(
-    const std::string_view s) {
+std::expected<Range, std::string> ParseRange(const std::string_view s) {
     auto head = ParseLid(s);
     if (!head) return std::unexpected(head.error());
     const auto [start, rest] = *head;
-    size_t i = 0;
+    std::size_t i = 0;
     bool saw_sep = false;
     while (i < rest.size()) {
         const char b = rest[i];
@@ -287,343 +539,342 @@ struct PendingBody {
         if (end < start) {
             return std::unexpected(std::format("range end {} is less than start {}", end, start));
         }
-        return std::make_tuple(start, end, after);
+        return Range{start, end, after};
     }
     if (saw_sep && (i == rest.size() || rest[i] == ':')) {
-        return std::make_tuple(start, start, rest.substr(i));  // 悬空分隔符 → N.=N
+        return Range{start, start, rest.substr(i)};  // 悬空分隔符 → N.=N
     }
-    return std::make_tuple(start, start, rest);  // 无分隔符 → 单行
+    return Range{start, start, rest};  // 无分隔符 → 单行
 }
 
-[[nodiscard]] std::expected<void, std::string> ExpectColon(const std::string_view s) {
-    const std::string_view t = Trim(s);
-    if (t == ":") return {};
-    return std::unexpected(std::format(
-        "expected `:` terminator, got \"{}\". Body-bearing directives end with `:`: "
-        "`SWAP N.=M:` / `INS.PRE N:` / `INS.POST N:` / `INS.HEAD:` / `INS.TAIL:`; "
-        "body-less `DEL` has no colon (e.g. `DEL N.=M`). If you wrote `N:M` you most likely "
-        "mistyped `N.=M:`.",
-        t));
+std::optional<std::string> ReadRaw(const std::string &path) {
+    std::ifstream f(path, std::ios::binary);
+    if (!f) return std::nullopt;
+    std::string raw{std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>()};
+    if (f.bad()) return std::nullopt;
+    return raw;
 }
 
-[[nodiscard]] std::expected<void, std::string> ExpectBodyless(const std::string_view s) {
-    const std::string_view t = Trim(s);
-    if (t.empty() || t == ":") return {};  // 游离 `:` 由调用方出警告
-    return std::unexpected(std::format("expected end of line, got \"{}\"", t));
-}
-
-// `+TEXT` → TEXT；`+` 独占 → ""；`+-x`/`++x` → 字面。非 `+` 行 → nullopt。
-[[nodiscard]] std::optional<std::string> StripBodyPrefix(const std::string_view line) {
-    if (line.empty() || line.front() != '+') return std::nullopt;
-    return std::string(line.substr(1));
-}
-
-// 行首是否 hashline 指令关键字：体内出现即按「malformed header」报错而非内容。
-[[nodiscard]] bool LooksLikeOpHeader(const std::string_view trimmed) {
-    return trimmed.starts_with("SWAP ") || trimmed.starts_with("SWAP.BLK ") ||
-           trimmed.starts_with("DEL ") || trimmed.starts_with("DEL.BLK ") ||
-           trimmed.starts_with("CUT ") || trimmed.starts_with("CUT.BLK ") ||
+bool LooksLikeOpHeader(const std::string_view trimmed) {
+    return trimmed.starts_with("PUT ") || trimmed.starts_with("SWAP ") ||
+           trimmed.starts_with("CUT ") || trimmed.starts_with("DEL ") ||
            trimmed.starts_with("INS.") || trimmed.starts_with("PASTE.") ||
-           trimmed.starts_with("MV ") || trimmed == "REM";
+           trimmed.starts_with("MV ") || trimmed == "MV" || trimmed == "REM";
 }
 
-struct OpHeader {
-    bool ok = false;
-    bool body_bearing = false;
-    Op op;
-    std::string error;
-};
+}  // namespace internal
 
-[[nodiscard]] OpHeader OpHeaderError(std::string error) {
-    OpHeader h;
-    h.error = std::move(error);
-    return h;
+// ---- 内容指纹 ----
+
+std::vector<std::string_view> SplitLines(const std::string_view text) {
+    std::vector<std::string_view> lines;
+    for (std::size_t beg = 0; beg < text.size();) {
+        const std::size_t nl = text.find('\n', beg);
+        if (nl == std::string_view::npos) {
+            lines.emplace_back(text.substr(beg));
+            break;
+        }
+        lines.emplace_back(text.substr(beg, nl - beg));
+        beg = nl + 1;
+    }
+    return lines;
 }
 
-// op 头解析（CORE：SWAP / DEL / INS.*）。
-[[nodiscard]] OpHeader ParseOpHeader(const std::string_view line) {
-    if (line.starts_with("SWAP ")) {
-        OpHeader h;
-        auto r = ParseRange(line.substr(5));
-        if (!r) {
-            h.error = r.error();
-            return h;
+bool HasBom(const std::string_view raw) { return raw.starts_with(kBom); }
+
+bool DetectCrlf(const std::string_view raw) { return raw.contains("\r\n"); }
+
+std::string NormalizeToLf(const std::string_view raw) {
+    const std::string_view body = HasBom(raw) ? raw.substr(kBom.size()) : raw;
+    std::string out;
+    out.reserve(body.size());
+    for (std::size_t i = 0; i < body.size(); ++i) {
+        if (body[i] == '\r') {
+            if (i + 1 < body.size() && body[i + 1] == '\n') continue;  // CRLF：弃 \r 留 \n
+            out.push_back('\n');                                       // 孤立 CR → LF
+        } else {
+            out.push_back(body[i]);
         }
-        auto [start, end, tail] = *r;
-        auto colon = ExpectColon(tail);
-        if (!colon) {
-            h.error = colon.error();
-            return h;
-        }
-        h.ok = true;
-        h.body_bearing = true;
-        h.op.kind = Op::Kind::Swap;
-        h.op.start = start;
-        h.op.end = end;
-        return h;
     }
-    if (line.starts_with("DEL ")) {
-        OpHeader h;
-        auto r = ParseRange(line.substr(4));
-        if (!r) {
-            h.error = r.error();
-            return h;
-        }
-        auto [start, end, tail] = *r;
-        auto tail_ok = ExpectBodyless(tail);
-        if (!tail_ok) {
-            h.error = tail_ok.error();
-            return h;
-        }
-        h.ok = true;
-        h.op.kind = Op::Kind::Del;
-        h.op.start = start;
-        h.op.end = end;
-        return h;
-    }
-    if (line.starts_with("INS.")) {
-        const std::string_view rest = line.substr(4);
-        auto make_ins = [](const InsPos pos, const bool anchored, const size_t anchor,
-                           std::expected<void, std::string> colon) -> OpHeader {
-            OpHeader h;
-            if (!colon) {
-                h.error = colon.error();
-                return h;
-            }
-            h.ok = true;
-            h.body_bearing = true;
-            h.op.kind = Op::Kind::Ins;
-            h.op.pos = pos;
-            h.op.anchor_set = anchored;
-            h.op.anchor = anchor;
-            return h;
-        };
-        if (rest.starts_with("PRE ")) {
-            auto lid = ParseLid(rest.substr(4));
-            if (!lid) return OpHeaderError(lid.error());
-            return make_ins(InsPos::Pre, true, lid->first, ExpectColon(lid->second));
-        }
-        if (rest.starts_with("POST ")) {
-            auto lid = ParseLid(rest.substr(5));
-            if (!lid) return OpHeaderError(lid.error());
-            return make_ins(InsPos::Post, true, lid->first, ExpectColon(lid->second));
-        }
-        if (rest.starts_with("HEAD")) {
-            return make_ins(InsPos::Head, false, 0, ExpectColon(rest.substr(4)));
-        }
-        if (rest.starts_with("TAIL")) {
-            return make_ins(InsPos::Tail, false, 0, ExpectColon(rest.substr(4)));
-        }
-        return OpHeaderError("unknown INS position (expected PRE/POST/HEAD/TAIL)");
-    }
-    return OpHeaderError(
-        "unrecognized op header. Hint: body rows (the content to insert/replace) must "
-        "start with `+` (e.g. `+new content`); a lone `+` on a line denotes an empty "
-        "line, and `+-x`/`++x` escape literal `-`/`+`. Valid directives: `SWAP N.=M:` / "
-        "`DEL N.=M` / `INS.PRE N:` / `INS.POST N:` / `INS.HEAD:` / `INS.TAIL:`.");
+    return out;
 }
 
-// Markdown bullet：可选缩进 + `-` + 恰一个空格 + 内容（统一 diff 删除行几乎不匹配）。
-[[nodiscard]] bool IsMdBullet(std::string_view t) {
-    t = TrimStart(t);
-    if (!t.starts_with('-')) return false;
-    t.remove_prefix(1);
-    if (!t.starts_with(' ')) return false;
-    t.remove_prefix(1);
-    return !t.empty() && t.front() != ' ';
-}
-
-// 裸 `-` 行处置（resolve_minus_rows）：bullet 行按内容保留；与显式 `+` 行并存的
-// 非 bullet `-` 行按统一 diff 残留丢弃；其余拒收（fail closed）。
-[[nodiscard]] std::expected<void, ParseError> ResolveMinusRows(
-    std::vector<BodyRow> *rowsPtr, std::vector<std::string> *warningsPtr) {
-    auto &rows = *rowsPtr;
-    auto &warnings = *warningsPtr;
-    const auto first_minus =
-        std::find_if(rows.begin(), rows.end(), [](const BodyRow &r) { return IsMinusRow(r); });
-    if (first_minus == rows.end()) return {};
-
-    bool all_bullet = true;
-    bool has_explicit = false;
-    bool has_explicit_bullet = false;
-    for (const BodyRow &r : rows) {
-        if (IsMinusRow(r) && !IsMdBullet(r.text)) all_bullet = false;
-        if (!r.bare) {
-            has_explicit = true;
-            if (IsMdBullet(r.text)) has_explicit_bullet = true;
+std::string Tag(const std::string_view content) {
+    const std::string lf = NormalizeToLf(content);
+    std::string normalized;
+    normalized.reserve(lf.size());
+    bool first = true;
+    for (std::string_view line : SplitLines(lf)) {
+        while (!line.empty() &&
+               (line.back() == ' ' || line.back() == '\t' || line.back() == '\r')) {
+            line.remove_suffix(1);  // 行尾空白不参与指纹
         }
+        if (!first) normalized.push_back('\n');
+        normalized.append(line);
+        first = false;
     }
-    if (all_bullet && (!has_explicit || has_explicit_bullet)) {
-        AddWarning(&warnings, kWarnMinusBullet);
-        return {};
-    }
-    if (has_explicit && !all_bullet) {
-        std::erase_if(rows, [](const BodyRow &r) { return IsMinusRow(r); });
-        AddWarning(&warnings, kWarnDiffOldRows);
-        return {};
-    }
-    return std::unexpected(ParseError{
-        first_minus->line_no,
-        "`-` rows are unified-diff deletions, not hashline body content. The SWAP/DEL range "
-        "already removes the old lines; the body carries only the NEW content as `+TEXT` rows. "
-        "For a literal Markdown bullet write `+- item`."});
+    const std::uint32_t h = XXH32(normalized.data(), normalized.size(), 0);
+    return std::format("{:06X}", h & 0xFFFFFFu);
 }
 
-}  // namespace
+std::string TagOfRawFile(const std::string_view raw) { return Tag(raw); }
+
+std::string Persist(const std::string_view lf_text, const bool crlf, const bool bom) {
+    std::string out;
+    out.reserve(lf_text.size() + kBom.size() + 2);
+    if (bom) out.append(kBom);
+    if (crlf) {
+        std::size_t beg = 0;
+        bool first = true;
+        for (;;) {
+            const std::size_t nl = lf_text.find('\n', beg);
+            const std::string_view seg =
+                nl == std::string_view::npos ? lf_text.substr(beg) : lf_text.substr(beg, nl - beg);
+            if (!first) out.append("\r\n");
+            out.append(seg);
+            first = false;
+            if (nl == std::string_view::npos) break;
+            beg = nl + 1;
+        }
+    } else {
+        out.append(lf_text);
+    }
+    return out;
+}
+
+// ---- patch 解析 ----
 
 std::expected<ParsedPatch, ParseError> ParsePatch(const std::string_view patch) {
     ParsedPatch result;
+    std::optional<PendingBody> pending;
+    // 最近一个 op 的种类（体行归属校验：体只能跟在 `:` op 之后）。
+    std::optional<Op::Kind> last_kind;
 
-    // 待归属体 flush：归属最近 section 的最近 op；空 SWAP 体 → DEL；空 INS 体 → 报错。
-    auto flush_body = [](std::vector<FilePatch> *filesPtr, std::vector<std::string> *warningsPtr,
-                         std::optional<PendingBody> *pendingPtr) -> std::optional<ParseError> {
-        auto &files = *filesPtr;
-        auto &warnings = *warningsPtr;
-        auto &pending = *pendingPtr;
+    // 待归属体 flush：归属最近 section 的最近 op；空 span PUT 体 → CUT；空 gap PUT 体 → 报错。
+    auto flush_body = [&]() -> std::optional<ParseError> {
         if (!pending) return std::nullopt;
         PendingBody pb = std::move(*pending);
         pending.reset();
         pb.deferred_blanks.clear();  // 尾部悬空空行属排版噪音
 
-        if (auto minus = ResolveMinusRows(&pb.rows, &warnings); !minus) {
+        if (auto minus = ResolveMinusRows(&pb.rows, &result.warnings); !minus) {
             return minus.error();
         }
+        const Op *owner = (result.files.empty() || result.files.back().ops.empty())
+                              ? nullptr
+                              : &result.files.back().ops.back();
+        StripSnapshotPrefixesIfUniform(
+            &pb.rows, &result.warnings,
+            owner && owner->span ? std::optional<std::size_t>(owner->start) : std::nullopt);
         std::vector<std::string> body;
         body.reserve(pb.rows.size());
         for (BodyRow &r : pb.rows) body.push_back(std::move(r.text));
 
-        if (files.empty()) return std::nullopt;  // 无 section：静默丢弃
-        FilePatch &sec = files.back();
-        if (sec.ops.empty()) return std::nullopt;
-        Op &last = sec.ops.back();
-        if (last.kind == Op::Kind::Swap) {
+        if (result.files.empty() || result.files.back().ops.empty()) {
+            return ParseError{pb.rows.front().line_no,
+                              "body rows have no hunk to belong to — put them under a "
+                              "`PUT N.=M:` / `PUT <N:` / `PUT >N:` header"};
+        }
+        Op &last = result.files.back().ops.back();
+        if (last.kind == Op::Kind::Put) {
             if (body.empty()) {
-                AddWarning(&warnings, kWarnEmptySwap);
-                last.kind = Op::Kind::Del;  // 空 SWAP 体 = 删除
+                if (last.span) {
+                    internal::AddWarning(&result.warnings, kWarnEmptyPut);
+                    last.kind = Op::Kind::Cut;
+                    last.reg.clear();
+                } else {
+                    return ParseError{
+                        last.line_no,
+                        "`PUT <N:` / `PUT >N:` has no body rows — a gap PUT inserts at least "
+                        "one `+TEXT` row; use `CUT N.=M` for bodyless deletes"};
+                }
             } else {
                 last.body = std::move(body);
             }
-        } else if (last.kind == Op::Kind::Ins) {
-            if (body.empty()) {
-                return ParseError{0,
-                                  "INS header has no body rows — `INS` takes at least one "
-                                  "`+TEXT` row; use `DEL` for bodyless deletes"};
+        } else if (last.kind == Op::Kind::Cut || last.kind == Op::Kind::Paste) {
+            if (!body.empty()) {
+                return ParseError{
+                    pb.rows.front().line_no,
+                    std::format("`{}` takes no body rows; `+TEXT` rows belong under a `:` op "
+                                "such as `PUT N.=M:` / `PUT >N:`",
+                                last.kind == Op::Kind::Cut ? "CUT N.=M" : "PUT … @name")};
             }
-            last.body = std::move(body);
+        } else {
+            return ParseError{pb.rows.front().line_no, "`REM` / `MV` take no body rows"};
         }
         return std::nullopt;
     };
 
-    std::optional<PendingBody> pending;
-
     const std::vector<std::string_view> raw_lines = SplitLines(patch);
-    for (size_t idx = 0; idx < raw_lines.size(); ++idx) {
-        const size_t line_no = idx + 1;
+    for (std::size_t idx = 0; idx < raw_lines.size(); ++idx) {
+        const std::size_t line_no = idx + 1;
         std::string_view line = raw_lines[idx];
         if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
-        const std::string_view trimmed = Trim(line);
+        const std::string_view trimmed = internal::Trim(line);
 
-        // 可选信封标记：任意位置出现即静默吞掉。
+        // 可选信封标记。
         if (trimmed == "*** Begin Patch" || trimmed == "*** End Patch") continue;
-        // apply_patch 信封是另一套文法：具名报错引导模型改写。
-        if (trimmed.starts_with("*** Update File:") || trimmed.starts_with("*** Add File:") ||
-            trimmed.starts_with("*** Delete File:") || trimmed.starts_with("*** Move to:")) {
-            return std::unexpected(ParseError{
-                line_no,
-                std::format("\"{}\" is an apply_patch envelope; this is hashline grammar. Open "
-                            "each file with a `[path#TAG]` header (from your latest `read`) and "
-                            "edit with `SWAP N.=M:` / `DEL N.=M` / `INS.PRE N:`.",
-                            trimmed)});
+        if (auto contamination = DetectContamination(trimmed)) {
+            return std::unexpected(ParseError{line_no, *contamination});
         }
 
-        // 空行：体内在途 → 悬空（后续体行证明其为体内容才提交）；体外 → 纯排版。
+        // 空行：体内在途 → 悬空；体外 → 排版。
         if (trimmed.empty()) {
-            if (pending) {
-                pending->deferred_blanks.push_back({std::string(line), line_no, true});
-            }
+            if (pending) pending->deferred_blanks.push_back({std::string(line), line_no, true});
             continue;
         }
 
-        // 合法 section 头终结在途体。
-        if (auto section = ParseSectionHeader(trimmed)) {
-            if (auto e = flush_body(&result.files, &result.warnings, &pending)) {
-                return std::unexpected(*e);
-            }
-            result.files.push_back(std::move(*section));
-            continue;
-        }
-
-        // 括号行但不是合法头：缺 tag 的 mistyped header，fail closed。
+        // section 头。
         if (trimmed.front() == '[' && trimmed.back() == ']') {
-            return std::unexpected(ParseError{
-                line_no,
-                std::format("section header \"{}\" is missing a valid 6-hex snapshot tag. Copy "
-                            "the exact `[path#TAG]` header from your latest `read` of this file.",
-                            trimmed)});
-        }
-
-        // op 头。
-        OpHeader head = ParseOpHeader(trimmed);
-        if (head.ok) {
-            if (auto e = flush_body(&result.files, &result.warnings, &pending)) {
-                return std::unexpected(*e);
+            const std::string_view inner = trimmed.substr(1, trimmed.size() - 2);
+            const std::size_t hash = inner.rfind('#');
+            const std::string_view tag = hash == std::string_view::npos
+                                             ? std::string_view()
+                                             : internal::Trim(inner.substr(hash + 1));
+            if (hash == std::string_view::npos || !internal::IsValidTag(tag)) {
+                return std::unexpected(ParseError{
+                    line_no,
+                    std::format("section header \"{}\" is missing a valid 6-hex snapshot tag. "
+                                "Copy the exact `[path#TAG]` header from your latest `read` (or "
+                                "`write`/`grep`) of this file; never invent a tag.",
+                                Clip(trimmed, 80))});
             }
-            if (!result.files.empty()) {
-                result.files.back().ops.push_back(head.op);
-                if (head.body_bearing) {
-                    pending.emplace();
-                } else if (trimmed.ends_with(':')) {
-                    AddWarning(&result.warnings, kWarnBodylessColon);
-                }
-            }
+            if (auto e = flush_body(); e) return std::unexpected(*e);
+            FilePatch fp;
+            fp.path = Unquote(internal::Trim(inner.substr(0, hash)));
+            fp.tag = std::string(tag);
+            std::ranges::transform(fp.tag, fp.tag.begin(), [](char c) {
+                return c >= 'a' && c <= 'f' ? static_cast<char>(c - 'a' + 'A') : c;
+            });
+            result.files.push_back(std::move(fp));
+            last_kind.reset();
             continue;
         }
 
-        // 非头：显式 `+` 行续体。
-        if (pending) {
-            if (auto rest = StripBodyPrefix(line)) {
-                auto &pb = *pending;
-                if (!pb.deferred_blanks.empty()) {
-                    // 后续行证明悬空空行是体内容。
-                    pb.rows.insert(pb.rows.end(), pb.deferred_blanks.begin(),
-                                   pb.deferred_blanks.end());
-                    pb.deferred_blanks.clear();
-                }
-                pb.rows.push_back({std::move(*rest), line_no, false});
-                continue;
+        // 指令行。
+        HeaderResult head = ParseOpHeader(trimmed, line_no);
+        if (head.error) return std::unexpected(ParseError{line_no, *head.error});
+        if (head.op) {
+            if (auto e = flush_body(); e) return std::unexpected(*e);
+            if (result.files.empty()) {
+                return std::unexpected(ParseError{
+                    line_no,
+                    "op before any `[path#TAG]` section header — open the file with the exact "
+                    "header from your latest `read` first"});
             }
-            // 体内非指令行 → 裸体行容错。
-            if (!LooksLikeOpHeader(trimmed)) {
-                auto &pb = *pending;
-                const bool minus = TrimStart(line).starts_with('-');
-                if (!pb.deferred_blanks.empty()) {
-                    pb.rows.insert(pb.rows.end(), pb.deferred_blanks.begin(),
-                                   pb.deferred_blanks.end());
-                    pb.deferred_blanks.clear();
-                    AddWarning(&result.warnings, kWarnBareBody);
-                }
-                pb.rows.push_back({std::string(line), line_no, true});
-                if (!minus) AddWarning(&result.warnings, kWarnBareBody);
-                continue;
+            FilePatch &sec = result.files.back();
+            const bool new_file_level = IsFileLevel(*head.op);
+            const bool has_file_level =
+                std::ranges::any_of(sec.ops, [](const Op &o) { return IsFileLevel(o); });
+            if (has_file_level ||
+                (new_file_level && head.op->kind == Op::Kind::Rem && !sec.ops.empty())) {
+                return std::unexpected(ParseError{
+                    line_no,
+                    "only one file-level op (`REM` or `MV`) per file, and `REM` cannot be "
+                    "combined with line ops; put `MV DEST` after the line ops it should "
+                    "precede"});
             }
+            if (head.bodyless_colon) internal::AddWarning(&result.warnings, kWarnBodylessColon);
+            sec.ops.push_back(std::move(*head.op));
+            last_kind = sec.ops.back().kind;
+            if (sec.ops.back().kind == Op::Kind::Put) pending.emplace();
+            continue;
         }
-        return std::unexpected(ParseError{line_no, head.error});
+
+        // 体行 `+TEXT`。
+        if (line.starts_with('+')) {
+            std::string_view rest = line.substr(1);
+            const std::string_view t = internal::Trim(rest);
+            // 字面转义：`+\PUT …`（反斜杠须紧跟 `+`）写入去掉该反斜杠的字面指令形状行，
+            // 其余缩进原样保留。
+            if (rest.starts_with('\\') &&
+                internal::LooksLikeOpHeader(internal::Trim(rest.substr(1)))) {
+                rest = rest.substr(1);
+            } else if (internal::LooksLikeOpHeader(t) || IsBareRangeHeader(t)) {
+                // fail closed：带 `+` 的指令行被当文本写入是最常见的静默损坏源。
+                return std::unexpected(ParseError{
+                    line_no,
+                    std::format("body row \"+{}\" is itself a valid hunk header, so it would be "
+                                "inserted into the file as literal text instead of being "
+                                "executed. Ops are never `+`-prefixed — drop the `+` to run it "
+                                "(nothing was written). To write this line literally, escape it "
+                                "as `+\\{}`.",
+                                Clip(t, 60), Clip(t, 60))});
+            }
+            if (!pending) {
+                if (last_kind && (*last_kind == Op::Kind::Cut || *last_kind == Op::Kind::Paste)) {
+                    return std::unexpected(ParseError{
+                        line_no,
+                        std::format("`{}` takes no body rows; `+TEXT` rows belong under a `:` op "
+                                    "such as `PUT N.=M:` / `PUT >N:`",
+                                    *last_kind == Op::Kind::Cut ? "CUT N.=M" : "PUT … @name")});
+                }
+                return std::unexpected(ParseError{
+                    line_no,
+                    std::format("payload line has no preceding `:` hunk header. Put `+TEXT` rows "
+                                "under `PUT N.=M:` / `PUT <N:` / `PUT >N:`. Got \"+{}\".",
+                                Clip(rest, 48))});
+            }
+            auto &pb = *pending;
+            if (!pb.deferred_blanks.empty()) {
+                pb.rows.insert(pb.rows.end(), pb.deferred_blanks.begin(), pb.deferred_blanks.end());
+                pb.deferred_blanks.clear();
+            }
+            pb.rows.push_back({std::string(rest), line_no, false});
+            continue;
+        }
+
+        if (pending) {
+            // 体内非指令行：指令形状（畸形）→ fail closed；读输出行 / 裸体行 → 容错收下。
+            if (internal::LooksLikeOpHeader(trimmed)) {
+                return std::unexpected(ParseError{
+                    line_no,
+                    std::format("malformed op header \"{}\" inside a hunk body. Body rows are "
+                                "`+TEXT`; ops are `PUT N.=M:` / `CUT N.=M` / `PUT <N:` / "
+                                "`PUT >N:` / `MV DEST` / `REM`.",
+                                Clip(trimmed, 60))});
+            }
+            if (IsBareRangeHeader(trimmed)) {
+                auto why = DetectContamination(trimmed);
+                return std::unexpected(ParseError{
+                    line_no, why.value_or(std::string("bare range header inside a hunk body"))});
+            }
+            const bool minus = internal::TrimStart(line).starts_with('-');
+            auto &pb = *pending;
+            if (!pb.deferred_blanks.empty()) {
+                pb.rows.insert(pb.rows.end(), pb.deferred_blanks.begin(), pb.deferred_blanks.end());
+                pb.deferred_blanks.clear();
+                internal::AddWarning(&result.warnings, kWarnBareBody);
+            }
+            pb.rows.push_back({std::string(line), line_no, true});
+            if (!minus) internal::AddWarning(&result.warnings, kWarnBareBody);
+            continue;
+        }
+
+        // 顶层裸行：读输出行残留 / 其它 → 无头 payload 报错。
+        const bool read_row = StripLineNumberPrefix(trimmed).has_value();
+        return std::unexpected(ParseError{
+            line_no,
+            std::format("unrecognized line \"{}\"{} Hunk headers are `PUT N.=M:` / `CUT N.=M` / "
+                        "`PUT <N:` / `PUT >N:` / `MV DEST` / `REM`; body rows start with `+`.",
+                        Clip(trimmed, 60),
+                        read_row
+                            ? " (a pasted read-output row: patch lines are ops and `+TEXT` body "
+                              "rows, never `N:text` rows)."
+                            : ".")});
     }
 
-    if (auto e = flush_body(&result.files, &result.warnings, &pending)) {
-        return std::unexpected(*e);
-    }
+    if (auto e = flush_body(); e) return std::unexpected(*e);
     if (result.files.empty()) {
         return std::unexpected(ParseError{0, "patch contains no [PATH#TAG] section"});
     }
 
-    // 同路径 section 合并（merge_same_path_sections）：同 tag 视作同一快照的先后
-    // 补丁，ops 合并一次应用；异 tag = 混引了不同 read，拒收并引导重读。
+    // 同路径 section 合并：同 tag 视作同一快照的先后补丁；异 tag = 混引不同 read，拒收。
     std::vector<FilePatch> merged;
     for (FilePatch &section : result.files) {
         FilePatch *existing = nullptr;
         for (FilePatch &m : merged) {
-            if (m.path == section.path) {
+            if (LexicalPath(m.path) == LexicalPath(section.path)) {
                 existing = &m;
                 break;
             }
@@ -640,435 +891,15 @@ std::expected<ParsedPatch, ParseError> ParsePatch(const std::string_view patch) 
                                "into separate Edit calls.",
                                existing->path, existing->tag, section.tag)});
         }
+        const bool a = std::ranges::any_of(existing->ops, IsFileLevel);
+        const bool b = std::ranges::any_of(section.ops, IsFileLevel);
+        if (a && b) {
+            return std::unexpected(
+                ParseError{0, "only one file-level op (`REM` or `MV`) per file"});
+        }
         existing->ops.insert(existing->ops.end(), section.ops.begin(), section.ops.end());
     }
     result.files = std::move(merged);
-    return result;
-}
-
-// ---- apply（apply.rs CORE 子集）----
-
-namespace {
-
-struct ResolvedOp {
-    Op::Kind kind = Op::Kind::Swap;
-    size_t start = 0;  // Swap/Del：1 起始闭区间
-    size_t end = 0;
-    bool anchor_set = false;
-    size_t anchor = 0;
-    InsPos pos = InsPos::Pre;
-    std::vector<std::string> body;
-
-    [[nodiscard]] size_t PrimaryLine() const {
-        if (kind == Op::Kind::Ins) return anchor_set ? anchor : 0;  // HEAD 排最末（最低）
-        return start;
-    }
-};
-
-[[nodiscard]] std::optional<std::string> ValidateRange(const size_t start, const size_t end,
-                                                       const size_t len) {
-    if (start == 0 || end == 0) return std::string("line numbers must be >= 1");
-    if (start > end) return std::format("range start {} is greater than end {}", start, end);
-    if (end > len) return std::format("range end {} out of bounds (file has {} lines)", end, len);
-    return std::nullopt;
-}
-
-// 插入落点（0 起始下标）——冲突检测用；TAIL 落在末行之后，无消费区间可达 → nullopt。
-[[nodiscard]] std::optional<size_t> InsertionIndex(const ResolvedOp &r) {
-    switch (r.pos) {
-        case InsPos::Head:
-            return 0;
-        case InsPos::Tail:
-            return std::nullopt;
-        case InsPos::Pre:
-            return r.anchor - 1;
-        case InsPos::Post:
-            return r.anchor;
-    }
-    return std::nullopt;
-}
-
-// 行的净括号平衡（()[]{}），跳过 `//` 与 `/* */` 注释、字符串字面量与反引号模板
-// （逐行版：块注释/字符串状态不跨行）。
-[[nodiscard]] int NetBalance(const std::string_view line) {
-    int balance = 0;
-    bool in_string = false;
-    char quote = '\0';
-    bool in_block_comment = false;
-    for (size_t i = 0; i < line.size(); ++i) {
-        const char c = line[i];
-        const char next = i + 1 < line.size() ? line[i + 1] : '\0';
-        if (in_block_comment) {
-            if (c == '*' && next == '/') {
-                in_block_comment = false;
-                ++i;
-            }
-            continue;
-        }
-        if (in_string) {
-            if (c == '\\') {
-                ++i;
-                continue;
-            }
-            if (c == quote) in_string = false;
-            continue;
-        }
-        if (c == '/' && next == '/') break;
-        if (c == '/' && next == '*') {
-            in_block_comment = true;
-            ++i;
-            continue;
-        }
-        if (c == '"' || c == '\'' || c == '`') {
-            in_string = true;
-            quote = c;
-            continue;
-        }
-        if (c == '(' || c == '[' || c == '{') {
-            ++balance;
-        } else if (c == ')' || c == ']' || c == '}') {
-            --balance;
-        }
-    }
-    return balance;
-}
-
-// SWAP 体边界修剪（repair_boundaries）：体回声了紧邻区间上/下方的行（模型复读
-// 上下文的常见错误）时剪掉。下方回声仅在回声行为 closer/中性（净平衡 ≤ 0）时剪；
-// 上方回声仅在 opener/中性（≥ 0）时剪；体至少保留一行（否则 SWAP 静默变 DEL）。
-[[nodiscard]] std::vector<std::string> RepairBoundaries(const std::vector<std::string> &lines,
-                                                        const size_t start, const size_t end,
-                                                        const std::vector<std::string> &body) {
-    if (body.empty()) return body;
-    std::vector<std::string> repaired = body;
-
-    // 尾部回声：与区间下方一行（0 起 end 下标）相同的 closer/中性行。
-    while (repaired.size() > 1 && end < lines.size()) {
-        if (repaired.back() == lines[end] && NetBalance(repaired.back()) <= 0) {
-            repaired.pop_back();
-        } else {
-            break;
-        }
-    }
-    // 头部回声：与区间上方一行（0 起 start-2 下标）相同的 opener/中性行。
-    while (repaired.size() > 1 && start >= 2) {
-        if (repaired.front() == lines[start - 2] && NetBalance(repaired.front()) >= 0) {
-            repaired.erase(repaired.begin());
-        } else {
-            break;
-        }
-    }
-    return repaired;
-}
-
-}  // namespace
-
-std::expected<ApplyResult, std::string> Apply(const std::string_view lf_text,
-                                              const std::vector<Op> &ops) {
-    std::vector<std::string> lines;
-    for (std::string_view l : SplitLines(lf_text)) lines.emplace_back(l);
-    const size_t n = lines.size();
-
-    // 逐 op 解析 + 校验（行界 / INS 体非空 / INS 锚界）。
-    std::vector<ResolvedOp> resolved;
-    resolved.reserve(ops.size());
-    for (const Op &op : ops) {
-        ResolvedOp r;
-        r.kind = op.kind;
-        r.start = op.start;
-        r.end = op.end;
-        r.anchor_set = op.anchor_set;
-        r.anchor = op.anchor;
-        r.pos = op.pos;
-        r.body = op.body;
-        switch (op.kind) {
-            case Op::Kind::Swap: {
-                if (auto e = ValidateRange(op.start, op.end, n)) return std::unexpected(*e);
-                r.body = RepairBoundaries(lines, op.start, op.end, op.body);
-                break;
-            }
-            case Op::Kind::Del: {
-                if (auto e = ValidateRange(op.start, op.end, n)) return std::unexpected(*e);
-                break;
-            }
-            case Op::Kind::Ins: {
-                if (op.body.empty()) return std::unexpected("INS op body must not be empty");
-                if (op.anchor_set && (op.anchor == 0 || op.anchor > n)) {
-                    return std::unexpected(std::format(
-                        "INS anchor line {} out of bounds (file has {} lines)", op.anchor, n));
-                }
-                break;
-            }
-        }
-        resolved.push_back(std::move(r));
-    }
-
-    // 消费区间（Swap/Del）两两不重叠。
-    std::vector<std::pair<size_t, size_t>> consumed;  // 1 起始 [start, end]
-    for (const ResolvedOp &r : resolved) {
-        if (r.kind == Op::Kind::Ins) continue;
-        for (const auto &[os, oe] : consumed) {
-            if (os <= r.end && r.start <= oe) {
-                return std::unexpected(std::format(
-                    "op range {}..={} overlaps existing range {}..={}", r.start, r.end, os, oe));
-            }
-        }
-        consumed.emplace_back(r.start, r.end);
-    }
-    // 插入点落入消费区间 → 回前向应用会吞掉插入行，拒收。
-    for (const ResolvedOp &r : resolved) {
-        if (r.kind != Op::Kind::Ins) continue;
-        const auto p = InsertionIndex(r);
-        if (!p) continue;
-        for (const auto &[s, e] : consumed) {
-            if (*p >= s - 1 && *p <= e - 1) {
-                return std::unexpected(std::format(
-                    "INS insertion point falls inside op range {}..={} and would be swallowed "
-                    "by that SWAP/DEL; fold the inserted content into that SWAP, or use an "
-                    "anchor outside the range",
-                    s, e));
-            }
-        }
-    }
-
-    // 回前向应用：主行号降序稳定排序（同主行保持 patch 顺序）——原始行号不漂移。
-    std::stable_sort(
-        resolved.begin(), resolved.end(),
-        [](const ResolvedOp &a, const ResolvedOp &b) { return a.PrimaryLine() > b.PrimaryLine(); });
-
-    // 行出身表：旧行 id = 下标，patch 新行 id = n + k；同步变换，供 diff 精确对齐。
-    std::vector<size_t> ids(n);
-    std::iota(ids.begin(), ids.end(), 0);
-    size_t fresh = n;
-    for (const ResolvedOp &r : resolved) {
-        switch (r.kind) {
-            case Op::Kind::Swap: {
-                const auto s = static_cast<ptrdiff_t>(r.start - 1);
-                const auto e = static_cast<ptrdiff_t>(r.end);
-                lines.erase(lines.begin() + s, lines.begin() + e);
-                ids.erase(ids.begin() + s, ids.begin() + e);
-                for (size_t i = 0; i < r.body.size(); ++i) {
-                    const auto at = s + static_cast<ptrdiff_t>(i);
-                    lines.insert(lines.begin() + at, r.body[i]);
-                    ids.insert(ids.begin() + at, fresh++);
-                }
-                break;
-            }
-            case Op::Kind::Del: {
-                const auto s = static_cast<ptrdiff_t>(r.start - 1);
-                const auto e = static_cast<ptrdiff_t>(r.end);
-                lines.erase(lines.begin() + s, lines.begin() + e);
-                ids.erase(ids.begin() + s, ids.begin() + e);
-                break;
-            }
-            case Op::Kind::Ins: {
-                const size_t at0 = [&]() -> size_t {
-                    switch (r.pos) {
-                        case InsPos::Head:
-                            return 0;
-                        case InsPos::Tail:
-                            return lines.size();
-                        case InsPos::Pre:
-                            return r.anchor - 1;
-                        case InsPos::Post:
-                            return r.anchor;
-                    }
-                    return lines.size();
-                }();
-                const auto at = static_cast<ptrdiff_t>(at0);
-                for (size_t i = 0; i < r.body.size(); ++i) {
-                    lines.insert(lines.begin() + at + static_cast<ptrdiff_t>(i), r.body[i]);
-                    ids.insert(ids.begin() + at + static_cast<ptrdiff_t>(i), fresh++);
-                }
-                break;
-            }
-        }
-    }
-
-    ApplyResult result;
-    result.old_line_count = n;
-    result.line_origin = std::move(ids);
-    for (size_t i = 0; i < lines.size(); ++i) {
-        if (i > 0) result.text.push_back('\n');
-        result.text.append(lines[i]);
-    }
-    return result;
-}
-
-// ---- unified diff（出身表对齐，精确无启发式）----
-
-std::string UnifiedDiff(const std::string_view old_lf, const ApplyResult &applied,
-                        const std::string_view path) {
-    struct DiffLine {
-        char tag = ' ';  // ' ' / '-' / '+'
-        std::string_view text;
-        size_t old_no = 0;  // 1 起始；0 = 该侧无对应行
-        size_t new_no = 0;
-    };
-
-    const std::vector<std::string_view> old_lines = SplitLines(old_lf);
-    const std::vector<std::string_view> new_lines = SplitLines(applied.text);
-
-    // 出身表 → 编辑脚本：Del(旧) → Ins(新) → Eq 的行序即 GNU unified 惯例。
-    std::vector<DiffLine> script;
-    script.reserve(old_lines.size() + new_lines.size());
-    size_t oi = 0;  // 已消费旧行数
-    std::vector<DiffLine> pending_ins;
-    for (size_t j = 0; j < new_lines.size(); ++j) {
-        const size_t origin = applied.line_origin[j];
-        if (origin < applied.old_line_count) {
-            while (oi < origin) {
-                script.push_back({'-', old_lines[oi], oi + 1, 0});
-                ++oi;
-            }
-            script.insert(script.end(), pending_ins.begin(), pending_ins.end());
-            pending_ins.clear();
-            script.push_back({' ', new_lines[j], origin + 1, j + 1});
-            oi = origin + 1;
-        } else {
-            pending_ins.push_back({'+', new_lines[j], 0, j + 1});
-        }
-    }
-    while (oi < old_lines.size()) {
-        script.push_back({'-', old_lines[oi], oi + 1, 0});
-        ++oi;
-    }
-    script.insert(script.end(), pending_ins.begin(), pending_ins.end());
-
-    const bool changed =
-        std::any_of(script.begin(), script.end(), [](const DiffLine &l) { return l.tag != ' '; });
-    if (!changed) return {};  // 无变化 → 空 diff
-
-    // 变更行下标 → 3 行上下文分窗；窗间 Eq 间隔 ≤ 2*ctx 行则并入同一窗。
-    constexpr size_t kContext = 3;
-    std::vector<size_t> changed_idx;
-    for (size_t i = 0; i < script.size(); ++i) {
-        if (script[i].tag != ' ') changed_idx.push_back(i);
-    }
-    std::vector<std::pair<size_t, size_t>> windows;  // [begin, end) script 下标
-    for (size_t k = 0; k < changed_idx.size();) {
-        size_t end = changed_idx[k] + 1;
-        size_t k2 = k + 1;
-        while (k2 < changed_idx.size() && changed_idx[k2] - end <= 2 * kContext) {
-            end = changed_idx[k2] + 1;
-            ++k2;
-        }
-        const size_t wbegin = changed_idx[k] > kContext ? changed_idx[k] - kContext : 0;
-        windows.emplace_back(wbegin, std::min(end + kContext, script.size()));
-        k = k2;
-    }
-
-    std::string out;
-    out += "--- ";
-    out += path;
-    out.push_back('\n');
-    out += "+++ ";
-    out += path;
-    out.push_back('\n');
-    for (const auto &[wbegin, wend] : windows) {
-        size_t oc = 0;
-        size_t nc = 0;
-        size_t old_start = 0;
-        size_t new_start = 0;
-        for (size_t i = wbegin; i < wend; ++i) {
-            if (script[i].old_no != 0) {
-                if (oc == 0) old_start = script[i].old_no;
-                ++oc;
-            }
-            if (script[i].new_no != 0) {
-                if (nc == 0) new_start = script[i].new_no;
-                ++nc;
-            }
-        }
-        // 0 行数侧的 hunk 头行号 = 窗前已消费的该侧行数（GNU 约定：0 = 文件头）。
-        if (oc == 0 || nc == 0) {
-            size_t before_old = 0;
-            size_t before_new = 0;
-            for (size_t i = 0; i < wbegin; ++i) {
-                if (script[i].old_no != 0) ++before_old;
-                if (script[i].new_no != 0) ++before_new;
-            }
-            if (oc == 0) old_start = before_old;
-            if (nc == 0) new_start = before_new;
-        }
-        out += std::format("@@ -{},{} +{},{} @@\n", old_start, oc, new_start, nc);
-        for (size_t i = wbegin; i < wend; ++i) {
-            out.push_back(script[i].tag);
-            out.append(script[i].text);
-            out.push_back('\n');
-        }
-    }
-    return out;
-}
-
-// ---- EditFile ----
-
-std::expected<EditResult, std::string> EditFile(const std::string &path,
-                                                const std::string_view patch) {
-    auto parsed = ParsePatch(patch);
-    if (!parsed) {
-        return std::unexpected(
-            std::format("patch line {}: {}", parsed.error().line, parsed.error().message));
-    }
-
-    // 原始字节读入（二进制原样，保留 CRLF/BOM/结尾换行以供风格还原与指纹投影）。
-    std::ifstream f(path, std::ios::binary);
-    if (!f) {
-        const int e = errno;
-        return std::unexpected(std::format("edit read failed {}: open {}", path, std::strerror(e)));
-    }
-    const std::string raw{std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>()};
-    if (f.bad()) return std::unexpected(std::format("edit read failed {}: read error", path));
-
-    const bool crlf = DetectCrlf(raw);
-    const bool bom = HasBom(raw);
-    const bool trailing_nl = !raw.empty() && raw.back() == '\n';
-    const std::string lf = NormalizeToLf(raw);
-    const std::string current_tag = TagOfRawFile(raw);
-
-    // 逐 section 验 tag（全过才动盘）；失配按出身区分「漂移」与「从未铸造」。
-    std::vector<Op> ops;
-    for (const FilePatch &fp : parsed->files) {
-        if (fp.tag != current_tag) {
-            const std::string detail =
-                TagMinted(fp.tag)
-                    ? std::format(
-                          "the file changed between read and edit (cited #{}, current "
-                          "#{}) — if a prior edit this session changed it, copy that "
-                          "edit's [path#newtag] header, otherwise re-read",
-                          fp.tag, current_tag)
-                    : std::format(
-                          "tag #{} is not from this session (fabricated or carried over "
-                          "from a prior session / restart); the current file hashes to "
-                          "#{} — re-read to copy a fresh [path#tag] header, never invent "
-                          "a tag",
-                          fp.tag, current_tag);
-            return std::unexpected(
-                std::format("edit {}: stale tag, re-read the file: {}", path, detail));
-        }
-        ops.insert(ops.end(), fp.ops.begin(), fp.ops.end());
-    }
-
-    auto applied = Apply(lf, ops);
-    if (!applied) {
-        return std::unexpected(std::format("edit apply failed {}: {}", path, applied.error()));
-    }
-
-    // 风格还原后原子写（同目录临时文件 + fsync + rename；失败不留临时文件）。
-    const std::string persisted = Persist(applied->text, crlf, bom, trailing_nl);
-    if (auto w =
-            jsonl::WriteAtomic(path, std::span<const char>(persisted.data(), persisted.size()));
-        !w) {
-        return std::unexpected(std::format("edit write failed {}: {}", path, w.error()));
-    }
-
-    const std::string new_tag = TagOfRawFile(persisted);
-    RecordMintedTag(new_tag);  // 链式编辑：返回的新 tag 在册，下一发编辑无需先 Read
-
-    EditResult result;
-    result.new_tag = new_tag;
-    result.diff = UnifiedDiff(lf, *applied, path);
-    result.warnings = std::move(parsed->warnings);
     return result;
 }
 

@@ -96,8 +96,8 @@ async function main() {
   const OUTSIDE_TEXT = "alpha\n";
   fs.write_file(outFile, OUTSIDE_TEXT);
   const outTag = engineHash(OUTSIDE_TEXT);
-  const outPatch = "[" + outFile + "#" + outTag + "]\nSWAP 1.=1:\n+beta\n";
-  const eOut = await dispatch("Edit", { path: outFile, patch: outPatch });
+  const outPatch = "[" + outFile + "#" + outTag + "]\nPUT 1.=1:\n+beta\n";
+  const eOut = await dispatch("Edit", { input: outPatch });
   // engine:fs.read_file 为行式读（不保留结尾换行）：落盘 "beta\n" 读回 "beta"。
   const outEdited = eOut.isError !== true && fs.read_file(outFile) === "beta";
   const outFenced = eOut.isError === true && fs.read_file(outFile) === "alpha" &&
@@ -105,13 +105,23 @@ async function main() {
   r.outOfRootEditExpectedOk = sandbox ? outFenced : outEdited;
   await sleep(0);
 
+  // ---- Edit 按 tag 重绑定不能写穿 root：Read root 外文件得 tag → Edit 用 root 内同 basename 的
+  // 不存在路径配该 tag → Sandbox 下围栏按重绑定后的真实目标拒绝；Full Access 下重绑定成功 ----
+  fs.write_file(outFile, "alpha\n");
+  const rOut = await dispatch("Read", { path: outFile });
+  const rOutHdr = rOut.output.split("\n")[0].replace(outFile, root + "/rebound/write.txt");  // 同 basename、root 内、不存在
+  const rebind = await dispatch("Edit", { input: rOutHdr + "\nPUT 1.=1:\n+beta" });
+  const rebindFenced = rebind.isError === true &&
+    String(rebind.output).includes("[sandbox: file access denied under sandbox mode]") &&
+    fs.read_file(outFile) === "alpha" && !exists(root + "/rebound/write.txt");  // read_file 为行式读（无结尾换行）
+  const rebindEdited = rebind.isError !== true && fs.read_file(outFile) === "beta";
+  r.rebindEscapeExpectedOk = sandbox ? rebindFenced : rebindEdited;
+  await sleep(0);
+
   // ---- Edit in-root：两种模式都成功 ----
   fs.write_file(inRootFile, "alpha\n");
-  const inTag = engineHash("alpha\n");
-  const eIn = await dispatch("Edit", {
-    path: inRootFile,
-    patch: "[" + inRootFile + "#" + inTag + "]\nSWAP 1.=1:\n+gamma\n",
-  });
+  const inHdr = (await dispatch("Read", { path: inRootFile })).output.split("\n")[0];  // 真实流程：Read 铸 tag
+  const eIn = await dispatch("Edit", { input: inHdr + "\nPUT 1.=1:\n+gamma\n" });
   r.inRootEditOk = eIn.isError === false && fs.read_file(inRootFile) === "gamma";
   await sleep(0);
 
