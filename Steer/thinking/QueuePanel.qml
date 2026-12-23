@@ -282,6 +282,9 @@ Rectangle {
                     readonly property string rowId: String(modelData.id || "")
                     readonly property string rowText: String(modelData.text || "")
                     readonly property string rowMode: root._effectiveMode(modelData)
+                    // 图片数（段二）：入队冻结的 images 非空时显示小角标「N 图」
+                    readonly property int rowImageCount: modelData.images !== undefined
+                        && modelData.images !== null ? modelData.images.length : 0
                     readonly property string rowQuotesSummary: modelData.quotes !== undefined
                         && modelData.quotes !== null
                         ? QueueReorderLogic.quotesSummary(modelData.quotes) : ""
@@ -408,6 +411,19 @@ Rectangle {
                                 cursorShape: Qt.PointingHandCursor
                                 onClicked: root.editRequested(row.rowId)
                             }
+                        }
+
+                        // 图数角标（段二）：与批注摘要并列，在它之前；无图不占位
+                        Text {
+                            id: imageBadge
+                            objectName: "queueImageBadge_" + row.index
+                            visible: row.rowImageCount > 0
+                            text: qsTr("%1 图").arg(row.rowImageCount)
+                            Layout.alignment: Qt.AlignVCenter
+                            color: Theme.mutedForeground
+                            font.family: ThinkTokens.sans
+                            font.pixelSize: Theme.ui2xs
+                            textFormat: Text.PlainText
                         }
 
                         // 冻结批注只读摘要：「text」comment 空格相接；有正文时最宽约 40%

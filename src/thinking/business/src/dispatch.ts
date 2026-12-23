@@ -70,6 +70,7 @@ import {
 import type { DirEntry } from "engine:fs";
 import * as session from "./session.js";
 import type { ChatMessage, MessageEntry, SessionEntry } from "./session.js";
+import type { ImageContent } from "./control.js";
 import { findLoginProvider, listLoginProviders } from "./providers/opencode/registry.js";
 import { cancelLogin, startDeviceLogin } from "./providers/opencode/login.js";
 import {
@@ -93,6 +94,12 @@ export interface HostCommand {
   reason?: string;
   /** user_message 的引用块（P0b-2，UI 篇 §10 schema；透传业务装配，不强校验）。 */
   quotes?: unknown;
+  /**
+   * user_message / steer / follow_up / send 携带的图片（issues-1222 #3）：线协议
+   * RpcImageContent 同形 [{type:"image", data, mimeType}]（data 为归一化后的 base64，
+   * 归一化归宿主 QML 侧）；与 text 至少其一非空（纯图可发）。形状守卫见 queuedInput。
+   */
+  images?: unknown;
   /** approve 的待决请求 id（control_request 载荷回传）；queue_remove / queue_set_mode / queue_reorder / queue_send_now 同用。 */
   id?: string;
   /** approve 的决策：allow / deny / allow_session（未知值 gate 侧拒绝）。 */
@@ -161,7 +168,8 @@ export interface DispatchResult {
 
 /** 交互式宿主接线（空闲态开 turn / 会话收尾 / 广告命令面 / 审批决策 / queue 快照由交互式入口提供）。 */
 export interface DispatchRoutes {
-  startTurn?: (text: string, quotes?: unknown) => void;
+  /** 空闲态开新 turn（text 为空串 + images 非空 = 纯图消息）。 */
+  startTurn?: (text: string, quotes?: unknown, images?: readonly ImageContent[]) => void;
   close?: () => void;
   /** get_commands 应答接线（P0c）：入口 emit("commands", {items}) 回流宿主。 */
   getCommands?: () => void;
@@ -192,12 +200,48 @@ interface QueuedInput {
   message: ChatMessage;
   quotes: unknown[];
   text: string;
+  /** 校验后的图片块（无图为空数组；message.content 有图时为块数组）。 */
+  images: ImageContent[];
 }
 
-function queuedInput(text: unknown, quotes: unknown): QueuedInput | null {
-  if (typeof text !== "string" || text.length === 0) return null;
-  const list = Array.isArray(quotes) ? quotes : [];
-  return { message: session.buildUserTurnMessage(text, list), quotes: list, text };
+/**
+ * 宿主 images 字段形状守卫（issues-1222 #3）：非数组/缺省 → []（无图）；数组元素每项
+ * 须为 {type:"image", data:string, mimeType:string}（data/mimeType 非空串），任一项
+ * 非法 → null（dispatch 侧报 invalid_images，不静默丢图/截断）。
+ */
+export function parseImages(raw: unknown): ImageContent[] | null {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw)) return null;
+  const out: ImageContent[] = [];
+  for (const item of raw) {
+    if (typeof item !== "object" || item === null) return null;
+    const block = item as { type?: unknown; data?: unknown; mimeType?: unknown };
+    if (block.type !== "image" || typeof block.data !== "string" || block.data === "")
+      return null;
+    if (typeof block.mimeType !== "string" || block.mimeType === "") return null;
+    out.push({ type: "image", data: block.data, mimeType: block.mimeType });
+  }
+  return out;
+}
+
+/**
+ * 发送类命令（user_message / steer / follow_up / send）的输入装配 + 校验：合法 →
+ * QueuedInput；text 与 images 皆空 → "missing_text"；images 形状非法 → "invalid_images"
+ * （string 返回即错误码；与既有 missing_text 应答形状一致）。
+ */
+function acceptQueuedInput(cmd: HostCommand): QueuedInput | string {
+  const parsedImages = parseImages(cmd.images);
+  if (parsedImages === null) return "invalid_images";
+  const hasImages = parsedImages.length > 0;
+  const text = typeof cmd.text === "string" ? cmd.text : "";
+  if (text === "" && !hasImages) return "missing_text";
+  const quotes = Array.isArray(cmd.quotes) ? cmd.quotes : [];
+  return {
+    message: session.buildUserTurnMessage(text, quotes, parsedImages),
+    quotes,
+    text,
+    images: parsedImages,
+  };
 }
 
 // 队列运维目标：scope 存在（含 aborted 换手前窗口）→ scope.pending；scope 已清空
@@ -515,10 +559,12 @@ function notifyEditEvent(
 function startIdleTurn(routes: DispatchRoutes, cmd: HostCommand, op: string): DispatchResult {
   if (routes.startTurn === undefined) return { ok: false, error: "idle_no_startTurn" };
   const spath0 = editSessionPath();
+  const text = typeof cmd.text === "string" ? cmd.text : "";
+  const images = parseImages(cmd.images) ?? [];
   if (spath0 !== null) {
-    captureTurnCheckpoint(spath0, session.leafId(spath0), cmd.text as string, op);
+    captureTurnCheckpoint(spath0, session.leafId(spath0), text, op);
   }
-  routes.startTurn(cmd.text as string, cmd.quotes);
+  routes.startTurn(text, cmd.quotes, images);
   return { ok: true, queued: "turn_start" };
 }
 
@@ -532,49 +578,49 @@ export function handleCommand(json: string, routes: DispatchRoutes = {}): Dispat
   const scope: RunScope | undefined = currentRunScope();
   switch (cmd.cmd) {
     case "user_message": {
-      const input = queuedInput(cmd.text, cmd.quotes);
-      if (input === null) return { ok: false, error: "missing_text" };
+      const input = acceptQueuedInput(cmd);
+      if (typeof input === "string") return { ok: false, error: input };
       if (scope === undefined || scope.aborted) {
         // 空闲态：开新 turn（宿主接线；无接线 → 拒绝，不静默丢弃）。quotes（UI 篇
         // §10 引用块 schema）随 turn 注入，业务以引用块形式进 prompt。轮前检查点
         // （P3 泳道 I）与 send 共用 startIdleTurn——语义逐位不变（op 记账不同）。
         return startIdleTurn(routes, cmd, "user_message");
       }
-      scope.pending.followUp(input.message, "queue", input.quotes, input.text);
+      scope.pending.followUp(input.message, "queue", input.quotes, input.text, input.images);
       routes.queueList?.(scope.pending.listQueued());
       return { ok: true, queued: "follow_up" };
     }
     case "steer": {
-      const input = queuedInput(cmd.text, cmd.quotes);
-      if (input === null) return { ok: false, error: "missing_text" };
+      const input = acceptQueuedInput(cmd);
+      if (typeof input === "string") return { ok: false, error: input };
       if (scope === undefined || scope.aborted) return { ok: false, error: "idle_no_run" };
-      scope.pending.steer(input.message, "steer", input.quotes, input.text);
+      scope.pending.steer(input.message, "steer", input.quotes, input.text, input.images);
       routes.queueList?.(scope.pending.listQueued());
       return { ok: true, queued: "steering" };
     }
     case "follow_up": {
-      const input = queuedInput(cmd.text, cmd.quotes);
-      if (input === null) return { ok: false, error: "missing_text" };
+      const input = acceptQueuedInput(cmd);
+      if (typeof input === "string") return { ok: false, error: input };
       if (scope === undefined || scope.aborted) {
         if (routes.startTurn === undefined) return { ok: false, error: "idle_no_startTurn" };
-        routes.startTurn(cmd.text as string, cmd.quotes);
+        routes.startTurn(input.text, input.quotes, input.images);
         return { ok: true, queued: "turn_start" };
       }
-      scope.pending.followUp(input.message, "queue", input.quotes, input.text);
+      scope.pending.followUp(input.message, "queue", input.quotes, input.text, input.images);
       routes.queueList?.(scope.pending.listQueued());
       return { ok: true, queued: "follow_up" };
     }
     case "send": {
       // sendWithMode 三模式：queue → follow-up 队列；steer → steering 队列；
       // interrupt → abort + 落定后新 turn。mode 严格校验；队列条目冻结 quotes。
-      const input = queuedInput(cmd.text, cmd.quotes);
-      if (input === null) return { ok: false, error: "missing_text" };
+      const input = acceptQueuedInput(cmd);
+      if (typeof input === "string") return { ok: false, error: input };
       if (cmd.mode !== "interrupt" && cmd.mode !== "steer" && cmd.mode !== "queue")
         return { ok: false, error: "invalid_mode" };
       if (cmd.mode === "steer") {
         // 中途改道：空闲态无处可改道（同既有 steer，拒绝不重定向）。
         if (scope === undefined || scope.aborted) return { ok: false, error: "idle_no_run" };
-        scope.pending.steer(input.message, "steer", input.quotes, input.text);
+        scope.pending.steer(input.message, "steer", input.quotes, input.text, input.images);
         routes.queueList?.(scope.pending.listQueued());
         return { ok: true, queued: "steering" };
       }
@@ -588,15 +634,15 @@ export function handleCommand(json: string, routes: DispatchRoutes = {}): Dispat
         if (routes.startTurn === undefined) return { ok: false, error: "idle_no_startTurn" };
         const spathI = editSessionPath();
         if (spathI !== null) {
-          captureTurnCheckpoint(spathI, session.leafId(spathI), cmd.text as string, "send_interrupt");
+          captureTurnCheckpoint(spathI, session.leafId(spathI), input.text, "send_interrupt");
         }
         scope.abort();
-        routes.startTurn(cmd.text as string, cmd.quotes);
+        routes.startTurn(input.text, input.quotes, input.images);
         return { ok: true, queued: "interrupt" };
       }
       // mode === "queue"：空闲态开新 turn；运行态入 follow-up 队列（自然停止点送达）。
       if (scope === undefined || scope.aborted) return startIdleTurn(routes, cmd, "send_queue");
-      scope.pending.followUp(input.message, "queue", input.quotes, input.text);
+      scope.pending.followUp(input.message, "queue", input.quotes, input.text, input.images);
       routes.queueList?.(scope.pending.listQueued());
       return { ok: true, queued: "follow_up" };
     }
@@ -662,14 +708,14 @@ export function handleCommand(json: string, routes: DispatchRoutes = {}): Dispat
         q.removeQueued(cmd.id);
         routes.queueList?.(q.listQueued());
         scope.abort();
-        routes.startTurn(entry.text, entry.quotes);
+        routes.startTurn(entry.text, entry.quotes, entry.images);
         return { ok: true, queued: "queue_send_now" };
       }
       q.removeQueued(cmd.id);
       routes.queueList?.(q.listQueued());
       return startIdleTurn(
         routes,
-        { cmd: "queue_send_now", text: entry.text, quotes: entry.quotes },
+        { cmd: "queue_send_now", text: entry.text, quotes: entry.quotes, images: entry.images },
         "queue_send_now",
       );
     }

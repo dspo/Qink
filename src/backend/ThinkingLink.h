@@ -127,7 +127,9 @@ public:
     // 运行态操作 scope.pending、空闲操作 parkedQueue；业务 dispatch 在入队/摘除/
     // 迁移/重排/清空/drain/停靠/领取后主动推 {"type":"queue","items":[...]}，经
     // queueReady(list) 外发（active 会话；后台槽位静默）。items 元素：
-    // {id, lane: "steering"|"follow_up", text, mode: "steer"|"queue", quotes: [...]}
+    // {id, lane: "steering"|"follow_up", text, mode: "steer"|"queue", quotes: [...],
+    //  images: [{type:"image",data,mimeType}]}（issues-1222 #3：入队冻结图片随快照透传，
+    //  无图条目 images 恒为 []）
     //（lane 序 = drain 序；quotes 为入队冻结批注）。
     Q_INVOKABLE void requestQueue();
     Q_INVOKABLE void queueRemove(const QString &id);

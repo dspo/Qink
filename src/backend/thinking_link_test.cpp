@@ -96,6 +96,13 @@ public:
     }
 };
 
+// quotes 夹具（UI 篇 §10 schema 一条）：供带图/无图命令 JSON 对照。
+QVariantMap kQuoteFixture() {
+    return QVariantMap{
+        {QStringLiteral("text"), QStringLiteral("quoted")},
+        {QStringLiteral("source"), QVariantMap{{QStringLiteral("rowId"), QStringLiteral("u1")}}}};
+}
+
 // 失败诊断：当前捕获的事件步（fail 序列定位用）。
 void DumpSteps(const LinkHarness &h, const char *tag) {
     std::printf("  steps[%s]:", tag);
@@ -1417,6 +1424,155 @@ void ScenarioLoginIntercept(const QString &businessEntry) {
 
 }  // namespace
 
+// ⑰ 带图发送面（issues-1222 #3 段一，D-B）：四个 *WithImages 把 images 数组拼进
+// PostCommand JSON（形状 {type:"image",data,mimeType} 原样）；无图（空数组）与既有
+// 无图方法产出的 JSON **逐字节一致**——无 images 键。探针入口把 onCommand 收到的
+// 原始 JSON 回显（cmd_echo），宿主侧按解析后的对象断言键集与形状。
+void ScenarioImagesCommandJson() {
+    QTemporaryDir tmp;
+    const QString root = tmp.path();
+    const QString entryPath = root + QStringLiteral("/cmd_echo.js");
+    FixtureEnv env;
+    env.apply(root + QStringLiteral("/pi"), root + QStringLiteral("/db/opencode.db"),
+              root + QStringLiteral("/cache/models.json"), root + QStringLiteral("/bin/zu"),
+              root + QStringLiteral("/state"));
+    env.entry.set(entryPath);
+
+    static const char kProbe[] = R"JS(import { emit, exit } from "engine:runtime";
+import { onCommand } from "engine:host";
+let closeResolve = () => {};
+const closed = new Promise((res) => { closeResolve = res; });
+onCommand((json) => {
+  const cmd = JSON.parse(json);
+  if (cmd.cmd === "close") closeResolve();
+  emit("cmd_echo", { raw: json, keys: Object.keys(cmd).sort() });
+});
+await closed;
+exit(0);
+)JS";
+    Check(WriteTextFile(entryPath, kProbe), "images_cmd.entry_written");
+
+    const QVariantList kImages = QVariantList{
+        QVariantMap{{QStringLiteral("type"), QStringLiteral("image")},
+                    {QStringLiteral("data"), QStringLiteral("aW1nLWE=")},
+                    {QStringLiteral("mimeType"), QStringLiteral("image/png")}},
+        QVariantMap{{QStringLiteral("type"), QStringLiteral("image")},
+                    {QStringLiteral("data"), QStringLiteral("aW1nLWI=")},
+                    {QStringLiteral("mimeType"), QStringLiteral("image/jpeg")}},
+    };
+    const QVariantList kNoImages{};
+
+    QList<QVariantMap> echoes;
+    LinkHarness h;
+    QObject::connect(&h.link, &ThinkingLink::sessionEvent, &h,
+                     [&echoes](const QString &type, const QVariant &payload) {
+                         if (type == QLatin1String("cmd_echo")) echoes.append(payload.toMap());
+                     });
+    h.link.open(QString(), root);
+    Check(WaitFor([&] { return h.link.activeSessions() == 1; }, 15000), "images_cmd.session_up");
+    ThinkingSession *ep = h.link.attach(h.link.legacyTargetId(), root);
+    Check(ep != nullptr, "images_cmd.endpoint_attached");
+
+    const auto lastEcho = [&]() -> QVariantMap {
+        return echoes.isEmpty() ? QVariantMap{} : echoes.last();
+    };
+    const auto parsed = [&](const QVariantMap &echo) -> QJsonObject {
+        return QJsonDocument::fromJson(echo.value(QStringLiteral("raw")).toString().toUtf8())
+            .object();
+    };
+
+    // (1) 四个带图方法：JSON 含 images 数组、形状原样、其余键齐全。
+    ep->sendUserWithImages(QStringLiteral("hello"), QVariantList{kQuoteFixture()}, kImages);
+    Check(WaitFor([&] { return echoes.size() == 1; }, 5000), "images_cmd.sendUser_echo");
+    {
+        const QJsonObject o = parsed(lastEcho());
+        const QJsonArray imgs = o.value("images").toArray();
+        Check(
+            o.value("cmd").toString() == QLatin1String("user_message") &&
+                o.value("text").toString() == QLatin1String("hello") && imgs.size() == 2 &&
+                imgs.at(0).isObject() &&
+                imgs.at(0).toObject().value("type").toString() == QLatin1String("image") &&
+                imgs.at(0).toObject().value("data").toString() == QLatin1String("aW1nLWE=") &&
+                imgs.at(0).toObject().value("mimeType").toString() == QLatin1String("image/png") &&
+                imgs.at(1).toObject().value("mimeType").toString() == QLatin1String("image/jpeg"),
+            "images_cmd.sendUser_json_images_shape");
+        Check(o.contains("quotes"), "images_cmd.sendUser_keeps_quotes");
+    }
+    ep->steerWithImages(QStringLiteral("steer-me"), kImages);
+    Check(WaitFor([&] { return echoes.size() == 2; }, 5000), "images_cmd.steer_echo");
+    {
+        const QJsonObject o = parsed(lastEcho());
+        Check(o.value("cmd").toString() == QLatin1String("steer") &&
+                  o.value("images").toArray().size() == 2,
+              "images_cmd.steer_json_images");
+    }
+    ep->followUpWithImages(QStringLiteral("later"), kImages);
+    Check(WaitFor([&] { return echoes.size() == 3; }, 5000), "images_cmd.followUp_echo");
+    {
+        const QJsonObject o = parsed(lastEcho());
+        Check(o.value("cmd").toString() == QLatin1String("follow_up") &&
+                  o.value("images").toArray().size() == 2,
+              "images_cmd.followUp_json_images");
+    }
+    ep->sendWithModeWithImages(QStringLiteral("queued"), QStringLiteral("queue"),
+                               QVariantList{kQuoteFixture()}, kImages);
+    Check(WaitFor([&] { return echoes.size() == 4; }, 5000), "images_cmd.sendWithMode_echo");
+    {
+        const QJsonObject o = parsed(lastEcho());
+        Check(o.value("cmd").toString() == QLatin1String("send") &&
+                  o.value("mode").toString() == QLatin1String("queue") &&
+                  o.value("images").toArray().size() == 2 && o.contains("quotes"),
+              "images_cmd.sendWithMode_json_images");
+    }
+
+    // (2) 无图：既有无图方法 vs *WithImages(空数组) 产出的 raw JSON 逐字节一致，
+    //     且都不含 images 键。
+    ep->sendUser(QStringLiteral("plain"), QVariantList{kQuoteFixture()});
+    Check(WaitFor([&] { return echoes.size() == 5; }, 5000), "images_cmd.plain_sendUser_echo");
+    const QString plainUser = lastEcho().value(QStringLiteral("raw")).toString();
+    ep->sendUserWithImages(QStringLiteral("plain"), QVariantList{kQuoteFixture()}, kNoImages);
+    Check(WaitFor([&] { return echoes.size() == 6; }, 5000), "images_cmd.empty_sendUser_echo");
+    const QString emptyUser = lastEcho().value(QStringLiteral("raw")).toString();
+    Check(plainUser == emptyUser, "images_cmd.sendUser_empty_images_byte_identical");
+    Check(!QJsonDocument::fromJson(plainUser.toUtf8()).object().contains("images"),
+          "images_cmd.sendUser_no_images_key");
+
+    ep->sendWithMode(QStringLiteral("plain"), QStringLiteral("queue"),
+                     QVariantList{kQuoteFixture()});
+    Check(WaitFor([&] { return echoes.size() == 7; }, 5000), "images_cmd.plain_sendWithMode_echo");
+    const QString plainMode = lastEcho().value(QStringLiteral("raw")).toString();
+    ep->sendWithModeWithImages(QStringLiteral("plain"), QStringLiteral("queue"),
+                               QVariantList{kQuoteFixture()}, kNoImages);
+    Check(WaitFor([&] { return echoes.size() == 8; }, 5000), "images_cmd.empty_sendWithMode_echo");
+    Check(plainMode == lastEcho().value(QStringLiteral("raw")).toString(),
+          "images_cmd.sendWithMode_empty_images_byte_identical");
+    Check(!QJsonDocument::fromJson(plainMode.toUtf8()).object().contains("images"),
+          "images_cmd.sendWithMode_no_images_key");
+
+    ep->steer(QStringLiteral("plain-steer"));
+    Check(WaitFor([&] { return echoes.size() == 9; }, 5000), "images_cmd.plain_steer_echo");
+    const QString plainSteer = lastEcho().value(QStringLiteral("raw")).toString();
+    ep->steerWithImages(QStringLiteral("plain-steer"), kNoImages);
+    Check(WaitFor([&] { return echoes.size() == 10; }, 5000), "images_cmd.empty_steer_echo");
+    Check(plainSteer == lastEcho().value(QStringLiteral("raw")).toString(),
+          "images_cmd.steer_empty_images_byte_identical");
+    Check(!QJsonDocument::fromJson(plainSteer.toUtf8()).object().contains("images"),
+          "images_cmd.steer_no_images_key");
+
+    ep->followUp(QStringLiteral("plain-follow"));
+    Check(WaitFor([&] { return echoes.size() == 11; }, 5000), "images_cmd.plain_followUp_echo");
+    const QString plainFollow = lastEcho().value(QStringLiteral("raw")).toString();
+    ep->followUpWithImages(QStringLiteral("plain-follow"), kNoImages);
+    Check(WaitFor([&] { return echoes.size() == 12; }, 5000), "images_cmd.empty_followUp_echo");
+    Check(plainFollow == lastEcho().value(QStringLiteral("raw")).toString(),
+          "images_cmd.followUp_empty_images_byte_identical");
+    Check(!QJsonDocument::fromJson(plainFollow.toUtf8()).object().contains("images"),
+          "images_cmd.followUp_no_images_key");
+
+    h.link.close();
+    Check(WaitFor([&] { return h.link.activeSessions() == 0; }, 15000), "images_cmd.closed");
+}
+
 // ⑯ cfg 管道（系统提示专业化 commit 3/3）：platform/shell + 项目元数据（stateRoot 的
 // registry.json/projects.json：容器 cwd 匹配 workspaceRoot → membership → 项目 roots，
 // primary 归 projectRoot、其余去重为 projectDirs）经 StartEntry config →
@@ -1627,6 +1783,9 @@ int main(int argc, char **argv) {
 
     // ⑯ cfg 管道（系统提示专业化 commit 3/3）：platform/shell/项目元数据注入 + 零注入负例。
     ScenarioCfgPipeline();
+
+    // ⑰ 带图发送面（issues-1222 #3 段一）：*WithImages 携 images 键、空数组与无图 JSON 逐字节一致。
+    ScenarioImagesCommandJson();
 
     std::printf("\n%s (%d failure%s)\n", g_fail == 0 ? "ALL PASS" : "FAILED", g_fail,
                 g_fail == 1 ? "" : "s");

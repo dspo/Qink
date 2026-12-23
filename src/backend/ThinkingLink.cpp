@@ -167,6 +167,7 @@ QVariantList queuePayloadToList(const std::string &payload) {
             {"text", o.value("text").toString()},
             {"mode", o.value("mode").toString()},
             {"quotes", o.value("quotes").toArray().toVariantList()},
+            {"images", o.value("images").toArray().toVariantList()},
         });
     }
     return list;
@@ -211,6 +212,18 @@ void InsertQuotes(QJsonObject *cmd, const QVariant &quotes) {
     QJsonArray arr;
     for (const QVariant &q : quotes.toList()) arr.append(QJsonValue::fromVariant(q));
     cmd->insert("quotes", arr);
+}
+
+// images（issues-1222 #3）：[{type:"image", data:<base64>, mimeType}] 随 user_message /
+// steer / follow_up / send 注入业务（dispatch.parseImages 形状守卫）；空/非数组不插字段——
+// 无图命令 JSON 与既有逐字节一致（硬约束）。
+void InsertImages(QJsonObject *cmd, const QVariant &images) {
+    if (!images.canConvert<QVariantList>()) return;
+    const QVariantList list = images.toList();
+    if (list.isEmpty()) return;
+    QJsonArray arr;
+    for (const QVariant &img : list) arr.append(QJsonValue::fromVariant(img));
+    cmd->insert("images", arr);
 }
 
 QJsonObject ParseCmd(const char *json) {
@@ -274,6 +287,55 @@ public:
         cmd.insert("cmd", QStringLiteral("steer"));
         cmd.insert("text", text);
         m_link->pushCommand(m_link->slotById(m_id), cmd);
+    }
+
+    // ---- 带图发送面（issues-1222 #3 段一）：与上面四个冻结方法同槽位/同命令，仅多携
+    // images 键（空数组 → 不插键，JSON 与无图版逐字节一致）。形状校验归业务
+    // dispatch.parseImages（非法形状 → invalid_images 拒绝，不静默丢图）。
+    void sendUserWithImages(const QVariant &text, const QVariant &quotes,
+                            const QVariant &images) override {
+        const QString textValue = text.toString();
+        if (textValue.trimmed() == QLatin1String("/login")) {
+            requestLogin();
+            return;
+        }
+        QJsonObject cmd;
+        cmd.insert("cmd", QStringLiteral("user_message"));
+        cmd.insert("text", textValue);
+        InsertQuotes(&cmd, quotes);
+        InsertImages(&cmd, images);
+        m_link->pushCommand(m_link->requireSlot(m_id, m_root), cmd);
+    }
+
+    void steerWithImages(const QString &text, const QVariant &images) override {
+        QJsonObject cmd;
+        cmd.insert("cmd", QStringLiteral("steer"));
+        cmd.insert("text", text);
+        InsertImages(&cmd, images);
+        m_link->pushCommand(m_link->slotById(m_id), cmd);
+    }
+
+    void followUpWithImages(const QString &text, const QVariant &images) override {
+        QJsonObject cmd;
+        cmd.insert("cmd", QStringLiteral("follow_up"));
+        cmd.insert("text", text);
+        InsertImages(&cmd, images);
+        m_link->pushCommand(m_link->slotById(m_id), cmd);
+    }
+
+    void sendWithModeWithImages(const QString &text, const QString &mode, const QVariant &quotes,
+                                const QVariant &images) override {
+        if (text.trimmed() == QLatin1String("/login")) {
+            requestLogin();
+            return;
+        }
+        QJsonObject cmd;
+        cmd.insert("cmd", QStringLiteral("send"));
+        cmd.insert("text", text);
+        cmd.insert("mode", mode);
+        InsertQuotes(&cmd, quotes);
+        InsertImages(&cmd, images);
+        m_link->pushCommand(m_link->requireSlot(m_id, m_root), cmd);
     }
 
     void followUp(const QString &text) override {

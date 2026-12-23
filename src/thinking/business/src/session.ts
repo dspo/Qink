@@ -120,10 +120,26 @@ type QuotePayload = {
 };
 
 /**
- * turn 输入 / 待发队列消息的 wire 装配：引用块文本追加进同一 user 消息，
- * content 保持 string（落盘/缓存路径与既有形状逐位一致）。
+ * turn 输入 / 待发队列消息的 wire 装配：引用块文本追加进同一 user 消息。
+ * content 保持 string（落盘/缓存路径与既有形状逐位一致）；携图时经
+ * buildUserTurnContent 装配为块数组。
  */
-export function buildUserTurnMessage(input: string, quotes?: unknown): ChatMessage {
+export function buildUserTurnMessage(input: string, quotes?: unknown, images?: unknown): ChatMessage {
+  return { role: "user", content: buildUserTurnContent(input, quotes, images) };
+}
+
+/**
+ * user 消息 content 装配（纯函数）：引用块文本追加进正文；images 为空/缺省时返回
+ * string（与 buildUserTurnMessage 既有形状**逐字节不变**——无图路径硬约束）；images
+ * 非空时返回 [TextBlock(正文非空时), ...ImageBlock] 块数组（纯图无正文 → 只有图块）。
+ * images 元素形状不做业务校验（形状守卫归 dispatch 的 queuedInput，此处只透传装配）；
+ * 非 image 块/缺字段的元素按原样进入块数组，不静默丢弃（丢图比形状偏差更难排查）。
+ */
+export function buildUserTurnContent(
+  input: string,
+  quotes?: unknown,
+  images?: unknown,
+): string | ContentBlock[] {
   let content = input;
   for (const q of (Array.isArray(quotes) ? quotes : []) as QuotePayload[]) {
     const src = q?.source;
@@ -133,7 +149,13 @@ export function buildUserTurnMessage(input: string, quotes?: unknown): ChatMessa
     content += "\n<quote>" + String(q?.text ?? "") + where +
       (q?.comment ? ` — ${q.comment}` : "") + "</quote>";
   }
-  return { role: "user", content };
+  if (!Array.isArray(images) || images.length === 0) return content;
+  const blocks: ContentBlock[] = [];
+  if (content !== "") blocks.push({ type: "text", text: content });
+  for (const image of images as ImageBlock[]) {
+    blocks.push({ type: "image", data: image.data, mimeType: image.mimeType });
+  }
+  return blocks;
 }
 
 // ---- pi AgentMessage（session entry.message 的盘上形状）----

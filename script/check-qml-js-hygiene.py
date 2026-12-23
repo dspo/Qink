@@ -4,8 +4,18 @@
 在字节/行级对比「基线 → 新版本」上阻止新增不合规债务：
 1. Steer/ 下禁止新增独立 .js 模块（白名单已清空，零存量）；
 2. Steer/ 下改动 QML/JS 不得新增 `property var`（`required property var modelData` 除外）；
-3. 不得新增 `var` 变量声明（用 `const` / `let`）；
+3. 不得新增 `var` 变量声明（用 `const` / `let`）——**函数体内**的变量声明；
+   QML 信号声明的形参类型标注 `signal f(var x)` 不在此列（见下「信号形参」注）；
 4. 不得新增超过约 10 行的 QML/JS 函数（业务逻辑迁 C++）。
+
+信号形参的 `var`（2026-12 裁定）：`signal f(string a, var payload)` 里的 `var` 是 QML
+信号载荷的类型标注，与函数体内 `var x = ...` 变量声明不同类，不计入规则 3。理由：
+QML 自定义信号的非原生类型形参（`QVariantList` / `QVariant` / `QStringList`）在订阅方
+会被 qmllint 报 `signal-handler-parameters`（该类型在 QML 侧不可解析），`var` 是契约
+载荷形参唯一可解析的写法；全仓存量 7 处先例（SuggestWidget.accepted(var entry)、
+RowActions.action(string, var payload)、Composer.compose(var quotes) 等）。判定精确到
+「该行（去注释后）是 signal 声明」——不是「含 signal 字样」：函数体内任何 `var` 声明
+照常拦截，含 signal 字样的非声明行亦不放水。
 
 用法：
   python3 script/check-qml-js-hygiene.py [--staged | --base REF]
@@ -32,6 +42,8 @@ PROP_VAR_DECL_RE = re.compile(r"\bproperty\s+var\s+([A-Za-z_$][\w$]*)")
 ALLOWED_PROP_VAR_RE = re.compile(r"^\s*required\s+property\s+var\s+modelData\b")
 EXEMPT_MARKER_RE = re.compile(r"\b(?:BND-1|qml-var-exempt)\b")
 VAR_DECL_RE = re.compile(r"(?<![\w$.])var\s+[A-Za-z_$]")
+# 信号声明行（去注释后）：`signal name(`——仅此形态的形参 var 不计入规则 3。
+SIGNAL_DECL_RE = re.compile(r"^\s*signal\s+[A-Za-z_$][\w$]*\s*\(")
 # 函数定义：具名 `function name(...) {`、匿名 `function (...) {`、箭头 `(...) => {` /
 # `x => {`。匿名回调与具名函数同一长度门槛，避免手势/状态机逻辑藏进匿名函数绕过守卫。
 FUNC_RE = re.compile(
@@ -245,12 +257,15 @@ def main() -> int:
                 )
 
         # 3) 不得新增 var 声明（const 优先 / let 次之）
-        old_vars = line_counter(
-            old, lambda raw, code: bool(VAR_DECL_RE.search(code)) and not bool(PROP_VAR_RE.search(code))
-        )
-        new_vars = line_counter(
-            new, lambda raw, code: bool(VAR_DECL_RE.search(code)) and not bool(PROP_VAR_RE.search(code))
-        )
+        # 规则 3 只看函数体 var 声明：信号声明行（SIGNAL_DECL_RE，按去注释后的 code 判）
+        # 的形参类型标注不计。
+        def is_body_var_decl(raw: str, code: str) -> bool:
+            if SIGNAL_DECL_RE.match(code):
+                return False
+            return bool(VAR_DECL_RE.search(code)) and not bool(PROP_VAR_RE.search(code))
+
+        old_vars = line_counter(old, is_body_var_decl)
+        new_vars = line_counter(new, is_body_var_decl)
         for line in added_lines(old_vars, new_vars):
             violations.append(f"{rel}: 新增 var 声明（请用 const/let）: {line}")
 

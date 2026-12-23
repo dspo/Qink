@@ -623,6 +623,18 @@ qt_add_qml_module(Steer
         src/backend/thinking/TranscriptViewportModel.cpp
         src/backend/thinking/TranscriptStore.h
         src/backend/thinking/TranscriptStore.cpp
+        # 转录图片引用装载（issues-1222 #3：行快照 imagesJson 的 id → 字节反解，LRU 有界）
+        src/backend/thinking/ImageCache.h
+        src/backend/thinking/ImageCache.cpp
+        # 转录图片 image:// provider + 就地看图器几何/开合位（issues-1222 #3 段三）
+        src/backend/thinking/TranscriptImageProvider.h
+        src/backend/thinking/TranscriptImageProvider.cpp
+        src/backend/thinking/ImageViewerGeometry.h
+        src/backend/thinking/ImageViewerState.h
+        src/backend/thinking/ImageViewerState.cpp
+        # composer 粘贴图片归一化边界件（issues-1222 #3 段二：离 UI 线程解码/缩放/重编）
+        src/backend/thinking/ImageAttachment.h
+        src/backend/thinking/ImageAttachment.cpp
         src/backend/thinking/SelectionController.h
         src/backend/thinking/SelectionController.cpp
         src/backend/Workspaces.h
@@ -940,6 +952,9 @@ qt_add_qml_module(Steer
         Steer/thinking/StreamHostMath.qml
         Steer/thinking/UserBubble.qml
         Steer/thinking/Composer.qml
+        # composer 图片附件条（issues-1222 #3 段二：thumb 缩略 / 三态 / 移除·重试）
+        Steer/thinking/ImageStrip.qml
+        Steer/thinking/ImageViewer.qml
         # OpenCode UI 三交互（登录卡 + 用量气泡）：TranscriptStore login 行/Composer
         # 模型来源与上下文用量面板消费面
         Steer/thinking/LoginCard.qml
@@ -2329,6 +2344,13 @@ qt_add_executable(transcript_store_test
     src/backend/thinking/TranscriptViewportModel.cpp
     src/backend/thinking/TranscriptStore.h
     src/backend/thinking/TranscriptStore.cpp
+    src/backend/thinking/ImageCache.h
+    src/backend/thinking/ImageCache.cpp
+    src/backend/thinking/TranscriptImageProvider.h
+    src/backend/thinking/TranscriptImageProvider.cpp
+    src/backend/thinking/ImageViewerGeometry.h
+    src/backend/thinking/ImageViewerState.h
+    src/backend/thinking/ImageViewerState.cpp
 )
 target_include_directories(transcript_store_test PRIVATE src/backend src/backend/thinking)
 target_link_libraries(transcript_store_test PRIVATE
@@ -2340,6 +2362,56 @@ set_target_properties(transcript_store_test PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
 )
 add_test(NAME transcript_store COMMAND transcript_store_test)
+
+# ---- image_attachment_test：composer 粘贴图片归一化 + 附件列表控制器回归 ----
+# 覆盖：PNG 直通（≤1MiB、≤2048）/ 超长边缩到 2048 / 重编后 ≤5MiB / SVG 拒 / 非图片
+# unsupported / 表格文本仲裁（hasHtml <table 与含 \t 文本）/ 第 9 张拒；合成 QImage 与
+# 临时文件做夹具，离 UI 线程结果经事件循环等待。
+qt_add_executable(image_attachment_test
+    src/backend/thinking/image_attachment_test.cpp
+    src/backend/thinking/ImageAttachment.h
+    src/backend/thinking/ImageAttachment.cpp
+    # provider 直读 ImageCache（评审 th_5CAEPW：删副本表，ImageCache 是字节唯一副本）
+    src/backend/thinking/ImageCache.h
+    src/backend/thinking/ImageCache.cpp
+    src/backend/thinking/TranscriptImageProvider.h
+    src/backend/thinking/TranscriptImageProvider.cpp
+    src/backend/thinking/ImageViewerGeometry.h
+    src/backend/thinking/ImageViewerState.h
+    src/backend/thinking/ImageViewerState.cpp
+)
+target_include_directories(image_attachment_test PRIVATE src/backend src/backend/thinking)
+target_compile_definitions(image_attachment_test PRIVATE STEER_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(image_attachment_test PRIVATE
+    Qt6::Core
+    Qt6::Gui
+    Qt6::Concurrent
+    Qt6::Qml
+)
+set_target_properties(image_attachment_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+add_test(NAME image_attachment COMMAND image_attachment_test)
+
+# ---- transcript_image_provider_test：转录图片 provider + 看图器开合位 + 缩放/平移几何 ----
+qt_add_executable(transcript_image_provider_test
+    src/backend/thinking/transcript_image_provider_test.cpp
+    # provider 直读 ImageCache（评审 th_5CAEPW：删副本表，ImageCache 是字节唯一副本）
+    src/backend/thinking/ImageCache.h
+    src/backend/thinking/ImageCache.cpp
+    src/backend/thinking/TranscriptImageProvider.h
+    src/backend/thinking/TranscriptImageProvider.cpp
+    src/backend/thinking/ImageViewerGeometry.h
+    src/backend/thinking/ImageViewerState.h
+    src/backend/thinking/ImageViewerState.cpp
+)
+target_include_directories(transcript_image_provider_test PRIVATE src/backend src/backend/thinking)
+target_link_libraries(transcript_image_provider_test PRIVATE
+    Qt6::Core
+    Qt6::Gui
+    Qt6::Quick
+    Qt6::Qml
+)
+set_target_properties(transcript_image_provider_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+add_test(NAME transcript_image_provider COMMAND transcript_image_provider_test)
 
 # ---- qml 直跑台架运行器（qml CLI 无 C++ 类型注册；替换 $QML_BIN 默认）----
 # 显式注册迁入 C++ 的 QML 单例（Highlight / SuggestSources 等）
@@ -2369,6 +2441,20 @@ qt_add_executable(steer_qml_runner
     src/backend/thinking/TranscriptViewportModel.cpp
     src/backend/thinking/TranscriptStore.h
     src/backend/thinking/TranscriptStore.cpp
+    src/backend/thinking/ImageCache.h
+    src/backend/thinking/ImageCache.cpp
+    src/backend/thinking/TranscriptImageProvider.h
+    src/backend/thinking/TranscriptImageProvider.cpp
+    src/backend/thinking/ImageViewerGeometry.h
+    src/backend/thinking/ImageViewerState.h
+    src/backend/thinking/ImageViewerState.cpp
+    src/backend/thinking/ImageAttachment.h
+    src/backend/thinking/ImageAttachment.cpp
+    src/backend/thinking/TranscriptImageProvider.h
+    src/backend/thinking/TranscriptImageProvider.cpp
+    src/backend/thinking/ImageViewerGeometry.h
+    src/backend/thinking/ImageViewerState.h
+    src/backend/thinking/ImageViewerState.cpp
     src/backend/thinking/SelectionController.h
     src/backend/thinking/SelectionController.cpp
     src/backend/host/ContainerDrain.h
@@ -3206,6 +3292,8 @@ if(TARGET Qt6::QuickTest)
     qt_add_executable(steer_qmltest_runner
         tests/support/steer_qmltest_runner_main.cpp
         tests/support/steer_qml_runner_types.h
+        # 剪贴板夹具（图文混贴门控回归：QML 无法写 QImage/urls，经此造确定性快照）
+        tests/support/clipboard_fixture.h
         tests/support/quickidea_qml_mocks.h
         tests/support/quickidea_qml_mocks.cpp
         src/backend/quickidea/markdown_document.h
@@ -3232,6 +3320,18 @@ if(TARGET Qt6::QuickTest)
         src/backend/thinking/TranscriptViewportModel.cpp
         src/backend/thinking/TranscriptStore.h
         src/backend/thinking/TranscriptStore.cpp
+        # 转录图片引用装载（issues-1222 #3：行快照 imagesJson 的 id → 字节反解，LRU 有界）
+        src/backend/thinking/ImageCache.h
+        src/backend/thinking/ImageCache.cpp
+        # 转录图片 image:// provider + 就地看图器几何/开合位（issues-1222 #3 段三）
+        src/backend/thinking/TranscriptImageProvider.h
+        src/backend/thinking/TranscriptImageProvider.cpp
+        src/backend/thinking/ImageViewerGeometry.h
+        src/backend/thinking/ImageViewerState.h
+        src/backend/thinking/ImageViewerState.cpp
+        # composer 粘贴图片归一化边界件（issues-1222 #3 段二：离 UI 线程解码/缩放/重编）
+        src/backend/thinking/ImageAttachment.h
+        src/backend/thinking/ImageAttachment.cpp
         src/backend/thinking/SelectionController.h
         src/backend/thinking/SelectionController.cpp
         src/backend/host/ContainerDrain.h
@@ -3307,6 +3407,18 @@ if(TARGET Qt6::QuickTest)
         src/backend/thinking/TranscriptViewportModel.cpp
         src/backend/thinking/TranscriptStore.h
         src/backend/thinking/TranscriptStore.cpp
+        # 转录图片引用装载（issues-1222 #3：行快照 imagesJson 的 id → 字节反解，LRU 有界）
+        src/backend/thinking/ImageCache.h
+        src/backend/thinking/ImageCache.cpp
+        # 转录图片 image:// provider + 就地看图器几何/开合位（issues-1222 #3 段三）
+        src/backend/thinking/TranscriptImageProvider.h
+        src/backend/thinking/TranscriptImageProvider.cpp
+        src/backend/thinking/ImageViewerGeometry.h
+        src/backend/thinking/ImageViewerState.h
+        src/backend/thinking/ImageViewerState.cpp
+        # composer 粘贴图片归一化边界件（issues-1222 #3 段二：离 UI 线程解码/缩放/重编）
+        src/backend/thinking/ImageAttachment.h
+        src/backend/thinking/ImageAttachment.cpp
         src/backend/thinking/SelectionController.h
         src/backend/thinking/SelectionController.cpp
         src/backend/host/ContainerDrain.h
@@ -3520,6 +3632,8 @@ qt_add_qml_module(integrate_shots
         Steer/thinking/ThinkTokens.qml
         Steer/thinking/ModelPicker.qml
         Steer/thinking/Composer.qml
+        Steer/thinking/ImageStrip.qml
+        Steer/thinking/ImageViewer.qml
         Steer/thinking/UsageBubble.qml
         Steer/thinking/suggest/SuggestTriggers.qml
         Steer/thinking/suggest/SuggestWidget.qml

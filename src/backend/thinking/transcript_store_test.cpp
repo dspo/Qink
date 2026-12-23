@@ -10,11 +10,14 @@
 #include <QVariantMap>
 #include <cstdio>
 
+#include "ImageCache.h"
 #include "TranscriptRowModel.h"
 #include "TranscriptStore.h"
 #include "TranscriptViewportModel.h"
 
 namespace {
+
+using steer::thinking::ImageCache;
 
 int s_failures = 0;
 
@@ -987,6 +990,240 @@ int main(int argc, char *argv[]) {
                          {QStringLiteral("at"), 3}});
         check(rowKind(orphan, 0) == QLatin1String("assistant") && !turnFinalAt(orphan, 0),
               "orphan assistant row (empty turnId) is never turnFinal, even after agent_end");
+    }
+
+    // ---- 图片引用化（issues-1222 #3 段一，D-C）：live user 事件 / 回放 content 块数组
+    //      → ImageCache 登记 → 行快照 imagesJson 引用数组；去重；无图路径逐键不变 ----
+    {
+        // 1x1 PNG（合法 base64，头部可解析尺寸 1x1）
+        const QString png1x1 = QStringLiteral(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU"
+            "5ErkJggg==");
+        // 最小合法 JPEG 帧头（SOI + APP0/JFIF + SOF0 高 2 宽 3 + EOI）：probeSize 扫 SOF0 取尺寸
+        const QString jpegHead =
+            QStringLiteral("/9j/4AAQSkZJRgABAQAAAAAAAAAAAP/AAAsIAAIAAwEBEQAA/9k=");
+        auto img = [](const QString &data, const QString &mime) {
+            return QVariantMap{{QStringLiteral("type"), QStringLiteral("image")},
+                               {QStringLiteral("data"), data},
+                               {QStringLiteral("mimeType"), mime}};
+        };
+        const QVariantList twoImages{img(png1x1, QStringLiteral("image/png")),
+                                     img(jpegHead, QStringLiteral("image/jpeg"))};
+        const QVariantList samePng{img(png1x1, QStringLiteral("image/png"))};
+
+        // (a) ImageCache：登记 → 引用形状；同图同 id（去重）；不同 mime 同字节不同 id；
+        //     反解字节逐字节一致；非法 base64 拒绝；LRU 逐出后 resolve 为空。
+        {
+            ImageCache cache;
+            const auto r1 = cache.registerImage(png1x1, QStringLiteral("image/png"));
+            check(r1.has_value() && r1->id.startsWith(QLatin1String("img:")) &&
+                      r1->mimeType == QLatin1String("image/png") && r1->width == 1 &&
+                      r1->height == 1 &&
+                      r1->byteLength == QByteArray::fromBase64(png1x1.toUtf8()).size(),
+                  "imagecache: register yields ref with probed size and byte length");
+            const auto r2 = cache.registerImage(png1x1, QStringLiteral("image/png"));
+            check(r2.has_value() && r2->id == r1->id && cache.count() == 1,
+                  "imagecache: same bytes+mime dedup to same id");
+            const auto r3 = cache.registerImage(png1x1, QStringLiteral("image/webp"));
+            check(r3.has_value() && r3->id != r1->id && cache.count() == 2,
+                  "imagecache: same bytes different mime is a distinct ref");
+            const auto bytes = cache.resolve(r1->id);
+            check(bytes.has_value() && bytes->bytes == QByteArray::fromBase64(png1x1.toUtf8()) &&
+                      bytes->mimeType == QLatin1String("image/png"),
+                  "imagecache: resolve returns identical bytes");
+            check(!cache.registerImage(QStringLiteral("not base64!!"), QStringLiteral("image/png"))
+                       .has_value(),
+                  "imagecache: invalid base64 rejected");
+            // VP8X 截断头（评审 th_FXQMHE）：RIFF..WEBPVP8X + flags 共 24 字节，宽在 24..26、
+            // 高在 27..29；29 字节伪造数据在旧实现经 b.at(29) 越界返回 '\0' 算出假高 1，
+            // 现应按约定 {0,0}。同长度 VP8L / VP8 分支已有 size 检查，此处对齐。
+            QByteArray vp8x29("RIFF\x11\x00\x00\x00WEBPVP8X\x00\x00\x00\x00\x00\x00\x00\x00", 29);
+            vp8x29[24] = '\x07';  // 宽最低字节：完整头读出 7+1 = 8
+            check(vp8x29.size() == 29, "imagecache: vp8x truncated fixture is 29 bytes");
+            const auto rVp8x = cache.registerImage(QString::fromLatin1(vp8x29.toBase64()),
+                                                   QStringLiteral("image/webp"));
+            check(rVp8x.has_value() && rVp8x->width == 0 && rVp8x->height == 0,
+                  "imagecache: 29-byte VP8X header probes to {0,0} not fake size");
+            // 完整 30 字节 VP8X：高最高字节补齐 → 真尺寸 {8,1} 可读出
+            QByteArray vp8x30(vp8x29);
+            vp8x30.append('\x00');
+            const auto rVp8x30 = cache.registerImage(QString::fromLatin1(vp8x30.toBase64()),
+                                                     QStringLiteral("image/webp"));
+            check(rVp8x30.has_value() && rVp8x30->width == 8 && rVp8x30->height == 1,
+                  "imagecache: 30-byte VP8X header probes real size");
+            check(!cache.resolve(QStringLiteral("img:missing")).has_value(),
+                  "imagecache: unknown id resolves empty");
+            // LRU：第 kMaxEntries+1 张逐出最久未访问者（r1 最早、之后未被 resolve 刷新过）
+            QString evictedId = r1->id;
+            for (qlonglong i = 0; i < static_cast<qlonglong>(ImageCache::kMaxEntries) + 1; ++i) {
+                const QString fresh = QString::fromLatin1(QByteArray::number(i * 7 + 3).toBase64());
+                check(cache.registerImage(fresh, QStringLiteral("image/png")).has_value(),
+                      "imagecache: lru fill registers");
+            }
+            check(cache.count() == ImageCache::kMaxEntries, "imagecache: entry cap enforced");
+            check(!cache.resolve(evictedId).has_value(),
+                  "imagecache: lru evicts least-recently used");
+            // refsToJson / refsFromJson 往返；空 → 空串
+            const QString json = ImageCache::refsToJson(
+                QVariantList{QVariantMap{{QStringLiteral("id"), r3->id},
+                                         {QStringLiteral("mimeType"), QStringLiteral("image/webp")},
+                                         {QStringLiteral("width"), 1},
+                                         {QStringLiteral("height"), 1},
+                                         {QStringLiteral("byteLength"), r3->byteLength}}});
+            const QVariantList back = ImageCache::refsFromJson(json);
+            check(!json.isEmpty() && back.size() == 1 &&
+                      back.first().toMap().value(QStringLiteral("id")).toString() == r3->id &&
+                      back.first().toMap().value(QStringLiteral("width")).toInt() == 1,
+                  "imagecache: refs json round-trips");
+            check(ImageCache::refsToJson(QVariantList{}).isEmpty() &&
+                      ImageCache::refsFromJson(QString()).isEmpty(),
+                  "imagecache: empty refs ↔ empty string");
+        }
+
+        // (b) live user 事件带 images → 行 imagesJson 为引用数组；同图两次发送 id 相同；
+        //     text 为纯文本（块数组不混入 text）；引用可反解出同字节。
+        {
+            TranscriptRowModel model;
+            feed(store, model,
+                 QVariantMap{{QStringLiteral("type"), QStringLiteral("turn_start")},
+                             {QStringLiteral("id"), QStringLiteral("T1")},
+                             {QStringLiteral("at"), 0}});
+            feed(store, model,
+                 QVariantMap{{QStringLiteral("type"), QStringLiteral("user")},
+                             {QStringLiteral("id"), QStringLiteral("u1")},
+                             {QStringLiteral("text"), QStringLiteral("看图")},
+                             {QStringLiteral("images"), twoImages},
+                             {QStringLiteral("at"), 10}});
+            feed(store, model,
+                 QVariantMap{{QStringLiteral("type"), QStringLiteral("user")},
+                             {QStringLiteral("id"), QStringLiteral("u2")},
+                             {QStringLiteral("text"), QString()},
+                             {QStringLiteral("images"), samePng},
+                             {QStringLiteral("at"), 20}});
+            const QString j1 = model.get(1).value(QStringLiteral("imagesJson")).toString();
+            const QString j2 = model.get(2).value(QStringLiteral("imagesJson")).toString();
+            const QJsonArray a1 = QJsonDocument::fromJson(j1.toUtf8()).array();
+            const QJsonArray a2 = QJsonDocument::fromJson(j2.toUtf8()).array();
+            check(a1.size() == 2 && a2.size() == 1, "images: live user row carries ref array");
+            check(
+                a1.first().toObject().value("mimeType").toString() == QLatin1String("image/png") &&
+                    a1.first().toObject().value("width").toInt() == 1 &&
+                    a1.at(1).toObject().value("mimeType").toString() == QLatin1String("image/jpeg"),
+                "images: refs carry mime and probed size");
+            check(a1.first().toObject().value("id").toString() ==
+                      a2.first().toObject().value("id").toString(),
+                  "images: same image sent twice shares one ref id (dedup)");
+            check(model.get(1).value(QStringLiteral("text")).toString() == QStringLiteral("看图") &&
+                      model.get(2).value(QStringLiteral("text")).toString().isEmpty(),
+                  "images: row text stays plain text (blocks never leak into text)");
+            const QString refId = a1.at(1).toObject().value("id").toString();
+            const auto resolved = steer::thinking::transcriptImageCache().resolve(refId);
+            check(resolved.has_value() &&
+                      resolved->bytes == QByteArray::fromBase64(jpegHead.toUtf8()),
+                  "images: registered ref resolves back to identical bytes");
+            check(rowKind(model, 2) == QLatin1String("user"),
+                  "images: pure-image user row still lands as a user row");
+        }
+
+        // (c) 回放面：message.content 块数组里的 image 块 → imagesJson；无图回放行无变化。
+        {
+            TranscriptRowModel model;
+            const QVariantMap contentBlocks{
+                {QStringLiteral("role"), QStringLiteral("user")},
+                {QStringLiteral("content"),
+                 QVariantList{QVariantMap{{QStringLiteral("type"), QStringLiteral("text")},
+                                          {QStringLiteral("text"), QStringLiteral("回放看图")}},
+                              img(png1x1, QStringLiteral("image/png"))}}};
+            feed(store, model,
+                 QVariantMap{{QStringLiteral("type"), QStringLiteral("message")},
+                             {QStringLiteral("rowSeq"), 0},
+                             {QStringLiteral("message"), contentBlocks}});
+            const QString j = model.get(0).value(QStringLiteral("imagesJson")).toString();
+            const QJsonArray a = QJsonDocument::fromJson(j.toUtf8()).array();
+            check(a.size() == 1 && a.first().toObject().value("mimeType").toString() ==
+                                       QLatin1String("image/png"),
+                  "images: replay user row extracts image blocks from content");
+            check(
+                model.get(0).value(QStringLiteral("text")).toString() == QStringLiteral("回放看图"),
+                "images: replay text joins text blocks only");
+            // 纯图回放：text 为空串但行仍落，imagesJson 仍带引用
+            TranscriptRowModel pure;
+            feed(store, pure,
+                 QVariantMap{{QStringLiteral("type"), QStringLiteral("message")},
+                             {QStringLiteral("rowSeq"), 0},
+                             {QStringLiteral("message"),
+                              QVariantMap{{QStringLiteral("role"), QStringLiteral("user")},
+                                          {QStringLiteral("content"), samePng}}}});
+            check(pure.count() == 1 && rowKind(pure, 0) == QLatin1String("user") &&
+                      pure.get(0).value(QStringLiteral("text")).toString().isEmpty() &&
+                      !pure.get(0).value(QStringLiteral("imagesJson")).toString().isEmpty(),
+                  "images: pure-image replay row lands with empty text and refs");
+        }
+
+        // (d) 无图路径逐键一致：user 行 imagesJson 恒为空串（既有断言不受影响）；
+        //     有图行也只多 imagesJson 一个非空键——其余键与同形状无图行逐键相同。
+        {
+            TranscriptRowModel plain;
+            feed(store, plain,
+                 QVariantMap{{QStringLiteral("type"), QStringLiteral("user")},
+                             {QStringLiteral("id"), QStringLiteral("u1")},
+                             {QStringLiteral("text"), QStringLiteral("plain")},
+                             {QStringLiteral("at"), 0}});
+            // 无 turn_start 的 user 事件隐式开轮头（既有语义）：user 行在 index 1
+            const QVariantMap plainRow = plain.get(1);
+            check(plainRow.value(QStringLiteral("imagesJson")).toString().isEmpty(),
+                  "images: plain user row imagesJson is empty string");
+            TranscriptRowModel withImg;
+            feed(store, withImg,
+                 QVariantMap{{QStringLiteral("type"), QStringLiteral("user")},
+                             {QStringLiteral("id"), QStringLiteral("u1")},
+                             {QStringLiteral("text"), QStringLiteral("plain")},
+                             {QStringLiteral("images"), samePng},
+                             {QStringLiteral("at"), 0}});
+            const QVariantMap imgRow = withImg.get(1);
+            bool sameExceptImages = plainRow.size() == imgRow.size();
+            for (auto it = plainRow.constBegin(); it != plainRow.constEnd(); ++it) {
+                if (it.key() == QLatin1String("imagesJson")) continue;
+                if (it.value() != imgRow.value(it.key())) sameExceptImages = false;
+            }
+            check(sameExceptImages &&
+                      !imgRow.value(QStringLiteral("imagesJson")).toString().isEmpty(),
+                  "images: image row differs from plain row only in imagesJson");
+        }
+
+        // (e) role 白名单锁定（评审 th_8WQNRD）：上面 (b)(c)(d) 全走 model.get() 直读行
+        //     map，绕过了 data()/roleNames() 的 role 过滤——键漏进 kKeys 的盲区正在这里。
+        //     经 roleNames() 反查 imagesJson 的 role，用 data(index, role) 读值与 get()
+        //     一致；并断言 rowKeys() 每个键都在 roleNames() 里（下次新增 role 漏白名单
+        //     即红）。
+        {
+            TranscriptRowModel model;
+            feed(store, model,
+                 QVariantMap{{QStringLiteral("type"), QStringLiteral("user")},
+                             {QStringLiteral("id"), QStringLiteral("u1")},
+                             {QStringLiteral("text"), QStringLiteral("看图")},
+                             {QStringLiteral("images"), samePng},
+                             {QStringLiteral("at"), 10}});
+            const QHash<int, QByteArray> roles = model.roleNames();
+            const QList<QByteArray> roleValues = roles.values();
+            int imagesJsonRole = -1;
+            for (auto it = roles.cbegin(); it != roles.cend(); ++it) {
+                if (it.value() == QByteArrayLiteral("imagesJson")) imagesJsonRole = it.key();
+            }
+            check(imagesJsonRole >= 0, "roles: imagesJson has a role");
+            // 无 turn_start 的 user 事件隐式开轮头：user 行在 index 1（同 (d)）
+            const QVariant viaData = model.data(model.index(1, 0), imagesJsonRole);
+            const QVariant viaGet = model.get(1).value(QStringLiteral("imagesJson"));
+            check(viaData.isValid() && !viaData.toString().isEmpty() && viaData == viaGet,
+                  "roles: data(index, imagesJsonRole) equals get()");
+            // 每个白名单键都有对应 role（双向锁：roleNames 不会多出 kKeys 之外的键）
+            bool allKeysAreRoles = true;
+            for (const QString &key : TranscriptRowModel::rowKeys()) {
+                if (!roleValues.contains(key.toUtf8())) allKeysAreRoles = false;
+            }
+            check(allKeysAreRoles && roles.size() == TranscriptRowModel::rowKeys().size(),
+                  "roles: every rowKeys() key has exactly one role");
+        }
     }
 
     std::printf("%s\n", s_failures == 0 ? "ALL PASS" : "FAILURES");

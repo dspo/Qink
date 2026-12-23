@@ -1199,7 +1199,11 @@ function isContextOverflowError(e: unknown): boolean {
 
 // input/quotes（P0b-2）：可重入入口的 turn 输入（routes.startTurn 注入）；缺省时
 // 回落 cfg.input（CLI 单 run）。run 内语义逐位不变。
-async function main(input?: string, quotes?: unknown): Promise<void> {
+async function main(
+  input?: string,
+  quotes?: unknown,
+  images?: readonly session.ImageBlock[],
+): Promise<void> {
   const sid = session.meta(spath)?.id ?? "";
   emit("agent_start", { traceId: traceId(), session: sid });
   // M8-a observability：agent loop 根 span（父 = 引擎会话根 session）→ 每 turn 一个
@@ -1251,10 +1255,14 @@ async function main(input?: string, quotes?: unknown): Promise<void> {
     // 发送即上屏（fix6）：user 消息**先落盘 + 先发行 user 事件**——loadContext/流式
     // 任一后续失败时行已在转录与 JSONL，UI 的 user 行与错误横幅只见真实失败；
     // prompt 装配序不变（仍排在 loadContext 之后入活序列）。
+    // 携图（issues-1222 #3）：input 为空串但 images 非空 = 纯图消息，同样落盘开轮
+    // （纯图可发）；无图路径判据与原先逐位一致（input ?? cfg.input 真值）。
     const turnInput: string | undefined = input ?? cfg.input;
-    const userTurn: ChatMessage | null = turnInput
-      ? session.buildUserTurnMessage(turnInput, quotes)
-      : null;
+    const turnImages = images ?? [];
+    const userTurn: ChatMessage | null =
+      turnInput !== undefined && (turnInput !== "" || turnImages.length > 0)
+        ? session.buildUserTurnMessage(turnInput, quotes, turnImages)
+        : null;
     if (userTurn !== null) {
       // B-2：turn_start 先于 user 发行（评审 B-2 真实发送序 user→turn_start 会让
       // 归约器「最后一行是 header」复用守卫不命中而双开轮头）——发行序与 mock/
@@ -1267,6 +1275,9 @@ async function main(input?: string, quotes?: unknown): Promise<void> {
         text: turnInput,
         quotesJson: JSON.stringify(Array.isArray(quotes) ? quotes : []),
         entryId: userEntryId,
+        // 图片随行事件外发（转录行快照引用化归 C++ TranscriptStore）；无图不带该键，
+        // 既有事件载荷零变化。
+        ...(turnImages.length > 0 ? { images: [...turnImages] } : {}),
       });
     }
 
@@ -1361,13 +1372,21 @@ async function main(input?: string, quotes?: unknown): Promise<void> {
     const emitUserRows = (queued: readonly QueuedDrainItem[], ids: readonly string[]): void => {
       for (let i = 0; i < queued.length; i++) {
         const item = queued[i];
-        if (typeof item.message.content !== "string") continue; // tool_result 块不属 user 行
+        // tool_result 块不属 user 行（string content 或含图块数组皆是用户消息）
+        const content = item.message.content;
+        const isToolResult =
+          typeof content !== "string" &&
+          content.length > 0 &&
+          content.every((b) => b.type === "tool_result");
+        if (isToolResult) continue;
         // B-4：随落盘发行并携 entryId（与 JSONL 记录同源，live 行可解析）；quotesJson 携带
         // 条目入队时冻结的批注（可见正文 text 不含 wire 的 <quote> 块，与 turn 输入同构）。
+        // 图片随行事件外发（issues-1222 #3）；无图不带该键，既有事件载荷零变化。
         emit("user", {
           text: item.text,
           quotesJson: JSON.stringify(item.quotes ?? []),
           entryId: ids[i],
+          ...(item.images.length > 0 ? { images: [...item.images] } : {}),
         });
       }
     };
@@ -1822,16 +1841,16 @@ export function __postCommand(json: string): { ok: boolean; queued?: string; err
 
 if (cfg.interactive === "1") {
   let busy = false;
-  const waiting: Array<{ text: string; quotes?: unknown }> = [];
-  const runTurn = (text: string, quotes?: unknown): void => {
+  const waiting: Array<{ text: string; quotes?: unknown; images?: readonly session.ImageBlock[] }> = [];
+  const runTurn = (text: string, quotes?: unknown, images?: readonly session.ImageBlock[]): void => {
     // dispatcher 保证空闲态才调用；防御性兜底：极端竞态窗口（run 收尾清 scope 与
-    // busy 复位之间的投递）排队补跑，绝不丢消息。
+    // busy 复位之间的投递）排队补跑，绝不丢消息（图片随条目同补跑，不丢图）。
     if (busy) {
-      waiting.push({ text, quotes });
+      waiting.push({ text, quotes, images });
       return;
     }
     busy = true;
-    void main(text, quotes)
+    void main(text, quotes, images)
       .catch((e: unknown) => {
         // 单 run 失败不杀会话：fatal 事件透出（failed 分类），回到空闲继续接客。
         emit("fatal", { message: String(e), stack: (e as Error).stack });
@@ -1839,7 +1858,7 @@ if (cfg.interactive === "1") {
       .finally(() => {
         busy = false;
         const next = waiting.shift();
-        if (next !== undefined) runTurn(next.text, next.quotes);
+        if (next !== undefined) runTurn(next.text, next.quotes, next.images);
       });
   };
   let closeResolve: () => void = () => {};
@@ -1856,7 +1875,8 @@ if (cfg.interactive === "1") {
     { name: "login", detail: "登录 Provider" },
   ];
   __interactiveRoutes = {
-    startTurn: (text: string, quotes?: unknown) => runTurn(text, quotes),
+    startTurn: (text: string, quotes?: unknown, images?: readonly session.ImageBlock[]) =>
+      runTurn(text, quotes, images),
     close: () => closeResolve(),
     getCommands: () => emit("commands", { items: advertisedCommands }),
     // P3-H queue 面板（契约外运维面）：dispatch 入队/改写/摘除后推待发快照，

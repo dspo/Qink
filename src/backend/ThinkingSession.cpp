@@ -7,6 +7,18 @@ void ThinkingSession::sendUser(const QVariant &, const QVariant &) {}
 void ThinkingSession::steer(const QString &) {}
 void ThinkingSession::followUp(const QString &) {}
 void ThinkingSession::sendWithMode(const QString &, const QString &, const QVariant &) {}
+// 带图发送缺省：委托无图版本（子类未覆写 = 丢弃图片、按纯文本发送——mock 期可接受；
+// real 端点必须覆写以携图，thinking_link_test 锁定 JSON 形状）。
+void ThinkingSession::sendUserWithImages(const QVariant &text, const QVariant &quotes,
+                                         const QVariant &) {
+    sendUser(text, quotes);
+}
+void ThinkingSession::steerWithImages(const QString &text, const QVariant &) { steer(text); }
+void ThinkingSession::followUpWithImages(const QString &text, const QVariant &) { followUp(text); }
+void ThinkingSession::sendWithModeWithImages(const QString &text, const QString &mode,
+                                             const QVariant &quotes, const QVariant &) {
+    sendWithMode(text, mode, quotes);
+}
 void ThinkingSession::abort(const QString &) {}
 void ThinkingSession::approve(const QString &, const QString &) {}
 void ThinkingSession::requestCommands() {}

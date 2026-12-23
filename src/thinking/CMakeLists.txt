@@ -581,6 +581,13 @@ if(HARNESS_BUILD_TESTS)
                      $<TARGET_FILE:harness_cli>
                      run ${CMAKE_CURRENT_SOURCE_DIR}/tests/dispatch_selftest.js)
     set_tests_properties(dispatcher PROPERTIES FIXTURES_REQUIRED thinking_dispatch_db)
+    # issues-1222 #3 段一：images 通道（纯图可发 / invalid_images / 队列透传 / 无图路径
+    # 逐字节不变）纯函数 + dispatcher 自测；独立于 dispatch_selftest（后者 §7 的
+    # queryPiModels await 在无 zu 二进制环境不收敛，summary 行不达）。
+    add_test(NAME images_dispatch
+             COMMAND $<TARGET_FILE:harness_cli>
+                     run ${CMAKE_CURRENT_SOURCE_DIR}/tests/images_dispatch_selftest.js)
+    set_tests_properties(images_dispatch PROPERTIES TIMEOUT 60)
     # P3 泳道 K：pi-config 模型来源自测（hand-roll，语义 informed by Pi SDK；
     # 差分一致性另见 tests/pi_config_diff_test.mjs，bun 直跑不进 ctest）。
     add_test(NAME pi_config
@@ -733,6 +740,11 @@ if(HARNESS_BUILD_TESTS)
     add_test(NAME provider_wire
              COMMAND harness_cli run ${CMAKE_CURRENT_SOURCE_DIR}/tests/openai_wire_selftest.js)
     set_tests_properties(provider_wire PROPERTIES TIMEOUT 60)
+    # issues-1222 #3：三种 wire 的 image 块映射（Chat image_url / Responses input_image /
+    # Anthropic base64 source）+ 无图逐字节不变 + 纯图合法 + 预算门三 wire 同口径。
+    add_test(NAME provider_wire_images
+             COMMAND harness_cli run ${CMAKE_CURRENT_SOURCE_DIR}/tests/providers_images_selftest.js)
+    set_tests_properties(provider_wire_images PROPERTIES TIMEOUT 60)
 
     # ---- 端到端（内嵌 mock Anthropic SSE，无需真实 key）----
     find_package(Python3 COMPONENTS Interpreter)

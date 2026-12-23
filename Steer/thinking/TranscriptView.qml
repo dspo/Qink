@@ -77,6 +77,12 @@ Item {
 
     readonly property alias listView: list
 
+    // 就地看图器组件（段三）：refs / index / focusRequest 由 host delegate 在 Loader.onLoaded
+    // 注入（refs = 同行 UserBubble.imageRefs）；收起经 host 的 Connections 归还焦点
+    readonly property Component imageViewerComp: Component {
+        ImageViewer {}
+    }
+
     function reduce(ev) {
         TranscriptStore.reduce(rowsModel, ev)
         _refreshRail()
@@ -491,13 +497,24 @@ Item {
                     required property string turnId
                     required property bool hit
                     required property int hitSeq
+                    // 段三：行快照的图片引用（TranscriptStore 写入；无图空串）
+                    required property string imagesJson
                     readonly property var rowSnapshot: ({
                         kind: "user", rowId: userGate.rowId, text: userGate.text,
-                        turnId: userGate.turnId, thoughts: "", streaming: false
+                        turnId: userGate.turnId, thoughts: "", streaming: false,
+                        imagesJson: userGate.imagesJson
                     })
                     readonly property bool hitActive: hit && root.hitCursor === hitSeq
+                    // 查看器开合位在 ImageViewerState（C++，按 rowId）；行回收重挂按 state 恢复
+                    // 依赖 revision（NOTIFY）：indexFor 是方法调用，无 NOTIFY 不会在开合后重算
+                    readonly property int viewerIndex: ImageViewerState.revision >= 0
+                        ? ImageViewerState.indexFor(userGate.rowId) : -1
+                    readonly property bool viewerOpen: viewerIndex >= 0
+                    // 只在用户主动点缩略图时 +1：行重挂不抢焦点
+                    property int viewerFocusRequest: 0
                     width: ListView.view ? ListView.view.width : 0
                     height: root.turnStartPad + userBubble.height
+                        + (viewerLoader.active ? viewerLoader.height + Theme.space2 : 0)
                         + (rowActionsLoader.active ? rowActionsLoader.height + 4 : 0)
                         + root.rowGap
 
@@ -522,17 +539,53 @@ Item {
 
                     UserBubble {
                         id: userBubble
+                        objectName: "userBubble"
                         y: root.turnStartPad
                         width: userGate.width
                         rowId: userGate.rowId
                         text: userGate.text
+                        imagesJson: userGate.imagesJson
                         Component.onCompleted: root.attachSelection(userBubble.markdownBlock)
+                        onImageClicked: (index) => {
+                            ImageViewerState.open(userGate.rowId, index)
+                            userGate.viewerFocusRequest++
+                            // qmllint disable missing-property
+                            if (viewerLoader.item !== null) viewerLoader.item.focusViewer()
+                            // qmllint enable missing-property
+                        }
+                    }
+
+                    // 就地看图器（段三）：缩略图行下方；state 在 C++，Loader 只按 state 激活
+                    Loader {
+                        id: viewerLoader
+                        objectName: "imageViewerHost"
+                        active: userGate.viewerOpen
+                        y: userBubble.y + userBubble.height + Theme.space2
+                        width: userGate.width
+                        sourceComponent: root.imageViewerComp
+                        // qmllint disable missing-property
+                        onLoaded: {
+                            item.refs = userBubble.imageRefs
+                            item.rowId = userGate.rowId
+                            item.index = userGate.viewerIndex
+                            item.focusRequest = userGate.viewerFocusRequest
+                        }
+                        // 焦点归还：收起后回到正看那张缩略图
+                        Connections {
+                            target: viewerLoader.item
+                            function onCloseRequested(idx) {
+                                ImageViewerState.close(userGate.rowId)
+                                userBubble.focusThumb(idx)
+                            }
+                        }
+                        // qmllint enable missing-property
                     }
 
                     Loader {
                         id: rowActionsLoader
                         objectName: "rowActionsHost"
                         y: userBubble.y + userBubble.height + 4
+                            + (viewerLoader.active ? viewerLoader.height + Theme.space2 : 0)
                         width: parent.width
                         active: root.rowActionsComp !== null
                         sourceComponent: root.rowActionsComp
@@ -559,11 +612,18 @@ Item {
                     required property string turnId
                     required property bool hit
                     required property int hitSeq
+                    required property string imagesJson
                     readonly property bool hitActive: hit && root.hitCursor === hitSeq
                     readonly property var rowSnapshot: ({
                         kind: "userQuoted", rowId: quotedGate.rowId, text: quotedGate.text,
-                        turnId: quotedGate.turnId, thoughts: "", streaming: false
+                        turnId: quotedGate.turnId, thoughts: "", streaming: false,
+                        imagesJson: quotedGate.imagesJson
                     })
+                    // 依赖 revision（NOTIFY）：indexFor 是方法调用，无 NOTIFY 不会在开合后重算
+                    readonly property int viewerIndex: ImageViewerState.revision >= 0
+                        ? ImageViewerState.indexFor(quotedGate.rowId) : -1
+                    readonly property bool viewerOpen: viewerIndex >= 0
+                    property int viewerFocusRequest: 0
                     width: ListView.view ? ListView.view.width : 0
                     height: root.turnStartPad + quotedUser.height
                         + (quotedActionsLoader.active ? quotedActionsLoader.height + 4 : 0)
@@ -607,7 +667,39 @@ Item {
                             width: parent.width
                             rowId: quotedGate.rowId
                             text: quotedGate.text
+                            imagesJson: quotedGate.imagesJson
                             Component.onCompleted: root.attachSelection(quotedBubble.markdownBlock)
+                            onImageClicked: (index) => {
+                                ImageViewerState.open(quotedGate.rowId, index)
+                                quotedGate.viewerFocusRequest++
+                                // qmllint disable missing-property
+                                if (quotedViewerLoader.item !== null) quotedViewerLoader.item.focusViewer()
+                                // qmllint enable missing-property
+                            }
+                        }
+
+                        // 就地看图器（段三）：Column 内自然排在缩略图行下方
+                        Loader {
+                            id: quotedViewerLoader
+                            objectName: "imageViewerHost"
+                            active: quotedGate.viewerOpen
+                            width: parent.width
+                            sourceComponent: root.imageViewerComp
+                            // qmllint disable missing-property
+                            onLoaded: {
+                                item.refs = quotedBubble.imageRefs
+                                item.rowId = quotedGate.rowId
+                                item.index = quotedGate.viewerIndex
+                                item.focusRequest = quotedGate.viewerFocusRequest
+                            }
+                            Connections {
+                                target: quotedViewerLoader.item
+                                function onCloseRequested(idx) {
+                                    ImageViewerState.close(quotedGate.rowId)
+                                    quotedBubble.focusThumb(idx)
+                                }
+                            }
+                            // qmllint enable missing-property
                         }
 
                         // recap chips（引用摘要槽）：左对齐，随 user 行左缘

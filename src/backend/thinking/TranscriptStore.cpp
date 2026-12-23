@@ -10,6 +10,7 @@
 #include <cmath>
 #include <optional>
 
+#include "ImageCache.h"
 #include "TranscriptRowModel.h"
 #include "boundary/qt_ownership.h"
 
@@ -132,6 +133,7 @@ QVariantMap makeRow(const QString &kind, const QVariantMap &extra = {}) {
         {QStringLiteral("output"), QString()},
         {QStringLiteral("diffText"), QString()},
         {QStringLiteral("metaJson"), QString()},
+        {QStringLiteral("imagesJson"), QString()},
         {QStringLiteral("childrenJson"), QString()},
         {QStringLiteral("severity"), QString()},
         {QStringLiteral("pendingApproval"), false},
@@ -468,6 +470,40 @@ QString rowIdOr(const QVariantMap &ev, const QString &fallbackPrefix) {
     return fallbackPrefix + nowString();
 }
 
+// user 行图片引用化（issues-1222 #3 段一，D-C）：图片 base64 经 transcriptImageCache 登记
+// 为 {id,mimeType,width,height,byteLength} 引用，行快照只存引用数组（imagesJson，同
+// metaJson 惯例）；字节不进行。坏 base64 条目跳过（不写坏引用）；空 → 空串（无键语义）。
+QString registerImagesToRefs(const QVariantList &images) {
+    QVariantList refs;
+    steer::thinking::ImageCache &cache = steer::thinking::transcriptImageCache();
+    for (const QVariant &v : images) {
+        if (v.typeId() != QMetaType::QVariantMap) continue;
+        const QVariantMap m = v.toMap();
+        if (m.value(QStringLiteral("type")).toString() != QLatin1String("image")) continue;
+        if (auto ref = cache.registerImage(m.value(QStringLiteral("data")).toString(),
+                                           m.value(QStringLiteral("mimeType")).toString())) {
+            refs.append(QVariantMap{{QStringLiteral("id"), ref->id},
+                                    {QStringLiteral("mimeType"), ref->mimeType},
+                                    {QStringLiteral("width"), ref->width},
+                                    {QStringLiteral("height"), ref->height},
+                                    {QStringLiteral("byteLength"), ref->byteLength}});
+        }
+    }
+    return steer::thinking::ImageCache::refsToJson(refs);
+}
+
+// 回放面：JSONL user message 的 content 块数组里挑 image 块（与 live 事件 images 同形）。
+QVariantList imageBlocksOf(const QVariant &content) {
+    QVariantList out;
+    if (content.typeId() != QMetaType::QVariantList) return out;
+    for (const QVariant &b : content.toList()) {
+        if (b.typeId() != QMetaType::QVariantMap) continue;
+        const QVariantMap m = b.toMap();
+        if (m.value(QStringLiteral("type")).toString() == QLatin1String("image")) out.append(m);
+    }
+    return out;
+}
+
 void reduceEvent(TranscriptRowModel &model, const QVariantMap &ev) {
     const QString type = ev.value(QStringLiteral("type")).toString();
     if (type == QLatin1String("turn_start")) {
@@ -521,12 +557,16 @@ void reduceEvent(TranscriptRowModel &model, const QVariantMap &ev) {
         openTurn(model, synth, QString());
         const QString quotesJson = ev.value(QStringLiteral("quotesJson")).toString();
         const bool quoted = !parseArrayOrEmpty(quotesJson).isEmpty();
+        // 图片引用化（无图事件 → 空串，行快照与现状逐键一致）
+        const QString imagesJson =
+            registerImagesToRefs(ev.value(QStringLiteral("images")).toList());
         model.append(
             makeRow(quoted ? QStringLiteral("userQuoted") : QStringLiteral("user"),
                     QVariantMap{
                         {QStringLiteral("rowId"), rowIdOr(ev, QStringLiteral("u"))},
                         {QStringLiteral("text"), truthyString(ev.value(QStringLiteral("text")))},
                         {QStringLiteral("metaJson"), quoted ? quotesJson : QString()},
+                        {QStringLiteral("imagesJson"), imagesJson},
                         {QStringLiteral("turnId"), lastTurnId(model)},
                     }));
         return;
@@ -564,10 +604,15 @@ void reduceEvent(TranscriptRowModel &model, const QVariantMap &ev) {
                                      : QString();
         if (role == QLatin1String("user")) {
             const QString rowId = QStringLiteral("u") + seq;
+            // 回放面图片引用化：content 块数组里的 image 块（纯图消息 text 为空串，
+            // 行仍落——气泡/缩略由 QML 侧按 imagesJson 处理）
+            const QString imagesJson =
+                registerImagesToRefs(imageBlocksOf(message.value(QStringLiteral("content"))));
             model.append(
                 makeRow(QStringLiteral("user"),
                         QVariantMap{{QStringLiteral("rowId"), rowId},
                                     {QStringLiteral("text"), text},
+                                    {QStringLiteral("imagesJson"), imagesJson},
                                     {QStringLiteral("turnId"), replayUserTurnId(model, rowId)}}));
         } else if (role == QLatin1String("assistant")) {
             // 同 message_start：先让上一条让位，再以 turnFinal 落模（空 turnId 不记）

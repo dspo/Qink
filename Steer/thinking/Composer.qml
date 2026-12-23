@@ -65,7 +65,14 @@ import "editor"
 // 否则翻到其上方。触发钮 closePolicy 为 CloseOnPressOutsideParent，再点触发钮即收起。
 // suggest 弹层是光标锚定的 inline Item（焦点须留在输入框），外点收起仍走 outsideClose。
 //
-// 图片粘贴 / 拖拽附件：规划槽（原型附录 A），本版不实现。
+// 图片粘贴附件（issues-1222 #3 段二）：⌘V 粘贴仲裁（ImageAttachment.arbitratePaste，
+// C++ 静态判定）→ 归一化（ImageAttachment.prepare，QtConcurrent 离 UI 线程）→
+// 附件条 ImageStrip（thumb 缩略、三态、移除/重试）→ 发送随 compose(images) 上抛。
+// 能力门控（ModelPickerLogic.modelAcceptsImages 单源）：当前模型 input 定义且不含
+// image → 粘贴只拦图不吞文本（文本照常插入）+ 内联淡色提示 4s 淡出（不用宿主 toast）；
+// 切模型不清附件（门控只作用于粘贴那一刻，User 裁定后门）。表格文本优先按文本（不误判
+// 为图）。拖拽 drop 不在本版范围。
+// 发送拦截：附件有 preparing / failed 条目时不发送（同款内联提示），不静默部分发送。
 Rectangle {
     id: root
 
@@ -134,8 +141,11 @@ Rectangle {
 
     // ---- 契约面（signal 置 property 声明之后）----
     // 发送信号：quotes 来自 quoteComposer 槽位组件（未注入时内建 quotes）；
-    // sendMode 为本次发送道（"interrupt"|"steer"|"queue"；空闲态 routeSend 忽略）
-    signal compose(string text, var quotes, string sendMode)
+    // sendMode 为本次发送道（"interrupt"|"steer"|"queue"；空闲态 routeSend 忽略）；
+    // images 为待发图片（段二；与 quotes 同为契约载荷形参，元素 {type:"image",data,
+    // mimeType}，由 attacher.readyWireImages() 剥掉展示字段产出；空列表 = 无图，宿主按
+    // 既有无图方法发送——既有 JSON 零变化）。既有消费者少写一个形参在 QML 合法。
+    signal compose(string text, var quotes, string sendMode, var images)
     // 停止钮：中止当前轮（不发送新消息）
     signal stopRequested()
     // fast-track / 行尾 Zap：立即发送队首/指定暂存条目
@@ -151,8 +161,22 @@ Rectangle {
     // 发送时的有效引用：槽位组件的 quotes 优先，回退内建 quotes
     readonly property var activeQuotes: slotItem !== null && slotItem.quotes !== undefined
         ? slotItem.quotes : quotes
-    // 可发送（原型 hasDraft：文本非空或带批注；发送钮 disabled 态同源）
+    // 可发送（原型 hasDraft：文本非空或带批注；发送钮 disabled 态同源）；段二：有附件
+    // 亦可发（纯图无文本）
     readonly property bool hasDraft: input.text.trim() !== "" || activeQuotes.length > 0
+        || images.length > 0
+
+    // ---- 图片附件（issues-1222 #3 段二）----
+    // 附件列表：[{type:"image", data, mimeType, width, height, byteLength, thumb, thumbMime,
+    // state:"preparing"|"ready"|"failed", error?}]；发送后清空（与 quotes 同拍）。
+    // 生命周期与当前模型解耦（后门：切模型不清）。
+    readonly property alias images: attacher.images
+    // 门控内联提示（"当前模型不支持图片" / "图片处理中" / "有图片处理失败"）：被拦下时
+    // 显示约 4s 后淡出；reduceMotion 不做动效（Timer 到点直接隐）
+    property bool _gateHintVisible: false
+    property string _gateHintText: ""
+    readonly property bool modelAcceptsImages: ModelPickerLogic.modelAcceptsImages(
+        root.thinkingModels, root.piModels, root.modelSource, root.piCurrent)
 
     // 当前模型两个名字各归其位（ModelPickerLogic 三段兜底定位：当前源 current 项 →
     // 当前源路由键命中行 → 另一源二者之一；均未命中回落路由键 → 「模型」）：
@@ -394,6 +418,42 @@ Rectangle {
             Layout.fillWidth: true
         }
 
+        // 附件条（段二）：有附件才占位；Flow 在 160 列宽帽内排布不溢出
+        ImageStrip {
+            id: imageStrip
+            objectName: "composerImageStrip"
+            images: root.images
+            visible: root.images.length > 0
+            Layout.fillWidth: true
+            onRemoveRequested: (index) => attacher.remove(index)
+            onRetryRequested: (index) => attacher.retry(index)
+        }
+
+        // 门控内联提示：被拦下时显示约 4s 后淡出（reduceMotion 直接隐）；Theme.faint
+        Text {
+            id: gateHint
+            objectName: "composerGateHint"
+            visible: root._gateHintVisible
+            Layout.fillWidth: true
+            text: root._gateHintText
+            color: Theme.faint
+            font.family: ThinkTokens.sans
+            font.pixelSize: Theme.uiXs
+            textFormat: Text.PlainText
+            // 淡出遵守 Theme.reduceMotion：关动效时直接显隐
+            opacity: 1
+            Behavior on opacity {
+                enabled: !Theme.reduceMotion
+                OpacityAnimator { duration: 220 }
+            }
+            // 显式 restart（不被属性绑定驱动）：每次被拦下都重新计满 4s
+            Timer {
+                id: gateHintTimer
+                interval: 4000
+                repeat: false
+                onTriggered: root._gateHintVisible = false
+            }
+        }
         Flow {
             id: chips
             spacing: Theme.space3
@@ -473,7 +533,14 @@ Rectangle {
                 // handleKey（Enter 接受补全不发送）；2) undo/redo 键道；3) Enter
                 // IME 组合中不发送、无 Shift 上抛 sendRequested（fire 语义含
                 // quotes/sendMode 上抛宿主不变）、Shift+Enter 落回 EditorView 换行
-                keyHandler: (event) => suggest.handleKey(event)
+                // 键道分派（包装 Keys.BeforeItem 内建）：0) 粘贴仲裁（段二）：⌘V 且剪贴板
+                // 有图 → 截获（返回 true，引擎内置 Paste 分支不可达——不双写）；表格文本
+                // 优先按文本放行；1) suggest 开态优先喂 handleKey；2) Enter 分派见包装
+                keyHandler: (event) => {
+                    if (root.handlePasteKey(event))
+                        return true
+                    return suggest.handleKey(event)
+                }
                 Accessible.role: Accessible.Grouping // 外壳降普通 role（nit2，真接口在 EditorView 真件）
                 Accessible.name: qsTr("消息输入区")
                 onSendRequested: (modifiers) => root.handleEditorSend(modifiers)
@@ -1063,19 +1130,77 @@ Rectangle {
         triggers: suggestTriggers.triggers
     }
 
-    function fire(lane) {
-        const mode = lane === "steer" || lane === "interrupt" ? lane : "queue"
-        const text = input.text.trim()
-        const q = root.activeQuotes
-        const hasQ = q !== null && q !== undefined && q.length > 0
-        if (text === "" && !hasQ)
-            return
-        root.compose(text, q, mode)
+    // 归一化 + 附件列表控制器（每 Composer 一份；QtConcurrent 离 UI 线程；状态机在 C++）
+    ImageAttachment {
+        id: attacher
+        objectName: "composerAttacher" // qmltest 注入面（findChild 喂图 / 读列表）
+    }
+
+    // 门控内联提示：显示并重新计满 4s（Timer.restart）；不用宿主 toast。文案三选一：
+    // 模型不支持图片（缺省）/ 图片处理中 / 有图片处理失败（评审 th_P5MM5C 复用同款）
+    readonly property string gateHintUnsupported: qsTr("当前模型不支持图片")
+    readonly property string gateHintPreparing: qsTr("图片处理中，稍候再发送")
+    readonly property string gateHintFailed: qsTr("有图片处理失败，请移除或重试")
+    function showGateHint(message) {
+        root._gateHintText = message === undefined ? root.gateHintUnsupported : message
+        root._gateHintVisible = true
+        gateHintTimer.restart()
+    }
+
+    // 粘贴仲裁（段二）：⌘V 且剪贴板有图（arbitratePaste = "image"）→ 截获（返回 true，
+    // 引擎内置 Paste 分支不可达——不双写）。表格文本（"text"）与无图（"none"）放行引擎。
+    // 粘贴规则①：文本照常插入（与放行分支同构）——走引擎原有粘贴路径（EditorView::paste
+    // 只插 clipboard()->text()，无文本即空串；方法调用不经 keyPressEvent，无递归）。门控
+    // 拒图时也不能吞文本（评审 th_W2R94V）：图文混贴在非视觉模型下只拦图、文本照插。
+    function handlePasteKey(event) {
+        if (event.key !== Qt.Key_V || (event.modifiers & Qt.ControlModifier) === 0)
+            return false
+        const verdict = attacher.arbitratePaste()
+        if (verdict !== "image")
+            return false
+        input.paste()
+        // 能力门控（单源）：当前模型不接受图片 → 不挂附件，内联提示
+        if (!root.modelAcceptsImages) {
+            root.showGateHint()
+            return true
+        }
+        attacher.addFromClipboard()
+        return true
+    }
+
+    // 发送后清空草稿（文本 / 内建引用 / 附件 / 托管槽位清钩——QuoteComposer 暴露 clear()
+    // 才调，annotate 泳道契约）
+    function clearDraft() {
         input.clear()
         root.quotes = []
-        // 槽位清钩：QuoteComposer 暴露 clear() 才调（annotate 泳道契约）
-        if (root.slotItem !== null && root.slotItem.clear)
-            root.slotItem.clear()
+        attacher.clear()
+        if (root.slotItem !== null && root.slotItem.clear) root.slotItem.clear()
+    }
+
+    // 非 ready 附件拦发送（评审 th_P5MM5C）：preparing 拦下等就绪，failed 拦下提示移除/
+    // 重试；hasDraft 语义不变（发送钮仍 enabled），用户点击即知为何未发。
+    // 返回 true = 已拦下（已给内联提示，调用方直接 return）
+    function blockedByAttachments() {
+        const blocking = attacher.blockingState()
+        if (blocking === "preparing")
+            root.showGateHint(root.gateHintPreparing)
+        else if (blocking === "failed")
+            root.showGateHint(root.gateHintFailed)
+        return blocking !== ""
+    }
+
+    // 发送内容判定：文本 / 引用 / 图片至少其一（纯图可发）。命令式求值，不做属性绑定——
+    // attacher 的 blockingState()/readyWireImages() 是 Q_INVOKABLE，绑定感知不到附件就绪。
+    function hasSendPayload() {
+        return input.text.trim() !== "" || activeQuotes.length > 0
+            || attacher.readyWireImages().length > 0
+    }
+    function fire(lane) {
+        if (root.blockedByAttachments() || !root.hasSendPayload())
+            return
+        const mode = lane === "steer" || lane === "interrupt" ? lane : "queue"
+        root.compose(input.text.trim(), root.activeQuotes, mode, attacher.readyWireImages())
+        root.clearDraft()
     }
 
     // 键盘发送道：无修饰=排队、⌘/Ctrl=引导、⇧⌘/Ctrl+Shift=打断（Enter 为主）；

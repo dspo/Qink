@@ -55,6 +55,12 @@ public:
                                           const QString &source, const QString &routeKey) const;
     Q_INVOKABLE QString currentModelName(const QVariantList &thinking, const QVariantList &pi,
                                          const QString &source, const QString &routeKey) const;
+    // 图片输入门控（issues-1222 #3 段二）：当前模型行 input **定义且不含 "image"** → false
+    //（不允许粘贴挂附件）；input 缺失 / 为空（Pi 源目录无此元数据）→ true（不拦）。
+    // 与 currentModelName 共用 findCurrentModel 三段兜底定位——门控单源，QML 不重写
+    // 查找。只作用于「粘贴那一刻」；已挂附件不随模型切换清除（User 裁定后门）。
+    Q_INVOKABLE bool modelAcceptsImages(const QVariantList &thinking, const QVariantList &pi,
+                                        const QString &source, const QString &routeKey) const;
     Q_INVOKABLE QVariantList groups(const QVariantList &models, const QString &filter) const;
 
 private:

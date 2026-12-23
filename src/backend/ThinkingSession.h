@@ -57,6 +57,16 @@ public:
     Q_INVOKABLE virtual void followUp(const QString &);
     // 发送三模式（sendWithMode 面）：mode = "interrupt"|"steer"|"queue"。
     Q_INVOKABLE virtual void sendWithMode(const QString &, const QString &, const QVariant &);
+    // ---- 带图发送面（issues-1222 #3 段一）：上面四个冻结签名零改动，图片走 *WithImages
+    // 新方法——images = [{type:"image", data:<base64>, mimeType}]（QVariantList），与业务
+    // dispatch 的 images 字段同形；空数组等价无图版本。缺省实现委托无图版本（mock /
+    // 只关心文本的子类零改动）；real 端点（ThinkingLinkSession）拼 JSON 携 images 键。
+    Q_INVOKABLE virtual void sendUserWithImages(const QVariant &text, const QVariant &quotes,
+                                                const QVariant &images);
+    Q_INVOKABLE virtual void steerWithImages(const QString &text, const QVariant &images);
+    Q_INVOKABLE virtual void followUpWithImages(const QString &text, const QVariant &images);
+    Q_INVOKABLE virtual void sendWithModeWithImages(const QString &text, const QString &mode,
+                                                    const QVariant &quotes, const QVariant &images);
     Q_INVOKABLE virtual void abort(const QString &);
     Q_INVOKABLE virtual void approve(const QString &, const QString &);
     Q_INVOKABLE virtual void requestCommands();

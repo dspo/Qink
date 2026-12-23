@@ -7,6 +7,8 @@
 #include "GlyphTable.h"
 #include "Highlight.h"
 #include "HostNotifier.h"
+#include "ImageAttachment.h"
+#include "ImageViewerState.h"
 #include "LayoutLogic.h"
 #include "MathMetrics.h"
 #include "MathMl.h"
@@ -39,6 +41,11 @@ inline void registerSteerQmlRunnerTypes() {
     qmlRegisterType<SelectionController>("Steer", 1, 0, "SelectionController");
     qmlRegisterType<TranscriptRowModel>("Steer", 1, 0, "TranscriptRowModel");
     qmlRegisterType<TranscriptViewportModel>("Steer", 1, 0, "TranscriptViewportModel");
+    qmlRegisterType<steer::thinking::ImageAttachment>("Steer", 1, 0, "ImageAttachment");
+    qmlRegisterSingletonType<steer::thinking::ImageViewerState>(
+        "Steer", 1, 0, "ImageViewerState", [](QQmlEngine *e, QJSEngine *j) -> QObject * {
+            return steer::thinking::ImageViewerState::create(e, j);
+        });
     qmlRegisterType<streamdown::StreamDocument>("StreamDown", 1, 0, "StreamDocument");
     qmlRegisterSingletonType<streamdown::StreamRenderer>(
         "StreamDown", 1, 0, "StreamRenderer",

@@ -7,9 +7,12 @@
 // assistant tool_calls 与其 tool_result 之间。无 steering 的正常 turn 请求体逐字节不变。
 import { createAbortController } from "engine:runtime";
 import type { AbortController, AbortSignal } from "engine:runtime";
-import type { ChatMessage, ContentBlock } from "./session.js";
+import type { ChatMessage, ContentBlock, ImageBlock } from "./session.js";
 
 // ---- steering / follow-up 待发队列 ----
+
+/** 队列条目携带的图片（与 session.ImageBlock / 线协议 RpcImageContent 同形：{type:"image",data,mimeType}）。 */
+export type ImageContent = ImageBlock;
 
 // content → 观测文本（待发消息恒为 string；块数组兜底单行 JSON，观测面绝不抛）。
 function contentText(content: string | ContentBlock[]): string {
@@ -39,13 +42,16 @@ export interface QueuedEntry {
   mode: QueuedSendMode;
   /** 入队时冻结的批注（UI 篇 §10 schema；缺省 []；随 drain 送达行与 move-back/send-now 透传）。 */
   quotes: unknown[];
+  /** 入队时冻结的图片（{type:"image",data,mimeType}；缺省 []；随 drain 送达行与 move-back/send-now 透传）。 */
+  images: ImageContent[];
 }
 
-/** drain 返回条目：wire message + 可见正文 + 冻结批注（emitUserRows 携带 quotesJson）。 */
+/** drain 返回条目：wire message + 可见正文 + 冻结批注/图片（emitUserRows 携带 quotesJson/images）。 */
 export interface QueuedDrainItem {
   message: ChatMessage;
   text: string;
   quotes: unknown[];
+  images: ImageContent[];
 }
 
 /** 停靠架换手 / 快照导出导入传输单元（保留 id，避免停靠切换触发 UI 身份抖动/误闪光）。 */
@@ -55,6 +61,7 @@ export interface QueuedTransfer {
   message: ChatMessage;
   text: string;
   quotes: unknown[];
+  images: ImageContent[];
   mode: QueuedSendMode;
 }
 
@@ -93,24 +100,41 @@ export class PendingMessageQueue {
   private readonly followUpQuotes: unknown[][] = [];
   private readonly steeringTexts: string[] = [];
   private readonly followUpTexts: string[] = [];
+  // 入队冻结图片（issues-1222 #3）：与文本/批注同位对齐；空数组 = 无图（既有调用零变化）。
+  private readonly steeringImages: ImageContent[][] = [];
+  private readonly followUpImages: ImageContent[][] = [];
   private seq = 0;
 
   /** 入队一条中途 steering 消息（下一次安全模型请求边界 drain；mode 缺省 steer——既有调用零变化）。 */
-  steer(message: ChatMessage, mode: QueuedSendMode = "steer", quotes: unknown[] = [], text?: string): void {
+  steer(
+    message: ChatMessage,
+    mode: QueuedSendMode = "steer",
+    quotes: unknown[] = [],
+    text?: string,
+    images: readonly ImageContent[] = [],
+  ): void {
     this.steeringQueue.push(message);
     this.steeringIds.push("q" + ++this.seq);
     this.steeringModes.push(mode);
     this.steeringQuotes.push(Array.isArray(quotes) ? quotes.slice() : []);
     this.steeringTexts.push(text !== undefined ? text : contentText(message.content));
+    this.steeringImages.push(Array.isArray(images) ? images.slice() : []);
   }
 
   /** 入队一条 follow-up 消息（自然停止点 drain；非空则继续跑；mode 缺省 queue——既有调用零变化）。 */
-  followUp(message: ChatMessage, mode: QueuedSendMode = "queue", quotes: unknown[] = [], text?: string): void {
+  followUp(
+    message: ChatMessage,
+    mode: QueuedSendMode = "queue",
+    quotes: unknown[] = [],
+    text?: string,
+    images: readonly ImageContent[] = [],
+  ): void {
     this.followUpQueue.push(message);
     this.followUpIds.push("q" + ++this.seq);
     this.followUpModes.push(mode);
     this.followUpQuotes.push(Array.isArray(quotes) ? quotes.slice() : []);
     this.followUpTexts.push(text !== undefined ? text : contentText(message.content));
+    this.followUpImages.push(Array.isArray(images) ? images.slice() : []);
   }
 
   /** 取走全部待发 steering（FIFO；队列清空）。 */
@@ -121,6 +145,7 @@ export class PendingMessageQueue {
         message: this.steeringQueue[i],
         text: this.steeringTexts[i],
         quotes: this.steeringQuotes[i],
+        images: this.steeringImages[i],
       });
     }
     this.steeringQueue.length = 0;
@@ -128,6 +153,7 @@ export class PendingMessageQueue {
     this.steeringModes.length = 0;
     this.steeringQuotes.length = 0;
     this.steeringTexts.length = 0;
+    this.steeringImages.length = 0;
     return out;
   }
 
@@ -139,6 +165,7 @@ export class PendingMessageQueue {
         message: this.followUpQueue[i],
         text: this.followUpTexts[i],
         quotes: this.followUpQuotes[i],
+        images: this.followUpImages[i],
       });
     }
     this.followUpQueue.length = 0;
@@ -146,6 +173,7 @@ export class PendingMessageQueue {
     this.followUpModes.length = 0;
     this.followUpQuotes.length = 0;
     this.followUpTexts.length = 0;
+    this.followUpImages.length = 0;
     return out;
   }
 
@@ -162,6 +190,7 @@ export class PendingMessageQueue {
         text: this.steeringTexts[i],
         mode: this.steeringModes[i],
         quotes: this.steeringQuotes[i].slice(),
+        images: this.steeringImages[i].slice(),
       });
     }
     for (let i = 0; i < this.followUpQueue.length; i++) {
@@ -171,6 +200,7 @@ export class PendingMessageQueue {
         text: this.followUpTexts[i],
         mode: this.followUpModes[i],
         quotes: this.followUpQuotes[i].slice(),
+        images: this.followUpImages[i].slice(),
       });
     }
     return out;
@@ -184,6 +214,7 @@ export class PendingMessageQueue {
       this.steeringModes.splice(si, 1);
       this.steeringQuotes.splice(si, 1);
       this.steeringTexts.splice(si, 1);
+      this.steeringImages.splice(si, 1);
       this.steeringQueue.splice(si, 1);
       return true;
     }
@@ -193,6 +224,7 @@ export class PendingMessageQueue {
       this.followUpModes.splice(fi, 1);
       this.followUpQuotes.splice(fi, 1);
       this.followUpTexts.splice(fi, 1);
+      this.followUpImages.splice(fi, 1);
       this.followUpQueue.splice(fi, 1);
       return true;
     }
@@ -211,11 +243,13 @@ export class PendingMessageQueue {
       fromModes: QueuedSendMode[],
       fromQuotes: unknown[][],
       fromTexts: string[],
+      fromImages: ImageContent[][],
       toQ: ChatMessage[],
       toIds: string[],
       toModes: QueuedSendMode[],
       toQuotes: unknown[][],
       toTexts: string[],
+      toImages: ImageContent[][],
       at: number,
     ): void => {
       toQ.push(fromQ[at]);
@@ -223,11 +257,13 @@ export class PendingMessageQueue {
       toModes.push(mode);
       toQuotes.push(fromQuotes[at]);
       toTexts.push(fromTexts[at]);
+      toImages.push(fromImages[at]);
       fromQ.splice(at, 1);
       fromIds.splice(at, 1);
       fromModes.splice(at, 1);
       fromQuotes.splice(at, 1);
       fromTexts.splice(at, 1);
+      fromImages.splice(at, 1);
     };
     const si = this.steeringIds.indexOf(id);
     if (si >= 0) {
@@ -240,11 +276,13 @@ export class PendingMessageQueue {
           this.steeringModes,
           this.steeringQuotes,
           this.steeringTexts,
+          this.steeringImages,
           this.followUpQueue,
           this.followUpIds,
           this.followUpModes,
           this.followUpQuotes,
           this.followUpTexts,
+          this.followUpImages,
           si,
         );
       }
@@ -261,11 +299,13 @@ export class PendingMessageQueue {
           this.followUpModes,
           this.followUpQuotes,
           this.followUpTexts,
+          this.followUpImages,
           this.steeringQueue,
           this.steeringIds,
           this.steeringModes,
           this.steeringQuotes,
           this.steeringTexts,
+          this.steeringImages,
           fi,
         );
       }
@@ -294,6 +334,7 @@ export class PendingMessageQueue {
     const modes = lane === "steering" ? this.steeringModes : this.followUpModes;
     const quotes = lane === "steering" ? this.steeringQuotes : this.followUpQuotes;
     const texts = lane === "steering" ? this.steeringTexts : this.followUpTexts;
+    const images = lane === "steering" ? this.steeringImages : this.followUpImages;
     if (beforeId === id) return "noop";
     if (beforeId === "") {
       if (from === ids.length - 1) return "noop";
@@ -301,12 +342,14 @@ export class PendingMessageQueue {
       const mode = modes.splice(from, 1)[0];
       const quote = quotes.splice(from, 1)[0];
       const text = texts.splice(from, 1)[0];
+      const image = images.splice(from, 1)[0];
       ids.splice(from, 1);
       queues.push(msg);
       ids.push(id);
       modes.push(mode);
       quotes.push(quote);
       texts.push(text);
+      images.push(image);
       return "ok";
     }
     const target = ids.indexOf(beforeId);
@@ -319,6 +362,7 @@ export class PendingMessageQueue {
     const mode = modes.splice(from, 1)[0];
     const quote = quotes.splice(from, 1)[0];
     const text = texts.splice(from, 1)[0];
+    const image = images.splice(from, 1)[0];
     ids.splice(from, 1);
     const at = ids.indexOf(beforeId);
     queues.splice(at, 0, msg);
@@ -326,6 +370,7 @@ export class PendingMessageQueue {
     modes.splice(at, 0, mode);
     quotes.splice(at, 0, quote);
     texts.splice(at, 0, text);
+    images.splice(at, 0, image);
     return "ok";
   }
 
@@ -336,11 +381,13 @@ export class PendingMessageQueue {
     this.steeringModes.length = 0;
     this.steeringQuotes.length = 0;
     this.steeringTexts.length = 0;
+    this.steeringImages.length = 0;
     this.followUpQueue.length = 0;
     this.followUpIds.length = 0;
     this.followUpModes.length = 0;
     this.followUpQuotes.length = 0;
     this.followUpTexts.length = 0;
+    this.followUpImages.length = 0;
   }
 
   /** 导出全部待发（steering 序在前、follow-up 序在后；保留 id/文本/批注/模式/lane）。 */
@@ -353,6 +400,7 @@ export class PendingMessageQueue {
         message: this.steeringQueue[i],
         text: this.steeringTexts[i],
         quotes: this.steeringQuotes[i].slice(),
+        images: this.steeringImages[i].slice(),
         mode: this.steeringModes[i],
       });
     }
@@ -363,6 +411,7 @@ export class PendingMessageQueue {
         message: this.followUpQueue[i],
         text: this.followUpTexts[i],
         quotes: this.followUpQuotes[i].slice(),
+        images: this.followUpImages[i].slice(),
         mode: this.followUpModes[i],
       });
     }
@@ -382,18 +431,21 @@ export class PendingMessageQueue {
       if (matched !== null) this.seq = Math.max(this.seq, Number(matched[1]));
       const quotes = Array.isArray(entry.quotes) ? entry.quotes.slice() : [];
       const text = typeof entry.text === "string" ? entry.text : contentText(entry.message.content);
+      const images = Array.isArray(entry.images) ? entry.images.slice() : [];
       if (lane === "steering") {
         this.steeringQueue.push(entry.message);
         this.steeringIds.push(id);
         this.steeringModes.push(mode);
         this.steeringQuotes.push(quotes);
         this.steeringTexts.push(text);
+        this.steeringImages.push(images);
       } else {
         this.followUpQueue.push(entry.message);
         this.followUpIds.push(id);
         this.followUpModes.push(mode);
         this.followUpQuotes.push(quotes);
         this.followUpTexts.push(text);
+        this.followUpImages.push(images);
       }
     }
   }

@@ -3,11 +3,21 @@
 // 注册 C++ 类型，run-qml-tests.sh 优先使用本 runner。
 #include <QtQuickTest/quicktest.h>
 
+#include "boundary/qt_ownership.h"
+#include "clipboard_fixture.h"
 #include "quickidea_qml_mocks.h"
 #include "steer_qml_runner_types.h"
 
 int main(int argc, char *argv[]) {
     registerSteerQmlRunnerTypes();
     steer::test::registerQuickIdeaQmlMockTypes();
+    // 剪贴板夹具（图文混贴门控回归）：仅 qmltest runner 注册，不进生产/台架 runner
+    qmlRegisterSingletonType<steer::test::ClipboardFixture>(
+        "SteerTest", 1, 0, "ClipboardFixture",
+        [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {
+            Q_UNUSED(engine)
+            Q_UNUSED(jsEngine)
+            return steer::boundary::qt::createQt<steer::test::ClipboardFixture>();
+        });
     return quick_test_main(argc, argv, "steer_qmltest", nullptr);
 }

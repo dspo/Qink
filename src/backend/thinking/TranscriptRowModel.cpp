@@ -20,6 +20,8 @@ const QStringList &keys() {
         QStringLiteral("output"),
         QStringLiteral("diffText"),
         QStringLiteral("metaJson"),
+        // 转录图片引用（issues-1222 #3）：user 行 imagesJson 经 role 暴露给 delegate
+        QStringLiteral("imagesJson"),
         QStringLiteral("childrenJson"),
         QStringLiteral("severity"),
         QStringLiteral("pendingApproval"),

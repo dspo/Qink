@@ -59,6 +59,11 @@ public:
     void steer(const QString &text) override;
     void followUp(const QString &text) override;
     void sendWithMode(const QString &text, const QString &mode, const QVariant &quotes) override;
+    // 带图发送（issues-1222 #3）：mock 会话在 user 事件回显 images（段二 QML 附件条 /
+    // 看图器可在 mock 下开发）；real 委派遗留目标的 *WithImages。其余三个带图方法沿用
+    // 基类默认（委托无图版本——mock 的 steer/followUp 只发 note，无行可回显）。
+    void sendUserWithImages(const QVariant &text, const QVariant &quotes,
+                            const QVariant &images) override;
     void abort(const QString &reason) override;
     void approve(const QString &id, const QString &decision) override;
     void requestCommands() override;

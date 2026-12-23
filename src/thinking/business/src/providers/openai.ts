@@ -8,10 +8,21 @@
 //     function_call_output）；tools = [{type:"function", name, description, parameters}]。
 // M21：可选 responseFormat（JSON-schema constrained sampling）——Chat 映射 response_format，
 // Responses 映射 text.format；它是请求参数，不进入 system/tools/messages 前缀（缓存稳定）。
+// 图片（issues-1222 #3）：user 消息的 neutral image 块（{type:"image", data:<base64>,
+// mimeType}）按 wire 映射为厂商形状——无图消息的 content 保持既有 string（逐字节不变）：
+//   - openai-completions：content 变为块数组 [{type:"text",text}, {type:"image_url",
+//     image_url:{url:"data:<mime>;base64,<data>"}}]——Chat Completions 的 image_url 内容
+//     部分（官方 "Image inputs"：content 数组里的 image_url 块，url 可为 data URL）。
+//   - openai-responses：content 为数组 [{type:"input_text",text}, {type:"input_image",
+//     image_url:"data:<mime>;base64,<data>"}]——Responses API 的 input_image 内容部分
+//     （官方 "Images"：image_url 直接吃 data URL 字符串）。
+// 预算门不在方言层：三 wire 统一在 ./wire.ts buildRequestForWire 入口过
+// validateImageBudget（与 read-image 工具同口径，超限拒绝不截断）。
 // 纯函数、无引擎依赖（type-only import），可被任意业务/扩展直接复用。
 import type { ChatMessage, ContentBlock, ProviderStateBlock } from "../session.js";
 import type { AnthropicTool } from "../tools.js";
 import type { ResponseFormat } from "./response_format.js";
+import { normalizeImageData } from "../images.js";
 
 export type OpenAIWire = "openai-completions" | "openai-responses";
 
@@ -49,6 +60,17 @@ const DEFAULT_MAX_TOKENS = 1024;
 
 function blocksOf(content: string | ContentBlock[]): ContentBlock[] {
   return typeof content === "string" ? [{ type: "text", text: content }] : content;
+}
+
+/** user 消息是否含 image 块（无图 → content 保持 string，逐字节不变）。 */
+function hasImage(blocks: readonly ContentBlock[]): boolean {
+  for (const b of blocks) if (b.type === "image") return true;
+  return false;
+}
+
+/** data URL（Chat image_url.url / Responses input_image.image_url 共用）。 */
+function dataUrlOf(data: string, mimeType: string): string {
+  return "data:" + mimeType + ";base64," + normalizeImageData(data);
 }
 
 function parametersOf(tool: AnthropicTool): JsonObject {
@@ -118,8 +140,14 @@ function chatMessages(messages: ChatMessage[]): JsonObject[] {
       continue;
     }
     let text = "";
+    let parts: JsonObject[] | null = hasImage(blocks) ? [] : null; // 含图 → 块数组
     const flushText = (): void => {
       if (text.length === 0) return;
+      if (parts !== null) {
+        parts.push({ type: "text", text });
+        text = "";
+        return;
+      }
       out.push({ role: "user", content: text });
       text = "";
     };
@@ -129,9 +157,16 @@ function chatMessages(messages: ChatMessage[]): JsonObject[] {
         out.push({ role: "tool", tool_call_id: b.tool_use_id, content: b.content });
       } else if (b.type === "text") {
         text += b.text;
+      } else if (b.type === "image") {
+        flushText(); // 相邻文本仍合并为一块；图保持原相对顺序
+        (parts as JsonObject[]).push({
+          type: "image_url",
+          image_url: { url: dataUrlOf(b.data, b.mimeType) },
+        });
       }
     }
     flushText();
+    if (parts !== null && parts.length > 0) out.push({ role: "user", content: parts });
   }
   return out;
 }
@@ -173,8 +208,18 @@ function responsesInput(messages: ChatMessage[]): JsonObject[] {
       }
       continue;
     }
+    const imaged = hasImage(blocks);
+    let text = "";
     let parts: JsonObject[] = [];
+    // 无图：沿用既有「每 text 块一条 input_text」形状（逐字节不变）；含图：文本合并为
+    // 一块 input_text + input_image，图按原相对顺序。
+    const flushText = (): void => {
+      if (text.length === 0) return;
+      parts.push({ type: "input_text", text });
+      text = "";
+    };
     const flushParts = (): void => {
+      flushText();
       if (parts.length === 0) return;
       out.push({ role: "user", content: parts });
       parts = [];
@@ -184,7 +229,11 @@ function responsesInput(messages: ChatMessage[]): JsonObject[] {
         flushParts();
         out.push({ type: "function_call_output", call_id: b.tool_use_id, output: b.content });
       } else if (b.type === "text") {
-        parts.push({ type: "input_text", text: b.text });
+        if (imaged) text += b.text;
+        else parts.push({ type: "input_text", text: b.text });
+      } else if (b.type === "image") {
+        flushText();
+        parts.push({ type: "input_image", image_url: dataUrlOf(b.data, b.mimeType) });
       }
     }
     flushParts();

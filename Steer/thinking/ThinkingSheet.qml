@@ -97,22 +97,32 @@ Item {
     // 走 sendWithMode(text, mode, quotes)（mode = "interrupt"|"steer"|"queue"，mock
     // 端点内部分解为 steer / followUp / abort+sendUser）。全部投给本 sheet 的会话
     // 端点。mock 模式入队后本地镜像一份（real 由业务 dispatch 推 queue 快照回流）。
-    function routeSend(text, quotes, mode) {
+    // 段二：有附件时走 *WithImages 变体（images 元素形状 {type,data,mimeType}）；空
+    // 列表调原方法——既有 JSON 零变化。
+    function routeSend(text, quotes, mode, images) {
         const m = mode === undefined || mode === null || mode === "" ? "queue" : String(mode)
         const quoteList = quotes !== null && quotes !== undefined ? quotes : []
+        const imageList = images !== null && images !== undefined && images.length > 0 ? images : []
+        const withImages = imageList.length > 0
         if (root.busy) {
-            root.session.sendWithMode(text, m, quoteList)
+            if (withImages)
+                root.session.sendWithModeWithImages(text, m, quoteList, imageList)
+            else
+                root.session.sendWithMode(text, m, quoteList)
             if (root.mockSession && m !== "interrupt") {
                 root._mockQueueSeq++
                 const next = root.queueItems.concat([{
                     id: "mq" + root._mockQueueSeq,
                     lane: m === "steer" ? "steering" : "follow_up",
-                    text: text, mode: m, quotes: quoteList
+                    text: text, mode: m, quotes: quoteList, images: imageList
                 }])
                 root.queueItems = QueueReorderLogic.snapshotOrder(next)
             }
         } else {
-            root.session.sendUser(text, quoteList)
+            if (withImages)
+                root.session.sendUserWithImages(text, quoteList, imageList)
+            else
+                root.session.sendUser(text, quoteList)
         }
     }
 
@@ -467,7 +477,7 @@ Item {
         // qmllint disable missing-type
         session: root.session
         // qmllint enable missing-type
-        onCompose: (text, quotes, sendMode) => root.routeSend(text, quotes, sendMode)
+        onCompose: (text, quotes, sendMode, images) => root.routeSend(text, quotes, sendMode, images)
         onStopRequested: root.session.abort("user")
         onSendNowRequested: (id) => root.queueSendNow(id)
     }

@@ -287,6 +287,44 @@ void ThinkingPort::sendUser(const QVariant &text, const QVariant &quotes) {
     startPump();
 }
 
+void ThinkingPort::sendUserWithImages(const QVariant &text, const QVariant &quotes,
+                                      const QVariant &images) {
+    const QString textValue = text.toString();
+    if (!m_mockMode) {
+        QObject *link = linkObject();
+        if (!link) return;
+        QMetaObject::invokeMethod(link, "sendUserWithImages", Q_ARG(QString, textValue),
+                                  Q_ARG(QVariant, quotes), Q_ARG(QVariant, images));
+        return;
+    }
+    // mock：与无图版同时间线，user 事件多携 images（归一化后 base64 原样回显，
+    // TranscriptStore 引用化后行快照 imagesJson 可供段二 QML 消费）。
+    if (textValue.trimmed() == QLatin1String("/login")) {
+        requestLogin();
+        return;
+    }
+    emit event(QStringLiteral("user"),
+               QVariantMap{{QStringLiteral("id"), nowId(QStringLiteral("u"))},
+                           {QStringLiteral("text"), textValue},
+                           {QStringLiteral("quotesJson"), quotesJsonOf(quotes)},
+                           {QStringLiteral("images"), images.toList()}});
+    if (m_busy) {
+        emit event(
+            QStringLiteral("note"),
+            QVariantMap{{QStringLiteral("id"), nowId(QStringLiteral("nq"))},
+                        {QStringLiteral("severity"), QStringLiteral("info")},
+                        {QStringLiteral("text"),
+                         translated("运行中的消息已按 pi 语义排入 follow-up 队列（mock）")}});
+        return;
+    }
+    setBusy(true);
+    m_t0 = QDateTime::currentMSecsSinceEpoch();
+    MockAgent agent;
+    m_tl = agent.replyTurn(textValue);
+    m_tlIdx = 0;
+    startPump();
+}
+
 void ThinkingPort::steer(const QString &text) {
     if (!m_mockMode) {
         invokeLinkOne("steer", text);

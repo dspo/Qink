@@ -16,6 +16,28 @@ import {
   openAIResponsesUrl,
 } from "./openai.js";
 import type { ResponseFormat } from "./response_format.js";
+import { base64Decode, normalizeImageData, validateImageBudget } from "../images.js";
+
+/**
+ * 图片预算门（issues-1222 #3）：三种 wire 同口径——user 消息顶层的 image 块逐张过
+ * validateImageBudget（5 MiB / 8000px，与 read-image 工具同源），任一张超限或格式
+ * 不可识别 → 抛 image_budget_exceeded（拒绝、不静默截断/丢弃）。放在统一入口而非
+ * 各方言层：方言层只做形状映射，预算是「进入模型上下文」的横切约束。无图请求体
+ * 不经过任何新分支（零开销、逐字节不变）。
+ */
+export function assertImageBudget(messages: readonly ChatMessage[]): void {
+  for (const m of messages) {
+    if (m.role !== "user" || typeof m.content === "string") continue;
+    for (const block of m.content) {
+      if (block.type !== "image") continue;
+      const bytes = base64Decode(normalizeImageData(block.data));
+      const verdict = validateImageBudget(bytes);
+      if (!verdict.ok) {
+        throw new Error("image_budget_exceeded: " + (verdict.reason ?? "rejected"));
+      }
+    }
+  }
+}
 
 /** 与 engine:llm 的 LlmWire 同集合。 */
 export type LlmWire = "anthropic-messages" | "openai-completions" | "openai-responses";
@@ -119,6 +141,7 @@ export interface WireRequestParams {
 
 /** 构造指定 wire 的请求体（对象；调用方 JSON.stringify）。 */
 export function buildRequestForWire(p: WireRequestParams): Record<string, unknown> {
+  assertImageBudget(p.messages);
   if (p.wire === "anthropic-messages") {
     const options: Parameters<typeof buildAnthropicBody>[0] = {
       model: p.model,

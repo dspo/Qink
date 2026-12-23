@@ -88,6 +88,17 @@ QStringList ModelPickerLogic::capabilityTags(const QVariantMap &model) const {
     return tags;
 }
 
+bool ModelPickerLogic::modelAcceptsImages(const QVariantList &thinking, const QVariantList &pi,
+                                          const QString &source, const QString &routeKey) const {
+    const std::optional<QVariantMap> row = findCurrentModel(thinking, pi, source, routeKey);
+    if (!row.has_value()) return true;  // 定位不到当前模型：不拦（目录未给信息同口径）
+    const QVariant input = row->value(QStringLiteral("input"));
+    const QMetaType::Type inputType = static_cast<QMetaType::Type>(input.metaType().id());
+    if (inputType != QMetaType::QVariantList && inputType != QMetaType::QStringList) return true;
+    if (input.toList().isEmpty()) return true;  // 定义了但为空：视为纯文本目录未给模态
+    return capabilityTags(*row).contains(QStringLiteral("image"));
+}
+
 QString ModelPickerLogic::metaLine(const QVariantMap &model) const {
     QStringList parts = capabilityTags(model);
     const QString context = formatContext(model.value(QStringLiteral("contextWindow")).toDouble());
