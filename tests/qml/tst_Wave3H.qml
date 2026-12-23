@@ -1,5 +1,5 @@
 // P3-H 泳道 QtQuick.Test 用例（qmltestrunner）：queue/steer 面板 + subagent 下钻
-// 归约 + todo 卡（整表替换 / 快照恢复）+ rowActionsComp 注入槽位契约。
+// 归约 + rowActionsComp 注入槽位契约。
 // 数据面走生产 TranscriptStore.reduce 单出口（TranscriptView 承载行模型）。
 pragma ComponentBehavior: Bound
 import QtQuick
@@ -41,21 +41,9 @@ Item {
         ]
     }
 
-    TodoCard {
-        id: todoCard
-        anchors.top: panel.bottom
-        anchors.topMargin: 8
-        width: 400
-        itemsJson: JSON.stringify([
-            { content: "已完成项", status: "completed" },
-            { content: "进行中项", status: "in_progress", activeForm: "正在做" },
-            { content: "待办项", status: "pending" }
-        ])
-    }
-
     SubagentCard {
         id: subCard
-        anchors.top: todoCard.bottom
+        anchors.top: panel.bottom
         anchors.topMargin: 8
         width: 400
         status: "completed"
@@ -103,41 +91,6 @@ Item {
             // 配对工具行的下钻终态快照整表写入
             const toolMeta2 = JSON.parse(tv.rowsModel.get(0).metaJson)
             compare(toolMeta2.pairSteps.length, 3)
-        }
-    }
-
-    TestCase {
-        name: "TodoReduce"
-
-        function test_todo_details_and_snapshot_restore() {
-            tv.clearAll()
-            // 实时路径：todo_write 终态事件携 result.details.todos（业务 tools/todo.ts 面）
-            tv.reduce({ type: "tool_execution_start", toolCallId: "tw", name: "todo_write", title: "清单" })
-            tv.reduce({ type: "tool_execution_end", toolCallId: "tw", isError: false,
-                result: { output: "updated todo list (2 items)",
-                    details: { todos: [{ content: "a", status: "completed" }, { content: "b", status: "pending" }] } } })
-            const tool = tv.rowsModel.get(0)
-            compare(tool.toolKind, "todo")
-            const meta = JSON.parse(tool.metaJson)
-            compare(meta.todos.length, 2)
-            compare(meta.todos[0].content, "a")
-
-            // 快照恢复：custom entry（readTodos 同源）upsert 单行 latest-wins
-            tv.reduce({ type: "custom", customType: "todo", rowSeq: 7,
-                data: { items: [{ content: "旧", status: "pending" }] } })
-            tv.reduce({ type: "custom", customType: "todo", rowSeq: 8,
-                data: { items: [{ content: "新", status: "in_progress" }, { content: "x", status: "pending" }] } })
-            let todoRows = 0
-            for (let i = 0; i < tv.rowCount; i++) {
-                if (tv.rowsModel.get(i).kind === "todo") {
-                    todoRows++
-                    compare(tv.rowsModel.get(i).rowId, "todo:latest")
-                    const items = JSON.parse(tv.rowsModel.get(i).childrenJson)
-                    compare(items.length, 2)
-                    compare(items[0].content, "新")
-                }
-            }
-            compare(todoRows, 1)
         }
     }
 
@@ -233,11 +186,7 @@ Item {
     TestCase {
         name: "CardsFace"
 
-        function test_todo_and_subagent_cards_parse() {
-            // todo 卡：三态渲染（glyph + 文本双 cue；accessible 面含计数）
-            verify(todoCard.items.length === 3)
-            verify(todoCard.doneCount === 1)
-            verify(todoCard.Accessible.name.indexOf("3") >= 0)
+        function test_subagent_card_parses() {
             // subagent 卡：步骤数 + 空数据占位（回放无下钻数据不假装）
             compare(subCard.steps.length, 3)
             verify(subCard.Accessible.name.indexOf("3") >= 0)
@@ -872,7 +821,8 @@ Item {
 
         function test_v3_nested_snapshot_replay() {
             // M-1：真实业务 JSONL v3 嵌套形状（message.role/message.content）经
-            // reduce 单出口回放——text 块提取、toolResult→工具行、custom todo 走卡
+            // reduce 单出口回放——text 块提取、toolResult→工具行；custom entry
+            // （含遗留 customType:"todo"）惰性不产行
             tv.clearAll()
             tv.reduce({ type: "message", rowSeq: 0,
                 message: { role: "user", content: "你有哪些工具？" } })
@@ -887,7 +837,7 @@ Item {
                 content: [{ type: "text", text: "total 64" }] } })
             tv.reduce({ type: "custom", rowSeq: 4, customType: "todo",
                 data: { items: [{ content: "收尾", status: "pending" }] } })
-            compare(tv.rowCount, 5)
+            compare(tv.rowCount, 4, "custom entry 不产行")
             compare(tv.rowsModel.get(0).kind, "user")
             compare(tv.rowsModel.get(0).text, "你有哪些工具？")
             compare(tv.rowsModel.get(0).rowId, "u0", "回放行 rowSeq 确定性 id")
@@ -898,7 +848,6 @@ Item {
             compare(tv.rowsModel.get(3).toolName, "Bash")
             compare(tv.rowsModel.get(3).output, "total 64")
             compare(tv.rowsModel.get(3).toolStatus, "completed")
-            compare(tv.rowsModel.get(4).kind, "todo")
         }
 
         function test_real_business_jsonl_replays_all_rows() {
@@ -938,11 +887,11 @@ Item {
                 else if (r.kind === "assistant")
                     verify(r.turnId !== "", "回放 assistant 行必须有 turnId")
             }
-            // todo 快照恢复走 custom 分支（latest-wins 单行）
+            // 资产里的遗留 custom todo entry 走 custom 分支后惰性：不产行
             let todos = 0
             for (let i = 0; i < tv.rowCount; i++)
                 if (tv.rowsModel.get(i).kind === "todo") todos++
-            compare(todos, 1)
+            compare(todos, 0)
         }
     }
 }

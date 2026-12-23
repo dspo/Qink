@@ -60,6 +60,7 @@ for (let i = 1; i <= turns; i++) {
     stopReason: "end_turn",
   });
   if (i % 50 === 0) {
+    // 遗留 customType:"todo"（M24 已移除）：刻意保留，覆盖旧会话回放时惰性 custom entry 不产行
     appendCustomEntry(out, {
       customType: "todo",
       data: {

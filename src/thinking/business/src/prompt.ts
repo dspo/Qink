@@ -183,7 +183,6 @@ const TOOL_SUMMARY_OVERRIDES: Readonly<Record<string, string>> = {
   Bash: "Run a shell command via /bin/sh -c and capture stdout/stderr/exit code (per-call timeout).",
   "read-image": "Read an image file into the conversation as an image content block.",
   spill_read: "Retrieve the full text of a tool output that was spilled out of context.",
-  todo_write: "Create or replace the session todo list (whole-list replace).",
   codemode: "Write and run a JS script that orchestrates the session's other tools.",
 };
 

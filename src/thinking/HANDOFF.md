@@ -8,11 +8,11 @@
 
 - **thinking.js** = C++20/23 harness runtime engine（机制底座）+ QuickJS（quickjs-ng v0.18.0）可插拔 agent 业务（TS 策略层）。
 - 目标宿主：`~/projects/dspo/Steer.app`（Qt6.8/C++ 桌面应用）。**integration-ready 但接入 Steer 本身不是本仓任务**。
-- **目标 `/goal 交付 M1~M8` 与 `/goal 交付 M9~M16` 均已全部完成**。main @ `c07c778`，工作树干净，无未回收 worktree。
-- 验证：`ctest` **51/51** + `bun run typecheck` 干净 + ASan/UBSan/TSan 绿 + 示例 agent 端到端跑通。
+- **目标 `/goal 交付 M1~M8` 与 `/goal 交付 M9~M16` 均已全部完成**。main 含 Round 27（M24 移除，见 §6），工作树干净，无未回收 worktree。
+- 验证：`ctest` **69/69**（monorepo 根构建 thinking 块）+ `bun run typecheck` 干净 + ASan/UBSan/TSan 绿 + 示例 agent 端到端跑通。
 - **M9–M16 已交付（Round 24）**：据 Pi harness 核心差距拆解并交付（architecture.md §19.2/§19.5）。**前缀缓存高效+稳定 = 全程硬不变量**（§20）全程未破坏（cache_stability/warming/prompt/subagent 回归守门）。**Clean-Room 隔离墙**（AGENTS.md）：主 agent 见过 Pi 源码→只产抽象规格 brief、不实现；subagent 未见源码→原创实现；自有 port 例外不变。
 - **M16 四项全交付**：cache warming / 子代理委派 / 多模态 / durable 任务图。
-- **M17–M24 全交付（Round 26）**：seam 三元组+ExecutionWorld（M17）/tokenMeter+pruner（M18）/spill（M19）/JSON 修复（M20）/结构化输出（M21）/子代理变体（M22）/MCP 深度（M23）/todo（M24）。**延后**：多模态像素 resize、B2 宿主耦合族（terminal/lsp/skill/team/jobs/workflow/goal/plan/schedule 等，待 Steer 集成）。
+- **M17–M24 全交付（Round 26）**：seam 三元组+ExecutionWorld（M17）/tokenMeter+pruner（M18）/spill（M19）/JSON 修复（M20）/结构化输出（M21）/子代理变体（M22）/MCP 深度（M23）/todo（M24）。**M24 todo 已于 Round 27 移除**：专用工具路线废弃，todo 改走会话虚拟路径（`--THINKING-TODO--` 句柄 → `<状态根>/todos/<sessionId>.json`），另行交付。**延后**：多模态像素 resize、B2 宿主耦合族（terminal/lsp/skill/team/jobs/workflow/goal/plan/schedule 等，待 Steer 集成）。
 
 ## 2. 架构第一性原理（不可违背）
 
@@ -36,7 +36,7 @@ cmake --build build                                      # 自动 esbuild TS→b
 # 只重建 CLI 用 `cmake --build build --target harness_cli`（`--target harness` 只出 libharness.a）。
 # monorepo 根构建时产物在 <repo>/build/src/thinking/harness；tests/*.py 经 tests/_harness_bin.py 定位
 # （HARNESS_BIN 优先，否则按上述路径探测，找不到给出构建命令而非 FileNotFoundError）。
-(cd build && ctest --output-on-failure)                  # 13 套
+(cd build && ctest --output-on-failure)                  # 69 套（monorepo 根构建的 thinking 块；名单见 CMakeLists.txt add_test）
 bun run typecheck                                        # tsc --noEmit
 ./build/harness run business/demo_agent.js               # 示例 agent（仅 engine:runtime，无需 LLM）；cwd=src/thinking（business/*.js 在源码树）。独立构建时二进制是 ./build/harness，monorepo 根构建时是 <repo>/build/src/thinking/harness
 ```
@@ -69,7 +69,7 @@ CMake 开关：`-DHARNESS_DELIVERY=ON`（业务 .js→.qbc 字节码）`-DHARNES
 
 **engine:* 模块（13）**：runtime/state/jsonl/fs/edit/llm/net/crypto/json/process/codemode/plugin/obs。
 
-**测试 `tests/`（28 文件）**：13 个 ctest 套件 = acceptance/llm_parse/openai_wire/jsonl/hashline/process/bytecode/worker_pool/hotreload/plugin/plugin_sdk/obs/e2e。e2e_test.py 内嵌 mock Anthropic/OpenAI SSE 服务器（无需真实 key）。
+**测试 `tests/`（88 文件）**：69 个 ctest 注册（acceptance / llm_parse / 三 wire 解析 / seam / plugin / MCP / subagent / cache_stability / compaction / *_e2e 等，名单见 CMakeLists.txt add_test）。e2e_test.py 内嵌 mock Anthropic/OpenAI SSE 服务器（无需真实 key）。
 
 ## 5. 协作机制（继续工作时遵循）
 
@@ -105,6 +105,7 @@ M1-a `1cc68e4` / M1-b `9c14f55` / M2-a1 `c1810ce` / M2-a2 `b51dad1` / TS管线 `
 
 ## 9. 下一步候选（非本仓必做）
 
+- **todo 改走会话虚拟路径（Round 27 决策，待交付）**：`--THINKING-TODO--` 句柄 → 真实文件 `<状态根>/todos/<sessionId>.json`，经 read/write/edit 操作；harness 仅对句柄写入做 schema 校验，真实路径刻意不校验（逃生口：允许、不提倡、不告知）；提示词只教句柄，不告知路径与校验。
 - **M9–M16 已交付**（见 architecture.md §19.2/§19.5/§20，§6 提交链）。剩余候选：多模态像素 resize、hashline 高级 ops、engine:state 外部持久化（均延后，非核心）。
 - 接入 Steer.app：Pi-RPC sidecar 门面（stdio 行协议：路由信封 /sessions/<id> + Pi RPC 信纸 + _zu 扩展）或进程内 C++ 嵌入。
 - 补延后 stretch 项（见 §7）。

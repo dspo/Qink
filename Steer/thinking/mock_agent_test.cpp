@@ -87,7 +87,7 @@ int main(int argc, char *argv[]) {
     checkScenario(agent, "stream", 562, "f2c7350e", "811c9dc5", "811c9dc5", "d64bcb79");
     checkScenario(agent, "stress", 480, "747d1f7b", "811c9dc5", "bede238", "40571d43");
     checkScenario(agent, "long", 6, "eb3db8ed", "811c9dc5", "811c9dc5", "9eb37e4d");
-    checkScenario(agent, "wave3h", 20, "81a35f88", "811c9dc5", "8419d466", "3f3bebaa");
+    checkScenario(agent, "wave3h", 17, "5632604f", "811c9dc5", "8419d466", "f060246e");
 
     const QVariantList unknown = agent.timeline(QStringLiteral("unknown"));
     check(unknown.isEmpty(), "unknown scenario yields empty timeline");
@@ -144,17 +144,6 @@ int main(int argc, char *argv[]) {
                   QLatin1String("turn_start") &&
               tourEntries.value(0).toMap().value(QStringLiteral("at")).toDouble() == 0.0,
           "entries strips timeline envelope and keeps at");
-    const QVariantList todoEntries = agent.entries(QStringLiteral("todo-restore"));
-    check(todoEntries.size() == 4, "todo-restore entries count");
-    const QVariantMap custom = todoEntries.value(3).toMap();
-    check(custom.value(QStringLiteral("type")).toString() == QLatin1String("custom") &&
-              custom.value(QStringLiteral("customType")).toString() == QLatin1String("todo") &&
-              custom.value(QStringLiteral("data"))
-                      .toMap()
-                      .value(QStringLiteral("items"))
-                      .toList()
-                      .size() == 3,
-          "todo-restore custom todo entry shape");
 
     // ---- replyTurn ----
     const QVariantList reply = agent.replyTurn(QStringLiteral("hello"));

@@ -347,7 +347,6 @@ if(HARNESS_BUILD_BUSINESS)
         "${CMAKE_CURRENT_SOURCE_DIR}/business/spill.js"
         "${CMAKE_CURRENT_SOURCE_DIR}/business/warming.js"
         "${CMAKE_CURRENT_SOURCE_DIR}/business/images.js"
-        "${CMAKE_CURRENT_SOURCE_DIR}/business/todo.js"
         "${CMAKE_CURRENT_SOURCE_DIR}/business/project_context.js"
         "${CMAKE_CURRENT_SOURCE_DIR}/business/providers/anthropic.js"
         "${CMAKE_CURRENT_SOURCE_DIR}/business/providers/openai.js"
@@ -361,7 +360,6 @@ if(HARNESS_BUILD_BUSINESS)
         "${CMAKE_CURRENT_SOURCE_DIR}/business/providers/opencode/login.js"
         "${CMAKE_CURRENT_SOURCE_DIR}/business/providers/opencode/registry.js"
         "${CMAKE_CURRENT_SOURCE_DIR}/business/tools/spill.js"
-        "${CMAKE_CURRENT_SOURCE_DIR}/business/tools/todo.js"
         "${CMAKE_CURRENT_SOURCE_DIR}/business/demo_agent.js"
         "${CMAKE_CURRENT_SOURCE_DIR}/business/cancel_probe.js"
         "${CMAKE_CURRENT_SOURCE_DIR}/business/control_probe.js"
@@ -723,12 +721,6 @@ if(HARNESS_BUILD_TESTS)
              COMMAND harness_cli run ${CMAKE_CURRENT_SOURCE_DIR}/tests/structured_selftest.js)
     set_tests_properties(structured PROPERTIES TIMEOUT 60)
 
-    # ---- M24 会话级 todo 清单自测（整表替换/latest-wins/校验/reminder 渲染/跨 compaction
-    # 与 resume 存活/todo_write dispatch 往返；harness run 直驱）----
-    add_test(NAME todo
-             COMMAND harness_cli run ${CMAKE_CURRENT_SOURCE_DIR}/tests/todo_selftest.js)
-    set_tests_properties(todo PROPERTIES TIMEOUT 60)
-
     # ---- Anthropic extended thinking 回放纯函数自测（provider 方言开/关/无签名/多块）----
     add_test(NAME thinking
              COMMAND harness_cli run ${CMAKE_CURRENT_SOURCE_DIR}/tests/thinking_selftest.js)
@@ -787,14 +779,6 @@ if(HARNESS_BUILD_TESTS)
         add_test(NAME spill_e2e
                  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/spill_test.py)
         set_tests_properties(spill_e2e PROPERTIES
-            ENVIRONMENT "HARNESS_BIN=$<TARGET_FILE:harness_cli>"
-            TIMEOUT 120)
-
-        # M24 todo 端到端：todo_write 整表替换落 custom entry（latest-wins）+ 尾部 meta-user
-        # reminder（模型可见、不进 system/tools）；前缀缓存稳定；resume 恢复清单（mock SSE）。
-        add_test(NAME todo_e2e
-                 COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/todo_test.py)
-        set_tests_properties(todo_e2e PROPERTIES
             ENVIRONMENT "HARNESS_BIN=$<TARGET_FILE:harness_cli>"
             TIMEOUT 120)
 

@@ -83,8 +83,6 @@ const QVariantList &commandTable() {
                    QString(QChar(0x25C7)), false),
         commandRow(QStringLiteral("explain"), QStringLiteral("解释选中的报错或概念"),
                    QString(QChar(0x25C7)), false),
-        commandRow(QStringLiteral("todos"), QStringLiteral("列出并勾画本会话的任务"),
-                   QString(QChar(0x25C7)), false),
         commandRow(QStringLiteral("export"), QStringLiteral("导出会话为 Markdown 文件"),
                    QString(QChar(0x25C7)), false),
         commandRow(QStringLiteral("vim"), QStringLiteral("切换 vim 键位模式"),

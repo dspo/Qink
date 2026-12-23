@@ -148,8 +148,6 @@ import "./tools/bash.js"; // Bash 工具（side-effect 注册；execution_mode: 
 import "./tools/codemode.js"; // Codemode 工具（side-effect 注册；沙箱脚本编排其余工具）
 import "./tools/image.js"; // read-image 工具（side-effect 注册；图像 rich content，M16-c）
 import "./tools/spill.js"; // spill_read 工具（side-effect 注册；取回上下文外全文，M19）
-import "./tools/todo.js"; // todo_write 工具（side-effect 注册；会话级 todo 清单，M24）
-import { buildTodoReminder, configureTodoSession, readTodos, todoRevision } from "./todo.js"; // M24 清单持久化/reminder
 import "./reminders.js"; // <harness> 运行时提醒通道（side-effect 注册：TURN_END 观测 + PRE_STEP 注入；doom 提醒语义）
 import {
   configureSubagentLlm,
@@ -164,8 +162,6 @@ const CFG_WIRE: LlmWire = resolveWire(cfg.wire);
 const cfgSessionPath = cfg.sessionPath;
 if (!cfgSessionPath) throw new Error("agent.js requires cfg.sessionPath (host session file)");
 const spath: string = cfgSessionPath;
-// M24：todo 清单持久化目标（todo_write 在 execute 时读取；整表替换、latest-wins）。
-configureTodoSession(spath);
 // ---- 审批通道（P3a，方案 §3.3 G6）----
 // 默认 sandbox（围栏内自动放行，UI 明示徽标）：默认模式零行为变化。cfg.approval ===
 // "ask" 且交互式会话才启用交互审批——CLI 单 run 没有宿主决策面（approve 无人回），
@@ -1240,37 +1236,6 @@ async function main(input?: string, quotes?: unknown): Promise<void> {
     // history-seeded 子 agent（M22）：task(inherit_history:true) 经该读取器拿父活序列快照
     //（compaction/pre-step 替换 messages 后闭包仍读到最新绑定）；run 结束清空。
     configureSubagentParentHistory(() => messages);
-    // todo reminder（M24）：与运行时上下文同属**尾部 meta-user** 注入（§20：动态内容绝不
-    // 进 system/tools 前缀）。in-memory、不落盘——resume 时从 custom entry 重读重建。
-    // 同一清单内容只注入一次（reminder 字节确定性 → 去重）；清单更新后只把新 reminder
-    // 追加到尾部（append-only），已提交前缀逐字节不变 → prompt cache 不 churn。
-    // 双条件去重：内容与上次注入相同，且该消息仍在活序列里（pre-step 可能整体替换
-    // messages，compaction 会从盘重建活序列——此时需重新注入到新尾部）。
-    // 磁盘读门控：清单只在本进程 todo_write 成功时变化（todoRevision），未变则复用
-    // run 启动快照；避免长会话每 turn 全量解析会话 JSONL。
-    let todoItems = readTodos(spath);
-    let todoRevisionSeen = todoRevision();
-    let todoReminderKey = "";
-    const injectTodoReminder = (): void => {
-      if (todoRevision() !== todoRevisionSeen) {
-        todoItems = readTodos(spath);
-        todoRevisionSeen = todoRevision();
-      }
-      const reminder = buildTodoReminder(todoItems);
-      if (reminder === null) {
-        todoReminderKey = ""; // 清单清空：允许同内容清单日后重新注入
-        return;
-      }
-      const content = String(reminder.content);
-      if (
-        content === todoReminderKey &&
-        messages.some((m) => m.role === "user" && m.content === content)
-      ) {
-        return;
-      }
-      messages.push(reminder);
-      todoReminderKey = content;
-    };
     // 最后一次成功 turn 的用量（阈值估算的已计量前缀基；压缩后清空；全零 usage 不作基线）。
     let lastTurnUsage: Usage | undefined;
     // 压缩熔断守卫（run 级）：连续失败 / rapid-refill 双熔断，触发后本 run 停用压缩并
@@ -1314,9 +1279,6 @@ async function main(input?: string, quotes?: unknown): Promise<void> {
     messages.push(
       buildRuntimeContextMessage({ date: RUN_DATE, cwd: session.meta(spath)?.cwd ?? "" }),
     );
-    // 启动即注入当前 todo 清单（resume / compaction 后由 latest custom entry 恢复）；
-    // 本 run 内清单变化时，turn loop 在下次请求前把新 reminder 追加到尾部。
-    injectTodoReminder();
 
     // system prompt 每 run 装配一次（system-prompt/assemble waterfall → buildSystemPrompt）；
     // 跨 turn 复用同一字符串，system 前缀恒字节稳定（§20 硬不变量）。段级观测（轻量一行：
@@ -1587,10 +1549,6 @@ async function main(input?: string, quotes?: unknown): Promise<void> {
         });
       }
 
-      // todo reminder（M24）：读取会话最新清单；与上次注入不同（或活序列已被
-      // pre-step/compaction 替换）才在**尾部**追加。纯尾部追加 → 缓存前缀字节不变。
-      injectTodoReminder();
-
       const turnSpan = startSpan("agent.turn", { turn });
       let turnOk = true;
       try {
@@ -1637,8 +1595,6 @@ async function main(input?: string, quotes?: unknown): Promise<void> {
           lastTurnUsage = undefined;
           // 溢出恢复成功同样清失败计数（不参与 rapid-refill 判定）。
           recordCompactionSuccess(guard, 0);
-          // 活序列已从盘重建（旧 in-memory reminder 不在其中）→ 重新尾部注入。
-          injectTodoReminder();
           usage.discardTurn(); // 失败尝试的半截用量不计入 turn
           try {
             outcome = await streamTurnWithFallback(messages, usage, scope, turn, buildBody);

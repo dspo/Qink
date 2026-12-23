@@ -364,15 +364,13 @@ Item {
         list.positionViewAtBeginning()
     }
 
-    // ---- 验收驱动面（P3-H shots）：按类开第一张匹配卡（todo / subagent / agent）----
+    // ---- 验收驱动面（P3-H shots）：按类开第一张匹配卡（subagent / agent）----
     function openFirstCard(cardKind) {
         for (let i = 0; i < rowsModel.count; i++) {
             const r = rowsModel.get(i)
-            const matches = cardKind === "todo"
-                ? (r.kind === "tool" && r.toolKind === "todo")
-                : cardKind === "agent"
-                    ? (r.kind === "tool" && r.toolKind === "agent")
-                    : r.kind === cardKind
+            const matches = cardKind === "agent"
+                ? (r.kind === "tool" && r.toolKind === "agent")
+                : r.kind === cardKind
             if (matches) {
                 rowsModel.setProperty(i, "open", true)
                 jumpToRow(i)
@@ -922,8 +920,8 @@ Item {
                 roleValue: "tool"
 
                 // 门套（P3-H）：ToolCard 本体（展开泳道按其内部分派）+ 下方按种类的
-                // 附加泳道——todo→TodoCard（整表清单）、agent→SubagentCard（task 工具行
-                // 与子会话行配对的只读下钻）。泳道数据存行模型 metaJson（归约器落），
+                // 附加泳道——agent→SubagentCard（task 工具行与子会话行配对的只读下钻）。
+                // 泳道数据存行模型 metaJson（归约器落），
                 // delegate 无自由状态，复用池安全。ToolCard 不改（本泳道无权）。
                 Item {
                     id: toolGate
@@ -955,13 +953,10 @@ Item {
                             return {}
                         }
                     }
-                    readonly property bool todoLane: toolKind === "todo"
-                        && metaObj.todos !== undefined && metaObj.todos !== null
                     readonly property bool agentLane: toolKind === "agent"
                         && metaObj.pairSteps !== undefined && metaObj.pairSteps !== null
                     width: ListView.view ? ListView.view.width : 0
                     height: hasInfo ? toolDel.height
-                        + (todoCard.visible ? todoCard.height + 8 : 0)
                         + (agentCard.visible ? agentCard.height + 8 : 0)
                         + root.rowGap : 0
                     visible: hasInfo
@@ -999,23 +994,12 @@ Item {
                         session: root.session
                     }
 
-                    // todo 泳道：整表清单渲染（latest-wins 全量覆盖由归约器完成）
-                    TodoCard {
-                        id: todoCard
-                        x: 24
-                        y: toolDel.height + 10
-                        width: parent.width - 28
-                        visible: toolGate.todoLane
-                        itemsJson: JSON.stringify(toolGate.metaObj.todos || [])
-                    }
-
                     // agent 泳道：配对子会话的只读迷你转录（终态快照 pairSteps，随
                     // subagent_end 整表写入；进行中的实时进度看 subagent 汇总行）
                     SubagentCard {
                         id: agentCard
                         x: 24
                         y: toolDel.height + 10
-                            + (todoCard.visible ? todoCard.height + 8 : 0)
                         width: parent.width - 28
                         visible: toolGate.agentLane
                         stepsJson: JSON.stringify(toolGate.metaObj.pairSteps || [])
@@ -1249,38 +1233,6 @@ Item {
                         stepsJson: subDel.childrenJson
                         status: subDel.toolStatus
                         pairLabel: String(subDel.metaObj.pairToolCallId || "")
-                    }
-                }
-            }
-
-            // P3-H todo 快照行（readTodos 同源恢复）：resume 后由 custom entry 重建的
-            // 独立清单行，TodoCard 直渲染（整表 latest-wins，恒单行 upsert）
-            DelegateChoice {
-                roleValue: "todo"
-
-                Item {
-                    id: todoGate
-                    required property int index
-                    required property string childrenJson
-                    required property bool hit
-                    required property int hitSeq
-                    readonly property bool hitActive: hit && root.hitCursor === hitSeq
-                    width: ListView.view ? ListView.view.width : 0
-                    height: todoSnap.height + root.rowGap
-
-                    Rectangle {
-                        anchors.fill: parent
-                        anchors.bottomMargin: root.rowGap // D-103：染色不铺空隙带
-                        z: -1
-                        visible: todoGate.hitActive
-                        color: root.hitTint
-                        radius: Theme.radiusControl
-                    }
-
-                    TodoCard {
-                        id: todoSnap
-                        width: parent.width
-                        itemsJson: todoGate.childrenJson
                     }
                 }
             }

@@ -16,7 +16,7 @@
 | 交互队列 | **steering/follow-up 双队列已存在**（安全边界 drain：工具批落盘后、下次模型请求前） | agent.ts:943-954,1126 |
 | 取消 | RunScope/AbortController 每 run 一个；abort 分类守卫（01c283a；SDK 1.6+ 原生按 signal 分类后已退役，见 docs/pi-harness-decisions.md Q52） | control.ts:170-256 |
 | 持久化 | pi 格式 append-only JSONL v3；`engine:jsonl` 原语；`loadContext` resume 桥 | business/src/session.ts:5-20 |
-| 后端概念 | **subagent.ts / todo.ts 已存在**（UI 下钻卡/todo 卡有后端支撑）；workflow(dwf) 无 | business/src/ 目录 |
+| 后端概念 | **subagent.ts 已存在**（UI 下钻卡有后端支撑；todo.ts 已于 Round 27 移除）；workflow(dwf) 无 | business/src/ 目录 |
 | 审批 | **无交互式 permission 通道**（sandbox 围栏内自动放行；plugin manifest.permissions 仅插件面） | grep 无 control_request/elicitation 实现 |
 | 边界 | `script/check-thinking-boundary.sh`：thinking 无 Qt/Steer 依赖；Steer 仅经 `harness/` 公开头 | 提交 9a47f84 |
 | 交付态 | 双态构建：开发 .js / 交付 .qbc（§8.2）；LLM wire 下沉 C++（§15.7） | architecture.md |

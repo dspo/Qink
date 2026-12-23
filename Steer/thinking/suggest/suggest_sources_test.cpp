@@ -49,7 +49,7 @@ int main(int argc, char *argv[]) {
 
     // ---- 命令表与命令补全 ----
     const QVariantList table = src.commands();
-    check(table.size() == 10, "commands table has 10 entries");
+    check(table.size() == 9, "commands table has 9 entries");
     check(table.value(0).toMap().value(QStringLiteral("local")).toBool() &&
               !table.value(5).toMap().value(QStringLiteral("label")).toString().isEmpty(),
           "commands table local flags and labels");
@@ -76,7 +76,7 @@ int main(int argc, char *argv[]) {
 
     // 同分 tie-break 保序：空 query 全部命中 score 0 + 长度修正? 空 query score 0
     const QVariantList allCommands = src.commandItems(QString());
-    check(allCommands.size() == 10, "empty query matches all commands");
+    check(allCommands.size() == 9, "empty query matches all commands");
     check(labelsOf(allCommands).first() == QLatin1String("model"),
           "empty query preserves table order tie-break");
 

@@ -308,7 +308,7 @@ HoverHandler + 内建 Controls（Button/ToolButton/MenuItem/ItemDelegate/TextAre
 | 各 TextArea/TextField 输入面 | QuoteChip/QuoteComposer/FindBar/QueuePanel/RowActions | 聚焦描边反馈，非按钮面 |
 | EditorInput 编辑包装 | editor/EditorInput.qml | caret 即焦点指示，非按钮面 |
 | MarkdownBlocks 拖选面 | MarkdownBlocks.qml | IBeamCursor 文本拖选（选区语义），非按钮面 |
-| SubagentCard/TodoCard/UserBubble/PerfMeter/ThinkingSheet/ThinkingPort | thinking/*.qml | 无独立可点件（展示/组合/复用 ActionButton） |
+| SubagentCard/UserBubble/PerfMeter/ThinkingSheet/ThinkingPort | thinking/*.qml | 无独立可点件（展示/组合/复用 ActionButton） |
 | math/** mermaid/** 渲染件 + MathGrabTest/MathShots/MermaidShots/SuggestBench | thinking/math、mermaid、suggest | 数学/图表渲染与验收台架，非生产交互面 |
 
 ### 7.3 hover 揭示布局契约自查（issue_6）

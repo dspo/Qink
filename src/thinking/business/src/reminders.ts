@@ -6,22 +6,22 @@
 // **非阻塞提醒流**：把「预算将尽 / 重复调用」作为尾部 meta-user 消息注回对话，让模型
 // 自行收敛；doom 守卫随之从断路改提醒（./control.js），maxTurns 缺省归零（agent 装配处）。
 //
-// 架构（对照 agent.ts 内联的 injectTodoReminder 先例——它工作正常但不效仿其方向）：
+// 架构（不效仿 agent loop 内联注入的方向）：
 // 本模块自带状态（预算触发线、doom streak、每轮警告计数），经钩子总线挂接，agent loop
 // 不因本模块增加任何内联注入点：
 //   - HOOK_TURN_END（emit，观测）：每 turn 结束观测工具批（doom streak）与上下文估算
 //     （预算阈值线），产出「待注入提醒」；
 //   - HOOK_PRE_STEP（waterfall，注入）：下一次模型请求前把待注入提醒追加到消息尾部。
 //
-// 注入形态：`<harness type="budget|doom">…</harness>` 单条 user 消息（type 对齐事件名；
-// todo reminder 既有通道不动）。字节确定（同输入恒同字节）、append-only（只追加尾部）、
+// 注入形态：`<harness type="budget|doom">…</harness>` 单条 user 消息（type 对齐事件名）。
+// 字节确定（同输入恒同字节）、append-only（只追加尾部）、
 // **绝不进 system/tools 前缀**（§20 缓存不变量：已提交前缀逐字节不变）。
 //
 // 持久化：注入即走 appendCustomMessage（customType harness_reminder，与 tool_delta
 // 同构）——resume / compaction 重建活序列后仍在 wire 历史里。compaction 后如需在
 // 新尾部重新提醒：预算状态机因重建检测 re-arm（触发线清空 → 剩余量重算后自然重触发，
-// 数字更新故非重复字节）；再加「同字节内容已在活序列则跳过」的第二重去重（todo
-// reminder「双条件去重」的保留侧），resume 回放 / compaction 保留段都不会重复注入。
+// 数字更新故非重复字节）；再加「同字节内容已在活序列则跳过」的第二重去重，
+// resume 回放 / compaction 保留段都不会重复注入。
 //
 // 事件协议：`doom_loop` 事件名保留、语义从「断路」变为 **warning**——在 streak 达到
 // DOOM_WARN_THRESHOLD 的情节恰发一次，载荷 { signature, streak, tool }（tool 为新增）。
@@ -35,7 +35,6 @@ import type { ChatMessage } from "./session.js";
 import { estimateContextTokens, isUsableContextUsage } from "./compaction.js";
 import { DOOM_WARN_THRESHOLD, DoomLoopGuard } from "./control.js";
 import { HARNESS_TAG, RUNTIME_CONTEXT_TAG } from "./prompt.js";
-import { TODO_REMINDER_TAG } from "./todo.js";
 
 // ---- 常量（跨模块/测试共用，避免字面量漂移）----
 
@@ -160,10 +159,9 @@ export function reminderStatus(): ReminderStatus {
 // ---- 真实用户输入识别 ----
 
 // meta-user 消息前缀（字符串内容的 user 消息里，这些是 harness 自注入的 meta 内容，
-// 不是真实用户输入）：todo reminder（M24）/ 运行时上下文（M14-b）/ 本模块提醒。
+// 不是真实用户输入）：运行时上下文（M14-b）/ 本模块提醒。
 // 工具结果批与 tool_delta 是块数组内容，已被 typeof content === "string" 过滤。
 const META_USER_PREFIXES: readonly string[] = [
-  "<" + TODO_REMINDER_TAG + ">",
   "<" + RUNTIME_CONTEXT_TAG + ">",
   '<' + HARNESS_TAG + ' type=',
 ];

@@ -1,6 +1,6 @@
 # Harness Runtime Engine 架构与技术方案
 
-> 状态：**M1–M24 全部交付并验收**（C++20/23 harness + QuickJS TS 业务；ctest **51/51**，ASan/UBSan/TSan 绿）；架构见下文，里程碑见 §19，**前缀缓存硬不变量见 §20**（全程未破坏，cache_stability/warming/prompt/subagent 回归守门）。M16 四项（cache warming / 子代理委派 / 多模态 / durable 任务图）全部交付；多模态像素 resize 延后（host-provided，无新原生依赖）。
+> 状态：**M1–M23 全部交付并验收；M24（todo 工具）已于 Round 27 移除**（C++20/23 harness + QuickJS TS 业务；ctest **69/69**（monorepo 根构建 thinking 块），ASan/UBSan/TSan 绿）；架构见下文，里程碑见 §19，**前缀缓存硬不变量见 §20**（全程未破坏，cache_stability/warming/prompt/subagent 回归守门）。M16 四项（cache warming / 子代理委派 / 多模态 / durable 任务图）全部交付；多模态像素 resize 延后（host-provided，无新原生依赖）。
 > 日期：2026-12-02
 > 本文已收敛全部讨论，为**唯一设计文档**（演进归纳见附录 B，参考项目见附录 A）。
 >
@@ -1466,11 +1466,11 @@ harness list                                      # 会话列表
 | **M21** ✅ | 结构化输出（A3） | 业务+provider | ToolDef.outputSchema + structuredContent（不进模型上下文）；constrained sampling（response_format/json_schema） | response_format 请求参数，配置稳定即缓存稳定 |
 | **M22** ✅ | 子代理变体（A4 宿主无关） | 业务 | history-seeded（继承父前缀共享缓存）/ background（task id + 完成通知经 M13 队列）/ messaging；worktree/跨进程随 B2 延后 | 子独立上下文；history-seeded 共享父前缀 |
 | **M23** ✅ | MCP 深度（A5 宿主无关） | 业务 | resources（list/read）+ sampling（桥 engine:llm）；prompts/elicitation/OAuth 随 B2 延后 | MCP 工具走 M14-b append-only delta |
-| **M24** ✅ | todo 模型工具 + reminder（A7） | 业务 | todo_write 会话级清单（整表替换，落 entry，跨 resume）；reminder 尾部 meta-user 注入 | reminder 尾部注入，不进前缀头部 |
+| **M24** ❌ 已移除 | todo 模型工具 + reminder（A7） | 业务 | Round 27 移除：专用工具路线（`todo_write` 整表替换落 entry + 尾部 reminder）整体下线，todo 改走会话虚拟路径（`--THINKING-TODO--` 句柄 → `<状态根>/todos/<sessionId>.json`，经 read/write/edit 操作），另行交付 | — |
 
 **流式参数预览（M20 增补）**：`stream-json.ts` 的 `previewToolArgs(partial)` 与 `ToolCallAccumulator.preview(contentIndex)` 对**仍在累积**的参数串做最佳努力解析（复用 `repairPartialJson`，不可解析 → undefined；每次调用 O(len)，调用方按需/节流调用）。**纯能力，不参与执行决策**——执行只认收束后的 `parseToolArgs`；完整合法 JSON 上预览与收束解析一致。依赖评估：不引入外部 partial-json 依赖（本仓 `repairPartialJson` 已覆盖同类容错语义，且执行路径必须与它同一套判定）。**暂无 agent 事件接线**：宿主事件队列（`ThinkingChannel.h` 的 `FrameBuffer`）只合帧 text/thinking delta，其它事件逐条透传且背压时优先丢 delta——无消费方时逐 delta 发全量预览快照只付费无收益；待有消费者时再按「节流 + 按 contentIndex last-wins 合帧 + UI 归约」接线。
 
-**顺序/依赖**：M17 seam 基础先行（M18/M19/M22 建于 seam）；M20/M21/M23/M24 业务独立项可穿插。M17 引擎层与业务项不同层可并行。
+**顺序/依赖**：M17 seam 基础先行（M18/M19/M22 建于 seam）；M20/M21/M23 业务独立项可穿插。M17 引擎层与业务项不同层可并行。
 **不做/延后**：A6 权限分级（保持两态）、世代迁移、request-series/freeze、可组合插件（维持现状）；B2 宿主耦合族待 Steer。
 
 ---
@@ -1597,7 +1597,8 @@ retryable；`context_length_exceeded` 即使 HTTP 400 也是 overflow 走 compac
 - **Round 22**：M8 完整交付（OTel 可观测 + Sandbox 访问 + 加固 + sanitizer）。**M1–M8 全部完成**。
 - **Round 23**：Pi harness 核心差距梳理（机制底座局部领先；策略内核差距：loop 韧性/上下文管理/会话保真/生态）；拆解 M9–M16（缓存地基先行）；前缀缓存硬不变量（§20）；Clean-Room 隔离墙（主 agent 设计侧见过源码不实现，subagent 实现侧未见源码原创编码）。
 - **Round 24**：**M9–M16 全部交付**（Clean-Room 委托：主 agent 产原创规格 brief，clean subagent 实现，照单验收 squash 进 main）。M9 缓存地基+usage（3a59b4d/d6e2114）、M10 会话保真（70c2764）、M11 韧性（5ecad1e）、M12 上下文管理（8259bf3）、M13 控制流（9b82658/dd69ba6）、M14 上下文卫生（11a3e56/de8d290）、M15 生态（dbe0dcc/2b46080/a0529b1）、M16 stretch（0efab9a/127c62b/cd71d46/18789d3）。ctest **38/38** + ASan/UBSan/TSan 绿；前缀缓存不变量全程未破坏（cache_stability/warming/prompt/subagent 回归守门）。M16 四项全交付：cache warming（0efab9a）/子代理委派（127c62b）/多模态（cd71d46）/durable 任务图（18789d3）；多模态像素 resize 延后（host-provided，无新原生依赖）。
-- **Round 26（本轮）**：**M17–M24 全部交付**（负责人定调：激进·面向未来·架构优先，不因 coding 成本决策；A6 权限保持 Full/Sandbox，可组合插件维持现状，世代迁移/request-series 不做，B2 宿主耦合族延后 Steer）。M17 seam 三元组+ExecutionWorld 收敛（bba69f3）/M18 tokenMeter+pruner（a0a17d5）/M19 spill（d13bd1d）/M20 JSON 修复（d77792c）/M21 结构化输出（a2a2b1e）/M22 子代理变体（6ecbcca）/M23 MCP 深度（fcdb722）/M24 todo（c07c778）。ctest **51/51**；前缀缓存不变量全程未破坏。
+- **Round 26**：**M17–M24 全部交付**（负责人定调：激进·面向未来·架构优先，不因 coding 成本决策；A6 权限保持 Full/Sandbox，可组合插件维持现状，世代迁移/request-series 不做，B2 宿主耦合族延后 Steer）。M17 seam 三元组+ExecutionWorld 收敛（bba69f3）/M18 tokenMeter+pruner（a0a17d5）/M19 spill（d13bd1d）/M20 JSON 修复（d77792c）/M21 结构化输出（a2a2b1e）/M22 子代理变体（6ecbcca）/M23 MCP 深度（fcdb722）/M24 todo（c07c778）。ctest **51/51**；前缀缓存不变量全程未破坏。
+- **Round 27**：**M24 移除**——todo 专用工具路线（`todo_write` + custom entry 持久化 + 尾部 reminder）整体下线：harness 侧删 `todo.ts`/`tools/todo.ts` 与两套自测、`agent.ts` 的 reminder 注入点、`reminders.ts` 的 `<todo-list>` meta 前缀、`prompt.ts` 的工具摘要；Steer 侧同步删 `TodoCard` 与转录归约器的 todo 泳道/快照行。决策：todo 不再作为专用工具，改走**会话虚拟路径**——`--THINKING-TODO--` 句柄映射真实文件 `<状态根>/todos/<sessionId>.json`，经 read/write/edit 操作；harness 仅对句柄写入做 schema 校验，真实路径刻意不校验（逃生口：允许、不提倡、不告知），另行交付。ctest **69/69**（monorepo 根构建 thinking 块；main 71 → 69）。
 
 ## 附录 C：pi agent 业务层解剖参照（clean-room）
 

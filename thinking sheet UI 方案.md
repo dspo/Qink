@@ -28,7 +28,7 @@
 | queue/steer 面板 | ✅ 后端双队列已存在（接线篇 §0） | P3 | agent.ts:943-954 |
 | 审批卡 | ✅ 门禁接线篇 P3a；期间「sandbox 自动放行」徽标 | P3 | 接线篇 §3.3 |
 | edit/retry/fork/rewind | ✅ UI 就绪、门禁 control 通道扩展 | P3 | 接线篇 §3.2 |
-| subagent 下钻/todo 卡 | ✅ 后端概念已存在（subagent.ts/todo.ts） | P3 | 接线篇 §0 |
+| subagent 下钻 | ✅ 后端概念已存在（subagent.ts；todo.ts 已于 Round 27 移除） | P3 | 接线篇 §0 |
 | 图片附件/缩略图/灯箱 | ✅ Image + 灯箱 overlay | P2 | 设计 |
 | 文件链接跳转 | ✅ 跨 sheet 导航到 codespace（**scope 声明**：本 sheet body 0 WebEngine；codespace 为既有独立 sheet kind，不在本方案渲染面内） | P2 | 范围决策 |
 | workflow(dwf) 卡/分享只读转录 | 显式非目标（后端无 dwf；分享属产品面另案） | — | 接线篇 §0 |
@@ -48,7 +48,7 @@ ThinkingSheet.qml (kind=thinking, hosting=qml; SheetHandle/终止契约见接线
 │   │       ├─ MermaidBlock.qml（自研）/ MermaidServiceImage（混合路径缓存 SVG）
 │   │       ├─ DiffBlock.qml / AnsiGrid.qml(ghostty-vt) / QuoteBlock / TableBlock
 │   ├─ ToolCard.qml        摘要行 + 展开泳道 + 审批卡槽（P3）
-│   ├─ SubagentCard.qml / TodoCard.qml（P3）
+│   ├─ SubagentCard.qml（P3）
 │   └─ NoteRow.qml         compaction/retry/错误横幅
 ├─ TurnGroup 折叠头（「已工作 {duration}」）+ TurnNavigator
 ├─ SelectionController.qml + SelectionMenu.qml + QuoteComposer.qml（chips+批注）
@@ -107,7 +107,7 @@ ThinkingSheet.qml (kind=thinking, hosting=qml; SheetHandle/终止契约见接线
 - **注释**（实验全矩阵已验证）：注释模式 md 块切只读 TextEdit（Qt 6.12 Text 无 select/selectedText/positionAt——实测纠正）；SelectionController 协调跨 delegate `select()`；菜单锚点 positionToRectangle 并集；chip 固化 `{text, comment, source{rowId, blockId, start, end}, anchors?}`；发送 payload `{message, quotes[]}` 随 `user_message` 注入（接线篇 §3.2）；user 行 recap chips。残差修正：稳定块 ID（§2）、表格字符清洗、注释模式 lineHeight 缺失观感（document defaultStyleSheet 行距补偿 P2）、链接点击与选区 MouseArea 冲突（模式内链接长按/修饰键打开）。
 - **滚动权**：48px epsilon；仅 wheel/touch/keyboard 真实输入夺权；程序化贴底/测高补偿不夺权；回到底部圆钮；前插保阅读位（loadOlder 回放分页）。
 - **轮折叠/导航/查找**：turnId 标签分组（row 上标签非容器）；「已工作 {duration}」折叠头；TurnNavigator 侧轨；FindBar 模型侧索引 + 高亮 role + 虚拟定位跳转。
-- **工具卡**：单行摘要（种类 glyph + 状态色+文本双 cue）默认收起；开合记忆按 toolCallId；展开泳道按种类（execute→AnsiGrid、edit→DiffBlock、read/write→路径+输出、search→命中列表、todo→TodoCard、agent→SubagentCard 下钻只读迷你转录）。
+- **工具卡**：单行摘要（种类 glyph + 状态色+文本双 cue）默认收起；开合记忆按 toolCallId；展开泳道按种类（execute→AnsiGrid、edit→DiffBlock、read/write→路径+输出、search→命中列表、agent→SubagentCard 下钻只读迷你转录）。
 - **queue/steer**：运行态发送入 follow-up/steering chips（后端双队列语义：安全边界 drain）；queue 面板可编辑/删除待发消息。
 - **审批卡（P3）**：control_request → 卡（工具名/输入摘要/允许/拒绝/始终允许本会话）→ approve 命令；期间自动放行徽标明示。
 - **edit/retry/fork/rewind（P3）**：UI 就绪（用户行铅笔/重试/分叉菜单），门禁接线篇 control 扩展；rewind 文件走 codespace git 能力（跨 sheet）。
@@ -160,7 +160,7 @@ pi-app 实测行为基线（CM6 @codemirror/autocomplete）：
 
 - **P1（MVP）**：sheet kind + 行模型 + 流式增量四件套 + 滚动权 + md/表格原生 + 工具摘要卡 + thinking 折叠 + user 气泡 + composer 基础 + 复制 + Theme 双套。验收：跑通接线篇 headless 一轮真实对话的完整转录；profiler 达标；qmllint 0；目视清单（巡览/流式/压测/超长/浅色）。
 - **P2（视觉与语法对等）**：tree-sitter 卡 + diff + AnsiGrid + 数学块/行内/copy/按需（grab 修复）+ mermaid 自研 + 混合服务（居中修复）+ 注释全链路 + 轮折叠/导航/查找 + 灯箱 + 表格 delegate + **Composer suggest widget（/ @）**。验收：参考实现同屏对照目视（截图 diff 清单）；语法矩阵逐格截图；SPDX 门禁全绿。
-- **P3（后端门禁交互）**：queue/steer 面板、审批卡、edit/retry/fork/rewind、subagent 下钻/todo 卡。验收：接线篇 P3a 通道端到端；每交互自动化用例 + 目视。
+- **P3（后端门禁交互）**：queue/steer 面板、审批卡、edit/retry/fork/rewind、subagent 下钻。验收：接线篇 P3a 通道端到端；每交互自动化用例 + 目视。
 - 目视验收命令（实验台即原型）：`cd /Users/chenzhongrun/projects/dspo/Steer.app.worktrees/pr_qml_ui_lab/lab && QT_QUICK_CONTROLS_STYLE=Basic /opt/homebrew/opt/qt/bin/qml Main.qml`；注释专页 `annotate/AnnotateLab.qml`；数学 `math/TestMath.qml`；mermaid `mermaid/TestMermaid.qml` 与 `mermaid-upstream/FlatCompare.qml`；高亮 `ts-hl/build/ts_hl_lab`。
 
 ## 9. 残差与开放决策

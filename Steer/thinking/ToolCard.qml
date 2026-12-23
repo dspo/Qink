@@ -43,7 +43,6 @@ Rectangle {
         : toolKind === "edit" ? "file-diff"
         : toolKind === "write" ? "file-pen"
         : toolKind === "search" ? "search"
-        : toolKind === "todo" ? "list-checks"
         : toolKind === "agent" ? "bot"
         : "wrench"
     readonly property string summaryText: text !== "" ? text

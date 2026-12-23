@@ -12,7 +12,7 @@ class QJSEngine;
 //
 // reduce(model, ev)：实时事件与回放快照同走此单出口，行模型为 C++
 // TranscriptRowModel；覆盖轮头/用户/引用/assistant 流式合帧/工具/审批/
-// 子代理下钻/workflow/note/todo 快照恢复等 Pi 事件词汇。
+// 子代理下钻/workflow/note 等 Pi 事件词汇。
 class TranscriptStore : public QObject {
     Q_OBJECT
     QML_ELEMENT

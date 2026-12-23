@@ -291,7 +291,6 @@ void openTurn(TranscriptRowModel &model, const QVariantMap &ev, const QString &l
 
 QString toolKindOf(const QString &name) {
     const QString n = name.toLower();
-    if (n.startsWith(QStringLiteral("todo_"))) return QStringLiteral("todo");
     if (n.startsWith(QStringLiteral("task"))) return QStringLiteral("agent");
     if (n.contains(QStringLiteral("bash")) || n.contains(QStringLiteral("execute")) ||
         n.contains(QStringLiteral("shell")))
@@ -326,11 +325,6 @@ QString toolPreview(const QString &name, const QVariant &argsValue) {
         if (!path.isEmpty()) return path;
         QString pattern = truthyString(args.value(QStringLiteral("pattern")));
         if (!pattern.isEmpty()) return pattern;
-        const QVariant todos = args.value(QStringLiteral("todos"));
-        if (todos.typeId() == QMetaType::QVariantList) {
-            return name + QStringLiteral(" · ") + QString::number(todos.toList().size()) +
-                   QStringLiteral(" 项待办");
-        }
         const QString prompt = truthyString(args.value(QStringLiteral("prompt")));
         if (!prompt.isEmpty()) return firstLineText(prompt);
         const QString description = truthyString(args.value(QStringLiteral("description")));
@@ -399,16 +393,6 @@ QString contentText(const QVariant &content) {
             texts.append(truthyString(map.value(QStringLiteral("text"))));
     }
     return texts.join(QLatin1Char('\n'));
-}
-
-int todoRowIndex(const TranscriptRowModel &model) {
-    for (int i = model.count() - 1; i >= 0; --i) {
-        const QVariantMap r = model.rowAt(i);
-        if (r.value(QStringLiteral("kind")).toString() == QLatin1String("todo") &&
-            r.value(QStringLiteral("rowId")).toString() == QLatin1String("todo:latest"))
-            return i;
-    }
-    return -1;
 }
 
 int loginRowIndex(const TranscriptRowModel &model) {
@@ -664,32 +648,8 @@ void reduceEvent(TranscriptRowModel &model, const QVariantMap &ev) {
             model.setRowValue(idx, QStringLiteral("diffText"),
                               ev.value(QStringLiteral("diffText")));
         const QVariant metaValue = ev.value(QStringLiteral("meta"));
-        const QVariantMap metaMap =
-            metaValue.typeId() == QMetaType::QVariantMap ? metaValue.toMap() : QVariantMap{};
-        QVariantMap details;
-        bool hasDetails = false;
-        if (truthy(resultMap.value(QStringLiteral("details"))) &&
-            resultMap.value(QStringLiteral("details")).typeId() == QMetaType::QVariantMap) {
-            details = resultMap.value(QStringLiteral("details")).toMap();
-            hasDetails = true;
-        } else if (truthy(metaMap.value(QStringLiteral("todos")))) {
-            details = metaMap;
-            hasDetails = true;
-        }
-        QVariantList todos;
-        bool hasTodos = false;
-        if (hasDetails) {
-            const QVariant todosValue = details.value(QStringLiteral("todos"));
-            if (todosValue.typeId() == QMetaType::QVariantList) {
-                todos = todosValue.toList();
-                hasTodos = true;
-            }
-        }
-        if (truthy(metaValue) && !hasTodos)
+        if (truthy(metaValue))
             model.setRowValue(idx, QStringLiteral("metaJson"), compactJson(metaValue));
-        if (hasTodos)
-            model.setRowValue(idx, QStringLiteral("metaJson"),
-                              compactJson(QVariantMap{{QStringLiteral("todos"), todos}}));
         return;
     }
     if (type == QLatin1String("control_request")) {
@@ -934,28 +894,6 @@ void reduceEvent(TranscriptRowModel &model, const QVariantMap &ev) {
             patch.insert(QStringLiteral("rowId"), QStringLiteral("login"));
             patch.insert(QStringLiteral("turnId"), QString());
             model.append(makeRow(QStringLiteral("login"), patch));
-        }
-        return;
-    }
-    if (type == QLatin1String("custom")) {
-        if (ev.value(QStringLiteral("customType")).toString() != QLatin1String("todo")) return;
-        QVariantList items;
-        const QVariant dataValue = ev.value(QStringLiteral("data"));
-        if (dataValue.typeId() == QMetaType::QVariantMap) {
-            const QVariant itemsValue = dataValue.toMap().value(QStringLiteral("items"));
-            if (itemsValue.typeId() == QMetaType::QVariantList) items = itemsValue.toList();
-        }
-        const QString payload = compactJson(items);
-        const int tIdx = todoRowIndex(model);
-        if (tIdx >= 0) {
-            model.setRowValue(tIdx, QStringLiteral("childrenJson"), payload);
-        } else {
-            model.append(
-                makeRow(QStringLiteral("todo"),
-                        QVariantMap{{QStringLiteral("rowId"), QStringLiteral("todo:latest")},
-                                    {QStringLiteral("text"), QString()},
-                                    {QStringLiteral("childrenJson"), payload},
-                                    {QStringLiteral("turnId"), lastTurnId(model)}}));
         }
         return;
     }

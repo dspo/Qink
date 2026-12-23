@@ -261,27 +261,22 @@ int main(int argc, char *argv[]) {
                       QLatin1String("log"),
               "tool start/update accumulates output");
         feed(store, model,
-             QVariantMap{
-                 {QStringLiteral("type"), QStringLiteral("tool_execution_end")},
-                 {QStringLiteral("toolCallId"), QStringLiteral("t1")},
-                 {QStringLiteral("status"), QStringLiteral("failed")},
-                 {QStringLiteral("output"), QStringLiteral("done")},
-                 {QStringLiteral("diffText"), QStringLiteral("d")},
-                 {QStringLiteral("meta"),
-                  QVariantMap{{QStringLiteral("todos"),
-                               QVariantList{QVariantMap{
-                                   {QStringLiteral("content"), QStringLiteral("a")},
-                                   {QStringLiteral("status"), QStringLiteral("pending")}}}}}}});
-        const QJsonDocument todoMeta =
+             QVariantMap{{QStringLiteral("type"), QStringLiteral("tool_execution_end")},
+                         {QStringLiteral("toolCallId"), QStringLiteral("t1")},
+                         {QStringLiteral("status"), QStringLiteral("failed")},
+                         {QStringLiteral("output"), QStringLiteral("done")},
+                         {QStringLiteral("diffText"), QStringLiteral("d")},
+                         {QStringLiteral("meta"), QVariantMap{{QStringLiteral("exitCode"), 0}}}});
+        const QJsonDocument toolMeta =
             parseDoc(model.get(toolRow).value(QStringLiteral("metaJson")).toString());
         check(model.get(toolRow).value(QStringLiteral("toolStatus")).toString() ==
                       QLatin1String("failed") &&
                   !model.get(toolRow).value(QStringLiteral("streaming")).toBool() &&
                   model.get(toolRow).value(QStringLiteral("output")).toString() ==
                       QStringLiteral("done") &&
-                  todoMeta.isObject() &&
-                  todoMeta.object().value(QStringLiteral("todos")).toArray().size() == 1,
-              "tool_execution_end settles status/meta todos");
+                  toolMeta.isObject() &&
+                  toolMeta.object().value(QStringLiteral("exitCode")).toInt() == 0,
+              "tool_execution_end settles status and stores meta");
 
         // 真实业务事件形状（agent.ts）：toolName / args / result.{output,details}
         feed(store, model,
@@ -310,42 +305,6 @@ int main(int argc, char *argv[]) {
                   model.get(realBash).value(QStringLiteral("toolStatus")).toString() ==
                       QStringLiteral("completed"),
               "real tool events map toolName/args/result");
-
-        QVariantMap todoArgs;
-        todoArgs.insert(
-            QStringLiteral("todos"),
-            QVariantList{QVariantMap{{QStringLiteral("content"), QStringLiteral("任务")},
-                                     {QStringLiteral("status"), QStringLiteral("pending")}}});
-        feed(store, model,
-             QVariantMap{{QStringLiteral("type"), QStringLiteral("tool_execution_start")},
-                         {QStringLiteral("toolCallId"), QStringLiteral("real-todo")},
-                         {QStringLiteral("toolName"), QStringLiteral("todo_write")},
-                         {QStringLiteral("args"), todoArgs}});
-        const int realTodo = lastRow(model);
-        QVariantMap todoDetails;
-        todoDetails.insert(
-            QStringLiteral("todos"),
-            QVariantList{QVariantMap{{QStringLiteral("content"), QStringLiteral("任务")},
-                                     {QStringLiteral("status"), QStringLiteral("pending")}}});
-        QVariantMap todoResult;
-        todoResult.insert(QStringLiteral("output"), QStringLiteral("updated todo list (1 items)"));
-        todoResult.insert(QStringLiteral("details"), todoDetails);
-        feed(store, model,
-             QVariantMap{{QStringLiteral("type"), QStringLiteral("tool_execution_end")},
-                         {QStringLiteral("toolCallId"), QStringLiteral("real-todo")},
-                         {QStringLiteral("toolName"), QStringLiteral("todo_write")},
-                         {QStringLiteral("result"), todoResult},
-                         {QStringLiteral("isError"), false}});
-        const QJsonDocument realTodoMeta =
-            parseDoc(model.get(realTodo).value(QStringLiteral("metaJson")).toString());
-        check(model.get(realTodo).value(QStringLiteral("toolKind")).toString() ==
-                      QStringLiteral("todo") &&
-                  model.get(realTodo)
-                      .value(QStringLiteral("text"))
-                      .toString()
-                      .contains(QStringLiteral("1 项待办")) &&
-                  realTodoMeta.object().value(QStringLiteral("todos")).toArray().size() == 1,
-              "real todo_write carries preview and details.todos");
 
         feed(store, model,
              QVariantMap{{QStringLiteral("type"), QStringLiteral("control_request")},
@@ -404,7 +363,7 @@ int main(int argc, char *argv[]) {
               "aborted closes turn and emits warn note");
     }
 
-    // ---- 子代理配对 / workflow / todo 快照恢复 / 未闭合轮认领 ----
+    // ---- 子代理配对 / workflow / 未闭合轮认领 ----
     {
         TranscriptRowModel model;
         feed(store, model,
@@ -471,27 +430,6 @@ int main(int argc, char *argv[]) {
                 parseDoc(model.get(lastRow(model)).value(QStringLiteral("childrenJson")).toString())
                     .isArray(),
             "workflow stores nodes JSON");
-
-        feed(store, model,
-             QVariantMap{
-                 {QStringLiteral("type"), QStringLiteral("custom")},
-                 {QStringLiteral("customType"), QStringLiteral("todo")},
-                 {QStringLiteral("data"),
-                  QVariantMap{{QStringLiteral("items"),
-                               QVariantList{QVariantMap{
-                                   {QStringLiteral("content"), QStringLiteral("任务")},
-                                   {QStringLiteral("status"), QStringLiteral("pending")}}}}}}});
-        const int todoIdx = lastRow(model);
-        feed(store, model,
-             QVariantMap{{QStringLiteral("type"), QStringLiteral("custom")},
-                         {QStringLiteral("customType"), QStringLiteral("todo")},
-                         {QStringLiteral("data"), QStringLiteral("bad")}});
-        check(rowKind(model, todoIdx) == QLatin1String("todo") &&
-                  model.get(todoIdx).value(QStringLiteral("rowId")).toString() ==
-                      QLatin1String("todo:latest") &&
-                  model.get(todoIdx).value(QStringLiteral("childrenJson")).toString() ==
-                      QStringLiteral("[]"),
-              "custom todo upserts single row and bad data falls back []");
 
         // 隐式开轮 + 待定头被显式 turn_start 认领
         TranscriptRowModel claimModel;

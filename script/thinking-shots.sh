@@ -71,7 +71,7 @@ run stress stress.png false false false
 run long long.png false false false
 run stream stream.png false true false
 
-# ---- P3-H 泳道（queue/steer 面板 + subagent 下钻 + todo 卡）：build/shots/queue/ ----
+# ---- P3-H 泳道（queue/steer 面板 + subagent 下钻）：build/shots/queue/ ----
 # runext：带附加 config 的场景（queue 种子 / open 按类开卡）
 QUEUE_DIR="$ROOT/build/shots/queue"
 mkdir -p "$QUEUE_DIR"
@@ -95,12 +95,8 @@ runext() {
 }
 # 暂存面板（注入两条暂存：已暂停徽标 + 双泳道分隔线 + 批注摘要）
 runext wave3h "$QUEUE_DIR/queue-paused.png" \
-    ',"queue":["先跑 lint 与 qmllint 再继续","补充 todo 快照恢复用例"]'
+    ',"queue":["先跑 lint 与 qmllint 再继续","补充 subagent 下钻用例"]'
 # subagent 下钻（task 工具行 agent 泳道 + 子会话行展开）
 runext wave3h "$QUEUE_DIR/subagent-drill.png" ',"open":["agent","subagent"]'
-# todo 卡三态（todo_write 工具行展开 TodoCard：completed / in_progress / pending）
-runext wave3h "$QUEUE_DIR/todo-states.png" ',"open":["todo"]'
-# todo 快照恢复（resume 后 custom entry 回放 → 独立 todo 行）
-runext snapshot-todo-restore "$QUEUE_DIR/todo-restore.png" ''
 
 ls -la "$SHOTS_DIR" "$QUEUE_DIR"

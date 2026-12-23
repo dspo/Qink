@@ -103,7 +103,7 @@ runbench fixc-find-stress.png ',"query":"边界条件"'
 # ③ FindBar 计数态（多命中计数撑宽不溢宿主）
 runbench fixc-findbar-count.png ',"query":"轮"'
 # ④ queue 芯片收折 +N / bottomInset（tour + 6 条长消息）
-runqueue fixc-queue-chips.png ',"queue":["先跑 lint 与 qmllint 再继续，顺带核对 qmldir 单例声明","补充 todo 快照恢复用例并回放验证","把 FindBar 防抖抽成可复用计时器","核对 diff 行号漂移修复的解析分支","生成交叉编译产物清单","准备发版说明草稿"]'
+runqueue fixc-queue-chips.png ',"queue":["先跑 lint 与 qmllint 再继续，顺带核对 qmldir 单例声明","补充 subagent 下钻用例并回放验证","把 FindBar 防抖抽成可复用计时器","核对 diff 行号漂移修复的解析分支","生成交叉编译产物清单","准备发版说明草稿"]'
 
 # ⑤ Composer busy 极档容纳（integrate_shots 既有通路，帧落 fixc/）
 runshot() {

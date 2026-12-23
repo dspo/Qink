@@ -229,10 +229,10 @@ void ThinkingPort::open(const QString &sessionId, const QString &workspaceRoot) 
                            {QStringLiteral("window"), 200000},
                            {QStringLiteral("model"), QStringLiteral("glm-5.2")}});
     m_scenario = QStringLiteral("tour");
-    // P3-H：wave3h / todo-restore 为验收新场景（mock 时间线细节，契约 API 不变）
-    static const QStringList kNames = {QStringLiteral("tour"),   QStringLiteral("stream"),
+    // P3-H：wave3h 为验收新场景（mock 时间线细节，契约 API 不变）
+    static const QStringList kNames = {QStringLiteral("tour"), QStringLiteral("stream"),
                                        QStringLiteral("stress"), QStringLiteral("long"),
-                                       QStringLiteral("wave3h"), QStringLiteral("todo-restore")};
+                                       QStringLiteral("wave3h")};
     for (const QString &name : kNames) {
         if (m_session.contains(name)) {
             m_scenario = name;

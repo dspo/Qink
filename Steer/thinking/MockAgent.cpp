@@ -407,40 +407,13 @@ void appendWave3h(TimelineBuilder &b) {
     b.push(QVariantMap{{QStringLiteral("type"), QStringLiteral("user")},
                        {QStringLiteral("id"), QStringLiteral("u1")},
                        {QStringLiteral("text"),
-                        QStringLiteral("调研高度缓存方案，把计划列成清单，并派子代理核对引用点")}},
+                        QStringLiteral("调研高度缓存方案，并派子代理核对引用点")}},
            0.0);
     b.push(QVariantMap{{QStringLiteral("type"), QStringLiteral("message_start")},
                        {QStringLiteral("id"), QStringLiteral("a1")}},
            200.0);
-    b.drip(QStringLiteral("先建清单，再派子代理核对 `heightCache` 的引用点，最后汇总结论。\n\n"), 6,
-           20.0);
+    b.drip(QStringLiteral("先派子代理核对 `heightCache` 的引用点，最后汇总结论。\n\n"), 6, 20.0);
     b.push(QVariantMap{{QStringLiteral("type"), QStringLiteral("message_end")}}, 100.0);
-    b.push(toolStart(QStringLiteral("tw1"), QStringLiteral("todo_write"),
-                     QStringLiteral("更新任务清单")),
-           200.0);
-    b.push(
-        QVariantMap{
-            {QStringLiteral("type"), QStringLiteral("tool_execution_end")},
-            {QStringLiteral("toolCallId"), QStringLiteral("tw1")},
-            {QStringLiteral("status"), QStringLiteral("completed")},
-            {QStringLiteral("meta"),
-             QVariantMap{
-                 {QStringLiteral("todos"),
-                  QVariantList{
-                      QVariantMap{
-                          {QStringLiteral("content"), QStringLiteral("列出渲染管线审查要点")},
-                          {QStringLiteral("status"), QStringLiteral("completed")}},
-                      QVariantMap{{QStringLiteral("content"),
-                                   QStringLiteral("核对 heightCache 引用点（子代理）")},
-                                  {QStringLiteral("status"), QStringLiteral("in_progress")},
-                                  {QStringLiteral("activeForm"),
-                                   QStringLiteral("正在核对 heightCache 引用点")}},
-                      QVariantMap{{QStringLiteral("content"), QStringLiteral("汇总缓存策略建议")},
-                                  {QStringLiteral("status"), QStringLiteral("pending")}},
-                  }},
-             }},
-        },
-        300.0);
     b.push(toolStart(QStringLiteral("tk1"), QStringLiteral("task"),
                      QStringLiteral("委派：核对 heightCache 引用点")),
            200.0);
@@ -532,47 +505,6 @@ QVariantList MockAgent::timeline(const QString &scenario) const {
 }
 
 QVariantList MockAgent::entries(const QString &scenario) const {
-    if (scenario == QLatin1String("todo-restore")) {
-        return {
-            QVariantMap{{QStringLiteral("type"), QStringLiteral("turn_start")},
-                        {QStringLiteral("id"), QStringLiteral("T1")},
-                        {QStringLiteral("label"), QStringLiteral("恢复的会话")},
-                        {QStringLiteral("at"), 0.0}},
-            QVariantMap{
-                {QStringLiteral("type"), QStringLiteral("user")},
-                {QStringLiteral("id"), QStringLiteral("u1")},
-                {QStringLiteral("text"), QStringLiteral("调研高度缓存方案，把计划列成清单")},
-                {QStringLiteral("at"), 0.0}},
-            QVariantMap{{QStringLiteral("type"), QStringLiteral("message")},
-                        {QStringLiteral("role"), QStringLiteral("assistant")},
-                        {QStringLiteral("rowSeq"), 3},
-                        {QStringLiteral("text"), QStringLiteral("已把调研计划整理为任务清单。")},
-                        {QStringLiteral("at"), 0.0}},
-            QVariantMap{
-                {QStringLiteral("type"), QStringLiteral("custom")},
-                {QStringLiteral("customType"), QStringLiteral("todo")},
-                {QStringLiteral("rowSeq"), 4},
-                {QStringLiteral("data"),
-                 QVariantMap{
-                     {QStringLiteral("items"),
-                      QVariantList{
-                          QVariantMap{
-                              {QStringLiteral("content"), QStringLiteral("列出渲染管线审查要点")},
-                              {QStringLiteral("status"), QStringLiteral("completed")}},
-                          QVariantMap{{QStringLiteral("content"),
-                                       QStringLiteral("核对 heightCache 引用点（子代理）")},
-                                      {QStringLiteral("status"), QStringLiteral("in_progress")},
-                                      {QStringLiteral("activeForm"),
-                                       QStringLiteral("正在核对 heightCache 引用点")}},
-                          QVariantMap{
-                              {QStringLiteral("content"), QStringLiteral("汇总缓存策略建议")},
-                              {QStringLiteral("status"), QStringLiteral("pending")}},
-                      }},
-                 }},
-                {QStringLiteral("at"), 0.0},
-            },
-        };
-    }
     QVariantList out;
     const QVariantList tl = timeline(scenario);
     out.reserve(tl.size());
