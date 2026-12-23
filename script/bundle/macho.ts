@@ -82,14 +82,32 @@ export async function rpathsOf(file: string): Promise<string[]> {
   return res;
 }
 
-/** depsOf：otool -L 跳过文件头与 install name（ID 不是依赖），取每行首 token。 */
-export async function depsOf(file: string): Promise<string[]> {
-  const text = await $`otool -L ${file}`.text().catch(() => "");
-  return text
+/**
+ * 解析 otool -L 输出：只取缩进的 load-command 行，并剔除 dylib/framework 的
+ * install name（ID 不是依赖）。不能按固定行号 slice(2)：universal 二进制会在
+ * 文件头前多出每个架构的说明行，且可执行文件没有 ID 行（首条依赖就在第 2 行）。
+ */
+export function parseDeps(otoolL: string, installName: string): string[] {
+  const refs = otoolL
     .split("\n")
-    .slice(2)
-    .map((l) => l.trim().split(/\s+/)[0])
-    .filter((x): x is string => !!x);
+    .filter((line) => /^\s+\S/.test(line))
+    .map((line) => line.trim().split(/\s+/)[0])
+    .filter((ref): ref is string => !!ref && ref !== installName);
+  return [...new Set(refs)];
+}
+
+/** depsOf：otool -L 取依赖（排除 install name），兼容 universal 与可执行文件。 */
+export async function depsOf(file: string): Promise<string[]> {
+  const [text, idText] = await Promise.all([
+    $`otool -L ${file}`.text().catch(() => ""),
+    $`otool -D ${file}`.text().catch(() => ""),
+  ]);
+  const installName = idText
+    .split("\n")
+    .slice(1)
+    .map((line) => line.trim())
+    .find((line) => line.length > 0) ?? "";
+  return parseDeps(text, installName);
 }
 
 /** expand_path：@executable_path/@loader_path 展开为绝对路径。 */

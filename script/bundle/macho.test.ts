@@ -2,7 +2,7 @@ import { describe, test, expect, afterEach } from "bun:test";
 import { accessSync, chmodSync, constants, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { bundledSidecars, placeExternalSidecar, placeSidecar, resolveRef, expandPath, verifySidecarArtifacts } from "./macho";
+import { bundledSidecars, placeExternalSidecar, placeSidecar, resolveRef, expandPath, parseDeps, verifySidecarArtifacts } from "./macho";
 
 // 注入 exists：用一组「存在的路径」模拟文件系统，纯逻辑单测无需真 Mach-O。
 const exists = (set: string[]) => (p: string) => set.includes(p);
@@ -17,6 +17,39 @@ describe("expandPath", () => {
   });
   test("absolute / other kept as-is", () => {
     expect(expandPath("/abs/x", "/loader", "/macos")).toBe("/abs/x");
+  });
+});
+
+describe("parseDeps", () => {
+  test("thin dylib: skips header and install name", () => {
+    const out = [
+      "/app/QtGui:",
+      "\t@executable_path/../Frameworks/QtGui.framework/Versions/A/QtGui (compatibility version 6.0.0, current version 6.12.0)",
+      "\t/System/Library/Frameworks/AppKit.framework/Versions/C/AppKit (compatibility version 45.0.0, current version 1.0.0)",
+    ].join("\n");
+    expect(parseDeps(out, "@executable_path/../Frameworks/QtGui.framework/Versions/A/QtGui"))
+      .toEqual(["/System/Library/Frameworks/AppKit.framework/Versions/C/AppKit"]);
+  });
+  test("universal dylib: architecture headers are not dependencies", () => {
+    const out = [
+      "/app/QtGui (for architecture x86_64):\tMach-O 64-bit dynamically linked shared library x86_64",
+      "/app/QtGui (for architecture arm64):\tMach-O 64-bit dynamically linked shared library arm64",
+      "/app/QtGui:",
+      "\t/app/QtGui (compatibility version 6.0.0, current version 6.12.0)",
+      "\t@rpath/QtCore.framework/Versions/A/QtCore (compatibility version 6.0.0, current version 6.12.0)",
+    ].join("\n");
+    expect(parseDeps(out, "/app/QtGui")).toEqual(["@rpath/QtCore.framework/Versions/A/QtCore"]);
+  });
+  test("executable: no install name line, first dependency is kept", () => {
+    const out = [
+      "/app/Steer:",
+      "\t@executable_path/../Frameworks/QtQuick.framework/Versions/A/QtQuick (compatibility version 6.0.0, current version 6.12.0)",
+      "\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1.0.0)",
+    ].join("\n");
+    expect(parseDeps(out, "")).toEqual([
+      "@executable_path/../Frameworks/QtQuick.framework/Versions/A/QtQuick",
+      "/usr/lib/libSystem.B.dylib",
+    ]);
   });
 });
 
