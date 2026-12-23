@@ -757,34 +757,61 @@ private:
     // ---- 导航键道（issues-1222 #2 §3.5）----
     // 导航目标类别及其 CM6 行为出处（键位为本应用按平台惯例自选）：
     //   词组     cursorGroupLeft/Right（moveByGroup → byGroup）
-    //   行首尾   cursorLineBoundaryBackward/Forward（moveByLineBoundary）与 cursorLineStart/End
-    //            （⌃A/⌃E：moveToLineBoundary(range, forward, includeWrap=false)，逻辑行首尾）
+    //   行首尾   cursorLineBoundaryBackward/Forward（moveByLineBoundary：软折行先停视觉行
+    //            边界，backward 带 smart-home；见 lineBoundaryTarget）
+    //   逻辑行首尾 cursorLineStart/End（⌃A/⌃E：moveToLineBoundary(range, forward,
+    //            includeWrap=false)，逻辑行首尾，无视觉行停点、无 smart-home）
     //   文档首尾 cursorDocStart/End（setSel 单 range）
     enum class NavigationTarget {
         WordBackward,
         WordForward,
         LineStart,
         LineEnd,
+        LogicalLineStart,
+        LogicalLineEnd,
         DocumentStart,
         DocumentEnd,
     };
     // 以 pos 为起点的目标位置（文档首尾夹取）。
     [[nodiscard]] int navigationTarget(NavigationTarget target, int pos) const;
+    // backward 视觉行停点（CM6 EditorView.moveToLineBoundary 的 includeWrap 分支）：光标所在
+    // 视觉行的行首，复用 positionInfo / layoutForLine 的行布局（与 Up/Down、光标绘制同源）。
+    // 两视觉行交界按移动方向归属（CM6 以光标 assoc 表达到达方向，QuickMirror 导航落点不带
+    // assoc，以方向等价）：光标恰在某视觉行首且非逻辑行首时取前一视觉行。行首折回后与光标
+    // 同文档位时（inlay 落在逻辑行尾：layoutColumnFor 把 line.to 映射到 inlay 之后，光标落在
+    // 末尾的纯 inlay 视觉行内，其行首折回即 line.to）退到前一视觉行再找，避免停点与光标同位
+    // 形成不动点；整行没有可停留的行首（未折行，或退到首视觉行仍同位）则 nullopt，由
+    // lineBoundaryTarget 落逻辑行首。
+    [[nodiscard]] std::optional<int> visualLineBoundary(int pos) const;
+    // forward 视觉行停点：光标所在视觉行（交界归其后视觉行）的行尾折回文档位。行尾与光标
+    // 同文档位时（纯 inlay 视觉行：行内只有注入文本，折回整行即其起点）越过它取下一视觉行
+    // 行尾，避免停点与光标同位形成不动点；没有可停留的行尾则 nullopt。
+    [[nodiscard]] std::optional<int> visualLineEndTarget(int pos) const;
+    // CM6 moveByLineBoundary（Home/End 与 mac ⌘←/→）：有视觉行停点则先落视觉行边界，否则落
+    // 逻辑行首/尾；backward 再做 smart-home——落 line.from 且行有前导空白时，光标不在首个
+    // 非空白字符前则改落 line.from + 前导空白数（列 0 与首个非空白之间往返）。已知固有差异：
+    // 与光标同文档位的视觉行边界不作为独立停点（QuickMirror inlay 占布局列，该边界无独立
+    // 文档位）：纯 inlay 视觉行的行尾（End 越过）、inlay 落在逻辑行尾时末尾纯 inlay 行的行首
+    //（Home 退到前一视觉行），详见 editor_view.cpp。
+    [[nodiscard]] int lineBoundaryTarget(int pos, bool forward) const;
     // 词跳：移植自 CM6 cursorGroupLeft/Right → moveByGroup → byGroup：沿方向逐字素簇移动，
     // 至少移一个；三分类（空白含换行 / 词 / 其他，见 charGroupOf）同类别才继续，首类别为
     // 空白时改采下一类别；跨行把换行符当作一个空白喂入（无行首/行尾独立停点）；文档首尾
     // 夹取。← 落组起始、→ 落组末尾。
     [[nodiscard]] int groupBoundary(int pos, bool forward) const;
     // 导航统一落点：无 ⇧ 时 CM6 moveSel 逐 range（文档首尾 cursorDocStart/End 为单 range，
-    // 收成单光标）；⇧ 扩选沿用 moveCursor(target, true) 只扩主 range 并收拢其余（CM6 extendSel
-    // 逐 range，既有简化）。行首尾的 moveByLineBoundary 视觉行边界 + smart-home 未移植（既有
-    // 简化）。两处简化的后续见 .pi/artifacts/issues-1223.md issue_3。
+    // 收成单光标）；⇧ 时 CM6 extendSel 逐 range 扩选——每个 range 保留各自 anchor、head 落
+    // 目标位置（文档首尾的 ⇧ 变体沿用主 range anchor 的单 range 扩选，既有口径不动）。
     void navigate(NavigationTarget target, bool keepAnchor);
+    // CM6 extendSel：对每个 range 保留 anchor、head 移到 moveTo(range.head())，经
+    // EditorSelection::create 规范化后一次 dispatch（重叠/相触 range 按 create 既有口径合并）。
+    // 所有 range 的 anchor/head 均未变化时不 dispatch（同 moveCursor 的无变化早退）。
+    void extendEachRange(const std::function<int(int)>& moveTo);
 #if defined(Q_OS_MACOS)
     // macOS 原生导航组合：⌥←/→ cursorGroupLeft/Right、⌘←/→ cursorLineBoundaryLeft/Right、
     // ⌘↑/↓ cursorDocStart/End、⌃A/⌃E cursorLineStart/End（逻辑行首尾），均可附 ⇧ 扩选
-    //（行为出处与已知简化详见 editor_view.cpp）；命中则已分派并返回 true。须先于 StandardKey
-    // 分派调用。
+    //（行为出处详见 editor_view.cpp）；命中则已分派并返回 true。须先于 StandardKey 分派
+    // 调用。
     bool handleMacNavigationKey(QKeyEvent* event);
 #endif
     // 上下移动的目标位置（按视觉行；列按目标行布局夹取）。

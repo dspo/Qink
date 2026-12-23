@@ -1195,9 +1195,10 @@ int EditorView::groupBoundary(int pos, bool forward) const
 
 // 导航目标位置。各类别的 CM6 行为出处：
 //   WordBackward/Forward  cursorGroupLeft/Right（moveByGroup → byGroup）
-//   LineStart/End         cursorLineBoundaryBackward/Forward（moveByLineBoundary）与
-//                         cursorLineStart/End（moveToLineBoundary(range, forward,
-//                         includeWrap=false)，逻辑行首尾）；本处统一落逻辑 line.from/to
+//   LineStart/End         cursorLineBoundaryBackward/Forward（moveByLineBoundary：视觉行停点
+//                         + smart-home，见 lineBoundaryTarget）
+//   LogicalLineStart/End  cursorLineStart/End（moveToLineBoundary(range, forward,
+//                         includeWrap=false)：逻辑行首尾，无视觉行停点、无 smart-home）
 //   DocumentStart/End     cursorDocStart/End（setSel 单 range）
 int EditorView::navigationTarget(NavigationTarget target, int pos) const
 {
@@ -1207,8 +1208,12 @@ int EditorView::navigationTarget(NavigationTarget target, int pos) const
     case NavigationTarget::WordForward:
         return groupBoundary(pos, true);
     case NavigationTarget::LineStart:
-        return m_state.doc().lineAt(pos).from;
+        return lineBoundaryTarget(pos, false);
     case NavigationTarget::LineEnd:
+        return lineBoundaryTarget(pos, true);
+    case NavigationTarget::LogicalLineStart:
+        return m_state.doc().lineAt(pos).from;
+    case NavigationTarget::LogicalLineEnd:
         return m_state.doc().lineAt(pos).to;
     case NavigationTarget::DocumentStart:
         return 0;
@@ -1218,16 +1223,148 @@ int EditorView::navigationTarget(NavigationTarget target, int pos) const
     return std::clamp(pos, 0, m_state.doc().length());
 }
 
+// 视觉行边界（CM6 EditorView.moveToLineBoundary 的 includeWrap 分支）。CM6 按光标的 y 坐标
+// 用 posAtCoords 在可视区最左/最右取位置，即光标所在视觉行的首/尾；QuickMirror 的视觉行由
+// 与渲染、Up/Down 同源的行布局（positionInfo 定位 + layoutForLine 的 QTextLayout）直接
+// 给出：包含 pos 的 QTextLine 的 textStart()（首）/ textStart()+textLength()（尾），经
+// logicalColumnFor 折回文档列（剔除 inlay 注入文本）。该逻辑行只有一个视觉行（未折行；
+// 折行开关落地后不折行的行同此）时无视觉行停点，返回 nullopt 交由调用方落逻辑行边界。
+//
+// 交界位置按移动方向归属。CM6 以光标 assoc 表达到达方向（moveToLineBoundary 用
+// coordsAtPos(start.assoc < 0 ? head - 1 : head) 取坐标）：backward 移动落下的光标关联
+// 前一字符，软折行交界在该语境下属于前一视觉行。QuickMirror 导航落点经
+// EditorSelection::cursor(pos) 不带 assoc，故以移动方向等价表达该行为：
+//   forward   交界归其后的视觉行（positionInfo 的归属，光标也画在下一视觉行行首）→
+//             落下一视觉行尾；
+//   backward  光标恰在某视觉行首（且不是逻辑行首）时取前一视觉行 → 落前一视觉行首。
+// 由此 Home / End 均逐视觉行对称推进（Home 从行尾恰按「视觉行数」次到列 0）。
+// backward 视觉行停点（CM6 EditorView.moveToLineBoundary 的 includeWrap 分支，backward 方向）：
+// 取光标所在视觉行的行首，经 logicalColumnFor 折回文档列（剔除 inlay 注入文本）。该逻辑行
+// 只有一个视觉行（未折行；折行开关落地后不折行的行同此）时无视觉行停点，返回 nullopt 交由
+// 调用方落逻辑行边界。
+//
+// 交界位置按移动方向归属。CM6 以光标 assoc 表达到达方向（moveToLineBoundary 用
+// coordsAtPos(start.assoc < 0 ? head - 1 : head) 取坐标）：backward 移动落下的光标关联
+// 前一字符，软折行交界在该语境下属于前一视觉行。QuickMirror 导航落点经
+// EditorSelection::cursor(pos) 不带 assoc，故以移动方向等价表达：光标恰在某视觉行首（且
+// 不是逻辑行首）时取前一视觉行 → 落前一视觉行首。forward 方向见 visualLineEndTarget。
+// 由此 Home / End 均逐视觉行对称推进（Home 从行尾恰按「视觉行数」次到列 0）。
+std::optional<int> EditorView::visualLineBoundary(int pos) const
+{
+    const PositionInfo info = positionInfo(pos);
+    const QTextLayout* layout = layoutForLine(info.docLine);
+    if (layout == nullptr || layout->lineCount() <= 1 || info.localLine >= layout->lineCount()) {
+        return std::nullopt;
+    }
+    const Line line = m_state.doc().line(info.docLine + 1);
+    // 起始目标：光标所在视觉行；光标恰在其行首（交界，且不是首视觉行）则归前一视觉行。
+    const bool atLineStart =
+        layoutColumnFor(info.docLine, info.column) == layout->lineAt(info.localLine).textStart();
+    int target = info.localLine - (atLineStart ? 1 : 0);
+    // 从目标行起逐行向前找行首。行首折回后与光标同文档位的停点没有独立的文档位置可停留
+    //（inlay 落在逻辑行尾时，layoutColumnFor 的 trailing 规则把 line.to 映射到 inlay 之后，
+    // 光标落在末尾的纯 inlay 视觉行内，其行首折回即 line.to），退到前一视觉行再找；退到首
+    // 视觉行仍同位则整行没有可停留的行首，返回 nullopt 交由调用方落逻辑行首（smart-home 在
+    // 那里接手）。与 forward 的 visualLineEndTarget「同位越过」镜像对称。
+    for (; target >= 0; --target) {
+        const QTextLine textLine = layout->lineAt(target);
+        const int boundary = line.from + logicalColumnFor(info.docLine, textLine.textStart());
+        if (boundary != pos) {
+            return boundary;
+        }
+    }
+    return std::nullopt;
+}
+
+// forward 视觉行停点（同上，forward 方向）：光标所在视觉行的行尾折回文档位；交界位置
+// 归其后的视觉行（positionInfo 的归属，光标也画在下一视觉行行首）。
+//
+// 若行尾折回后与光标同文档位，该停点没有独立的文档位置可供停留——纯 inlay 视觉行（行内
+// 只有注入文本、无文档字符）经 logicalColumnFor 整行折回其起点；此时继续取下一视觉行行尾，
+// 直到得到不同于光标的文档位，没有则返回 nullopt（落逻辑行尾）。不这样做则从该行内按 End
+// 永远停在同一文档位（不动点）。CM6 的 inlay 走 widget 不占文档坐标，行尾总有独立文档位；
+// 这是 QuickMirror 把 inlay 注入布局的固有差异的等价处理。
+std::optional<int> EditorView::visualLineEndTarget(int pos) const
+{
+    const PositionInfo info = positionInfo(pos);
+    const QTextLayout* layout = layoutForLine(info.docLine);
+    if (layout == nullptr || layout->lineCount() <= 1 || info.localLine >= layout->lineCount()) {
+        return std::nullopt;
+    }
+    const Line line = m_state.doc().line(info.docLine + 1);
+    for (int localLine = info.localLine; localLine < layout->lineCount(); ++localLine) {
+        const QTextLine textLine = layout->lineAt(localLine);
+        const int boundary =
+            line.from + logicalColumnFor(info.docLine, textLine.textStart() + textLine.textLength());
+        if (boundary != pos) {
+            return boundary;
+        }
+    }
+    return std::nullopt;
+}
+
+// CM6 moveByLineBoundary（@codemirror/commands，Home/End 与 mac ⌘←/→ 的行为出处）：
+//   1. moved = moveToLineBoundary(range, forward)（includeWrap 缺省 true）——软折行下先落
+//      光标所在视觉行的首/尾（backward visualLineBoundary / forward visualLineEndTarget，
+//      交界按移动方向归属）；
+//   2. 若 moved 与光标同位且不是逻辑行首/尾（已在视觉行边界），改落逻辑行首/尾
+//      （moveToLineBoundary(..., includeWrap=false)）。两方向的视觉行停点都不与光标同位
+//      ——同位的停点没有独立的文档位置可停留（见 visualLineBoundary / visualLineEndTarget），
+//      均已逐视觉行越过；故此处落到逻辑边界即对应「无视觉行停点」：已到逻辑边界、所在
+//      逻辑行未折行，或整行没有可停留的视觉行边界（如 inlay 落在逻辑行尾时的 Home）。
+//   3. backward 且结果为 line.from 且行非空：smart-home——行首前导空白数 space（最多看前
+//      100 个字符，空白按 QChar::isSpace，即 Unicode 空白）非零且光标不在 line.from + space
+//      时改落 line.from + space。列 0 与首个非空白字符之间往返；全空白行的该位置即行尾。
+// ⌃A/⌃E 的 cursorLineStart/End 不走此处（includeWrap=false，直接逻辑行首尾，无 smart-home）。
+int EditorView::lineBoundaryTarget(int pos, bool forward) const
+{
+    const Text& doc = m_state.doc();
+    pos = std::clamp(pos, 0, doc.length());
+    const Line line = doc.lineAt(pos);
+    const int logicalBoundary = forward ? line.to : line.from;
+    int moved = logicalBoundary;
+    // 视觉行停点；未折行或没有可停留的停点（返回 nullopt）时保持逻辑边界。与光标同文档位
+    // 的视觉行边界没有独立的文档位置可停留，两个方向都会逐视觉行越过（backward 见
+    // visualLineBoundary，forward 见 visualLineEndTarget）；整行没有可停留的边界时落逻辑边界，
+    // backward 的 smart-home 在那里接手。这是 CM6「视觉行边界停点」在 QuickMirror inlay 占
+    // 文档坐标下的等价表达。
+    if (const std::optional<int> visual =
+            forward ? visualLineEndTarget(pos) : visualLineBoundary(pos)) {
+        moved = *visual;
+    }
+    // smart-home：仅 backward、落 line.from 且行非空时生效。
+    if (!forward && moved == line.from && line.to > line.from) {
+        int space = 0;
+        constexpr int kMaxSmartHomeScan = 100;
+        while (space < kMaxSmartHomeScan && space < static_cast<int>(line.text.size())
+               && line.text.at(space).isSpace()) {
+            ++space;
+        }
+        if (space > 0 && pos != line.from + space) {
+            moved = line.from + space;
+        }
+    }
+    return moved;
+}
+
 // 导航落点。无 ⇧：CM6 moveSel 逐 range（cursorGroup*、cursorLineBoundary* 皆然）；文档
 // 首尾例外——cursorDocStart/End 是 setSel({anchor: 0 | doc.length}) 单 range，收成单光标。
-// ⇧：沿用 moveCursor(target, true)，只扩主 range 并收拢其余；CM6 extendSel 对每个 range
-// 逐 range 扩选——既有简化（非本次引入），后续见 .pi/artifacts/issues-1223.md issue_3。
+// ⇧：CM6 extendSel 逐 range 扩选（extendEachRange，各 range 保留 anchor）；文档首尾的 ⇧
+// 变体（selectDocStart/End）沿用主 range anchor 的单 range 扩选（既有口径）。
 void EditorView::navigate(NavigationTarget target, bool keepAnchor)
 {
+    const EditorSelection& current = m_state.selection();
     const bool singleRange = target == NavigationTarget::DocumentStart
                              || target == NavigationTarget::DocumentEnd;
-    const EditorSelection& current = m_state.selection();
-    if (!keepAnchor && !singleRange && current.ranges().size() > 1) {
+    if (keepAnchor) {
+        if (singleRange) {
+            moveCursor(navigationTarget(target, cursorPosition()), true);
+        } else {
+            extendEachRange([this, target](int head) { return navigationTarget(target, head); });
+        }
+        return;
+    }
+    if (!singleRange && current.ranges().size() > 1) {
         std::vector<SelectionRange> moved;
         moved.reserve(current.ranges().size());
         for (const SelectionRange& range : current.ranges()) {
@@ -1238,19 +1375,41 @@ void EditorView::navigate(NavigationTarget target, bool keepAnchor)
         });
         return;
     }
-    moveCursor(navigationTarget(target, cursorPosition()), keepAnchor);
+    moveCursor(navigationTarget(target, cursorPosition()), false);
+}
+
+// CM6 extendSel：对每个 range 以 range.head() 起算目标、range.extend(newHead) 保留 anchor
+// 只更新 head；全部 range 经 EditorSelection::create 规范化（排序、合并重叠/相触 range，
+// 保持 main 指向）后一次 dispatch。所有 range 均未变化时不 dispatch（与 moveCursor 的
+// 无变化早退一致，避免多余的光标/选区信号）。
+void EditorView::extendEachRange(const std::function<int(int)>& moveTo)
+{
+    const EditorSelection& current = m_state.selection();
+    std::vector<SelectionRange> extended;
+    extended.reserve(current.ranges().size());
+    bool changed = false;
+    for (const SelectionRange& range : current.ranges()) {
+        const int head = std::clamp(moveTo(range.head()), 0, m_state.doc().length());
+        changed = changed || head != range.head();
+        extended.push_back(range.extend(head));
+    }
+    if (!changed) {
+        return;
+    }
+    dispatch(TransactionSpec {
+        .selection = EditorSelection::create(std::move(extended), current.mainIndex()),
+    });
 }
 
 #if defined(Q_OS_MACOS)
 // macOS 原生导航组合（键位为本应用按平台惯例自选），行为出处：
 //   ⌥←/→   cursorGroupLeft/Right（moveByGroup → byGroup）
-//   ⌘←/→   cursorLineBoundaryLeft/Right（moveByLineBoundary）
+//   ⌘←/→   cursorLineBoundaryLeft/Right（moveByLineBoundary：视觉行停点 + smart-home，与
+//          Home/End 同 lineBoundaryTarget）
 //   ⌘↑/↓   cursorDocStart/End
 //   ⌃A/⌃E  cursorLineStart/End（moveToLineBoundary(range, forward, includeWrap=false)，
-//          逻辑行首尾）
-// 均可附 ⇧ 扩选。已知简化：moveByLineBoundary 含视觉行边界（includeWrap 缺省 true，软折行
-// 下先停视觉行）与 backward smart-home（前导空白行先落首个非空白），本处与既有 Home/End 同
-// 口径直接落逻辑 line.from/to——后续见 .pi/artifacts/issues-1223.md issue_3。
+//          逻辑行首尾，无视觉行停点、无 smart-home）
+// 均可附 ⇧ 扩选（extendSel 逐 range）。
 // 修饰位按 Qt 对换事实（物理 ⌘ 报 ControlModifier、物理 ⌃ 报 MetaModifier、⌥ 报
 // AltModifier；TerminalItem::mapModifiers 同源）精确匹配，仅允许附加 ⇧。
 bool EditorView::handleMacNavigationKey(QKeyEvent* event)
@@ -1263,7 +1422,7 @@ bool EditorView::handleMacNavigationKey(QKeyEvent* event)
         return mods == base || mods == (base | Qt::ShiftModifier);
     };
     switch (event->key()) {
-    case Qt::Key_Left: // ⌥← cursorGroupLeft；⌘← cursorLineBoundaryLeft（简化见上）
+    case Qt::Key_Left: // ⌥← cursorGroupLeft；⌘← cursorLineBoundaryLeft
         if (exact(Qt::AltModifier)) {
             navigate(NavigationTarget::WordBackward, shift);
             return true;
@@ -1273,7 +1432,7 @@ bool EditorView::handleMacNavigationKey(QKeyEvent* event)
             return true;
         }
         return false;
-    case Qt::Key_Right: // ⌥→ cursorGroupRight；⌘→ cursorLineBoundaryRight（简化见上）
+    case Qt::Key_Right: // ⌥→ cursorGroupRight；⌘→ cursorLineBoundaryRight
         if (exact(Qt::AltModifier)) {
             navigate(NavigationTarget::WordForward, shift);
             return true;
@@ -1295,15 +1454,15 @@ bool EditorView::handleMacNavigationKey(QKeyEvent* event)
             return true;
         }
         return false;
-    case Qt::Key_A: // ⌃A cursorLineStart（逻辑行首）
+    case Qt::Key_A: // ⌃A cursorLineStart（逻辑行首，无 smart-home）
         if (exact(Qt::MetaModifier)) {
-            navigate(NavigationTarget::LineStart, shift);
+            navigate(NavigationTarget::LogicalLineStart, shift);
             return true;
         }
         return false;
-    case Qt::Key_E: // ⌃E cursorLineEnd（逻辑行尾）
+    case Qt::Key_E: // ⌃E cursorLineEnd（逻辑行尾，无视觉行停点）
         if (exact(Qt::MetaModifier)) {
-            navigate(NavigationTarget::LineEnd, shift);
+            navigate(NavigationTarget::LogicalLineEnd, shift);
             return true;
         }
         return false;
@@ -4373,13 +4532,13 @@ void EditorView::keyPressEvent(QKeyEvent* event)
     // ---- 导航键道（issues-1222 #2 §3.5）----
     // 导航不改文本，readOnly 下照常可用。行为出处（键位为本应用按平台惯例自选）：
     //   词跳      cursorGroupLeft/Right（moveByGroup → byGroup）
-    //   行首尾    cursorLineBoundaryBackward/Forward（moveByLineBoundary）；mac ⌃A/⌃E 为
-    //             cursorLineStart/End（逻辑行首尾）
+    //   行首尾    cursorLineBoundaryBackward/Forward（moveByLineBoundary：视觉行停点 +
+    //             smart-home，见 lineBoundaryTarget）；mac ⌃A/⌃E 为 cursorLineStart/End
+    //             （逻辑行首尾）
     //   文档首尾  cursorDocStart/End
+    // 无 ⇧：moveSel 逐 range；⇧：extendSel 逐 range 扩选（各 range 保留 anchor）。
     // macOS 原生组合须先于 StandardKey 分派：Qt 在 mac 把 MoveToPreviousWord/MoveToNextWord
     // 绑到 ⌘←/→，与平台惯例（⌘←/→ 行首尾）冲突，而 ⌥←/→、⌘↑/↓、⌃A/⌃E 无 StandardKey 绑定。
-    // 已知简化（后续见 .pi/artifacts/issues-1223.md issue_3）：行首尾落逻辑行（moveByLineBoundary
-    // 的视觉行边界 + smart-home 未移植）；⇧ 多光标只扩主 range（CM6 extendSel 逐 range）。
 #if defined(Q_OS_MACOS)
     if (handleMacNavigationKey(event)) {
         event->accept();
@@ -4442,9 +4601,14 @@ void EditorView::keyPressEvent(QKeyEvent* event)
         }
         break;
     case Qt::Key_Left:
-    case Qt::Key_Right:
-        if (!shift && m_state.selection().ranges().size() > 1) {
-            const bool forward = event->key() == Qt::Key_Right;
+    case Qt::Key_Right: {
+        const bool forward = event->key() == Qt::Key_Right;
+        if (shift) {
+            // ⇧：CM6 extendSel 逐 range 扩选（各 range 保留 anchor）。
+            extendEachRange([this, forward](int pos) {
+                return forward ? nextGraphemePosition(pos) : previousGraphemePosition(pos);
+            });
+        } else if (m_state.selection().ranges().size() > 1) {
             const EditorSelection& current = m_state.selection();
             std::vector<SelectionRange> moved;
             moved.reserve(current.ranges().size());
@@ -4457,14 +4621,15 @@ void EditorView::keyPressEvent(QKeyEvent* event)
                 .selection = EditorSelection::create(std::move(moved), current.mainIndex()),
             });
         } else {
-            const int target = event->key() == Qt::Key_Left
-                                   ? previousGraphemePosition(cursorPosition())
-                                   : nextGraphemePosition(cursorPosition());
-            moveCursor(target, shift);
+            const int target = forward ? nextGraphemePosition(cursorPosition())
+                                       : previousGraphemePosition(cursorPosition());
+            moveCursor(target, false);
         }
         event->accept();
         return;
-    // Home/End：cursorLineBoundaryBackward/Forward（moveSel 逐 range；简化同上，落逻辑行）
+    }
+    // Home/End：cursorLineBoundaryBackward/Forward（moveSel / extendSel 逐 range；软折行
+    // 先停视觉行边界，Home 带 smart-home）
     case Qt::Key_Home:
         navigate(NavigationTarget::LineStart, shift);
         event->accept();
@@ -4474,14 +4639,21 @@ void EditorView::keyPressEvent(QKeyEvent* event)
         event->accept();
         return;
     case Qt::Key_Up:
-    case Qt::Key_Down:
-        if (!shift && m_state.selection().ranges().size() > 1) {
-            moveCursorsVertically(event->key() == Qt::Key_Up ? -1 : 1);
+    case Qt::Key_Down: {
+        const int deltaVisual = event->key() == Qt::Key_Up ? -1 : 1;
+        if (shift) {
+            // ⇧：CM6 extendSel 逐 range 扩选，各 range 的 head 落各自相邻视觉行。
+            extendEachRange([this, deltaVisual](int pos) {
+                return positionOnAdjacentVisualLineFrom(pos, deltaVisual);
+            });
+        } else if (m_state.selection().ranges().size() > 1) {
+            moveCursorsVertically(deltaVisual);
         } else {
-            moveCursor(positionOnAdjacentVisualLine(event->key() == Qt::Key_Up ? -1 : 1), shift);
+            moveCursor(positionOnAdjacentVisualLine(deltaVisual), false);
         }
         event->accept();
         return;
+    }
     default:
         break;
     }

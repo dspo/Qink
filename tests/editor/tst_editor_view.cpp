@@ -16,6 +16,7 @@
 #include <QCoreApplication>
 #include <QGuiApplication>
 #include <QKeyEvent>
+#include <QMetaObject>
 #include <QQmlComponent>
 #include <QQmlEngine>
 #include <QSizeF>
@@ -76,17 +77,37 @@ struct SignalCounts {
     int rect = 0;
     int contentY = 0;
 
+    // 信号连接：lambda 捕获 this，必须与本对象同寿。连接的接收者上下文是 view（非
+    // QObject 的本对象无法充当 context），故显式保存连接并在析构时断开——否则本对象先于
+    // view 析构后，view 析构途中再发信号会对已销毁的栈内存自增（栈破坏，表现为间歇性
+    // 崩溃）。
+    std::vector<QMetaObject::Connection> m_connections;
+
+    ~SignalCounts() {
+        for (const QMetaObject::Connection &connection : m_connections) {
+            QObject::disconnect(connection);
+        }
+    }
+
+    SignalCounts() = default;
+    SignalCounts(const SignalCounts &) = delete;
+    SignalCounts &operator=(const SignalCounts &) = delete;
+
     void attach(quickmirror::view::EditorView &view) {
-        QObject::connect(&view, &quickmirror::view::EditorView::textChanged, &view,
-                         [this]() { ++text; });
-        QObject::connect(&view, &quickmirror::view::EditorView::cursorPositionChanged, &view,
-                         [this]() { ++cursor; });
-        QObject::connect(&view, &quickmirror::view::EditorView::selectionChanged, &view,
-                         [this]() { ++selection; });
-        QObject::connect(&view, &quickmirror::view::EditorView::cursorRectangleChanged, &view,
-                         [this]() { ++rect; });
-        QObject::connect(&view, &quickmirror::view::EditorView::contentYChanged, &view,
-                         [this]() { ++contentY; });
+        m_connections.push_back(QObject::connect(&view, &quickmirror::view::EditorView::textChanged,
+                                                 &view, [this]() { ++text; }));
+        m_connections.push_back(
+            QObject::connect(&view, &quickmirror::view::EditorView::cursorPositionChanged, &view,
+                             [this]() { ++cursor; }));
+        m_connections.push_back(QObject::connect(&view,
+                                                 &quickmirror::view::EditorView::selectionChanged,
+                                                 &view, [this]() { ++selection; }));
+        m_connections.push_back(
+            QObject::connect(&view, &quickmirror::view::EditorView::cursorRectangleChanged, &view,
+                             [this]() { ++rect; }));
+        m_connections.push_back(QObject::connect(&view,
+                                                 &quickmirror::view::EditorView::contentYChanged,
+                                                 &view, [this]() { ++contentY; }));
     }
 
     void reset() { text = cursor = selection = rect = contentY = 0; }
@@ -1060,8 +1081,14 @@ EditorInput {
         sendKey(kv, Qt::Key_Home, Qt::ShiftModifier, QString());
         check(selectionIs(0, 7) && cursorIs(0), "shift+home: 扩选到行首");
 
-        // 多光标：无 ⇧ 时逐光标收拢（丢弃各 range 的 anchor）并各自跳词；⇧ 扩选
-        // 只动主光标并收拢其余（同 Left/Right 既有口径）。
+        // 多光标：无 ⇧ 时逐光标收拢（丢弃各 range 的 anchor）并各自跳词；⇧ 扩选逐 range
+        // 保留各自 anchor（见下）。
+        kv.setText(QStringLiteral("aaa bbb\nccc ddd"));
+        kv.setCursorPosition(7);
+        kv.addCursorAt(15);
+        check(kv.cursorCount() == 2, "multi-cursor: 两光标就位（⇧ 词跳前置）");
+        // 无 ⇧ 时各光标以 head 起算并丢弃 anchor（同 Left/Right 口径）；⇧ 扩选 CM6 extendSel
+        // 逐 range：各 range 保留各自 anchor、head 落词界（issues-1223 #3）。
         kv.setText(QStringLiteral("aaa bbb\nccc ddd"));
         kv.setCursorPosition(7);
         kv.addCursorAt(15);
@@ -1071,10 +1098,20 @@ EditorInput {
         check(kv.cursorCount() == 2 && movedCursors.size() == 2 &&
                   movedCursors.at(0).toInt() == 4 && movedCursors.at(1).toInt() == 12,
               "multi-cursor: 词跳逐光标移动");
-        // addCursorAt 不夺主：主光标仍是原 7→4 那个，⇧ 词跳以它为锚扩选并收拢其余。
+        // ⇧ 词跳逐 range 扩选（extendSel）：各 range 以词跳后的 head 为 anchor、反向再跳一词
+        // （已在词首，越过空白与前一词）：4→0、12→8，得 [0,4) 与 [8,12)，两个 range 不重叠均保留。
         sendKey(kv, Qt::Key_Left, kWordJumpMod | Qt::ShiftModifier, QString());
-        check(kv.cursorCount() == 1 && selectionIs(0, 4) && cursorIs(0),
-              "multi-cursor: ⇧ 扩选只动主光标并收拢其余");
+        const QVariantList extendedCursors = kv.cursorPositions();
+        check(kv.cursorCount() == 2 && extendedCursors.size() == 2 &&
+                  extendedCursors.at(0).toInt() == 0 && extendedCursors.at(1).toInt() == 8 &&
+                  selectionIs(0, 4) && cursorIs(0),
+              "multi-cursor: ⇧ 词跳逐 range 扩选（各 range 保留 anchor）");
+        // 以输入验证各 range 的 anchor：多光标插入替换各自 range（[0,4) 与 [8,12)）。
+        sendKey(kv, Qt::Key_X, Qt::NoModifier, QStringLiteral("x"));
+        check(kv.text() == QStringLiteral("xbbb\nxddd"),
+              "multi-cursor: ⇧ 词跳扩选后各 range 的 anchor 正确（替换验证）");
+        kv.undo();
+        check(kv.text() == QStringLiteral("aaa bbb\nccc ddd"), "multi-cursor: undo 恢复");
         // 文档首尾（CM6 cursorDocStart/End：setSel 单 range）：多光标无 ⇧ 收成单光标；
         // ⇧ 变体（selectDocStart/End：{anchor: main.anchor, head}）以主光标 anchor 单 range
         // 扩选并收拢其余。
@@ -1158,6 +1195,568 @@ EditorInput {
         check(cursorIs(0), "ctrl-a(mac): 首行行首");
         check(kv.text() == lineDoc, "mac 键道: 导航不改文本");
 #endif
+    }
+
+    // ==================== 行首尾：CM6 moveByLineBoundary 完整语义 + 多光标 ⇧ 逐 range 扩选 ====================
+    // issues-1223 #3。Home/End（mac 另有 ⌘←/→）的行为出处 cursorLineBoundaryBackward/Forward →
+    // moveByLineBoundary：软折行先停视觉行边界，再落逻辑行首/尾；backward 带 smart-home。
+    // ⌃A/⌃E（mac）出处 cursorLineStart/End（includeWrap=false）：逻辑行首尾，无视觉行停点、无
+    // smart-home。⇧ 扩选出处 extendSel：每个 range 保留 anchor、各自移动 head。
+    // 视觉行断言不硬编码折行列（与字体度量无关）：期望的视觉行起点由同源布局经公开的
+    // positionFromPoint / lineRect 读出。
+    {
+        EditorView wv;
+        configurePlainView(wv, 160.0, 200.0);
+        wv.setFocus(true);
+        const auto cursorIs = [&wv](int pos) { return wv.cursorPosition() == pos; };
+        const auto selectionIsWv = [&wv](int from, int to) {
+            return wv.selectionStart() == from && wv.selectionEnd() == to;
+        };
+        // 第 visualRow 行的起点：行矩形内该行 y 中心、x 取内容最左。
+        const auto visualLineStart = [&wv](int visualRow) {
+            const QRectF rect = wv.lineRect(0);
+            return wv.positionFromPoint(
+                QPointF(rect.left() + 0.5, rect.top() + wv.lineHeightPx() * (visualRow + 0.5)));
+        };
+        const QString wrapped = QStringLiteral(
+            "alpha beta gamma delta epsilon zeta eta theta ion kappa lambda mu nu "
+            "xi omicron pi");
+        const int wrappedEnd = static_cast<int>(wrapped.size());
+        wv.setText(wrapped);
+        const int visualRows = wv.displayLineCount();
+        check(visualRows >= 4 && wv.lineCount() == 1,
+              "line-boundary: 单逻辑行软折成 >= 4 视觉行（前置）");
+        const int v1Start = visualLineStart(1);
+        const int v2Start = visualLineStart(2);
+        check(v1Start > 0 && v2Start > v1Start && v2Start < wrappedEnd,
+              "line-boundary: 视觉行起点严格递增且在行内（前置）");
+
+        // (1) 视觉行停点：中部视觉行（v1）内按 Home 先停 v1 行首；再 Home 落逻辑行首。
+        wv.setCursorPosition(v1Start + 1);
+        sendKey(wv, Qt::Key_Home, Qt::NoModifier, QString());
+        check(cursorIs(v1Start), "home: 软折行先停当前视觉行首");
+        sendKey(wv, Qt::Key_Home, Qt::NoModifier, QString());
+        check(cursorIs(0), "home: 视觉行首（交界）再按落前一视觉行首（此处即逻辑行首）");
+        // End 对称：v1 内按 End 停 v1 行尾（= v2 行首，光标画在 v2 行首）；再 End 落 v2 行尾
+        //（= v3 行首）；末视觉行起点再 End 落逻辑行尾。
+        const int v3Start = visualLineStart(3);
+        wv.setCursorPosition(v1Start + 1);
+        sendKey(wv, Qt::Key_End, Qt::NoModifier, QString());
+        check(cursorIs(v2Start), "end: 软折行先停当前视觉行尾");
+        sendKey(wv, Qt::Key_End, Qt::NoModifier, QString());
+        check(cursorIs(v3Start), "end: 再按落下一视觉行尾");
+        wv.setCursorPosition(visualLineStart(visualRows - 1));
+        sendKey(wv, Qt::Key_End, Qt::NoModifier, QString());
+        check(cursorIs(wrappedEnd), "end: 末视觉行内按 End 落逻辑行尾");
+        sendKey(wv, Qt::Key_End, Qt::NoModifier, QString());
+        check(cursorIs(wrappedEnd), "end: 逻辑行尾再按停留");
+
+        // (2) 对称推进（视觉行交界按移动方向归属）：End 从逻辑行首逐视觉行推进到行尾，
+        // Home 从逻辑行尾沿同一停点序列镜像退回——各需「视觉行数」次，且 Home 的停点序列
+        // （含起点）恰为 End 停点序列（含起点）的逆序。
+        std::vector<int> endStops;
+        wv.setCursorPosition(0);
+        endStops.push_back(0);
+        bool endWalkOk = true;
+        for (int k = 1; k < visualRows; ++k) {
+            sendKey(wv, Qt::Key_End, Qt::NoModifier, QString());
+            endWalkOk = endWalkOk && cursorIs(visualLineStart(k));
+            endStops.push_back(wv.cursorPosition());
+        }
+        check(endWalkOk, "end: 从行首逐视觉行推进（每次落下一视觉行首）");
+        sendKey(wv, Qt::Key_End, Qt::NoModifier, QString());
+        endStops.push_back(wv.cursorPosition());
+        check(cursorIs(wrappedEnd), "end: 末视觉行再按落逻辑行尾");
+        sendKey(wv, Qt::Key_End, Qt::NoModifier, QString());
+        check(cursorIs(wrappedEnd), "end: 逻辑行尾再按停留");
+        std::vector<int> homeStops;
+        wv.setCursorPosition(wrappedEnd);
+        homeStops.push_back(wrappedEnd);
+        // 从行尾按满「视觉行数」次：每次落前一视觉行首，最后一次落逻辑行首。
+        for (int k = 1; k <= visualRows; ++k) {
+            sendKey(wv, Qt::Key_Home, Qt::NoModifier, QString());
+            homeStops.push_back(wv.cursorPosition());
+        }
+        std::vector<int> mirrored = endStops;
+        std::reverse(mirrored.begin(), mirrored.end());
+        // 两条序列均含起点：End 为「起点 0 + visualRows 次按键」，Home 为其镜像。
+        check(homeStops.size() == mirrored.size() && homeStops == mirrored &&
+                  static_cast<int>(homeStops.size()) == visualRows + 1 && cursorIs(0),
+              "home: 从行尾恰按视觉行数次到列 0，停点序列与 End 镜像");
+        sendKey(wv, Qt::Key_Home, Qt::NoModifier, QString());
+        check(cursorIs(0), "home: 逻辑行首再按停留");
+
+        // (3) smart-home（moveByLineBoundary backward 第三步）：行首有前导空白时先停首个非空白
+        // 字符前，再按到列 0；列 0 再按回首个非空白字符（CM6 同款往返）。
+        wv.setText(QStringLiteral("    foo bar"));
+        wv.setCursorPosition(12);
+        sendKey(wv, Qt::Key_Home, Qt::NoModifier, QString());
+        check(cursorIs(4), "smart-home: 先停首个非空白字符前");
+        sendKey(wv, Qt::Key_Home, Qt::NoModifier, QString());
+        check(cursorIs(0), "smart-home: 再按到列 0");
+        sendKey(wv, Qt::Key_Home, Qt::NoModifier, QString());
+        check(cursorIs(4), "smart-home: 列 0 再按回首个非空白字符");
+        wv.setText(QStringLiteral("foo"));
+        wv.setCursorPosition(3);
+        sendKey(wv, Qt::Key_Home, Qt::NoModifier, QString());
+        check(cursorIs(0), "smart-home: 无前导空白直接到列 0");
+        wv.setText(QStringLiteral("  foo  "));
+        wv.setCursorPosition(2);
+        sendKey(wv, Qt::Key_Home, Qt::NoModifier, QString());
+        check(cursorIs(0), "smart-home: 已在首个非空白字符前直接到列 0");
+        wv.setText(QStringLiteral("\tfoo"));
+        wv.setCursorPosition(4);
+        sendKey(wv, Qt::Key_Home, Qt::NoModifier, QString());
+        check(cursorIs(1), "smart-home: Tab 缩进先停 Tab 后");
+        sendKey(wv, Qt::Key_Home, Qt::NoModifier, QString());
+        check(cursorIs(0), "smart-home: Tab 缩进再按到列 0");
+        // 全空白行：首个非空白字符不存在，smart-home 位即行尾（moveByLineBoundary 的
+        // line.from + 前导空白数；列 0 与行尾之间往返）。空行无停点。
+        wv.setText(QStringLiteral("    "));
+        wv.setCursorPosition(2);
+        sendKey(wv, Qt::Key_Home, Qt::NoModifier, QString());
+        check(cursorIs(4), "smart-home: 全空白行中部按 Home 落行尾");
+        sendKey(wv, Qt::Key_Home, Qt::NoModifier, QString());
+        check(cursorIs(0), "smart-home: 全空白行行尾再按落列 0");
+        wv.setText(QStringLiteral("a\n\nb"));
+        wv.setCursorPosition(2);
+        sendKey(wv, Qt::Key_Home, Qt::NoModifier, QString());
+        check(cursorIs(2), "smart-home: 空行按 Home 停留");
+        wv.setCursorPosition(2);
+        sendKey(wv, Qt::Key_End, Qt::NoModifier, QString());
+        check(cursorIs(2), "line-boundary: 空行按 End 停留");
+        // 软折行 + 前导空白：视觉行停点先于 smart-home；落逻辑行首后才触发 smart-home。
+        wv.setText(QStringLiteral("    alpha beta gamma delta epsilon zeta eta theta"));
+        const int indentedRows = wv.displayLineCount();
+        check(indentedRows >= 3, "smart-home: 缩进长行软折成 >= 3 视觉行（前置）");
+        const int indentedV1 = visualLineStart(1);
+        wv.setCursorPosition(indentedV1 + 1);
+        sendKey(wv, Qt::Key_Home, Qt::NoModifier, QString());
+        check(cursorIs(indentedV1), "smart-home: 折行行先停视觉行首");
+        sendKey(wv, Qt::Key_Home, Qt::NoModifier, QString());
+        check(cursorIs(4), "smart-home: 视觉行首再按先落首个非空白字符（4）");
+        sendKey(wv, Qt::Key_Home, Qt::NoModifier, QString());
+        check(cursorIs(0), "smart-home: 最后落列 0");
+
+#if defined(Q_OS_MACOS)
+        // (4) ⌘←/→ 与 Home/End 同语义（cursorLineBoundaryLeft/Right → moveByLineBoundary）。
+        wv.setText(wrapped);
+        wv.setCursorPosition(v1Start + 1);
+        sendKey(wv, Qt::Key_Left, kPhysicalCmdMod, QString());
+        check(cursorIs(v1Start), "cmd-left: 软折行先停当前视觉行首");
+        sendKey(wv, Qt::Key_Left, kPhysicalCmdMod, QString());
+        check(cursorIs(0), "cmd-left: 视觉行首（交界）再按落前一视觉行首（此处即逻辑行首）");
+        wv.setCursorPosition(v1Start + 1);
+        sendKey(wv, Qt::Key_Right, kPhysicalCmdMod, QString());
+        check(cursorIs(v2Start), "cmd-right: 软折行先停当前视觉行尾");
+        sendKey(wv, Qt::Key_Right, kPhysicalCmdMod, QString());
+        check(cursorIs(v3Start), "cmd-right: 再按落下一视觉行尾");
+        wv.setCursorPosition(visualLineStart(visualRows - 1));
+        sendKey(wv, Qt::Key_Right, kPhysicalCmdMod, QString());
+        check(cursorIs(wrappedEnd), "cmd-right: 末视觉行内按落逻辑行尾");
+        wv.setText(QStringLiteral("    foo bar"));
+        wv.setCursorPosition(12);
+        sendKey(wv, Qt::Key_Left, kPhysicalCmdMod, QString());
+        check(cursorIs(4), "cmd-left: smart-home 先停首个非空白字符前");
+        sendKey(wv, Qt::Key_Left, kPhysicalCmdMod, QString());
+        check(cursorIs(0), "cmd-left: 再按到列 0");
+
+        // (5) ⌃A/⌃E（cursorLineStart/End，includeWrap=false）：逻辑行首尾，无 smart-home、
+        // 无视觉行停点；⇧ 变体同样直接到逻辑边界。
+        wv.setText(QStringLiteral("    foo"));
+        wv.setCursorPosition(7);
+        sendKey(wv, Qt::Key_A, kPhysicalCtrlMod, QString());
+        check(cursorIs(0), "ctrl-a(mac): 逻辑行首，不停首个非空白字符");
+        wv.setCursorPosition(1);
+        sendKey(wv, Qt::Key_E, kPhysicalCtrlMod, QString());
+        check(cursorIs(7), "ctrl-e(mac): 逻辑行尾");
+        wv.setText(QStringLiteral("    foo bar"));
+        wv.setCursorPosition(11);
+        sendKey(wv, Qt::Key_A, kPhysicalCtrlMod | Qt::ShiftModifier, QString());
+        check(selectionIsWv(0, 11) && cursorIs(0), "shift+ctrl-a(mac): 扩选到逻辑行首");
+        // head 回到 anchor 位置时选区收空（extendSel：anchor 不动、head 落目标）。
+        sendKey(wv, Qt::Key_E, kPhysicalCtrlMod | Qt::ShiftModifier, QString());
+        check(selectionIsWv(11, 11) && cursorIs(11),
+              "shift+ctrl-e(mac): head 回到 anchor 选区收空");
+        wv.setCursorPosition(1);
+        sendKey(wv, Qt::Key_E, kPhysicalCtrlMod | Qt::ShiftModifier, QString());
+        check(selectionIsWv(1, 11) && cursorIs(11), "shift+ctrl-e(mac): 扩选到逻辑行尾");
+        wv.setText(wrapped);
+        wv.setCursorPosition(v1Start + 1);
+        sendKey(wv, Qt::Key_A, kPhysicalCtrlMod, QString());
+        check(cursorIs(0), "ctrl-a(mac): 折行行直接到逻辑行首（无视觉行停点）");
+        wv.setCursorPosition(v1Start + 1);
+        sendKey(wv, Qt::Key_E, kPhysicalCtrlMod, QString());
+        check(cursorIs(wrappedEnd), "ctrl-e(mac): 折行行直接到逻辑行尾（无视觉行停点）");
+#endif
+
+        // (6) ⇧ + Home/End 扩选（extendSel）：anchor 不动，head 落视觉行边界 / 逻辑边界。
+        wv.setText(wrapped);
+        wv.setCursorPosition(v1Start + 1);
+        sendKey(wv, Qt::Key_Home, Qt::ShiftModifier, QString());
+        check(selectionIsWv(v1Start, v1Start + 1) && cursorIs(v1Start),
+              "shift+home: 扩选到视觉行首");
+        sendKey(wv, Qt::Key_Home, Qt::ShiftModifier, QString());
+        check(selectionIsWv(0, v1Start + 1) && cursorIs(0), "shift+home: 再按扩选到逻辑行首");
+        // anchor 始终是首次 ⇧ 时的光标位 v1Start+1（extendSel 保留 anchor）；反向 ⇧End 从逻辑行首
+        // 出发同样带视觉行停点：head 先到首个视觉行尾（= v1 起点），再到下一视觉行尾。
+        sendKey(wv, Qt::Key_End, Qt::ShiftModifier, QString());
+        check(selectionIsWv(v1Start, v1Start + 1) && cursorIs(v1Start),
+              "shift+end: 反向扩选先停首个视觉行尾（anchor 保留）");
+        sendKey(wv, Qt::Key_End, Qt::ShiftModifier, QString());
+        check(selectionIsWv(v1Start + 1, v2Start) && cursorIs(v2Start),
+              "shift+end: 再按扩到下一视觉行尾（anchor 保留）");
+
+        // (7) 多光标 ⇧ 逐 range 扩选（extendSel）：各 range 保留 anchor、各自移动 head；
+        // 用多光标插入替换各 range 以验证 anchor 位置。
+        wv.setText(QStringLiteral("aaa bbb ccc"));
+        wv.setCursorPosition(1);
+        wv.addCursorAt(5);
+        wv.addCursorAt(9);
+        check(wv.cursorCount() == 3, "multi-cursor: 三光标就位");
+        sendKey(wv, Qt::Key_Right, Qt::ShiftModifier, QString());
+        QVariantList heads = wv.cursorPositions();
+        check(wv.cursorCount() == 3 && heads.size() == 3 && heads.at(0).toInt() == 2 &&
+                  heads.at(1).toInt() == 6 && heads.at(2).toInt() == 10 && selectionIsWv(1, 2),
+              "multi-cursor: ⇧→ 逐 range 扩选");
+        sendKey(wv, Qt::Key_X, Qt::NoModifier, QStringLiteral("x"));
+        check(wv.text() == QStringLiteral("axa bxb cxc"),
+              "multi-cursor: ⇧→ 后各 range 为 [1,2) [5,6) [9,10)（替换验证）");
+        wv.undo();
+        check(wv.text() == QStringLiteral("aaa bbb ccc"), "multi-cursor: undo 恢复");
+        // ⇧← 对称。
+        wv.setCursorPosition(2);
+        wv.addCursorAt(6);
+        wv.addCursorAt(10);
+        sendKey(wv, Qt::Key_Left, Qt::ShiftModifier, QString());
+        heads = wv.cursorPositions();
+        check(wv.cursorCount() == 3 && heads.size() == 3 && heads.at(0).toInt() == 1 &&
+                  heads.at(1).toInt() == 5 && heads.at(2).toInt() == 9 && selectionIsWv(1, 2),
+              "multi-cursor: ⇧← 逐 range 扩选");
+        sendKey(wv, Qt::Key_X, Qt::NoModifier, QStringLiteral("x"));
+        check(wv.text() == QStringLiteral("axa bxb cxc"),
+              "multi-cursor: ⇧← 后各 range 为 [1,2) [5,6) [9,10)（替换验证）");
+        wv.undo();
+        // ⇧↓/⇧↑：各 range 的 head 落各自相邻视觉行、anchor 不变。
+        wv.setText(QStringLiteral("aaa\nbbb\nccc"));
+        wv.setCursorPosition(1);
+        wv.addCursorAt(5);
+        sendKey(wv, Qt::Key_Down, Qt::ShiftModifier, QString());
+        heads = wv.cursorPositions();
+        check(wv.cursorCount() == 2 && heads.size() == 2 && heads.at(0).toInt() == 5 &&
+                  heads.at(1).toInt() == 9 && selectionIsWv(1, 5),
+              "multi-cursor: ⇧↓ 各 range head 落下一视觉行、anchor 不变");
+        sendKey(wv, Qt::Key_X, Qt::NoModifier, QStringLiteral("x"));
+        check(wv.text() == QStringLiteral("axxcc"),
+              "multi-cursor: ⇧↓ 后各 range 为 [1,5) [5,9)（替换验证）");
+        wv.undo();
+        check(wv.text() == QStringLiteral("aaa\nbbb\nccc"), "multi-cursor: undo 恢复（⇧↓）");
+        wv.setCursorPosition(5);
+        wv.addCursorAt(9);
+        sendKey(wv, Qt::Key_Up, Qt::ShiftModifier, QString());
+        heads = wv.cursorPositions();
+        check(wv.cursorCount() == 2 && heads.size() == 2 && heads.at(0).toInt() == 1 &&
+                  heads.at(1).toInt() == 5 && selectionIsWv(1, 5),
+              "multi-cursor: ⇧↑ 各 range head 落上一视觉行、anchor 不变");
+        sendKey(wv, Qt::Key_X, Qt::NoModifier, QStringLiteral("x"));
+        check(wv.text() == QStringLiteral("axxcc"),
+              "multi-cursor: ⇧↑ 后各 range 为 [1,5) [5,9)（替换验证）");
+        wv.undo();
+        // 重叠 range 经 EditorSelection::create 规范化合并（既有口径）：同一行两光标同时 ⇧↓
+        // 得到的 range 重叠，收成一个。
+        wv.setText(QStringLiteral("aaa\nbbb"));
+        wv.setCursorPosition(0);
+        wv.addCursorAt(2);
+        sendKey(wv, Qt::Key_Down, Qt::ShiftModifier, QString());
+        check(wv.cursorCount() == 1 && selectionIsWv(0, 6) && cursorIs(6),
+              "multi-cursor: ⇧ 扩选后重叠 range 按 create 规范化合并");
+        // (8) 多光标 Home/End 逐 range（moveSel）：各光标落各自视觉行首/尾，再按逐视觉行
+        // 推进；同位光标经 EditorSelection::create 归一为单光标。⇧ 变体各 range 保留 anchor
+        //（extendSel），以多光标插入替换各 range 验证。
+        const auto headsAre = [&wv](const std::vector<int> &expected) {
+            const QVariantList heads = wv.cursorPositions();
+            if (std::cmp_not_equal(heads.size(), expected.size())) {
+                return false;
+            }
+            for (std::size_t i = 0; i < expected.size(); ++i) {
+                if (heads.at(static_cast<qsizetype>(i)).toInt() != expected[i]) {
+                    return false;
+                }
+            }
+            return true;
+        };
+        wv.setText(wrapped);
+        wv.setCursorPosition(v1Start + 1);
+        wv.addCursorAt(v2Start + 1);
+        sendKey(wv, Qt::Key_Home, Qt::NoModifier, QString());
+        check(wv.cursorCount() == 2 && headsAre({v1Start, v2Start}),
+              "multi-cursor: Home 各光标落各自视觉行首");
+        sendKey(wv, Qt::Key_Home, Qt::NoModifier, QString());
+        check(wv.cursorCount() == 2 && headsAre({0, v1Start}),
+              "multi-cursor: 再按 Home 各落前一视觉行首");
+        sendKey(wv, Qt::Key_Home, Qt::NoModifier, QString());
+        check(wv.cursorCount() == 1 && cursorIs(0), "multi-cursor: 同位光标归一为单光标");
+        wv.setCursorPosition(v1Start + 1);
+        wv.addCursorAt(v2Start + 1);
+        sendKey(wv, Qt::Key_End, Qt::NoModifier, QString());
+        check(wv.cursorCount() == 2 && headsAre({v2Start, v3Start}),
+              "multi-cursor: End 各光标落各自视觉行尾");
+        wv.setCursorPosition(v1Start + 1);
+        wv.addCursorAt(v2Start + 1);
+        sendKey(wv, Qt::Key_Home, Qt::ShiftModifier, QString());
+        check(wv.cursorCount() == 2 && headsAre({v1Start, v2Start}) &&
+                  selectionIsWv(v1Start, v1Start + 1),
+              "multi-cursor: ⇧Home 各 range head 落各自视觉行首");
+        QString expectedHome = wrapped;
+        expectedHome.replace(v1Start, 1, QLatin1Char('x'));
+        expectedHome.replace(v2Start, 1, QLatin1Char('x'));
+        sendKey(wv, Qt::Key_X, Qt::NoModifier, QStringLiteral("x"));
+        check(wv.text() == expectedHome,
+              "multi-cursor: ⇧Home 后各 range 为各自视觉行首一个字符（替换验证）");
+        wv.undo();
+        check(wv.text() == wrapped, "multi-cursor: undo 恢复（⇧Home）");
+        wv.setCursorPosition(v1Start + 1);
+        wv.addCursorAt(v2Start + 1);
+        sendKey(wv, Qt::Key_End, Qt::ShiftModifier, QString());
+        check(wv.cursorCount() == 2 && headsAre({v2Start, v3Start}) &&
+                  selectionIsWv(v1Start + 1, v2Start),
+              "multi-cursor: ⇧End 各 range head 落各自视觉行尾");
+        QString expectedEnd = wrapped;
+        expectedEnd.replace(v2Start + 1, v3Start - v2Start - 1, QLatin1Char('x'));
+        expectedEnd.replace(v1Start + 1, v2Start - v1Start - 1, QLatin1Char('x'));
+        sendKey(wv, Qt::Key_X, Qt::NoModifier, QStringLiteral("x"));
+        check(wv.text() == expectedEnd,
+              "multi-cursor: ⇧End 后各 range 为到各自视觉行尾（替换验证）");
+        wv.undo();
+        check(wv.text() == wrapped, "multi-cursor: undo 恢复（⇧End）");
+
+        // (9) inlay 占满视觉行（行中 inlay）：inlay 注入文本占布局列但不占文档坐标，纯 inlay
+        // 视觉行的首尾经 logicalColumnFor 折回后为同一文档位。该行尾没有独立的文档位置可停留，
+        // 不作独立停点：End 越过它取下一视觉行行尾（visualLineEndTarget）；此前把「落点与光标
+        // 同文档位」当作「已到边」，行内按 End 会直落逻辑行尾、跳过后续停点。期望值仍由同源
+        // 布局经公开 positionFromPoint 读出。
+        EditorView il;
+        configurePlainView(il, 120.0, 200.0);
+        il.setFocus(true);
+        const QString inlayDoc = QStringLiteral("aaaaaaaaaa bbbbbbbbbb cccccccccc");
+        const int inlayDocEnd = static_cast<int>(inlayDoc.size());
+        il.setText(inlayDoc);
+        InlayDecoration longInlay;
+        longInlay.pos = 10;
+        longInlay.text = QString(30, QLatin1Char('i'));
+        il.setInlayDecorations(QStringLiteral("i"), {longInlay});
+        const QRectF inlayRect = il.lineRect(0);
+        // 视觉行起点取内容最左；右端点取下一视觉行起点（positionFromPoint 在行右端按字符
+        // 中点取整会比真实边界少 1，左端则与 End/Home 落点一致），末视觉行右端即逻辑行尾。
+        const auto inlayRowStart = [&il, &inlayRect](int visualRow) {
+            const qreal y = inlayRect.top() + il.lineHeightPx() * (visualRow + 0.5);
+            return il.positionFromPoint(QPointF(inlayRect.left() + 0.5, y));
+        };
+        const int inlayRows = il.displayLineCount();
+        check(inlayRows >= 4 && il.lineCount() == 1,
+              "inlay-boundary: inlay 撑出一整视觉行，共 >= 4 视觉行（前置）");
+        // 纯 inlay 视觉行（纯布局事实，不借被测行为）：某非首非末视觉行从 inlay 所在文档位置
+        // 开始，而下一视觉行从 inlay 之后那个字符开始——该行内只有注入文本，无文档字符。
+        int pureInlayRow = -1;
+        for (int k = 1; k + 1 < inlayRows && pureInlayRow < 0; ++k) {
+            if (inlayRowStart(k) == longInlay.pos && inlayRowStart(k + 1) == longInlay.pos + 1) {
+                pureInlayRow = k;
+            }
+        }
+        check(pureInlayRow >= 0, "inlay-boundary: 存在纯 inlay 视觉行（前置）");
+        const int inlayPos = pureInlayRow >= 0 ? longInlay.pos : -1;
+        check(inlayPos > 0 && inlayPos < inlayDocEnd,
+              "inlay-boundary: inlay 位于逻辑行内部（前置）");
+        // 缺陷回归锁：光标在纯 inlay 视觉行内按 End 不得直落逻辑行尾（此前误判已到边），
+        // 而是停在该视觉行末；Home 方向落前一视觉行首。
+        il.setCursorPosition(inlayPos);
+        sendKey(il, Qt::Key_End, Qt::NoModifier, QString());
+        check(il.cursorPosition() != inlayDocEnd,
+              "inlay-boundary: 纯 inlay 行内 End 不直落逻辑行尾");
+        il.setCursorPosition(inlayPos);
+        sendKey(il, Qt::Key_Home, Qt::NoModifier, QString());
+        check(il.cursorPosition() < inlayPos, "inlay-boundary: 纯 inlay 行内 Home 落前一视觉行首");
+        // Home 序列：每个停点严格递减，恰按视觉行数次到 0。
+        std::vector<int> inlayHomeStops;
+        il.setCursorPosition(inlayDocEnd);
+        for (int k = 0; k < inlayRows; ++k) {
+            sendKey(il, Qt::Key_Home, Qt::NoModifier, QString());
+            inlayHomeStops.push_back(il.cursorPosition());
+        }
+        bool homeStopsOk = std::cmp_equal(inlayHomeStops.size(), inlayRows);
+        int previous = inlayDocEnd;
+        for (const int stop : inlayHomeStops) {
+            homeStopsOk = homeStopsOk && stop < previous;
+            previous = stop;
+        }
+        check(homeStopsOk && il.cursorPosition() == 0,
+              "inlay-boundary: Home 逐视觉行推进，恰按视觉行数次到列 0");
+        // End 序列：恰按视觉行数次到逻辑行尾；每次停点都是某个视觉行的右端点（不跳行）。
+        std::vector<int> inlayEndStops;
+        il.setCursorPosition(0);
+        for (int k = 0; k < inlayRows; ++k) {
+            sendKey(il, Qt::Key_End, Qt::NoModifier, QString());
+            inlayEndStops.push_back(il.cursorPosition());
+        }
+        bool endStopsOk =
+            std::cmp_equal(inlayEndStops.size(), inlayRows) && inlayEndStops.back() == inlayDocEnd;
+        for (const int stop : inlayEndStops) {
+            bool isRowEnd = stop == inlayDocEnd;  // 末视觉行右端 = 逻辑行尾
+            for (int k = 1; k < inlayRows && !isRowEnd; ++k) {
+                isRowEnd = stop == inlayRowStart(k);
+            }
+            endStopsOk = endStopsOk && isRowEnd;
+        }
+        check(endStopsOk, "inlay-boundary: End 每次都停在某个视觉行右端点，不跳行");
+        // End 序列严格递增、经视觉行数次到逻辑行尾；含起点的 End 序列与 Home 序列互为逆序
+        //（纯 inlay 行的行尾与光标同文档位、不作独立停点，见 editor_view.cpp
+        // visualLineEndTarget）。
+        bool endStopsIncreasing = !inlayEndStops.empty();
+        previous = -1;
+        for (const int stop : inlayEndStops) {
+            endStopsIncreasing = endStopsIncreasing && stop > previous;
+            previous = stop;
+        }
+        std::vector<int> inlayEndPath{0};
+        inlayEndPath.insert(inlayEndPath.end(), inlayEndStops.begin(), inlayEndStops.end());
+        std::vector<int> inlayHomePath{inlayDocEnd};
+        inlayHomePath.insert(inlayHomePath.end(), inlayHomeStops.begin(), inlayHomeStops.end());
+        std::reverse(inlayHomePath.begin(), inlayHomePath.end());
+        check(endStopsIncreasing && inlayEndPath == inlayHomePath,
+              "inlay-boundary: End 与 Home 停点序列（含起点）互为逆序，均不跳行、不卡死");
+
+        // (10) inlay 落在逻辑行尾：layoutColumnFor 的 trailing 规则把 line.to 映射到 inlay 之后，
+        // 光标落在末尾的纯 inlay 视觉行内，其行首折回即 line.to——与光标同文档位。Home 对同位
+        // 行首逐视觉行回退（visualLineBoundary），退无可退落 line.from 交 smart-home；不回退则
+        // Home 停在原地（不动点）。行尾 inlay 的行首没有独立文档位，不作为独立停点，这是与
+        // 行中 inlay（End 越过纯 inlay 行尾）对称的固有差异。
+        {
+            const QString tailDoc = QStringLiteral("aaaaaaaaaa bbbbbbbbbb");
+            const int tailEnd = static_cast<int>(tailDoc.size());
+            EditorView tl;
+            configurePlainView(tl, 120.0, 200.0);
+            tl.setFocus(true);
+            tl.setText(tailDoc);
+            InlayDecoration tailInlay;
+            tailInlay.pos = tailEnd;
+            tailInlay.text = QString(40, QLatin1Char('i'));
+            tl.setInlayDecorations(QStringLiteral("t"), {tailInlay});
+            check(tl.displayLineCount() >= 2 && tl.lineCount() == 1,
+                  "inlay-tail: 行尾 inlay 撑出额外视觉行（前置）");
+            // 连按到位置不再变化（上限兜底防死循环）：返回含起点的停点序列。
+            const auto walkUntilStable = [](EditorView &view, int key, int from) {
+                std::vector<int> path{from};
+                view.setCursorPosition(from);
+                for (int presses = 0; presses < 16; ++presses) {
+                    sendKey(view, key, Qt::NoModifier, QString());
+                    if (path.back() == view.cursorPosition()) {
+                        break;
+                    }
+                    path.push_back(view.cursorPosition());
+                }
+                return path;
+            };
+            // Home 从逻辑行尾连按：每次位置严格减小（不停在原地），终点为列 0；End 从列 0
+            // 连按回逻辑行尾；两者含起点的停点序列互逆。纯 inlay 视觉行不提供独立停点，故
+            // 按键次数少于视觉行数，不断言次数。
+            const std::vector<int> tailHome = walkUntilStable(tl, Qt::Key_Home, tailEnd);
+            bool tailHomeOk = tl.cursorPosition() == 0 && tailHome.size() >= 2;
+            for (std::size_t i = 1; i < tailHome.size(); ++i) {
+                tailHomeOk = tailHomeOk && tailHome[i] < tailHome[i - 1];
+            }
+            check(tailHomeOk, "inlay-tail: 行尾 inlay 后 Home 逐次回退到列 0（不停在原地）");
+            sendKey(tl, Qt::Key_Home, Qt::NoModifier, QString());
+            check(tl.cursorPosition() == 0, "inlay-tail: 列 0 再按 Home 停留");
+            const std::vector<int> tailEndWalk = walkUntilStable(tl, Qt::Key_End, 0);
+            std::vector<int> tailMirrored = tailEndWalk;
+            std::reverse(tailMirrored.begin(), tailMirrored.end());
+            check(tl.cursorPosition() == tailEnd && tailHome == tailMirrored,
+                  "inlay-tail: Home 与 End 停点序列（含起点）互逆");
+        }
+        {
+            // 缩进 + 行尾 inlay：回退到 line.from 后 smart-home 生效，列 0 与首个非空白字符（4）
+            // 之间往返。
+            const QString indentedTailDoc = QStringLiteral("    alpha beta gamma delta");
+            const int indentedTailEnd = static_cast<int>(indentedTailDoc.size());
+            EditorView it;
+            configurePlainView(it, 120.0, 200.0);
+            it.setFocus(true);
+            it.setText(indentedTailDoc);
+            InlayDecoration inlayAtEnd;
+            inlayAtEnd.pos = indentedTailEnd;
+            inlayAtEnd.text = QString(40, QLatin1Char('i'));
+            it.setInlayDecorations(QStringLiteral("t"), {inlayAtEnd});
+            check(it.displayLineCount() >= 3 && it.lineCount() == 1,
+                  "inlay-tail: 缩进行尾 inlay 撑出多个视觉行（前置）");
+            // Home 连按：逐视觉行回退，退到 line.from 后 smart-home 落首个非空白字符（4 个前导
+            // 空格，文档内容事实，不依赖字体度量）。到达后继续按在 4 与 0 之间往返，故以
+            // 「首次到达」为准而非固定次数。
+            constexpr int kFirstNonBlank = 4;
+            it.setCursorPosition(indentedTailEnd);
+            bool reachedSmartHome = false;
+            int previousPos = indentedTailEnd;
+            bool strictlyDecreasing = true;
+            for (int presses = 0; presses < 16 && !reachedSmartHome; ++presses) {
+                sendKey(it, Qt::Key_Home, Qt::NoModifier, QString());
+                reachedSmartHome = it.cursorPosition() == kFirstNonBlank;
+                strictlyDecreasing = strictlyDecreasing && it.cursorPosition() < previousPos;
+                previousPos = it.cursorPosition();
+            }
+            check(reachedSmartHome && strictlyDecreasing,
+                  "inlay-tail: 缩进行 Home 逐视觉行回退后 smart-home 落首个非空白字符");
+            sendKey(it, Qt::Key_Home, Qt::NoModifier, QString());
+            check(it.cursorPosition() == 0, "inlay-tail: 再按 Home 落列 0");
+            sendKey(it, Qt::Key_Home, Qt::NoModifier, QString());
+            check(it.cursorPosition() == kFirstNonBlank,
+                  "inlay-tail: 列 0 再按 Home 回首个非空白字符（smart-home 往返）");
+        }
+        {
+            // 多光标：一个落在行尾 inlay 之后（逻辑行尾），一个在行中；Home 各 range 逐视觉行回退。
+            const QString multiTailDoc = QStringLiteral("aaaaaaaaaa bbbbbbbbbb");
+            const int multiTailEnd = static_cast<int>(multiTailDoc.size());
+            EditorView mt;
+            configurePlainView(mt, 120.0, 200.0);
+            mt.setFocus(true);
+            mt.setText(multiTailDoc);
+            InlayDecoration multiTailInlay;
+            multiTailInlay.pos = multiTailEnd;
+            multiTailInlay.text = QString(40, QLatin1Char('i'));
+            mt.setInlayDecorations(QStringLiteral("t"), {multiTailInlay});
+            // 主光标在首视觉行内，副光标在行尾 inlay 之后（逻辑行尾）：两者回退后的首个停点
+            // 不同，得以分别验证。副光标按 Home 退过纯 inlay 行落到首个有文档字符的视觉行之
+            // 后一行首（第二视觉行起点），不停在原地。
+            constexpr int kMainCursor = 5;
+            mt.setCursorPosition(kMainCursor);
+            mt.addCursorAt(multiTailEnd);
+            check(mt.cursorCount() == 2, "inlay-tail: 多光标就位（含行尾 inlay 后）");
+            const QRectF multiRect = mt.lineRect(0);
+            const int secondRowStart = mt.positionFromPoint(
+                QPointF(multiRect.left() + 0.5, multiRect.top() + mt.lineHeightPx() * 1.5));
+            sendKey(mt, Qt::Key_Home, Qt::NoModifier, QString());
+            const QVariantList tailHeads = mt.cursorPositions();
+            check(mt.cursorCount() == 2 && tailHeads.size() == 2 && tailHeads.at(0).toInt() == 0 &&
+                      tailHeads.at(1).toInt() == secondRowStart,
+                  "inlay-tail: 多光标 Home 各 range 落各自视觉行首（行尾 inlay 后的光标也回退）");
+            // 继续连按：各 range 各自回退，同位后经 create 归一为单光标于列 0。
+            bool mergedAtZero = false;
+            for (int presses = 0; presses < 16 && !mergedAtZero; ++presses) {
+                sendKey(mt, Qt::Key_Home, Qt::NoModifier, QString());
+                mergedAtZero = mt.cursorCount() == 1 && mt.cursorPosition() == 0;
+            }
+            check(mergedAtZero, "inlay-tail: 多光标 Home 连按归一到列 0");
+        }
+
+        // ⇧ 扩选目标与 head 同位（无变化）时不产生额外信号。
+        wv.setText(QStringLiteral("abc"));
+        wv.setCursorPosition(0);
+        SignalCounts counts;
+        counts.attach(wv);
+        counts.reset();
+        sendKey(wv, Qt::Key_Home, Qt::ShiftModifier, QString());
+        sendKey(wv, Qt::Key_Home, Qt::ShiftModifier, QString());
+        check(counts.selection == 0 && counts.cursor == 0 && selectionIsWv(0, 0),
+              "shift+home: 已在行首无变化不发信号");
+        check(wv.text() == QStringLiteral("abc"), "line-boundary: 导航不改文本");
     }
 
     // ---- DisplayMap 局部测量失效 ----
