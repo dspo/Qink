@@ -33,6 +33,9 @@ const QStringList &keys() {
         QStringLiteral("hit"),
         QStringLiteral("hitSeq"),
         QStringLiteral("latest"),
+        // 行级「本轮最后一条 assistant 行」记账（issues-1222 #6）：控件行只跟轮末行。
+        // 写者唯一：TranscriptStore::markTurnFinalAssistant；轮中恒 false。
+        QStringLiteral("turnFinal"),
         QStringLiteral("startAt"),
         QStringLiteral("durationMs"),
         QStringLiteral("loginState"),

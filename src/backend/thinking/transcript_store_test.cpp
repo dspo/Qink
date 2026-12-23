@@ -12,6 +12,7 @@
 
 #include "TranscriptRowModel.h"
 #include "TranscriptStore.h"
+#include "TranscriptViewportModel.h"
 
 namespace {
 
@@ -28,6 +29,33 @@ void feed(TranscriptStore &store, TranscriptRowModel &model, QVariantMap ev) {
 
 QString rowKind(const TranscriptRowModel &model, int i) {
     return model.get(i).value(QStringLiteral("kind")).toString();
+}
+
+// 行级「轮末」记账读取（issues-1222 #6）。
+bool turnFinalAt(const TranscriptRowModel &model, int i) {
+    return model.get(i).value(QStringLiteral("turnFinal")).toBool();
+}
+
+// 回放快照条目（JSONL message 行）构造。
+QVariantMap replayMessage(int rowSeq, const QString &role, const QString &text) {
+    return QVariantMap{{QStringLiteral("type"), QStringLiteral("message")},
+                       {QStringLiteral("rowSeq"), rowSeq},
+                       {QStringLiteral("message"), QVariantMap{{QStringLiteral("role"), role},
+                                                               {QStringLiteral("content"), text}}}};
+}
+
+// 视口模型里某行某类项的个数（entryKind 名称 = roleNames 里的 entryKind 字符串）。
+int entryCount(const TranscriptViewportModel &vp, int rowIndex, const QString &entryKind) {
+    int n = 0;
+    for (int i = 0; i < vp.count(); ++i) {
+        if (vp.rowIndexForItem(i) != rowIndex) continue;
+        const QString kind =
+            vp.data(vp.index(i, 0),
+                    static_cast<int>(TranscriptViewportModel::ExtraRole::EntryKindRole))
+                .toString();
+        if (kind == entryKind) ++n;
+    }
+    return n;
 }
 
 int lastRow(const TranscriptRowModel &model) { return model.count() - 1; }
@@ -630,6 +658,335 @@ int main(int argc, char *argv[]) {
         feed(store, model, QVariantMap{{QStringLiteral("type"), QStringLiteral("unknown_event")}});
         check(model.count() == 1 && model.get(0).value(QStringLiteral("text")).toString().isEmpty(),
               "non-array content and unknown event tolerated");
+    }
+
+    // ---- 轮末记账 turnFinal（issues-1222 #6）：控件行只跟每轮最后一条 assistant 行 ----
+    {
+        // ① live：同轮两次 LLM 消息（工具循环），仅第二条 turnFinal
+        TranscriptRowModel live;
+        feed(store, live,
+             QVariantMap{{QStringLiteral("type"), QStringLiteral("turn_start")},
+                         {QStringLiteral("id"), QStringLiteral("T1")},
+                         {QStringLiteral("at"), 0}});
+        feed(store, live,
+             QVariantMap{{QStringLiteral("type"), QStringLiteral("user")},
+                         {QStringLiteral("id"), QStringLiteral("u1")},
+                         {QStringLiteral("text"), QStringLiteral("问")},
+                         {QStringLiteral("at"), 1}});
+        feed(store, live,
+             QVariantMap{{QStringLiteral("type"), QStringLiteral("message_start")},
+                         {QStringLiteral("id"), QStringLiteral("a1")},
+                         {QStringLiteral("at"), 2}});
+        feed(store, live,
+             QVariantMap{{QStringLiteral("type"), QStringLiteral("message_update")},
+                         {QStringLiteral("delta"), QStringLiteral("先查")},
+                         {QStringLiteral("at"), 3}});
+        feed(store, live,
+             QVariantMap{{QStringLiteral("type"), QStringLiteral("message_end")},
+                         {QStringLiteral("at"), 4}});
+        // turnFinal 写入幂等性（评审 th_TAYEG0）：只计 turnFinal role 的 dataChanged。
+        // 追加第二条 assistant 应只引起「上一条让位」1 次（首条落模即 true，自身不翻）；
+        // turn_end 收尾「再确认」不改变任何值 → 0 次。
+        int turnFinalChanges = 0;
+        const int turnFinalRole =
+            static_cast<int>(Qt::UserRole) +
+            static_cast<int>(TranscriptRowModel::rowKeys().indexOf(QStringLiteral("turnFinal")));
+        check(turnFinalRole >= static_cast<int>(Qt::UserRole), "turnFinal role key is exposed");
+        QObject::connect(&live, &QAbstractItemModel::dataChanged, &live,
+                         [&turnFinalChanges, turnFinalRole](
+                             const QModelIndex &, const QModelIndex &, const QList<int> &roles) {
+                             if (roles.isEmpty() || roles.contains(turnFinalRole))
+                                 ++turnFinalChanges;
+                         });
+        // 轮中首条 assistant 行在轮未收尾时即是「当前轮末」——落模即让位；
+        // 下一轮内 message_start 到来后它必须让位
+        const bool firstIsFinalMidTurn = turnFinalAt(live, 2);
+        feed(store, live,
+             QVariantMap{{QStringLiteral("type"), QStringLiteral("tool_execution_start")},
+                         {QStringLiteral("toolCallId"), QStringLiteral("tk")},
+                         {QStringLiteral("name"), QStringLiteral("bash")},
+                         {QStringLiteral("at"), 5}});
+        feed(store, live,
+             QVariantMap{{QStringLiteral("type"), QStringLiteral("tool_execution_end")},
+                         {QStringLiteral("toolCallId"), QStringLiteral("tk")},
+                         {QStringLiteral("at"), 6}});
+        const int changesBeforeSecondAppend = turnFinalChanges;
+        feed(store, live,
+             QVariantMap{{QStringLiteral("type"), QStringLiteral("message_start")},
+                         {QStringLiteral("id"), QStringLiteral("a2")},
+                         {QStringLiteral("at"), 7}});
+        const int changesFromSecondAppend = turnFinalChanges - changesBeforeSecondAppend;
+        feed(store, live,
+             QVariantMap{{QStringLiteral("type"), QStringLiteral("message_end")},
+                         {QStringLiteral("at"), 8}});
+        const bool secondFinalBeforeEnd = turnFinalAt(live, 4) && !turnFinalAt(live, 2);
+        const int changesBeforeTurnEnd = turnFinalChanges;
+        feed(store, live,
+             QVariantMap{{QStringLiteral("type"), QStringLiteral("turn_end")},
+                         {QStringLiteral("id"), QStringLiteral("T1")},
+                         {QStringLiteral("at"), 9}});
+        const int changesFromTurnEnd = turnFinalChanges - changesBeforeTurnEnd;
+        check(firstIsFinalMidTurn && secondFinalBeforeEnd && turnFinalAt(live, 4) &&
+                  !turnFinalAt(live, 2) && !turnFinalAt(live, 0) && !turnFinalAt(live, 1) &&
+                  !turnFinalAt(live, 3),
+              "turnFinal: live two-message turn marks only the last assistant row");
+        check(changesFromSecondAppend == 1,
+              "turnFinal: appending the next assistant row emits exactly one turnFinal dataChanged "
+              "(previous yields)");
+        check(changesFromTurnEnd == 0,
+              "turnFinal: turn_end re-assert emits no turnFinal dataChanged when nothing changes");
+
+        // ④ 迟到补行：轮已关闭后又来一条同 turnId 的 message_start → 上一条让位
+        feed(store, live,
+             QVariantMap{{QStringLiteral("type"), QStringLiteral("message_start")},
+                         {QStringLiteral("id"), QStringLiteral("a3")},
+                         {QStringLiteral("at"), 10}});
+        feed(store, live,
+             QVariantMap{{QStringLiteral("type"), QStringLiteral("message_end")},
+                         {QStringLiteral("at"), 11}});
+        check(!turnFinalAt(live, 4) && turnFinalAt(live, 5) &&
+                  live.get(5).value(QStringLiteral("turnId")).toString() == QLatin1String("T1"),
+              "turnFinal: late message_start in closed turn clears the previous final row");
+
+        // ⑤ 多轮：各自末行 turnFinal，互不干扰
+        feed(store, live,
+             QVariantMap{{QStringLiteral("type"), QStringLiteral("turn_start")},
+                         {QStringLiteral("id"), QStringLiteral("T2")},
+                         {QStringLiteral("at"), 20}});
+        feed(store, live,
+             QVariantMap{{QStringLiteral("type"), QStringLiteral("user")},
+                         {QStringLiteral("id"), QStringLiteral("u2")},
+                         {QStringLiteral("text"), QStringLiteral("再问")},
+                         {QStringLiteral("at"), 21}});
+        feed(store, live,
+             QVariantMap{{QStringLiteral("type"), QStringLiteral("message_start")},
+                         {QStringLiteral("id"), QStringLiteral("a4")},
+                         {QStringLiteral("at"), 22}});
+        feed(store, live,
+             QVariantMap{{QStringLiteral("type"), QStringLiteral("message_end")},
+                         {QStringLiteral("at"), 23}});
+        feed(store, live,
+             QVariantMap{{QStringLiteral("type"), QStringLiteral("turn_end")},
+                         {QStringLiteral("id"), QStringLiteral("T2")},
+                         {QStringLiteral("at"), 24}});
+        check(turnFinalAt(live, 5) && turnFinalAt(live, 8) && !turnFinalAt(live, 7) &&
+                  !turnFinalAt(live, 6),
+              "turnFinal: multiple turns each keep exactly one final assistant row");
+    }
+    {
+        // ② 回放：JSONL 快照只有 message 条目，无 turn_start/turn_end；换轮 = 下一条 user
+        TranscriptRowModel replay;
+        feed(store, replay, replayMessage(0, QStringLiteral("user"), QStringLiteral("首问")));
+        feed(store, replay,
+             replayMessage(1, QStringLiteral("assistant"), QStringLiteral("工具前")));
+        feed(store, replay, replayMessage(2, QStringLiteral("toolResult"), QStringLiteral("输出")));
+        feed(store, replay, replayMessage(3, QStringLiteral("assistant"), QStringLiteral("回答")));
+        feed(store, replay, replayMessage(4, QStringLiteral("user"), QStringLiteral("追问")));
+        feed(store, replay, replayMessage(5, QStringLiteral("assistant"), QStringLiteral("再答")));
+        // 回放流末尾无任何收尾事件：末轮最后一条 assistant 必须已是 turnFinal
+        check(!turnFinalAt(replay, 1) && turnFinalAt(replay, 3) && turnFinalAt(replay, 5) &&
+                  !turnFinalAt(replay, 0) && !turnFinalAt(replay, 2) && !turnFinalAt(replay, 4),
+              "turnFinal: snapshot replay (no turn_end) marks each turn's last assistant row");
+    }
+    {
+        // ③ aborted / error 收尾：失败轮末同样标（用户得能在失败轮末重试）
+        TranscriptRowModel abortModel;
+        feed(store, abortModel,
+             QVariantMap{{QStringLiteral("type"), QStringLiteral("turn_start")},
+                         {QStringLiteral("id"), QStringLiteral("T1")},
+                         {QStringLiteral("at"), 0}});
+        feed(store, abortModel,
+             QVariantMap{{QStringLiteral("type"), QStringLiteral("user")},
+                         {QStringLiteral("id"), QStringLiteral("u1")},
+                         {QStringLiteral("text"), QStringLiteral("问")},
+                         {QStringLiteral("at"), 1}});
+        feed(store, abortModel,
+             QVariantMap{{QStringLiteral("type"), QStringLiteral("message_start")},
+                         {QStringLiteral("id"), QStringLiteral("a1")},
+                         {QStringLiteral("at"), 2}});
+        feed(store, abortModel,
+             QVariantMap{{QStringLiteral("type"), QStringLiteral("aborted")},
+                         {QStringLiteral("reason"), QStringLiteral("stop")},
+                         {QStringLiteral("at"), 3}});
+        check(turnFinalAt(abortModel, 2),
+              "turnFinal: aborted turn keeps final assistant row marked");
+
+        TranscriptRowModel errModel;
+        feed(store, errModel,
+             QVariantMap{{QStringLiteral("type"), QStringLiteral("turn_start")},
+                         {QStringLiteral("id"), QStringLiteral("T1")},
+                         {QStringLiteral("at"), 0}});
+        feed(store, errModel,
+             QVariantMap{{QStringLiteral("type"), QStringLiteral("user")},
+                         {QStringLiteral("id"), QStringLiteral("u1")},
+                         {QStringLiteral("text"), QStringLiteral("问")},
+                         {QStringLiteral("at"), 1}});
+        feed(store, errModel,
+             QVariantMap{{QStringLiteral("type"), QStringLiteral("message_start")},
+                         {QStringLiteral("id"), QStringLiteral("a1")},
+                         {QStringLiteral("at"), 2}});
+        feed(store, errModel,
+             QVariantMap{{QStringLiteral("type"), QStringLiteral("error")},
+                         {QStringLiteral("message"), QStringLiteral("boom")},
+                         {QStringLiteral("at"), 3}});
+        check(turnFinalAt(errModel, 2),
+              "turnFinal: error-closed turn keeps final assistant row marked");
+    }
+
+    // ---- 视口模型：控件行仅轮末行产出 + 截断提示独立成项（issues-1222 #6）----
+    {
+        TranscriptRowModel rows;
+        TranscriptViewportModel vp;
+        vp.setRowsModel(&rows);
+        feed(store, rows,
+             QVariantMap{{QStringLiteral("type"), QStringLiteral("turn_start")},
+                         {QStringLiteral("id"), QStringLiteral("T1")},
+                         {QStringLiteral("at"), 0}});
+        feed(store, rows,
+             QVariantMap{{QStringLiteral("type"), QStringLiteral("user")},
+                         {QStringLiteral("id"), QStringLiteral("u1")},
+                         {QStringLiteral("text"), QStringLiteral("问")},
+                         {QStringLiteral("at"), 1}});
+        feed(store, rows,
+             QVariantMap{{QStringLiteral("type"), QStringLiteral("message_start")},
+                         {QStringLiteral("id"), QStringLiteral("a1")},
+                         {QStringLiteral("at"), 2}});
+        feed(store, rows,
+             QVariantMap{{QStringLiteral("type"), QStringLiteral("message_end")},
+                         {QStringLiteral("at"), 3}});
+        feed(store, rows,
+             QVariantMap{{QStringLiteral("type"), QStringLiteral("tool_execution_start")},
+                         {QStringLiteral("toolCallId"), QStringLiteral("tk")},
+                         {QStringLiteral("name"), QStringLiteral("bash")},
+                         {QStringLiteral("at"), 4}});
+        feed(store, rows,
+             QVariantMap{{QStringLiteral("type"), QStringLiteral("message_start")},
+                         {QStringLiteral("id"), QStringLiteral("a2")},
+                         {QStringLiteral("at"), 5}});
+        feed(store, rows,
+             QVariantMap{{QStringLiteral("type"), QStringLiteral("message_end")},
+                         {QStringLiteral("at"), 6}});
+        // 行序：0 turnHeader / 1 user / 2 assistant(a1) / 3 tool / 4 assistant(a2)
+        const bool actionsOnlyLast = entryCount(vp, 2, QStringLiteral("assistantActions")) == 0 &&
+                                     entryCount(vp, 4, QStringLiteral("assistantActions")) == 1;
+        // 两行都无截断（短文本）
+        const bool noTrunc = entryCount(vp, 2, QStringLiteral("assistantTruncated")) == 0 &&
+                             entryCount(vp, 4, QStringLiteral("assistantTruncated")) == 0;
+        // 轮末项的 itemIndexForRowEntry 仍可定位；中途行返回 -1
+        const int lastActions = vp.itemIndexForRowEntry(4, QStringLiteral("assistantActions"));
+        const int midActions = vp.itemIndexForRowEntry(2, QStringLiteral("assistantActions"));
+        check(actionsOnlyLast && noTrunc && lastActions >= 0 && midActions < 0,
+              "viewport: assistantActions entry only for the turn-final row");
+
+        // 截断提示独立：用超长文本触发 StreamDocument 截断——两行都截断则都有提示
+        const QString huge = [&] {
+            QString s;
+            for (int i = 0; i < 20000; ++i) s += QStringLiteral("段落填充文本。\n\n");
+            return s;
+        }();
+        rows.setProperty(2, QStringLiteral("text"), huge);
+        rows.setProperty(4, QStringLiteral("text"), huge);
+        // 大文档走线程池异步解析，截断态经 QueuedConnection 回主线程——泵事件直到
+        // 两行 doc 都报截断（有界等待，超时即红）
+        bool docsTruncated = false;
+        for (int spin = 0; spin < 400 && !docsTruncated; ++spin) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+            docsTruncated = rows.streamDocument(2, QStringLiteral("text"))->truncated() &&
+                            rows.streamDocument(4, QStringLiteral("text"))->truncated();
+        }
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        const bool truncBoth = docsTruncated &&
+                               entryCount(vp, 2, QStringLiteral("assistantTruncated")) == 1 &&
+                               entryCount(vp, 4, QStringLiteral("assistantTruncated")) == 1;
+        // 截断不改变 actions 的轮末约束（中途行截断也不得冒出 actions）
+        const bool actionsStillOnlyLast =
+            entryCount(vp, 2, QStringLiteral("assistantActions")) == 0 &&
+            entryCount(vp, 4, QStringLiteral("assistantActions")) == 1;
+        // 截断提示排在 actions 之前（截断插入提示项后 actions 索引后移，须重取）
+        const int lastTrunc = vp.itemIndexForRowEntry(4, QStringLiteral("assistantTruncated"));
+        const int lastActionsAfterTrunc =
+            vp.itemIndexForRowEntry(4, QStringLiteral("assistantActions"));
+        check(truncBoth && actionsStillOnlyLast && lastTrunc >= 0 &&
+                  lastActionsAfterTrunc > lastTrunc,
+              "viewport: truncated notice is its own entry on every truncated row, before actions");
+
+        // truncatedChanged 边沿语义（防流式期反复重建行形状）：直接计
+        // StreamDocument::truncatedChanged 的发射次数——流式期（未截断）每次
+        // delta 都调 clearError()，但它只在值翻转时 emit，故 N 次 append 必须
+        // 0 次；首次截断必须恰好 1 次；截断后再 append（append 在 truncated
+        // 态直接 return）仍为 1 次。视口侧行形状重建由该信号驱动，因此同口径。
+        // 注：流式期 Markdown 解析器可能因段落中途重排而 rebuildAll（既有
+        // 行为，与截断无关），所以不以 rowsRemoved 计数，以免把既有重排误判。
+        TranscriptRowModel streamRows;
+        TranscriptViewportModel streamVp;
+        streamVp.setRowsModel(&streamRows);
+        feed(store, streamRows,
+             QVariantMap{{QStringLiteral("type"), QStringLiteral("turn_start")},
+                         {QStringLiteral("id"), QStringLiteral("S1")},
+                         {QStringLiteral("at"), 0}});
+        feed(store, streamRows,
+             QVariantMap{{QStringLiteral("type"), QStringLiteral("user")},
+                         {QStringLiteral("id"), QStringLiteral("su")},
+                         {QStringLiteral("text"), QStringLiteral("流式问")},
+                         {QStringLiteral("at"), 1}});
+        feed(store, streamRows,
+             QVariantMap{{QStringLiteral("type"), QStringLiteral("message_start")},
+                         {QStringLiteral("id"), QStringLiteral("sa")},
+                         {QStringLiteral("at"), 2}});
+        streamdown::StreamDocument *const streamDoc =
+            streamRows.streamDocument(2, QStringLiteral("text"));
+        int truncSignals = 0;
+        QObject::connect(streamDoc, &streamdown::StreamDocument::truncatedChanged, &streamVp,
+                         [&truncSignals]() { ++truncSignals; });
+        constexpr int kStreamDeltas = 12;
+        for (int i = 0; i < kStreamDeltas; ++i)
+            feed(store, streamRows,
+                 QVariantMap{{QStringLiteral("type"), QStringLiteral("message_update")},
+                             {QStringLiteral("delta"), QStringLiteral("段落")},
+                             {QStringLiteral("at"), 3 + i}});
+        const int signalsAfterStream = truncSignals;
+        const bool noTruncEntryDuringStream =
+            entryCount(streamVp, 2, QStringLiteral("assistantTruncated")) == 0;
+        // 首次截断：单次 append 推过 4 MiB 源上限（append 路径的 maxSourceBytes）
+        QString over = streamDoc->source();
+        while (over.size() < 4 * 1024 * 1024 + 16) over += QStringLiteral("段落\n\n");
+        streamDoc->append(over);
+        bool streamTruncated = false;
+        for (int spin = 0; spin < 400 && !streamTruncated; ++spin) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+            streamTruncated = streamDoc->truncated();
+        }
+        const int signalsAfterEdge = truncSignals;
+        // 截断后再 append：不得再翻转（append 在 truncated 态直接 return）
+        streamDoc->append(QStringLiteral("再补一段"));
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        const bool truncEntryAfterEdge =
+            streamTruncated && signalsAfterEdge == 1 && truncSignals == 1 &&
+            entryCount(streamVp, 2, QStringLiteral("assistantTruncated")) == 1;
+        check(signalsAfterStream == 0 && noTruncEntryDuringStream && truncEntryAfterEdge,
+              "viewport: truncatedChanged is edge-triggered; streaming appends never rebuild row "
+              "shape");
+    }
+
+    // ---- 孤儿 assistant 行（空 turnId：流首即 assistant）不属于任何轮，不记轮末（复审 nit）----
+    {
+        TranscriptRowModel orphan;
+        feed(store, orphan,
+             QVariantMap{{QStringLiteral("type"), QStringLiteral("message_start")},
+                         {QStringLiteral("id"), QStringLiteral("a0")},
+                         {QStringLiteral("at"), 0}});
+        feed(store, orphan,
+             QVariantMap{{QStringLiteral("type"), QStringLiteral("message_update")},
+                         {QStringLiteral("delta"), QStringLiteral("孤儿")},
+                         {QStringLiteral("at"), 1}});
+        feed(store, orphan,
+             QVariantMap{{QStringLiteral("type"), QStringLiteral("message_end")},
+                         {QStringLiteral("at"), 2}});
+        feed(store, orphan,
+             QVariantMap{{QStringLiteral("type"), QStringLiteral("agent_end")},
+                         {QStringLiteral("at"), 3}});
+        check(rowKind(orphan, 0) == QLatin1String("assistant") && !turnFinalAt(orphan, 0),
+              "orphan assistant row (empty turnId) is never turnFinal, even after agent_end");
     }
 
     std::printf("%s\n", s_failures == 0 ? "ALL PASS" : "FAILURES");

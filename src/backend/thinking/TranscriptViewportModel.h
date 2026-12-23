@@ -22,8 +22,9 @@ class StreamDocument;
 
 // 扁平 row×block 视口模型（评审 §C-1）：
 // - 非 assistant 行原样透传（角色面与 TranscriptRowModel 对齐）；
-// - assistant 行展开为 thinkingHead + thoughts 块 + 正文块 + streamingCaret +
-//   assistantActions 五个层级的视口项；块粒度由外层 ListView 虚拟化；
+// - assistant 行展开为 thinkingHead + thoughts 块 + 正文块 + assistantCaret +
+//   assistantTruncated（仅行被截断）+ assistantActions（仅轮末行，issues-1222 #6）
+//   的视口项；块粒度由外层 ListView 虚拟化；
 // - 监听 StreamDocument 增量信号，只更新对应视口项（不重建已完成块）。
 class TranscriptViewportModel : public QAbstractListModel {
     Q_OBJECT
@@ -49,7 +50,6 @@ public:
         BlockIdRole,
         BlockIsThoughtsRole,
         EntryKindRole,
-        RowTruncatedRole,
         BlockPlainTextRole,
         BlockHeadingLevelRole,
     };
@@ -84,6 +84,7 @@ private:
         ThinkingHead,
         AssistantBlock,
         AssistantCaret,
+        AssistantTruncated,
         AssistantActions,
     };
 
@@ -112,7 +113,6 @@ private:
         bool blockStreaming = false;
         bool blockPlainText = false;
         int blockHeadingLevel = 0;
-        bool truncated = false;
     };
 
     struct RowInfo {

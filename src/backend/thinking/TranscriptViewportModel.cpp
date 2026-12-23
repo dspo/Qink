@@ -73,7 +73,6 @@ QHash<int, QByteArray> TranscriptViewportModel::roleNames() const {
     out.insert(static_cast<int>(ExtraRole::BlockIsThoughtsRole),
                QByteArrayLiteral("blockIsThoughts"));
     out.insert(static_cast<int>(ExtraRole::EntryKindRole), QByteArrayLiteral("entryKind"));
-    out.insert(static_cast<int>(ExtraRole::RowTruncatedRole), QByteArrayLiteral("rowTruncated"));
     out.insert(static_cast<int>(ExtraRole::BlockPlainTextRole),
                QByteArrayLiteral("blockPlainText"));
     out.insert(static_cast<int>(ExtraRole::BlockHeadingLevelRole),
@@ -118,8 +117,6 @@ QVariant TranscriptViewportModel::data(const QModelIndex &index, int role) const
             return e.blockId;
         case ExtraRole::BlockIsThoughtsRole:
             return e.isThoughts;
-        case ExtraRole::RowTruncatedRole:
-            return e.truncated;
         case ExtraRole::BlockPlainTextRole:
             return e.blockPlainText;
         case ExtraRole::BlockHeadingLevelRole:
@@ -134,6 +131,8 @@ QVariant TranscriptViewportModel::data(const QModelIndex &index, int role) const
                     return QStringLiteral("assistantBlock");
                 case EntryKind::AssistantCaret:
                     return QStringLiteral("assistantCaret");
+                case EntryKind::AssistantTruncated:
+                    return QStringLiteral("assistantTruncated");
                 case EntryKind::AssistantActions:
                     return QStringLiteral("assistantActions");
             }
@@ -212,7 +211,6 @@ TranscriptViewportModel::Entry TranscriptViewportModel::makeBlockEntry(
     e.hitSeq = raw.value(QStringLiteral("hitSeq"), -1).toInt();
     e.isThoughts = thoughts;
     e.docRow = docRow;
-    e.truncated = doc != nullptr && doc->truncated();
     updateBlockEntry(&e, doc, docRow);
     return e;
 }
@@ -267,6 +265,18 @@ void TranscriptViewportModel::connectDocSignals(int rowIndex, RowInfo *info) {
                 doc, &streamdown::StreamDocument::firstBlockTextChanged, this,
                 [this, rowIndex]() { handleFirstBlockTextChanged(rowIndex, true); }));
         }
+        // 截断态翻转会增/删 assistantTruncated 项（issues-1222 #6 解耦后它是独立项），
+        // 必须驱动形状重建；两个 doc 任一翻转都重算整行。
+        //
+        // 触发语义：StreamDocument::truncatedChanged 是**值翻转**边沿信号——
+        // setError/clearError 都只在 m_truncated 真正变化时 emit。流式阶段每个
+        // delta 都调 clearError()，但稳定态（未截断）下它是 no-op，不会发信号；
+        // 截断后 append 直接 return，也不再翻转。所以本接线不会在流式中反复重建
+        // 行形状，只在「首次截断」与「setMarkdown 重置回未截断」两个边沿各触发一次
+        //（计数回归见 transcript_store_test 的 truncatedChanged 边沿用例）。
+        info->conns.push_back(
+            QObject::connect(doc, &streamdown::StreamDocument::truncatedChanged, this,
+                             [this, rowIndex]() { handleDocTruncatedChanged(rowIndex); }));
     };
     connectDoc(info->thoughtsDoc, true);
     connectDoc(info->textDoc, false);
@@ -292,7 +302,6 @@ std::vector<TranscriptViewportModel::Entry> TranscriptViewportModel::buildAssist
     head.headTitle = thoughtsDoc != nullptr ? thoughtsDoc->firstBlockText() : QString();
     const bool truncated = (thoughtsDoc != nullptr && thoughtsDoc->truncated()) ||
                            (textDoc != nullptr && textDoc->truncated());
-    head.truncated = truncated;
     out.push_back(std::move(head));
 
     if (thoughtsOpen && thoughtsDoc != nullptr) {
@@ -319,18 +328,38 @@ std::vector<TranscriptViewportModel::Entry> TranscriptViewportModel::buildAssist
     caret.hitSeq = raw.value(QStringLiteral("hitSeq"), -1).toInt();
     out.push_back(std::move(caret));
 
-    Entry actions;
-    actions.entryKind = EntryKind::AssistantActions;
-    actions.kind = QStringLiteral("assistantActions");
-    actions.sourceRow = rowIndex;
-    actions.rowValues = raw;
-    actions.rowId = raw.value(QStringLiteral("rowId")).toString();
-    actions.turnId = raw.value(QStringLiteral("turnId")).toString();
-    actions.streaming = streaming;
-    actions.hit = raw.value(QStringLiteral("hit")).toBool();
-    actions.hitSeq = raw.value(QStringLiteral("hitSeq"), -1).toInt();
-    out.push_back(std::move(actions));
-    for (Entry &entry : out) entry.truncated = truncated;
+    // 截断提示独立于控件行（issues-1222 #6 解耦）：中途行被截断时提示不能随
+    // actions 一起消失，所以它自成一项，只要该行 truncated 就产出，排在 actions 前。
+    if (truncated) {
+        Entry notice;
+        notice.entryKind = EntryKind::AssistantTruncated;
+        notice.kind = QStringLiteral("assistantTruncated");
+        notice.sourceRow = rowIndex;
+        notice.rowValues = raw;
+        notice.rowId = raw.value(QStringLiteral("rowId")).toString();
+        notice.turnId = raw.value(QStringLiteral("turnId")).toString();
+        notice.streaming = streaming;
+        notice.hit = raw.value(QStringLiteral("hit")).toBool();
+        notice.hitSeq = raw.value(QStringLiteral("hitSeq"), -1).toInt();
+        out.push_back(std::move(notice));
+    }
+
+    // 控件行只跟轮末行（issues-1222 #6）：turnFinal 由 TranscriptStore 记账
+    //（每轮至多一条 assistant 行为 true）；轮中行不产出本项。streaming 中的
+    // 轮末行仍产出，由 delegate 按 !streaming 门控显隐（流式中不显示）。
+    if (raw.value(QStringLiteral("turnFinal")).toBool()) {
+        Entry actions;
+        actions.entryKind = EntryKind::AssistantActions;
+        actions.kind = QStringLiteral("assistantActions");
+        actions.sourceRow = rowIndex;
+        actions.rowValues = raw;
+        actions.rowId = raw.value(QStringLiteral("rowId")).toString();
+        actions.turnId = raw.value(QStringLiteral("turnId")).toString();
+        actions.streaming = streaming;
+        actions.hit = raw.value(QStringLiteral("hit")).toBool();
+        actions.hitSeq = raw.value(QStringLiteral("hitSeq"), -1).toInt();
+        out.push_back(std::move(actions));
+    }
     return out;
 }
 
@@ -386,8 +415,18 @@ void TranscriptViewportModel::refreshAssistantEntries(int rowIndex) {
     std::vector<Entry> fresh =
         buildAssistantEntries(rowIndex, raw, info.thoughtsDoc, info.textDoc, open);
 
+    // 快路径形状判：块数一致**且总项数一致**。turnFinal 翻转会增/删 assistantActions
+    // 项（issues-1222 #6），truncated 翻转会增/删 assistantTruncated 项——这两种
+    // 都必须走慢路径增删，否则原地换值会把后续项错位覆盖。
+    int oldEnd = first;
+    while (validIndex(oldEnd, m_entries.size()) &&
+           m_entries[static_cast<size_t>(oldEnd)].sourceRow == rowIndex) {
+        ++oldEnd;
+    }
+    const int oldCount = oldEnd - first;
     const bool sameShape = std::cmp_equal(info.thoughtEntries.size(), desiredThoughts) &&
-                           std::cmp_equal(info.textEntries.size(), desiredText);
+                           std::cmp_equal(info.textEntries.size(), desiredText) &&
+                           std::cmp_equal(fresh.size(), static_cast<size_t>(oldCount));
     if (sameShape) {
         // 快路径：块数量/展开态未变（如 setMarkdown 原位替换）——原地换值并
         // 发 dataChanged，保留 delegate 身份与复用池。
@@ -404,12 +443,6 @@ void TranscriptViewportModel::refreshAssistantEntries(int rowIndex) {
         return;
     }
 
-    int oldEnd = first;
-    while (validIndex(oldEnd, m_entries.size()) &&
-           m_entries[static_cast<size_t>(oldEnd)].sourceRow == rowIndex) {
-        ++oldEnd;
-    }
-    const int oldCount = oldEnd - first;
     if (oldCount > 0) {
         beginRemoveRows(QModelIndex(), first, oldEnd - 1);
         m_entries.erase(m_entries.begin() + first, m_entries.begin() + oldEnd);
@@ -626,6 +659,9 @@ int TranscriptViewportModel::itemIndexForRowEntry(int rowIndex, const QString &e
             case EntryKind::AssistantCaret:
                 name = QStringLiteral("assistantCaret");
                 break;
+            case EntryKind::AssistantTruncated:
+                name = QStringLiteral("assistantTruncated");
+                break;
             case EntryKind::AssistantActions:
                 name = QStringLiteral("assistantActions");
                 break;
@@ -755,17 +791,10 @@ void TranscriptViewportModel::handleFirstBlockTextChanged(int rowIndex, bool tho
 }
 
 void TranscriptViewportModel::handleDocTruncatedChanged(int rowIndex) {
-    if (m_rebuilding || !validIndex(rowIndex, m_infos.size())) return;
-    RowInfo &info = m_infos[static_cast<size_t>(rowIndex)];
-    if (!info.assistant) return;
-    const bool truncated = (info.thoughtsDoc != nullptr && info.thoughtsDoc->truncated()) ||
-                           (info.textDoc != nullptr && info.textDoc->truncated());
-    for (int idx = 0; validIndex(idx, m_entries.size()); ++idx) {
-        Entry &e = m_entries[static_cast<size_t>(idx)];
-        if (e.sourceRow != rowIndex) continue;
-        e.truncated = truncated;
-        emit dataChanged(index(idx), index(idx), {static_cast<int>(ExtraRole::RowTruncatedRole)});
-    }
+    // 截断提示是独立视口项：翻转会增/删项，按形状重建（refreshAssistantEntries 内部
+    // 以「总项数一致」判快慢路径——形状未变时退化为原地换值）。行索引/非 assistant
+    // 守卫由它一并承担。
+    refreshAssistantEntries(rowIndex);
 }
 
 void TranscriptViewportModel::handleSourceDataChanged(const QModelIndex &topLeft,
@@ -781,6 +810,7 @@ void TranscriptViewportModel::handleSourceDataChanged(const QModelIndex &topLeft
     const int thoughtsRole = roleIdForKey(QStringLiteral("thoughts"));
     const int hasTextRole = roleIdForKey(QStringLiteral("hasText"));
     const int hasThoughtsRole = roleIdForKey(QStringLiteral("hasThoughts"));
+    const int turnFinalRole = roleIdForKey(QStringLiteral("turnFinal"));
     const int rowKeyCount = static_cast<int>(TranscriptRowModel::rowKeys().size());
     auto mappedRowRoles = [&](const QList<int> &in) {
         QVector<int> out;
@@ -828,6 +858,20 @@ void TranscriptViewportModel::handleSourceDataChanged(const QModelIndex &topLeft
         }
         if (docOnly) continue;
 
+        // turnFinal 翻转（轮末记账让位/收尾，issues-1222 #6）会增/删 assistantActions
+        // 项——这是形状变化，交给 refreshAssistantEntries 按新形状增删，不能走下方
+        // 的原地换值（它不改项数，会把后续项错位覆盖）。
+        if (turnFinalRole >= 0 && roles.contains(turnFinalRole)) {
+            const bool oldTurnFinal = m_entries[static_cast<size_t>(info.firstEntry)]
+                                          .rowValues.value(QStringLiteral("turnFinal"))
+                                          .toBool();
+            const bool newTurnFinal = raw.value(QStringLiteral("turnFinal")).toBool();
+            if (oldTurnFinal != newTurnFinal) {
+                refreshAssistantEntries(row);
+                continue;
+            }
+        }
+
         const int headIdx = info.firstEntry;
         if (!validIndex(headIdx, m_entries.size())) continue;
         const Entry &headBefore = m_entries[static_cast<size_t>(headIdx)];
@@ -842,8 +886,6 @@ void TranscriptViewportModel::handleSourceDataChanged(const QModelIndex &topLeft
         const QString newRowId = raw.value(QStringLiteral("rowId")).toString();
         const QString newTurnId = raw.value(QStringLiteral("turnId")).toString();
 
-        const bool rowTruncated = (info.thoughtsDoc != nullptr && info.thoughtsDoc->truncated()) ||
-                                  (info.textDoc != nullptr && info.textDoc->truncated());
         for (Entry &e : m_entries) {
             if (e.sourceRow != row) continue;
             e.rowValues = raw;
@@ -852,7 +894,6 @@ void TranscriptViewportModel::handleSourceDataChanged(const QModelIndex &topLeft
             e.streaming = newStreaming;
             e.hit = newHit;
             e.hitSeq = newHitSeq;
-            e.truncated = rowTruncated;
         }
         if (validIndex(headIdx, m_entries.size()) &&
             m_entries[static_cast<size_t>(headIdx)].sourceRow == row) {

@@ -145,6 +145,7 @@ QVariantMap makeRow(const QString &kind, const QVariantMap &extra = {}) {
         {QStringLiteral("hit"), false},
         {QStringLiteral("hitSeq"), -1},
         {QStringLiteral("latest"), false},
+        {QStringLiteral("turnFinal"), false},
         {QStringLiteral("startAt"), -1.0},
         {QStringLiteral("durationMs"), -1.0},
         {QStringLiteral("loginState"), QString()},
@@ -212,6 +213,57 @@ int countHeaders(const TranscriptRowModel &model) {
     return n;
 }
 
+// 轮末记账（issues-1222 #6）：同 turnId 的 assistant 行里只有最后一条 turnFinal=true，
+// 其余恒 false。控件行（copy/fork/retry/rewind）只跟轮末行，所以每轮至多一条。
+// 轮末记账（issues-1222 #6）：同 turnId 的 assistant 行里只有最后一条 turnFinal=true，
+// 其余恒 false。控件行（copy/fork/retry/rewind）只跟轮末行，所以每轮至多一条。
+//
+// turnFinal 的**唯一写者**是本 helper，但新 assistant 行落模时直接以 turnFinal=true
+// append（不经过本 helper），所以写入分两个时机：
+//   1) assistant 行落模（live message_start / 回放 role=assistant）：append **之前**先
+//      清同轮上一条的 turnFinal，再以 true 落模——追加路径只产生「上一条让位」1 次
+//      dataChanged（首条 assistant 行 0 次），新行自身不翻；天然覆盖「迟到补行」
+//     （轮已关闭后又来一条同轮 message_start → 上一条被清）；
+//   2) 轮收尾（closeTurn / closeOpenTurn）与 openTurn 认领 pending 头：调本 helper
+//      「再确认」——回放流（JSONL 快照）没有 turn_end、末轮最后一条 assistant 后无
+//      任何事件，末轮 final 靠 1) 落模即成立；认领路径把 header 之后的行重标 turnId
+//      后需重算谁末。helper **幂等**：没有值变化时零写入、零 dataChanged。
+//
+// 空 turnId 的孤儿行（流首即 assistant、紧随 turnId 为空的 login 行）不记，也**不会**
+// 被后续认领——openTurn 的认领只重标 header 之后的行，不回溯 header 之前的孤儿行。
+// 这类行不属于任何轮，retry/rewind 本就不可用，无控件行是可接受行为。
+// 清掉 turnId 轮内 turnFinal=true 的 assistant 行（正常只有末条）；exclude 指定的下标
+// 不碰（markTurnFinalAssistant 用它保护 last，避免对同一行「先清后置」）。
+// 空串轮身份（孤儿行）不记；没有 true 行时零写入、零 dataChanged。
+void yieldTurnFinal(TranscriptRowModel &model, const QString &turnId, int exclude = -1) {
+    if (turnId.isEmpty()) return;
+    for (int i = 0; i < model.count(); ++i) {
+        if (i == exclude) continue;
+        const QVariantMap r = model.rowAt(i);
+        if (r.value(QStringLiteral("kind")).toString() != QLatin1String("assistant")) continue;
+        if (r.value(QStringLiteral("turnId")).toString() != turnId) continue;
+        if (!r.value(QStringLiteral("turnFinal")).toBool()) continue;
+        model.setRowValue(i, QStringLiteral("turnFinal"), false);
+    }
+}
+
+void markTurnFinalAssistant(TranscriptRowModel &model, const QString &turnId) {
+    if (turnId.isEmpty()) return;
+    int last = -1;
+    for (int i = 0; i < model.count(); ++i) {
+        const QVariantMap r = model.rowAt(i);
+        if (r.value(QStringLiteral("kind")).toString() != QLatin1String("assistant")) continue;
+        if (r.value(QStringLiteral("turnId")).toString() != turnId) continue;
+        last = i;
+    }
+    if (last < 0) return;
+    // 不碰 last：只清其余同轮行；last 仅在它不为 true 时写——不对同一行「先清后置」，
+    // 值未变化时整体零写入（轮收尾「再确认」在 live 正常路径上 0 次 dataChanged）。
+    yieldTurnFinal(model, turnId, last);
+    if (!model.rowAt(last).value(QStringLiteral("turnFinal")).toBool())
+        model.setRowValue(last, QStringLiteral("turnFinal"), true);
+}
+
 void closeOpenTurn(TranscriptRowModel &model, double at) {
     for (int i = model.count() - 1; i >= 0; --i) {
         const QVariantMap r = model.rowAt(i);
@@ -220,6 +272,7 @@ void closeOpenTurn(TranscriptRowModel &model, double at) {
             model.setRowValue(i, QStringLiteral("durationMs"),
                               std::max(0.0, at - r.value(QStringLiteral("startAt")).toDouble()));
             model.setRowValue(i, QStringLiteral("latest"), false);
+            markTurnFinalAssistant(model, r.value(QStringLiteral("turnId")).toString());
             return;
         }
     }
@@ -232,10 +285,13 @@ void closeTurn(TranscriptRowModel &model, const QVariantMap &ev,
         const QVariantMap r = model.rowAt(i);
         if (r.value(QStringLiteral("kind")).toString() != QLatin1String("turnHeader")) continue;
         if (turnId && r.value(QStringLiteral("turnId")).toString() != *turnId) continue;
-        if (r.value(QStringLiteral("durationMs")).toDouble() < 0)
+        const bool wasOpen = r.value(QStringLiteral("durationMs")).toDouble() < 0;
+        if (wasOpen)
             model.setRowValue(i, QStringLiteral("durationMs"),
                               std::max(0.0, at - r.value(QStringLiteral("startAt")).toDouble()));
         model.setRowValue(i, QStringLiteral("latest"), false);
+        // 只对本次真正收尾的轮头重记（已关闭的轮不再触碰，避免无谓 dataChanged）。
+        if (wasOpen) markTurnFinalAssistant(model, r.value(QStringLiteral("turnId")).toString());
         if (turnId) break;
     }
 }
@@ -269,6 +325,7 @@ void openTurn(TranscriptRowModel &model, const QVariantMap &ev, const QString &l
                     break;
                 model.setRowValue(i, QStringLiteral("turnId"), wantId);
             }
+            markTurnFinalAssistant(model, wantId);
             return;
         }
         closeOpenTurn(model, eventAt(ev));
@@ -475,11 +532,17 @@ void reduceEvent(TranscriptRowModel &model, const QVariantMap &ev) {
         return;
     }
     if (type == QLatin1String("message_start")) {
+        // 新行即本轮末：先让同轮上一条让位（只在它原为 true 时写），再以 turnFinal=true
+        // 落模——新行自身零翻转，追加路径至多 1 次 dataChanged。空 turnId（孤儿行，见
+        // yieldTurnFinal 注）不属于任何轮，不记末行、不出控件行。
+        const QString turnId = lastTurnId(model);
+        yieldTurnFinal(model, turnId);
         model.append(makeRow(QStringLiteral("assistant"),
                              QVariantMap{
                                  {QStringLiteral("rowId"), rowIdOr(ev, QStringLiteral("a"))},
                                  {QStringLiteral("streaming"), true},
-                                 {QStringLiteral("turnId"), lastTurnId(model)},
+                                 {QStringLiteral("turnId"), turnId},
+                                 {QStringLiteral("turnFinal"), !turnId.isEmpty()},
                              }));
         return;
     }
@@ -507,10 +570,14 @@ void reduceEvent(TranscriptRowModel &model, const QVariantMap &ev) {
                                     {QStringLiteral("text"), text},
                                     {QStringLiteral("turnId"), replayUserTurnId(model, rowId)}}));
         } else if (role == QLatin1String("assistant")) {
+            // 同 message_start：先让上一条让位，再以 turnFinal 落模（空 turnId 不记）
+            const QString turnId = lastTurnId(model);
+            yieldTurnFinal(model, turnId);
             model.append(makeRow(QStringLiteral("assistant"),
                                  QVariantMap{{QStringLiteral("rowId"), QStringLiteral("a") + seq},
                                              {QStringLiteral("text"), text},
-                                             {QStringLiteral("turnId"), lastTurnId(model)}}));
+                                             {QStringLiteral("turnId"), turnId},
+                                             {QStringLiteral("turnFinal"), !turnId.isEmpty()}}));
         } else if (role == QLatin1String("toolResult")) {
             const bool isError =
                 nested && message.value(QStringLiteral("isError")).typeId() == QMetaType::Bool &&

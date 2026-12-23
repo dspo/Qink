@@ -785,9 +785,34 @@ Item {
                         color: root.hitTint
                     }
 
+                    // 思考块竖线引导线（issues-1222 #7，参考 pi-app trace）：只包思考正文，
+                    // 线高取 gate 全高（含块间 4px 底缝）使相邻思考块线段首尾相接成
+                    // 连续竖线；生成正文块无线无缩进——按 blockIsThoughts 条件实例化，
+                    // 非思考块零子项（而非 visible:false 的隐形件）。
+                    Loader {
+                        id: thoughtRuleLoader
+                        active: blockGate.blockIsThoughts
+                        sourceComponent: thoughtRuleComp
+                    }
+
+                    Component {
+                        id: thoughtRuleComp
+
+                        Rectangle {
+                            objectName: "thoughtRule"
+                            x: ThinkTokens.thoughtRuleX
+                            y: 0
+                            width: 1
+                            height: blockGate.height
+                            color: Theme.line
+                        }
+                    }
+
                     StreamHostBlock {
                         id: blockView
+                        x: blockGate.blockIsThoughts ? ThinkTokens.thoughtIndent : 0
                         width: parent.width
+                            - (blockGate.blockIsThoughts ? ThinkTokens.thoughtIndent : 0)
                         blockKind: blockGate.blockKind
                         blockHtml: blockGate.blockHtml
                         blockText: blockGate.blockText
@@ -846,6 +871,49 @@ Item {
             }
 
             DelegateChoice {
+                roleValue: "assistantTruncated"
+
+                // 截断提示自成一项（issues-1222 #6 解耦）：与控件行拆开，中途行被截断
+                // 时提示不随 actions 消失。无自由状态，复用池安全。
+                //
+                // 次序与间距是**有意设计**，不是拆分前像素等价：提示在上、控件行在下
+                //（提示紧贴被截断的内容、作为脚注；控件行收在最底），两项各自以
+                // rowGap 收尾——与视口内其它独立项口径一致。相比拆分前（同项内
+                // actions 在上、notice 在下）次序对调、合计多一个 rowGap（8px）。
+                Item {
+                    id: assistantTruncatedGate
+                    required property int index
+                    required property int rowIndex
+                    required property string rowId
+                    required property bool hit
+                    required property int hitSeq
+                    readonly property bool hitActive: hit && root.hitCursor === hitSeq
+                    width: ListView.view ? ListView.view.width : 0
+                    height: truncatedNotice.implicitHeight + 4 + root.rowGap
+
+                    Rectangle {
+                        anchors.fill: parent
+                        anchors.bottomMargin: root.rowGap
+                        z: -1
+                        visible: assistantTruncatedGate.hitActive
+                        color: root.hitTint
+                    }
+
+                    Text {
+                        id: truncatedNotice
+                        objectName: "assistantTruncatedNotice"
+                        width: parent.width
+                        text: qsTr("内容过长，已截断")
+                        color: Theme.mutedForeground
+                        font.family: ThinkTokens.sans
+                        font.pixelSize: Theme.uiXs
+                        wrapMode: Text.Wrap
+                        textFormat: Text.PlainText
+                    }
+                }
+            }
+
+            DelegateChoice {
                 roleValue: "assistantActions"
 
                 Item {
@@ -856,16 +924,16 @@ Item {
                     required property bool streaming
                     required property bool hit
                     required property int hitSeq
-                    required property bool rowTruncated
                     readonly property bool hitActive: hit && root.hitCursor === hitSeq
+                    // 控件行仅轮末行有本项（模型按 turnFinal 产出，issues-1222 #6）；
+                    // 这里只管流式门控，不再兼管截断提示显隐。
                     readonly property bool actionsVisible: root.rowActionsComp !== null && !streaming
                     width: ListView.view ? ListView.view.width : 0
-                    visible: actionsVisible || rowTruncated
+                    visible: actionsVisible
                     // qmllint disable missing-property
                     height: visible
-                        ? (actionsVisible && assistantActionsLoader.item
+                        ? (assistantActionsLoader.item
                             ? assistantActionsLoader.item.implicitHeight + 4 : 0)
-                            + (rowTruncated ? truncatedNotice.implicitHeight + 4 : 0)
                             + root.rowGap : 0
                     // qmllint enable missing-property
 
@@ -898,23 +966,6 @@ Item {
                             assistantActionsLoader.item.row = root.rowsModel.get(assistantActionsGate.rowIndex)
                     }
                     // qmllint enable missing-property
-
-                    Text {
-                        id: truncatedNotice
-                        objectName: "assistantTruncatedNotice"
-                        // qmllint disable missing-property
-                        y: assistantActionsGate.actionsVisible && assistantActionsLoader.item
-                            ? assistantActionsLoader.item.implicitHeight + 4 : 0
-                        // qmllint enable missing-property
-                        visible: assistantActionsGate.rowTruncated
-                        width: parent.width
-                        text: qsTr("内容过长，已截断")
-                        color: Theme.mutedForeground
-                        font.family: ThinkTokens.sans
-                        font.pixelSize: Theme.uiXs
-                        wrapMode: Text.Wrap
-                        textFormat: Text.PlainText
-                    }
                 }
             }
 

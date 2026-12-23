@@ -241,9 +241,15 @@ Item {
             view.follow = false // 播种不贴底：早行不得先出池（捕获须在池化前）
             view.clearAll()
             view.rowActionsComp = probeActionsComp
-            // 轮 1 结算收尾（非 latest 轮头，重试/回卷命令排挂载在位）
+            // 轮 1 结算收尾（非 latest 轮头，重试/回卷命令排挂载在位）。
+            // a1 是轮 1 唯一 assistant 行 → turn-final，且位于夹具最前（下方内容
+            // 充足，可真出池）；动作面复用回归以它为 A0（issues-1222 #6 后
+            // 控件行只跟轮末行，中途行无动作项）
             view.reduce({ type: "turn_start", id: "1", at: 1000 })
             view.reduce({ type: "user", entryId: "u1", text: "第一问", at: 1001 })
+            view.reduce({ type: "message_start", entryId: "a1", at: 1050 })
+            view.reduce({ type: "message_update", delta: _longText("旧正文", 20), at: 1051 })
+            view.reduce({ type: "message_end", entryId: "a1", at: 1052 })
             view.reduce({ type: "turn_end", turn: "1", at: 1100 })
             // 轮 2：user / userQuoted / assistant / tool + 垫行（垫行与 A0 同文：
             // 旧游标同起点，池件复用到改写行时增量切分残迹才可辨）
@@ -440,26 +446,39 @@ Item {
             _makeView()
             _seedReuseRows()
             const list = view.listView
-            const idxA0 = _indexOfRow("assistant", "ra0x")
-            verify(idxA0 > 0)
+            // 控件行只跟轮末行（issues-1222 #6）：轮 2 的 ra0x 后还有 10 条 filler，
+            // 故 ra0x 是中途行、filler9 是轮末行。A0 取轮末行——动作挂载点的复用
+            // 回归只在轮末行有意义；中途行显式断言无 actions 项（新语义回归锚）。
+            const idxMid = _indexOfRow("assistant", "ra0x")
+            const idxA0 = _indexOfRow("assistant", "a1")
+            verify(idxMid > 0 && idxA0 >= 0 && idxA0 < idxMid)
             _instantiateAll(list)
+            compare(view.itemIndexForRowEntry(idxMid, "assistantActions"), -1,
+                "中途 assistant 行不得产出控件行项")
+            compare(view.rowsModel.get(idxMid).turnFinal, false)
+            compare(view.rowsModel.get(idxA0).turnFinal, true)
             const blockIdxA0 = view.blockIndexForRow(idxA0, false, 0)
             const actionsIdxA0 = view.itemIndexForRowEntry(idxA0, "assistantActions")
             verify(blockIdxA0 >= 0 && actionsIdxA0 >= 0, "A0 块与动作项就位")
-            // 全量捕获助手块/动作池件并布脏（块文本同起点，改写行是本文
-            // 前缀的延长——复用若未换值会留下可辨旧内容）
+            // 全量捕获助手块池件并布脏（块文本同起点，改写行是本文
+            // 前缀的延长——复用若未换值会留下可辨旧内容）；动作池件只来自轮末行
             const capturedBlocks = []
             const capturedActions = []
             for (let i = 0; i < view.rowCount; i++) {
                 if (String(view.rowsModel.get(i).kind) !== "assistant")
                     continue
                 const bidx = view.blockIndexForRow(i, false, 0)
-                const aidx = view.itemIndexForRowEntry(i, "assistantActions")
                 const b = list.itemAtIndex(bidx)
-                const g = list.itemAtIndex(aidx)
                 verify(b !== null && b !== undefined, "assistant 块项已实例化")
-                verify(g !== null && g !== undefined)
                 capturedBlocks.push(b)
+                const aidx = view.itemIndexForRowEntry(i, "assistantActions")
+                if (aidx < 0) {
+                    // 中途行：无控件行项，但截断提示项（若有）仍独立在位
+                    compare(findChild(b, "assistantActionsHost"), null)
+                    continue
+                }
+                const g = list.itemAtIndex(aidx)
+                verify(g !== null && g !== undefined)
                 const host = findChild(g, "assistantActionsHost")
                 verify(host !== null && host.item !== null, "assistant 挂载点已实例化")
                 // 生产 onLoaded 注入面 sanity（D-101）：槽持本行快照
@@ -467,8 +486,9 @@ Item {
                 host.item.row = { rowId: "stale-anchor", kind: "assistant" }
                 capturedActions.push(g)
             }
-            verify(capturedBlocks.length >= 5 && capturedActions.length >= 5,
-                "捕获池件须覆盖全助手行: n=" + capturedBlocks.length)
+            verify(capturedBlocks.length >= 5 && capturedActions.length >= 1,
+                "捕获池件须覆盖全助手块与轮末动作项: b=" + capturedBlocks.length
+                + " a=" + capturedActions.length)
             // A0 块与动作项一起出池（缓冲下缘越过行底 → itemAtIndex 归 null）
             const blockA0 = list.itemAtIndex(blockIdxA0)
             _poolRow(list, blockIdxA0, blockA0)
@@ -563,13 +583,17 @@ Item {
             const list = view.listView
             const idxU2 = _indexOfRow("user", "u2")
             const idxUq2 = _indexOfRow("userQuoted", "uq2")
-            verify(idxU2 === 3 && idxUq2 === 4)
+            verify(idxU2 >= 0 && idxUq2 === idxU2 + 1)
             _instantiateAll(list)
+            // 行模型索引 ≠ 视口项索引（前方 assistant 行展开成多项）；一律经
+            // itemIndexForRow 映射到视口项再取件
+            const vpU2 = view.itemIndexForRow(idxU2)
+            const vpUq2 = view.itemIndexForRow(idxUq2)
             const users = []
             let uqGate = null
-            for (let i = 3; i <= 4; i++) {
+            for (let i = idxU2; i <= idxUq2; i++) {
                 const kind = String(view.rowsModel.get(i).kind)
-                const g = list.itemAtIndex(i)
+                const g = list.itemAtIndex(view.itemIndexForRow(i))
                 verify(g !== null && g !== undefined)
                 const hostName = kind === "user" ? "rowActionsHost" : "quotedActionsHost"
                 const host = findChild(g, hostName)
@@ -580,14 +604,14 @@ Item {
                 if (kind === "user") users.push(g)
                 else uqGate = g
             }
-            _poolRow(list, 4, uqGate)
+            _poolRow(list, vpUq2, uqGate)
             view.rowsModel.setProperty(idxU2, "rowId", "u2x")
             view.rowsModel.setProperty(idxU2, "text", "第二问改")
             view.rowsModel.setProperty(idxUq2, "rowId", "uq2x")
             view.rowsModel.setProperty(idxUq2, "text", "引用问改")
-            _reacquire(list, [idxU2, idxUq2])
-            const g3 = list.itemAtIndex(idxU2)
-            const g4 = list.itemAtIndex(idxUq2)
+            _reacquire(list, [vpU2, vpUq2])
+            const g3 = list.itemAtIndex(vpU2)
+            const g4 = list.itemAtIndex(vpUq2)
             verify(g4 === uqGate, "userQuoted 池件唯一，回挂须同件")
             const u3 = findChild(g3, "rowActionsHost")
             compare(String(u3.item.row.kind), "user")
@@ -772,6 +796,259 @@ Item {
             verify(html.indexOf("1 &lt; 2") >= 0)
             // 思考正文走次级墨色（与助手正文 foreground 区分）
             compare(rich[0].color, Theme.mutedForeground)
+            _teardown()
+        }
+    }
+
+    // ---- 转录收敛（issues-1222 #6 #7）：控件行只跟轮末行 / 截断提示独立成项 /
+    // 思考块竖线引导线。每用例自建视图（理由同 ThinkingBlockWiring）。
+    Component {
+        id: convergeViewComp
+
+        TranscriptView {
+            width: 720
+            height: 600
+        }
+    }
+
+    TestCase {
+        name: "TranscriptConverge"
+        when: windowShown
+
+        property Item view: null
+
+        // 同轮 N 条 assistant 行（工具循环）：每条 message_start 一行，同 turnId；
+        // 轮未收尾时最后一条即 turn-final
+        function _seedMultiMessageTurn(n) {
+            if (view !== null)
+                view.destroy()
+            const v = convergeViewComp.createObject(root)
+            verify(v !== null, "Component exists")
+            v.follow = false
+            v.rowActionsComp = probeActionsComp
+            v.listView.forceLayout()
+            wait(100)
+            view = v
+            v.reduce({ type: "turn_start", id: "T1", at: 1 })
+            v.reduce({ type: "user", entryId: "u1", text: "多段问", at: 2 })
+            for (let i = 0; i < n; i++) {
+                v.reduce({ type: "message_start", entryId: "a" + i, at: 10 + i * 3 })
+                v.reduce({ type: "message_update", delta: "第 " + i + " 段正文", at: 11 + i * 3 })
+                v.reduce({ type: "message_end", at: 12 + i * 3 })
+                if (i < n - 1) {
+                    v.reduce({ type: "tool_execution_start", toolCallId: "t" + i, name: "bash",
+                        title: "步 " + i, at: 13 + i * 3 })
+                    v.reduce({ type: "tool_execution_end", toolCallId: "t" + i, isError: false,
+                        at: 14 + i * 3 })
+                }
+            }
+            v.listView.forceLayout()
+            return v
+        }
+
+        function _assistantRows() {
+            const out = []
+            for (let i = 0; i < view.rowCount; i++)
+                if (String(view.rowsModel.get(i).kind) === "assistant")
+                    out.push(i)
+            return out
+        }
+
+        function _teardown() {
+            if (view === null)
+                return
+            view.clearAll()
+            view.destroy()
+            view = null
+        }
+
+        function cleanupTestCase() {
+            _teardown()
+        }
+
+        // ⑥ 控件行数 == 轮数（非行数）：同轮 3 条 assistant → 全表恰 1 个
+        // assistantActionsHost；再加一轮（1 条）→ 2 个
+        function test_actions_host_count_equals_turn_count() {
+            _seedMultiMessageTurn(3)
+            const rows = _assistantRows()
+            compare(rows.length, 3)
+            tryCompare(view.listView, "count", view.viewportModel.count)
+            let hosts = 0
+            for (let i = 0; i < view.listView.count; i++) {
+                const it = view.listView.itemAtIndex(i)
+                if (it !== null && it !== undefined
+                        && findChild(it, "assistantActionsHost") !== null)
+                    hosts++
+            }
+            compare(hosts, 1, "同轮 3 条 assistant 行只允许 1 个控件行")
+            // 轮末行有项、中途两行无项
+            compare(view.itemIndexForRowEntry(rows[0], "assistantActions"), -1)
+            compare(view.itemIndexForRowEntry(rows[1], "assistantActions"), -1)
+            verify(view.itemIndexForRowEntry(rows[2], "assistantActions") >= 0)
+            // 第二轮（1 条 assistant）：控件行 +1
+            view.reduce({ type: "turn_end", id: "T1", at: 100 })
+            view.reduce({ type: "turn_start", id: "T2", at: 101 })
+            view.reduce({ type: "user", entryId: "u2", text: "第二问", at: 102 })
+            view.reduce({ type: "message_start", entryId: "b0", at: 103 })
+            view.reduce({ type: "message_update", delta: "第二答", at: 104 })
+            view.reduce({ type: "message_end", at: 105 })
+            view.reduce({ type: "turn_end", id: "T2", at: 106 })
+            view.listView.forceLayout()
+            const rows2 = _assistantRows()
+            compare(rows2.length, 4)
+            tryVerify(function() {
+                return view.itemIndexForRowEntry(rows2[3], "assistantActions") >= 0
+            })
+            hosts = 0
+            for (let i = 0; i < view.listView.count; i++) {
+                const it = view.listView.itemAtIndex(i)
+                if (it !== null && it !== undefined
+                        && findChild(it, "assistantActionsHost") !== null)
+                    hosts++
+            }
+            compare(hosts, 2, "两轮 → 恰 2 个控件行")
+            // 轮 1 的控件行不因轮 2 到来而消失或转移
+            compare(view.itemIndexForRowEntry(rows[2], "assistantActions") >= 0, true)
+            _teardown()
+        }
+
+        // ② 两行都截断：中途行有提示件、无控件行；末行两者都有
+        function test_truncated_notice_stays_on_mid_turn_row() {
+            _seedMultiMessageTurn(2)
+            const rows = _assistantRows()
+            compare(rows.length, 2)
+            // 超 8192 块触发截断（每段一空行分隔的短段落）
+            const parts = []
+            for (let i = 0; i < 20000; i++)
+                parts.push("段落 " + i)
+            const huge = parts.join("\n\n")
+            view.rowsModel.setProperty(rows[0], "text", huge)
+            view.rowsModel.setProperty(rows[1], "text", huge)
+            const d0 = view.rowsModel.streamDocument(rows[0], "text")
+            const d1 = view.rowsModel.streamDocument(rows[1], "text")
+            tryCompare(d0, "truncated", true, 5000)
+            tryCompare(d1, "truncated", true, 5000)
+            view.listView.forceLayout()
+            // 两行都有独立截断提示项
+            const truncIdx0 = view.itemIndexForRowEntry(rows[0], "assistantTruncated")
+            const truncIdx1 = view.itemIndexForRowEntry(rows[1], "assistantTruncated")
+            verify(truncIdx0 >= 0 && truncIdx1 >= 0, "两行都应有截断提示项")
+            tryVerify(function() {
+                return view.listView.itemAtIndex(truncIdx0) !== null
+                        && view.listView.itemAtIndex(truncIdx1) !== null
+            })
+            const g0 = view.listView.itemAtIndex(truncIdx0)
+            const g1 = view.listView.itemAtIndex(truncIdx1)
+            verify(g0 !== null && g1 !== null, "Object exists")
+            verify(findChild(g0, "assistantTruncatedNotice") !== null, "中途行提示件在场")
+            verify(findChild(g1, "assistantTruncatedNotice") !== null, "末行提示件在场")
+            // 中途行：无控件行；末行：控件行 + 提示都在
+            compare(view.itemIndexForRowEntry(rows[0], "assistantActions"), -1)
+            compare(findChild(g0, "assistantActionsHost"), null)
+            verify(view.itemIndexForRowEntry(rows[1], "assistantActions") >= 0)
+            const act1 = view.listView.itemAtIndex(
+                view.itemIndexForRowEntry(rows[1], "assistantActions"))
+            verify(act1 !== null && act1 !== undefined)
+            verify(findChild(act1, "assistantActionsHost") !== null)
+            // 提示项排在控件行之前
+            compare(truncIdx1 < view.itemIndexForRowEntry(rows[1], "assistantActions"), true)
+            _teardown()
+        }
+
+        // 思考块夹具：两段思考 + 一段正文，展开
+        function _seedThoughts() {
+            if (view !== null)
+                view.destroy()
+            const v = convergeViewComp.createObject(root)
+            verify(v !== null, "Component exists")
+            v.follow = false
+            v.listView.forceLayout()
+            wait(100)
+            view = v
+            v.reduce({ type: "turn_start", id: "T1", at: 1 })
+            v.reduce({ type: "user", text: "问", at: 2 })
+            v.reduce({ type: "message_start", at: 3 })
+            v.reduce({ type: "reasoning_update", delta: "思考标题\n\n第一段思考正文", at: 4 })
+            v.reduce({ type: "reasoning_update", delta: "\n\n第二段思考正文", at: 5 })
+            v.reduce({ type: "message_update", delta: "回答正文", at: 6 })
+            v.reduce({ type: "message_end", at: 7 })
+            const row = _assistantRows()[0]
+            v.viewportModel.toggleThinking(row)
+            // rowsInserted 的重投影异步：等到两段思考块视口项都就位
+            tryVerify(function() { return view.blockIndexForRow(row, true, 1) >= 0 })
+            v.listView.forceLayout()
+            return row
+        }
+
+        // ③ 思考块：1px 竖线（Theme.line）+ 正文缩进 17
+        function test_thoughts_block_has_rule_and_indent() {
+            const row = _seedThoughts()
+            const idx = view.blockIndexForRow(row, true, 0)
+            verify(idx >= 0)
+            tryVerify(function() {
+                const it = view.listView.itemAtIndex(idx)
+                return it !== null && it !== undefined && it.blockIsThoughts === true
+            })
+            const gate = view.listView.itemAtIndex(idx)
+            verify(gate !== null, "Object exists")
+            const rule = findChild(gate, "thoughtRule")
+            verify(rule !== null && rule !== undefined, "Object exists")
+            compare(rule.width, 1)
+            compare(rule.x, ThinkTokens.thoughtRuleX)
+            compare(rule.color, Theme.line)
+            compare(rule.visible, true)
+            // 正文宿主 StreamHostBlock 的 x 即缩进
+            const body = root.findAll(gate, function(o) { return o instanceof StreamHostBlock })[0]
+            verify(body !== null && body !== undefined)
+            compare(body.x, ThinkTokens.thoughtIndent)
+            compare(body.x, 17)
+            compare(body.width, gate.width - ThinkTokens.thoughtIndent)
+            _teardown()
+        }
+
+        // ④ 生成正文块：无线、无缩进
+        function test_text_block_has_no_rule_or_indent() {
+            const row = _seedThoughts()
+            const idx = view.blockIndexForRow(row, false, 0)
+            verify(idx >= 0)
+            tryVerify(function() {
+                const it = view.listView.itemAtIndex(idx)
+                return it !== null && it !== undefined && it.blockIsThoughts === false
+            })
+            const gate = view.listView.itemAtIndex(idx)
+            verify(gate !== null, "Object exists")
+            compare(findChild(gate, "thoughtRule"), null)
+            const body = root.findAll(gate, function(o) { return o instanceof StreamHostBlock })[0]
+            verify(body !== null && body !== undefined)
+            compare(body.x, 0)
+            compare(body.width, gate.width)
+            _teardown()
+        }
+
+        // ⑤ 相邻思考块线段首尾相接：rule[i].y+height == rule[i+1].y（线高取 gate 全高）
+        function test_adjacent_thoughts_rules_join() {
+            const row = _seedThoughts()
+            const i0 = view.blockIndexForRow(row, true, 0)
+            const i1 = view.blockIndexForRow(row, true, 1)
+            verify(i0 >= 0 && i1 > i0)
+            tryVerify(function() {
+                const a = view.listView.itemAtIndex(i0)
+                const b = view.listView.itemAtIndex(i1)
+                return a !== null && a !== undefined && b !== null && b !== undefined
+                        && a.blockIsThoughts === true && b.blockIsThoughts === true
+            })
+            const g0 = view.listView.itemAtIndex(i0)
+            const g1 = view.listView.itemAtIndex(i1)
+            const r0 = findChild(g0, "thoughtRule")
+            const r1 = findChild(g1, "thoughtRule")
+            verify(r0 !== null && r1 !== null, "Object exists")
+            // 线在各自 gate 坐标系：换算到 list 坐标系比较端点
+            const p0 = r0.mapToItem(view.listView, 0, r0.height)
+            const p1 = r1.mapToItem(view.listView, 0, 0)
+            compare(p0.y, p1.y)
+            compare(r0.height, g0.height)
+            compare(r1.height, g1.height)
+            compare(r0.x, r1.x)
             _teardown()
         }
     }
