@@ -67,7 +67,7 @@
 - [ ] DiffViewer：并排/统一只读 EditorView、语法高亮、旧红/新绿行装饰、跳到变更行；
       提交详情与修订 from/to diff 可用。
 - [ ] 冲突版本 BASE/OURS/THEIRS/MERGED 展示与写回，随后可暂存提交。
-- [ ] 目录比较（revision vs 工作区、任意两目录）及 fs_copy_merge 合并保存。
+- [ ] 目录比较（revision vs 工作区、任意两目录）及合并保存（client 本地复制，兼容 protocol 5 移除 fs_copy_merge）。
 - [ ] worktree 胶囊：列出主树 + feature；当前标记正确；切换当前 Sheet 先 flush、
       重置状态并更新标题/描述符，失败保留原根；新 Sheet 打开同一 canonical root 去重聚焦。
       不提供创建/移除 worktree 交互。
@@ -88,9 +88,9 @@
       默认 OFF，脚本失败不阻断 Steer），显式 `make quickidea-sidecar`/CI 单独步骤执行；
       本地已有 `third_party/openidea-server/macos-arm64/openidea-server` 时：若旁有与当前
       源码 pin 一致的 `.source-pin` 标记则直接跳过 cargo；无标记的分发缓存按 `CHECKSUMS`
-      校验后跳过；CI（`CI` 非空）用钉定 Rust `1.100.1` 强制完整 cargo 构建，构建前
-      校验源码 pin（commit + 干净 `Cargo.lock`），新构建产物不比对 `CHECKSUMS` sha256；
-      `CHECKSUMS` 仅用于无 `.source-pin` 标记的分发缓存与分发包校验；
+      校验后跳过；默认所有流程（本地/CI/发版）复用或下载 `PREBUILT` 固定版本预构建
+      制品（压缩包 + 二进制双 sha256 校验），不跑 cargo；仅显式 `--from-source` 才用
+      钉定 Rust `1.100.1` 源码构建并校验源码 pin（commit + 干净 `Cargo.lock`）；
 - [ ] 仓库不提交二进制/许可：`third_party/openidea-server/` 仅跟踪 README/CHECKSUMS/
       `.gitignore`；`script/bundle-mac` 把 sidecar 随包带入
       `Contents/Resources/quickidea/`（`openidea-server` + `licenses/`，
@@ -115,7 +115,7 @@
 
 ## 8. 自动化结果记录
 
-环境：macOS arm64，Qt 6.12.1（Homebrew `/opt/homebrew`），真 sidecar OpenIDEA 0.1.36。
+环境：macOS arm64，Qt 6.12.1（Homebrew `/opt/homebrew`），真 sidecar OpenIDEA 0.1.62-nightly.20261219（protocol 5）。
 以下为本地门禁命令与实测结果（2026-12-21 更新：`feat/quickidea_full` 首轮；随包分发
 行来自 `feat/bundle_quickidea_sidecar`）：
 
@@ -133,7 +133,7 @@
 | `bun test script/bundle` / `bun run typecheck:bundle` | 89 pass（含 `placeExternalSidecar` 5 例：整体进包与内部标记不进包、dest 残留干净落位、不可执行/缺二进制不落文件、缺主许可文本四种形态、`LICENSE-APACHE` 也认）/ 通过 |
 | `./script/bundle-mac`（worktree，工作区模式，不带 `-i`/`-o`） | 通过（评审修复后重跑 400s；app 609M / dmg 258M）：Build 阶段 sidecar 按源码 pin 缓存命中 0s；Deploy 后 `Contents/Resources/quickidea/` = `openidea-server` + `licenses/{LICENSE,NOTICE,THIRD_PARTY_LICENSES.md}`（`.source-pin`/`.licenses-pin` 不进包）；bundle 自包含审计通过；`codesign --verify --deep --strict` 通过；入口尾部兜底通过 |
 | 打包产物 QuickIdea selftest（`STEER_SELFTEST=1 STEER_SELFTEST_QUICKIDEA=1`，清除 `STEER_QUICKIDEA_SIDECAR*` 环境变量） | 83 项全 PASS：`STEER_PACKAGED_BUILD` 产物只凭 `Contents/Resources/quickidea/openidea-server` 完成真 sidecar 握手/打开项目/真 clangd format/重命名/Git/生命周期无残留。产物只带 cocoa 平台插件，offscreen 运行系在临时拷贝内补入 Homebrew `libqoffscreen.dylib` 重签后执行（`dist/` 产物未改动） |
-| `script/quickidea/build-sidecar.sh`（真 cargo，Rust 1.100.1） | 首次完整构建 9m21s（116MB arm64，仅链接系统库、无 rpath，`openidea-server 0.1.36 (protocol 2)`）；旧脚本产出的缓存制品命中后不调 cargo 即补齐 `licenses/`；再次运行直接跳过 |
+| `script/quickidea/build-sidecar.sh`（真 cargo，Rust 1.100.1） | 固定版本预构建制品下载校验（`openidea-server 0.1.62-nightly.20261219 (protocol 5)`，`PREBUILT` + `CHECKSUMS` 双 sha256）；`--from-source` 才走 cargo；旧脚本产出的缓存制品命中后不调 cargo 即补齐 `licenses/`；再次运行直接跳过 |
 
 说明：offscreen selftest 覆盖了真 sidecar 握手、文件树加载、打开/编辑/自动保存、
 真 clangd format、多 pane 共享文档、切 tab 保持 EditorView、FindBar、三类搜索 scope、

@@ -5,7 +5,7 @@
 
 namespace quickidea {
 
-// 上游 openidea-server 的完整 vcs_* 命令契约清单（76 个，含 rpc.rs 的
+// 上游 openidea-server（protocol 5）的完整 vcs_* 命令契约清单（74 个，含 rpc.rs 的
 // vcs_status）。VcsClient 运行时校验与 IdeServerHost 握手必需命令表共用这份
 // 单源，避免两处漂移。
 [[nodiscard]] inline QStringList vcsSupportedCommands() {
@@ -23,7 +23,6 @@ namespace quickidea {
         QStringLiteral("vcs_open_external_log"),
         QStringLiteral("vcs_log_details"),
         QStringLiteral("vcs_log_details_batch"),
-        QStringLiteral("vcs_log_index"),
         QStringLiteral("vcs_revision_children"),
         QStringLiteral("vcs_revision_files"),
         QStringLiteral("vcs_commit_files"),
@@ -33,7 +32,6 @@ namespace quickidea {
         QStringLiteral("vcs_stage"),
         QStringLiteral("vcs_add_to_ignore"),
         QStringLiteral("vcs_unstage"),
-        QStringLiteral("vcs_stage_patch"),
         QStringLiteral("vcs_discard"),
         QStringLiteral("vcs_commit"),
         QStringLiteral("vcs_checkout"),

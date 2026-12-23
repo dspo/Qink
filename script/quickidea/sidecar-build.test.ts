@@ -11,6 +11,7 @@ import { accessSync, chmodSync, constants, copyFileSync, existsSync, mkdirSync, 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { gzipSync } from "node:zlib";
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const REPO_URL = "https://example.invalid/openidea.git";
@@ -130,6 +131,81 @@ function builtFixture(options: { withoutLicense?: boolean } = {}): Fixture {
 }
 const licensesOf = (f: Fixture) => readdirSync(join(f.dist, "licenses")).sort();
 const removeLicensesMarker = (f: Fixture) => rmSync(join(f.dist, ".licenses-pin"));
+
+/** 预构建夹具：本地 file:// 压缩包 + PREBUILT 元数据 + 远程许可文本源 */
+function prebuiltFixture(options: { archiveSha?: string; binary?: Buffer } = {}): Fixture & {
+  prebuiltRoot: string;
+} {
+  const f = fixture();
+  const prebuiltRoot = join(f.repo, "third_party", "openidea-server");
+  const binary = options.binary ?? Buffer.from("fake prebuilt sidecar\n");
+  const archive = gzipSync(binary);
+  const archivePath = join(prebuiltRoot, "openidea-server.gz");
+  mkdirSync(prebuiltRoot, { recursive: true });
+  writeFileSync(archivePath, archive);
+  const archiveSha =
+    options.archiveSha ??
+    new Bun.CryptoHasher("sha256").update(archive).digest("hex");
+  writeFileSync(
+    join(prebuiltRoot, "PREBUILT"),
+    `${platform()}_url=file://${archivePath}\n${platform()}_sha256=${archiveSha}\n`,
+  );
+  const binarySha = new Bun.CryptoHasher("sha256").update(binary).digest("hex");
+  writeFileSync(f.checksums, `${binarySha}  ${platform()}/openidea-server\n`);
+  const raw = join(prebuiltRoot, "raw");
+  const rawCommit = join(raw, f.commit);
+  mkdirSync(rawCommit, { recursive: true });
+  for (const license of ALL_LICENSES) {
+    writeFileSync(join(rawCommit, license), `${license} text\n`);
+  }
+  return { ...f, prebuiltRoot };
+}
+
+describe.skipIf(process.platform === "win32")("build-sidecar.sh（固定版本预构建制品）", () => {
+  test("默认走预构建制品：下载校验压缩包/二进制 sha256、不调 cargo、无 .source-pin、从 pinned commit 取许可", () => {
+    const f = prebuiltFixture();
+    const p = f.run({ OPENIDEA_RAW_URL: `file://${join(f.prebuiltRoot, "raw")}` });
+    expect(p.exitCode).toBe(0);
+    expect(combined(p)).toContain("下载固定版本预构建制品");
+    expect(combined(p)).toContain("固定版本预构建制品就位");
+    expect(existsSync(f.cargoLog)).toBe(false);
+    expect(readFileSync(join(f.dist, "openidea-server"), "utf8")).toBe("fake prebuilt sidecar\n");
+    expect(existsSync(join(f.dist, ".source-pin"))).toBe(false);
+    expect(licensesOf(f)).toEqual(ALL_LICENSES);
+    expect(readFileSync(join(f.dist, ".licenses-pin"), "utf8")).toBe(
+      `${REPO_URL}\n${f.commit}\n${ALL_LICENSES.join("\n")}\n`,
+    );
+  });
+
+  test("本地缓存 checksum 错误：重新下载预构建制品修复，不调 cargo", () => {
+    const f = prebuiltFixture();
+    const env = { OPENIDEA_RAW_URL: `file://${join(f.prebuiltRoot, "raw")}` };
+    expect(f.run(env).exitCode).toBe(0);
+    writeFileSync(join(f.dist, "openidea-server"), "corrupted cache\n");
+    const p = f.run(env);
+    expect(p.exitCode).toBe(0);
+    expect(combined(p)).toContain("重新下载固定版本预构建制品");
+    expect(readFileSync(join(f.dist, "openidea-server"), "utf8")).toBe("fake prebuilt sidecar\n");
+    expect(existsSync(f.cargoLog)).toBe(false);
+  });
+
+  test("压缩包 sha256 不符：明确拒绝且不落二进制", () => {
+    const f = prebuiltFixture({ archiveSha: "0".repeat(64) });
+    const p = f.run({ OPENIDEA_RAW_URL: `file://${join(f.prebuiltRoot, "raw")}` });
+    expect(p.exitCode).toBe(1);
+    expect(combined(p)).toContain("压缩包 sha256 校验失败");
+    expect(existsSync(join(f.dist, "openidea-server"))).toBe(false);
+    expect(existsSync(f.cargoLog)).toBe(false);
+  });
+
+  test("--from-source 忽略预构建元数据并走 cargo", () => {
+    const f = prebuiltFixture();
+    const p = f.run({ OPENIDEA_RAW_URL: `file://${join(f.prebuiltRoot, "raw")}` }, "--from-source");
+    expect(p.exitCode).toBe(0);
+    expect(combined(p)).toContain(CARGO_ARGS);
+    expect(readFileSync(f.cargoLog, "utf8").trim()).toBe(CARGO_ARGS);
+  });
+});
 
 describe.skipIf(process.platform === "win32")("build-sidecar.sh（分发目录不变式）", () => {
   test("全新构建：cargo 参数正确，产出可执行二进制 + .source-pin + licenses/ + .licenses-pin，无临时残留", () => {

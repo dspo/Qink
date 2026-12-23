@@ -33,7 +33,7 @@ tests/quickidea/fake_server.py             假 sidecar 测试夹具
 ## 后端协议与多 window 路由
 
 - `IdeServerHost` 是进程级单例：`ensureStarted()` 拉起唯一 `openidea-server` 子进程，
-  完成 `initialize {version: 2}` 与 `commands` 握手，校验协议版本 2 与约 135 个必需命令
+  完成 `initialize {version: 5}` 与 `commands` 握手，校验协议版本 5 与约 130 个必需命令
   （doc/fs/search/lsp/vcs/project 白名单）；缺命令/协议不符/可执行缺失/协议解析失败
   进入 `Failed` 并给出明确 `errorString()`，不静默降级。
 - 每打开一个 QuickIdea Sheet，`createSession(windowId, parent)` 创建独立
@@ -139,19 +139,19 @@ tests/quickidea/fake_server.py             假 sidecar 测试夹具
 ## 构建链、外部 sidecar 与平台
 
 - QuickIdea 子应用（C++ 后端/QML）以 `openidea-server` 为外部后端依赖
-  （OpenIDEA 0.1.36，commit `2760c91b…`，sha256 见
-  `third_party/openidea-server/CHECKSUMS`），仓库不提交二进制/许可；macOS 打包随包携带。
+  （OpenIDEA `0.1.62-nightly.20261219`，commit `521e991…`，压缩包/二进制 sha256 见
+  `third_party/openidea-server/{PREBUILT,CHECKSUMS}`），仓库不提交二进制/许可；macOS 打包随包携带。
 - CMake 登记 opt-in 的 `quickidea-sidecar` 目标（`option(STEER_BUILD_QUICKIDEA_SIDECAR
   ... OFF)`，默认不挂 ALL、Steer 不依赖，脚本失败不阻断 Steer）；显式构建用
-  `make quickidea-sidecar` / `cmake --build --target quickidea-sidecar`，CI 在 macOS
-  腿单独安装 Rust 1.100.1 并执行 `script/quickidea/build-sidecar.sh`。本地已有
-  `third_party/openidea-server/<os>-<arch>/openidea-server` 时按 `CHECKSUMS` 校验后
-  跳过 cargo；CI（`CI` 非空）或 `--force` 强制 `cargo build --release --locked -p ide-host
-  --bin openidea-server`，源码只来自 `OPENIDEA_SOURCE_DIR` 或 ignored `.source/`
-  （`.source/.pin` 跟踪 repo+commit，默认无本机旧仓路径）。
-- 构建校验：新构建前校验源码 pin（`git rev-parse HEAD == OPENIDEA_COMMIT` + 干净
-  `Cargo.lock`），输出先写 `.tmp` 再原子替换；新构建产物不比对 `CHECKSUMS` sha256
-  （工具链/路径会改变哈希），`CHECKSUMS` 只用于已有缓存跳过与分发包校验。
+  `make quickidea-sidecar` / `cmake --build --target quickidea-sidecar`，CI/发版在 macOS
+  腿执行 `script/quickidea/build-sidecar.sh`。默认所有流程复用/下载 `PREBUILT` 固定版本
+  预构建制品（本地已有且 `CHECKSUMS`/许可 pin 通过就免下载；否则下载并校验压缩包与
+  二进制 sha256），不跑 cargo；仅显式 `--from-source` 才按 `OPENIDEA_SOURCE_DIR` 或
+  ignored `.source/`（`.source/.pin` 跟踪 repo+commit）走源码构建，源码构建前校验源码
+  pin（`git rev-parse HEAD == OPENIDEA_COMMIT` + 干净 `Cargo.lock`）且产物不比对
+  `CHECKSUMS` sha256。
+- 校验：预构建下载双校验压缩包 sha256 + 解压后二进制 `CHECKSUMS` sha256，并按
+  `OPENIDEA_COMMIT` 拉取上游许可文本；落盘先写 `.tmp` 再原子替换。
 - 分发目录：`build-sidecar.sh` 构建/校验通过即 `<os>-<arch>/` = 二进制 + `licenses/`
   （上游 `OPENIDEA_SOURCE_DIR` 或 `.source` 的 Apache-2.0 `LICENSE`/`NOTICE` 等存在者）+
   `.source-pin` + `.licenses-pin`（登记许可来源 pin 与实际落盘清单，完整性判据的事实源；

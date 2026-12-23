@@ -93,8 +93,8 @@ jobs:
       # 可信更新公钥（公钥不是秘密）：缺失或仍是仓库 dev 夹具公钥时 bundle 管线
       # requireUpdatePublicKey 在构建前 fail-fast，不会产出编着测试公钥的分发包。
       STEER_UPDATE_PUBLIC_KEY_B64: ${{ vars.STEER_UPDATE_PUBLIC_KEY_B64 }}
-      # CI 环境变量已由 runner 置位；不弹 GUI（quickidea sidecar 脚本据 CI 强制
-      # cargo 完整构建；selftest 不在本 workflow 跑，无窗口需求）
+      # CI 环境变量已由 runner 置位；不弹 GUI（QuickIdea sidecar 走 PREBUILT 固定
+      # 版本预构建制品，不再在发版时 cargo 构建；selftest 不在本 workflow 跑，无窗口需求）
       QT_QPA_PLATFORM: offscreen
       NO_COLOR: "1"
     steps:
@@ -134,16 +134,6 @@ jobs:
           set -euo pipefail
           brew install ninja cmake llvm@22
           echo "$(brew --prefix llvm@22)/bin" >> "$GITHUB_PATH"
-
-      - name: Install Rust toolchain (pinned 1.100.1)
-        # QuickIdea 外部 sidecar（openidea-server）构建工具链；bundle-mac 管线在
-        # Build 阶段调用 script/quickidea/build-sidecar.sh，CI 变量非空即强制
-        # cargo 完整构建并校验源码 pin（与 ci.yml macOS 腿同版本钉定）。
-        run: |
-          set -euo pipefail
-          rustup toolchain install 1.100.1 --profile minimal
-          rustup default 1.100.1
-          rustc --version
 
       - name: Install bun
         uses: oven-sh/setup-bun@v2

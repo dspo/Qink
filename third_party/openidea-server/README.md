@@ -10,17 +10,20 @@ QuickIdea 子应用的 IDE 后端是**外部依赖**
 
 固定版本：
 
-- OpenIDEA `0.1.36`，commit `2760c91bde913257e0853d7f906bca9aa05bcc59`（2026-11-05）。
-- Rust `1.100.1`（本机验证；CI 显式钉定同版本；不得假设任意 1.96+ 可产出同一二进制）。
-- 平台：验收范围 macOS arm64（`macos-arm64/openidea-server`，分发包 sha256 见
-  `CHECKSUMS`；`CHECKSUMS` 是分发包/缓存校验 pin，不是源码构建逐字节复现契约）。
+- OpenIDEA `0.1.62-nightly.20261219`，commit `521e991cbaa7539e617fc8765d4eb698074d2d43`。
+- 固定版本预构建制品：`PREBUILT` 登记 upstream release 的压缩包 URL 与压缩包 sha256；
+  `CHECKSUMS` 登记解压后二进制的 sha256（macOS arm64）。默认流程（本地开发/CI/发版）
+  直接复用/下载该预构建制品，不需要 Rust/cargo；仅显式 `--from-source` 才从源码构建。
+- Rust `1.100.1`（仅源码重建路径使用；本地验证/CI 显式钉定同版本）。
+- 平台：验收范围 macOS arm64（`macos-arm64/openidea-server`；`CHECKSUMS` 是分发制品
+  与本地缓存校验 pin）。
 - 许可：Apache-2.0；`build-sidecar.sh` 与 `package-sidecar.sh` 都从 pinned 上游源码把
   `LICENSE`/`LICENSE-APACHE` 与 `NOTICE`/`THIRD_PARTY_LICENSES.md`（存在者）复制到
   `<os>-<arch>/licenses/`，与二进制构成完整分发目录。
 
-实测其远程切片 382 个命令，其中 33 个 `lsp_*` 与 76 个 `vcs_*`，
+当前版本远程切片 1017 个命令（其中 33 个 `lsp_*`、74 个 `vcs_*`），
 clangd 补全/hover、Git status/branch 均可用。客户端按白名单调用并在握手时校验
-协议版本 2 与必需命令表。
+协议版本 5 与必需命令表。
 
 ## 构建链（cargo）与本地缓存
 
@@ -30,21 +33,26 @@ clangd 补全/hover、Git status/branch 均可用。客户端按白名单调用�
 - 需要随构建产出时显式运行 `make quickidea-sidecar` /
   `cmake --build build --target quickidea-sidecar`，或配置
   `-DSTEER_BUILD_QUICKIDEA_SIDECAR=ON` 让 Steer 依赖它；
-- CI 在 macOS 腿单独安装 Rust `1.100.1` 并显式执行 `build-sidecar.sh`（不借默认
-  CMake 构建）；Linux/Windows 默认不构建 sidecar，QuickIdea Sheet 给出不可用提示。
+- CI/发版的 macOS 腿执行 `build-sidecar.sh` 获取固定版本预构建制品（缓存可用则不下载，
+  缺失/版本过期/checksum 错误才下载并校验），不再安装 Rust 或跑 cargo；Linux/Windows
+  默认不构建 sidecar，QuickIdea Sheet 给出不可用提示。
 
 `script/quickidea/build-sidecar.sh` 行为：
 
+- **固定版本预构建（默认）**：读 `PREBUILT` 的 `<platform>_url/_sha256` 下载官方 release
+  压缩包 → 校验压缩包 sha256 → 解压后校验二进制 sha256 与 `CHECKSUMS` 一致 → 按
+  `OPENIDEA_COMMIT` 从上游 raw 拉取 `LICENSE`/`LICENSE-APACHE`/`NOTICE`/
+  `THIRD_PARTY_LICENSES.md`（存在者）写入 `licenses/` + `.licenses-pin`；
 - **本地已有缓存**：若 `third_party/openidea-server/<os>-<arch>/openidea-server` 已存在
-  且请求非强制：制品旁有匹配当前 repo+commit 的 `.source-pin` 标记 → 视为本机构建直接
-  跳过 cargo；无标记的分发制品校验 `CHECKSUMS` 中 sha256 后跳过；有标记但 pin 已变化
-  则重新构建；
-- **强制/CI 构建**：`CI` 环境变量非空（或 `--force` / `STEER_QUICKIDEA_FORCE_BUILD=1`）
-  强制 `cargo build --release --locked -p ide-host --bin openidea-server`；
-- **源码来源**：只认 `OPENIDEA_SOURCE_DIR` 显式检出，或按 `OPENIDEA_COMMIT`
-  （默认 `2760c91b…`）和 `OPENIDEA_REPO_URL` 浅克隆/更新到 ignored `.source/`；
-  不包含任何本机旧仓默认路径。`.source/.pin` 记录 repo+commit，pin 变化会自动重新
-  fetch/checkout；
+  且 `CHECKSUMS` 的二进制 sha256 与 `.licenses-pin` 的许可 pin 都通过 → 直接复用，不下载；
+  本地缺失、版本 pin 过期或 checksum 错误 → 清理/覆盖并重新下载预构建制品；
+- **强制重取/源码重建**：`--force` 跳过本地缓存重新下载（无 `PREBUILT` 元数据时退回
+  源码构建）；`--from-source` 显式按源码 pin 执行 `cargo build --release --locked
+  -p ide-host --bin openidea-server`（维护者升级/离线重建入口）；
+- **源码来源（仅 --from-source）**：只认 `OPENIDEA_SOURCE_DIR` 显式检出，或按
+  `OPENIDEA_COMMIT`（默认 `521e991…`）和 `OPENIDEA_REPO_URL` 浅克隆/更新到
+  ignored `.source/`；不包含任何本机旧仓默认路径。`.source/.pin` 记录 repo+commit，
+  pin 变化会自动重新 fetch/checkout；
 - **源码 pin 校验**：构建前校验源码 `git rev-parse HEAD == OPENIDEA_COMMIT` 且
   `Cargo.lock` 存在、无本地改动，以及上游 `LICENSE`/`LICENSE-APACHE` 在场（许可是
   分发单元的一部分，缺了不白跑 cargo）；新构建产物**不比对 `CHECKSUMS` sha256**
@@ -87,10 +95,11 @@ clangd 补全/hover、Git status/branch 均可用。客户端按白名单调用�
 macOS 打包管线把 sidecar 当作随包组件，缺了拒绝出包（与 `Contents/Helpers` 的
 pi-harness sidecar 同一纪律）：
 
-1. Build 阶段调用构建源里的 `script/quickidea/build-sidecar.sh`：缓存命中（源码 pin /
-   `CHECKSUMS`）直接跳过，否则 cargo 构建；随后分发目录必然完整（二进制 + `licenses/`）。
-   缺 cargo、pin 不符、缺许可文本都由脚本报错中止打包。构建源早于 QuickIdea 的旧 tag
-   没有该脚本：按「组件不在场」跳过，不构建也不进包；
+1. Build 阶段调用构建源里的 `script/quickidea/build-sidecar.sh`：本地缓存通过
+   `CHECKSUMS` + 许可 pin 校验就直接复用；缺失/版本过期/checksum 错误则下载 `PREBUILT`
+   固定版本预构建制品并校验；随后分发目录必然完整（二进制 + `licenses/`）。下载/校验/
+   缺许可文本都由脚本报错中止打包。构建源早于 QuickIdea 的旧 tag 没有该脚本：按
+   「组件不在场」跳过，不构建也不进包；
 2. Deploy 阶段把 `openidea-server` + `licenses/` 整体放进
    `Steer.app/Contents/Resources/quickidea/`（运行时唯一认可的打包放置位；
    `.source-pin` / `.licenses-pin` 不进包；放置前清空目标目录，不与残留合并），与
@@ -100,9 +109,9 @@ pi-harness sidecar 同一纪律）：
    产物里的 sidecar 不可执行或 `licenses/` 缺主许可文本（`LICENSE`/`LICENSE-APACHE`）
    即打包失败。
 
-`--git-tag` 模式下 sidecar 在临时 worktree 内构建，随 worktree 回收（每次 tag 打包
-都会重新 cargo 构建）；工作区模式下缓存落在 `third_party/openidea-server/`，后续打包
-直接复用。
+`--git-tag` 模式下 sidecar 在临时 worktree 内按 `PREBUILT` 下载固定版本预构建制品并
+校验（秒级，不再 cargo 构建），随 worktree 回收；工作区模式缓存落在
+`third_party/openidea-server/`，后续打包直接复用。
 
 ## 运行时解析顺序与生命周期
 
@@ -117,7 +126,7 @@ pi-harness sidecar 同一纪律）：
    相对同路径；打包构建禁止 cwd 回退，避免从任意目录启动时执行眼前目录的伪造二进制。
 
 找不到或不可执行时 QuickIdea Sheet 给出明确不可用提示，不崩溃、不静默降级。
-启动时校验 `initialize` 返回协议版本 2 与必需命令表；缺命令/协议不符进入
+启动时校验 `initialize` 返回协议版本 5 与必需命令表；缺命令/协议不符进入
 failed 状态并列出缺失项。Linux/Windows 盲写编译并可经环境变量指定 sidecar；
 macOS Intel 不提供支持。
 
@@ -131,7 +140,7 @@ terminate、再超时 kill，不遗留 sidecar。sidecar home 默认为
 
 ## 许可
 
-- 本目录不携带二进制/许可（仓库只跟踪 README、`CHECKSUMS`、`.gitignore` 与脚本）；
+- 本目录不携带二进制/许可（仓库只跟踪 README、`CHECKSUMS`、`PREBUILT`、`.gitignore` 与脚本）；
   制品随 `script/bundle-mac` 进包，`licenses/` 一并携带以满足 Apache-2.0 §4；
   `docs/dependency-management.md` 台账登记 OpenIDEA `openidea-server`
   （Apache-2.0 外部依赖）。

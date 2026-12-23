@@ -335,20 +335,9 @@ jobs:
       - name: smoke:dist
         run: bun run smoke:dist
 
-      - name: Install Rust toolchain (pinned 1.100.1)
-        # QuickIdea 外部 sidecar（openidea-server）构建工具链；rustup 随 runner 预装。
-        # 显式钉定版本，避免浮动 stable 改变构建行为。
-        run: |
-          set -euo pipefail
-          rustup toolchain install 1.100.1 --profile minimal
-          rustup default 1.100.1
-          rustc --version
-          cargo --version
-
-      - name: Build QuickIdea external sidecar (openidea-server)
-        # 显式 opt-in 构建步骤（CMake 默认不挂 Steer 依赖，脚本失败不阻断 Steer）。
-        # CI 非空强制 cargo 完整构建；源码按 OPENIDEA_COMMIT 浅克隆/更新到 .source，
-        # 新构建产物校验源码 pin（commit + Cargo.lock）而非逐字节比对 CHECKSUMS。
+      - name: Ensure QuickIdea external sidecar (openidea-server)
+        # 固定版本预构建制品（third_party/openidea-server/PREBUILT）：缓存缺失/版本
+        # 或 checksum 不匹配时下载官方 release 并校验 sha256，不走 cargo。
         # QuickIdea 真 sidecar 自检还依赖 PATH 上的 git 与 clangd（llvm@22 已入 PATH，
         # 缺失时该自检硬失败）；组合必须串行，禁止拆成并行 step。
         run: sh script/quickidea/build-sidecar.sh

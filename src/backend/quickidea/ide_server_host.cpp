@@ -20,7 +20,7 @@ namespace {
 
 constexpr int kErrorUnavailable = -32000;
 constexpr int kErrorMethodNotFound = -32601;
-constexpr int kRequiredProtocol = 2;
+constexpr int kRequiredProtocol = 5;
 constexpr qsizetype kMaxFrameBytes = 64LL * 1024 * 1024;
 constexpr qsizetype kMaxStderrLineBytes = 16LL * 1024;
 constexpr int kSidecarEofGraceMs = 300;
@@ -94,11 +94,9 @@ QStringList IdeServerHost::requiredCommands() {
         QStringLiteral("fs_delete"),
         QStringLiteral("fs_copy"),
         QStringLiteral("fs_compare_directories"),
-        QStringLiteral("fs_copy_merge"),
         QStringLiteral("doc_open"),
         QStringLiteral("doc_edit"),
         QStringLiteral("doc_save"),
-        QStringLiteral("doc_save_all"),
         QStringLiteral("doc_snapshot"),
         QStringLiteral("doc_sync_from_disk"),
         QStringLiteral("doc_close"),
@@ -140,7 +138,6 @@ QStringList IdeServerHost::requiredCommands() {
         QStringLiteral("refactor_file_move_text_edits"),
         QStringLiteral("refactor_move_files"),
         QStringLiteral("refactor_undo_file_move"),
-        QStringLiteral("refactor_can_undo_file_move"),
     };
     required += vcsSupportedCommands();
     required.removeDuplicates();

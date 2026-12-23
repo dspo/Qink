@@ -1313,7 +1313,7 @@ def handle_doc_invoke(cmd, req_id, args):
 
 def main():
     global FAKE_DOC_EDIT_FAILURES, FAKE_DOC_EDIT_UNAVAILABLE, FAKE_DOC_SNAPSHOT_UNAVAILABLE
-    protocol = int(os.environ.get("FAKE_PROTOCOL", "2"))
+    protocol = int(os.environ.get("FAKE_PROTOCOL", "5"))
     missing = set(filter(None, os.environ.get("FAKE_MISSING", "").split(",")))
     silent = os.environ.get("FAKE_SILENT") == "1"
     FAKE_DOC_EDIT_FAILURES = int(os.environ.get("FAKE_DOC_EDIT_FAILURES", "0") or 0)
@@ -1344,7 +1344,7 @@ def main():
             info = {"version": "0.9.9-fake", "protocol": protocol,
                     "os": "fake", "arch": "fake", "home": "/tmp"}
             send({"jsonrpc": "2.0", "id": req_id, "result": info})
-            if protocol == 2 and not silent:
+            if protocol == 5 and not silent:
                 send_event({"type": "indexState", "indexing": True,
                             "files": 1, "symbols": 2})
         elif method == "commands":

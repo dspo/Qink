@@ -222,14 +222,14 @@ export async function pipeline(ctx: Ctx): Promise<{ result: string; dmg: string 
       : "no bundled sidecar declared (all sidecar runtimes are devOnly or none exist)",
   });
   // QuickIdea 外部 sidecar（openidea-server）：同属「随包 sidecar 出包前必须就位」，但它是
-  // third_party 的外部依赖而非 bun 产物——由其入口脚本按源码 pin / CHECKSUMS 校验本机
-  // 缓存、缺失才 cargo 构建，并保证分发目录完整（二进制 + licenses/）。缺 cargo、pin
-  // 不符、缺许可文本都由脚本报错，同样拒绝出包。构建源早于 QuickIdea 的旧 tag 没有该
+  // third_party 的外部依赖而非 bun 产物——由其入口脚本按固定版本预构建制品与 CHECKSUMS
+  // 校验本机缓存（缺失/版本过期/校验失败才下载）并保证分发目录完整（二进制 + licenses/）。
+  // 下载/校验/缺许可文本都由脚本报错，同样拒绝出包。构建源早于 QuickIdea 的旧 tag 没有该
   // 脚本：按「组件不在场」跳过（与 Deploy 阶段的许可裁决同理），随之不进包。
   const quickideaDist = await quickIdeaSidecarDist(root);
   if (quickideaDist) {
     await runner.run(
-      "sh: QuickIdea external sidecar (openidea-server; cached by source pin / CHECKSUMS, else cargo)",
+      "sh: QuickIdea external sidecar (openidea-server; fixed-version prebuilt, cached by CHECKSUMS)",
       ["sh", `${root}/script/quickidea/build-sidecar.sh`],
       { cwd: root },
     );
@@ -237,7 +237,9 @@ export async function pipeline(ctx: Ctx): Promise<{ result: string; dmg: string 
   await runner.run("vite build: pi-app", ["cmake", "--build", cfg.buildDir, "--target", "pi-app-build"]);
   await runner.run("vite build: codespace-app", ["cmake", "--build", cfg.buildDir, "--target", "codespace-build"]);
   await runner.run("esbuild: thinkingjs business (business/*.js)", ["cmake", "--build", cfg.buildDir, "--target", "business-build"]);
-  await runner.run("ninja: native C++/Qt (Steer, harness, dependencies, resources, linking)", ["cmake", "--build", cfg.buildDir]);
+  // 只构建随包应用目标 Steer（连同它依赖的库/资源/前端构建目标）；默认 all 还含
+  // 91 个测试/bench/shots 可执行，打包管线不需要，省掉近半原生构建时间。
+  await runner.run("ninja: native C++/Qt (Steer, harness, dependencies, resources, linking)", ["cmake", "--build", cfg.buildDir, "--target", "Steer"]);
 
   // ---- [4/6] 部署 --------------------------------------------------------
   r.emit({ t: "phase", index: 4, total: PHASES, title: "Deploy" });

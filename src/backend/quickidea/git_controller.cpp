@@ -39,6 +39,41 @@ struct FileReadOutcome {
     FileReadStatus status = FileReadStatus::Ok;
 };
 
+bool copyPathOverwrite(const QString &source, const QString &dest, QString *error) {
+    const QFileInfo sourceInfo(source);
+    if (!sourceInfo.exists()) {
+        *error = QStringLiteral("源路径不存在：%1").arg(source);
+        return false;
+    }
+    if (sourceInfo.isDir()) {
+        if (!QDir().mkpath(dest)) {
+            *error = QStringLiteral("无法创建目录：%1").arg(dest);
+            return false;
+        }
+        const QDir sourceDir(source);
+        const QFileInfoList entries = sourceDir.entryInfoList(
+            QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System);
+        return std::ranges::all_of(entries, [&](const QFileInfo &entry) {
+            return copyPathOverwrite(entry.absoluteFilePath(),
+                                     QDir(dest).filePath(entry.fileName()), error);
+        });
+    }
+    const QFileInfo destInfo(dest);
+    if (!QDir().mkpath(destInfo.absolutePath())) {
+        *error = QStringLiteral("无法创建目标目录：%1").arg(destInfo.absolutePath());
+        return false;
+    }
+    if (destInfo.exists() && !QFile::remove(dest)) {
+        *error = QStringLiteral("无法覆盖目标文件：%1").arg(dest);
+        return false;
+    }
+    if (!QFile::copy(source, dest)) {
+        *error = QStringLiteral("无法复制文件到：%1").arg(dest);
+        return false;
+    }
+    return true;
+}
+
 [[nodiscard]] FileReadOutcome readFileLimited(const QString &path) {
     const QFileInfo info(path);
     if (!info.exists() || !info.isFile()) {
@@ -1479,35 +1514,23 @@ void GitController::mergeDirectoryPath(const QString &path, bool leftToRight,
     }
     const QString sourceRoot = leftToRight ? leftRoot : rightRoot;
     const QString destRoot = leftToRight ? rightRoot : leftRoot;
-    const quint64 generation = m_generation;
     const int fsRequest = m_fsRequestCounter;
     const bool directoryCompareOpen = m_directoryCompareOpen;
     const QString compareLeft = m_directoryLeft;
     const QString compareRight = m_directoryRight;
-    m_vcs->client()->invoke(
-        QStringLiteral("fs_copy_merge"),
-        QJsonObject{{QStringLiteral("sourceRoot"), sourceRoot},
-                    {QStringLiteral("destinationRoot"), destRoot},
-                    {QStringLiteral("path"), path},
-                    {QStringLiteral("overwrite"), true}},
-        [this, leftRoot, rightRoot, generation, fsRequest, directoryCompareOpen, compareLeft,
-         compareRight](const RpcResult &result) {
-            if (generation != m_generation) {
-                return;
-            }
-            if (!result.ok) {
-                emit errorOccurred(QStringLiteral("合并保存失败：%1").arg(result.error.message));
-                return;
-            }
-            refreshStatus();
-            if (!directoryCompareOpen || fsRequest != m_fsRequestCounter ||
-                !m_directoryCompareOpen || m_directoryLeft != leftRoot ||
-                m_directoryRight != rightRoot || compareLeft != leftRoot ||
-                compareRight != rightRoot) {
-                return;
-            }
-            compareDirectories(leftRoot, rightRoot);
-        });
+    QString error;
+    if (!copyPathOverwrite(QDir(sourceRoot).filePath(path), QDir(destRoot).filePath(path),
+                           &error)) {
+        emit errorOccurred(QStringLiteral("合并保存失败：%1").arg(error));
+        return;
+    }
+    refreshStatus();
+    if (!directoryCompareOpen || fsRequest != m_fsRequestCounter || !m_directoryCompareOpen ||
+        m_directoryLeft != leftRoot || m_directoryRight != rightRoot || compareLeft != leftRoot ||
+        compareRight != rightRoot) {
+        return;
+    }
+    compareDirectories(leftRoot, rightRoot);
 }
 
 void GitController::runConfirmedAction(const QString &action, int index, const QString &name,

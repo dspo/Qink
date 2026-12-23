@@ -136,9 +136,9 @@ int main(int argc, char *argv[]) {
         host.ensureStarted();
         check(waitUntil([&]() { return host.state() == IdeServerHost::State::Ready; }, 5000),
               QStringLiteral("握手：fake server 就绪"));
-        check(host.protocolVersion() == 2 && host.serverVersion() == QStringLiteral("0.9.9-fake") &&
+        check(host.protocolVersion() == 5 && host.serverVersion() == QStringLiteral("0.9.9-fake") &&
                   host.commands().contains(QStringLiteral("vcs_worktrees")),
-              QStringLiteral("握手：protocol=2 / version / commands 就绪"));
+              QStringLiteral("握手：protocol=5 / version / commands 就绪"));
 
         auto *w1 = host.createSession(QStringLiteral("qi-w1"), &app);
         auto *w2 = host.createSession(QStringLiteral("qi-w2"), &app);
