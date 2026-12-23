@@ -8,8 +8,10 @@ import { describe, expect, test } from "bun:test";
 import { parseCli, DEFAULT_ROOT } from "./cli";
 import { generateUpdateSigningKey } from "./keys";
 import { publishArtifact } from "./publish";
+import { verifyManifest, verifyFromSource, ed25519PublicKeyFromBase64 } from "./verify";
+import type { UpdateManifest, UpdatePackage } from "./protocol";
 import {
-  MANIFEST_ASSET, assetFileName, compareTags, signingPayload, validateAssetName, validateTag,
+  MANIFEST_ASSET, assetFileName, compareTags, manifestPath, signingPayload, validateAssetName, validateTag,
 } from "./protocol";
 import { startReleaseServer } from "./serve";
 
@@ -259,5 +261,70 @@ describe("cli", () => {
     expect(parseCli(["serve", "--port", "70000"]).kind).toBe("error");
     expect(parseCli(["serve", "--root"]).kind).toBe("error");
     expect(typeof ROOT).toBe("string");
+  });
+});
+
+describe("verify", () => {
+  const PUBLIC = readFileSync(FIXTURE_PUBLIC, "utf8").trim();
+
+  async function signedManifest(): Promise<{ manifest: UpdateManifest; root: string; input: string }> {
+    const root = tempRoot();
+    const input = tempRoot();
+    const dmg = seedArtifact(input, "mac.dmg", "mac-bytes-v0.1.9");
+    const { manifest } = await publishArtifact({
+      artifact: dmg, tag: "v0.1.9", platform: "macos", arch: "arm64", kind: "dmg",
+      root, signingKeyPath: FIXTURE_KEY,
+    });
+    return { manifest, root, input };
+  }
+
+  test("raw base64 public key verifies a publish-signed manifest", async () => {
+    const { manifest, root, input } = await signedManifest();
+    try {
+      const pkgs = verifyManifest(manifest, PUBLIC);
+      expect(pkgs).toHaveLength(1);
+      expect(pkgs[0]!.file).toBe("Steer-v0.1.9-macos-arm64.dmg");
+      // 过滤谓词命中空集要报错，而不是静默通过
+      expect(() => verifyManifest(manifest, PUBLIC, { platform: "linux" })).toThrow(/no package/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+      rmSync(input, { recursive: true, force: true });
+    }
+  });
+
+  test("tampered size / sha256 / signature / wrong key are rejected", async () => {
+    const { manifest, root, input } = await signedManifest();
+    try {
+      const base = manifest.packages[0]!;
+      const patched = (patch: Partial<UpdatePackage>): UpdateManifest => ({
+        ...manifest, packages: [{ ...base, ...patch }],
+      });
+      expect(() => verifyManifest(patched({ size: base.size + 1 }), PUBLIC)).toThrow(/signature verification failed/);
+      expect(() => verifyManifest(patched({ sha256: "0".repeat(64) }), PUBLIC)).toThrow(/signature verification failed/);
+      expect(() => verifyManifest(patched({ signature: Buffer.alloc(64).toString("base64") }), PUBLIC)).toThrow(/signature verification failed/);
+      // 另一把公钥（与 publish 的私钥不配对）
+      const other = generateUpdateSigningKey(join(input, "other"));
+      expect(() => verifyManifest(manifest, other.publicKeyBase64)).toThrow(/signature verification failed/);
+      // 非 32 字节公钥直接拒绝
+      expect(() => ed25519PublicKeyFromBase64(Buffer.from("short").toString("base64"))).toThrow(/32-byte/);
+      // 非严格 tag 的清单拒绝
+      expect(() => verifyManifest({ ...manifest, tag: "v0.1.9-rc1" }, PUBLIC)).toThrow(/strict release tag/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+      rmSync(input, { recursive: true, force: true });
+    }
+  });
+
+  test("verifyFromSource reads a file and enforces --expect-tag", async () => {
+    const { manifest, root, input } = await signedManifest();
+    try {
+      const path = manifestPath(root, "v0.1.9");
+      const ok = await verifyFromSource(path, PUBLIC, { expectTag: "v0.1.9" });
+      expect(ok.packages).toHaveLength(1);
+      await expect(verifyFromSource(path, PUBLIC, { expectTag: "v0.2.0" })).rejects.toThrow(/does not match expected/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+      rmSync(input, { recursive: true, force: true });
+    }
   });
 });

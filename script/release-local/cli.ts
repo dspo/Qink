@@ -1,5 +1,6 @@
-// release-local 命令行解析与入口：publish 发布安装包、serve 启动 localhost 更新源、
-// keygen 生成本地发布密钥对。纯解析放这里便于单测；实际副作用在 publish/serve/keys。
+// release-local 命令行解析与入口：publish 发布安装包、verify 验签清单、serve 启动
+// localhost 更新源、keygen 生成本地发布密钥对。纯解析放这里便于单测；实际副作用在
+// publish/verify/serve/keys。
 import { homedir } from "node:os";
 import { resolve } from "node:path";
 import { DEFAULT_PORT, RELEASE_BASE_PATH, validateTag } from "./protocol";
@@ -28,13 +29,36 @@ export interface KeygenCli {
   outPrefix: string;
 }
 
-export type CliConfig = PublishCli | ServeCli | KeygenCli | { kind: "help" };
+export interface VerifyCli {
+  kind: "verify";
+  /** 本地清单文件路径，或 http(s) URL（GitHub latest/download 重定向亦可）。 */
+  source: string;
+  /** 清单 tag 必须等于此值（CI 发布后核对 latest 已切到本 tag）；null = 不核对。 */
+  expectTag: string | null;
+  /** 可信更新公钥（raw 32-byte Ed25519 Base64）；缺省读 STEER_UPDATE_PUBLIC_KEY_B64。 */
+  publicKeyBase64: string;
+  /** 只验这一条目（null = 验清单内全部条目）。 */
+  platform: string | null;
+  arch: string | null;
+  /** --json：以 JSON 打印 {tag, finalUrl, packages}（CI 用 jq 消费），否则人读文本。 */
+  json: boolean;
+}
+
+export type CliConfig = PublishCli | ServeCli | KeygenCli | VerifyCli | { kind: "help" };
 export type ParseResult = { kind: "error"; message: string } | { kind: "config"; config: CliConfig };
 
 export const DEFAULT_ROOT = `${homedir()}/SteerReleases`;
 export const DEFAULT_KEYGEN_PREFIX = `${homedir()}/.steer-update-signing-key`;
 
-export const USAGE = `Usage: script/local-release <publish|serve|keygen> [options]
+export const USAGE = `Usage: script/local-release <publish|verify|serve|keygen> [options]
+
+  verify <steer-update.json | URL> [--expect-tag vX.Y.Z] [--platform P] [--arch A]
+               [--public-key B64] [--json]
+      Verify the Ed25519 signature of every package entry in a steer-update.json
+      (local file or http(s) URL) against the trusted update public key
+      (--public-key, else STEER_UPDATE_PUBLIC_KEY_B64). --expect-tag additionally
+      asserts manifest.tag (the CI release workflow uses it to confirm the latest
+      route has switched to the published tag). Exits non-zero on any mismatch.
 
   keygen [--out DIR/PREFIX]
       Generate a release Ed25519 key pair (never overwrite existing files):
@@ -172,6 +196,57 @@ export function parseCli(argv: string[], env: NodeJS.ProcessEnv = process.env): 
     }
     config.artifact = positional;
     return { kind: "config", config: config as PublishCli };
+  }
+  if (command === "verify") {
+    const config: VerifyCli = {
+      kind: "verify",
+      source: "",
+      expectTag: null,
+      publicKeyBase64: env.STEER_UPDATE_PUBLIC_KEY_B64?.trim() ?? "",
+      platform: null,
+      arch: null,
+      json: false,
+    };
+    let positional = "";
+    for (let i = 1; i < argv.length; i++) {
+      const arg = argv[i]!;
+      if (arg === "-h" || arg === "--help") return { kind: "config", config: { kind: "help" } };
+      if (arg === "--json") { config.json = true; continue; }
+      const isFlag = arg === "--expect-tag" || arg === "--public-key" || arg === "--platform" || arg === "--arch";
+      if (isFlag) {
+        const r = takeValue(argv, i, arg);
+        if (r.error) return { kind: "error", message: r.error };
+        const value = r.value!;
+        if (arg === "--expect-tag") {
+          const tagError = validateTag(value);
+          if (tagError) return { kind: "error", message: tagError };
+          config.expectTag = value;
+        } else if (arg === "--public-key") {
+          config.publicKeyBase64 = value.trim();
+        } else if (arg === "--platform") {
+          config.platform = value;
+        } else {
+          config.arch = value;
+        }
+        i = r.next;
+      } else if (arg.startsWith("-")) {
+        return { kind: "error", message: `unknown option '${arg}'` };
+      } else if (positional === "") {
+        positional = arg;
+      } else {
+        return { kind: "error", message: `unexpected positional argument '${arg}'` };
+      }
+    }
+    if (!positional) return { kind: "error", message: "verify requires a manifest path or URL" };
+    // 文件路径锚定 cwd（与 publish 的 artifact 同契约）；URL 原样
+    config.source = /^[a-z][a-z0-9+.-]*:\/\//i.test(positional) ? positional : resolve(positional);
+    if (!config.publicKeyBase64) {
+      return {
+        kind: "error",
+        message: "verify requires --public-key B64 or STEER_UPDATE_PUBLIC_KEY_B64",
+      };
+    }
+    return { kind: "config", config };
   }
   return { kind: "error", message: `unknown command '${command}'` };
 }

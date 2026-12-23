@@ -56,7 +56,7 @@ GitHub Release 由 `.github/workflows/release.yml` 自动产出（§1.1）：先
 ### 1.1 发布流程（git tag 触发）
 
 ```sh
-git tag v0.1.12            # 严格三段 vX.Y.Z；其它形态（-rc/-dirty/构建号）不触发也不被协议接受
+git tag v0.1.12            # 严格三段 vX.Y.Z；带后缀的 tag 也会触发 workflow，但 Resolve tag 步按协议同一正则 fail-fast，不出制品
 git push origin v0.1.12    # 触发 release workflow
 ```
 
@@ -65,11 +65,13 @@ workflow（`release.yml`）两段：
 1. **bundle (macOS arm64)**：`script/bundle-mac --git-tag <tag>` 在临时 worktree 干净检出
    tag 构建 `Steer.dmg`（版本 = tag 本身），注入仓库 variable
    `STEER_UPDATE_PUBLIC_KEY_B64` 作为可信更新公钥。
-2. **publish**：GitHub 自动生成发布说明（自上一个 `vX.Y.Z` 起）→ `script/local-release
+2. **publish**：GitHub 自动生成发布说明（自上一个严格 `vX.Y.Z` 起）→ `script/local-release
    publish` 以 secret `STEER_UPDATE_SIGNING_KEY` 签名写 `steer-update.json`（`notes` =
-   发布说明，与 Release 页面同文）→ `gh release create --draft --verify-tag` → 上传
-   dmg + 清单 → `--draft=false --latest` → 回读 `releases/latest/download/steer-update.json`
-   用公钥验签并核对资产字节数。
+   发布说明，与 Release 页面同文）→ `gh release create --draft --verify-tag`（同 tag 已有
+   draft 则复用；已发布则拒绝重写）→ 上传 dmg + 清单（`--clobber`）→ `--draft=false
+   --latest` → `script/local-release verify` 回读 `releases/latest/download/steer-update.json`：
+   公钥验签 + `--expect-tag` 精确核对 latest 已切到本 tag + 资产字节数核对（带重试吸收
+   latest 路由传播延迟）。
 
 仓库一次性配置（已就位）：
 
@@ -140,6 +142,15 @@ script/local-release publish /path/to/out/Steer-v0.1.9-linux-x86_64.tar.zst \
   --key ~/.steer-update-signing-key.pem \
   --tag v0.1.9 --platform linux --arch x86_64 --kind tar-zst \
   --root /path/to/releases
+```
+验签（本地文件或 URL；与客户端 `UpdateProtocol::verifyPackageSignature` 共用
+`signingPayload` 同一载荷事实源）：
+
+```sh
+script/local-release verify <root>/releases/v0.1.9/steer-update.json \
+  --public-key ~/.steer-update-signing-key.pub.b64 --expect-tag v0.1.9
+script/local-release verify https://github.com/dspo/Qink/releases/latest/download/steer-update.json \
+  --expect-tag v0.1.9 --platform macos --arch arm64 --json   # CI 发布后核对 latest 路由
 ```
 
 工具行为：把资产复制成 `<root>/releases/<tag>/Steer-<tag>-<platform>-<arch>.<ext>`（临时
