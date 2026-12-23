@@ -48,9 +48,41 @@ GET/HEAD <endpoint>/releases/download/<tag>/<asset>
 - 清单、平台/架构/kind、资产名、size、sha256 与 Ed25519 签名全部 **fail-closed**：任何一项
   不符都不进入下载/安装。
 
-未来完全切到 GitHub Release 时：在 GitHub 建 draft release，按平台上传版本化资产及固定的
-`steer-update.json`（manifest 先不对外可见），最后发布 release；`latest` 路由自然指向该
-release。本地服务与 GitHub 共用同一套路径和清单，应用侧不需要区分来源。
+GitHub Release 由 `.github/workflows/release.yml` 自动产出（§1.1）：先建 draft release，
+上传版本化资产与固定的 `steer-update.json`，最后发布——draft 期间 `latest` 路由不指向它，
+客户端看不到半成品；发布后 `latest` 自然切到该 release。本地服务与 GitHub 共用同一套
+路径和清单，应用侧不需要区分来源。
+
+### 1.1 发布流程（git tag 触发）
+
+```sh
+git tag v0.1.12            # 严格三段 vX.Y.Z；其它形态（-rc/-dirty/构建号）不触发也不被协议接受
+git push origin v0.1.12    # 触发 release workflow
+```
+
+workflow（`release.yml`）两段：
+
+1. **bundle (macOS arm64)**：`script/bundle-mac --git-tag <tag>` 在临时 worktree 干净检出
+   tag 构建 `Steer.dmg`（版本 = tag 本身），注入仓库 variable
+   `STEER_UPDATE_PUBLIC_KEY_B64` 作为可信更新公钥。
+2. **publish**：GitHub 自动生成发布说明（自上一个 `vX.Y.Z` 起）→ `script/local-release
+   publish` 以 secret `STEER_UPDATE_SIGNING_KEY` 签名写 `steer-update.json`（`notes` =
+   发布说明，与 Release 页面同文）→ `gh release create --draft --verify-tag` → 上传
+   dmg + 清单 → `--draft=false --latest` → 回读 `releases/latest/download/steer-update.json`
+   用公钥验签并核对资产字节数。
+
+仓库一次性配置（已就位）：
+
+```sh
+gh secret set STEER_UPDATE_SIGNING_KEY --repo dspo/Qink < ~/.steer-update-signing-key.pem
+gh variable set STEER_UPDATE_PUBLIC_KEY_B64 --repo dspo/Qink --body "$(cat ~/.steer-update-signing-key.pub.b64)"
+```
+
+干跑不发布：`gh workflow run release.yml -f tag=v0.1.12 -f publish=false`，只构建并把 dmg
+作为 workflow artifact 上传（14 天保留），不创建 release、不动 `latest`。
+
+Linux 制品尚未进 CI（用户级 tar.zst 的 Linux 部署管线另立 MR）；清单暂只有 macos/arm64
+条目，Linux 客户端会得到「当前平台无可用更新包」，不进入下载。
 
 ## 2. 构建包并输出到指定目录
 
@@ -244,7 +276,8 @@ disabled / idle / checking / up-to-date / available / downloading / ready / inst
 - 本地 HTTP 只用于 loopback 开发/自用，无身份认证；正式远程应使用 HTTPS（默认 GitHub）并
   保持 Ed25519 验签。`STEER_RELEASE_ENDPOINT` 只接受 HTTPS 或回环 HTTP，拒绝凭据/query/
   fragment；HTTPS 降级重定向被 `NoLessSafeRedirectPolicy` 拒绝。
-- 不在本 MR：GitHub 自动上传 release workflow、Linux Flatpak 自替换、Windows 更新。
+- 不在范围：Linux 制品的 CI 产出（用户级 tar.zst 部署管线另立 MR）、Linux Flatpak 自替换、
+  Windows 更新。GitHub Release 的 macOS 产出见 §1.1。
 
 ## 9. 验收
 
