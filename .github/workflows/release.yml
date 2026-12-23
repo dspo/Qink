@@ -156,6 +156,8 @@ jobs:
           repository: microsoft/vcpkg
           ref: ${{ env.VCPKG_BASELINE }}
           path: vcpkg
+          # 版本覆盖可能引用旧 port tree，浅克隆不包含这些对象。
+          fetch-depth: 0
 
       - name: Bootstrap vcpkg
         run: sh vcpkg/bootstrap-vcpkg.sh
