@@ -397,6 +397,13 @@ void testUx() {
               "CursorBlink nextEdge");
         check(!b.resting(60999) && b.resting(61000) && b.isLit(70000), "CursorBlink：60s 闲置常亮");
         check(!b.nextEdgeMs(61000).has_value(), "CursorBlink：resting 无下一跳");
+        CursorBlink shortIdle;
+        shortIdle.setIdleMs(700);
+        shortIdle.restart(1000);
+        check(!shortIdle.resting(1699) && shortIdle.resting(1700) && shortIdle.isLit(1700) &&
+                  shortIdle.nextEdgeMs(1699) == std::optional<uint64_t>(1700) &&
+                  !shortIdle.nextEdgeMs(1700).has_value(),
+              "CursorBlink：自定义闲置阈值生效");
     }
     check(took(340) == "340 ms" && took(2400) == "2.4 s" && took(185000) == "3 min 5 s",
           "took 文案格式化");

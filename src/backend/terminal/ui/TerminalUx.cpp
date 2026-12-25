@@ -209,8 +209,10 @@ void CursorBlink::restart(uint64_t nowMs) {
     m_anchored = true;
 }
 
+void CursorBlink::setIdleMs(uint64_t idleMs) { m_idleMs = idleMs > 0 ? idleMs : kIdleMs; }
+
 bool CursorBlink::resting(uint64_t nowMs) const {
-    return m_anchored && nowMs >= m_lastInputMs && nowMs - m_lastInputMs >= kIdleMs;
+    return m_anchored && nowMs >= m_lastInputMs && nowMs - m_lastInputMs >= m_idleMs;
 }
 
 bool CursorBlink::isLit(uint64_t nowMs) const {
@@ -224,7 +226,7 @@ std::optional<uint64_t> CursorBlink::nextEdgeMs(uint64_t nowMs) const {
     if (!m_anchored || resting(nowMs)) return std::nullopt;
     const uint64_t elapsed = nowMs >= m_epochMs ? nowMs - m_epochMs : 0;
     const uint64_t nextBoundary = m_epochMs + ((elapsed / kHalfPeriodMs) + 1) * kHalfPeriodMs;
-    const uint64_t idleAt = m_lastInputMs + kIdleMs;
+    const uint64_t idleAt = m_lastInputMs + m_idleMs;
     return std::min(nextBoundary, idleAt);
 }
 

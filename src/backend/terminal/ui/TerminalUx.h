@@ -110,12 +110,15 @@ public:
     bool isLit(uint64_t nowMs) const;
     bool resting(uint64_t nowMs) const;  // 闲置 >= 60s：常亮
     std::optional<uint64_t> nextEdgeMs(uint64_t nowMs) const;
+    // 测试缝：自定义闲置阈值（0 恢复默认 60s）；生产路径不调用
+    void setIdleMs(uint64_t idleMs);
     uint64_t epochMs() const { return m_epochMs; }
     uint64_t lastInputMs() const { return m_lastInputMs; }
 
 private:
     uint64_t m_epochMs = 0;
     uint64_t m_lastInputMs = 0;
+    uint64_t m_idleMs = kIdleMs;
     bool m_anchored = false;
 };
 

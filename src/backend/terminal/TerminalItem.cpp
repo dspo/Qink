@@ -735,7 +735,6 @@ void TerminalItem::consumeFrame(const TerminalFrameData &frame) {
     if (frame.cursor.blinking != m_cursorBlinking) {
         m_cursorBlinking = frame.cursor.blinking;
         m_cursorBlink.restart(steadyNowMs());
-        m_cursorBlinkOn = true;
         syncBlinkTimer();
     }
     if (lastX != m_lastCursor.x || lastY != m_lastCursor.y)
@@ -1050,24 +1049,29 @@ void TerminalItem::restartCursorBlink() {
     if (!wasOn) refresh();  // 光标正处在灭的半周期：立刻亮起，不等下一次计时翻转
 }
 
+void TerminalItem::setCursorBlinkIdleMsForTest(uint64_t idleMs) {
+    m_cursorBlink.setIdleMs(idleMs);
+    syncBlinkTimer();
+}
+
 void TerminalItem::syncBlinkTimer() {
     const uint64_t now = steadyNowMs();
     const bool need = m_cursorBlinking && isVisible() && !m_cursorBlink.resting(now);
+    // 相位始终与此刻应呈状态对齐：隐藏/非闪烁/resting（闲置 >= 阈值）都应为亮；
+    // 否则隐藏时冻结在灭半周期、回场 resting 分支不走同步会永久丢光标。
+    const bool on = need ? m_cursorBlink.isLit(now) : true;
+    if (on != m_cursorBlinkOn) {
+        m_cursorBlinkOn = on;
+        refresh();
+    }
     if (need) {
-        if (!m_blinkTimer->isActive()) {
-            const bool on = m_cursorBlink.isLit(now);
-            if (on != m_cursorBlinkOn) {
-                m_cursorBlinkOn = on;
-                refresh();
-            }
-            if (const auto next = m_cursorBlink.nextEdgeMs(now)) {
-                m_blinkTimer->setInterval(
-                    static_cast<int>(qBound<uint64_t>(1, *next > now ? *next - now : 1, 60000ull)));
-            } else {
-                m_blinkTimer->setInterval(kCursorBlinkHalfMs);
-            }
-            m_blinkTimer->start();
+        if (const auto next = m_cursorBlink.nextEdgeMs(now)) {
+            m_blinkTimer->setInterval(
+                static_cast<int>(qBound<uint64_t>(1, *next > now ? *next - now : 1, 60000ull)));
+        } else {
+            m_blinkTimer->setInterval(kCursorBlinkHalfMs);
         }
+        m_blinkTimer->start();
     } else if (m_blinkTimer->isActive()) {
         m_blinkTimer->stop();
     }

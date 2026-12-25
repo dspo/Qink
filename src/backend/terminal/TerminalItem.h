@@ -148,6 +148,8 @@ public:
     TerminalFrameOptions frameOptions() const;
     // 光标闪烁相位（blinking 光标「亮半周期」为 true）
     bool cursorBlinkOn() const { return m_cursorBlinkOn; }
+    // 测试缝：缩短闲置常亮阈值，覆盖「隐藏跨闲置阈值回场」时序（0 恢复默认）
+    void setCursorBlinkIdleMsForTest(uint64_t idleMs);
 
     // GUI 线程建帧剖析 + 帧时间预算（report-only / 诊断；见 docs/terminal-perf.md）。
     // totalNs 是 rebuildFrame 墙钟；atlasRasterNs/atlasMisses 来自 GlyphAtlas

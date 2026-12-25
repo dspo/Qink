@@ -1151,6 +1151,35 @@ void runInputMethodItemTests() {
     }
     check(stayedOn, "IME：blink 关闭后常亮（计时器停）");
 
+    // 隐藏跨闲置阈值回场：隐藏时若处灭半相位且跨过 resting，回场必须立即常亮
+    //（回归：syncBlinkTimer 旧实现 resting 分支只停表、不把相位同步回亮）
+    item.setCursorBlinkIdleMsForTest(700);
+    frame.cursor.blinking = true;
+    item.consumeFrame(frame);
+    bool sawOff = false;
+    watch.restart();
+    while (watch.elapsed() < 1500) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+        if (!item.cursorBlinkOn()) {
+            sawOff = true;
+            break;
+        }
+        QThread::msleep(5);
+    }
+    check(sawOff, "光标：隐藏跨闲置回归夹具进入灭半相位");
+    item.setVisible(false);
+    watch.restart();
+    while (watch.elapsed() < 350) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        QThread::msleep(10);
+    }
+    item.setVisible(true);
+    check(item.cursorBlinkOn() && item.frameOptions().cursorBlinkOn,
+          "光标：隐藏跨闲置阈值回场立即常亮（不冻结在灭相位）");
+    item.setCursorBlinkIdleMsForTest(0);
+    frame.cursor.blinking = false;
+    item.consumeFrame(frame);
+
     // 光标不在视口：ImCursorRectangle 空（候选框无从跟随）
     TerminalFrameData offscreenFrame;
     offscreenFrame.cellPx = QSize(item.cellWidth(), item.cellHeight());
