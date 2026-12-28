@@ -10,9 +10,14 @@ set -e
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 
+# STEER_LINT_SKIP_GUARDS=1：开发期只跑 qmllint（跳过下面的源码 grep 守卫），供并行
+# 开发者在自己的 lint 副本目录上迭代尚未登记 CMake 的新 QML；门禁（make lint / CI）
+# 不得设该变量。
+if [ "${STEER_LINT_SKIP_GUARDS:-0}" != "1" ]; then
+
 # ---- host 边界守卫（docs/subapp-framework.md §3.2 红线 3 / §11.5，评审 th_PYQ31R）----
 # host/metrics 不得 include 应用头（依赖方向 app → host，永不反向）；纯源码 grep，
-# 无需构建，先走失败得最快（与 make lint 的 thinking 边界守卫同款 sibling）。
+# 无需构建，先走失败得最快（与 make lint 的边界守卫同款 sibling）。
 # LoginShellEnv.h 是共享机制白名单（SidecarRuntime 与集成终端共用），放行。
 sh script/check-host-boundary.sh
 
@@ -28,33 +33,36 @@ python3 script/check-markdown-bridge-retired.py
 # 只在真机 qrc 模块里表现为 Type X unavailable。解析 CMakeLists 文本，无需构建。
 python3 script/check-steer-qml-registered.py
 
-LINT_DIR=build/lint/Steer
+fi  # STEER_LINT_SKIP_GUARDS
+
+# lint 副本目录可经 STEER_LINT_DIR 覆盖（并行开发各用一份，不互踩）
+LINT_DIR="${STEER_LINT_DIR:-build/lint/Steer}"
 rm -rf "$LINT_DIR"
-mkdir -p "$LINT_DIR/thinking/suggest" "$LINT_DIR/thinking/annotate" "$LINT_DIR/thinking/editor"
+mkdir -p "$LINT_DIR/piano/suggest" "$LINT_DIR/piano/annotate" "$LINT_DIR/piano/editor"
 mkdir -p "$LINT_DIR/quickidea"
 
 cp build/Steer/qmldir "$LINT_DIR/qmldir"
 cp build/Steer/Steer.qmltypes "$LINT_DIR/Steer.qmltypes"
 cp Steer/*.qml "$LINT_DIR/"
 # 模块根 .js（GlyphTable.js 字形表）：qmldir 条目与相对 import 的解析落点
-# thinking/ 子目录同构拷贝（qmldir 里条目是 Steer/thinking/X.qml，改写后相对路径命中）
-cp Steer/thinking/*.qml "$LINT_DIR/thinking/"
-# thinking/suggest/ 子目录同构拷贝（Composer 以相对导入 import "suggest" 引用）
-cp Steer/thinking/suggest/*.qml "$LINT_DIR/thinking/suggest/"
+# piano/ 子目录同构拷贝（qmldir 里条目是 Steer/piano/X.qml，改写后相对路径命中）
+cp Steer/piano/*.qml "$LINT_DIR/piano/"
+# piano/suggest/ 子目录同构拷贝（Composer 以相对导入 import "suggest" 引用）
+cp Steer/piano/suggest/*.qml "$LINT_DIR/piano/suggest/"
 # math/ 与 mermaid/ 子目录整树拷贝（StreamHost 组件引用 math/mermaid，
 # vendor JS 与字体随目录就位；bench-only 验收页也一并过 lint）
-cp -R Steer/thinking/math "$LINT_DIR/thinking/math"
-cp -R Steer/thinking/mermaid "$LINT_DIR/thinking/mermaid"
-cp Steer/thinking/annotate/*.qml "$LINT_DIR/thinking/annotate/"
-# thinking/editor/ 子目录同构拷贝（Composer 输入区 EditorInput 包装面）
-cp Steer/thinking/editor/*.qml "$LINT_DIR/thinking/editor/"
+cp -R Steer/piano/math "$LINT_DIR/piano/math"
+cp -R Steer/piano/mermaid "$LINT_DIR/piano/mermaid"
+cp Steer/piano/annotate/*.qml "$LINT_DIR/piano/annotate/"
+# piano/editor/ 子目录同构拷贝（Composer 输入区 EditorInput 包装面）
+cp Steer/piano/editor/*.qml "$LINT_DIR/piano/editor/"
 # quickidea/ 子目录同构拷贝（QuickIdea 原型 Sheet 组件）
 cp Steer/quickidea/*.qml "$LINT_DIR/quickidea/"
 
 # StreamDown 模块 QML 同口径纳入门禁（StreamRichText 等）；构建产物的 qmldir 经同样
 # 改写后指向源码拷贝，typeinfo 文件名须与 qmldir 的 typeinfo 行一致
-SD_LINT_DIR=build/lint-streamdown/StreamDown
-rm -rf build/lint-streamdown
+SD_LINT_DIR="${STEER_LINT_DIR_SD:-build/lint-streamdown/StreamDown}"
+rm -rf "$(dirname "$SD_LINT_DIR")"
 mkdir -p "$SD_LINT_DIR"
 cp libs/streamdown/qml/*.qml "$SD_LINT_DIR/"
 cp build/StreamDown/streamdown_quick.qmltypes "$SD_LINT_DIR/"
@@ -73,13 +81,13 @@ mv "$LINT_DIR/qmldir.tmp" "$LINT_DIR/qmldir"
 # - .qmllint.ini 定档：MaxWarnings=0 让告警参与退出码；OnlyExplicitCategories=
 #   true 锁定类别清单，brew 浮动升级 Qt 冒出的新告警类别不偷袭门槛
 rc=0
-OUT=$(qmllint -I "$ROOT/build" -i "$LINT_DIR/qmldir" "$LINT_DIR"/*.qml "$LINT_DIR"/thinking/*.qml \
-    "$LINT_DIR"/thinking/suggest/*.qml "$LINT_DIR"/thinking/math/*.qml \
-    "$LINT_DIR"/thinking/mermaid/*.qml "$LINT_DIR"/thinking/annotate/*.qml \
-    "$LINT_DIR"/thinking/editor/*.qml "$LINT_DIR"/quickidea/*.qml 2>&1) || rc=$?
+OUT=$(qmllint -I "$ROOT/build" -i "$LINT_DIR/qmldir" "$LINT_DIR"/*.qml "$LINT_DIR"/piano/*.qml \
+    "$LINT_DIR"/piano/suggest/*.qml "$LINT_DIR"/piano/math/*.qml \
+    "$LINT_DIR"/piano/mermaid/*.qml "$LINT_DIR"/piano/annotate/*.qml \
+    "$LINT_DIR"/piano/editor/*.qml "$LINT_DIR"/quickidea/*.qml 2>&1) || rc=$?
 # StreamDown 模块 QML（同一 .qmllint.ini 定档）
 rc_sd=0
-OUT_SD=$(qmllint -I "$ROOT/build/lint-streamdown" -I "$ROOT/build" -i "$SD_LINT_DIR/qmldir" \
+OUT_SD=$(qmllint -I "$ROOT/$(dirname "$SD_LINT_DIR")" -I "$ROOT/build" -i "$SD_LINT_DIR/qmldir" \
     "$SD_LINT_DIR"/*.qml 2>&1) || rc_sd=$?
 if [ -n "$OUT_SD" ]; then
     echo "$OUT_SD"
@@ -105,9 +113,8 @@ fi
 #   （上下文属性注入 / Loader.item 静态 QObject / TsShots 运行期注册 C++
 #   模块无 qmldir），禁全局放宽。
 rc2=0
-OUT2=$(qmllint -I "$ROOT/build/lint" -I "$ROOT/build" \
-    script/ThinkingBench.qml script/FixaShots.qml \
-    script/ComposerShots.qml script/AnnotateShots.qml script/EditForkShots.qml \
+OUT2=$(qmllint -I "$ROOT/$(dirname "$LINT_DIR")" -I "$ROOT/build" \
+    script/AnnotateShots.qml \
     script/editor/EditorShots.qml script/integrate/IntegrateShots.qml \
     script/fixb/FixBShots.qml script/mathvisual/MathVisualShots.qml \
     script/render2/Render2Shots.qml script/ts/TsShotsView.qml \

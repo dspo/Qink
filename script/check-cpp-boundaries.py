@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """C++ 规约隔离边界守卫（AGENTS.instructions.md §2.4 BND-SYS）。
 
-业务/生产 C++ 代码（含 Steer/thinking 下的 C++ QML 单例）禁止出现 try/catch/throw；唯一允许位置是隔离边界目录
-`src/thinking/src/harness/boundary/`（以及未来 `src/backend/boundary/`）。
+业务/生产 C++ 代码（含 Steer/piano 下的 C++ QML 单例）禁止出现 try/catch/throw；唯一允许位置是隔离边界目录
+`src/backend/boundary/`。
 测试文件（tests/、*_test.cpp、selftest_*）允许用 throw 验证边界契约。
 
 扫描前剥离 C/C++ 注释与字符串字面量（含 raw string），避免误报 JS/JSON 文本。
@@ -16,7 +16,6 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SCAN_DIRS = ("src", "framework", "script", "Steer")
 ALLOW_PREFIXES = (
-    "src/thinking/src/harness/boundary/",
     "src/backend/boundary/",
 )
 EXCLUDE_PARTS = {".git", "build", "node_modules", "third_party"}
@@ -150,7 +149,7 @@ def main() -> int:
         for v in violations:
             print(f"  {v}", file=sys.stderr)
         return 1
-    print("C++ 边界守卫通过：系统异常、QuickJS opaque、裸 new/delete 与 reinterpret_cast 均收口于隔离边界")
+    print("C++ 边界守卫通过：系统异常、裸 new/delete 与 reinterpret_cast 均收口于隔离边界")
     return 0
 
 

@@ -271,6 +271,9 @@ int runBrowserContext(QQuickWindow *window, QQuickItem *selfTest);
 // SHEET_API 组合入口（定义见 selftest_sheet_exposure.cpp）
 int runSheetExposure(QQuickWindow *window, QQuickItem *selfTest);
 
+// PIANO 组合入口（定义见 selftest_piano.cpp）：真实 piano-harness sidecar 端到端
+int runPiano(QQuickWindow *window, QQuickItem *selfTest);
+
 int run(QQmlApplicationEngine *engine) {
     // 注：自检串行锁在 main.cpp 装载 Main QML（建窗/抢焦点）之前就已取得，
     // 持有到进程退出（issues-1209 issue_5；锁不在此处，免得建窗后才串行化）。
@@ -294,10 +297,6 @@ int run(QQmlApplicationEngine *engine) {
     if (qEnvironmentVariableIsSet("STEER_SELFTEST_PLACEHOLDER")) return runPlaceholder(selfTest);
     if (qEnvironmentVariableIsSet("STEER_SELFTEST_RESTORE")) return runRestore(window, selfTest);
     if (qEnvironmentVariableIsSet("STEER_SELFTEST_TERMINATE")) return runTerminate(selfTest);
-    if (qEnvironmentVariableIsSet("STEER_SELFTEST_THINKING_SHEET"))
-        return runThinkingSheet(window, selfTest);
-    if (qEnvironmentVariableIsSet("STEER_SELFTEST_THINKING_APPROVAL"))
-        return runThinkingApproval(window, selfTest);
     if (qEnvironmentVariableIsSet("STEER_SELFTEST_CODESPACE"))
         return runCodespace(window, selfTest);
     if (qEnvironmentVariableIsSet("STEER_SELFTEST_TERMINAL_SHEET"))
@@ -316,6 +315,7 @@ int run(QQmlApplicationEngine *engine) {
         return runBrowserContext(window, selfTest);
     if (qEnvironmentVariableIsSet("STEER_SELFTEST_SHEET_API"))
         return runSheetExposure(window, selfTest);
+    if (qEnvironmentVariableIsSet("STEER_SELFTEST_PIANO")) return runPiano(window, selfTest);
 
     runShellGroups(window, selfTest, canvas);
     return runPiGroups(window, selfTest);

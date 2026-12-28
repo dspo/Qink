@@ -229,7 +229,7 @@ cmake --build build
    loadout ×/⟲/⚙ hover 底色、按住变暗；保存钮 hover/按住；正文链接 hover
    变淡；附图缩略图 hover 变淡；队列/计划/上下文面板各行按住变暗。
 6. **契约**：loadout 行 hover 扫过整行宽度恒等、ops 浮现允许遮字不挤行。
-7. **thinking 会话页**（Steer/thinking）：引用 chip × hover 变红/按住变淡；思考卡/
+7. **thinking 会话页**（Steer/piano）：引用 chip × hover 变红/按住变淡；思考卡/
    工具卡/轮头/子代理行 hover 底色、按住变暗；查找条 ↑/↓/× 按住变淡；队列 chip/
    编辑/删除/模式徽标按住变淡；行动作 改/重试/分叉/回卷 与代码卡 换行/复制 hover
    底色浮现（此前内建钮无 hover）；Composer 各钮按住变暗。
@@ -238,15 +238,15 @@ cmake --build build
 
 ## 6. 未覆盖面（如实标注）
 
-- ~~`codespace-app/`~~ 与 ~~`Steer/thinking/**`~~：评审返工已补齐覆盖，见 §7（thinking
+- ~~`codespace-app/`~~ 与 ~~`Steer/piano/**`~~：评审返工已补齐覆盖，见 §7（thinking
   子树）与 §8（codespace-app）。
 - QML 修复面 #21–24、#29–32、#35 无注入级单测（C++ 单例依赖，qmltestrunner
   注不了），以构建＋lint＋selftest＋目视验收承跑（§4）。
 - ask-card.tsx / nsh.tsx 键盘道：另分支在修，本 PR 只登记视觉面结论（§2.3）。
 
-## 7. Steer/thinking/** 子树清单（评审返工补覆盖）
+## 7. Steer/piano/** 子树清单（评审返工补覆盖）
 
-枚举口径：`Steer/thinking/**` 全部 44 个 QML 文件的 MouseArea/TapHandler/
+枚举口径：`Steer/piano/**` 全部 44 个 QML 文件的 MouseArea/TapHandler/
 HoverHandler + 内建 Controls（Button/ToolButton/MenuItem/ItemDelegate/TextArea）。
 
 **样式前提（实证 Qt 6.12 Basic 样式源）**：`QQuickStyle::setStyle("Basic")`

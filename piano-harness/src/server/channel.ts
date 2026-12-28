@@ -1,0 +1,502 @@
+/**
+ * 频道操作（docs/piano-protocol.md §5–§6）：一个频道对应一个附着（attach）的
+ * 会话；第一条请求必须是 attach（挂上 `Conversation.watch()`），此后全部 op
+ * 作用于该会话。应答与推送（view / settled）都经汇发往频道地址；同频道请求
+ * 串行（队列链），应答顺序 = 请求顺序。
+ *
+ * 全部 op 处理都是纯 async 函数，不碰 stdio——单元测试直接驱动本层。
+ */
+
+import { readFile } from "node:fs/promises";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import type { Op } from "@earendil-works/chord/delta";
+import type { WatchHandle } from "@earendil-works/chord/watch";
+import type { ImageContent, ModelThinkingLevel, Models, TextContent } from "@earendil-works/pi-ai";
+import type { AgentChange, Conversation, ConversationId, ConversationView, ConversationWindow, Cursor, EntryId, EntryQuery, Harness, SubmissionDraft, SubmissionId } from "@earendil-works/pi-durable";
+import { InboxDoc } from "@earendil-works/pi-durable";
+import { imageLimits, type ImageProcessor } from "@earendil-works/pi-durable/tools";
+import { fitImage } from "@earendil-works/pi-durable/images/fit";
+import { conversationSummary, ConversationKeyIndex, readKey, writeKey, writeTitle } from "./meta";
+import type { UserDefaults } from "../pi-settings";
+import type { EventSink } from "./events";
+import { namedError, requireId } from "./process";
+import { errorMessage, isRecord } from "./util";
+
+const CONTEXT = BACKGROUND_CONTEXT;
+
+/** 契约 §5 的 ImageInput：path 引用或内联 base64。 */
+export interface ImageInput {
+  path?: string;
+  dataBase64?: string;
+  mimeType?: string;
+}
+
+/** 契约 §5 的 InboxEdit。 */
+export interface InboxEdit {
+  op: "move" | "setMode" | "remove";
+  id: number;
+  beforeId?: number;
+  mode?: "steer" | "followUp";
+}
+
+/** 频道面依赖。 */
+export interface ChannelDeps {
+  readonly harness: Harness;
+  readonly models: Models;
+  readonly images: ImageProcessor;
+  /** 宿主会话键 → 会话 id 索引（attach-by-key 用）。 */
+  readonly keys: ConversationKeyIndex;
+  /** 用户默认（pi settings）；attach-by-key 建会话未显式给 model/thinkingLevel 时应用。 */
+  readonly userDefaults: UserDefaults;
+  readonly sink: EventSink;
+  readonly log: (line: string) => void;
+}
+
+interface ChannelSession {
+  readonly address: string;
+  conversation?: Conversation;
+  watch?: WatchHandle<ConversationView>;
+  /** 同频道串行链：应答顺序 = 请求顺序。 */
+  queue: Promise<unknown>;
+  /** 已 close：此后任何帧（在途请求的应答、提交的 settled、watch 推送）都不再发往该地址。 */
+  closed: boolean;
+}
+
+/** channel.close 等在途请求落定的上限：请求都是受理级（不等运行结束），卡住不拖死 close。 */
+const CLOSE_DRAIN_MS = 2000;
+
+/** path 输入的 mime 兜底（fitImage 会从字节重读真实类型）。 */
+const MIME_BY_EXTENSION: Record<string, string> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+};
+
+function imageMime(image: ImageInput): string {
+  if (image.mimeType !== undefined && image.mimeType !== "") return image.mimeType;
+  if (image.path !== undefined) {
+    const dot = image.path.lastIndexOf(".");
+    const ext = dot >= 0 ? image.path.slice(dot).toLowerCase() : "";
+    if (MIME_BY_EXTENSION[ext] !== undefined) return MIME_BY_EXTENSION[ext]!;
+  }
+  return "image/png";
+}
+
+async function loadImageBytes(image: ImageInput): Promise<Uint8Array> {
+  if (typeof image.dataBase64 === "string" && image.dataBase64 !== "") {
+    return new Uint8Array(Buffer.from(image.dataBase64, "base64"));
+  }
+  if (typeof image.path === "string" && image.path !== "") {
+    return new Uint8Array(await readFile(image.path));
+  }
+  throw new Error("ImageInput 需要 path 或 dataBase64");
+}
+
+/** 根替换判定：chord 保证 `r` 只出现在批次开头（isBase 契约）。导出仅供测试钉住。 */
+export function isRootReplacement(ops: readonly Op[]): boolean {
+  return ops.length > 0 && ops[0] !== undefined && ops[0]![0] === "r";
+}
+
+export class ChannelLayer {
+  private readonly channels = new Map<string, ChannelSession>();
+
+  constructor(private readonly deps: ChannelDeps) {}
+
+  /** /host channel.open：登记频道（不附着；attach 才挂会话）。幂等。 */
+  open(address: string): void {
+    if (!this.channels.has(address)) {
+      this.channels.set(address, { address, queue: Promise.resolve(), closed: false });
+    }
+  }
+
+  /**
+   * /host channel.close：脱离并注销。幂等。先标 closed（在途请求落定后的应答、提交的
+   * settled 推送、watch 推送都不再发往已关闭的地址——服务端已注销、宿主也已关频道），
+   * 再等串行链落定（有界：卡住的请求不拖死 close）。
+   */
+  async close(address: string): Promise<void> {
+    const channel = this.channels.get(address);
+    if (channel === undefined) return;
+    this.channels.delete(address);
+    channel.closed = true;
+    if (channel.watch !== undefined) await channel.watch.stop().catch(() => undefined);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const bounded = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, CLOSE_DRAIN_MS);
+    });
+    await Promise.race([channel.queue.catch(() => undefined).then(() => undefined), bounded]);
+    clearTimeout(timer);
+  }
+
+  /** 观测面：频道当前附着的会话 id（测试与 record-mock 用）。 */
+  attachedConversationId(address: string): ConversationId | undefined {
+    return this.channels.get(address)?.conversation?.id;
+  }
+
+  /** 观测面：全部登记在场的频道地址（server.close 收尾用）。 */
+  listAddresses(): string[] {
+    return [...this.channels.keys()];
+  }
+
+  /**
+   * 频道上的一帧：串行链上处理并推送应答。返回本帧处理完成（应答已推出）。
+   * 未打开的频道照样应答错误（宿主在等应答，沉默会挂住）。
+   */
+  handle(address: string, payload: string): Promise<void> {
+    const channel = this.channels.get(address);
+    if (channel === undefined) {
+      this.deps.sink.emit(address, { op: null, ok: false, error: { name: "Error", message: `频道未打开：${address}` } });
+      return Promise.resolve();
+    }
+    const task = channel.queue.then(() => this.dispatchOne(channel, payload));
+    channel.queue = task.catch(() => undefined);
+    return task;
+  }
+
+  private async dispatchOne(channel: ChannelSession, payload: string): Promise<void> {
+    let request: Record<string, unknown> | undefined;
+    try {
+      const parsed: unknown = JSON.parse(payload);
+      if (isRecord(parsed) && typeof parsed.op === "string") request = parsed;
+    } catch {
+      request = undefined;
+    }
+    if (request === undefined) {
+      this.reply(channel, null, undefined, { name: "Error", message: "不是合法的频道请求（缺 op 字段或非 JSON）" });
+      return;
+    }
+    const { op, id, ...body } = request as { op: string; id?: unknown };
+    try {
+      const result = await this.dispatchOp(channel, op, body);
+      this.replyOk(channel, op, id, result);
+    } catch (error) {
+      this.deps.log(`频道 ${channel.address} ${op} 失败：${errorMessage(error)}`);
+      this.reply(channel, op, id, { name: error instanceof Error ? error.name : "Error", message: errorMessage(error) });
+    }
+  }
+
+  private async dispatchOp(channel: ChannelSession, op: string, body: Record<string, unknown>): Promise<Record<string, unknown>> {
+    if (op === "attach") return await this.attach(channel, body);
+    const conversation = channel.conversation;
+    const watch = channel.watch;
+    if (conversation === undefined || watch === undefined) {
+      throw new Error("频道尚未 attach：第一条请求必须是 attach");
+    }
+    switch (op) {
+      case "detach":
+        return await this.detach(channel);
+      case "submit":
+        return await this.submit(channel, conversation, body);
+      case "submissionAbort":
+        // 参数名 submissionId（契约 §5 已订正）：`id` 与请求相关 id 在同一对象上撞名
+        return { result: await this.deps.harness.abortSubmission(requireId(body.submissionId, "submissionId") as unknown as SubmissionId, CONTEXT, conversation.id) };
+      case "abort":
+        return { ...(await conversation.abort(CONTEXT)) };
+      case "configure": {
+        if (!isRecord(body.change)) throw new Error("change 必须是 AgentChange 对象");
+        await conversation.configure(body.change as AgentChange, CONTEXT);
+        return {};
+      }
+      case "compact": {
+        const instructions = typeof body.instructions === "string" ? body.instructions : undefined;
+        return { taskId: await conversation.compact(instructions, CONTEXT) };
+      }
+      case "reset": {
+        const handoff = typeof body.handoff === "string" ? body.handoff : undefined;
+        await conversation.reset(handoff, CONTEXT);
+        return {};
+      }
+      case "fork":
+        return await this.fork(conversation, body);
+      case "entries": {
+        const query = (isRecord(body.query) ? body.query : {}) as Omit<EntryQuery, "conversationId">;
+        const limit = typeof body.limit === "number" && Number.isInteger(body.limit) && body.limit > 0 ? body.limit : 50;
+        const cursor = body.cursor === undefined ? undefined : (body.cursor as Cursor);
+        return { ...(await conversation.entries(query, limit, cursor, CONTEXT)) };
+      }
+      case "agent":
+        return { ...(await conversation.agent(CONTEXT)) };
+      case "inbox":
+        return await this.inbox(conversation.id, body);
+      case "setTitle": {
+        const title = typeof body.title === "string" ? body.title : undefined;
+        if (title === undefined) throw new Error("title 必须是字符串");
+        await this.deps.harness.commit(async (tx) => {
+          await writeTitle(tx, conversation.id, title);
+        }, CONTEXT);
+        // 摘要随应答回去：宿主刷新标题等不必再走一次 list
+        return { summary: await this.summaryOf(conversation.id) };
+      }
+      default: {
+        const error = new Error(`未知 op：${op}`);
+        error.name = "UnknownOp";
+        throw error;
+      }
+    }
+  }
+
+  // ── attach / detach ──────────────────────────────────────────────────────
+
+  private async attach(channel: ChannelSession, body: Record<string, unknown>): Promise<Record<string, unknown>> {
+    if (channel.conversation !== undefined) throw new Error("频道已 attach：先 detach 才能换会话");
+    const window = (isRecord(body.window) ? body.window : undefined) as ConversationWindow | undefined;
+    // 会话寻址：conversationId（数值，既有行为）或宿主键 key（§5；未命中而有
+    // cwd 则按该键建会话再附；两者皆无 → NotFound）。key + conversationId 同给：
+    // 把宿主键绑到既有会话（fork 出的新会话进新 sheet、从列表重开历史），
+    // 会话已有别的键 → Conflict
+    let conversationId: ConversationId;
+    if (typeof body.conversationId === "number") {
+      conversationId = requireId(body.conversationId, "conversationId");
+      if (typeof body.key === "string" && body.key !== "") await this.bindKey(conversationId, body.key);
+    } else if (typeof body.key === "string" && body.key !== "") {
+      conversationId = await this.resolveByKey(body.key, body);
+    } else {
+      throw namedError("NotFound", "attach 需要 conversationId 或 key（key 未命中时须带 cwd）");
+    }
+    const conversation = await this.deps.harness.conversation(conversationId, CONTEXT);
+    if (conversation === undefined) throw namedError("NotFound", `conversation not found: ${conversationId}`);
+    const watch = await conversation.watch(CONTEXT, window);
+    channel.conversation = conversation;
+    channel.watch = watch;
+    const first = watch.value;
+    // 摘要随应答（契约 §5）：piano.meta 不是挂载视图文档，标题/cwd/model 宿主
+    // 从视图流里读不到——attach 直接给全量 summary（与 conversations.list 一致）
+    const summary = await this.summaryOf(conversation.id);
+    // 之后每次提交 → view 事件（根替换发整值，其余发 ops；契约 §6）
+    watch.start(async (call) => {
+      if (call.kind !== "value") {
+        this.deps.log(`频道 ${channel.address} watch 失败：${errorMessage(call.error)}`);
+        return;
+      }
+      if (isRootReplacement(call.ops)) {
+        this.emit(channel, { event: "view", value: call.value });
+      } else {
+        this.emit(channel, { event: "view", ops: call.ops });
+      }
+    });
+    return {
+      conversation: { ...first.conversation, ...(summary.key !== undefined ? { key: summary.key } : {}) },
+      summary,
+      view: first,
+    };
+  }
+
+  /** 一个会话的完整摘要（attach 应答 / setTitle 应答共用）。 */
+  private async summaryOf(conversationId: ConversationId): Promise<ReturnType<typeof conversationSummary>> {
+    return this.deps.harness.commit(async (tx) => {
+      const record = await tx.conversation(conversationId);
+      if (record === undefined) throw namedError("NotFound", `conversation not found: ${conversationId}`);
+      return conversationSummary(tx, record);
+    }, CONTEXT);
+  }
+
+  /**
+   * 按宿主键寻址：命中即返回；未命中而有 cwd 则按该键新建（key 写创建提交）。
+   * 新建未显式给 model/thinkingLevel 时应用用户默认（pi settings，契约 §5）。
+   */
+  private async resolveByKey(key: string, body: Record<string, unknown>): Promise<ConversationId> {
+    await this.deps.keys.ensureBuilt();
+    const known = this.deps.keys.idOf(key);
+    if (known !== undefined) return known;
+    const cwd = typeof body.cwd === "string" && body.cwd !== "" ? body.cwd : undefined;
+    if (cwd === undefined) throw namedError("NotFound", `会话键不存在且未给 cwd：${key}`);
+    const model = (isRecord(body.model) ? body.model : undefined) ?? this.deps.userDefaults.model;
+    const thinkingLevel = this.deps.userDefaults.thinkingLevel;
+    const created = await this.deps.harness.createConversation(
+      {
+        ownership: { kind: "ownerless" },
+        agent: {
+          ...(model !== undefined ? { model: model as { provider: string; modelId: string } } : {}),
+          // thinkingLevel 档位合法性已由 pi-settings 的解析收口，这里只是 JSON 边界的类型过桥
+          ...(thinkingLevel !== undefined ? { thinkingLevel: thinkingLevel as ModelThinkingLevel } : {}),
+          ...(cwd !== undefined ? { cwd } : {}),
+        },
+        init: async (tx, conversationId: ConversationId) => {
+          await writeKey(tx, conversationId, key);
+        },
+      },
+      CONTEXT,
+    );
+    this.deps.keys.register(key, created.id);
+    return created.id;
+  }
+
+  /**
+   * 把宿主键绑到既有会话（attach 同给 key + conversationId）：会话尚无键则写入
+   * piano.meta.key（此后重放同键即续上）；已有别的键、或键已被别的会话占用 → Conflict。
+   */
+  private async bindKey(conversationId: ConversationId, key: string): Promise<void> {
+    await this.deps.keys.ensureBuilt();
+    const known = this.deps.keys.idOf(key);
+    if (known !== undefined && known !== conversationId) {
+      throw namedError("Conflict", `会话键已被会话 ${known} 占用：${key}`);
+    }
+    const current = await this.deps.harness.commit(async (tx) => readKey(tx, conversationId), CONTEXT);
+    if (current !== undefined && current !== key) {
+      throw namedError("Conflict", `会话 ${conversationId} 已有键 ${current}`);
+    }
+    if (current === undefined) {
+      await this.deps.harness.commit(
+        async (tx) => {
+          await writeKey(tx, conversationId, key);
+          return undefined;
+        },
+        CONTEXT,
+      );
+    }
+    this.deps.keys.register(key, conversationId);
+  }
+
+  private async detach(channel: ChannelSession): Promise<Record<string, unknown>> {
+    const watch = channel.watch;
+    channel.conversation = undefined;
+    channel.watch = undefined;
+    if (watch !== undefined) await watch.stop();
+    return {};
+  }
+
+  // ── submit / fork / inbox ────────────────────────────────────────────────
+
+  private async submit(channel: ChannelSession, conversation: Conversation, body: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const draft = body.submission;
+    if (!isRecord(draft)) throw new Error("submission 必须是 SubmissionDraft 对象");
+    const requestId =
+      typeof body.requestId === "string" && body.requestId !== ""
+        ? body.requestId
+        : typeof draft.requestId === "string" && draft.requestId !== ""
+          ? draft.requestId
+          : undefined;
+    const { images, rest } = splitImages(draft);
+    let content: unknown = rest.content;
+    if (images.length > 0) {
+      if (draft.type !== "input") throw new Error("images 只对 type:input 的提交有意义");
+      const blocks: (TextContent | ImageContent)[] = contentBlockList(content);
+      const agent = await conversation.agent(CONTEXT);
+      const model = agent.model !== undefined ? this.deps.models.getModel(agent.model.provider, agent.model.modelId) : undefined;
+      const limits = imageLimits(model);
+      for (const image of images) {
+        const fitted = await fitImage(await loadImageBytes(image), imageMime(image), limits, this.deps.images);
+        if (fitted.kind === "fitted") blocks.push(fitted.image);
+        else this.deps.log(`图片被舍弃：${fitted.note}`);
+      }
+      content = blocks;
+    }
+    // JSON 契约边界：wire draft 按 SubmissionDraft 形状透传（union 判别交给 durable）
+    const wireDraft = {
+      ...rest,
+      ...(content !== undefined ? { content } : {}),
+      ...(requestId !== undefined ? { requestId } : {}),
+    } as SubmissionDraft;
+    const admitted = await conversation.submit(wireDraft, CONTEXT);
+    // 落定推送（契约 §6 settled）：宿主据此做未读与提示
+    void admitted
+      .wait(CONTEXT)
+      .then((settled) => {
+        this.emit(channel, {
+          event: "settled",
+          submissionId: admitted.id,
+          status: settled.status,
+          ...(settled.status === "unanswered" ? { reason: settled.reason } : {}),
+        });
+      })
+      .catch((error: unknown) => this.deps.log(`submission ${admitted.id} wait 失败：${errorMessage(error)}`));
+    return { submission: { id: admitted.id } };
+  }
+
+  private async fork(conversation: Conversation, body: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const at = requireId(body.at, "at") as unknown as EntryId;
+    const options = isRecord(body.options) ? body.options : {};
+    const key = typeof options.key === "string" && options.key !== "" ? options.key : undefined;
+    if (key !== undefined) {
+      await this.deps.keys.ensureBuilt();
+      if (this.deps.keys.has(key)) throw namedError("Conflict", `会话键已存在：${key}`);
+    }
+    const created = await conversation.fork(
+      at,
+      {
+        ownership: { kind: "ownerless" },
+        ...(isRecord(options.agent) ? { agent: options.agent as AgentChange } : {}),
+        // fork 默认不带键（piano.meta fork:"initial" 起空白）；调用方给 key 才写
+        ...(key !== undefined
+          ? {
+              init: async (tx, conversationId: ConversationId) => {
+                await writeKey(tx, conversationId, key);
+              },
+            }
+          : {}),
+      },
+      CONTEXT,
+    );
+    if (key !== undefined) this.deps.keys.register(key, created.id);
+    const summary = await this.deps.harness.commit(async (tx) => {
+      const record = await tx.conversation(created.id);
+      if (record === undefined) throw namedError("NotFound", `conversation not found: ${created.id}`);
+      return conversationSummary(tx, record);
+    }, CONTEXT);
+    return { conversation: summary };
+  }
+
+  /** 三类 inbox 编辑在一个 harness.commit 内按序应用（契约 §5，原子）。 */
+  private async inbox(conversationId: ConversationId, body: Record<string, unknown>): Promise<Record<string, unknown>> {
+    if (!Array.isArray(body.edits)) throw new Error("edits 必须是 InboxEdit[]");
+    const edits = body.edits as InboxEdit[];
+    await this.deps.harness.commit(async (tx) => {
+      const inbox = await tx.doc(InboxDoc, conversationId);
+      for (const edit of edits) {
+        if (!isRecord(edit)) continue;
+        if (edit.op === "move") {
+          const index = inbox.items.findIndex((item) => item.id === edit.id);
+          if (index < 0) continue;
+          const [item] = inbox.items.splice(index, 1);
+          if (item === undefined) continue;
+          const before = typeof edit.beforeId === "number" ? inbox.items.findIndex((candidate) => candidate.id === edit.beforeId) : -1;
+          if (before >= 0) inbox.items.splice(before, 0, item);
+          else inbox.items.push(item);
+        } else if (edit.op === "setMode") {
+          const item = inbox.items.find((candidate) => candidate.id === edit.id);
+          if (item === undefined) continue;
+          if (item.mode === "write") continue; // write 条目没有 steer/followUp 语义
+          if (edit.mode === "steer" || edit.mode === "followUp") item.mode = edit.mode;
+        } else if (edit.op === "remove") {
+          const index = inbox.items.findIndex((candidate) => candidate.id === edit.id);
+          if (index < 0) continue;
+          inbox.items.splice(index, 1);
+          // 撤回 = 公共撤回（abort）同一口径：unanswered + reason "aborted"
+          tx.settleSubmission(edit.id as SubmissionId, { status: "unanswered", reason: "aborted" });
+        }
+      }
+    }, CONTEXT);
+    return {};
+  }
+
+  // ── 出站 ─────────────────────────────────────────────────────────────────
+
+  /** 频道帧出口：已关闭的频道静默丢弃（见 close）。 */
+  private emit(channel: ChannelSession, frame: Record<string, unknown>): void {
+    if (channel.closed) return;
+    this.deps.sink.emit(channel.address, frame);
+  }
+
+  private replyOk(channel: ChannelSession, op: string, id: unknown, result: Record<string, unknown>): void {
+    this.emit(channel, { op, ...(id !== undefined ? { id } : {}), ok: true, ...result });
+  }
+
+  private reply(channel: ChannelSession, op: string | null, id: unknown, error: { name: string; message: string }): void {
+    this.emit(channel, { op, ...(id !== undefined ? { id } : {}), ok: false, error });
+  }
+}
+
+/** wire draft 拆出 images（契约 §5：images 不是 SubmissionDraft 的字段）。 */
+function splitImages(draft: Record<string, unknown>): { images: ImageInput[]; rest: Record<string, unknown> } {
+  const { images, ...rest } = draft;
+  return { images: Array.isArray(images) ? (images as ImageInput[]) : [], rest };
+}
+
+/** content 归一成内容块数组：字符串 → [{type:"text",text}]；数组 → 拷贝。 */
+function contentBlockList(content: unknown): (TextContent | ImageContent)[] {
+  if (typeof content === "string") return [{ type: "text", text: content }];
+  if (Array.isArray(content)) return [...content] as (TextContent | ImageContent)[];
+  throw new Error("带 images 的提交 content 必须是字符串或内容块数组");
+}

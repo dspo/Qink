@@ -6,8 +6,12 @@ import Steer
 // Composer × EditorInput 集成验收台架（QGuiApplication 独跑，offscreen 不弹窗）：
 // 真引擎装配的完整 Composer（工具条 G2 面 + suggest + 外点收起 + IME）逐帧
 // 断言抓图。integrate_shots main 装载；配置走 JSON 文件路径（shotConfigPath）。
+// 会话面：PianoReplay.load(piano-harness/mock/chat.json) 录制回放（无 sidecar
+// 进程；仓库根由 config 路径 <root>/build/controls-config.json 反推）；busy 与
+// 思考档位经 handleFrame 注入视图 op（pi.live.run / pi.agent.thinkingLevel，
+// durable 原词面），模型目录缺席（PianoModelModel 由 link 持有）→ 模型弹层空态。
 // config: { "shot": "落盘路径", "light": true|false,
-//           "kind": "empty|suggest|ime|mono|toolbar|outside|contain|accessmenu|effortmenu|lanemenu",
+//           "kind": "empty|suggest|ime|mono|toolbar|outside|contain|effortmenu|lanemenu",
 //           "text": "种子文本", "width": composer 卡宽（contain/menu 用）,
 //           "busy": true|false, "text": 草稿（busy+草稿=split / 无草稿=停止钮）,
 //           "lines": N（多行增高种子）, "clickAt": [x,y]（outside 真鼠标投递，main 消费） }
@@ -39,6 +43,25 @@ ApplicationWindow {
     // 卡宽走声明式绑定（begin 内命令式赋宽在首布局竞态下 ColumnLayout 不重排）
     property int composerWidth: 600
 
+    // 会话端点（chat 录制回放；busy/思考档位经视图 op 注入，见 injectRun/injectThinking）
+    property PianoConversation conversation: null
+    // 仓库根由 config 路径反推：shotConfigPath = <root>/build/controls-config.json
+    // qmllint disable unqualified
+    readonly property url chatRecording: typeof shotConfigPath === "undefined" || shotConfigPath === ""
+        ? ""
+        : root.recordingUrlFor(String(shotConfigPath))
+    // qmllint enable unqualified
+
+    // config 路径是 main 经 QUrl::fromLocalFile 注入的 file:// URL：
+    // 剥 scheme → 最后一处 /build/ 之前即仓库根（fixc=controls-config.json、
+    // integrate=integrate-config.json 同式）→ + 录制素材
+    function recordingUrlFor(cfgUrl) {
+        const path = cfgUrl.replace(/^file:\/\//, "")
+        const buildIdx = path.lastIndexOf("/build/")
+        const root_ = buildIdx >= 0 ? path.slice(0, buildIdx) : path
+        return Qt.resolvedUrl("file://" + root_ + "/piano-harness/mock/chat.json")
+    }
+
     Item {
         id: stage
         anchors.fill: parent
@@ -54,8 +77,10 @@ ApplicationWindow {
             x: 20
             y: 240
             width: root.composerWidth
-            onCompose: (text, quotes, sendMode) =>
-                console.log("BENCH compose:", JSON.stringify({ text: text, sendMode: sendMode }))
+            conversation: root.conversation
+            onCompose: (text, quotes, sendMode, images) =>
+                console.log("BENCH compose:", JSON.stringify({ text: text, sendMode: sendMode,
+                    images: images.length }))
         }
     }
 
@@ -102,13 +127,19 @@ ApplicationWindow {
             boot.restart() // config 未就绪（Composer 构建重于 xhr 回调）再等一拍
             return
         }
+        if (root.conversation === null) {
+            root.conversation = PianoReplay.load(root.chatRecording, composer)
+            root.conversation.replayAll()
+        }
+        composer.conversation = root.conversation
         const input = composer.inputArea
         const ed = input.editor
         // 生产路径：宿主对输入区 FocusScope 调 forceActiveFocus（焦点转发给引擎件）
         input.forceActiveFocus()
-        // busy 先于宽变注入（可见性切换与宽变同拍会叠加重排触发）
-        if (root.cfg.busy === true)
-            composer.busy = true
+        // busy（pi.live.run 视图注入）先于宽变注入（可见性切换与宽变同拍会叠加重排
+        // 触发）；toolbar 帧断言 busy 发送区三态，kind 即注入
+        if (root.cfg.busy === true || root.kind === "toolbar")
+            root.injectRun()
         if (root.cfg.width !== undefined) {
             root.composerWidth = root.cfg.width
             // 卡宽超过窗宽时抬窗（卡自身不裁切，containment 帧观感完整）
@@ -123,30 +154,34 @@ ApplicationWindow {
         } else if (root.cfg.text !== undefined)
             ed.text = root.cfg.text
 
-        if (root.kind === "toolbar" || root.cfg.busy === true) {
-            // G2 面全量注入（兜底镜像路径，与生产守卫同一渲染面）；cfg.busy=1
-            // 供 contain 帧在 busy 态做容纳断言（fixc：320/384 busy 极档）
-            composer.piModels = [
-                { provider: "bailian", id: "qwen3.8-flash", name: "Qwen3.8 Flash", current: true },
-                { provider: "mock", id: "pi-mock", name: "PI Mock", current: false }
-            ]
-            composer.piCurrent = "bailian/qwen3.8-flash"
-            composer.setAccess("full")
-            composer.setEffort("high")
-            composer.busy = true
-        } else if (root.kind === "outside") {
-            composer.piModels = [
-                { provider: "bailian", id: "qwen3.8-flash", name: "Qwen3.8 Flash", current: true }
-            ]
-            composer.piCurrent = "bailian/qwen3.8-flash"
+        if (root.kind === "toolbar") {
+            // 思考档位视图注入（pi.agent.thinkingLevel，durable Agent 解析同源）；
+            // 当前模型读会话 pi.agent.model（chat 录制 = faux/faux-1，目录缺席 →
+            // 标签回落路由键 provider · modelId）。cfg.busy=1 供 contain 帧
+            // 在 busy 态做容纳断言（fixc：320/384 busy 极档），已在上文注入 run
+            root.injectThinking("high")
+        }
+        if (root.kind === "outside")
             composer.openModelPicker()
-        } else if (root.kind === "ime") {
+        if (root.kind === "ime") {
             ed.composePreedit("你好世界排列")
         } else if (root.kind === "suggest") {
             ed.text = "/"
             ed.cursorPosition = 1
         }
         settle.restart()
+    }
+
+    // 视图 op 注入（handleFrame 直投，回放模式传输为无操作汇）：
+    // pi.live.run 在场 = busy；pi.agent.thinkingLevel = 档位真源
+    function injectRun() {
+        root.conversation.handleFrame({ event: "view",
+            ops: [["s", ["docs", "pi.live", "run"], { taskId: 1, inputs: [], turns: 0 }]] })
+    }
+
+    function injectThinking(level) {
+        root.conversation.handleFrame({ event: "view",
+            ops: [["s", ["docs", "pi.agent", "thinkingLevel"], level]] })
     }
 
     Timer {
@@ -168,10 +203,15 @@ ApplicationWindow {
 
     // 递归找 RowLayout 工具条（Composer 内 objectName "composerToolbar"）
     function findToolbar(item) {
-        if (item.objectName === "composerToolbar")
+        return root.findNamed(item, "composerToolbar")
+    }
+
+    // 递归按 objectName 找可视子件（通用；placeholderOf/hint 探针共用）
+    function findNamed(item, name) {
+        if (item.objectName === name)
             return item
         for (let i = 0; i < item.children.length; i++) {
-            const r = findToolbar(item.children[i])
+            const r = root.findNamed(item.children[i], name)
             if (r !== null)
                 return r
         }
@@ -199,9 +239,10 @@ ApplicationWindow {
         }
     }
 
-    // 菜单帧（accessmenu/effortmenu/lanemenu）：开态 + 窗口内定位断言
-    //（选边由 popupAttachedTo 判定：Composer 贴 sheet 底部 → 菜单翻到触发钮
-    // 上方，坐标恒在窗口界内），抓窗口层（Popup 挂 overlay 不在 sheet 树）
+    // 菜单帧（effortmenu=思考档位选择器 / lanemenu=发送道菜单）：开态 + 窗口内定位
+    // 断言（选边由 popupAttachedTo 判定：Composer 贴 sheet 底部 → 菜单翻到触发钮
+    // 上方，坐标恒在窗口界内），抓窗口层（Popup 挂 overlay 不在 sheet 树）。
+    // accessmenu 随访问模式面退役（Phase 1 无审批/沙箱档）。
     // placeholder 探针（五轮评审 nit3：objectName 定位，插队子件不静默取错）
     function placeholderOf(inp) {
         for (let i = 0; i < inp.children.length; i++)
@@ -209,11 +250,15 @@ ApplicationWindow {
                 return inp.children[i]
         return null
     }
+    // 模型弹层内容件（Popover.contentItem 树内 objectName "modelPicker"）：
+    // 目录缺席空态断言用
+    function pickerOf() {
+        const host = composer.benchModelPopover.contentItem
+        return host !== undefined && host !== null ? root.findNamed(host, "modelPicker") : null
+    }
     function assertAndShootMenu(menuName) {
         // Popup 非 Item（不入 composer item children 树），经 bench 别名直取
-        const menu = menuName === "accessMenu" ? composer.benchAccessMenu
-            : menuName === "laneMenu" ? composer.benchLaneMenu
-            : composer.benchEffortMenu
+        const menu = menuName === "laneMenu" ? composer.benchLaneMenu : composer.benchEffortMenu
         if (menu === undefined || menu === null) {
             root.assertLine("menu_found_" + menuName, false, "别名未找到")
             Qt.exit(1)
@@ -243,8 +288,8 @@ ApplicationWindow {
         if (root.kind === "contain") {
             // 容纳面（mandate）：colLayout 子树全部可见子件不出根卡 + 多行增高
             // 链路（lineCount → implicitHeight 帽 280）
-            console.log("DBG:", "lai=" + composer.levelAccessIcon,
-                "sendSplit=" + composer.sendSplit, "sendStop=" + composer.sendStop,
+            console.log("DBG:", "sendSplit=" + composer.sendSplit,
+                "sendStop=" + composer.sendStop,
                 "sendSlotNat=" + Math.round(composer.sendSlotNat))
             const issues = []
             collectOverflow(composer, issues)
@@ -266,7 +311,7 @@ ApplicationWindow {
                     }
                 }
                 detail += " toolbar[i/w] " + names.join(" ")
-                detail += " flags lai=" + composer.levelAccessIcon + " lmicro=" + composer.levelMicro
+                detail += " flags lmicro=" + composer.levelMicro
                     + " mW=" + Math.round(composer.modelBtnWidth)
                     + " sSlot=" + Math.round(composer.sendSlotNat)
                     + " split=" + composer.sendSplit + " stop=" + composer.sendStop
@@ -296,16 +341,12 @@ ApplicationWindow {
             root.shoot()
             return
         }
-        if (root.kind === "accessmenu" || root.kind === "effortmenu"
-                || root.kind === "lanemenu") {
-            if (root.kind === "accessmenu")
-                composer.toggleAccessMenu()
-            else if (root.kind === "effortmenu")
-                composer.toggleEffortMenu()
+        if (root.kind === "effortmenu" || root.kind === "lanemenu") {
+            if (root.kind === "effortmenu")
+                composer.toggleThinkingPicker()
             else
                 composer.toggleLaneMenu()
-            assertAndShootMenu(root.kind === "accessmenu" ? "accessMenu"
-                : root.kind === "effortmenu" ? "effortMenu" : "laneMenu")
+            assertAndShootMenu(root.kind === "effortmenu" ? "effortMenu" : "laneMenu")
             return
         }
         if (root.kind === "empty") {
@@ -344,20 +385,32 @@ ApplicationWindow {
             root.assertLine("mono_line_height", Math.abs(ed.lineHeightPx - 21) <= 1,
                 "lineHeightPx=" + ed.lineHeightPx)
         } else if (root.kind === "toolbar") {
-            // ⑥ 工具条 G2 面：busy 发送区三态（split/stop）+ effort/模型/访问镜像注入读回
+            // ⑥ 工具条 G2 面：busy 发送区三态（split/stop）+ 思考档位/当前模型读会话
+            //（thinkingLevel 视图注入 high；模型目录缺席 → 标签回落路由键段）
             root.assertLine("toolbar_busy_row",
                 composer.busy && (composer.sendSplit || composer.sendStop)
                     && composer.sendSlotNat === (composer.sendSplit ? 56 : 32),
                 "busy=" + composer.busy + " split=" + composer.sendSplit
                     + " stop=" + composer.sendStop + " slot=" + composer.sendSlotNat)
             root.assertLine("toolbar_effort_model",
-                composer.effort === "high" && composer.piCurrent !== "",
-                "effort=" + composer.effort + " current=" + composer.piCurrent)
+                composer.thinkingLevel === "high" && composer.currentModelProvider !== ""
+                    && composer.currentModelLabel.indexOf("faux") >= 0,
+                "thinkingLevel=" + composer.thinkingLevel
+                    + " provider=" + composer.currentModelProvider
+                    + " label=" + composer.currentModelLabel)
         } else if (root.kind === "outside") {
-            // ⑦ 外点收起：面板开 → main 于 900ms 投递面板外真鼠标事件 →
-            // 面板收起；收起断言与抓帧等投递落定后再取（1200ms 延迟）
+            // ⑦ 外点收起：面板开（目录缺席 = 空态 + 登录入口）→ main 于 900ms
+            // 投递面板外真鼠标事件 → 面板收起；收起断言等投递落定后再取（1200ms）
             const opened = composer.modelPickerOpen
             root.assertLine("outside_pre", opened, "modelPickerOpen=" + opened)
+            const picker = root.pickerOf()
+            const rows = picker !== null && picker.rows !== undefined ? picker.rows.length : -1
+            root.assertLine("outside_empty_catalog", rows === 0,
+                "rows=" + rows + "（模型目录缺席 → 空态清单）")
+            const hint = picker !== null ? root.findNamed(picker, "modelPickerEmptyHint") : null
+            root.assertLine("outside_empty_hint",
+                hint !== null && hint.visible,
+                "hint=" + (hint !== null ? hint.visible : "null"))
             closeCheck.interval = 1200
             closeCheck.restart()
             return

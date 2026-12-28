@@ -29,7 +29,7 @@ Item {
             web: webC,
             wasm: webC,
             terminal: terminalC,
-            thinking: thinkingC,
+            piano: pianoC,
             quickidea: quickIdeaC,
             browsercontext: browserContextC
         })
@@ -37,7 +37,7 @@ Item {
 }
 `;
 
-const KINDS = ["session", "subsession", "codespace", "web", "wasm", "terminal", "thinking", "quickidea", "browsercontext"];
+const KINDS = ["session", "subsession", "codespace", "web", "wasm", "terminal", "piano", "quickidea", "browsercontext"];
 
 // 夹具 hosting 逐字对齐 DISPATCH_EXPECTATIONS（monitor 是漂移负例用的未知 kind）
 const FIXTURE_HOSTING: Record<string, string> = {
@@ -47,7 +47,7 @@ const FIXTURE_HOSTING: Record<string, string> = {
   web: "web",
   wasm: "web",
   terminal: "qml",
-  thinking: "qml",
+  piano: "qml",
   quickidea: "qml",
   browsercontext: "qml",
   monitor: "qml",
@@ -87,7 +87,7 @@ describe("check-surface-dispatch 守卫", () => {
   });
 
   test("反例：分派表多一个 kind（manifest 缺）→ 红并列差异", () => {
-    const qml = FIXTURE_QML.replace("thinking: thinkingC", "thinking: thinkingC,\n            monitor: monitorC");
+    const qml = FIXTURE_QML.replace("piano: pianoC", "piano: pianoC,\n            monitor: monitorC");
     const result = checkDispatch(qml, fixtureManifest(KINDS));
     expect(result.ok).toBe(false);
     expect(result.onlyInDispatch).toEqual(["monitor"]);
@@ -103,8 +103,8 @@ describe("check-surface-dispatch 守卫", () => {
 
   test("反例：分派表缺一个 kind → 红", () => {
     const qml = FIXTURE_QML.replace(
-      "thinking: thinkingC,\n            quickidea: quickIdeaC",
-      "thinking: thinkingC",
+      "piano: pianoC,\n            quickidea: quickIdeaC",
+      "piano: pianoC",
     );
     const result = checkDispatch(qml, fixtureManifest(KINDS));
     expect(result.ok).toBe(false);
@@ -136,7 +136,7 @@ describe("check-surface-dispatch 守卫", () => {
   });
 
   test("反例：两侧都有 monitor 但缺期望条目 → 红（新增子应用须同步期望表）", () => {
-    const qml = FIXTURE_QML.replace("thinking: thinkingC", "thinking: thinkingC,\n            monitor: monitorC");
+    const qml = FIXTURE_QML.replace("piano: pianoC", "piano: pianoC,\n            monitor: monitorC");
     const result = checkDispatch(qml, fixtureManifest([...KINDS, "monitor"]));
     expect(result.ok).toBe(false);
     expect(result.onlyInDispatch).toEqual([]);

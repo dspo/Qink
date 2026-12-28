@@ -2,7 +2,7 @@
  * `zu dispatch`：headless 一次性派遣 Pi agent/subagent——不进 GUI、不进交互
  * TUI，一跑即退，会话落盘共享 sessions 目录（Steer GUI 可见可续聊）。
  *
- * 机器契约第一（thinkingjs 经 child_process 消费）：stdout 只放协议、日志全走
+ * 机器契约第一（headless 消费方经 child_process 驱动）：stdout 只放协议、日志全走
  * stderr、永不交互、结构化报错。exit：完成 0 / 失败 1 / 顶 max_turns 3 /
  * 用法错误 2。
  *

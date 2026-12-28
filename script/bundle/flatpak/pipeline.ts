@@ -161,8 +161,8 @@ export async function pipeline(ctx: Ctx): Promise<{ result: string; bundle: stri
 
   // node_modules 若是 symlink（worktree 省空间），bun 会穿透链接装进别的 checkout：移除后真装
   for (const m of [
-    `${root}/node_modules`, `${root}/pi-harness/node_modules`,
-    `${root}/contracts/node_modules`, `${root}/src/thinking/node_modules`,
+    `${root}/node_modules`, `${root}/pi-harness/node_modules`, `${root}/piano-harness/node_modules`,
+    `${root}/contracts/node_modules`,
   ]) {
     if (existsSync(m) && lstatSync(m).isSymbolicLink()) {
       r.emit({ t: "detail", text: `${m} is a symlink; removing so dependencies install into this checkout` });
@@ -176,14 +176,19 @@ export async function pipeline(ctx: Ctx): Promise<{ result: string; bundle: stri
   mkdirSync(cfg.logDir, { recursive: true });
   // frozen-lockfile：依赖严格按 bun.lock 钉死，不同步宁可失败也不漂移
   await runner.run("bun install: workspace (frozen-lockfile)", ["bun", "install", "--frozen-lockfile"], { cwd: root });
-  // thinkingjs 是独立 bun 工程（非根 workspace），自带 esbuild + bun.lock，根 install 不覆盖
-  await runner.run("bun install: thinkingjs (frozen-lockfile)", ["bun", "install", "--frozen-lockfile"], { cwd: `${root}/src/thinking` });
   // pi-harness sidecar（bun compile）在宿主构建：产物随源树 dir source 进沙箱、进 /app/Helpers。
   // dist 全清重建：copy-wasm 缺 wasm 只警告，残留旧文件会顶包。
   rmSync(`${root}/pi-harness/dist`, { recursive: true, force: true });
   await runner.run("bun build: pi-harness sidecar (compile, wasm, skills)", ["bun", "run", "build"], { cwd: `${root}/pi-harness` });
   const harnessBin = `${root}/pi-harness/dist/zu`;
   if (!existsSync(harnessBin)) throw new Error("pi-harness/dist/zu missing or not executable");
+  // piano-harness sidecar（bun compile）同法宿主构建；wasm 经 `type: "file"` 导入
+  // 嵌进产物（piano-harness/src/wasm.ts 定位序），无旁件要核
+  rmSync(`${root}/piano-harness/dist`, { recursive: true, force: true });
+  await runner.run("bun build: piano-harness sidecar (compile, wasm)", ["bun", "run", "build"], { cwd: `${root}/piano-harness` });
+  if (!existsSync(`${root}/piano-harness/dist/piano-harness`)) {
+    throw new Error("piano-harness/dist/piano-harness missing or not executable");
+  }
   // photon wasm 与 harness 本体一样是 app 的一部分：缺了拒绝出包
   for (const w of WASMS) {
     if (!existsSync(`${root}/pi-harness/dist/${w}`)) throw new Error(`pi-harness/dist/${w} missing; copy-wasm could not locate it (verify bun install completed)`);
@@ -218,14 +223,14 @@ export async function pipeline(ctx: Ctx): Promise<{ result: string; bundle: stri
   // ---- 沙箱无网络：FetchContent 依赖离线供给 ------------------------------
   // flatpak-builder 构建沙箱按设计无网络（flathub 纪律，无放行旗标），FetchContent
   // 依赖改由 staging 离线供给：依赖名直接从 CMakeLists 的 FetchContent_Declare
-  // 解析（单一 pin 源，加依赖不落双处）。FC 承载面 = 根 CMakeLists + src/thinking
+  // 解析（单一 pin 源，加依赖不落双处）。FC 承载面 = 根 CMakeLists
   //（全仓仅这两处；将来别的子目录再引 FC 时沙箱会以同款 missing-source-dir 快速
   // 失败暴露，扩这个清单即可）。-src 树优先复用宿主构建树 build/_deps（configure
   // 期已下载且过 URL_HASH/git tag 校验），缺了才在宿主跑一次 deps-fetch configure
   // 补齐。沙箱 cmake 经 FETCHCONTENT_SOURCE_DIR_<NAME> 指入（跳过下载，信任
   // staging 副本——副本本身来自已校验的下载）。路径禁含空格（与 mac 前端 argv
   // 契约同源）。
-  const fcManifests = ["CMakeLists.txt", "src/thinking/CMakeLists.txt"];
+  const fcManifests = ["CMakeLists.txt"];
   const fcNames = [
     ...new Set(
       fcManifests.flatMap((rel) =>

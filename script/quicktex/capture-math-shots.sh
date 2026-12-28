@@ -46,29 +46,29 @@ run_bench mathvisual "$BUILD/mathvisual_shots"
 run_bench fixb "$BUILD/mathvisual_shots" fixb
 run_bench render2 "$BUILD/render2_shots"
 
-# MathShots 页：bench 拷贝 + qml 工具直跑（script/thinking-shots.sh 同款准备）
+# MathShots 页：bench 拷贝 + qml 工具直跑（run-qml-tests.sh testmod 同款准备）
 rm -rf "$BENCH/Steer" "$BENCH/QuickMirror"
 # render2 / MathShots 页按固定路径写文件、不自建目录
 mkdir -p build/shots/render2 build/shots/mathmermaid \
-    "$BENCH/Steer/thinking/suggest" "$BENCH/Steer/thinking/annotate" \
-    "$BENCH/Steer/thinking/editor" "$BENCH/QuickMirror/Editor"
+    "$BENCH/Steer/piano/suggest" "$BENCH/Steer/piano/annotate" \
+    "$BENCH/Steer/piano/editor" "$BENCH/QuickMirror/Editor"
 cp "$BUILD/Steer/qmldir" "$BENCH/Steer/qmldir"
 # qmltypes 只在构建了 Steer 模块目标时存在，页面加载不依赖它
 [ -f "$BUILD/Steer/Steer.qmltypes" ] && cp "$BUILD/Steer/Steer.qmltypes" "$BENCH/Steer/Steer.qmltypes"
 cp Steer/*.qml "$BENCH/Steer/"
-cp Steer/thinking/*.qml "$BENCH/Steer/thinking/"
-cp Steer/thinking/suggest/*.qml "$BENCH/Steer/thinking/suggest/"
-cp -R Steer/thinking/math "$BENCH/Steer/thinking/math"
-cp -R Steer/thinking/mermaid "$BENCH/Steer/thinking/mermaid"
-cp Steer/thinking/annotate/*.qml "$BENCH/Steer/thinking/annotate/"
-cp Steer/thinking/editor/EditorInput.qml "$BENCH/Steer/thinking/editor/"
+cp Steer/piano/*.qml "$BENCH/Steer/piano/"
+cp Steer/piano/suggest/*.qml "$BENCH/Steer/piano/suggest/"
+cp -R Steer/piano/math "$BENCH/Steer/piano/math"
+cp -R Steer/piano/mermaid "$BENCH/Steer/piano/mermaid"
+cp Steer/piano/annotate/*.qml "$BENCH/Steer/piano/annotate/"
+cp Steer/piano/editor/EditorInput.qml "$BENCH/Steer/piano/editor/"
 cp script/bench-shims/QuickMirror/Editor/EditorView.qml script/bench-shims/QuickMirror/Editor/qmldir \
     "$BENCH/QuickMirror/Editor/"
 sed -e '/^prefer /d' -e 's/ 1\.0 / /' -e 's| Steer/| |g' "$BENCH/Steer/qmldir" > "$BENCH/Steer/qmldir.tmp"
 mv "$BENCH/Steer/qmldir.tmp" "$BENCH/Steer/qmldir"
 # 页面按进程 CWD 相对路径落 build/shots/mathmermaid/math16.png
 run_bench mathmermaid env QT_QUICK_CONTROLS_STYLE=Basic QML_XHR_ALLOW_FILE_READ=1 \
-    "$BUILD/steer_qml_runner" -I "$BENCH" Steer/thinking/math/MathShots.qml
+    "$BUILD/steer_qml_runner" -I "$BENCH" Steer/piano/math/MathShots.qml
 
 rm -rf "$OUT"
 mkdir -p "$OUT"

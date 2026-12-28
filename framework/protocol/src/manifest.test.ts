@@ -611,8 +611,10 @@ describe("aggregateManifests", () => {
 });
 
 describe("真实 subapps 注册表（漂移守卫）", () => {
-  test("六应用七 kind 聚合过", async () => {
-    const ids = ["pi", "codespace", "terminal", "thinking", "browser", "mermaid"];
+  // browsercontext 是 browser 应用的第三个 surface（main 的 sheet-api 提交加的，
+  // 当时这条守卫没跟上）；全表 7 应用 9 kind
+  test("七应用九 kind 聚合过", async () => {
+    const ids = ["pi", "codespace", "terminal", "piano", "browser", "mermaid", "quickidea"];
     const entries = await Promise.all(
       ids.map(async (id) => ({
         file: `subapps/${id}.ts`,
@@ -624,7 +626,17 @@ describe("真实 subapps 注册表（漂移守卫）", () => {
     expect(result.ok).toBe(true);
     expect(result.apps.map((app) => app.id)).toEqual(ids);
     const kinds = result.apps.flatMap((app) => app.surfaces.map((surface) => surface.kind)).sort();
-    expect(kinds).toEqual(["codespace", "session", "subsession", "terminal", "thinking", "wasm", "web"]);
+    expect(kinds).toEqual([
+      "browsercontext",
+      "codespace",
+      "piano",
+      "quickidea",
+      "session",
+      "subsession",
+      "terminal",
+      "wasm",
+      "web",
+    ]);
   });
 
   test("web-app 类 kind 的入口与只读旗标在 manifest 里（通用 WebAppSheet 据此工作）", async () => {

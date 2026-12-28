@@ -11,7 +11,7 @@ woff2。SIL OFL-1.1 要求**字体自带的版权声明**与许可文本随字�
 |---|---|---|---|
 | Geist（可变字重 100–900，含真斜体；只取 latin 与 latin-ext 两个字区） | npm `@fontsource-variable/geist` 5.3.1 | OFL-1.1 | 本目录 `Geist-Fontsource-OFL.txt` |
 | Geist Mono（同上，含斜体） | npm `@fontsource-variable/geist-mono` 5.3.1 | OFL-1.1 | 本目录 `GeistMono-Fontsource-OFL.txt` |
-| KaTeX 二十个字面（公式排版） | npm `katex` 0.19.1 的 `dist/fonts/*.woff2` | OFL-1.1 | `Steer/thinking/math/fonts/OFL.txt`（见下） |
+| KaTeX 二十个字面（公式排版） | npm `katex` 0.19.1 的 `dist/fonts/*.woff2` | OFL-1.1 | `Steer/piano/math/fonts/OFL.txt`（见下） |
 
 ## 实证（2026-12-10）
 
@@ -35,7 +35,7 @@ woff2。SIL OFL-1.1 要求**字体自带的版权声明**与许可文本随字�
   进产物的是 fontsource 的字体文件，自带 2024 年的版权行。OFL 要求随字体保留
   的是该字体自带的版权声明，两套字体各配各的文本，互不顶替。
 - **KaTeX**：npm 包里只有软件本身的 MIT `LICENSE`，字体的 OFL 文本不在包内。
-  二十个 woff2 的版权声明与 `Steer/thinking/math/fonts/OFL.txt` 的抬头一致
+  二十个 woff2 的版权声明与 `Steer/piano/math/fonts/OFL.txt` 的抬头一致
   （Design Science + Khan Academy；原生那边的 11 个字面是其中一部分，另有
   Caligraphic、Fraktur、SansSerif、Script、Typewriter 九个字面只在 web 侧用）。
   同一份文本随原生数学字体一直随包携带（math-fonts 资源段），不必再抄一份。

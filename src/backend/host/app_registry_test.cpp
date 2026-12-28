@@ -176,9 +176,9 @@ int main(int argc, char *argv[]) {
     checkSpec(reg, QStringLiteral("terminal"), QStringLiteral("qml"), QStringLiteral("never"),
               QStringLiteral("graceful"), 5000, QStringLiteral("终端"), QStringLiteral("terminal"),
               QStringLiteral("terminal"));
-    checkSpec(reg, QStringLiteral("thinking"), QStringLiteral("qml"), QStringLiteral("auto"),
-              QStringLiteral("graceful"), 8000, QStringLiteral("Thinking"), QStringLiteral("pulse"),
-              QStringLiteral("thinking"));
+    checkSpec(reg, QStringLiteral("piano"), QStringLiteral("qml"), QStringLiteral("auto"),
+              QStringLiteral("immediate"), 0, QStringLiteral("Piano"), QStringLiteral("pulse"),
+              QStringLiteral("piano"));
     // QuickIdea 正式：qml 承载 / auto 恢复 / graceful 2000（flush 自动保存后释放）
     checkSpec(reg, QStringLiteral("quickidea"), QStringLiteral("qml"), QStringLiteral("auto"),
               QStringLiteral("graceful"), 2000, QStringLiteral("QuickIdea"),

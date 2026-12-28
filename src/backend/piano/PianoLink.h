@@ -1,0 +1,180 @@
+#pragma once
+
+#include <QtQml/qqmlregistration.h>
+
+#include <QAbstractListModel>
+#include <QByteArray>
+#include <QHash>
+#include <QList>
+#include <QObject>
+#include <QString>
+#include <QUrl>
+#include <QVariantList>
+#include <QVariantMap>
+#include <QtQml/QJSEngine>
+#include <QtQml/QQmlEngine>
+#include <functional>
+
+#include "PianoCatalogModels.h"
+#include "PianoConversation.h"
+#include "plugins/shell/SidecarDeclarations.h"
+
+namespace steer::plugin {
+class SidecarChannel;
+class SidecarProcess;
+}  // namespace steer::plugin
+
+namespace steer::piano {
+
+// Piano 子应用的进程装配层（docs/piano-host.md）：QML 单例，持有一个 piano
+// sidecar 进程句柄（SidecarProcess headless 直驱形态），驱动会话频道与进程级
+// 操作。职责只有四件：懒启动收尾（ready/exited/startFailed → 状态属性 + 全体
+// 会话重附着）、进程级 op（/process 请求按自增 id 应答匹配、login.* / report
+// 事件投影为信号）、会话频道装配（mint 地址 → getChannel → 传输注入 →
+// channel.open → attach，入站帧 → handleFrame）、两张目录模型。
+//
+// 生命周期：懒启动归 SidecarRuntime（首帧触达才拉起）；进程退出后频道仍在表里
+//（established 翻 false），下次请求重启进程并在 ready 后逐频道重发 channel.open
+//（幂等 open 的重发面）→ conversation->attach(window)——崩溃/重启恢复路径。
+// 关闭 sheet = 脱离：PianoConversation 按会话键存活到进程生命周期结束，重开
+// sheet 与侧栏看到的是活状态。
+class PianoLink : public QObject {
+    Q_OBJECT
+    QML_ELEMENT
+    QML_SINGLETON
+
+    // 进程就绪（hello 握手 ok）。false 时命令仍可发（排队 + 懒启动）。
+    Q_PROPERTY(bool ready READ ready NOTIFY readyChanged)
+    // idle | starting | ready | failed：首帧前 idle，首帧触达即 starting，
+    // 握手 ok 转 ready；exited（非 0 退出码）/ startFailed 转 failed。
+    Q_PROPERTY(QString status READ status NOTIFY statusChanged)
+    // failed / exited 的人话（未失败为空串）。
+    Q_PROPERTY(QString statusError READ statusError NOTIFY statusErrorChanged)
+    // conversations.list 行模型（CONSTANT：对象身份不变，内容经模型信号刷新）。
+    Q_PROPERTY(steer::piano::PianoConversationListModel *conversations READ conversations CONSTANT)
+    // models.list 扁平模型（CONSTANT 同上）。
+    Q_PROPERTY(steer::piano::PianoModelModel *models READ models CONSTANT)
+    // 最近一次握手的 hello 应答（进程退出不清，与 SidecarProcess 同口径）。
+    Q_PROPERTY(QVariantMap helloReply READ helloReply NOTIFY helloReplyChanged)
+    // models.list 应答的诊断报告（契约 §4 CatalogReport 原样：agentDir、auth/models.json/
+    // settings.json 的路径与存在/可读/解析错误、有凭据的 provider）。目录为空时 QML 据
+    // 此说出真实原因，而不是只报「没有可用模型」——前代 Thinking 死在授予 seam 静默
+    // 返回空上，UI 却怪用户没配置
+    Q_PROPERTY(QVariantMap modelsReport READ modelsReport NOTIFY modelsReportChanged)
+
+public:
+    // QML 单例入口：经引擎 AppRegistry 单例查 appId "piano" 的声明；manifest
+    // 未注册时也创建（status=failed + statusError，manifest 落地后自然恢复）。
+    // 类**不可默认构造**（Qt 6 对可默认构造的 QML_SINGLETON 走默认构造、不调
+    // create()——装配查找就永远不跑）；无声明形态经标签构造表达，create()
+    // 是引擎唯一的实例化入口。
+    static PianoLink *create(QQmlEngine *qmlEngine, QJSEngine *jsEngine);
+    // 测试/工具直驱：显式声明（envOverride 指向夹具等）。
+    explicit PianoLink(const plugin::SidecarDeclaration &decl, QObject *parent = nullptr);
+    // 无声明形态的标签构造（类不可默认构造；create() 的 manifest 未注册分支用）
+    struct UnregisteredTag {
+        explicit UnregisteredTag() = default;
+    };
+    explicit PianoLink(UnregisteredTag, QObject *parent = nullptr);
+    // 无声明形态（create() 查不到 manifest 时用）：无进程句柄，status=failed。
+
+    [[nodiscard]] bool ready() const;
+    [[nodiscard]] QString status() const;
+    [[nodiscard]] QString statusError() const;
+    [[nodiscard]] PianoConversationListModel *conversations();
+    [[nodiscard]] PianoModelModel *models();
+    [[nodiscard]] QVariantMap helloReply() const;
+    [[nodiscard]] QVariantMap modelsReport() const;
+
+    // 会话频道装配：按宿主键取活会话（存在即返回，重开 sheet 同一对象），
+    // 不存在则立即创建（key / cwd 就位）并开频道；channel.open 应答回来才
+    // conversation->attach（第一条频道请求必须是 attach，契约 §5）。
+    // workspaceRoot 为空 = 不带 cwd 附着（服务端 NotFound 即 commandFailed 面）。
+    // conversationId 非空 = 把宿主键绑到既有会话（fork 进新 sheet / 重开历史）；
+    // 空串 = 按 key 附着（不存在且有 cwd 则新建）
+    Q_INVOKABLE steer::piano::PianoConversation *attach(const QString &key,
+                                                        const QString &workspaceRoot,
+                                                        const QString &conversationId = {});
+    // 活会话查找（无则 nullptr）。
+    Q_INVOKABLE steer::piano::PianoConversation *conversationForKey(const QString &key) const;
+    // 进程级目录刷新（conversations.list / models.list 应答重建模型）。
+    Q_INVOKABLE void refreshConversations();
+    Q_INVOKABLE void refreshModels();
+    // 登录面（契约 §4）：start 后事件经 loginNotify / loginPrompt / loginDone
+    // 到达；loginId 从事件取。成功落地的 login.done(ok) 之后自动刷新两张目录。
+    Q_INVOKABLE void loginStart(const QString &provider, const QString &method);
+    Q_INVOKABLE void loginAnswer(const QString &loginId, const QString &promptId,
+                                 const QString &value);
+    Q_INVOKABLE void loginCancel(const QString &loginId);
+    Q_INVOKABLE void loginLogout(const QString &provider);
+    // 主动停（app quit 路径；SidecarProcess::stop：清握手拉黑 + 关 stdin 宽限杀）。
+    Q_INVOKABLE void shutdown();
+
+signals:
+    void readyChanged();
+    void statusChanged();
+    void statusErrorChanged();
+    void helloReplyChanged();
+    void modelsReportChanged();
+    // 进程级 op 的 ok:false（与 PianoConversation::commandFailed 区分：
+    // 这是 link 面——conversations/models/login 族）。
+    void commandFailed(const QString &op, const QString &errorName, const QString &message);
+    // login.notify 事件投影（pi-ai notify 原词映射：info/progress → message，
+    // auth_url → url，device_code → userCode + verificationUri）。
+    void loginNotify(const QString &loginId, const QString &type, const QString &message,
+                     const QUrl &url, const QString &userCode, const QUrl &verificationUri);
+    // login.prompt 事件投影（prompt 原词：type/message/options/defaultValue）。
+    void loginPrompt(const QString &loginId, const QString &promptId, const QString &type,
+                     const QString &message, const QVariantList &options,
+                     const QString &defaultValue);
+    // login.done 终态（error 仅 ok=false 携带；宿主自己 cancel 的无 done）。
+    void loginDone(const QString &loginId, bool ok, const QString &error);
+    // report 事件（HarnessOptions.onReport 原样转发）。
+    void report(const QVariantMap &report);
+
+private:
+    // 一个活会话的频道装配（键 = 宿主会话键）：会话与频道随进程生命周期存活。
+    struct ConversationSlot {
+        PianoConversation *conversation = nullptr;
+        plugin::SidecarChannel *channel = nullptr;
+        QVariantMap window;     // attach 窗口（重附着重放同一窗口）
+        bool openSent = false;  // channel.open 在途/已开（退出即复位，防重复 open）
+    };
+    // /process 在途应答：id → op + ok 应答续体（可为空）。
+    struct PendingOp {
+        QString op;
+        std::function<void(const QVariantMap &reply)> onOk;
+    };
+
+    void connectProcess();
+    [[nodiscard]] bool hasProcess() const { return m_process != nullptr; }
+    void ensureStarting();
+    int sendProcessRequest(const QString &op, const QVariantMap &body,
+                           std::function<void(const QVariantMap &reply)> onOk);
+    void onControlReceived(const QVariantMap &msg);
+    void onProcessEvent(const QVariantMap &msg);
+    void onReady(const QVariantMap &helloReply);
+    void onExited(int exitCode);
+    void onStartFailed(const QString &reason);
+    // 进程退出 / 启动失败时在途 /process 请求的续体永远不会被调用：逐条以
+    // commandFailed 通知宿主后清空（不让条目跨重启累积）
+    void failPending(const QString &reason);
+    void markAllDetached();
+    void openSlotChannel(const QString &key);
+    void connectSlot(const QString &key);
+
+    PianoConversationListModel *const m_conversationListModel;
+    PianoModelModel *const m_modelModel;
+    plugin::SidecarProcess *m_process = nullptr;
+    QHash<QString, ConversationSlot> m_slots;
+    QHash<int, PendingOp> m_pending;
+    int m_nextRequestId = 1;
+
+    bool m_ready = false;
+    QString m_status = QStringLiteral("idle");
+    QString m_statusError;
+    QVariantMap m_helloReply;
+    QVariantMap m_modelsReport;
+};
+
+}  // namespace steer::piano

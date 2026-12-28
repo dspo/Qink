@@ -1,0 +1,265 @@
+# Piano 宿主控制器（`src/backend/piano/`）
+
+> C++ 侧的协议客户端实现说明与 QML API 参考。线契约的事实源是
+> [piano-protocol.md](piano-protocol.md)；TS 侧实现见 `piano-harness/`。
+
+## 1. 分层
+
+```
+QML（下一块）          PianoLink 单例 + Sheet 入口
+PianoLink              进程装配层（QML 单例）：piano sidecar 进程句柄 +
+                       /process 进程级 op + login/report 事件投影 +
+                       会话频道装配 + 两张目录模型
+PianoSidecarTransport  PianoChannelTransport 的真实实现（频道地址写进程句柄）
+PianoConversation      单会话频道控制器：一命令一 op 的异步请求帧，
+                       视图树投影为 Qt 模型与类型化属性
+PianoEntryModel        视图窗口 + earlier 页 → 条目行（typed roles）
+PianoToolCallModel     转录 + pi.live.tools + 流式半成品的 toolCall 块 → 工具调用行
+PianoToolCallRef       按 callId 指进工具调用行的类型化引用（随模型变化重读）
+PianoInboxModel        pi.inbox.items → 排队提交行
+PianoWire / PianoDiff  Chord op 应用器（纯函数）/ id 身份差分
+```
+
+控制器不含进程装配：`PianoConversation::setTransport()` 注入非拥有的
+`PianoChannelTransport`（`sendChannelRequest(payload)`，payload 为单行 JSON）。
+真实实现是 `PianoSidecarTransport`（`SidecarProcess::sendToChannel` 按频道地址
+写帧；分帧与地址前缀归通用层）；测试用录制假传输。
+
+## 2. 生命周期与 attach
+
+构造即待附着（`attached == false`）。附着有两种形态（2026-12-28 契约增补：宿主
+铸造的稳定会话键）：
+
+- **按 key**：`key`（`piano:<containerId>-<n>`）设好后 `attach(window)` 发
+  `{op:"attach", id, key, cwd?, window?}`。sidecar 按 `piano.meta.key` 附着既有
+  会话；不存在且带了 `cwd` 则按该 key 创建；两者皆无 → `ok:false`，错误名
+  `NotFound`。恢复描述符重放同一 key，会话续上。
+- **按 conversationId**：`conversationId`（十进制串）设好后发
+  `{op:"attach", id, conversationId, window?}`（测试/工具面）。
+
+attach 的 ok 应答以 `view` 初始化整棵视图树，`conversation` 的 `key`（若带）回存
+到属性、数值 `id` 回填 `conversationId`（诊断用），随后 `attached == true`。
+`cwd` 属性附着前可设（按 key 创建随请求携带），附着后从 `pi.agent.cwd` 派生。
+
+## 3. 命令面（一命令一 op）
+
+| QML 调用 | op | 备注 |
+| --- | --- | --- |
+| `send(text, images)` | `submit` | `whenBusy` 缺省（durable 默认 follow-up） |
+| `steer / followUp` | `submit` | 显式 `whenBusy` |
+| `interruptAndSend(text)` | `abort` → `submit` | abort 的应答回来才 submit（链上不乱序） |
+| `continueRun()` | `submit` | `type:"continue"` |
+| `abort()` | `abort` | |
+| `compact(instructions)` | `compact` | |
+| `reset(handoff)` | `reset` | |
+| `forkFrom(entryId)` | `fork` | `at` 为数值条目 id |
+| `setModel / setThinkingLevel` | `configure` | `AgentChange` 原词 |
+| `setTitle(title)` | `setTitle` | |
+| `queueRemove / queueSetMode / queueMove` | `inbox` | 一次提交一编辑（数值 id） |
+| `loadEarlier()` | `entries` | 见 §5 |
+
+`submit` 的 `requestId` 每次调用新铸 UUID（帧级 + draft 内各带一份）。`images`
+是 `QVariantList`（`{path, mimeType?}` 或 `{dataBase64, mimeType}`），原样透传给
+op，归一化（fitImages）在 sidecar。请求 `id` 是会话内计数器。
+
+入站帧 `handleFrame(msg)`：应答按 `id` 匹配在途请求，`ok:false` 弹出在途项并发
+`commandFailed(op, errorName, message)`（`errorName` 是 durable/pi-ai 错误类名，
+宿主按名字分支，不解析 message）；事件 `view` 应用 ops 或整值替换，`settled`
+转发为 `settled(submissionId, status, reason)` 信号。id 不在途的应答按协议外帧
+忽略。
+
+## 4. 状态投影
+
+三模型（`entries` / `toolCalls` / `inbox`，CONSTANT）每批视图变化后按 id 重差分。
+`toolCalls` 的行源三合一：assistant 条目的 toolCall 块、`pi.tool-result` 条目
+（按 toolCallId 并入）、`pi.live.tools` 槽（按 callId 增强 status/output/details）；
+**流式半成品**（`pi.live.generation.message`）里尚未提交的 toolCall 块也造行
+（`entryId` 空 = 流式中），assistant 条目提交时同 callId 的行原位匹配，不闪。
+转录 delegate 与流式尾巴用 `PianoToolCallRef { model: conversation.toolCalls;
+callId: block.id }` 把一个 toolCall 块绑到调用行的类型化属性
+（`status` / `output` / `isError` / `hasResult` / `resultText` / `resultImages` /
+`details`），随模型任何插入/删除/dataChanged 重读并按字段 NOTIFY——QML 里按主键
+找模型行没有声明式写法，这就是那个写法。
+派生属性等值守卫发 NOTIFY，全部读自视图树：
+
+- `busy` = `pi.live.run` 在场；`streaming` = `pi.live.generation` 在场；
+  `streamingText` / `streamingReasoning` 拼自 `generation.message.content` 的
+  text / thinking 块；`generationAttempt` 即 `generation.attempt`。
+- `runFailureReason` / `runFailureDetail` 读 `pi.live.runFailure`（run 重启即清，
+  与 durable 的树语义一致）；`compacting` = `pi.live.compactions` 非空。
+- agent 面：`modelProvider` / `modelId` 读 `pi.agent.model`；`thinkingLevel` 缺省
+  `"off"`（durable 的 Agent 解析同款）；`maxTurns` 缺省 0（未设上限）。
+- 用量面：`pi.usage.models` 各桶（`"provider/modelId"`）求和——`inputTokens` /
+  `outputTokens` / `cacheReadTokens` / `cacheWriteTokens` / `reasoningTokens`
+  （`reasoning` 为可选计数，缺省 0）/ `costUsd`（`cost.total` 求和）。
+- `contextTokens`：契约现未携带该键（pi.live 无此字段），属性读
+  `pi.live.contextTokens` 缺省 0，协议带上即生效。
+- `title` 视图不携带（`ConversationRecord` 无 title；`piano.meta` 不在视图挂载面），
+  来源是会话摘要（契约 §5 `ConversationSummary`）：attach / setTitle 应答各带一份，
+  `PianoLink` 每次 `conversations.list` 刷新后把同键行的标题推给活会话——三处同走
+  `PianoConversation::applySummary()`。首条输入落定后的缺省标题（服务端按首条用户
+  输入截断）由此到位。
+
+## 5. 翻页（`entries` op）
+
+视图窗口只持最新一段（`ConversationWindow`），窗口前的更早条目经 `loadEarlier()`
+翻页：以「模型持有最老条目 id − 1」为 `query.maxEntryId`、`order: "descending"`、
+`limit: 50` 发 `entries`，页（降序）反转后经 `PianoEntryModel::setEarlier` 升序
+前置。`canLoadEarlier`：视图带 `before` 即 true；页无 `next` 即到底置 false。
+**根替换**（attach、整值 `view` 事件）时丢弃已取前置页并按新视图 `before` 重置
+——reset/fork 可能改写历史，前置页不可跨根替换保留。
+
+## 6. 录制回放
+
+`loadRecording(file)` 吃 `piano-harness/mock/<scenario>.json`（真实协议服务的频
+道帧录制）：立即就位 attach 视图并进入回放模式——传输为无操作汇，命令照常受理
+但不产帧；`replayStep()` 应用下一事件（`view` ops / 整值 / `settled` 原样过
+`handleFrame`），`replayAll()` 到底，`replayRemaining` 供进度显示。QML 测试与
+台架直接吃录制，无需 sidecar 进程。
+
+## 7. PianoLink（QML 单例）
+
+`import Steer` 后以 `PianoLink` 引用（`QML_SINGLETON`；`create()` 经引擎
+AppRegistry 单例查 appId `piano` 的 sidecar 声明装配，manifest 未注册时仍创建，
+`status="failed"` + `statusError` 说明缺声明）。它持有一个 piano sidecar 进程
+句柄（`SidecarProcess` headless 直驱），驱动进程级操作、会话频道与两张目录模型。
+
+### 属性
+
+| 属性 | 类型 | 语义 |
+| --- | --- | --- |
+| `ready` | bool | hello 握手 ok。false 时命令仍可发（排队 + 懒启动） |
+| `status` | string | `idle` \| `starting` \| `ready` \| `failed`：首帧前 idle；任一命令触达（`attach` / `refresh*` / `login*` / 频道 open）即 `starting`；握手 ok → `ready`；非 0 退出或启动失败 → `failed`；`shutdown()` 的干净退出（code 0）回 `idle` |
+| `statusError` | string | failed 的人话（进程退出带退出码；启动失败带原因）；未失败为空串 |
+| `conversations` | `PianoConversationListModel` | 会话列表行模型（CONSTANT，对象身份恒定） |
+| `models` | `PianoModelModel` | 模型目录扁平模型（CONSTANT 同上） |
+| `helloReply` | var（map） | 最近一次 hello 应答原样（`protocolVersion` / `pianoProtocol` / `pianoDurableVersion` …；进程退出不清） |
+
+### Invokables
+
+| 签名 | 语义 |
+| --- | --- |
+| `attach(key, workspaceRoot, conversationId = "") → PianoConversation*` | 取/建会话（§8）。`workspaceRoot` 空串 = 不带 `cwd` 附着——服务端对「无此 key 且无 cwd」应 `NotFound`，表现为会话的 `commandFailed("attach", "NotFound", …)`。`conversationId` 非空 = 把宿主键绑到既有会话（fork 进新 sheet / 从列表重开历史：`ShellStore.instantiate("piano", nid, { workspaceRoot, conversationId })` 后 SheetHost 把 `frame.seed.conversationId` 注入 sheet）；服务端对已有异键的会话应 `Conflict`。活会话按键命中时该参数忽略。会话对象立即返回，附着在 channel.open 应答之后异步完成 |
+| `conversationForKey(key) → PianoConversation*` | 活会话查找（无则 null） |
+| `refreshConversations()` | 发 `conversations.list`，应答重建 `conversations` 模型 |
+| `refreshModels()` | 发 `models.list`，应答重建 `models` 模型 |
+| `loginStart(provider, method)` | method 为 `"oauth"` \| `"api_key"`；loginId 从后续事件取 |
+| `loginAnswer(loginId, promptId, value)` | 应答 prompt（secret/text/select/manual_code 同一入口） |
+| `loginCancel(loginId)` | 中止流程（宿主自己 cancel 的不发 `loginDone`） |
+| `loginLogout(provider)` | 注销凭据；应答后自动 `refreshModels()` |
+| `shutdown()` | 主动停（app quit 路径）：关 stdin → 宽限杀进程组 |
+
+### 信号
+
+| 签名 | 语义 |
+| --- | --- |
+| `commandFailed(op, errorName, message)` | **link 级**进程 op 的 `ok:false`（conversations/models/login 族 + `attach` 装配失败）。与 `PianoConversation::commandFailed`（频道级）区分 |
+| `loginNotify(loginId, type, message, url, userCode, verificationUri)` | `login.notify` 投影。type ∈ `info` \| `progress` \| `auth_url` \| `device_code`：info/progress → `message`；auth_url → `url`；device_code → `userCode` + `verificationUri`（pi-ai 事件的 `user_code` / `verification_uri` 字段） |
+| `loginPrompt(loginId, promptId, type, message, options, defaultValue)` | `login.prompt` 投影（prompt 原词） |
+| `loginDone(loginId, ok, error)` | 流程终态；`error` 仅 ok=false 携带（error.message）。成功后自动 `refreshModels()` + `refreshConversations()`（凭据/凭据类型就位） |
+| `report(report)` | `report` 事件原样转发（map） |
+
+## 8. 生命周期
+
+- **懒启动**：宿主不主动拉起进程；第一条帧触达（`SidecarRuntime` 懒启动语义）
+  才拉起，hello 握手 ok 后排队帧按序写出。所以 `attach()` 后 `ready` 与
+  `attached` 都是异步到位。
+- **崩溃/重启恢复**：进程退出（`exited`）/启动失败（`startFailed`）→ `ready`
+  翻 false、`status`/`statusError` 表态、全部会话 `markDetached`（attached 翻
+  false，视图数据保留）。频道句柄仍在进程表里（established 已翻 false）；下一
+  条请求重启进程，`ready` 后对每个活会话**重发 channel.open** → 应答 →
+  `conversation->attach(重放窗口)`。键是宿主铸造的稳定身份（piano.meta.key），
+  服务端按 key 附着既有会话。channel.open 有在途标记（`openSent`）：懒启动排队
+  的 open 与 ready 后的重发不会重复发帧。
+- **关闭 sheet = 脱离**：QML 只需松开对 `PianoConversation` 的引用——对象由
+  PianoLink 按会话键持有到进程生命周期结束，侧栏与重开的 sheet 读到的是活状态
+  （运行继续，服务端侧不脱离；显式停止才 `conversation.abort()`）。重开 sheet
+  再调 `attach(同一 key, 同一 root)` 返回**同一对象**。
+
+attach 装配序（QML 不需要感知，写测试/排查用）：
+
+1. `attach(key, workspaceRoot)`：会话对象立即创建（key/cwd 就位），铸频道地址
+   → `getChannel` 登记 → 传输注入 → 发 `channel.open`（/host）。
+2. sidecar 应答 channel.open → `conversation->attach({})`（契约 §5 首请求必须
+   是 attach；按 key+cwd 寻址，键已存在附着既有会话，否则带 cwd 新建）。
+3. attach 应答 → `attached=true`，视图树初始化（`entries` / 派生属性刷新）。
+
+活会话刷新 `conversations` 列表行的时机：`settled` / `commandFinished("setTitle")`
+/ `busyChanged`。
+
+## 9. 两张目录模型
+
+**PianoConversationListModel**（`PianoLink.conversations`）：行源是
+`conversations.list`（`newestEntryId` 降序原序，全量快照重建）。
+
+| 角色 | 类型 | 语义 |
+| --- | --- | --- |
+| `conversationKey` | string | 宿主会话键（无键会话为空串） |
+| `conversationId` | string | 数值 id 的十进制串 |
+| `title` | string | piano.meta 标题（无则首条用户输入截断） |
+| `cwd` | string | 工作目录 |
+| `busy` | bool | `pi.live.run` 在场 |
+| `modelProvider` / `modelId` | string | summary.model 原词 |
+
+**PianoModelModel**（`PianoLink.models`）：行源是 `models.list` 的 providers ×
+models 展平（一行一模型；credential / oauth 是 provider 级字段投影到每行）。
+
+| 角色 | 类型 | 语义 |
+| --- | --- | --- |
+| `provider` / `providerName` | string | provider.id / provider.name |
+| `modelId` / `modelName` | string | model.id / model.name |
+| `contextWindow` / `maxTokens` | int | tokens |
+| `reasoning` | bool | 模型推理开关 |
+| `credentialType` | string | `"api_key"` \| `"oauth"`；provider 无凭据为空串 |
+| `supportsOauth` | bool | provider.auth 含 `"oauth"` |
+
+## 10. 环境变量与状态根
+
+| 变量 | 语义 |
+| --- | --- |
+| `STEER_PIANO_HARNESS` | piano sidecar 程序路径覆盖键（manifest runtime.envOverride；绝对路径原样用）。未设时按 `<源码根>/piano-harness/dist/piano-harness` 候选（SidecarRuntime devPath，本机源码树不存在即无害）。测试夹具另有 `STEER_PIANO_FIXTURE`（piano_link_test 专用，不进生产 manifest） |
+| `STEER_STATE_ROOT` | 宿主状态根（不设回落 `~/.steer`）。宿主经 `STEER_STATE_DIR` 注入给 sidecar |
+| `STEER_PI_NO_LOGIN_ENV` | 设 1 全局关登录 shell 环境叠加（测试快路径） |
+
+状态根（协议 §8）：sidecar 的会话库落 `<STEER_STATE_DIR>/piano/sessions.sqlite`
+（`STEER_STATE_DIR` 由宿主按 `stateRoot()` 每次冷启前注入；无注入时
+piano-harness 回落 `~/.local/share/steer/piano`）。单进程单写者：一个 sidecar
+进程承载全部会话。
+
+## 11. manifest 声明（下一块的登记面）
+
+PianoLink 的 `create()` 按 §7 的查找约定读 manifest 的 `runtime` 块，需要：
+
+```ts
+runtime: {
+    type: "sidecar",
+    binary: "piano-harness",        // bun compile 产物名（dist/ 内）
+    distDir: "piano-harness/dist",  // 开发树产物目录（相对仓库根）
+    envOverride: "STEER_PIANO_HARNESS",
+    protocolVersion: 3,             // 频道化信封（@steer/protocol，与 zu 同版）
+    singleton: true,                // 一个进程服务全部会话（宿主监管）
+    // framing 缺省 newline（换行分帧，协议 §2）
+}
+```
+
+未注册时 PianoLink 仍创建（`status="failed"`、`statusError` 说明 manifest 缺
+声明）——manifest 落地后同一进程内的 `attach` / `refresh*` 自然恢复，QML 无需
+处理该分支之外的事情。
+
+## 12. 录制回放（QML 台架/mock 基准）
+
+`piano-harness/mock/<scenario>.json` 是真实协议服务（faux provider）录制的频道
+帧序列：`{ scenario, attach: {conversation, view}, events: [...] }`。QML 台架
+不依赖 sidecar 进程即可驱动完整 UI：
+
+```qml
+// 回放模式下传输为无操作汇：命令照常受理但不产生帧，事件由回放驱动
+Component.onCompleted: {
+    conversation.loadRecording("file:///…/piano-harness/mock/chat.json")  // true = 成功
+    conversation.replayAll()   // 或按帧 replayStep()（replayRemaining 递减）
+}
+```
+
+`loadRecording` 后会话即 `attached`（视图就位），`replayRemaining` 给出待回放
+事件数。素材现算可用：`chat`（12 事件，收尾 3 条转录、busy/streaming 落
+false）、`tools`、`queue`、`failure`、`images`。

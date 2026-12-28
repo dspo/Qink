@@ -3,7 +3,7 @@
 # 仅对项目目标施加，第三方 FetchContent/vcpkg 目标与 libs/quickmirror（自持警告集）不套。
 # 目录级用法（根 CMakeLists 在第三方 add_subdirectory 之后调用）：
 #   steer_enable_strict_warnings_directory()
-# 目标级用法（thinking 子工程 / 单目标）：
+# 目标级用法（单目标）：
 #   steer_enable_strict_warnings(<target>...)
 include_guard(GLOBAL)
 

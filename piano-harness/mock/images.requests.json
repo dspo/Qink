@@ -1,0 +1,33 @@
+{
+  "scenario": "images",
+  "requests": [
+    {
+      "op": "conversations.create",
+      "id": 1,
+      "cwd": "/var/folders/95/8zwvhfps75qfwg997qzy6vjw0000gn/T/piano-record-ws-FovdhZ",
+      "model": {
+        "provider": "faux",
+        "modelId": "faux-1"
+      }
+    },
+    {
+      "op": "attach",
+      "id": 2,
+      "conversationId": 2
+    },
+    {
+      "op": "submit",
+      "id": 3,
+      "submission": {
+        "type": "input",
+        "content": "这张图里是什么布局？",
+        "images": [
+          {
+            "dataBase64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+            "mimeType": "image/png"
+          }
+        ]
+      }
+    }
+  ]
+}

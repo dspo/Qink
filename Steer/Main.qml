@@ -28,7 +28,7 @@ ApplicationWindow {
     // exists (the native TerminalFont registration is lazy, terminal-scoped).
     FontLoader { source: "qrc:/steer/fonts/jetbrains-mono/JetBrainsMono-Regular.ttf" }
     FontLoader { source: "qrc:/steer/fonts/jetbrains-mono/JetBrainsMono-Bold.ttf" }
-    // thinking 对话面无衬线 Geist（ThinkTokens.sans；用户裁决保留，woff2 随 pi-app dist
+    // Piano 对话面无衬线 Geist（PianoTokens.sans；用户裁决保留，woff2 随 pi-app dist
     // 入 qrc）。等宽已统一到上面的 JetBrains Mono。
     FontLoader { source: "qrc:/steer/pi-app/geist-latin-wght-normal.woff2" }
 

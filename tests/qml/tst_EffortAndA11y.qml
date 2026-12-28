@@ -1,15 +1,19 @@
-// 三轮评审编辑器核心回归（qmltestrunner）：
-//   1) set_effort 公开面：力度菜单选择 → mock port setEffort 收到合法档；
-//      非法档严格不动（白名单单一源 effortLevels）；无 port 本地镜像兜底。
+// 思考档位选择器 + 编辑器核心回归（qmltestrunner）：
+//   1) thinking 档位公开面：五档菜单（pi 档位原词 off/low/medium/high/max）、
+//      checked 反映 conversation.thinkingLevel、菜单条目激活路径（select →
+//      setThinkingLevel 直调；回放模式命令受理不产帧——档位真源回流由真机
+//      / 台架验收，非法档严格不动（白名单单一源 thinkingLevels）；
 //   2) suggest drop-up 不被裁：根卡 clip 恒关（clip 下沉工具条行），弹层
-//      越卡顶可见；I-206 极窄地板工具条 clip 收容溢出。
-//   3) IME 组合态守卫：composing 与 inputMethodComposing 同源（QuickMirror
-//      EditorView 单真源）；组合中按键不进 suggest（handleKey 守卫）、不发送
-//      （键道守卫前移）。
+//      越卡顶可见；I-206 极窄地板工具条 clip 收容溢出；
+//   3) 键盘三车道（durable 原词）：Enter=followUp、⌘/Ctrl+Enter=steer、
+//      ⇧⌘/Ctrl+Shift+Enter=interrupt、Shift+Enter 换行；fast-track（busy + 空草稿
+//      + Enter → sendNowRequested(队首)）；
+//   4) IME 组合态守卫：composing 与 inputMethodComposing 同源；组合中按键不进
+//      suggest、不发送。
+// busy / 收件箱来自 piano-harness/mock 录制回放（PianoReplay.load + replayStep）。
 // 引擎件经 testmod QuickMirror.Editor 垫片（TextEdit 同签名）；EditorView 本体
 // 与真实 EditorInput.qml 的双向同步/高度链/syncLineHeight/keyHandler 由
-// quickmirror_editor_test（headless QQmlComponent 真件用例）覆盖，真实装配
-// 另由 editor_shots / integrate_shots / Steer 自检路径验证。
+// quickmirror_editor_test（headless QQmlComponent 真件用例）覆盖。
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtTest
@@ -21,24 +25,14 @@ Item {
     width: 720
     height: 900
 
-    // mock port（opLink 注入缝）：记录 setEffort 收档，effort 可读真源
-    QtObject {
-        id: mockPort
-        property var effortCalls: []
-        property string effort: "off"
-        function setEffort(level) {
-            mockPort.effortCalls.push(level)
-            mockPort.effort = level
-        }
-        function requestModels() {}
-    }
+    readonly property url chatRecording: Qt.resolvedUrl("../../piano-harness/mock/chat.json")
+    readonly property url queueRecording: Qt.resolvedUrl("../../piano-harness/mock/queue.json")
 
-    // 生产 Composer（底缘锚定照 ThinkingSheet 装配：drop-up 上方有空间）
+    // 生产 Composer（底缘锚定照生产 sheet 装配惯例：drop-up 上方有空间）
     Composer {
         id: comp
         width: 680
         anchors.bottom: parent.bottom
-        opLink: mockPort
     }
 
     // 发送计数（组合态 Enter 不发送断言用）
@@ -51,52 +45,111 @@ Item {
     SignalSpy { id: composeSpy; target: comp; signalName: "compose" }
     SignalSpy { id: sendNowSpy; target: comp; signalName: "sendNowRequested" }
 
+    // busy 会话（chat 事件 0：pi.live.run 在场）；busy + 收件箱 4 行（queue 事件 0–4）
+    function busyConversation() {
+        const conv = PianoReplay.load(root.chatRecording, root)
+        conv.replayStep()
+        return conv
+    }
+    function queuedConversation() {
+        const conv = PianoReplay.load(root.queueRecording, root)
+        for (let i = 0; i < 5; i++)
+            conv.replayStep()
+        return conv
+    }
+
     TestCase {
-        name: "EffortPublicSurface"
+        name: "ThinkingLevelSelector"
         when: windowShown
 
-        function test_effort_menu_selection_reaches_port() {
-            comp.setEffort("off")
-            mockPort.effortCalls = []
+        function init() {
+            comp.conversation = null
+        }
+
+        function cleanup() {
+            comp.conversation = null
+        }
+
+        function test_menu_has_five_pi_levels() {
+            comp.conversation = PianoReplay.load(root.chatRecording, root)
+            comp.conversation.replayAll()
             const menu = comp.benchEffortMenu
-            verify(menu !== null, "力度菜单探针可达")
+            verify(menu !== null, "档位菜单探针可达")
             compare(menu.count, 5, "五档菜单（off/low/medium/high/max）")
             const levels = ["off", "low", "medium", "high", "max"]
             for (let i = 0; i < menu.count; i++) {
                 const item = menu.itemAt(i)
                 verify(item !== null, "菜单条目 " + i + " 可达")
-                compare(item.level, levels[i])
-                item.trigger() // 菜单选择 → onTriggered → setEffort → port
-                compare(mockPort.effort, levels[i], "port 收到合法档 " + levels[i])
-                compare(comp.effort, levels[i], "opLink.effort 真源回读")
+                compare(item.level, levels[i], "档位原词")
+                compare(item.text, levels[i], "条目文本即英文档位字面量")
+                compare(item.checked, rootSafeLevel(comp) === levels[i],
+                        "checked 反映 conversation.thinkingLevel")
             }
-            compare(mockPort.effortCalls.length, 5, "五档各恰一次")
+            compare(comp.thinkingLevel, "off", "chat 录制档位缺省 off（durable Agent 解析）")
         }
 
-        function test_effort_illegal_level_strictly_inert() {
-            comp.setEffort("high")
-            mockPort.effortCalls = []
-            comp.setEffort("ultra")
-            comp.setEffort("")
-            comp.setEffort("HIGH")
-            compare(mockPort.effortCalls.length, 0, "非法档不发运维面")
-            compare(comp.effort, "high", "非法档严格不动真源")
+        function rootSafeLevel(c) {
+            return c.conversation !== null ? c.conversation.thinkingLevel : "off"
         }
 
-        function test_effort_fallback_mirror_when_no_port() {
-            // 无 ThinkingLink 语境（opLink null）：本地镜像兜底，非法档同样不动
-            comp.opLink = null
-            comp.setEffort("medium")
-            compare(comp.effort, "medium", "镜像兜底生效")
-            comp.setEffort("bogus")
-            compare(comp.effort, "medium", "镜像面非法档不动")
-            comp.opLink = mockPort
+        function test_menu_item_activation_wiring() {
+            comp.conversation = PianoReplay.load(root.chatRecording, root)
+            comp.conversation.replayAll()
+            const menu = comp.benchEffortMenu
+            const item = menu.itemAt(3) // high
+            verify(item !== null)
+            const triggerSpy = spyOn(item, "triggered")
+            comp.openThinkingPicker()
+            tryVerify(function() { return menu.visible }, 500, "openThinkingPicker 显式开档位菜单")
+            item.trigger()
+            compare(triggerSpy.count, 1, "菜单条目激活（onTriggered → setThinkingLevel 直调；回放不产帧）")
+            compare(menu.visible, false, "选择后菜单收起")
+            triggerSpy.destroy()
+        }
+
+        function spyOn(obj, signalName) {
+            const spy = Qt.createQmlObject(
+                "import QtQml; import QtTest; SignalSpy {}", root)
+            spy.target = obj
+            spy.signalName = signalName
+            return spy
+        }
+
+        function test_thinking_button_reflects_level() {
+            comp.conversation = PianoReplay.load(root.chatRecording, root)
+            comp.conversation.replayAll()
+            const btn = findChild(comp, "thinkingLevelButton")
+            verify(btn !== null)
+            compare(findChild(comp, "thinkingLevelButton").Accessible.name.indexOf("off") >= 0,
+                    true, "读屏名含当前档位")
+            const menu = comp.benchEffortMenu
+            compare(menu.itemAt(0).checked, true, "当前档对钩")
+        }
+
+        function test_illegal_level_strictly_inert() {
+            comp.conversation = PianoReplay.load(root.chatRecording, root)
+            comp.conversation.replayAll()
+            comp.setThinking("ultra")
+            comp.setThinking("")
+            comp.setThinking("HIGH")
+            compare(comp.thinkingLevel, "off", "非法档严格不动真源（白名单单一源）")
+        }
+
+        function test_null_conversation_inert() {
+            comp.setThinking("high")
+            compare(comp.thinkingLevel, "off", "无会话端点档位面 no-op")
         }
     }
 
     TestCase {
         name: "SuggestDropUpNotClipped"
         when: windowShown
+
+        function cleanup() {
+            comp.width = 680
+            comp.inputArea.clear()
+            comp.suggestWidget.close()
+        }
 
         function test_drop_up_visible_above_card() {
             comp.width = 680
@@ -132,24 +185,28 @@ Item {
         when: windowShown
 
         function init() {
-            comp.busy = false
+            comp.conversation = null
             comp.inputArea.clear()
-            comp.queueHeadId = ""
-            comp.approvalPending = false
             composeSpy.clear()
             sendNowSpy.clear()
             wait(20)
         }
 
+        function cleanup() {
+            comp.conversation = null
+            comp.inputArea.clear()
+        }
+
         function test_keyboard_lanes() {
             const ed = comp.inputArea.editor
-            comp.busy = true
+            comp.conversation = busyConversation()
+            verify(comp.busy)
             ed.forceActiveFocus()
             ed.text = "draft-q"
             wait(30)
             keyClick(Qt.Key_Return)
             compare(composeSpy.count, 1)
-            compare(composeSpy.signalArguments[0][2], "queue", "Enter = 排队")
+            compare(composeSpy.signalArguments[0][2], "followUp", "Enter = 排队（followUp）")
 
             composeSpy.clear()
             ed.text = "draft-s"
@@ -176,7 +233,7 @@ Item {
         function test_suggest_open_ctrl_enter_not_hijacked() {
             const ed = comp.inputArea.editor
             const sug = comp.suggestWidget
-            comp.busy = true
+            comp.conversation = busyConversation()
             ed.forceActiveFocus()
             ed.text = "/"
             ed.cursorPosition = 1
@@ -189,28 +246,30 @@ Item {
             sug.close()
         }
 
-        function test_fast_track_empty_draft_head_and_approval_guard() {
+        function test_fast_track_empty_draft_sends_queue_head() {
             const ed = comp.inputArea.editor
-            comp.busy = true
+            const conv = queuedConversation()
+            verify(conv.busy, "回放中 busy 在场")
+            compare(conv.inbox.count, 4, "收件箱 4 行在场")
+            comp.conversation = conv
             comp.inputArea.clear()
-            comp.queueHeadId = "q1"
-            comp.approvalPending = false
             ed.forceActiveFocus()
             sendNowSpy.clear()
             keyClick(Qt.Key_Return)
             compare(sendNowSpy.count, 1, "空草稿 Enter → fast-track 立即发送队首")
-            compare(sendNowSpy.signalArguments[0][0], "q1")
-
-            comp.approvalPending = true
-            sendNowSpy.clear()
-            keyClick(Qt.Key_Return)
-            compare(sendNowSpy.count, 0, "待决审批时不 fast-track")
+            compare(sendNowSpy.signalArguments[0][0], "12", "队首 = inbox 首行 submissionId")
+            compare(composeSpy.count, 0, "fast-track 不走 compose")
         }
     }
 
     TestCase {
         name: "ComposingGuards"
         when: windowShown
+
+        function cleanup() {
+            comp.inputArea.clear()
+            comp.suggestWidget.close()
+        }
 
         function test_composing_single_source() {
             const ed = comp.inputArea.editor

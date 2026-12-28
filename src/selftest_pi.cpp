@@ -1019,10 +1019,10 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest) {
                 });
             };
             // 每处至少要有一个实例；页签条那处每个页签组各有一份，都要有。
-            // 逐 kind 覆盖：Pi harness / thinking / QuickIdea 一样三处缺一不可
+            // 逐 kind 覆盖：Pi harness / Piano / QuickIdea 一样三处缺一不可
             bool missing = false;
             for (const QString &label :
-                 {dialog, QStringLiteral("Thinking"), QStringLiteral("QuickIdea")}) {
+                 {dialog, QStringLiteral("Piano"), QStringLiteral("QuickIdea")}) {
                 for (const char *suffix : {".sidebar", ".tabGroup"}) {
                     const QList<QObject *> found = menusNamed(QLatin1String(suffix));
                     if (found.isEmpty()) {
@@ -1042,12 +1042,11 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest) {
             const bool emptyStateHasDialog =
                 emptyState.size() == 1 && emptyState.first()->property("label").toString() ==
                                               QStringLiteral("新建 Pi harness");
-            const QList<QObject *> emptyStateThinking =
-                window->findChildren<QObject *>(QLatin1String("newSheetMenu.emptyState.thinking"));
-            const bool emptyStateHasThinking =
-                emptyStateThinking.size() == 1 &&
-                emptyStateThinking.first()->property("label").toString() ==
-                    QStringLiteral("新建 Thinking");
+            const QList<QObject *> emptyStatePiano =
+                window->findChildren<QObject *>(QLatin1String("newSheetMenu.emptyState.piano"));
+            const bool emptyStateHasPiano = emptyStatePiano.size() == 1 &&
+                                            emptyStatePiano.first()->property("label").toString() ==
+                                                QStringLiteral("新建 Piano");
             const QList<QObject *> emptyStateQuickIdea =
                 window->findChildren<QObject *>(QLatin1String("newSheetMenu.emptyState.quickidea"));
             const bool emptyStateHasQuickIdea =
@@ -1056,8 +1055,8 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest) {
                     QStringLiteral("打开 QuickIdea");
             check(!missing && emptyStateHasDialog,
                   "入口：侧栏「+」、页签条「+」、空容器页都能新建「Pi harness」");
-            check(!missing && emptyStateHasThinking,
-                  "入口：侧栏「+」、页签条「+」、空容器页都能新建 Thinking");
+            check(!missing && emptyStateHasPiano,
+                  "入口：侧栏「+」、页签条「+」、空容器页都能新建 Piano");
             check(!missing && emptyStateHasQuickIdea,
                   "入口：侧栏「+」、页签条「+」、空容器页都能打开 QuickIdea");
         }

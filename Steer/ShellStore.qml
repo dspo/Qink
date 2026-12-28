@@ -223,10 +223,6 @@ QtObject {
     }
 
     Component.onCompleted: {
-        // 总装互换（接线篇 §11）：app 里 ThinkingPort 委派 C++ ThinkingLink（同一
-        // 冻结契约）。bench（script/ThinkingBench.qml）不实例化本 store，mock
-        // 时间线保留；自检经 Main 装载本 store，同样走 real 委派。
-        ThinkingPort.mockMode = false
         updateCounts()
     }
 

@@ -199,10 +199,34 @@ def changed_files(mode: str, base: str) -> list[str]:
     return sorted(names)
 
 
+_rename_maps: dict[tuple[str, str], dict[str, str]] = {}
+
+
+def rename_source(mode: str, base: str, rel: str) -> str | None:
+    """重命名来源路径：git mv 的文件在基线以旧路径存在，旧内容须从旧路径取，
+    否则整文件既有内容会被当成「新增」（property var / 长函数全部误报）。
+    rename 检测须看整棵 diff（pathspec 限新路径时旧路径不在 diff 里，检测不到），
+    按 (mode, base) 取一次全量 name-status 建映射缓存。"""
+    key = (mode, base)
+    if key not in _rename_maps:
+        scope = ["--cached"] if mode == "staged" else [base]
+        mapping: dict[str, str] = {}
+        for line in run_git("diff", "--name-status", "-M", *scope).splitlines():
+            parts = line.split("\t")
+            if len(parts) == 3 and parts[0].startswith("R"):
+                mapping[parts[2]] = parts[1]
+        _rename_maps[key] = mapping
+    return _rename_maps[key].get(rel)
+
+
 def old_content(mode: str, base: str, rel: str) -> str:
-    if mode == "staged":
-        return git_show("HEAD", rel)
-    return git_show(base, rel)
+    rev = "HEAD" if mode == "staged" else base
+    content = git_show(rev, rel)
+    if content == "":
+        source = rename_source(mode, base, rel)
+        if source is not None:
+            content = git_show(rev, source)
+    return content
 
 
 def new_content(mode: str, rel: str) -> str | None:

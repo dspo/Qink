@@ -507,8 +507,6 @@ inline void dragTo(QQuickItem *canvas, QQuickItem *selfTest, int fromIdx, const 
 int runPlaceholder(QQuickItem *selfTest);
 int runRestore(QQuickWindow *window, QQuickItem *selfTest);
 int runTerminate(QQuickItem *selfTest);
-int runThinkingSheet(QQuickWindow *window, QQuickItem *selfTest);
-int runThinkingApproval(QQuickWindow *window, QQuickItem *selfTest);
 int runCodespace(QQuickWindow *window, QQuickItem *selfTest);
 int runTerminalSheet(QQuickWindow *window, QQuickItem *selfTest);
 int runSubsession(QQuickWindow *window, QQuickItem *selfTest);

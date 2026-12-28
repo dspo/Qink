@@ -1,6 +1,6 @@
 # Composer 输入区编辑器架构（QuickMirror EditorView）
 
-> 本文是 `Steer/thinking/editor/EditorInput.qml` 与 `libs/quickmirror/` 集成面的
+> 本文是 `Steer/piano/editor/EditorInput.qml` 与 `libs/quickmirror/` 集成面的
 > 架构说明，与 [terminal-architecture.md](terminal-architecture.md) 同风格。
 
 ## 1. 一句话
@@ -17,7 +17,7 @@ Scintilla、隐藏 QWidget 宿主或光栅代理。
 | 编辑引擎 | QuickMirror `EditorView`（in-tree `libs/quickmirror/`，Apache-2.0） | ✅ | 不可变状态/事务/历史 + DisplayMap 软换行 + IME + 选区剪贴板 + undo/redo + QAccessible 读屏 + 只追加场景图 `QSGTextNode` 渲染；C++23/Qt 6.12 与本体同代；本仓自研（原隔离 spike 搬回），LICENSE/NOTICE 随源码保留 |
 | 语法层 | QuickMirror `Syntax`（tree-sitter + cpp grammar） | 复用既有 | 直接链接 Root CMakeLists 既有 `tree-sitter` v0.27.2 / `ts_grammar_cpp` v0.23.4，不新增网络/依赖；Composer 输入区关闭语法高亮与自动闭合（`syntaxHighlightingEnabled: false` / `autoCloseEnabled: false`） |
 | QML 承载 | `EditorView`（QQuickItem）+ `QSGTextNode` | ✅ | 原生 Qt Quick 场景图，GUI 线程渲染；无隐藏 QWidget、无 `QApplication` 依赖、无跨线程 raster 交接/DPR 自校准 |
-| QML 包装 | `Steer/thinking/editor/EditorInput.qml` | ✅ | placeholder/单一 margins、主题令牌（`applyThemeColors`）、21px 行框反解、键道分派（suggest / Enter 发送 / IME 守卫）、FocusScope 焦点转发与宿主旧 TextArea 契约兼容 |
+| QML 包装 | `Steer/piano/editor/EditorInput.qml` | ✅ | placeholder/单一 margins、主题令牌（`applyThemeColors`）、21px 行框反解、键道分派（suggest / Enter 发送 / IME 守卫）、FocusScope 焦点转发与宿主旧 TextArea 契约兼容 |
 | QML TextEdit / TextArea | ❌ | 行高、软换行视觉行数、undo 粒度、IME 组合态、可访问性均由底座承担（与旧架构同判） | |
 
 ## 3. 分层与仓库布局
@@ -41,7 +41,7 @@ libs/quickmirror/                     本仓自研编辑器底座（原隔离 sp
   src/core/                           Text / ChangeSet / Selection / EditorState / Transaction / Extension / history
   src/syntax/                         tree-sitter 增量语法层（复用根 FetchContent 目标）
   src/view/                           DisplayMap + EditorView（+ SharedEditorState / SyntaxTheme / QAccessible）
-Steer/thinking/editor/EditorInput.qml  QML 包装面（FocusScope，键道分派）
+Steer/piano/editor/EditorInput.qml  QML 包装面（FocusScope，键道分派）
 ```
 
 `EditorView` 的 QML 集成面（见 `libs/quickmirror/README.md`）：可设 `keyHandler`

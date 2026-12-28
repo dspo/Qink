@@ -6,7 +6,7 @@
 
 # C++ & QML 工程规约（Strict C++23 Subset）
 
-> 适用范围：本仓 One 级 C++ 目标（`src/backend/`、`src/thinking/`、根级测试/台架目标）与 `Steer/`、`script/` 下的 QML 源。`third_party/`、FetchContent/vcpkg 依赖等外来源码不受本规约约束（通过 CMake SYSTEM include 隔离警告）。
+> 适用范围：本仓 One 级 C++ 目标（`src/backend/`、根级测试/台架目标）与 `Steer/`、`script/` 下的 QML 源。`third_party/`、FetchContent/vcpkg 依赖等外来源码不受本规约约束（通过 CMake SYSTEM include 隔离警告）。
 >
 > `libs/quickmirror/` 是本仓自研的编辑器底座（原隔离 spike，完成后搬回本仓），**不是外部拷贝库**；其 Core 层移植自 CodeMirror 6 的部分按 MIT 要求在 `src/core/NOTICE` 保留出处。它是本仓代码，原则上受本规约约束，但现有代码风格（大括号换行、`const T&` 紧贴）与本仓 `.clang-format` 不同，在一次性格式化基线落地前，clang-format / clang-tidy 暂对其豁免（见 `script/lint-cpp.sh` 与 `.clang-tidy` 的 `ExcludeHeaderFilterRegex`）；修改该目录时沿用其现有风格，不混入功能 MR 做全量重排。Web 子应用（`pi-app/`、`framework/`、`subapps/` 等 TypeScript/JS 工程）按各自工程规范执行，不适用第 3.4 条 QML 约束。
 
@@ -18,7 +18,7 @@
 
 ### 1.1 CMake 编译配置
 
-仓库根 `CMakeLists.txt` 与 `src/thinking/CMakeLists.txt` 统一：
+仓库根 `CMakeLists.txt` 统一：
 
 - 标准：**C++23**，`CMAKE_CXX_STANDARD 23`、`CMAKE_CXX_STANDARD_REQUIRED ON`、`CMAKE_CXX_EXTENSIONS OFF`。
 - 导出 `CMAKE_EXPORT_COMPILE_COMMANDS ON`，供 `clang-tidy` 与编辑器使用。
@@ -41,7 +41,7 @@
 - `SortIncludes: CaseSensitive`
 - `Standard: Latest`：当前 clang-format（21/22）不接受 `Standard: c++23` 枚举，用 `Latest` 代表最新 C++ 标准；升级工具后若支持 `c++23` 再改回。
 
-只对本次改动行执行格式化；全仓一次性格式化必须单独提交，不混入功能 MR。当前已完成一次性格式化基线（`src/`、`Steer/thinking/`、`script/`、`tests/` 共 248 个 C++/ObjC++ 文件，独立 style 提交），后续 MR 不得重排无关文件。
+只对本次改动行执行格式化；全仓一次性格式化必须单独提交，不混入功能 MR。当前已完成一次性格式化基线（`src/`、`Steer/piano/`、`script/`、`tests/` 共 248 个 C++/ObjC++ 文件，独立 style 提交），后续 MR 不得重排无关文件。
 
 ### 1.3 `.clang-tidy`
 
@@ -49,10 +49,10 @@
 
 相对原始规约的配置修正（属于工具正确性修正与有依据的冲突排除，不改变规则意图）：
 
-- `HeaderFilterRegex` 改为匹配项目仓内绝对路径：`.*/(src/(backend|thinking/src|thinking/tools)|Steer/thinking|tests/support)/.*`
+- `HeaderFilterRegex` 改为匹配项目仓内绝对路径：`.*/(src/backend|Steer/piano|tests/support)/.*`
 - 增加 `ExcludeHeaderFilterRegex: .*/(build|third_party|libs/quickmirror|node_modules|_deps|vcpkg_installed)/.*`
 - 常量命名：clang-tidy 的枚举值不接受 `kCamelCase`，用组合配置实现同一语义：`ConstantCase: CamelCase` + `ConstantPrefix: k`。
-- 命名规则目标状态为类/结构体 `CamelCase`、函数/变量 `camelBack`、成员 `m_` 前缀、常量 `kCamelCase`；`src/thinking/src/harness` 的存量命名迁移单独作为机械提交，迁移前不以命名诊断作为门禁（对应 `-readability-identifier-naming`，目标配置保留在 `CheckOptions`）。
+- 命名规则目标状态为类/结构体 `CamelCase`、函数/变量 `camelBack`、成员 `m_` 前缀、常量 `kCamelCase`（对应 `-readability-identifier-naming`，目标配置保留在 `CheckOptions`）。
 - 排除项均逐条写在 `.clang-tidy`，理由归组如下：
   - 纯风格/噪声高且与既有风格冲突：`readability-braces-around-statements` / `google-readability-braces-around-statements`（单语句无括号既有风格）、`readability-implicit-bool-conversion`、`readability-uppercase-literal-suffix`、`readability-math-missing-parentheses`、`readability-named-parameter`、`readability-use-concise-preprocessor-directives`、`readability-isolate-declaration`、`readability-convert-member-functions-to-static`、`readability-avoid-nested-conditional-operator`、`modernize-use-nodiscard`、`modernize-use-designated-initializers`、`modernize-use-auto`、`modernize-use-ranges`、`modernize-return-braced-init-list`、`modernize-raw-string-literal`。
   - Qt/QML/ObjC++/低层 C 与 FFI 结构性冲突：`cppcoreguidelines-pro-bounds-*`、`cppcoreguidelines-avoid-c-arrays` / `modernize-avoid-c-arrays`、`cppcoreguidelines-pro-type-vararg`（`qDebug`/Qt C API）、`cppcoreguidelines-pro-type-union-access`、`cppcoreguidelines-special-member-functions`、`cppcoreguidelines-pro-type-static-cast-downcast`（QSGNode/QSGMaterial/QSGMaterialShader 非 QObject 场景图热路径，契约保证派生类型；规约禁止业务层 `dynamic_cast`，按 Qt 场景图惯例 `static_cast`）、`cppcoreguidelines-non-private-member-variables-in-classes`、`cppcoreguidelines-avoid-non-const-global-variables`、`cppcoreguidelines-avoid-do-while`、`performance-enum-size`、`google-default-arguments`（Qt API 默认参数）、`readability-redundant-access-specifiers`（Qt MOC 的 `public slots:` / `private Q_SLOTS:` 虽与当前访问级相同，但宏语义决定元对象槽注册，不能删）、`google-runtime-int`、`performance-unnecessary-value-param`、`bugprone-exception-escape`（Qt 回调/析构契约；异常隔离见 BND-SYS）、`modernize-deprecated-headers`（C/FFI 头文件必需）、`performance-no-int-to-ptr`（BND-FFI 整数 opaque 令牌编解码所需的 `reinterpret_cast`）。
@@ -120,23 +120,23 @@
 
 | 边界 ID | 隔离位置 | 允许项 | 对外形态 |
 | --- | --- | --- | --- |
-| BND-SYS | `src/thinking/src/harness/boundary/` 与 `src/backend/boundary/system.h`（QuickIdea 应用侧） | `try/catch` 包裹标准库/第三方可能抛异常构造（`std::thread`、`std::jthread`、`std::future::get`、simdjson 等）；`std::system_error` / `std::future_error` 转换 | 返回 `std::expected<T, E>` 或 `bool` + 错误枚举；头文件不暴露异常细节 |
+| BND-SYS | `src/backend/boundary/system.h` | `try/catch` 包裹标准库/第三方可能抛异常构造（`std::thread`、`std::jthread`、`std::future::get`、simdjson 等）；`std::system_error` / `std::future_error` 转换 | 返回 `std::expected<T, E>` 或 `bool` + 错误枚举；头文件不暴露异常细节 |
 | BND-FFI | 与 C/QuickJS/OS ABI 直接交接的适配器文件（如 QuickJS opaque/finalizer 封装、`reinterpret_cast` 到 C 缓冲/ghostty-vt 适配） | `reinterpret_cast`、与 FFI 生命周期绑定的裸 `new`/`delete`、`JS_SetOpaque`/finalizer 释放 | 对上层只暴露 RAII 句柄/回调/`std::expected`；文件或函数标注 `BND-FFI` 注释 |
 | BND-QT-OVERRIDE | `src/backend/terminal/TerminalRenderer.cpp` 等实现 Qt 虚函数的适配类 | 非 const 引用参数（必须带 `override` 且签名由 Qt 决定） | 仅 override 签名本身；内部 helper 不用 `T&` 输出参数 |
 | BND-LOG | Qt 日志适配处 | `std::print` 不在 Qt 应用代码直接使用；工具链支持 `<print>` 的纯 C++ CLI 目标可用 | Qt 层用 `qCDebug`/`qCWarning`；纯 C++ 层用 `std::format` |
 | BND-QT-OWNERSHIP | `src/backend/boundary/qt_ownership.h`（`createQt<T>(args...)`） | Qt/QML 以裸所有权指针交接的创建面：QObject 父子节点、QML 单例 `create` 返回、QAccessible 工厂、QSG 场景图节点/材质/着色器/几何、QMimeData 剪贴板交接 | 业务代码只调用 `createQt<T>`；非 Qt 所有权成员一律 `std::unique_ptr` / `std::make_unique`（如 `SystemNotifier::Impl`、`SidecarProcess::m_runtime`、`TerminalFrameNode` 材质） |
 
-BND-SYS 的落地载体是 `src/thinking/src/harness/boundary/system.{h,cpp}` 与 `src/backend/boundary/system.h`：`invokeCatching` 把异常转换为 `std::expected`（两处独立静态库各自收口同一模板），`invokeNoThrow` 用于 C/JS/Qt 回调边界，`startThread` 包装 `std::thread`/`jthread` 创建失败。
+BND-SYS 的落地载体是 `src/backend/boundary/system.h`：`invokeCatching` 把异常转换为 `std::expected`，`invokeNoThrow` 用于 C/Qt 回调边界，`startThread` 包装 `std::thread`/`jthread` 创建失败。
 
-BND-FFI 当前落地载体：`src/thinking/src/harness/boundary/qjs.h`（QuickJS opaque / runtime opaque / context opaque 仅经此访问，unique_ptr/shared_ptr 所有权在边界内移交与回收）与 `src/thinking/src/harness/boundary/uv.h`（libuv handle userdata 的 unique_ptr 移交/回收、JS 整数句柄编解码与 `uv_handle_t` 转换）。pthread trampoline 等 C ABI 所有权路径同样用 `unique_ptr::release()` 配对档案回收，不在业务函数散落裸 `new/delete`。
+BND-FFI 当前落地载体：`src/backend/boundary/ffi.h`（与 C ABI/OS/Qt 交接的字节、指针与句柄转换仅经此文件）。C ABI 所有权路径用 `unique_ptr::release()` 配对档案回收，不在业务函数散落裸 `new/delete`。
 
 BND-QT-OVERRIDE 当前仅收口 `src/backend/terminal/TerminalRenderer.cpp` 中 3 处 `QSGMaterialShader` 虚函数 override（均以 `// BND-QT-OVERRIDE` 注释标记）；其余生产代码已无 `T&` 参数，输出参数统一改为指针/`std::expected`/返回值，boundary 的 `startThread` 也改为返回 `std::expected<std::thread, SystemError>`。
 
-BND-QT-OWNERSHIP 收口 Qt/QML 裸所有权交接口（`src/backend/boundary/qt_ownership.h` 的 `createQt<T>`），非 Qt 所有权一律 `std::unique_ptr` / `std::make_unique`；`harness/boundary/ffi.h` 的 `createCallbackState`/`destroyCallbackState` 收口 Promise/回调生命周期状态（如 `PendingPromise`）。`script/check-cpp-boundaries.py` 已禁止边界/测试之外的裸 `new`/`delete`。
+BND-QT-OWNERSHIP 收口 Qt/QML 裸所有权交接口（`src/backend/boundary/qt_ownership.h` 的 `createQt<T>`），非 Qt 所有权一律 `std::unique_ptr` / `std::make_unique`。`script/check-cpp-boundaries.py` 已禁止边界/测试之外的裸 `new`/`delete`。
 
-后端与 Qt / ghostty-vt / QuickMirror / OS ABI 的跨界转换收口在 `src/backend/boundary/ffi.h`（字节/字符视图、布局兼容转换、C 回调/符号函数指针、Qt/JS 句柄与指针值），harness 侧 C 字节/指针令牌转换收口在 `src/thinking/src/harness/boundary/ffi.h`；业务文件不得再出现 `reinterpret_cast`。
+后端与 Qt / ghostty-vt / QuickMirror / OS ABI 的跨界转换收口在 `src/backend/boundary/ffi.h`（字节/字符视图、布局兼容转换、C 回调/符号函数指针、Qt/JS 句柄与指针值）；业务文件不得再出现 `reinterpret_cast`。
 
-`script/check-cpp-boundaries.py` 会扫描 `src/`、`framework/`、`script/` 与 `Steer/` 下业务 C++ 代码，阻止 `try/catch/throw`、直接 `JS_*Opaque` 访问、裸 `new/delete` 与 `reinterpret_cast` 在边界/测试之外重新出现（由 `make lint`、pre-commit 钩子与 CI 执行）。Steer 侧 C++ QML 单例（`Steer/thinking/**`）同样纳入 `.clang-tidy` 的 `HeaderFilterRegex` 与边界扫描。
+`script/check-cpp-boundaries.py` 会扫描 `src/`、`framework/`、`script/` 与 `Steer/` 下业务 C++ 代码，阻止 `try/catch/throw`、裸 `new/delete` 与 `reinterpret_cast` 在边界/测试之外重新出现（由 `make lint`、pre-commit 钩子与 CI 执行）。Steer 侧 C++ QML 单例（`Steer/piano/**`）同样纳入 `.clang-tidy` 的 `HeaderFilterRegex` 与边界扫描。
 
 ---
 
@@ -197,7 +197,7 @@ qt-qml-review skill 的 **advisory Python linter**（qt_qml_lint.py）余量族�
 
 ## BND-1 `property var`（83 处）
 
-豁免理由： thinking 行模型/契约面以 **JSON 快照与函数注入** 为跨 QML↔C++↔JS
+豁免理由： Piano 行模型/契约面以 **JSON 快照与函数注入** 为跨 QML↔C++↔JS
 边界载体（`rowSnapshot`、`items`、`quotes`、`keyHandler`、`opLink`、`railItems` 等），
 qmlsc 强类型化会破坏 `QVariantList/QVariantMap` 投影与测试注入缝；逐处改 typed
 property 需为每个 JSON 形状建 Q_GADGET，收益不抵契约 churn。生产面 var 均限于

@@ -1,0 +1,655 @@
+// piano_conversation_test：PianoConversation 频道控制器语义锁定（契约 §5–§6）。
+// 假传输记录出站帧，入站应答/事件直接 handleFrame（进程内、无事件循环依赖）。
+// 覆盖：attach 两种形态（按 conversationId / 按 key+cwd，NotFound 错误面）、
+// 五份真实录制（piano-harness/mock）回放的派生状态（busy/streaming/usage/
+// 工具槽/收箱重排与改模式/运行失败）、全部命令的出站 JSON 形状（含
+// interruptAndSend 的 abort→submit 顺序、queueMove 编辑形状、entries 翻页
+// 查询）、ok:false → commandFailed、settled 事件转发、根替换重置翻页位。
+// 录制素材经 __FILE__ 相对定位（可给 PIANO_MOCK_DIR 覆盖）。纯控制台。
+#include <QCoreApplication>
+#include <QFile>
+#include <QFileInfo>
+#include <QUrl>
+#include <QVariantList>
+#include <QVariantMap>
+#include <cstdio>
+
+#include "PianoConversation.h"
+#include "PianoWire.h"
+
+namespace {
+
+int s_failures = 0;
+
+void check(bool ok, const char *name) {
+    std::printf("%s %s\n", ok ? "PASS" : "FAIL", name);
+    if (!ok) ++s_failures;
+}
+
+// 录制素材目录：源码相对定位，环境变量可覆盖。
+QString mockPath(const QString &name) {
+    const QString overrideDir = qEnvironmentVariable("PIANO_MOCK_DIR");
+    if (!overrideDir.isEmpty()) return overrideDir + QLatin1Char('/') + name;
+    return QFileInfo(QStringLiteral(__FILE__)).absolutePath() +
+           QStringLiteral("/../../../piano-harness/mock/") + name;
+}
+
+// 出站帧记录器；应答由测试构造后直接 handleFrame。
+struct FrameSink : public steer::piano::PianoChannelTransport {
+    QVariantList frames;
+    void sendChannelRequest(const QByteArray &payload) override {
+        const auto parsed = steer::piano::parseJsonPayload(payload);
+        frames.append(parsed.has_value() ? *parsed : QVariant());
+    }
+};
+
+QVariantMap lastFrame(const FrameSink &sink) { return sink.frames.last().toMap(); }
+
+// 应答构造：op + id 原样带回（契约 §3）。
+void deliverOk(steer::piano::PianoConversation &conversation, const QVariantMap &request,
+               const QVariantMap &result) {
+    QVariantMap reply;
+    reply.insert(QStringLiteral("op"), request.value(QStringLiteral("op")));
+    reply.insert(QStringLiteral("id"), request.value(QStringLiteral("id")));
+    reply.insert(QStringLiteral("ok"), true);
+    for (auto it = result.begin(); it != result.end(); ++it) reply.insert(it.key(), it.value());
+    conversation.handleFrame(reply);
+}
+
+void deliverError(steer::piano::PianoConversation &conversation, const QVariantMap &request,
+                  const QString &name, const QString &message) {
+    conversation.handleFrame(QVariantMap{
+        {QStringLiteral("op"), request.value(QStringLiteral("op"))},
+        {QStringLiteral("id"), request.value(QStringLiteral("id"))},
+        {QStringLiteral("ok"), false},
+        {QStringLiteral("error"),
+         QVariantMap{{QStringLiteral("name"), name}, {QStringLiteral("message"), message}}}});
+}
+
+struct SettledSpy {
+    int count = 0;
+    QString submissionId;
+    QString status;
+    QString reason;
+    void connect(steer::piano::PianoConversation &conversation) {
+        QObject::connect(&conversation, &steer::piano::PianoConversation::settled, &conversation,
+                         [this](const QString &id, const QString &st, const QString &rs) {
+                             ++count;
+                             submissionId = id;
+                             status = st;
+                             reason = rs;
+                         });
+    }
+};
+
+struct FailedSpy {
+    int count = 0;
+    QString op;
+    QString errorName;
+    QString message;
+    void connect(steer::piano::PianoConversation &conversation) {
+        QObject::connect(&conversation, &steer::piano::PianoConversation::commandFailed,
+                         &conversation,
+                         [this](const QString &o, const QString &n, const QString &m) {
+                             ++count;
+                             op = o;
+                             errorName = n;
+                             message = m;
+                         });
+    }
+};
+
+struct FinishedSpy {
+    int count = 0;
+    QString lastOp;
+    void connect(steer::piano::PianoConversation &conversation) {
+        QObject::connect(&conversation, &steer::piano::PianoConversation::commandFinished,
+                         &conversation, [this](const QString &op) {
+                             ++count;
+                             lastOp = op;
+                         });
+    }
+};
+
+QVariantMap userEntry(double id, const QString &text) {
+    return QVariantMap{{QStringLiteral("id"), id},
+                       {QStringLiteral("kind"), QStringLiteral("pi.user")},
+                       {QStringLiteral("model"),
+                        QVariantList{QVariantMap{{QStringLiteral("role"), QStringLiteral("user")},
+                                                 {QStringLiteral("content"), text}}}}};
+}
+
+QString inboxCell(steer::piano::PianoConversation &conversation, int row,
+                  steer::piano::PianoInboxModel::Role role) {
+    return conversation.inbox()->index(row, 0).data(static_cast<int>(role)).toString();
+}
+
+// 录制 JSON 原样读出（不经控制器，供应答拼装）。
+QVariantMap readRecording(const QString &path) {
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) return {};
+    const auto parsed = steer::piano::parseJsonPayload(file.readAll());
+    return parsed.has_value() ? parsed->toMap() : QVariantMap();
+}
+
+}  // namespace
+
+int main(int argc, char **argv) {
+    QCoreApplication app(argc, argv);
+    Q_UNUSED(app)
+
+    // ── attach（按 conversationId）：请求形状 + chat 录制的 attach 应答 ──
+    {
+        steer::piano::PianoConversation conversation;
+        FrameSink sink;
+        conversation.setTransport(&sink);
+        SettledSpy settledSpy;
+        settledSpy.connect(conversation);
+        FinishedSpy finishedSpy;
+        finishedSpy.connect(conversation);
+        check(!conversation.attached() && !conversation.busy(), "attach: 构造即待附着");
+        check(conversation.entries() != nullptr && conversation.toolCalls() != nullptr &&
+                  conversation.inbox() != nullptr,
+              "attach: 三模型已暴露");
+
+        conversation.setConversationId(QStringLiteral("2"));
+        conversation.attach();
+        check(sink.frames.size() == 1, "attach: 恰一帧出站");
+        const QVariantMap frame = lastFrame(sink);
+        check(frame.value(QStringLiteral("op")).toString() == QLatin1String("attach") &&
+                  frame.value(QStringLiteral("id")).toInt() == 1 &&
+                  frame.value(QStringLiteral("conversationId")).toDouble() == 2.0,
+              "attach: 请求形状 op/id/conversationId");
+
+        const QVariantMap recording = readRecording(mockPath(QStringLiteral("chat.json")));
+        check(!recording.isEmpty(), "attach: chat 录制可读");
+        // 标题不在视图里（ConversationRecord 无 title）：来自 attach 应答的 summary
+        //（录制在首条输入前附着，摘要标题为空——这里给个非空值验证管线）
+        QVariantMap attachBlock = recording.value(QStringLiteral("attach")).toMap();
+        // 录制的应答自带 op/id/ok（录制端请求号与本测试不同）：只取结果字段
+        for (const char *key : {"op", "id", "ok"}) attachBlock.remove(QLatin1String(key));
+        QVariantMap summary = attachBlock.value(QStringLiteral("summary")).toMap();
+        summary.insert(QStringLiteral("title"), QStringLiteral("录制标题"));
+        attachBlock.insert(QStringLiteral("summary"), summary);
+        deliverOk(conversation, frame, attachBlock);
+        check(conversation.attached() && conversation.conversationId() == QLatin1String("2"),
+              "attach: 应答后 attached 且 id 回填");
+        check(finishedSpy.count == 1 && finishedSpy.lastOp == QLatin1String("attach"),
+              "attach: commandFinished 发出");
+        check(conversation.title() == QStringLiteral("录制标题"), "attach: title 取自应答 summary");
+        check(!conversation.busy() && conversation.entries()->count() == 0,
+              "attach: chat 录制的首视图空闲且无条目");
+        check(conversation.modelProvider() == QLatin1String("faux") &&
+                  conversation.modelId() == QLatin1String("faux-1") &&
+                  conversation.thinkingLevel() == QLatin1String("off") &&
+                  conversation.maxTurns() == 0,
+              "attach: pi.agent 派生属性就位（thinkingLevel 缺省 off）");
+        check(!conversation.cwd().isEmpty(), "attach: cwd 来自 pi.agent");
+
+        conversation.handleFrame(
+            recording.value(QStringLiteral("events")).toList().first().toMap());
+        check(conversation.busy() && conversation.entries()->count() == 1,
+              "attach: run 在场即 busy，条目入窗");
+    }
+
+    // ── attach（按 key + cwd）：形状、NotFound 错误面、成功后 key 回存 ──
+    {
+        steer::piano::PianoConversation conversation;
+        FrameSink sink;
+        conversation.setTransport(&sink);
+        FailedSpy failedSpy;
+        failedSpy.connect(conversation);
+        conversation.setKey(QStringLiteral("piano:ctr-1"));
+        conversation.setCwd(QStringLiteral("/tmp/piano-ws"));
+        conversation.attach();
+        const QVariantMap frame = lastFrame(sink);
+        check(frame.value(QStringLiteral("key")).toString() == QLatin1String("piano:ctr-1") &&
+                  frame.value(QStringLiteral("cwd")).toString() == QLatin1String("/tmp/piano-ws") &&
+                  !frame.contains(QStringLiteral("conversationId")),
+              "attach(key): 请求携带 key 与 cwd");
+        // key + conversationId：绑定宿主键到既有会话（fork 进新 sheet）
+        {
+            steer::piano::PianoConversation bind;
+            FrameSink bindSink;
+            bind.setTransport(&bindSink);
+            bind.setKey(QStringLiteral("piano:ctr-2"));
+            bind.setConversationId(QStringLiteral("77"));
+            bind.attach();
+            const QVariantMap bindFrame = lastFrame(bindSink);
+            check(
+                bindFrame.value(QStringLiteral("key")).toString() == QLatin1String("piano:ctr-2") &&
+                    bindFrame.value(QStringLiteral("conversationId")).toDouble() == 77.0 &&
+                    !bindFrame.contains(QStringLiteral("cwd")),
+                "attach(key+id): 请求同时携带 key 与 conversationId");
+        }
+        deliverError(conversation, frame, QStringLiteral("NotFound"),
+                     QStringLiteral("无该 key 的会话且未带 cwd"));
+        check(!conversation.attached() && failedSpy.count == 1 &&
+                  failedSpy.op == QLatin1String("attach") &&
+                  failedSpy.errorName == QLatin1String("NotFound"),
+              "attach(key): NotFound → attached 保持 false 且 commandFailed");
+        conversation.attach();
+        const QVariantMap retry = lastFrame(sink);
+        deliverOk(conversation, retry,
+                  QVariantMap{{QStringLiteral("conversation"),
+                               QVariantMap{{QStringLiteral("id"), 3},
+                                           {QStringLiteral("key"), QStringLiteral("piano:ctr-1")}}},
+                              {QStringLiteral("view"),
+                               QVariantMap{{QStringLiteral("conversation"),
+                                            QVariantMap{{QStringLiteral("id"), 3}}},
+                                           {QStringLiteral("entries"), QVariantList{}},
+                                           {QStringLiteral("docs"), QVariantMap{}}}}});
+        check(conversation.attached() && conversation.key() == QLatin1String("piano:ctr-1") &&
+                  conversation.conversationId() == QLatin1String("3"),
+              "attach(key): 成功后 attached，conversation.key 落回属性");
+    }
+
+    // ── chat 录制回放：流式、忙闲、usage、settled 转发 ──────────────────
+    {
+        steer::piano::PianoConversation conversation;
+        FrameSink sink;
+        conversation.setTransport(&sink);
+        SettledSpy settledSpy;
+        settledSpy.connect(conversation);
+        check(
+            conversation.loadRecording(QUrl::fromLocalFile(mockPath(QStringLiteral("chat.json")))),
+            "replay(chat): 录制加载成功");
+        // 事件数对照素材文件（faux provider 分块随机 + 节流时序，重录会变分块数，
+        // 不硬编码；断言的是语义：收尾 3 条转录、busy/streaming 落 false）
+        const qsizetype eventCount = readRecording(mockPath(QStringLiteral("chat.json")))
+                                         .value(QStringLiteral("events"))
+                                         .toList()
+                                         .size();
+        check(conversation.attached() && conversation.replayRemaining() == eventCount,
+              "replay(chat): attach 视图就位，待回放数 = 素材事件数");
+        bool sawStreamingText = false;
+        bool sawStreamingReasoning = false;
+        bool sawAttempt = false;
+        while (conversation.replayRemaining() > 0) {
+            conversation.replayStep();
+            if (conversation.streaming() && !conversation.streamingText().isEmpty())
+                sawStreamingText = true;
+            if (!conversation.streamingReasoning().isEmpty()) sawStreamingReasoning = true;
+            if (conversation.generationAttempt() == 1) sawAttempt = true;
+        }
+        check(sawStreamingText, "replay(chat): streamingText 流出过");
+        check(sawStreamingReasoning, "replay(chat): streamingReasoning 流出过");
+        check(sawAttempt, "replay(chat): generationAttempt 出现过 1");
+        check(!conversation.busy() && !conversation.streaming(),
+              "replay(chat): 收尾忙碌与流式均落 false");
+        check(conversation.entries()->count() == 3, "replay(chat): 三条转录条目");
+        check(conversation.inputTokens() == 0 && conversation.outputTokens() == 38 &&
+                  conversation.cacheReadTokens() == 0 && conversation.cacheWriteTokens() == 1458 &&
+                  conversation.reasoningTokens() == 0 && conversation.costUsd() == 0.0,
+              "replay(chat): pi.usage.models 桶求和");
+        check(settledSpy.count == 1 && settledSpy.submissionId == QLatin1String("10") &&
+                  settledSpy.status == QLatin1String("done") && settledSpy.reason.isEmpty(),
+              "replay(chat): settled 事件原样转发");
+        check(conversation.runFailureReason().isEmpty(), "replay(chat): 无运行失败");
+    }
+
+    // ── tools 录制回放：工具槽 pending → done + 结果 ────────────────────
+    {
+        steer::piano::PianoConversation conversation;
+        conversation.loadRecording(QUrl::fromLocalFile(mockPath(QStringLiteral("tools.json"))));
+        conversation.replayAll();
+        auto *toolCalls = conversation.toolCalls();
+        check(toolCalls->count() == 1, "replay(tools): 一行工具调用");
+        const QModelIndex row = toolCalls->index(0, 0);
+        using Role = steer::piano::PianoToolCallModel::Role;
+        check(row.data(static_cast<int>(Role::CallIdRole)).toString() == QLatin1String("t1") &&
+                  row.data(static_cast<int>(Role::NameRole)).toString() == QLatin1String("bash"),
+              "replay(tools): callId/name 就位");
+        check(row.data(static_cast<int>(Role::StatusRole)).toString() == QLatin1String("done") &&
+                  row.data(static_cast<int>(Role::HasResultRole)).toBool() &&
+                  !row.data(static_cast<int>(Role::IsErrorRole)).toBool(),
+              "replay(tools): 状态到 done 且带结果");
+        check(row.data(static_cast<int>(Role::ResultTextRole)).toString() ==
+                  QLatin1String("hello-from-piano-mock\n"),
+              "replay(tools): 结果文本拼接");
+        check(row.data(static_cast<int>(Role::ResultEntryIdRole)).toString() == QLatin1String("15"),
+              "replay(tools): 结果条目回链");
+        check(!conversation.busy(), "replay(tools): 收尾空闲");
+    }
+
+    // ── queue 录制回放：收箱 move / setMode 的投影 ──────────────────────
+    {
+        steer::piano::PianoConversation conversation;
+        conversation.loadRecording(QUrl::fromLocalFile(mockPath(QStringLiteral("queue.json"))));
+        for (int i = 0; i < 6; ++i) conversation.replayStep();  // 事件 0..5
+        using Role = steer::piano::PianoInboxModel::Role;
+        check(conversation.inbox()->count() == 4, "replay(queue): 四条排队提交");
+        check(inboxCell(conversation, 0, Role::SubmissionIdRole) == QLatin1String("13") &&
+                  inboxCell(conversation, 1, Role::SubmissionIdRole) == QLatin1String("14") &&
+                  inboxCell(conversation, 2, Role::SubmissionIdRole) == QLatin1String("15") &&
+                  inboxCell(conversation, 3, Role::SubmissionIdRole) == QLatin1String("12"),
+              "replay(queue): 首条移到队尾的 move 投影");
+        check(inboxCell(conversation, 2, Role::ModeRole) == QLatin1String("steer") &&
+                  inboxCell(conversation, 1, Role::ModeRole) == QLatin1String("followUp"),
+              "replay(queue): setMode 投影");
+        conversation.replayAll();
+        check(conversation.inbox()->count() == 0, "replay(queue): 队列清空");
+    }
+
+    // ── failure 录制回放：runFailure 派生 ───────────────────────────────
+    {
+        steer::piano::PianoConversation conversation;
+        SettledSpy settledSpy;
+        settledSpy.connect(conversation);
+        conversation.loadRecording(QUrl::fromLocalFile(mockPath(QStringLiteral("failure.json"))));
+        conversation.replayAll();
+        check(conversation.runFailureReason() == QLatin1String("model_error") &&
+                  !conversation.runFailureDetail().isEmpty(),
+              "replay(failure): runFailureReason/Detail 派生");
+        check(!conversation.busy() && !conversation.streaming(),
+              "replay(failure): run/generation 已删，忙碌落 false");
+        check(conversation.outputTokens() == 1, "replay(failure): 失败前用量已入账");
+        check(settledSpy.count == 1 && settledSpy.status == QLatin1String("unanswered") &&
+                  settledSpy.reason == QLatin1String("model_error"),
+              "replay(failure): settled(unanswered, model_error) 转发");
+    }
+
+    // ── 命令出站 JSON 形状（每命令恰一帧）────────────────────────────────
+    {
+        steer::piano::PianoConversation conversation;
+        FrameSink sink;
+        conversation.setTransport(&sink);
+        FailedSpy failedSpy;
+        failedSpy.connect(conversation);
+        conversation.setConversationId(QStringLiteral("2"));
+        conversation.attach();
+        deliverOk(
+            conversation, lastFrame(sink),
+            QVariantMap{
+                {QStringLiteral("conversation"), QVariantMap{{QStringLiteral("id"), 2}}},
+                {QStringLiteral("view"), QVariantMap{{QStringLiteral("conversation"),
+                                                      QVariantMap{{QStringLiteral("id"), 2}}},
+                                                     {QStringLiteral("entries"), QVariantList{}},
+                                                     {QStringLiteral("docs"), QVariantMap{}}}}});
+        const qsizetype base = sink.frames.size();
+
+        conversation.send(
+            QStringLiteral("你好"),
+            QVariantList{QVariantMap{{QStringLiteral("path"), QStringLiteral("/tmp/a.png")},
+                                     {QStringLiteral("mimeType"), QStringLiteral("image/png")}}});
+        QVariantMap f = lastFrame(sink);
+        QVariantMap submission = f.value(QStringLiteral("submission")).toMap();
+        check(
+            f.value(QStringLiteral("op")).toString() == QLatin1String("submit") &&
+                submission.value(QStringLiteral("type")).toString() == QLatin1String("input") &&
+                submission.value(QStringLiteral("content")).toString() == QStringLiteral("你好") &&
+                !submission.contains(QStringLiteral("whenBusy")),
+            "send: submit(input) 默认 whenBusy 缺省");
+        check(sink.frames.size() == base + 1, "send: 恰一帧");
+        const QString requestId = submission.value(QStringLiteral("requestId")).toString();
+        check(requestId.length() == 36 && requestId.contains(QLatin1Char('-')) &&
+                  f.value(QStringLiteral("requestId")).toString() == requestId,
+              "send: requestId 每次新铸 UUID 且随帧携带");
+        check(submission.value(QStringLiteral("images")).toList().size() == 1 &&
+                  submission.value(QStringLiteral("images"))
+                          .toList()
+                          .first()
+                          .toMap()
+                          .value(QStringLiteral("path"))
+                          .toString() == QLatin1String("/tmp/a.png"),
+              "send: images 透传");
+
+        conversation.steer(QStringLiteral("引导"), {});
+        submission = lastFrame(sink).value(QStringLiteral("submission")).toMap();
+        check(submission.value(QStringLiteral("whenBusy")).toString() == QLatin1String("steer"),
+              "steer: whenBusy=steer");
+        conversation.followUp(QStringLiteral("续跑"), {});
+        submission = lastFrame(sink).value(QStringLiteral("submission")).toMap();
+        check(submission.value(QStringLiteral("whenBusy")).toString() == QLatin1String("followUp"),
+              "followUp: whenBusy=followUp");
+        conversation.continueRun();
+        submission = lastFrame(sink).value(QStringLiteral("submission")).toMap();
+        check(submission.value(QStringLiteral("type")).toString() == QLatin1String("continue"),
+              "continueRun: submit(type=continue)");
+
+        conversation.abort();
+        f = lastFrame(sink);
+        check(f.value(QStringLiteral("op")).toString() == QLatin1String("abort") &&
+                  f.size() == 2,  // op + id，无多余字段
+              "abort: 裸 abort 帧");
+
+        conversation.compact(QStringLiteral("压缩一下"));
+        check(lastFrame(sink).value(QStringLiteral("instructions")).toString() ==
+                  QStringLiteral("压缩一下"),
+              "compact: instructions 携带");
+        conversation.compact();
+        check(!lastFrame(sink).contains(QStringLiteral("instructions")),
+              "compact: 缺省无 instructions");
+        conversation.reset(QStringLiteral("hand-off"));
+        check(lastFrame(sink).value(QStringLiteral("handoff")).toString() ==
+                  QLatin1String("hand-off"),
+              "reset: handoff 携带");
+        int forkedCount = 0;
+        QString forkedId;
+        const QMetaObject::Connection forkConnection =
+            QObject::connect(&conversation, &steer::piano::PianoConversation::forked,
+                             [&forkedCount, &forkedId](const QString &id, const QString &title) {
+                                 forkedCount++;
+                                 forkedId = id;
+                                 Q_UNUSED(title)
+                             });
+        conversation.forkFrom(QStringLiteral("13"));
+        check(lastFrame(sink).value(QStringLiteral("at")).toDouble() == 13.0,
+              "forkFrom: at 为数值条目 id");
+        deliverOk(conversation, lastFrame(sink),
+                  QVariantMap{{QStringLiteral("conversation"),
+                               QVariantMap{{QStringLiteral("id"), 21},
+                                           {QStringLiteral("title"), QStringLiteral("分叉")}}}});
+        QObject::disconnect(forkConnection);
+        check(forkedCount == 1 && forkedId == QLatin1String("21"),
+              "forkFrom: 应答的 conversation.id 经 forked 回传");
+        conversation.setModel(QStringLiteral("faux"), QStringLiteral("faux-2"));
+        f = lastFrame(sink);
+        check(f.value(QStringLiteral("op")).toString() == QLatin1String("configure") &&
+                  f.value(QStringLiteral("change"))
+                          .toMap()
+                          .value(QStringLiteral("model"))
+                          .toMap()
+                          .value(QStringLiteral("provider"))
+                          .toString() == QLatin1String("faux") &&
+                  f.value(QStringLiteral("change"))
+                          .toMap()
+                          .value(QStringLiteral("model"))
+                          .toMap()
+                          .value(QStringLiteral("modelId"))
+                          .toString() == QLatin1String("faux-2"),
+              "setModel: configure(change.model)");
+        conversation.setThinkingLevel(QStringLiteral("high"));
+        check(lastFrame(sink)
+                      .value(QStringLiteral("change"))
+                      .toMap()
+                      .value(QStringLiteral("thinkingLevel"))
+                      .toString() == QLatin1String("high"),
+              "setThinkingLevel: configure(change.thinkingLevel)");
+        conversation.setTitle(QStringLiteral("新标题"));
+        check(lastFrame(sink).value(QStringLiteral("title")).toString() == QStringLiteral("新标题"),
+              "setTitle: title 携带");
+        deliverOk(conversation, lastFrame(sink),
+                  QVariantMap{{QStringLiteral("summary"),
+                               QVariantMap{{QStringLiteral("title"), QStringLiteral("新标题")}}}});
+        check(conversation.title() == QStringLiteral("新标题"),
+              "setTitle: 应答 summary 更新 title 属性");
+
+        conversation.queueRemove(QStringLiteral("12"));
+        QVariantMap edit = lastFrame(sink).value(QStringLiteral("edits")).toList().first().toMap();
+        check(edit.value(QStringLiteral("op")).toString() == QLatin1String("remove") &&
+                  edit.value(QStringLiteral("id")).toDouble() == 12.0,
+              "queueRemove: remove 编辑（数值 id）");
+        conversation.queueSetMode(QStringLiteral("12"), QStringLiteral("steer"));
+        edit = lastFrame(sink).value(QStringLiteral("edits")).toList().first().toMap();
+        check(edit.value(QStringLiteral("op")).toString() == QLatin1String("setMode") &&
+                  edit.value(QStringLiteral("id")).toDouble() == 12.0 &&
+                  edit.value(QStringLiteral("mode")).toString() == QLatin1String("steer"),
+              "queueSetMode: setMode 编辑");
+        conversation.queueMove(QStringLiteral("12"), QStringLiteral("14"));
+        edit = lastFrame(sink).value(QStringLiteral("edits")).toList().first().toMap();
+        check(edit.value(QStringLiteral("op")).toString() == QLatin1String("move") &&
+                  edit.value(QStringLiteral("id")).toDouble() == 12.0 &&
+                  edit.value(QStringLiteral("beforeId")).toDouble() == 14.0,
+              "queueMove: move 编辑形状（id + beforeId）");
+        Q_UNUSED(failedSpy)
+    }
+
+    // ── interruptAndSend：abort 应答回来才 submit ────────────────────────
+    {
+        steer::piano::PianoConversation conversation;
+        FrameSink sink;
+        conversation.setTransport(&sink);
+        conversation.setKey(QStringLiteral("piano:ctr-2"));
+        conversation.attach();
+        deliverOk(
+            conversation, lastFrame(sink),
+            QVariantMap{
+                {QStringLiteral("conversation"), QVariantMap{{QStringLiteral("id"), 4}}},
+                {QStringLiteral("view"), QVariantMap{{QStringLiteral("conversation"),
+                                                      QVariantMap{{QStringLiteral("id"), 4}}},
+                                                     {QStringLiteral("entries"), QVariantList{}},
+                                                     {QStringLiteral("docs"), QVariantMap{}}}}});
+        const qsizetype before = sink.frames.size();
+        conversation.interruptAndSend(QStringLiteral("打断后重说"), {});
+        check(sink.frames.size() == before + 1 &&
+                  lastFrame(sink).value(QStringLiteral("op")).toString() == QLatin1String("abort"),
+              "interruptAndSend: 只发 abort，无提前 submit");
+        deliverOk(conversation, lastFrame(sink),
+                  QVariantMap{{QStringLiteral("withdrawn"), QVariantList{}}});
+        check(sink.frames.size() == before + 2 &&
+                  lastFrame(sink).value(QStringLiteral("op")).toString() == QLatin1String("submit"),
+              "interruptAndSend: abort 应答后补发 submit");
+        const QVariantMap submission = lastFrame(sink).value(QStringLiteral("submission")).toMap();
+        check(
+            submission.value(QStringLiteral("content")).toString() == QStringLiteral("打断后重说"),
+            "interruptAndSend: submit 内容正确");
+    }
+
+    // ── ok:false 应答 → commandFailed；重复应答不重放 ────────────────────
+    {
+        steer::piano::PianoConversation conversation;
+        FrameSink sink;
+        conversation.setTransport(&sink);
+        FailedSpy failedSpy;
+        failedSpy.connect(conversation);
+        conversation.setConversationId(QStringLiteral("2"));
+        conversation.attach();
+        deliverOk(
+            conversation, lastFrame(sink),
+            QVariantMap{
+                {QStringLiteral("conversation"), QVariantMap{{QStringLiteral("id"), 2}}},
+                {QStringLiteral("view"), QVariantMap{{QStringLiteral("conversation"),
+                                                      QVariantMap{{QStringLiteral("id"), 2}}},
+                                                     {QStringLiteral("entries"), QVariantList{}},
+                                                     {QStringLiteral("docs"), QVariantMap{}}}}});
+        conversation.send(QStringLiteral("x"), {});
+        const QVariantMap request = lastFrame(sink);
+        QVariantMap failureReply;
+        failureReply.insert(QStringLiteral("op"), request.value(QStringLiteral("op")));
+        failureReply.insert(QStringLiteral("id"), request.value(QStringLiteral("id")));
+        failureReply.insert(QStringLiteral("ok"), false);
+        failureReply.insert(
+            QStringLiteral("error"),
+            QVariantMap{{QStringLiteral("name"), QStringLiteral("ConversationBusy")},
+                        {QStringLiteral("message"), QStringLiteral("busy")}});
+        conversation.handleFrame(failureReply);
+        check(failedSpy.count == 1 && failedSpy.op == QLatin1String("submit") &&
+                  failedSpy.errorName == QLatin1String("ConversationBusy") &&
+                  failedSpy.message == QLatin1String("busy"),
+              "ok:false → commandFailed(op, name, message)");
+        check(conversation.lastError() == QLatin1String("busy"), "ok:false → lastError 记录");
+        conversation.handleFrame(failureReply);
+        check(failedSpy.count == 1, "重复应答不重放（在途表已清）");
+    }
+
+    // ── loadEarlier：entries 翻页前置 + canLoadEarlier 翻转 + 根替换重置 ──
+    {
+        steer::piano::PianoConversation conversation;
+        FrameSink sink;
+        conversation.setTransport(&sink);
+        // 未经 attach 请求的应答按协议外帧忽略（id 不在途）；走正规 attach。
+        conversation.setConversationId(QStringLiteral("7"));
+        conversation.attach();
+        deliverOk(
+            conversation, lastFrame(sink),
+            QVariantMap{
+                {QStringLiteral("conversation"), QVariantMap{{QStringLiteral("id"), 7}}},
+                {QStringLiteral("view"),
+                 QVariantMap{
+                     {QStringLiteral("conversation"), QVariantMap{{QStringLiteral("id"), 7}}},
+                     {QStringLiteral("entries"), QVariantList{userEntry(3, QStringLiteral("三")),
+                                                              userEntry(4, QStringLiteral("四")),
+                                                              userEntry(5, QStringLiteral("五"))}},
+                     {QStringLiteral("before"), 2},
+                     {QStringLiteral("docs"), QVariantMap{}}}}});
+        check(conversation.canLoadEarlier() && conversation.entries()->count() == 3,
+              "entries: 视图 before → canLoadEarlier");
+        conversation.loadEarlier();
+        const QVariantMap frame = lastFrame(sink);
+        const QVariantMap query = frame.value(QStringLiteral("query")).toMap();
+        check(frame.value(QStringLiteral("op")).toString() == QLatin1String("entries") &&
+                  query.value(QStringLiteral("maxEntryId")).toDouble() == 2.0 &&
+                  query.value(QStringLiteral("order")).toString() == QLatin1String("descending") &&
+                  frame.value(QStringLiteral("limit")).toInt() == 50,
+              "entries: 翻页查询（最老条目上界 + 降序）");
+        deliverOk(
+            conversation, frame,
+            QVariantMap{{QStringLiteral("items"), QVariantList{userEntry(2, QStringLiteral("二")),
+                                                               userEntry(1, QStringLiteral("一"))}},
+                        {QStringLiteral("next"), QVariantMap{{QStringLiteral("a"), 1}}}});
+        auto *entries = conversation.entries();
+        check(entries->count() == 5 &&
+                  entries->index(0, 0)
+                          .data(static_cast<int>(steer::piano::PianoEntryModel::Role::EntryIdRole))
+                          .toString() == QLatin1String("1") &&
+                  entries->index(1, 0)
+                          .data(static_cast<int>(steer::piano::PianoEntryModel::Role::EntryIdRole))
+                          .toString() == QLatin1String("2") &&
+                  entries->index(2, 0)
+                          .data(static_cast<int>(steer::piano::PianoEntryModel::Role::EntryIdRole))
+                          .toString() == QLatin1String("3"),
+              "entries: 降序页升序前置");
+        check(conversation.canLoadEarlier(), "entries: 页带 next → 继续可翻");
+        conversation.loadEarlier();
+        const QVariantMap second = lastFrame(sink);
+        check(second.value(QStringLiteral("query"))
+                      .toMap()
+                      .value(QStringLiteral("maxEntryId"))
+                      .toDouble() == 0.0,
+              "entries: 下一页上界推进到前置页最老条目");
+        deliverOk(conversation, second, QVariantMap{{QStringLiteral("items"), QVariantList{}}});
+        check(!conversation.canLoadEarlier() && entries->count() == 5,
+              "entries: 无 next 即到底，行数不变");
+        conversation.handleFrame(QVariantMap{
+            {QStringLiteral("event"), QStringLiteral("view")},
+            {QStringLiteral("value"),
+             QVariantMap{{QStringLiteral("conversation"), QVariantMap{{QStringLiteral("id"), 7}}},
+                         {QStringLiteral("entries"), QVariantList{}},
+                         {QStringLiteral("docs"), QVariantMap{}}}}});
+        check(conversation.entries()->count() == 0 && !conversation.canLoadEarlier(),
+              "entries: 根替换丢弃前置页并按新视图重置翻页位");
+    }
+
+    // ── settled 事件独立转发（unanswered 带 reason）─────────────────────
+    {
+        steer::piano::PianoConversation conversation;
+        SettledSpy settledSpy;
+        settledSpy.connect(conversation);
+        conversation.handleFrame(
+            QVariantMap{{QStringLiteral("event"), QStringLiteral("settled")},
+                        {QStringLiteral("submissionId"), 11},
+                        {QStringLiteral("status"), QStringLiteral("unanswered")},
+                        {QStringLiteral("reason"), QStringLiteral("aborted")}});
+        check(settledSpy.count == 1 && settledSpy.submissionId == QLatin1String("11") &&
+                  settledSpy.status == QLatin1String("unanswered") &&
+                  settledSpy.reason == QLatin1String("aborted"),
+              "settled: 事件转发为信号（id 十进制串、reason 透传）");
+        // 未知事件忽略，不崩溃不发信号
+        conversation.handleFrame(QVariantMap{{QStringLiteral("event"), QStringLiteral("report")}});
+        check(settledSpy.count == 1, "settled: 未知事件忽略");
+    }
+
+    std::printf("%s\n", s_failures == 0 ? "ALL PASS" : "FAILURES");
+    return s_failures == 0 ? 0 : 1;
+}

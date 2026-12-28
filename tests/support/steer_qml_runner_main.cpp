@@ -6,11 +6,13 @@
 #include <QStringList>
 #include <QUrl>
 
+#include "piano_qml_runner_types.h"
 #include "steer_qml_runner_types.h"
 
 int main(int argc, char *argv[]) {
     QGuiApplication app(argc, argv);
     registerSteerQmlRunnerTypes();
+    registerPianoConversationQmlTypes();
 
     QStringList importPaths;
     QString fileName;

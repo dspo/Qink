@@ -46,7 +46,7 @@ C++/QML streaming Markdown rendering library for Steer Thinking sheets.
 - `ThinkingSheet` toggles row documents via
   `TranscriptRowModel::setStreamActive(shown && window.active)`; hidden sheets
   buffer deltas without parsing or emitting model signals.
-- `Steer/thinking/StreamHost*.qml` injects `MathDoc.setHtml` (inline math
+- `Steer/piano/StreamHost*.qml` injects `MathDoc.setHtml` (inline math
   `data-tex` spans through `StreamSelectableTextEdit` with copy/cut math rebuild
   and cross-block selection drag), QuickTex `MathBlock`, `CodeCard`/TsHighlighter,
   and theme tokens. Truncated documents show a visible notice in assistant rows.

@@ -2,8 +2,8 @@
 # P2 高亮验收台架（offscreen，不弹窗）：ts vs 词法器对照截图（深/浅）+
 # 1000 行性能数字 + SPDX 清单，产物落 build/shots/ts/。
 # 用法：script/ts-shots.sh（需先完成一次 cmake 构建）
-# 思考页回归另跑 script/thinking-shots.sh（tour 等场景覆盖 CodeCard/AnsiOutput/
-# DiffBlock 生产路径）。
+#（CodeCard/AnsiOutput/DiffBlock 的生产路径帧原由 script/thinking-shots.sh 产出，
+# ThinkingSheet 已退役删除；Piano 转录重写后再补。）
 set -e
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"

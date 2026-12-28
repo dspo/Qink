@@ -55,7 +55,7 @@ Item {
                 web: webC,
                 wasm: webC,
                 terminal: terminalC,
-                thinking: thinkingC,
+                piano: pianoC,
                 quickidea: quickIdeaC,
                 browsercontext: browserContextC
             })
@@ -216,36 +216,34 @@ Item {
                 }
             }
 
-            // thinking 会话（P1 总装）：U1 的 ThinkingSheet body 直挂注入面
-            // （thinkingjs 接线篇 §11 的 mock→real 互换在此落点——数据面是 body
-            // 自取的每会话端点 ThinkingSession（ThinkingPort.attach：mock 返回单例，
-            // real 返回 ThinkingLink 端点），多容器 / 分屏常驻的 body 各持各的端点
-            // 互不串台；open/forceHook/表现三态/终止编排都在 body 内自带，宿主只注入
-            // sheetId/shown/handle/lifecycle 与种子 workspaceRoot，与 WebAppSheet
-            // 同款）。objectName 是自检的 UI 探针（转录行数等），不参与任何协议。
-            // ThinkingSheet 在 thinking/ 子目录经 import Steer 解析
-            // SheetHandle/SheetLifecycle（后者已迁 C++ QML_ELEMENT）；多文件
-            // lint 下子目录 import 与根局部类型解析不同步（运行时同一类型，
-            // thinking 总装自检全绿）——工具局限，局部豁免
-            // 子目录 QML 组件在 qmllint 6.12.1 多文件检查下的属性类型解析局限：
-            // 需同时豁免 incompatible-type 与 missing-type（两组件共用此配对区间）。
+            // piano 会话（docs/piano-host.md）：PianoSheet body 直挂注入面——数据面
+            // 是 body 自取的 PianoLink.attach(sheetId, workspaceRoot)（sheet id 即
+            // 稳定会话键 piano.meta.key，关闭 sheet 只脱离、运行继续，重开重附着
+            // 同一对象）；宿主只注入 sheetId/shown/handle/lifecycle 与种子
+            // workspaceRoot，与 WebAppSheet 同款。objectName 是自检的 UI 探针，
+            // 不参与任何协议。PianoSheet 在 piano/ 子目录经 import Steer 解析
+            // SheetHandle/SheetLifecycle；子目录 QML 组件在 qmllint 6.12.1 多文件
+            // 检查下的属性类型解析局限（运行时同一类型）——工具局限，局部豁免
+            //（quickIdeaC 共用此配对区间）。
             // qmllint disable incompatible-type
             // qmllint disable missing-type
             Component {
-                id: thinkingC
-                ThinkingSheet {
-                    objectName: "thinkingBody"
+                id: pianoC
+                PianoSheet {
+                    objectName: "pianoBody"
                     sheetId: frame.sheetId
                     shown: frame.proj.shown
                     handle: frame.handle
                     lifecycle: frame.lifecycle
                     workspaceRoot: frame.seed.workspaceRoot || ""
+                    // fork 进新 sheet / 从列表重开历史：宿主键绑既有会话
+                    conversationId: frame.seed.conversationId || ""
                 }
             }
 
             // QuickIdea 子应用：原生 QML Sheet + C++ 后端（单 sidecar 多 window）。
             // seed.root / seed.worktree 作为初始化根与工作树标签种子注入。
-            // QuickIdeaSheet 在 quickidea/ 子目录经 import Steer 解析，与 thinking 块同款
+            // QuickIdeaSheet 在 quickidea/ 子目录经 import Steer 解析，与 piano 块同款
             // 局部类型解析局限（运行时同一类型），共用上方豁免区间。
             Component {
                 id: quickIdeaC

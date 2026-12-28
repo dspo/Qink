@@ -17,7 +17,6 @@ if ! git rev-parse --verify --quiet "$BASE^{commit}" >/dev/null 2>&1; then
     BASE=HEAD
 fi
 echo "audit-main: $BASE..HEAD"
-sh script/check-thinking-boundary.sh
 python3 script/check-cpp-boundaries.py
 sh script/check-host-boundary.sh
 LINT_CPP_BASE="$BASE" python3 script/check-qml-js-hygiene.py --base "$BASE"

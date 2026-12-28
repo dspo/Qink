@@ -1,5 +1,5 @@
 // 左侧 user message rail：hover 山形/气泡延迟与收起、点击跳转、items 整体替换
-// 后无残留气泡（params 形状同 TranscriptRowModel::railItems）。
+// 后无残留气泡（params 形状同 TranscriptView.railItems 快照）。
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtTest

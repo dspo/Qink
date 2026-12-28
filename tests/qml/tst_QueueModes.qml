@@ -1,7 +1,11 @@
-// QueuePanel（pi-app StagingRows 同款）qmltest：
-//   行尾动作（引导切换/编辑/立即发送/移除/清空）信号面、暂停徽标、批注摘要、
-//   泳道分隔线、拖拽重排（同泳道、钳制、松手 commit 视觉/快照回流复位/400ms 超时、
-//   A1 拖拽中快照回流 cancelDrag 无信号）、单条抓柄禁用。
+// QueuePanel（pi-app StagingRows 同款）qmltest：数据面直绑 PianoInboxModel
+//（piano-harness/mock/queue.json 录制回放，无 sidecar 进程）。
+//   行投影（submissionId/mode/text/hasImages）、引导开关信号面（steer↔followUp）、
+//   编辑/立即发送/移除/清空信号、暂停徽标、泳道分隔线、拖拽重排（同泳道、钳制、
+//   松手 commit 视觉/模型回流复位/400ms 超时、拖拽中模型回流 cancelDrag 无信号）、
+//   单条抓柄禁用、入列闪光（paused 不闪）。
+// 收件箱行源：queue 录制事件 0–4（busy + steer/steer/followUp/followUp 四行，
+// id 12–15）；drain 事件未回放，行集确定性成立。
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtTest
@@ -13,18 +17,24 @@ Item {
     width: 520
     height: 480
 
+    readonly property url queueRecording: Qt.resolvedUrl("../../piano-harness/mock/queue.json")
+
+    // 回放会话：事件 0–4 后 busy 在场、收件箱 4 行（12/13 steer；14/15 followUp）
+    function queuedConversation() {
+        const conv = PianoReplay.load(root.queueRecording, root)
+        for (let i = 0; i < 5; i++)
+            conv.replayStep()
+        return conv
+    }
+
+    property PianoConversation conversation: null
+
     QueuePanel {
         id: panel
         x: 0
         y: 0
         width: 480
-        paused: true
-        items: [
-            { id: "q1", lane: "steering", text: "先跑 lint", mode: "steer",
-              quotes: [{ text: "引用段", comment: "批注一" }] },
-            { id: "q2", lane: "follow_up", text: "补充用例", mode: "queue", quotes: [] },
-            { id: "q3", lane: "follow_up", text: "再补一条", mode: "queue", quotes: [] }
-        ]
+        inbox: root.conversation !== null ? root.conversation.inbox : null
     }
 
     SignalSpy { id: modeSpy; target: panel; signalName: "modeChangeRequested" }
@@ -47,13 +57,8 @@ Item {
         when: windowShown
 
         function init() {
-            panel.items = [
-                { id: "q1", lane: "steering", text: "先跑 lint", mode: "steer",
-                  quotes: [{ text: "引用段", comment: "批注一" }] },
-                { id: "q2", lane: "follow_up", text: "补充用例", mode: "queue", quotes: [] },
-                { id: "q3", lane: "follow_up", text: "再补一条", mode: "queue", quotes: [] }
-            ]
-            panel.paused = true
+            // 先复位面板态再装填会话：装填触发的入列闪光不被 init 覆写
+            panel.paused = false
             panel.flashIdsJson = "[]"
             panel.cancelDrag()
             modeSpy.clear()
@@ -62,21 +67,74 @@ Item {
             reorderSpy.clear()
             sendNowSpy.clear()
             clearSpy.clear()
+            root.conversation = queuedConversation()
+            verify(root.conversation !== null, "回放会话装配")
+            compare(root.conversation.inbox.count, 4, "收件箱 4 行")
             wait(20)
         }
 
-        function test_paused_first_snapshot_registers_without_flash() {
-            panel.paused = true
-            panel.items = [{ id: "p1", lane: "follow_up", text: "暂停态条目", mode: "queue", quotes: [] }]
-            wait(30)
-            compare(panel.flashIdsJson, "[]", "暂停态首帧只登记不闪光")
-            panel.paused = false
-            panel.items = [
-                { id: "p1", lane: "follow_up", text: "暂停态条目", mode: "queue", quotes: [] },
-                { id: "p2", lane: "follow_up", text: "新入列条目", mode: "queue", quotes: [] }
-            ]
+        function cleanup() {
+            root.conversation = null
+        }
+
+        function test_rows_bound_to_inbox_model() {
+            verify(findChild(panel, "queueRow_0") !== null)
+            verify(findChild(panel, "queueRow_3") !== null)
+            const text0 = findChild(panel, "queueRow_0")
+            verify(text0.height > 0)
+            compare(panel.items.length, 4, "面板行数 = inbox 行数")
+            compare(String(panel.items[0].id), "12", "submissionId 原样为行 id")
+            compare(String(panel.items[0].mode), "steer")
+            compare(String(panel.items[2].mode), "followUp")
+        }
+
+        // 多行暂存消息的行面是单行预览（换行折成空格）：回归——原样绑定时 NoWrap
+        // 不压显式换行，第二行会画到相邻行上
+        function test_multiline_row_text_is_single_line_preview() {
+            root.conversation.handleFrame({ event: "view", ops: [
+                ["p", ["docs", "pi.inbox", "items"], 1, 0,
+                    [{ id: 99, mode: "steer", content: "第一行\n第二行" }]]] })
             wait(20)
-            verify(QueueReorderLogic.isFlashing(panel.flashIdsJson, "p2"), "运行态新入列闪光")
+            compare(String(panel.items[1].id), "99", "暂存行换成多行条目")
+            const face = findChild(panel, "queueRowText_1")
+            verify(face !== null, "行面 Text 在场")
+            compare(face.text, "第一行 第二行", "换行折成空格的单行预览")
+            compare(face.lineCount, 1)
+            verify(face.height <= panel.rowStride, "行面高度不超行步长")
+        }
+
+        function test_paused_badge_and_lane_separator() {
+            panel.paused = true
+            const badge = findChild(panel, "queuePausedBadge")
+            verify(badge !== null && badge.visible, "已暂停徽标可见（paused 入参）")
+            panel.paused = false
+            compare(badge.visible, false, "paused=false 徽标收起")
+            const sep = findChild(panel, "queueLaneSeparator")
+            verify(sep !== null && sep.visible, "两泳道非空 → 分隔线可见")
+            verify(sep.height <= 2, "分隔线落在 2px 行距内，不占步长")
+            compare(panel.rowStride, 34, "行步长仍 32+2")
+            compare(panel.laneBoundary, 2, "steer 两行在前，followUp 从 index 2 起")
+        }
+
+        function test_paused_binding_suppresses_flash() {
+            root.conversation = null
+            wait(20)
+            panel.paused = true
+            panel.flashIdsJson = "[]" // 清上一拍闪光残态，观察本拍装填
+            root.conversation = queuedConversation()
+            wait(30)
+            compare(panel.flashIdsJson, "[]", "暂停态首次装填只登记不闪光")
+            panel.paused = false
+            wait(20)
+            compare(panel.flashIdsJson, "[]", "无新入列不闪光")
+        }
+
+        function test_fresh_rows_flash_when_running() {
+            tryVerify(function() { return panel.flashIdsJson !== "[]" }, 500,
+                      "运行态新装填行入列闪光")
+            verify(QueueReorderLogic.isFlashing(panel.flashIdsJson, "12"))
+            tryVerify(function() { return panel.flashIdsJson === "[]" }, 2000,
+                      "600ms 后闪光集清空")
         }
 
         function test_clear_and_row_actions_tab_and_keys() {
@@ -104,39 +162,18 @@ Item {
             verify(del.activeFocusOnTab, "移除可 Tab 聚焦")
         }
 
-        function test_header_badge_and_lane_separator() {
-            const badge = findChild(panel, "queuePausedBadge")
-            verify(badge !== null && badge.visible, "已暂停徽标可见（!busy && items 非空）")
-            panel.paused = false
-            compare(badge.visible, false, "paused=false 徽标收起")
-            const sep = findChild(panel, "queueLaneSeparator")
-            verify(sep !== null && sep.visible, "双泳道非空 → 分隔线可见")
-            verify(sep.height <= 2, "分隔线落在 2px 行距内，不占步长")
-            compare(panel.rowStride, 34, "行步长仍 32+2")
-        }
-
-        function test_quotes_summary_and_rows() {
-            const q0 = findChild(panel, "queueQuotes_0")
-            verify(q0 !== null && q0.visible, "冻结批注摘要可见")
-            verify(q0.text.indexOf("引用段") >= 0 && q0.text.indexOf("批注一") >= 0)
-            const q1 = findChild(panel, "queueQuotes_1")
-            verify(q1 !== null && !q1.visible, "无批注不显示摘要")
-            verify(findChild(panel, "queueRow_0") !== null)
-            verify(findChild(panel, "queueRow_2") !== null)
-        }
-
-        function test_mode_toggle_emits_only_steer_queue() {
+        function test_mode_toggle_emits_durable_words() {
             const t0 = findChild(panel, "queueSteerToggle_0")
             verify(t0 !== null)
             mouseClick(t0, 11, 11)
             compare(modeSpy.count, 1)
-            compare(modeSpy.signalArguments[0][0], "q1")
-            compare(modeSpy.signalArguments[0][1], "queue")
-            const t1 = findChild(panel, "queueSteerToggle_1")
-            mouseClick(t1, 11, 11)
+            compare(modeSpy.signalArguments[0][0], "12", "行 id = submissionId")
+            compare(modeSpy.signalArguments[0][1], "followUp", "steer 行开关 → followUp")
+            const t2 = findChild(panel, "queueSteerToggle_2")
+            mouseClick(t2, 11, 11)
             compare(modeSpy.count, 2)
-            compare(modeSpy.signalArguments[1][0], "q2")
-            compare(modeSpy.signalArguments[1][1], "steer")
+            compare(modeSpy.signalArguments[1][0], "14")
+            compare(modeSpy.signalArguments[1][1], "steer", "followUp 行开关 → steer")
         }
 
         function test_row_actions_emit_signals() {
@@ -144,20 +181,19 @@ Item {
             verify(editBtn !== null)
             mouseClick(editBtn, 11, 11)
             compare(editSpy.count, 1)
-            compare(editSpy.signalArguments[0][0], "q1")
-            compare(editSpy.signalArguments[0].length, 1, "编辑移回只带 id（不再带 text）")
+            compare(editSpy.signalArguments[0][0], "12", "编辑移回只带 id")
 
             const delBtn = findChild(panel, "queueDeleteBtn")
             verify(delBtn !== null)
             mouseClick(delBtn, 11, 11)
             compare(removeSpy.count, 1)
-            compare(removeSpy.signalArguments[0][0], "q1")
+            compare(removeSpy.signalArguments[0][0], "12")
 
             const zap = findChild(panel, "queueSendNowBtn_1")
             verify(zap !== null)
             mouseClick(zap, 11, 11)
             compare(sendNowSpy.count, 1)
-            compare(sendNowSpy.signalArguments[0][0], "q2")
+            compare(sendNowSpy.signalArguments[0][0], "13")
 
             const clear = findChild(panel, "queueClearButton")
             verify(clear !== null)
@@ -165,34 +201,30 @@ Item {
             compare(clearSpy.count, 1)
         }
 
-        function test_drag_reorder_flow_and_snapshot_return() {
+        function test_drag_reorder_flow_and_model_return() {
             reorderSpy.clear()
-            panel.beginDrag("q3", 2)
+            panel.beginDrag("15", 3)
             compare(panel.dragPhase, "drag")
-            // 指针落在第 1 行中心（y=20 附近）→ 目标槽在 q2 之前（同 follow_up 泳道）
+            // 指针落在第 1 行中心（y=20 附近）→ 目标槽钳制在 followUp 泳道首（14 之前）
             panel.updateDrag(sceneYForRowOffset(this, 20))
             verify(panel.dropChanged, "同泳道前移 = 有效落点")
-            compare(panel.dropBeforeId, "q2")
-            compare(panel.indicatorIndex, 1)
+            compare(panel.dropBeforeId, "14")
+            compare(panel.indicatorIndex, 2)
             const indicator = findChild(panel, "queueDropIndicator")
             verify(indicator !== null && indicator.visible)
             panel.endDrag()
             compare(reorderSpy.count, 1)
-            compare(reorderSpy.signalArguments[0][0], "q3")
-            compare(reorderSpy.signalArguments[0][1], "q2")
-            compare(panel.dragPhase, "commit", "松手保留拖拽视觉至快照回流")
-            // 快照回流（items 整表替换）→ 视觉复位
-            panel.items = [
-                { id: "q1", lane: "steering", text: "先跑 lint", mode: "steer", quotes: [] },
-                { id: "q3", lane: "follow_up", text: "再补一条", mode: "queue", quotes: [] },
-                { id: "q2", lane: "follow_up", text: "补充用例", mode: "queue", quotes: [] }
-            ]
-            compare(panel.dragPhase, "idle", "快照回流后拖拽态复位")
+            compare(reorderSpy.signalArguments[0][0], "15")
+            compare(reorderSpy.signalArguments[0][1], "14")
+            compare(panel.dragPhase, "commit", "松手保留拖拽视觉至模型回流")
+            // 模型回流（回放一条 drain 事件使行集变化）→ 视觉复位
+            root.conversation.replayStep()
+            compare(panel.dragPhase, "idle", "模型回流后拖拽态复位")
             compare(panel.dragging, false)
         }
 
         function test_drag_commit_timeout_resets() {
-            panel.beginDrag("q3", 2)
+            panel.beginDrag("15", 3)
             panel.updateDrag(sceneYForRowOffset(this, 20))
             panel.endDrag()
             compare(panel.dragPhase, "commit")
@@ -202,54 +234,81 @@ Item {
 
         function test_drag_noop_emits_nothing() {
             reorderSpy.clear()
-            panel.beginDrag("q2", 1)
-            // 原位槽（follow_up 泳道首条与下一条之间；q2 已是首条 → beforeId 指向自身之后无位移）
-            panel.updateDrag(sceneYForRowOffset(this, 60))
+            panel.beginDrag("15", 3)
+            // 原位槽（自身槽位）：beforeId 指向自身 → 无位移
+            panel.updateDrag(sceneYForRowOffset(this, 20 + 3 * 34))
             panel.endDrag()
             compare(reorderSpy.count, 0, "原位落点不得发 reorderRequested")
             compare(panel.dragPhase, "idle")
         }
 
         function test_drag_snapshot_change_cancels_without_signal() {
-            // A1：拖拽中快照回流 → 一律 cancelDrag，态复位且不发 reorderRequested
+            // A1：拖拽中模型回流 → 一律 cancelDrag，态复位且不发 reorderRequested
             reorderSpy.clear()
-            panel.beginDrag("q1", 0)
+            panel.beginDrag("12", 0)
             panel.updateDrag(sceneYForRowOffset(this, 60))
             compare(panel.dragPhase, "drag")
-            panel.items = [
-                { id: "q2", lane: "follow_up", text: "补充用例", mode: "queue", quotes: [] },
-                { id: "q3", lane: "follow_up", text: "再补一条", mode: "queue", quotes: [] }
-            ]
-            compare(panel.dragPhase, "idle", "items 替换 → cancelDrag")
+            root.conversation.replayStep() // drain 事件：行集变化
+            compare(panel.dragPhase, "idle", "模型回流 → cancelDrag")
             compare(reorderSpy.count, 0, "拖拽中止不发 reorderRequested")
         }
 
         function test_drag_cross_lane_clamped() {
-            panel.items = [
-                { id: "q1", lane: "steering", text: "引导一", mode: "steer", quotes: [] },
-                { id: "q2", lane: "steering", text: "引导二", mode: "steer", quotes: [] },
-                { id: "q3", lane: "follow_up", text: "排队一", mode: "queue", quotes: [] }
-            ]
-            wait(20)
             reorderSpy.clear()
-            panel.beginDrag("q1", 0)
-            // 指针拖到 follow_up 区域（y=100）：钳制在 steering 泳道尾（在两泳道边界前）
-            panel.updateDrag(sceneYForRowOffset(this, 100))
+            panel.beginDrag("12", 0)
+            // 指针拖到 followUp 区域（第 4 行中心）：钳制在 steering 泳道尾（13 之后）
+            panel.updateDrag(sceneYForRowOffset(this, 20 + 3 * 34))
             verify(panel.dropChanged)
             compare(panel.dropBeforeId, "")
             compare(panel.indicatorIndex, 2, "steering 泳道尾（下一泳道首行前）")
             panel.endDrag()
             compare(reorderSpy.count, 1)
+            compare(reorderSpy.signalArguments[0][0], "12")
             compare(reorderSpy.signalArguments[0][1], "")
+        }
+
+        function test_keyboard_step_move() {
+            reorderSpy.clear()
+            panel.stepMove("12", 1)
+            compare(reorderSpy.count, 1, "键盘下移上抛 reorderRequested")
+            compare(reorderSpy.signalArguments[0][0], "12")
+            compare(reorderSpy.signalArguments[0][1], "", "下移到泳道尾 = beforeId 空")
+            reorderSpy.clear()
+            panel.stepMove("12", -1)
+            compare(reorderSpy.count, 0, "队首上移不可动（beforeId 等自身）")
         }
     }
 
     Component {
-        id: oneItemPanelComp
+        id: emptyPanelComp
 
         QueuePanel {
             width: 400
-            items: [{ id: "solo", lane: "follow_up", text: "单条", mode: "queue", quotes: [] }]
+        }
+    }
+
+    TestCase {
+        name: "QueueEmptyPanel"
+        when: windowShown
+
+        function test_empty_panel_has_no_rows() {
+            const p = emptyPanelComp.createObject(root)
+            verify(p !== null)
+            wait(20)
+            compare(p.items.length, 0, "无 inbox → 无行")
+            compare(p.implicitHeight, p.headerHeight + Theme.space1 * 2, "空面板只剩头部")
+            verify(findChild(p, "queuePausedBadge") !== null)
+            compare(findChild(p, "queuePausedBadge").visible, false)
+            p.destroy()
+        }
+    }
+
+    Component {
+        id: singleRowPanelComp
+
+        QueuePanel {
+            width: 400
+            paused: false
         }
     }
 
@@ -258,7 +317,11 @@ Item {
         when: windowShown
 
         function test_grip_disabled_for_single_item() {
-            const p = oneItemPanelComp.createObject(root)
+            const conv = PianoReplay.load(root.queueRecording, root)
+            conv.replayStep() // busy
+            conv.replayStep() // 收件箱 1 行（12）
+            compare(conv.inbox.count, 1)
+            const p = singleRowPanelComp.createObject(root, { inbox: conv.inbox })
             verify(p !== null)
             wait(20)
             const grip = findChild(p, "queueGrip_0")

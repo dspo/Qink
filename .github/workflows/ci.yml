@@ -6,8 +6,8 @@ name: ci
 # 拆成两条互补的腿 + 一条 fan-in：
 #
 #   verify (linux amd64, ubuntu-24.04):  boundary guard → bun install → typecheck →
-#                                        bun test → 构建原生 app → ctest（含 thinking
-#                                        51 套回归）→ qmllint → 自检（桩 / 桩+
+#                                        bun test → 构建原生 app → ctest → qmllint →
+#                                        自检（桩 / 桩+
 #                                        QUIT_OPEN / 脚本化后端 / RESTORE，offscreen +
 #                                        软件渲染 + WebEngine 关沙箱）
 #     bun 侧测试与类型检查只跑这条腿（纯 Node 语义，跑两遍是浪费）；
@@ -82,11 +82,6 @@ jobs:
           # lint-cpp / 卫生守卫按推送区间比较 base（event.before / PR base），需要完整引用。
           fetch-depth: 0
 
-      - name: Thinking boundary guard
-        # 防腐化：thinking 引擎零 Qt/Steer 依赖，Steer 只经 harness/ 公开头引用。
-        # 纯源码 grep，放在最前面失败得最快（同源 make lint）。
-        run: sh script/check-thinking-boundary.sh
-
       - name: C++ boundary guard
         # 防腐化：业务代码禁止 try/catch/throw，系统异常仅允许收口在 BND-SYS 边界。
         run: python3 script/check-cpp-boundaries.py
@@ -115,11 +110,7 @@ jobs:
 
       # setup-bun 默认按 bun.lock 缓存安装缓存；锁文件不变时安装是秒级。
       - name: bun install
-        run: |
-          bun install --frozen-lockfile
-          # src/thinking 是吸收进来的独立包（自带 bun.lock，不在根 workspaces）：
-          # HARNESS_BUILD_BUSINESS 要它的 node_modules/esbuild 编业务 JS。
-          cd src/thinking && bun install --frozen-lockfile
+        run: bun install --frozen-lockfile
 
       # 便宜的纯 Node 门禁先走：写错类型或测试挂了，不必等 Qt 下载与原生构建。
       - name: typecheck（bun run typecheck，包集合随根脚本演进）
@@ -206,9 +197,9 @@ jobs:
           fi
           LINT_CPP_BASE="$base" sh script/lint-cpp.sh
 
-      - name: ctest (Steer + thinking 回归)
-        # thinking 以 HARNESS_BUILD_TESTS=ON 并入根 ctest（51 套，CLI 直驱）；
-        # Steer 自身暂无 add_test，自检走下面的 Selftest 步骤。
+      - name: ctest (Steer 回归)
+        # Steer 侧 headless 回归（terminal / piano / sidecar / shell / 更新…）；
+        # 自检走下面的 Selftest 步骤。
         run: ctest --test-dir build --output-on-failure
 
       - name: qmllint
@@ -245,10 +236,6 @@ jobs:
         with:
           # lint-cpp / 卫生守卫按推送区间比较 base（event.before / PR base），需要完整引用。
           fetch-depth: 0
-
-      - name: Thinking boundary guard
-        # 同 Linux 腿（make lint 同源）；纯 grep，先走
-        run: sh script/check-thinking-boundary.sh
 
       - name: C++ boundary guard
         # 同 Linux 腿：业务代码禁止 try/catch/throw（BND-SYS 边界例外）
@@ -288,9 +275,7 @@ jobs:
           bun-version: "1.4.5"
 
       - name: bun install
-        run: |
-          bun install --frozen-lockfile
-          cd src/thinking && bun install --frozen-lockfile
+        run: bun install --frozen-lockfile
 
       - name: vcpkg toolchain (pinned baseline)
         # checkout 的 ref 与 vcpkg.json 的 builtin-baseline 同值（同源双锚，
@@ -360,9 +345,9 @@ jobs:
           fi
           LINT_CPP_BASE="$base" sh script/lint-cpp.sh
 
-      - name: ctest (Steer + thinking 回归)
-        # 同 Linux 腿：thinking 以 HARNESS_BUILD_TESTS=ON 并入根 ctest（51 套）。
-        # make selftest-all 已 configure + build，build/ 就绪，此处直接跑回归。
+      - name: ctest (Steer 回归)
+        # 同 Linux 腿：Steer 侧 headless 回归。make selftest-all 已 configure +
+        # build，build/ 就绪，此处直接跑回归。
         run: ctest --test-dir build --output-on-failure
       - name: Terminal tests (ctest group + DPR pixel legs + real-window sheet)
         # 终端测试一条命令（Makefile terminal-tests，四件事）：

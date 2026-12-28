@@ -39,7 +39,7 @@
 | source | 内容 |
 | --- | --- |
 | `screenshotter` | ss_data.yaml 全部 128 条（restricted YAML 子集解析：同行标量、单引号标量、`\|` 块标量、跨行 plain 标量、`display: 1`） |
-| `math-shots` | `Steer/thinking/math/MathShots.qml` 的 16 条项目公式 |
+| `math-shots` | `Steer/piano/math/MathShots.qml` 的 16 条项目公式 |
 | `fixb-shots` / `math-visual` / `render2-shots` | 对应台架 QML 里的数学串：`tex:` 赋值点直取，正文扫 `$…$`、`$$…$$`（display）与 `data-tex="…"`（含 fixb 的坏 TeX `\frac{1}{`） |
 | `curated` | LLM 在 markdown 高频产出的 ~270 条精选公式（矩阵/cases/对齐/宏定义/重音/转义等，含 `\ce`、`\unicode`、`\vspace` 等预期报错项） |
 | `sweep-function` / `sweep-macro` / `sweep-symbol-*` / `sweep-env` | 上游注册表（functions/macros/symbols/environments 的键）全名单扫描：函数与宏发 `\name`、`\name{x}`、`\name{x}{y}`、`\name{x}{y}{z}`、`\name[o]{x}`、`\name{a & b \\ c & d}`，符号发裸名，每第 5 个名字加 display=true 一例；函数另对每个名字加 `\name{x}{y}` 的 display 一例；环境对每个名字发四种形态（`a & b \\ c & d`、`a`、带 `{cc}` 前导、带 `{2}` 前导）的行内与 display 各一例 |

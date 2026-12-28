@@ -36,28 +36,28 @@ quickidea-sidecar:
 #   9) 代码空间（STEER_SELFTEST_CODESPACE=1，offscreen）；
 #  10) 子代理只读页签（STEER_SELFTEST_SUBSESSION=1，offscreen）：kind 注册、
 #      镜像地址开页签与幂等、只读桥面、终止不 drain captain、restore never。
-#  11) thinking sheet 总装端到端（STEER_SELFTEST_THINKING_SHEET=1，offscreen）：
-#      mock→real 互换、echo fixture 两轮转录、busy 真→假、截图、关开恢复演练。
-#  12) thinking 审批三态（STEER_SELFTEST_THINKING_APPROVAL=1，offscreen）：
-#      ask 模式卡出现→允许/拒绝/本会话始终允许→gate 结算与错误行分类。
-#  13) 设置窗（STEER_SELFTEST_SETTINGS=1，offscreen）：齿轮入口开窗、schema
+#  11) 设置窗（STEER_SELFTEST_SETTINGS=1，offscreen）：齿轮入口开窗、schema
 #      渲染器在场、pi disabledExtensions 经 set 落根键（topLevel）、get 回读、
 #      UI 勾选往返、关窗状态位写回（docs/subapp-framework.md §6.4/§10.2）；
 #      browser 主页分区：home 字段声明/渲染、set 落分区键、Omnibox.homeUrl
-#      跟随与空值回落（§10.2 验证性消费方）。
-#  14) capabilities 声明==接线（STEER_SELFTEST_CAPABILITIES=1，offscreen）：
+#      跟随与空值回落（§10.2 验证性消费方）；
+#  12) Piano 子应用（STEER_SELFTEST_PIANO=1，offscreen）：真实 piano-harness
+#      sidecar 端到端——空容器页真实「新建 Piano」入口、body/attach 就位、
+#      PianoLink ready/目录两模型、immediate 终止（docs/piano-host.md；缺
+#      piano-harness/dist/piano-harness 时如实 SKIP）。
+#  13) capabilities 声明==接线（STEER_SELFTEST_CAPABILITIES=1，offscreen）：
 #      逐 web-app surface 核对 manifest shell.* 声明与 body WebChannel 注册面
 #      一致——声明必登记 shell（ShellBridge），未声明必不含（§8.2）。
-#  15) 宿主事件/事实面（STEER_SELFTEST_EVENTS=1，offscreen）：EventBus 进程内
+#  14) 宿主事件/事实面（STEER_SELFTEST_EVENTS=1，offscreen）：EventBus 进程内
 #      publish 往返（信封字段/time/来源分域/保留前缀校验）、SheetHandle.publishEvent
 #      facade 自动填 appId，事件驱动的 AttentionRegistry 与宿主 toast 集成
 #      （issues-1208 issue_7）。
-#  16) 系统通知（STEER_SELFTEST_NOTIFY=1，offscreen，macOS）：SystemNotifier 探针
+#  15) 系统通知（STEER_SELFTEST_NOTIFY=1，offscreen，macOS）：SystemNotifier 探针
 #      records/simulate → HostNotifier 策略（前台 toast / 后台系统通知不双弹、
 #      attentionCleared 撤下、切后台补发、work* 仅后台、点击定位、内联回复经
 #      steer.notificationReply 递回、终端 OSC 总是发 + 限流、来源关闭撤通知）
 #      （issues-1208 issue_6）。
-#  17) dock 未读 badge（STEER_SELFTEST_BADGE=1，offscreen，macOS）：DockBadge 探针
+#  16) dock 未读 badge（STEER_SELFTEST_BADGE=1，offscreen，macOS）：DockBadge 探针
 #      records → ShellStore 计数投影（AttentionRegistry 不可见条目数：后台计入 /
 #      前台+来源隐藏计入 / 前台+来源可见不计 / cleared / 多来源累加 / 窗口活跃切换
 #      重算 / 来源关闭不残留 / 99+ / 0 清除）（issues-1207 issue_2）。
@@ -87,8 +87,6 @@ selftest-all:
 	QT_QPA_PLATFORM=offscreen STEER_SELFTEST=1 STEER_SELFTEST_PLACEHOLDER=1 ./$(APP_BIN)
 	QT_QPA_PLATFORM=offscreen STEER_SELFTEST=1 STEER_SELFTEST_CODESPACE=1 ./$(APP_BIN)
 	QT_QPA_PLATFORM=offscreen STEER_SELFTEST=1 STEER_SELFTEST_SUBSESSION=1 ./$(APP_BIN)
-	QT_QPA_PLATFORM=offscreen STEER_SELFTEST=1 STEER_SELFTEST_THINKING_SHEET=1 ./$(APP_BIN)
-	QT_QPA_PLATFORM=offscreen STEER_SELFTEST=1 STEER_SELFTEST_THINKING_APPROVAL=1 ./$(APP_BIN)
 	QT_QPA_PLATFORM=offscreen STEER_SELFTEST=1 STEER_SELFTEST_SETTINGS=1 ./$(APP_BIN)
 	QT_QPA_PLATFORM=offscreen STEER_SELFTEST=1 STEER_SELFTEST_CAPABILITIES=1 ./$(APP_BIN)
 	QT_QPA_PLATFORM=offscreen STEER_SELFTEST=1 STEER_SELFTEST_EVENTS=1 ./$(APP_BIN)
@@ -97,6 +95,7 @@ selftest-all:
 	QT_QPA_PLATFORM=offscreen STEER_SELFTEST=1 STEER_SELFTEST_SHEET_API=1 ./$(APP_BIN)
 	QT_QPA_PLATFORM=offscreen STEER_SELFTEST=1 STEER_SELFTEST_BADGE=1 ./$(APP_BIN)
 	QT_QPA_PLATFORM=offscreen STEER_SELFTEST=1 STEER_SELFTEST_QUICKIDEA=1 ./$(APP_BIN)
+	QT_QPA_PLATFORM=offscreen STEER_SELFTEST=1 STEER_SELFTEST_PIANO=1 ./$(APP_BIN)
 	STEER_SELFTEST=1 STEER_SELFTEST_REAL_HARNESS=1 ./$(APP_BIN)
 	STEER_SELFTEST=1 STEER_SELFTEST_REAL_HARNESS=1 STEER_SELFTEST_QUIT_OPEN=1 ./$(APP_BIN)
 
@@ -173,7 +172,6 @@ perf-terminal-e2e:
 	QT_QPA_PLATFORM=offscreen $(BUILD_DIR)/terminal_e2e_bench --json $(BUILD_DIR)/e2e-bench.json
 
 lint:
-	sh script/check-thinking-boundary.sh
 	python3 script/check-cpp-boundaries.py
 	sh script/lint.sh
 	python3 script/check-qml-js-hygiene.py

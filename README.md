@@ -22,9 +22,6 @@ sh script/install-hooks.sh # 安装 pre-commit / pre-merge-commit 规约门禁�
 ## 构建
 
 ```sh
-# thinking 引擎（src/thinking）是独立 bun 包，不在根 workspaces；首次克隆需单独装依赖，
-# 否则 configure 期 esbuild 守卫会 FATAL_ERROR（业务层 TS 构建需要 esbuild）。
-(cd src/thinking && bun install --frozen-lockfile)
 make dev        # 增量构建并直接运行开发态应用（首次 configure 会触发 vcpkg install）
 ```
 

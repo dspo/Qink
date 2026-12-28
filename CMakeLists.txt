@@ -53,7 +53,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 # ---- 依赖工具链门禁（四层取料第 2 层，docs/dependency-management.md）----
-# libuv/simdjson/xxhash/curl 来自 vcpkg 清单模式（vcpkg.json）：工具链文件
+# openssl/cmark-gfm 来自 vcpkg 清单模式（vcpkg.json）：工具链文件
 # 负责清单 install 与搜索路径，没有它继续跑只会在半路报含糊的
 # find_package 错误，configure 期就指路引导。
 if(NOT DEFINED VCPKG_TOOLCHAIN)
@@ -94,8 +94,8 @@ find_package(Qt6 6.12 REQUIRED COMPONENTS Quick Qml QuickControls2 QuickShapes W
 
 qt_standard_project_setup(REQUIRES 6.12)
 
-# 更新下载/清单请求走 Qt6::Network；更新包 Ed25519 签名验证走 OpenSSL（vcpkg
-# 的 curl/ssl 依赖链已带 OpenSSL，直接显式 find 确保链接面可审计）。
+# 更新下载/清单请求走 Qt6::Network；更新包 Ed25519 签名验证走 OpenSSL
+# （vcpkg 显式声明，链接面可审计）。
 find_package(OpenSSL REQUIRED)
 
 # install 段的 CMAKE_INSTALL_BINDIR/DATADIR 依赖它；显式 include 不依赖
@@ -121,7 +121,7 @@ set(FETCHCONTENT_QUIET OFF)
 # third_party/ghostty-vt/README.md
 add_subdirectory(third_party/ghostty-vt)
 
-# ---- tree-sitter 语法高亮（P2，thinking sheet UI 方案 §3.2）：核心 + 语法库白名单 ----
+# ---- tree-sitter 语法高亮（P2）：核心 + 语法库白名单 ----
 # 许可实证（逐仓 tag LICENSE 核验，全 MIT；核心内嵌 Unicode 数据为 Unicode-DFS-2016
 # 宽松许可、非 copyleft，SPDX 清单如实披露）：
 #   tree-sitter v0.27.2 / javascript v0.25.0 / python v0.25.0 / cpp v0.23.4 /
@@ -135,7 +135,7 @@ include(FetchContent)
 set(FETCHCONTENT_QUIET OFF)
 set(TREE_SITTER_FEATURE_WASM OFF CACHE BOOL "" FORCE)
 # 全局共享变量按值保存恢复，只在本段 FetchContent configure 期间生效
-#（lab 的 CACHE FORCE 写法在多子目录工程会波及 thinking/ghostty 的构建形态）
+#（lab 的 CACHE FORCE 写法在多子目录工程会波及 ghostty 等子工程的构建形态）
 set(STEER_BUILD_SHARED_LIBS_SAVED "${BUILD_SHARED_LIBS}")
 set(STEER_BUILD_TESTING_SAVED "${BUILD_TESTING}")
 set(BUILD_SHARED_LIBS OFF)
@@ -293,35 +293,45 @@ foreach(ts_i RANGE 0 ${ts_query_last})
     list(APPEND TS_QUERY_ALIAS_FILES "${ts_file}")
 endforeach()
 
-# ---- thinking 高亮 C++ 类型（hl/）：TsHighlighter（tree-sitter）与 AnsiHighlighter
+# ---- quickjs-ng v0.18.0（mermaid 全语法服务，泳道 Q）：FetchContent 源码吸收 ----
+# vcpkg 端口滞后在 0.16.x，「没有合意版本」口径归第 3 层例外 D1
+# （docs/dependency-management.md）；回迁触发器：vcpkg ≥ 0.18 时迁。
+# 只复用静态库代码（目标 qjs）：MermaidService 自建 JSRuntime/JSContext，
+# 进程内独立实例，与任何 sidecar/引擎宿主能力无涉。
+set(QJS_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(QJS_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(QJS_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(quickjs
+    GIT_REPOSITORY https://github.com/quickjs-ng/quickjs
+    GIT_TAG        v0.18.0
+    GIT_SHALLOW    TRUE)
+FetchContent_MakeAvailable(quickjs)
+# qjs 的 PUBLIC include 对消费方按 SYSTEM（第三方头文件不污染严格警告门禁）。
+if(TARGET qjs)
+    get_target_property(_steer_qjs_inc qjs INTERFACE_INCLUDE_DIRECTORIES)
+    if(_steer_qjs_inc)
+        set_target_properties(qjs PROPERTIES
+            INTERFACE_SYSTEM_INCLUDE_DIRECTORIES "${_steer_qjs_inc}")
+    endif()
+    unset(_steer_qjs_inc)
+endif()
+
+# ---- Piano 高亮 C++ 类型（hl/）：TsHighlighter（tree-sitter）与 AnsiHighlighter
 #（ghostty-vt SGR 解析）——同组源码被三个目标复用（Steer 主应用 / hl_test 回归 /
 # ts_shots 截图台架），清单收敛为变量
 set(STEER_HL_SOURCES
-    Steer/thinking/hl/TsHighlighter.h
-    Steer/thinking/hl/TsHighlighter.cpp
-    Steer/thinking/hl/AnsiHighlighter.h
-    Steer/thinking/hl/AnsiHighlighter.cpp
-    # 回退词法器 C++ 单例（原 Steer/thinking/Highlight.js 迁入）
-    Steer/thinking/hl/Highlight.h
-    Steer/thinking/hl/Highlight.cpp
+    Steer/piano/hl/TsHighlighter.h
+    Steer/piano/hl/TsHighlighter.cpp
+    Steer/piano/hl/AnsiHighlighter.h
+    Steer/piano/hl/AnsiHighlighter.cpp
+    # 回退词法器 C++ 单例（原 Steer/piano/Highlight.js 迁入）
+    Steer/piano/hl/Highlight.h
+    Steer/piano/hl/Highlight.cpp
 )
 
-# ---- thinking.js 引擎（src/thinking，git subtree 吸收，保留上游历史）----
-# 「引擎 = C++ 机制原语，业务 = JS 策略」：harness 静态库不依赖 Qt，进程内链入。
-# 选项在 add_subdirectory 前以 CACHE 变量给默认值（子目录 option() 不再改写）；
-# 不用 FORCE——首次默认 ON，开发者可 -DHARNESS_BUILD_TESTS=OFF 等覆写退出全量构建：
-#   BUSINESS/TOOLS：业务 JS（business/*.js）与 plugin_host/qbc_compile，运行时需要；
-#   TESTS：把 thinking 的 51 套回归并入 Steer ctest；
-#   CLI：thinking CMake 的硬约束「TESTS=ON 需要 CLI=ON」——其 JS 自测由
-#        harness_cli 直驱。CLI 仅作构建期测试入口，不链接进 Steer、不随包分发。
-set(HARNESS_BUILD_BUSINESS ON CACHE BOOL "thinking 业务层 TS（business/*.js）")
-set(HARNESS_BUILD_TOOLS ON CACHE BOOL "thinking 工具（plugin_host / qbc_compile）")
-set(HARNESS_BUILD_TESTS ON CACHE BOOL "thinking 51 套回归并入 Steer ctest")
-set(HARNESS_BUILD_CLI ON CACHE BOOL "thinking CLI（构建期测试 runner，不分发）")
 # ctest 根入口：enable_testing() 若只在子目录调用，构建根不会生成
-# CTestTestfile.cmake，`ctest` 在 build/ 下找不到 thinking 的测试
+# CTestTestfile.cmake，`ctest` 在 build/ 下找不到 Steer 的测试
 enable_testing()
-add_subdirectory(src/thinking)
 
 # ---- QuickMirror 编辑器底座（libs/quickmirror，本仓自研，Apache-2.0）----
 # Composer 输入区编辑引擎：Core/Syntax/View/Editor 静态库 +
@@ -331,8 +341,8 @@ add_subdirectory(src/thinking)
 add_subdirectory(libs/quickmirror)
 
 # ---- 项目 C++ 严格警告（AGENTS.instructions.md §1.1）----
-# 第三方 add_subdirectory（ghostty-vt / src/thinking 内的 FetchContent）
-# 均已在此前处理完毕；目录级选项只作用于此后创建的本仓根目标。
+# 第三方 add_subdirectory（ghostty-vt）均已在此前处理完毕；目录级选项只作用于
+# 此后创建的本仓根目标。
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/SteerStrictWarnings.cmake")
 steer_enable_strict_warnings_directory()
 
@@ -349,7 +359,7 @@ set_source_files_properties(Steer/Theme.qml Steer/ShellStore.qml Steer/WebAppPro
     Steer/PixelGrid.qml Steer/HostNotifier.qml
     # 弹层锚定算术单例（StyledMenu.popupAttachedTo / Popover 共用的选边规则）
     Steer/PopupAnchor.qml
-    Steer/thinking/ThinkTokens.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE
+    Steer/piano/PianoTokens.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE
 )
 
 # NativeFolderPicker 的 macOS 分册是 Obj-C++（NSOpenPanel）：.cpp 以
@@ -536,8 +546,8 @@ qt_add_executable(Steer
     src/selftest_settings.cpp
     src/selftest_shell.cpp
     src/selftest_terminal.cpp
-    src/selftest_thinking.cpp
     src/selftest_quickidea.cpp
+    src/selftest_piano.cpp
     ${STEER_ICON_MACOS}
     ${STEER_ICON_WINDOWS}
     # OFL-1.1 requires the license text to travel with the fonts (macOS
@@ -611,47 +621,66 @@ qt_add_qml_module(Steer
         src/backend/host/AttentionRegistry.h
         src/backend/host/AttentionRegistry.cpp
         # suggest 触发形状/模糊排序/参数与文件源（原 SuggestSources.js 迁入 C++）
-        Steer/thinking/suggest/SuggestSources.h
-        Steer/thinking/suggest/SuggestSources.cpp
+        Steer/piano/suggest/SuggestSources.h
+        Steer/piano/suggest/SuggestSources.cpp
         # ModelPicker 纯逻辑（原 ModelPicker.qml 内嵌 JS 迁入 C++）
-        Steer/thinking/ModelPickerLogic.h
-        Steer/thinking/ModelPickerLogic.cpp
+        Steer/piano/ModelPickerLogic.h
+        Steer/piano/ModelPickerLogic.cpp
         # QueuePanel 纯逻辑（拖拽落点/重排/mock 归一/分隔线/闪光差分）
-        Steer/thinking/QueueReorderLogic.h
-        Steer/thinking/QueueReorderLogic.cpp
-        # mock 会话时间线（原 MockAgent.js 迁入 C++）
-        Steer/thinking/MockAgent.h
-        Steer/thinking/MockAgent.cpp
-        # thinking 会话端点契约（每 sheet 一个 ThinkingSession）+ 冻结契约
-        # 单例 ThinkingPort（mock 会话 + 端点工厂，原 ThinkingPort.qml mock 后端迁入 C++）
-        src/backend/ThinkingSession.h
-        src/backend/ThinkingSession.cpp
-        src/backend/ThinkingPort.h
-        src/backend/ThinkingPort.cpp
+        Steer/piano/QueueReorderLogic.h
+        Steer/piano/QueueReorderLogic.cpp
         # 引用批注载荷纯逻辑（原 QuoteComposer.qml 内嵌 JS 迁入 C++）
-        Steer/thinking/annotate/QuoteComposerLogic.h
-        Steer/thinking/annotate/QuoteComposerLogic.cpp
-        # 转录行模型与归约器（原 TranscriptStore.js 迁入 C++）
-        src/backend/thinking/TranscriptRowModel.h
-        src/backend/thinking/TranscriptRowModel.cpp
-        src/backend/thinking/TranscriptViewportModel.h
-        src/backend/thinking/TranscriptViewportModel.cpp
-        src/backend/thinking/TranscriptStore.h
-        src/backend/thinking/TranscriptStore.cpp
+        Steer/piano/annotate/QuoteComposerLogic.h
+        Steer/piano/annotate/QuoteComposerLogic.cpp
         # 转录图片引用装载（issues-1222 #3：行快照 imagesJson 的 id → 字节反解，LRU 有界）
-        src/backend/thinking/ImageCache.h
-        src/backend/thinking/ImageCache.cpp
+        src/backend/piano/ImageCache.h
+        src/backend/piano/ImageCache.cpp
         # 转录图片 image:// provider + 就地看图器几何/开合位（issues-1222 #3 段三）
-        src/backend/thinking/TranscriptImageProvider.h
-        src/backend/thinking/TranscriptImageProvider.cpp
-        src/backend/thinking/ImageViewerGeometry.h
-        src/backend/thinking/ImageViewerState.h
-        src/backend/thinking/ImageViewerState.cpp
+        src/backend/piano/TranscriptImageProvider.h
+        src/backend/piano/TranscriptImageProvider.cpp
+        src/backend/piano/ImageViewerGeometry.h
+        src/backend/piano/ImageViewerState.h
+        src/backend/piano/ImageViewerState.cpp
         # composer 粘贴图片归一化边界件（issues-1222 #3 段二：离 UI 线程解码/缩放/重编）
-        src/backend/thinking/ImageAttachment.h
-        src/backend/thinking/ImageAttachment.cpp
-        src/backend/thinking/SelectionController.h
-        src/backend/thinking/SelectionController.cpp
+        src/backend/piano/ImageAttachment.h
+        src/backend/piano/ImageAttachment.cpp
+        src/backend/piano/SelectionController.h
+        src/backend/piano/SelectionController.cpp
+        # Piano 子应用数据层（docs/piano-protocol.md §6 视图流的协议客户端）：
+        # PianoWire = Chord op 应用器（纯函数，QVariant 视图树增量）；
+        # PianoEntryModel/PianoToolCallModel/PianoInboxModel = durable 形状的
+        # Qt 列表模型（typed roles），控制器按 id 身份重差分（PianoDiff）；
+        # PianoConversation = 单会话频道控制器（一命令一 op 的异步请求帧 + 视图
+        # 树投影为模型与类型化属性，传输注入，录制回放）。
+        src/backend/piano/PianoWire.h
+        src/backend/piano/PianoWire.cpp
+        src/backend/piano/PianoDiff.h
+        src/backend/piano/PianoDiff.cpp
+        src/backend/piano/PianoEntryModel.h
+        src/backend/piano/PianoEntryModel.cpp
+        src/backend/piano/PianoToolCallModel.h
+        src/backend/piano/PianoToolCallModel.cpp
+        src/backend/piano/PianoInboxModel.h
+        src/backend/piano/PianoInboxModel.cpp
+        src/backend/piano/PianoConversation.h
+        src/backend/piano/PianoConversation.cpp
+        # PianoLink（进程装配层，docs/piano-host.md）：QML 单例持有一个 piano
+        # sidecar 进程句柄（SidecarProcess headless 直驱），/process 进程级 op +
+        # login/report 事件投影、会话频道装配（mint → getChannel → 传输注入 →
+        # channel.open → attach，入站帧 → handleFrame）、两张目录模型；
+        # PianoSidecarTransport = PianoConversation 的真实传输（频道地址写进程）
+        src/backend/piano/PianoSidecarTransport.h
+        src/backend/piano/PianoSidecarTransport.cpp
+        src/backend/piano/PianoCatalogModels.h
+        src/backend/piano/PianoCatalogModels.cpp
+        src/backend/piano/PianoLink.h
+        src/backend/piano/PianoLink.cpp
+        # PianoReplay（docs/piano-host.md §12）：录制回放的 QML 装配口——bench /
+        # qmltest 的 mock 路径（无 sidecar 进程）。PianoConversation 本体
+        # QML_UNCREATABLE（只能经 PianoLink.attach 获取、随进程槽存活）；回放
+        # 会话是本地对象，唯一出口在本单例
+        src/backend/piano/PianoReplay.h
+        src/backend/piano/PianoReplay.cpp
         src/backend/Workspaces.h
         src/backend/Workspaces.cpp
         # 原生多选目录面板（PR multi-root，进程内 API）：macOS Obj-C++
@@ -805,19 +834,6 @@ qt_add_qml_module(Steer
         # 三方共享单一编译，清单不再在此罗列
         src/backend/ShellBridge.h
         src/backend/ShellBridge.cpp
-        # thinking harness ExecutionWorld seam 的 Steer workspace Provider（P0b-1）：
-        # 围栏（canonicalize 后必须落在 workspace root/白名单）+ 组合委派
-        # LocalExecutionWorld，线程安全（配置面 mutex）；seam 安装归 P0b-2 ThinkingLink
-        src/backend/execworld/SteerExecutionWorld.h
-        src/backend/execworld/SteerExecutionWorld.cpp
-        # ThinkingLink（P0b-2）：thinking 会话 QML 单例（冻结 ThinkingPort API 契约，
-        # 接线方案 §11）——Engine StartEntry（interactive=1 可重入业务入口）+
-        # EventSink → FrameBuffer（MPSC + 背压帽 4096）→ 40ms 合帧 → queued 信号；
-        # seam Install / JSONL v3 快照 / Spawn 台账 kill。ThinkingChannel.h 为其
-        # Qt 无关核心（合帧/背压/快照行序，thinking_channel_test 直驱）
-        src/backend/ThinkingLink.h
-        src/backend/ThinkingLink.cpp
-        src/backend/ThinkingChannel.h
         # WebEngine 懒初始化单例（P3 泳道 J，首帧尾刺杠杆）：main.cpp 只留
         # AA_ShareOpenGLContexts（Qt 文档契约的廉价半边，先于 QGuiApplication），
         # Chromium 引导推迟到首个 web/web-app sheet 实例化（ensureInitialized 幂等）
@@ -852,7 +868,7 @@ qt_add_qml_module(Steer
         src/backend/terminal/TerminalItem.h
         src/backend/terminal/TerminalItem.cpp
         # mermaid 全语法服务（P2 wave2 泳道 Q）：进程内独立 quickjs-ng
-        # JSRuntime（不经 thinking harness——边界守卫），lazy init + 按
+        # JSRuntime（进程内独立 quickjs-ng 实例），lazy init + 按
         # source hash 缓存 SVG；宿主脚本/mermaid/happy-dom 在下方
         # mermaid-host 资源段
         src/backend/mermaid/MermaidService.h
@@ -864,19 +880,19 @@ qt_add_qml_module(Steer
         # 行内数学文档引擎（P2 wave2 泳道 Q，机制 B 生产化）：自定义文本
         # 对象绘制/固有尺寸 + 选区重建 $tex$ + 按需渲染登记（与 math QML
         # 同目录同模块）
-        Steer/thinking/math/MathDoc.h
-        Steer/thinking/math/MathDoc.cpp
+        Steer/piano/math/MathDoc.h
+        Steer/piano/math/MathDoc.cpp
         src/backend/host/GlyphTable.h
         src/backend/host/GlyphTable.cpp
-        Steer/thinking/math/MathMetrics.h
-        Steer/thinking/math/MathMetrics.cpp
-        Steer/thinking/math/MathMl.h
-        Steer/thinking/math/MathMl.cpp
+        Steer/piano/math/MathMetrics.h
+        Steer/piano/math/MathMetrics.cpp
+        Steer/piano/math/MathMl.h
+        Steer/piano/math/MathMl.cpp
         # QuickTeX 的 QML 面：TeX → 布局树（内核 steer-quicktex，见
         # src/backend/quicktex），取代 vendored katex-qml.js
-        Steer/thinking/math/QuickTex.h
-        Steer/thinking/math/QuickTex.cpp
-        # thinking 高亮 C++ 类型（P2）：TsHighlighter = tree-sitter 解析 +
+        Steer/piano/math/QuickTex.h
+        Steer/piano/math/QuickTex.cpp
+        # Piano 高亮 C++ 类型（P2）：TsHighlighter = tree-sitter 解析 +
         # highlights.scm 谓词求值（#eq?/#match?/#any-of? 自实现）→ Theme token
         # 彩色 span HTML，按 (hash, lang, theme) 缓存（U1 词法器缓存键同构）；
         # AnsiHighlighter = ghostty-vt SGR 解析 → 彩色 span（AnsiGrid 语义升级）
@@ -958,81 +974,79 @@ qt_add_qml_module(Steer
         Steer/PlaceholderSheet.qml
         Steer/RestoreGateSheet.qml
         Steer/SelfTest.qml
-        # thinking sheet（P1）：冻结 ThinkingPort API 单例 + mock 后端 +
-        # 原生转录 body（shell 登记归总装，body 侧零改动互换；契约见
-        # thinking sheet UI 方案 §10 / thinkingjs 接线方案 §11）
-        Steer/thinking/ThinkingSheet.qml
-        Steer/thinking/ThinkTokens.qml
-        Steer/thinking/TranscriptView.qml
+        # piano sheet（docs/piano-host.md）：PianoLink.attach 按 sheet id 附着 +
+        # 占位 body（后续块原地重写 TranscriptView/Composer 装配）；录制回放
+        # recordingUrl 走 PianoReplay（bench/qmltest 的 mock 路径）
+        Steer/piano/PianoSheet.qml
+        Steer/piano/PianoTokens.qml
+        Steer/piano/TranscriptView.qml
         # P3-H 泳道：queue/steer 面板 + subagent 下钻卡（wave3-H）
-        Steer/thinking/QueuePanel.qml
-        Steer/thinking/SubagentCard.qml
-        Steer/thinking/CodeCard.qml
-        Steer/thinking/ToolCard.qml
+        Steer/piano/QueuePanel.qml
+        Steer/piano/CodeCard.qml
+        Steer/piano/ToolCard.qml
         # P2：diff 红绿块（双行号 gutter，clean-room unified 解析行为移植）+
         # 工具输出泳道升级（AnsiBlock → AnsiOutput，ghostty-vt SGR 全集解析）
-        Steer/thinking/DiffBlock.qml
-        Steer/thinking/AnsiOutput.qml
-        Steer/thinking/StreamHostMarkdown.qml
-        Steer/thinking/StreamHostBlock.qml
-        Steer/thinking/StreamHostText.qml
-        Steer/thinking/StreamSelectableTextEdit.qml
-        Steer/thinking/StreamHostCode.qml
-        Steer/thinking/StreamHostMath.qml
-        Steer/thinking/UserBubble.qml
-        Steer/thinking/Composer.qml
+        Steer/piano/DiffBlock.qml
+        Steer/piano/AnsiOutput.qml
+        Steer/piano/StreamHostMarkdown.qml
+        Steer/piano/StreamHostBlock.qml
+        Steer/piano/StreamHostText.qml
+        Steer/piano/StreamSelectableTextEdit.qml
+        Steer/piano/StreamHostCode.qml
+        Steer/piano/StreamHostMath.qml
+        Steer/piano/UserBubble.qml
+        Steer/piano/Composer.qml
         # composer 图片附件条（issues-1222 #3 段二：thumb 缩略 / 三态 / 移除·重试）
-        Steer/thinking/ImageStrip.qml
-        Steer/thinking/ImageViewer.qml
-        # OpenCode UI 三交互（登录卡 + 用量气泡）：TranscriptStore login 行/Composer
+        Steer/piano/ImageStrip.qml
+        Steer/piano/ImageViewer.qml
+        # OpenCode UI 三交互（登录卡 + 用量气泡）：PianoLink login 流/Composer
         # 模型来源与上下文用量面板消费面
-        Steer/thinking/LoginCard.qml
-        Steer/thinking/UsageBubble.qml
+        Steer/piano/LoginCard.qml
+        Steer/piano/UsageBubble.qml
         # Composer 输入区 QuickMirror 包装面（EditorView 前脸）：placeholder
         # 背景 Text 单一 margins 源 + 键道分派（suggest handleKey 钩 / undo-redo /
         # Enter 发送 · Shift+Enter 换行 · 组合中不发送）
-        Steer/thinking/editor/EditorInput.qml
+        Steer/piano/editor/EditorInput.qml
         # 行级操作面（P3 泳道 I）：edit/retry/fork/rewind 命令组件（H 泳道经
         # TranscriptView.rowActionsComp 槽位注入；冻结契约 property var row +
-        # signal action；决策经 ThinkingLink 运维面直调，回执走 event 信号）
-        Steer/thinking/RowActions.qml
+        # signal action，sheet 层直调 conversation 命令面）
+        Steer/piano/RowActions.qml
         # Composer suggest widget（P2 泳道 S）：编辑器级补全弹层（/ 命令 ·
-        # @ 文件 · # 预留），行为基线见 thinking sheet UI 方案 §5.1
-        Steer/thinking/suggest/SuggestWidget.qml
-        Steer/thinking/suggest/SuggestTriggers.qml
-        Steer/thinking/PerfMeter.qml
-        # P3 泳道 K：模型来源选择器（冻结组件 API：models/current/select；
-        # 经 ThinkingSheet.modelPickerComp 槽位外挂，ThinkingLink.requestModels
-        # 装填、select → ThinkingLink.setModel 运维面）
-        Steer/thinking/ModelPicker.qml
+        # @ 文件 · # 预留），行为基线见 Steer/piano/suggest/SuggestSources
+        Steer/piano/suggest/SuggestWidget.qml
+        Steer/piano/suggest/SuggestTriggers.qml
+        # P3 泳道 K：模型来源选择器（models/current/select；经
+        # Composer.modelPickerComp 槽位外挂，行源是 PianoLink.models，
+        # select → conversation.setModel 直调）
+        Steer/piano/ModelPicker.qml
         # P2 泳道 N：注释全链路 + 左侧 user rail / 查找
-        Steer/thinking/UserMessageRail.qml
-        Steer/thinking/FindBar.qml
-        Steer/thinking/annotate/SelectionMenu.qml
-        Steer/thinking/annotate/QuoteChip.qml
-        Steer/thinking/annotate/QuoteComposer.qml
+        Steer/piano/UserMessageRail.qml
+        Steer/piano/FindBar.qml
+        Steer/piano/annotate/SelectionMenu.qml
+        Steer/piano/annotate/QuoteChip.qml
+        Steer/piano/annotate/QuoteComposer.qml
         # 数学块（P2）：TeX → QuickTeX（C++）→ MathML 布局树 → 递归 QML；KaTeX
         # 字体 TTF 不在此段——走下方 math-fonts 资源段（qrc 前缀与模块一致，
         # 相对 FontLoader 路径解析依赖它）
-        Steer/thinking/math/MathBlock.qml
-        Steer/thinking/math/MathNode.qml
-        Steer/thinking/math/MathLeaf.qml
-        Steer/thinking/math/MathRow.qml
-        Steer/thinking/math/MathScript.qml
-        Steer/thinking/math/MathFrac.qml
-        Steer/thinking/math/MathSqrt.qml
-        Steer/thinking/math/MathRoot.qml
-        Steer/thinking/math/MathFence.qml
-        Steer/thinking/math/MathTable.qml
-        Steer/thinking/math/MathUnderOver.qml
+        Steer/piano/math/MathBlock.qml
+        Steer/piano/math/MathNode.qml
+        Steer/piano/math/MathLeaf.qml
+        Steer/piano/math/MathRow.qml
+        Steer/piano/math/MathScript.qml
+        Steer/piano/math/MathFrac.qml
+        Steer/piano/math/MathSqrt.qml
+        Steer/piano/math/MathRoot.qml
+        Steer/piano/math/MathFence.qml
+        Steer/piano/math/MathTable.qml
+        Steer/piano/math/MathUnderOver.qml
         # mermaid flowchart 子集原生渲染（P2）：自研 Shapes；其余图类型走
         # MermaidService SVG（wave2 泳道 Q 混合分派）
-        Steer/thinking/mermaid/MermaidBlock.qml
+        Steer/piano/mermaid/MermaidBlock.qml
         # 行内数学机制 B（P2 wave2 泳道 Q）：QTextObjectInterface +
         # ObjectReplacementCharacter 经 textDocument 嵌入；copy/Cut 钩子
         # 重建 $tex$；按需离屏渲染缓存（MathDoc C++ 单例 + QML 三件套）
-        Steer/thinking/math/MathRenderItem.qml
-        Steer/thinking/math/MathCache.qml
+        Steer/piano/math/MathRenderItem.qml
+        Steer/piano/math/MathCache.qml
         # QuickIdea 子应用 QML Sheet：文件浏览器 / 编辑区 / 侧面板 / 状态栏 /
         # 弹层（由 QuickIdeaController 驱动，接真实 sidecar 与后端模型）。
         Steer/quickidea/QuickIdeaSheet.qml
@@ -1365,11 +1379,11 @@ qt_add_resources(Steer "geist-font-license"
 )
 
 # ---- 数学内嵌字体（P2）：KaTeX 11 字面（OFL-1.1，TTF name 表实证）----
-# 来源/版本/许可证门禁证据见 Steer/thinking/math/fonts/README.md。qrc 前缀
+# 来源/版本/许可证门禁证据见 Steer/piano/math/fonts/README.md。qrc 前缀
 # 与 QML 模块资源前缀（/qt/qml/Steer/...）对齐：MathBlock.qml 的相对
 # FontLoader source（fonts/KaTeX_*.ttf）按其 qrc 位置解析，两处必须一致。
 # OFL-1.1 要求许可文本随字体分发，OFL.txt 一并进 qrc。
-set(STEER_MATH_FONT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking/math/fonts")
+set(STEER_MATH_FONT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/Steer/piano/math/fonts")
 set(STEER_MATH_FONT_FILES
     ${STEER_MATH_FONT_DIR}/KaTeX_AMS-Regular.ttf
     ${STEER_MATH_FONT_DIR}/KaTeX_Main-Bold.ttf
@@ -1385,17 +1399,17 @@ set(STEER_MATH_FONT_FILES
     ${STEER_MATH_FONT_DIR}/OFL.txt
 )
 qt_add_resources(Steer "math-fonts"
-    PREFIX "/qt/qml/Steer/Steer/thinking/math/fonts"
+    PREFIX "/qt/qml/Steer/Steer/piano/math/fonts"
     BASE "${STEER_MATH_FONT_DIR}"
     FILES ${STEER_MATH_FONT_FILES}
 )
 
 # KaTeX 字体度量数据（MathMetrics 读取；源数据 KaTeX 0.19.1 MIT）：纯 qrc。
 qt_add_resources(Steer "math-metrics-data"
-    PREFIX "/qt/qml/Steer/Steer/thinking/math/vendor"
-    BASE "${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking/math/vendor"
+    PREFIX "/qt/qml/Steer/Steer/piano/math/vendor"
+    BASE "${CMAKE_CURRENT_SOURCE_DIR}/Steer/piano/math/vendor"
     FILES
-        ${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking/math/vendor/fontMetrics.json
+        ${CMAKE_CURRENT_SOURCE_DIR}/Steer/piano/math/vendor/fontMetrics.json
 )
 qt_add_resources(Steer "glyph-table-data"
     PREFIX "/qt/qml/Steer/Steer"
@@ -1440,11 +1454,13 @@ endif()
 # terminal/ 也要进 include 路径：qmltyperegistration 生成的注册代码按
 # <Pty.h> 角括号找头文件（与其余 backend 头同等待遇）；hl/ 同理
 # （<TsHighlighter.h>/<AnsiHighlighter.h>）；host/ 同理（任务 2b 起
-# <AppRegistry.h>/<SheetBridge.h> 进 QML 注册面）
+# <AppRegistry.h>/<SheetBridge.h> 进 QML 注册面）；piano/ 同理
+# （<PianoEntryModel.h> 等三模型 QML_ELEMENT 注册面）
 target_include_directories(Steer PRIVATE src/backend src/backend/browser src/backend/terminal
     src/backend/codespace src/backend/mermaid src/backend/host src/backend/plugins/shell
-    src/backend/thinking src/backend/update src/backend/quickidea Steer/thinking Steer/thinking/annotate
-    Steer/thinking/math Steer/thinking/hl Steer/thinking/suggest)
+    src/backend/update src/backend/quickidea src/backend/piano
+    Steer/piano Steer/piano/annotate
+    Steer/piano/math Steer/piano/hl Steer/piano/suggest)
 # src/backend/plugins/shell：qmltyperegistrar 生成的 steer_qmltyperegistrations.cpp 按基名
 # include（<SidecarChannel.h> 等，受 __has_include 保护）——目录不在包含路径里，插件
 # 三个 QML 类型就会被静默跳过、命名空间解析失败（与 host/ 同目录同款纪律）
@@ -1569,16 +1585,12 @@ else()
 endif()
 
 # 源码树路径（自检据此定位测试桩）。sidecar 产物的开发态路径由 manifest 的
-# distDir/binary 接管（SidecarProcess 解析），不再按应用注入编译定义
-# STEER_THINKING_BUSINESS_ENTRY：thinking 业务入口（business/agent.js，构建产物在
-# 源树 business/ 下，gitignore）；运行时可用环境变量 STEER_THINKING_ENTRY 覆盖。
-# 交付态 .qbc 入口切换归 P0c 双态（接线方案 §8.2）。
+# distDir/binary 接管（SidecarProcess 解析），不再按应用注入编译定义。
 # STEER_APP_VERSION：应用版本（上方版本事实源段：STEER_VERSION_OVERRIDE 注入或
 # project VERSION 回退，恒 v 前缀）——About 窗口与
 # TERM_PROGRAM_VERSION 子进程身份注入（§4.7，身份即能力契约；Pty.cpp 消费）共用。
 target_compile_definitions(Steer PRIVATE
     "STEER_SOURCE_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}\""
-    "STEER_THINKING_BUSINESS_ENTRY=\"${CMAKE_CURRENT_SOURCE_DIR}/src/thinking/business/agent.js\""
     # 版本事实源（About 窗口，见上方注入段）
     "STEER_APP_VERSION=\"${STEER_APP_VERSION}\""
     "STEER_GIT_COMMIT=\"${STEER_GIT_COMMIT}\""
@@ -1613,16 +1625,11 @@ target_link_libraries(Steer PRIVATE
     # ChangeSet）——经公开头与静态库链接，不引入第二份编辑器底座。
     QuickMirror::Editor
     # 公式解析内核（src/backend/quicktex）：KaTeX 0.19.1 TeX→MathML 路径的
-    # C++ 实现，QML 面见 Steer/thinking/math/QuickTex
+    # C++ 实现，QML 面见 Steer/piano/math/QuickTex
     steer-quicktex
-    # thinking.js 引擎（src/thinking）：headless harness 静态库，经 M17 seam
-    # 注入宿主能力；其 PUBLIC 头/依赖（quickjs/libuv/simdjson/xxhash/libcurl）
-    # 随目标传播，见 src/thinking/CMakeLists.txt
-    thinkingjs::harness
     # mermaid 全语法服务（泳道 Q）直链 quickjs-ng 库目标 qjs：只复用该
-    # 静态库代码，MermaidService 自建 JSRuntime/JSContext，不经 thinking
-    # harness 的任何 seam/宿主能力（边界：不 include harness 头，
-    # check-thinking-boundary.sh 硬断言）
+    # 静态库代码，MermaidService 自建 JSRuntime/JSContext（进程内独立实例，
+    # 与任何 sidecar/引擎宿主能力无涉）
     qjs
 )
 
@@ -2284,11 +2291,11 @@ add_test(NAME attention_registry COMMAND attention_registry_test)
 # 覆盖触发形状（slash/file）、命令/参数/文件源排序与富文本标注、mock 文件表
 # 与上限。纯控制台。
 qt_add_executable(suggest_sources_test
-    Steer/thinking/suggest/suggest_sources_test.cpp
-    Steer/thinking/suggest/SuggestSources.h
-    Steer/thinking/suggest/SuggestSources.cpp
+    Steer/piano/suggest/suggest_sources_test.cpp
+    Steer/piano/suggest/SuggestSources.h
+    Steer/piano/suggest/SuggestSources.cpp
 )
-target_include_directories(suggest_sources_test PRIVATE src/backend Steer/thinking/suggest)
+target_include_directories(suggest_sources_test PRIVATE src/backend Steer/piano/suggest)
 target_link_libraries(suggest_sources_test PRIVATE
     Qt6::Core
     Qt6::Qml
@@ -2303,11 +2310,11 @@ add_test(NAME suggest_sources COMMAND suggest_sources_test)
 # 回退。纯控制台（Gui 仅因 widestLabelWidth 的 QFont 签名而链接；字体实测面由
 # tst_ComposerToolbar 在 GUI 进程覆盖）。
 qt_add_executable(model_picker_logic_test
-    Steer/thinking/model_picker_logic_test.cpp
-    Steer/thinking/ModelPickerLogic.h
-    Steer/thinking/ModelPickerLogic.cpp
+    Steer/piano/model_picker_logic_test.cpp
+    Steer/piano/ModelPickerLogic.h
+    Steer/piano/ModelPickerLogic.cpp
 )
-target_include_directories(model_picker_logic_test PRIVATE src/backend Steer/thinking)
+target_include_directories(model_picker_logic_test PRIVATE src/backend Steer/piano)
 target_link_libraries(model_picker_logic_test PRIVATE
     Qt6::Core
     Qt6::Gui
@@ -2322,11 +2329,11 @@ add_test(NAME model_picker_logic COMMAND model_picker_logic_test)
 # 覆盖 resolveDrop 同泳道槽/钳制/no-op、applyReorder 字段保留、snapshotOrder、
 # stepBeforeId、laneBoundaryIndex、freshIdsJson/mergeSeenIdsJson/isFlashing。
 qt_add_executable(queue_reorder_logic_test
-    Steer/thinking/queue_reorder_logic_test.cpp
-    Steer/thinking/QueueReorderLogic.h
-    Steer/thinking/QueueReorderLogic.cpp
+    Steer/piano/queue_reorder_logic_test.cpp
+    Steer/piano/QueueReorderLogic.h
+    Steer/piano/QueueReorderLogic.cpp
 )
-target_include_directories(queue_reorder_logic_test PRIVATE src/backend Steer/thinking)
+target_include_directories(queue_reorder_logic_test PRIVATE src/backend Steer/piano)
 target_link_libraries(queue_reorder_logic_test PRIVATE
     Qt6::Core
     Qt6::Qml
@@ -2336,55 +2343,15 @@ set_target_properties(queue_reorder_logic_test PROPERTIES
 )
 add_test(NAME queue_reorder_logic COMMAND queue_reorder_logic_test)
 
-# ---- mock_agent_test：MockAgent.js 迁入 C++ 后的语义锁定 ----
-# 覆盖各 mock 场景事件数/类型序列/文本与工具输出哈希、快照 entries 特例与
-# replyTurn 动态应答结构。纯控制台。
-qt_add_executable(mock_agent_test
-    Steer/thinking/mock_agent_test.cpp
-    Steer/thinking/MockAgent.h
-    Steer/thinking/MockAgent.cpp
-)
-target_include_directories(mock_agent_test PRIVATE src/backend Steer/thinking)
-target_link_libraries(mock_agent_test PRIVATE
-    Qt6::Core
-    Qt6::Qml
-)
-set_target_properties(mock_agent_test PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
-)
-add_test(NAME mock_agent COMMAND mock_agent_test)
-
-# ---- thinking_port_test：ThinkingPort.qml mock 后端迁入 C++ 后的契约回归 ----
-# 覆盖 commands/files 立即应答、snapshot 定时投递、sendUser 合帧泵、abort/close。
-# 纯 QCoreApplication + 事件循环。
-qt_add_executable(thinking_port_test
-    src/backend/thinking_port_test.cpp
-    src/backend/ThinkingSession.h
-    src/backend/ThinkingSession.cpp
-    src/backend/ThinkingPort.h
-    src/backend/ThinkingPort.cpp
-    Steer/thinking/MockAgent.h
-    Steer/thinking/MockAgent.cpp
-)
-target_include_directories(thinking_port_test PRIVATE src/backend Steer/thinking)
-target_link_libraries(thinking_port_test PRIVATE
-    Qt6::Core
-    Qt6::Qml
-)
-set_target_properties(thinking_port_test PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
-)
-add_test(NAME thinking_port COMMAND thinking_port_test)
-
 # ---- quote_composer_logic_test：QuoteComposer 内嵌 JS 迁入 C++ 后的语义锁定 ----
 # 覆盖 rowFromQuote、buildQuotes、canFire。纯控制台。
 qt_add_executable(quote_composer_logic_test
-    Steer/thinking/annotate/quote_composer_logic_test.cpp
-    Steer/thinking/annotate/QuoteComposerLogic.h
-    Steer/thinking/annotate/QuoteComposerLogic.cpp
+    Steer/piano/annotate/quote_composer_logic_test.cpp
+    Steer/piano/annotate/QuoteComposerLogic.h
+    Steer/piano/annotate/QuoteComposerLogic.cpp
 )
 target_include_directories(quote_composer_logic_test PRIVATE
-    src/backend Steer/thinking/annotate)
+    src/backend Steer/piano/annotate)
 target_link_libraries(quote_composer_logic_test PRIVATE
     Qt6::Core
     Qt6::Qml
@@ -2394,53 +2361,163 @@ set_target_properties(quote_composer_logic_test PROPERTIES
 )
 add_test(NAME quote_composer_logic COMMAND quote_composer_logic_test)
 
-# ---- transcript_store_test：TranscriptStore.js 迁入 C++ 后的归约/模型回归 ----
-# 覆盖轮头/流式消息/工具/审批/子代理/快照/坏载荷回退与模型 API。
-qt_add_executable(transcript_store_test
-    src/backend/thinking/transcript_store_test.cpp
-    src/backend/thinking/TranscriptRowModel.h
-    src/backend/thinking/TranscriptRowModel.cpp
-    src/backend/thinking/TranscriptViewportModel.h
-    src/backend/thinking/TranscriptViewportModel.cpp
-    src/backend/thinking/TranscriptStore.h
-    src/backend/thinking/TranscriptStore.cpp
-    src/backend/thinking/ImageCache.h
-    src/backend/thinking/ImageCache.cpp
-    src/backend/thinking/TranscriptImageProvider.h
-    src/backend/thinking/TranscriptImageProvider.cpp
-    src/backend/thinking/ImageViewerGeometry.h
-    src/backend/thinking/ImageViewerState.h
-    src/backend/thinking/ImageViewerState.cpp
+# ---- piano_wire_test：PianoWire op 应用器语义锁定（docs/piano-protocol.md §6）----
+# 覆盖七类 op 正语义（嵌套造路径/末尾拼接/重排/根替换）、严格错误面（坏 tag/元数/
+# 载荷/越界/非双射置换）、JSON 解析（数字保持 double、2^53 id 无精度损失）与
+# 真实视图流序列（value → 流式 a → entries 拼接 → 窗口裁剪 → r）。纯控制台。
+qt_add_executable(piano_wire_test
+    src/backend/piano/piano_wire_test.cpp
+    src/backend/piano/PianoWire.h
+    src/backend/piano/PianoWire.cpp
 )
-target_include_directories(transcript_store_test PRIVATE src/backend src/backend/thinking)
-target_link_libraries(transcript_store_test PRIVATE
+target_include_directories(piano_wire_test PRIVATE src/backend)
+target_link_libraries(piano_wire_test PRIVATE
     Qt6::Core
     Qt6::Qml
-    StreamDown::Quick
 )
-set_target_properties(transcript_store_test PROPERTIES
+set_target_properties(piano_wire_test PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
 )
-add_test(NAME transcript_store COMMAND transcript_store_test)
+add_test(NAME piano_wire COMMAND piano_wire_test)
+
+# ---- piano_models_test：Piano 三列表模型差分/角色语义锁定 ----
+# 覆盖条目模型（追加/earlier 前置/窗口头部裁剪/根替换/角色内容）、工具调用模型
+# （pending → running+output → done+result、错误结果、槽位差分）、收箱模型
+# （rowsMoved 重排/增删差分/角色内容）。纯控制台。
+qt_add_executable(piano_models_test
+    src/backend/piano/piano_models_test.cpp
+    src/backend/piano/PianoWire.h
+    src/backend/piano/PianoWire.cpp
+    src/backend/piano/PianoDiff.h
+    src/backend/piano/PianoDiff.cpp
+    src/backend/piano/PianoEntryModel.h
+    src/backend/piano/PianoEntryModel.cpp
+    src/backend/piano/PianoToolCallModel.h
+    src/backend/piano/PianoToolCallModel.cpp
+    src/backend/piano/PianoInboxModel.h
+    src/backend/piano/PianoInboxModel.cpp
+)
+target_include_directories(piano_models_test PRIVATE src/backend)
+target_link_libraries(piano_models_test PRIVATE
+    Qt6::Core
+    Qt6::Qml
+)
+set_target_properties(piano_models_test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+)
+add_test(NAME piano_models COMMAND piano_models_test)
+
+# ---- piano_conversation_test：PianoConversation 频道控制器语义锁定 ----
+# 覆盖 attach 双形态（conversationId / key+cwd + NotFound 错误面）、五份真实
+# 录制回放的派生状态（busy/streaming/usage/工具槽/收箱/运行失败）、全部命令
+# 出站 JSON 形状（interruptAndSend 顺序、queueMove 编辑形状、entries 翻页）、
+# ok:false → commandFailed、settled 转发。录制素材按源码相对路径读取。
+qt_add_executable(piano_conversation_test
+    src/backend/piano/piano_conversation_test.cpp
+    src/backend/piano/PianoWire.h
+    src/backend/piano/PianoWire.cpp
+    src/backend/piano/PianoDiff.h
+    src/backend/piano/PianoDiff.cpp
+    src/backend/piano/PianoEntryModel.h
+    src/backend/piano/PianoEntryModel.cpp
+    src/backend/piano/PianoToolCallModel.h
+    src/backend/piano/PianoToolCallModel.cpp
+    src/backend/piano/PianoInboxModel.h
+    src/backend/piano/PianoInboxModel.cpp
+    src/backend/piano/PianoConversation.h
+    src/backend/piano/PianoConversation.cpp
+)
+target_include_directories(piano_conversation_test PRIVATE src/backend)
+target_link_libraries(piano_conversation_test PRIVATE
+    Qt6::Core
+    Qt6::Qml
+)
+set_target_properties(piano_conversation_test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+)
+add_test(NAME piano_conversation COMMAND piano_conversation_test)
+
+# ---- piano_link_test：PianoLink 进程装配层 headless 回归 ----
+# 纯控制台 QCoreApplication，绝不打开 GUI；自写最小 piano sidecar
+#（script/piano-test-fixture.mjs，与 sidecar-test-fixture.mjs 同一运行时）经真实
+# 管道驱动：懒启动 + hello 字段（protocolVersion/pianoDurableVersion/pianoProtocol）/
+# 目录模型自动刷新（models 两 provider 展平、conversations 两行）/频道装配闭环
+# （channel.open → attach → 罐头录制流送）/send 双向往返/shutdown 脱离/重启重附着。
+# 与 Steer 共用同一份 PianoLink/SidecarRuntime/plugins/shell 源码。
+# 验证命令：cmake --build build --target piano_link_test && ./build/piano_link_test
+#（逐条 PASS/FAIL，退出码非 0 即失败）
+qt_add_executable(piano_link_test
+    src/backend/piano/piano_link_test.cpp
+    src/backend/piano/PianoWire.h
+    src/backend/piano/PianoWire.cpp
+    src/backend/piano/PianoDiff.h
+    src/backend/piano/PianoDiff.cpp
+    src/backend/piano/PianoEntryModel.h
+    src/backend/piano/PianoEntryModel.cpp
+    src/backend/piano/PianoToolCallModel.h
+    src/backend/piano/PianoToolCallModel.cpp
+    src/backend/piano/PianoInboxModel.h
+    src/backend/piano/PianoInboxModel.cpp
+    src/backend/piano/PianoConversation.h
+    src/backend/piano/PianoConversation.cpp
+    src/backend/piano/PianoSidecarTransport.h
+    src/backend/piano/PianoSidecarTransport.cpp
+    src/backend/piano/PianoCatalogModels.h
+    src/backend/piano/PianoCatalogModels.cpp
+    src/backend/piano/PianoLink.h
+    src/backend/piano/PianoLink.cpp
+    # SidecarProcess headless 直驱（PianoLink 的进程句柄）：runtime/framing/
+    # 声明解析/频道/进程句柄 + AppRegistry·EventBus·StateRoot 符号（include 面）
+    src/backend/host/SidecarRuntime.cpp
+    src/backend/host/SidecarFraming.cpp
+    src/backend/host/AppRegistry.cpp
+    src/backend/host/EventBus.cpp
+    src/backend/host/StateRoot.cpp
+    src/backend/plugins/shell/SidecarDeclarations.cpp
+    src/backend/plugins/shell/SidecarChannel.cpp
+    src/backend/plugins/shell/SidecarProcess.cpp
+    src/backend/plugins/shell/SidecarPlugin.cpp
+)
+target_include_directories(piano_link_test PRIVATE src/backend src/backend/piano
+    src/backend/host src/backend/plugins/shell)
+# STEER_SOURCE_DIR：夹具与录制素材（piano-harness/mock/chat.json）按源码根定位
+target_compile_definitions(piano_link_test PRIVATE
+    "STEER_SOURCE_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}\""
+)
+target_link_libraries(piano_link_test PRIVATE
+    Qt6::Core
+    # QML_ELEMENT/QML_UNCREATABLE 注解与 QQmlEngine 所有权接口需要 QtQml
+    Qt6::Qml
+    # LoginShellEnv 对象库（sidecar 测试不拖入 ghostty/Quick，直链对象库）
+    steer-login-shell-env
+)
+set_target_properties(piano_link_test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+    AUTOMOC ON
+)
+add_test(NAME piano_link COMMAND piano_link_test)
+set_tests_properties(piano_link PROPERTIES
+    ENVIRONMENT "STEER_PI_NO_LOGIN_ENV=1")
+
 
 # ---- image_attachment_test：composer 粘贴图片归一化 + 附件列表控制器回归 ----
 # 覆盖：PNG 直通（≤1MiB、≤2048）/ 超长边缩到 2048 / 重编后 ≤5MiB / SVG 拒 / 非图片
 # unsupported / 表格文本仲裁（hasHtml <table 与含 \t 文本）/ 第 9 张拒；合成 QImage 与
 # 临时文件做夹具，离 UI 线程结果经事件循环等待。
 qt_add_executable(image_attachment_test
-    src/backend/thinking/image_attachment_test.cpp
-    src/backend/thinking/ImageAttachment.h
-    src/backend/thinking/ImageAttachment.cpp
+    src/backend/piano/image_attachment_test.cpp
+    src/backend/piano/ImageAttachment.h
+    src/backend/piano/ImageAttachment.cpp
     # provider 直读 ImageCache（评审 th_5CAEPW：删副本表，ImageCache 是字节唯一副本）
-    src/backend/thinking/ImageCache.h
-    src/backend/thinking/ImageCache.cpp
-    src/backend/thinking/TranscriptImageProvider.h
-    src/backend/thinking/TranscriptImageProvider.cpp
-    src/backend/thinking/ImageViewerGeometry.h
-    src/backend/thinking/ImageViewerState.h
-    src/backend/thinking/ImageViewerState.cpp
+    src/backend/piano/ImageCache.h
+    src/backend/piano/ImageCache.cpp
+    src/backend/piano/TranscriptImageProvider.h
+    src/backend/piano/TranscriptImageProvider.cpp
+    src/backend/piano/ImageViewerGeometry.h
+    src/backend/piano/ImageViewerState.h
+    src/backend/piano/ImageViewerState.cpp
 )
-target_include_directories(image_attachment_test PRIVATE src/backend src/backend/thinking)
+target_include_directories(image_attachment_test PRIVATE src/backend src/backend/piano)
 target_compile_definitions(image_attachment_test PRIVATE STEER_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(image_attachment_test PRIVATE
     Qt6::Core
@@ -2453,17 +2530,17 @@ add_test(NAME image_attachment COMMAND image_attachment_test)
 
 # ---- transcript_image_provider_test：转录图片 provider + 看图器开合位 + 缩放/平移几何 ----
 qt_add_executable(transcript_image_provider_test
-    src/backend/thinking/transcript_image_provider_test.cpp
+    src/backend/piano/transcript_image_provider_test.cpp
     # provider 直读 ImageCache（评审 th_5CAEPW：删副本表，ImageCache 是字节唯一副本）
-    src/backend/thinking/ImageCache.h
-    src/backend/thinking/ImageCache.cpp
-    src/backend/thinking/TranscriptImageProvider.h
-    src/backend/thinking/TranscriptImageProvider.cpp
-    src/backend/thinking/ImageViewerGeometry.h
-    src/backend/thinking/ImageViewerState.h
-    src/backend/thinking/ImageViewerState.cpp
+    src/backend/piano/ImageCache.h
+    src/backend/piano/ImageCache.cpp
+    src/backend/piano/TranscriptImageProvider.h
+    src/backend/piano/TranscriptImageProvider.cpp
+    src/backend/piano/ImageViewerGeometry.h
+    src/backend/piano/ImageViewerState.h
+    src/backend/piano/ImageViewerState.cpp
 )
-target_include_directories(transcript_image_provider_test PRIVATE src/backend src/backend/thinking)
+target_include_directories(transcript_image_provider_test PRIVATE src/backend src/backend/piano)
 target_link_libraries(transcript_image_provider_test PRIVATE
     Qt6::Core
     Qt6::Gui
@@ -2479,44 +2556,51 @@ add_test(NAME transcript_image_provider COMMAND transcript_image_provider_test)
 qt_add_executable(steer_qml_runner
     tests/support/steer_qml_runner_main.cpp
     tests/support/steer_qml_runner_types.h
-    Steer/thinking/hl/Highlight.h
-    Steer/thinking/hl/Highlight.cpp
-    Steer/thinking/suggest/SuggestSources.h
-    Steer/thinking/suggest/SuggestSources.cpp
-    Steer/thinking/ModelPickerLogic.h
-    Steer/thinking/ModelPickerLogic.cpp
-    Steer/thinking/QueueReorderLogic.h
-    Steer/thinking/QueueReorderLogic.cpp
-    Steer/thinking/MockAgent.h
-    Steer/thinking/MockAgent.cpp
-    src/backend/ThinkingSession.h
-    src/backend/ThinkingSession.cpp
-    src/backend/ThinkingPort.h
-    src/backend/ThinkingPort.cpp
-    Steer/thinking/annotate/QuoteComposerLogic.h
-    Steer/thinking/annotate/QuoteComposerLogic.cpp
-    src/backend/thinking/TranscriptRowModel.h
-    src/backend/thinking/TranscriptRowModel.cpp
-    src/backend/thinking/TranscriptViewportModel.h
-    src/backend/thinking/TranscriptViewportModel.cpp
-    src/backend/thinking/TranscriptStore.h
-    src/backend/thinking/TranscriptStore.cpp
-    src/backend/thinking/ImageCache.h
-    src/backend/thinking/ImageCache.cpp
-    src/backend/thinking/TranscriptImageProvider.h
-    src/backend/thinking/TranscriptImageProvider.cpp
-    src/backend/thinking/ImageViewerGeometry.h
-    src/backend/thinking/ImageViewerState.h
-    src/backend/thinking/ImageViewerState.cpp
-    src/backend/thinking/ImageAttachment.h
-    src/backend/thinking/ImageAttachment.cpp
-    src/backend/thinking/TranscriptImageProvider.h
-    src/backend/thinking/TranscriptImageProvider.cpp
-    src/backend/thinking/ImageViewerGeometry.h
-    src/backend/thinking/ImageViewerState.h
-    src/backend/thinking/ImageViewerState.cpp
-    src/backend/thinking/SelectionController.h
-    src/backend/thinking/SelectionController.cpp
+    # Piano 会话数据面（轻量，无 PianoLink 进程链）：IntegrateShots 的 Composer
+    # 需要一个回放会话（PianoReplay）
+    tests/support/piano_qml_runner_types.h
+    src/backend/piano/PianoWire.h
+    src/backend/piano/PianoWire.cpp
+    src/backend/piano/PianoDiff.h
+    src/backend/piano/PianoDiff.cpp
+    src/backend/piano/PianoEntryModel.h
+    src/backend/piano/PianoEntryModel.cpp
+    src/backend/piano/PianoToolCallModel.h
+    src/backend/piano/PianoToolCallModel.cpp
+    src/backend/piano/PianoInboxModel.h
+    src/backend/piano/PianoInboxModel.cpp
+    src/backend/piano/PianoConversation.h
+    src/backend/piano/PianoConversation.cpp
+    src/backend/piano/PianoCatalogModels.h
+    src/backend/piano/PianoCatalogModels.cpp
+    src/backend/piano/PianoReplay.h
+    src/backend/piano/PianoReplay.cpp
+    Steer/piano/hl/Highlight.h
+    Steer/piano/hl/Highlight.cpp
+    Steer/piano/suggest/SuggestSources.h
+    Steer/piano/suggest/SuggestSources.cpp
+    Steer/piano/ModelPickerLogic.h
+    Steer/piano/ModelPickerLogic.cpp
+    Steer/piano/QueueReorderLogic.h
+    Steer/piano/QueueReorderLogic.cpp
+    Steer/piano/annotate/QuoteComposerLogic.h
+    Steer/piano/annotate/QuoteComposerLogic.cpp
+    src/backend/piano/ImageCache.h
+    src/backend/piano/ImageCache.cpp
+    src/backend/piano/TranscriptImageProvider.h
+    src/backend/piano/TranscriptImageProvider.cpp
+    src/backend/piano/ImageViewerGeometry.h
+    src/backend/piano/ImageViewerState.h
+    src/backend/piano/ImageViewerState.cpp
+    src/backend/piano/ImageAttachment.h
+    src/backend/piano/ImageAttachment.cpp
+    src/backend/piano/TranscriptImageProvider.h
+    src/backend/piano/TranscriptImageProvider.cpp
+    src/backend/piano/ImageViewerGeometry.h
+    src/backend/piano/ImageViewerState.h
+    src/backend/piano/ImageViewerState.cpp
+    src/backend/piano/SelectionController.h
+    src/backend/piano/SelectionController.cpp
     src/backend/host/ContainerDrain.h
     src/backend/host/ContainerDrain.cpp
     src/backend/host/HostNotifier.h
@@ -2533,21 +2617,21 @@ qt_add_executable(steer_qml_runner
     src/backend/host/ShellDeriveLogic.cpp
     src/backend/host/GlyphTable.h
     src/backend/host/GlyphTable.cpp
-    Steer/thinking/math/MathMetrics.h
-    Steer/thinking/math/MathMetrics.cpp
-    Steer/thinking/math/MathMl.h
-    Steer/thinking/math/MathMl.cpp
-    Steer/thinking/math/QuickTex.h
-    Steer/thinking/math/QuickTex.cpp
+    Steer/piano/math/MathMetrics.h
+    Steer/piano/math/MathMetrics.cpp
+    Steer/piano/math/MathMl.h
+    Steer/piano/math/MathMl.cpp
+    Steer/piano/math/QuickTex.h
+    Steer/piano/math/QuickTex.cpp
     src/backend/mermaid/MermaidParse.h
     src/backend/mermaid/MermaidParse.cpp
     src/backend/mermaid/MermaidLayout.h
     src/backend/mermaid/MermaidLayout.cpp
 )
 target_include_directories(steer_qml_runner PRIVATE
-    src/backend src/backend/host src/backend/thinking src/backend/mermaid
-    Steer/thinking Steer/thinking/math Steer/thinking/annotate
-    Steer/thinking/hl Steer/thinking/suggest tests/support)
+    src/backend src/backend/host src/backend/piano src/backend/mermaid
+    Steer/piano Steer/piano/math Steer/piano/annotate
+    Steer/piano/hl Steer/piano/suggest tests/support)
 target_link_libraries(steer_qml_runner PRIVATE
     Qt6::Gui
     Qt6::Qml
@@ -2775,133 +2859,17 @@ if(TARGET pty_test)
     endif()
 endif()
 
-# ---- execworld_test：SteerExecutionWorld 围栏 headless 回归（P0b-1）----
-# 纯控制台进程，零 Qt 依赖（直链 thinking harness 静态库，SteerExecutionWorld
-# 源码与主应用共用一份）。四类用例：围栏越界拒绝 / 白名单放行 / 并发安全 /
-# Exec abort 透传。验证命令：cmake --build build && ./build/execworld_test
-# （逐条 PASS/FAIL，退出码非 0 即失败）；也注册进 ctest（ctest -R execworld）
-add_executable(execworld_test
-    src/backend/execworld/execworld_test.cpp
-    src/backend/execworld/SteerExecutionWorld.cpp
-)
-target_include_directories(execworld_test PRIVATE src/backend)
-target_link_libraries(execworld_test PRIVATE thinkingjs::harness)
-set_target_properties(execworld_test PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
-)
-add_test(NAME execworld COMMAND execworld_test)
-
-# ---- thinking_channel_test：ThinkingLink Qt 无关核心回归（P0b-2，方案 §6/§7）----
-# 纯控制台进程、零依赖：40ms 合帧（连续同类型 delta 每 tick 每行单事件）/ 背压帽
-# 4096（丢 delta 保状态事件 + 计数）/ MPSC 并发守恒 / snapshot 行序确定性。
-# 验证：ctest -R thinking_channel 或 ./build/thinking_channel_test
-add_executable(thinking_channel_test
-    src/backend/thinking_channel_test.cpp
-)
-target_include_directories(thinking_channel_test PRIVATE src/backend)
-set_target_properties(thinking_channel_test PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
-)
-add_test(NAME thinking_channel COMMAND thinking_channel_test)
-
-# ---- thinking_link_test：ThinkingLink 全链 headless 回归（P0c，方案 §3/§6/§7/§8.2/§11）----
-# QCoreApplication 纯控制台（pty_test 同款，绝不打开 GUI）。覆盖：多活会话与
-# kExecutionWorld 进程级 seam 的 root 路由（围栏端到端）、requestFiles 异步化与
-# 取消代际、JSONL 快照恢复 append-only、背压 resync、HotReload drain（自然/强释）、
-# 业务 get_commands 广告命令面（真实 business/agent.js，零网络）、.qbc 双态事件
-# 序列对照（fixture 经 harness_qbc_compile 编译）。验证：ctest -R thinking_link。
-set(THINKING_FIXTURE_SRC "${CMAKE_CURRENT_SOURCE_DIR}/src/backend/thinking_tests/fixtures")
-set(THINKING_FIXTURE_OUT "${CMAKE_BINARY_DIR}/thinking_fixtures")
-file(MAKE_DIRECTORY "${THINKING_FIXTURE_OUT}")
-add_custom_command(
-    OUTPUT "${THINKING_FIXTURE_OUT}/echo.qbc"
-    COMMAND harness_qbc_compile -o "${THINKING_FIXTURE_OUT}/echo.qbc"
-            -n "thinking_echo" -m "${THINKING_FIXTURE_SRC}/echo.js"
-    DEPENDS "${THINKING_FIXTURE_SRC}/echo.js"
-    VERBATIM)
-add_custom_target(thinking_fixture_echo_qbc
-    DEPENDS "${THINKING_FIXTURE_OUT}/echo.qbc"
-)
-add_dependencies(thinking_fixture_echo_qbc harness_qbc_compile)
-add_executable(thinking_link_test
-    src/backend/thinking_link_test.cpp
-    src/backend/ThinkingSession.h
-    src/backend/ThinkingSession.cpp
-    src/backend/ThinkingLink.cpp
-    src/backend/execworld/SteerExecutionWorld.cpp
-    # stateRoot()（opencodeModelsCachePath 缺省路径）与主应用同源
-    src/backend/host/StateRoot.cpp
-)
-add_dependencies(thinking_link_test thinking_fixture_echo_qbc business-build)
-target_include_directories(thinking_link_test PRIVATE src/backend)
-target_compile_definitions(thinking_link_test PRIVATE
-    "STEER_SOURCE_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}\""
-    "STEER_THINKING_BUSINESS_ENTRY=\"${CMAKE_CURRENT_SOURCE_DIR}/src/thinking/business/agent.js\""
-)
-target_link_libraries(thinking_link_test PRIVATE
-    Qt6::Core Qt6::Gui Qt6::Concurrent Qt6::Qml thinkingjs::harness)
-set_target_properties(thinking_link_test PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
-    AUTOMOC ON
-)
-add_test(NAME thinking_link COMMAND thinking_link_test)
-
-# ---- editfork_selftest：edit 命令族回归（P3 泳道 I）----
-# harness_cli 直驱（dispatcher 自测同款）：edit_user / retry_turn / fork_session /
-# rewind_files 四链路 + append-only 前缀断言 + 围栏断言（cwd 之外不进检查点、不被
-# 恢复写穿）。mock 路由零网络（startTurn 收集器桩，不触 LLM）。验证：ctest -R editfork。
-add_test(NAME editfork
-         COMMAND harness_cli run ${CMAKE_CURRENT_SOURCE_DIR}/src/backend/thinking_tests/editfork_selftest.js)
-
-# ---- send_modes_selftest：send 三模式 + queue_set_mode + set_access 分发回归 ----
-# （sendWithMode 面）harness_cli 直驱（editfork 同款）：queue→follow-up / steer→
-# steering / interrupt→abort+新 turn 预约（无接线不 abort，不留半做状态）；泳道迁移
-# 复用双队列实例；ApprovalGate 访问二档（full 自动放行 / sandbox 恢复审批）；既有
-# 命令默认档零行为变化。mock 路由零网络。验证：ctest -R send_modes。
-add_test(NAME send_modes
-         COMMAND harness_cli run ${CMAKE_CURRENT_SOURCE_DIR}/src/backend/thinking_tests/send_modes_selftest.js)
-
-# ---- access_fence_test：访问模式二档围栏 headless 回归（sendWithMode 面）----
-# 纯控制台进程，零 Qt 依赖（execworld_test 同款直链 harness 静态库）。覆盖：sandbox
-# 缺省现状回归（围栏开零行为变化）、full 围栏关（读/写/Exec cwd 放行——OS 权限仍
-# 为界）、full 模式 Pi 配置只读根恒守（写族/Exec cwd/Spawn cwd/writable_roots 拒绝，
-# key/凭据面不受影响）、档位回切双向生效。验证：ctest -R access_fence。
-add_executable(access_fence_test
-    src/backend/thinking_tests/access_fence_test.cpp
-    src/backend/execworld/SteerExecutionWorld.cpp
-)
-target_include_directories(access_fence_test PRIVATE src/backend)
-target_link_libraries(access_fence_test PRIVATE thinkingjs::harness)
-set_target_properties(access_fence_test PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
-)
-add_test(NAME access_fence COMMAND access_fence_test)
-
-# ---- send_modes_e2e：send 三模式端到端（sendWithMode 面，mock SSE 零网络）----
-# （interactive_entry 同款骨架）interactive=1 全链：steer 落 wire 尾块、queue 自然
-# 停止点送达、interrupt aborted 恰一次 + 新 turn 落 wire、queue 快照 items 携 mode；
-# 追加停靠架场景（入队→abort 停靠→再发领取→follow-up 送达→末次快照空）。
-find_package(Python3 COMPONENTS Interpreter QUIET)
-if(Python3_EXECUTABLE)
-    add_test(NAME send_modes_e2e
-             COMMAND ${Python3_EXECUTABLE}
-                     ${CMAKE_CURRENT_SOURCE_DIR}/src/backend/thinking_tests/send_modes_e2e.py)
-    set_tests_properties(send_modes_e2e PROPERTIES
-        ENVIRONMENT "HARNESS_BIN=$<TARGET_FILE:harness_cli>"
-        TIMEOUT 180)
-endif()
-
-# ---- hl_test：thinking 高亮 C++ 类型 headless 回归（P2）----
+# ---- hl_test：Piano 高亮 C++ 类型 headless 回归（P2）----
 # 纯控制台 QCoreApplication，绝不打开 GUI。覆盖：tree-sitter 谓词求值
 #（#eq?/#match?/#any-of? 不再把 identifier 误涂常量色）、capture→token 映射、
 # (hash, lang, theme) 缓存命中、分段与整块一致性、ANSI（SGR 8/256/RGB 色、
 # 加粗/斜体/下划线、OSC/CSI 剔除）、HTML 空白实体化。验证：
 # ctest -R hl_test 或 ./build/hl_test（逐条 PASS/FAIL，退出码非 0 即失败）
 qt_add_executable(hl_test
-    Steer/thinking/hl/hl_test.cpp
+    Steer/piano/hl/hl_test.cpp
     ${STEER_HL_SOURCES}
 )
-target_include_directories(hl_test PRIVATE src/backend Steer/thinking/hl)
+target_include_directories(hl_test PRIVATE src/backend Steer/piano/hl)
 qt_add_resources(hl_test "ts-queries"
     PREFIX "/ts-queries"
     FILES ${TS_QUERY_ALIAS_FILES}
@@ -2937,7 +2905,7 @@ set_source_files_properties(script/ts/TsShotsView.qml PROPERTIES
 target_compile_definitions(ts_shots PRIVATE
     "TS_SHOTS_VIEW=\"${CMAKE_CURRENT_SOURCE_DIR}/script/ts/TsShotsView.qml\""
 )
-target_include_directories(ts_shots PRIVATE src/backend Steer/thinking/hl)
+target_include_directories(ts_shots PRIVATE src/backend Steer/piano/hl)
 target_link_libraries(ts_shots PRIVATE
     Qt6::Quick
     # QML_ELEMENT 注解需要 QtQml 头
@@ -2990,9 +2958,9 @@ set_tests_properties(mermaid_service PROPERTIES
 # 黑图回退等比缩放、cut 删除。验证：
 #   QT_QPA_PLATFORM=offscreen ./build/math_doc_test
 qt_add_executable(math_doc_test
-    Steer/thinking/math/math_doc_test.cpp
-    Steer/thinking/math/MathDoc.cpp
-    Steer/thinking/math/MathDoc.h
+    Steer/piano/math/math_doc_test.cpp
+    Steer/piano/math/MathDoc.cpp
+    Steer/piano/math/MathDoc.h
 )
 target_include_directories(math_doc_test PRIVATE src/backend)
 target_link_libraries(math_doc_test PRIVATE
@@ -3048,23 +3016,23 @@ qt_add_qml_module(render2_shots
     QML_FILES
         script/render2/Render2Shots.qml
         Steer/Theme.qml
-        # StreamSelectableTextEdit 默认字体走 ThinkTokens 单例
-        Steer/thinking/ThinkTokens.qml
-        Steer/thinking/mermaid/MermaidBlock.qml
-        Steer/thinking/StreamSelectableTextEdit.qml
-        Steer/thinking/math/MathCache.qml
-        Steer/thinking/math/MathRenderItem.qml
-        Steer/thinking/math/MathBlock.qml
-        Steer/thinking/math/MathNode.qml
-        Steer/thinking/math/MathLeaf.qml
-        Steer/thinking/math/MathRow.qml
-        Steer/thinking/math/MathScript.qml
-        Steer/thinking/math/MathFrac.qml
-        Steer/thinking/math/MathSqrt.qml
-        Steer/thinking/math/MathRoot.qml
-        Steer/thinking/math/MathFence.qml
-        Steer/thinking/math/MathTable.qml
-        Steer/thinking/math/MathUnderOver.qml
+        # StreamSelectableTextEdit 默认字体走 PianoTokens 单例
+        Steer/piano/PianoTokens.qml
+        Steer/piano/mermaid/MermaidBlock.qml
+        Steer/piano/StreamSelectableTextEdit.qml
+        Steer/piano/math/MathCache.qml
+        Steer/piano/math/MathRenderItem.qml
+        Steer/piano/math/MathBlock.qml
+        Steer/piano/math/MathNode.qml
+        Steer/piano/math/MathLeaf.qml
+        Steer/piano/math/MathRow.qml
+        Steer/piano/math/MathScript.qml
+        Steer/piano/math/MathFrac.qml
+        Steer/piano/math/MathSqrt.qml
+        Steer/piano/math/MathRoot.qml
+        Steer/piano/math/MathFence.qml
+        Steer/piano/math/MathTable.qml
+        Steer/piano/math/MathUnderOver.qml
     SOURCES
         src/backend/mermaid/MermaidService.h
         src/backend/mermaid/MermaidService.cpp
@@ -3072,18 +3040,18 @@ qt_add_qml_module(render2_shots
         src/backend/mermaid/MermaidParse.cpp
         src/backend/mermaid/MermaidLayout.h
         src/backend/mermaid/MermaidLayout.cpp
-        Steer/thinking/math/MathDoc.h
-        Steer/thinking/math/MathDoc.cpp
-        Steer/thinking/math/MathMetrics.h
-        Steer/thinking/math/MathMetrics.cpp
-        Steer/thinking/math/MathMl.h
-        Steer/thinking/math/MathMl.cpp
-        Steer/thinking/math/QuickTex.h
-        Steer/thinking/math/QuickTex.cpp
+        Steer/piano/math/MathDoc.h
+        Steer/piano/math/MathDoc.cpp
+        Steer/piano/math/MathMetrics.h
+        Steer/piano/math/MathMetrics.cpp
+        Steer/piano/math/MathMl.h
+        Steer/piano/math/MathMl.cpp
+        Steer/piano/math/QuickTex.h
+        Steer/piano/math/QuickTex.cpp
         # StreamSelectableTextEdit 的 SelectionController 静态类型面（QML_ELEMENT 注册；
         # 行内数学探针直接驱动该宿主件）
-        src/backend/thinking/SelectionController.h
-        src/backend/thinking/SelectionController.cpp
+        src/backend/piano/SelectionController.h
+        src/backend/piano/SelectionController.cpp
 )
 set_source_files_properties(Steer/Theme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
 qt_add_resources(render2_shots "mermaid-host"
@@ -3095,24 +3063,24 @@ qt_add_resources(render2_shots "mermaid-host"
         src/backend/mermaid/vendor/happy.sandbox.js
 )
 qt_add_resources(render2_shots "math-fonts"
-    PREFIX "/qt/qml/Steer/thinking/math/fonts"
+    PREFIX "/qt/qml/Steer/piano/math/fonts"
     BASE "${STEER_MATH_FONT_DIR}"
     FILES ${STEER_MATH_FONT_FILES}
 )
 # bench 模块的 QML_FILES 保留 Steer/ 源相对路径（/qt/qml/Steer/Steer/...），
-# 与主应用模块（/qt/qml/Steer/thinking/...）差一层：FontLoader "fonts/…"
+# 与主应用模块（/qt/qml/Steer/piano/...）差一层：FontLoader "fonts/…"
 # 按自身 qrc 位置解析，同内容再打一份双前缀即可，不动共享源
 qt_add_resources(render2_shots "math-fonts-bench"
-    PREFIX "/qt/qml/Steer/Steer/thinking/math/fonts"
+    PREFIX "/qt/qml/Steer/Steer/piano/math/fonts"
     BASE "${STEER_MATH_FONT_DIR}"
     FILES ${STEER_MATH_FONT_FILES}
 )
 # KaTeX 字体度量数据（MathMetrics 读取），bench 双前缀布局
 qt_add_resources(render2_shots "math-metrics-data-bench"
-    PREFIX "/qt/qml/Steer/Steer/thinking/math/vendor"
-    BASE "${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking/math/vendor"
+    PREFIX "/qt/qml/Steer/Steer/piano/math/vendor"
+    BASE "${CMAKE_CURRENT_SOURCE_DIR}/Steer/piano/math/vendor"
     FILES
-        ${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking/math/vendor/fontMetrics.json
+        ${CMAKE_CURRENT_SOURCE_DIR}/Steer/piano/math/vendor/fontMetrics.json
 )
 target_link_libraries(render2_shots PRIVATE
     Qt6::Quick
@@ -3126,9 +3094,9 @@ target_link_libraries(render2_shots PRIVATE
 target_include_directories(render2_shots PRIVATE
     src/backend
     src/backend/mermaid
-    src/backend/thinking
-    Steer/thinking
-    Steer/thinking/math
+    src/backend/piano
+    Steer/piano
+    Steer/piano/math
 )
 set_target_properties(render2_shots PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
@@ -3148,7 +3116,7 @@ set_source_files_properties(script/mathvisual/MathVisualShots.qml PROPERTIES
     QT_RESOURCE_ALIAS "mathvisual/MathVisualShots.qml"
 )
 # mermaid 六图页同布局惯例挂 mermaid/（argv[1]=mermaid 装载）
-set_source_files_properties(Steer/thinking/mermaid/MermaidShots.qml PROPERTIES
+set_source_files_properties(Steer/piano/mermaid/MermaidShots.qml PROPERTIES
     QT_RESOURCE_ALIAS "mermaid/MermaidShots.qml"
 )
 # 泳道 B 修复验收页挂 fixb/（argv[1]=fixb 装载）
@@ -3164,32 +3132,32 @@ qt_add_qml_module(mathvisual_shots
     QML_FILES
         script/mathvisual/MathVisualShots.qml
         Steer/Theme.qml
-        Steer/thinking/ThinkTokens.qml
-        Steer/thinking/StreamHostMarkdown.qml
-        Steer/thinking/StreamHostBlock.qml
-        Steer/thinking/StreamHostText.qml
-        Steer/thinking/StreamHostCode.qml
-        Steer/thinking/StreamHostMath.qml
-        Steer/thinking/StreamSelectableTextEdit.qml
+        Steer/piano/PianoTokens.qml
+        Steer/piano/StreamHostMarkdown.qml
+        Steer/piano/StreamHostBlock.qml
+        Steer/piano/StreamHostText.qml
+        Steer/piano/StreamHostCode.qml
+        Steer/piano/StreamHostMath.qml
+        Steer/piano/StreamSelectableTextEdit.qml
         # StreamDown 真路径依赖面：块分派 + math/mermaid 子树
-        Steer/thinking/CodeCard.qml
-        Steer/thinking/math/MathBlock.qml
-        Steer/thinking/math/MathNode.qml
-        Steer/thinking/math/MathLeaf.qml
-        Steer/thinking/math/MathRow.qml
-        Steer/thinking/math/MathScript.qml
-        Steer/thinking/math/MathFrac.qml
-        Steer/thinking/math/MathSqrt.qml
-        Steer/thinking/math/MathRoot.qml
-        Steer/thinking/math/MathFence.qml
-        Steer/thinking/math/MathTable.qml
-        Steer/thinking/math/MathUnderOver.qml
-        Steer/thinking/math/MathRenderItem.qml
-        Steer/thinking/math/MathCache.qml
-        Steer/thinking/mermaid/MermaidBlock.qml
+        Steer/piano/CodeCard.qml
+        Steer/piano/math/MathBlock.qml
+        Steer/piano/math/MathNode.qml
+        Steer/piano/math/MathLeaf.qml
+        Steer/piano/math/MathRow.qml
+        Steer/piano/math/MathScript.qml
+        Steer/piano/math/MathFrac.qml
+        Steer/piano/math/MathSqrt.qml
+        Steer/piano/math/MathRoot.qml
+        Steer/piano/math/MathFence.qml
+        Steer/piano/math/MathTable.qml
+        Steer/piano/math/MathUnderOver.qml
+        Steer/piano/math/MathRenderItem.qml
+        Steer/piano/math/MathCache.qml
+        Steer/piano/mermaid/MermaidBlock.qml
         # mermaid 六图验收页（孤儿页挂台架目标，argv[1]=mermaid 装载；
         # QT_RESOURCE_ALIAS 对齐模块根 mermaid/ 布局）
-        Steer/thinking/mermaid/MermaidShots.qml
+        Steer/piano/mermaid/MermaidShots.qml
         # 泳道 B 修复验收页（argv[1]=fixb 装载）
         script/fixb/FixBShots.qml
     SOURCES
@@ -3199,20 +3167,20 @@ qt_add_qml_module(mathvisual_shots
         src/backend/mermaid/MermaidParse.cpp
         src/backend/mermaid/MermaidLayout.h
         src/backend/mermaid/MermaidLayout.cpp
-        Steer/thinking/math/MathDoc.h
-        Steer/thinking/math/MathDoc.cpp
-        Steer/thinking/math/MathMetrics.h
-        Steer/thinking/math/MathMetrics.cpp
-        Steer/thinking/math/MathMl.h
-        Steer/thinking/math/MathMl.cpp
-        Steer/thinking/math/QuickTex.h
-        Steer/thinking/math/QuickTex.cpp
-        Steer/thinking/hl/Highlight.h
-        Steer/thinking/hl/Highlight.cpp
+        Steer/piano/math/MathDoc.h
+        Steer/piano/math/MathDoc.cpp
+        Steer/piano/math/MathMetrics.h
+        Steer/piano/math/MathMetrics.cpp
+        Steer/piano/math/MathMl.h
+        Steer/piano/math/MathMl.cpp
+        Steer/piano/math/QuickTex.h
+        Steer/piano/math/QuickTex.cpp
+        Steer/piano/hl/Highlight.h
+        Steer/piano/hl/Highlight.cpp
         # StreamSelectableTextEdit 的 SelectionController 静态类型面（QML_ELEMENT 注册；
         # 行内数学探针直接驱动该宿主件）
-        src/backend/thinking/SelectionController.h
-        src/backend/thinking/SelectionController.cpp
+        src/backend/piano/SelectionController.h
+        src/backend/piano/SelectionController.cpp
     # StreamHostText/Block 引用 StreamBlockView：模块级 import StreamDown 与主模块
     # 同口径（IMPORTS TARGET），否则页内 StreamHostMarkdown 解析不到 StreamDown 类型
     IMPORTS
@@ -3234,23 +3202,23 @@ qt_add_resources(mathvisual_shots "mermaid-host"
         src/backend/mermaid/vendor/happy.sandbox.js
 )
 qt_add_resources(mathvisual_shots "math-fonts"
-    PREFIX "/qt/qml/Steer/thinking/math/fonts"
+    PREFIX "/qt/qml/Steer/piano/math/fonts"
     BASE "${STEER_MATH_FONT_DIR}"
     FILES ${STEER_MATH_FONT_FILES}
 )
 # bench 模块 QML_FILES 保留 Steer/ 源相对路径（/qt/qml/Steer/Steer/...，
 # 同 render2_shots 双前缀惯例）
 qt_add_resources(mathvisual_shots "math-fonts-bench"
-    PREFIX "/qt/qml/Steer/Steer/thinking/math/fonts"
+    PREFIX "/qt/qml/Steer/Steer/piano/math/fonts"
     BASE "${STEER_MATH_FONT_DIR}"
     FILES ${STEER_MATH_FONT_FILES}
 )
 # KaTeX 字体度量数据（MathMetrics 读取），bench 双前缀布局
 qt_add_resources(mathvisual_shots "math-metrics-data-bench"
-    PREFIX "/qt/qml/Steer/Steer/thinking/math/vendor"
-    BASE "${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking/math/vendor"
+    PREFIX "/qt/qml/Steer/Steer/piano/math/vendor"
+    BASE "${CMAKE_CURRENT_SOURCE_DIR}/Steer/piano/math/vendor"
     FILES
-        ${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking/math/vendor/fontMetrics.json
+        ${CMAKE_CURRENT_SOURCE_DIR}/Steer/piano/math/vendor/fontMetrics.json
 )
 target_link_libraries(mathvisual_shots PRIVATE
     Qt6::Quick
@@ -3263,10 +3231,10 @@ target_link_libraries(mathvisual_shots PRIVATE
 target_include_directories(mathvisual_shots PRIVATE
     src/backend
     src/backend/mermaid
-    src/backend/thinking
-    Steer/thinking
-    Steer/thinking/math
-    Steer/thinking/hl
+    src/backend/piano
+    Steer/piano
+    Steer/piano/math
+    Steer/piano/hl
 )
 set_target_properties(mathvisual_shots PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
@@ -3352,48 +3320,39 @@ if(TARGET Qt6::QuickTest)
     qt_add_executable(steer_qmltest_runner
         tests/support/steer_qmltest_runner_main.cpp
         tests/support/steer_qml_runner_types.h
+        # Piano qmltest 注册（独立头，进程链依赖见 piano_link_test；CLI 台架
+        # runner 不背这串依赖）
+        tests/support/piano_qml_runner_types.h
         # 剪贴板夹具（图文混贴门控回归：QML 无法写 QImage/urls，经此造确定性快照）
         tests/support/clipboard_fixture.h
         tests/support/quickidea_qml_mocks.h
         tests/support/quickidea_qml_mocks.cpp
         src/backend/quickidea/markdown_document.h
         src/backend/quickidea/markdown_document.cpp
-        Steer/thinking/hl/Highlight.h
-        Steer/thinking/hl/Highlight.cpp
-        Steer/thinking/suggest/SuggestSources.h
-        Steer/thinking/suggest/SuggestSources.cpp
-        Steer/thinking/ModelPickerLogic.h
-        Steer/thinking/ModelPickerLogic.cpp
-        Steer/thinking/QueueReorderLogic.h
-        Steer/thinking/QueueReorderLogic.cpp
-        Steer/thinking/MockAgent.h
-        Steer/thinking/MockAgent.cpp
-        src/backend/ThinkingSession.h
-        src/backend/ThinkingSession.cpp
-        src/backend/ThinkingPort.h
-        src/backend/ThinkingPort.cpp
-        Steer/thinking/annotate/QuoteComposerLogic.h
-        Steer/thinking/annotate/QuoteComposerLogic.cpp
-        src/backend/thinking/TranscriptRowModel.h
-        src/backend/thinking/TranscriptRowModel.cpp
-        src/backend/thinking/TranscriptViewportModel.h
-        src/backend/thinking/TranscriptViewportModel.cpp
-        src/backend/thinking/TranscriptStore.h
-        src/backend/thinking/TranscriptStore.cpp
+        Steer/piano/hl/Highlight.h
+        Steer/piano/hl/Highlight.cpp
+        Steer/piano/suggest/SuggestSources.h
+        Steer/piano/suggest/SuggestSources.cpp
+        Steer/piano/ModelPickerLogic.h
+        Steer/piano/ModelPickerLogic.cpp
+        Steer/piano/QueueReorderLogic.h
+        Steer/piano/QueueReorderLogic.cpp
+        Steer/piano/annotate/QuoteComposerLogic.h
+        Steer/piano/annotate/QuoteComposerLogic.cpp
         # 转录图片引用装载（issues-1222 #3：行快照 imagesJson 的 id → 字节反解，LRU 有界）
-        src/backend/thinking/ImageCache.h
-        src/backend/thinking/ImageCache.cpp
+        src/backend/piano/ImageCache.h
+        src/backend/piano/ImageCache.cpp
         # 转录图片 image:// provider + 就地看图器几何/开合位（issues-1222 #3 段三）
-        src/backend/thinking/TranscriptImageProvider.h
-        src/backend/thinking/TranscriptImageProvider.cpp
-        src/backend/thinking/ImageViewerGeometry.h
-        src/backend/thinking/ImageViewerState.h
-        src/backend/thinking/ImageViewerState.cpp
+        src/backend/piano/TranscriptImageProvider.h
+        src/backend/piano/TranscriptImageProvider.cpp
+        src/backend/piano/ImageViewerGeometry.h
+        src/backend/piano/ImageViewerState.h
+        src/backend/piano/ImageViewerState.cpp
         # composer 粘贴图片归一化边界件（issues-1222 #3 段二：离 UI 线程解码/缩放/重编）
-        src/backend/thinking/ImageAttachment.h
-        src/backend/thinking/ImageAttachment.cpp
-        src/backend/thinking/SelectionController.h
-        src/backend/thinking/SelectionController.cpp
+        src/backend/piano/ImageAttachment.h
+        src/backend/piano/ImageAttachment.cpp
+        src/backend/piano/SelectionController.h
+        src/backend/piano/SelectionController.cpp
         src/backend/host/ContainerDrain.h
         src/backend/host/ContainerDrain.cpp
         src/backend/host/HostNotifier.h
@@ -3410,27 +3369,61 @@ if(TARGET Qt6::QuickTest)
         src/backend/host/ShellDeriveLogic.cpp
         src/backend/host/GlyphTable.h
         src/backend/host/GlyphTable.cpp
-        Steer/thinking/math/MathMetrics.h
-        Steer/thinking/math/MathMetrics.cpp
-        Steer/thinking/math/MathMl.h
-        Steer/thinking/math/MathMl.cpp
-        Steer/thinking/math/QuickTex.h
-        Steer/thinking/math/QuickTex.cpp
+        Steer/piano/math/MathMetrics.h
+        Steer/piano/math/MathMetrics.cpp
+        Steer/piano/math/MathMl.h
+        Steer/piano/math/MathMl.cpp
+        Steer/piano/math/QuickTex.h
+        Steer/piano/math/QuickTex.cpp
         src/backend/mermaid/MermaidParse.h
         src/backend/mermaid/MermaidParse.cpp
         src/backend/mermaid/MermaidLayout.h
         src/backend/mermaid/MermaidLayout.cpp
+        # Piano 数据面（PianoSheet 类型面：PianoConversation/PianoLink/PianoReplay；
+        # 进程链与 Steer 主模块同源，依赖集见 piano_link_test）
+        src/backend/piano/PianoWire.h
+        src/backend/piano/PianoWire.cpp
+        src/backend/piano/PianoDiff.h
+        src/backend/piano/PianoDiff.cpp
+        src/backend/piano/PianoEntryModel.h
+        src/backend/piano/PianoEntryModel.cpp
+        src/backend/piano/PianoToolCallModel.h
+        src/backend/piano/PianoToolCallModel.cpp
+        src/backend/piano/PianoInboxModel.h
+        src/backend/piano/PianoInboxModel.cpp
+        src/backend/piano/PianoConversation.h
+        src/backend/piano/PianoConversation.cpp
+        src/backend/piano/PianoSidecarTransport.h
+        src/backend/piano/PianoSidecarTransport.cpp
+        src/backend/piano/PianoCatalogModels.h
+        src/backend/piano/PianoCatalogModels.cpp
+        src/backend/piano/PianoLink.h
+        src/backend/piano/PianoLink.cpp
+        src/backend/piano/PianoReplay.h
+        src/backend/piano/PianoReplay.cpp
+        src/backend/host/SidecarRuntime.cpp
+        src/backend/host/SidecarFraming.cpp
+        src/backend/host/AppRegistry.cpp
+        src/backend/host/EventBus.cpp
+        src/backend/host/StateRoot.cpp
+        src/backend/plugins/shell/SidecarDeclarations.cpp
+        src/backend/plugins/shell/SidecarChannel.cpp
+        src/backend/plugins/shell/SidecarProcess.cpp
+        src/backend/plugins/shell/SidecarPlugin.cpp
     )
     target_include_directories(steer_qmltest_runner PRIVATE
-        src/backend src/backend/host src/backend/thinking src/backend/mermaid src/backend/quickidea
-        Steer/thinking Steer/thinking/math Steer/thinking/annotate
-        Steer/thinking/hl Steer/thinking/suggest tests/support)
+        src/backend src/backend/piano src/backend/host src/backend/mermaid
+        src/backend/quickidea src/backend/plugins/shell
+        Steer/piano Steer/piano/math Steer/piano/annotate
+        Steer/piano/hl Steer/piano/suggest tests/support)
     target_link_libraries(steer_qmltest_runner PRIVATE
         Qt6::QuickTest
         Qt6::Quick
         Qt6::Qml
         Qt6::Gui
         steer-quicktex
+        # LoginShellEnv 对象库（SidecarRuntime 依赖，sidecar 测试不拖入 ghostty/Quick）
+        steer-login-shell-env
         StreamDown::Quick
 )
     set_target_properties(steer_qmltest_runner PROPERTIES
@@ -3445,42 +3438,30 @@ if(TARGET Qt6::QuickTest)
         # ImeInject 为 Q_OBJECT 头文件单例：列进目标源 AUTOMOC 才生成 moc
         tests/ime/imeinject.h
         tests/support/steer_qml_runner_types.h
-        Steer/thinking/hl/Highlight.h
-        Steer/thinking/hl/Highlight.cpp
-        Steer/thinking/suggest/SuggestSources.h
-        Steer/thinking/suggest/SuggestSources.cpp
-        Steer/thinking/ModelPickerLogic.h
-        Steer/thinking/ModelPickerLogic.cpp
-        Steer/thinking/QueueReorderLogic.h
-        Steer/thinking/QueueReorderLogic.cpp
-        Steer/thinking/MockAgent.h
-        Steer/thinking/MockAgent.cpp
-        src/backend/ThinkingSession.h
-        src/backend/ThinkingSession.cpp
-        src/backend/ThinkingPort.h
-        src/backend/ThinkingPort.cpp
-        Steer/thinking/annotate/QuoteComposerLogic.h
-        Steer/thinking/annotate/QuoteComposerLogic.cpp
-        src/backend/thinking/TranscriptRowModel.h
-        src/backend/thinking/TranscriptRowModel.cpp
-        src/backend/thinking/TranscriptViewportModel.h
-        src/backend/thinking/TranscriptViewportModel.cpp
-        src/backend/thinking/TranscriptStore.h
-        src/backend/thinking/TranscriptStore.cpp
+        Steer/piano/hl/Highlight.h
+        Steer/piano/hl/Highlight.cpp
+        Steer/piano/suggest/SuggestSources.h
+        Steer/piano/suggest/SuggestSources.cpp
+        Steer/piano/ModelPickerLogic.h
+        Steer/piano/ModelPickerLogic.cpp
+        Steer/piano/QueueReorderLogic.h
+        Steer/piano/QueueReorderLogic.cpp
+        Steer/piano/annotate/QuoteComposerLogic.h
+        Steer/piano/annotate/QuoteComposerLogic.cpp
         # 转录图片引用装载（issues-1222 #3：行快照 imagesJson 的 id → 字节反解，LRU 有界）
-        src/backend/thinking/ImageCache.h
-        src/backend/thinking/ImageCache.cpp
+        src/backend/piano/ImageCache.h
+        src/backend/piano/ImageCache.cpp
         # 转录图片 image:// provider + 就地看图器几何/开合位（issues-1222 #3 段三）
-        src/backend/thinking/TranscriptImageProvider.h
-        src/backend/thinking/TranscriptImageProvider.cpp
-        src/backend/thinking/ImageViewerGeometry.h
-        src/backend/thinking/ImageViewerState.h
-        src/backend/thinking/ImageViewerState.cpp
+        src/backend/piano/TranscriptImageProvider.h
+        src/backend/piano/TranscriptImageProvider.cpp
+        src/backend/piano/ImageViewerGeometry.h
+        src/backend/piano/ImageViewerState.h
+        src/backend/piano/ImageViewerState.cpp
         # composer 粘贴图片归一化边界件（issues-1222 #3 段二：离 UI 线程解码/缩放/重编）
-        src/backend/thinking/ImageAttachment.h
-        src/backend/thinking/ImageAttachment.cpp
-        src/backend/thinking/SelectionController.h
-        src/backend/thinking/SelectionController.cpp
+        src/backend/piano/ImageAttachment.h
+        src/backend/piano/ImageAttachment.cpp
+        src/backend/piano/SelectionController.h
+        src/backend/piano/SelectionController.cpp
         src/backend/host/ContainerDrain.h
         src/backend/host/ContainerDrain.cpp
         src/backend/host/HostNotifier.h
@@ -3497,12 +3478,12 @@ if(TARGET Qt6::QuickTest)
         src/backend/host/ShellDeriveLogic.cpp
         src/backend/host/GlyphTable.h
         src/backend/host/GlyphTable.cpp
-        Steer/thinking/math/MathMetrics.h
-        Steer/thinking/math/MathMetrics.cpp
-        Steer/thinking/math/MathMl.h
-        Steer/thinking/math/MathMl.cpp
-        Steer/thinking/math/QuickTex.h
-        Steer/thinking/math/QuickTex.cpp
+        Steer/piano/math/MathMetrics.h
+        Steer/piano/math/MathMetrics.cpp
+        Steer/piano/math/MathMl.h
+        Steer/piano/math/MathMl.cpp
+        Steer/piano/math/QuickTex.h
+        Steer/piano/math/QuickTex.cpp
         src/backend/mermaid/MermaidParse.h
         src/backend/mermaid/MermaidParse.cpp
         src/backend/mermaid/MermaidLayout.h
@@ -3519,14 +3500,14 @@ if(TARGET Qt6::QuickTest)
     target_include_directories(ime_guards_runner PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/ime"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/support"
-        "${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking"
-        "${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking/math"
-        "${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking/annotate"
-        "${CMAKE_CURRENT_SOURCE_DIR}/src/backend/thinking"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Steer/piano"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Steer/piano/math"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Steer/piano/annotate"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/backend/piano"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/backend/host"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/backend/mermaid"
-        "${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking/hl"
-        "${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking/suggest"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Steer/piano/hl"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Steer/piano/suggest"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/backend")
     target_compile_definitions(ime_guards_runner PRIVATE
         IME_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/ime")
@@ -3559,7 +3540,7 @@ qt_add_qml_module(quickmirror_editor_test
     OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/quickmirror_editor_test-qml/Steer"
     QML_FILES
         tests/editor/qml/Theme.qml
-        Steer/thinking/editor/EditorInput.qml
+        Steer/piano/editor/EditorInput.qml
     IMPORTS
         TARGET quickmirror_editor
 )
@@ -3635,7 +3616,7 @@ qt_add_qml_module(editor_shots
     QML_FILES
         script/editor/EditorShots.qml
         Steer/Theme.qml
-        Steer/thinking/editor/EditorInput.qml
+        Steer/piano/editor/EditorInput.qml
     IMPORTS
         TARGET quickmirror_editor
 )
@@ -3669,16 +3650,50 @@ qt_add_qml_module(integrate_shots
     SOURCES
         src/backend/host/GlyphTable.h
         src/backend/host/GlyphTable.cpp
-        Steer/thinking/suggest/SuggestSources.h
-        Steer/thinking/suggest/SuggestSources.cpp
-        Steer/thinking/ModelPickerLogic.h
-        Steer/thinking/ModelPickerLogic.cpp
-        Steer/thinking/MockAgent.h
-        Steer/thinking/MockAgent.cpp
-        src/backend/ThinkingSession.h
-        src/backend/ThinkingSession.cpp
-        src/backend/ThinkingPort.h
-        src/backend/ThinkingPort.cpp
+        Steer/piano/suggest/SuggestSources.h
+        Steer/piano/suggest/SuggestSources.cpp
+        Steer/piano/ModelPickerLogic.h
+        Steer/piano/ModelPickerLogic.cpp
+        # Piano 会话数据面 + 进程装配层（Composer/ModelPicker/LoginCard 绑 PianoLink 与
+        # PianoConversation；台架用 PianoReplay 给 Composer 一个回放会话）
+        src/backend/piano/PianoWire.h
+        src/backend/piano/PianoWire.cpp
+        src/backend/piano/PianoDiff.h
+        src/backend/piano/PianoDiff.cpp
+        src/backend/piano/PianoEntryModel.h
+        src/backend/piano/PianoEntryModel.cpp
+        src/backend/piano/PianoToolCallModel.h
+        src/backend/piano/PianoToolCallModel.cpp
+        src/backend/piano/PianoInboxModel.h
+        src/backend/piano/PianoInboxModel.cpp
+        src/backend/piano/PianoCatalogModels.h
+        src/backend/piano/PianoCatalogModels.cpp
+        src/backend/piano/PianoConversation.h
+        src/backend/piano/PianoConversation.cpp
+        src/backend/piano/PianoReplay.h
+        src/backend/piano/PianoReplay.cpp
+        src/backend/piano/PianoSidecarTransport.h
+        src/backend/piano/PianoSidecarTransport.cpp
+        src/backend/piano/PianoLink.h
+        src/backend/piano/PianoLink.cpp
+        src/backend/host/SidecarRuntime.cpp
+        src/backend/host/SidecarFraming.cpp
+        src/backend/host/AppRegistry.cpp
+        src/backend/host/EventBus.cpp
+        src/backend/host/StateRoot.cpp
+        src/backend/plugins/shell/SidecarDeclarations.cpp
+        src/backend/plugins/shell/SidecarChannel.cpp
+        src/backend/plugins/shell/SidecarProcess.cpp
+        src/backend/plugins/shell/SidecarPlugin.cpp
+        # Composer 的图片附件链（ImageAttachment 粘贴仲裁/归一化；ImageStrip 经
+        # ImageViewerState/ImageCache 出缩略图）
+        src/backend/piano/ImageAttachment.h
+        src/backend/piano/ImageAttachment.cpp
+        src/backend/piano/ImageCache.h
+        src/backend/piano/ImageCache.cpp
+        src/backend/piano/ImageViewerGeometry.h
+        src/backend/piano/ImageViewerState.h
+        src/backend/piano/ImageViewerState.cpp
     QML_FILES
         script/integrate/IntegrateShots.qml
         Steer/Theme.qml
@@ -3689,15 +3704,17 @@ qt_add_qml_module(integrate_shots
         Steer/Popover.qml
         Steer/PopupAnchor.qml
         Steer/ActionButton.qml
-        Steer/thinking/ThinkTokens.qml
-        Steer/thinking/ModelPicker.qml
-        Steer/thinking/Composer.qml
-        Steer/thinking/ImageStrip.qml
-        Steer/thinking/ImageViewer.qml
-        Steer/thinking/UsageBubble.qml
-        Steer/thinking/suggest/SuggestTriggers.qml
-        Steer/thinking/suggest/SuggestWidget.qml
-        Steer/thinking/editor/EditorInput.qml
+        Steer/piano/PianoTokens.qml
+        Steer/piano/ModelPicker.qml
+        Steer/piano/Composer.qml
+        Steer/piano/ImageStrip.qml
+        Steer/piano/ImageViewer.qml
+        Steer/PixelSpinner.qml
+        Steer/piano/UsageBubble.qml
+        Steer/piano/LoginCard.qml
+        Steer/piano/suggest/SuggestTriggers.qml
+        Steer/piano/suggest/SuggestWidget.qml
+        Steer/piano/editor/EditorInput.qml
     IMPORTS
         TARGET quickmirror_editor
 )
@@ -3710,11 +3727,16 @@ target_include_directories(integrate_shots PRIVATE src/backend/host)
 target_link_libraries(integrate_shots PRIVATE
     Qt6::Quick
     Qt6::QuickControls2
+    Qt6::Concurrent
+    steer-login-shell-env
 )
 target_include_directories(integrate_shots PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src/backend"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking/suggest")
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/backend/piano"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/backend/host"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/backend/plugins/shell"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Steer/piano"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Steer/piano/suggest")
 set_target_properties(integrate_shots PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
 )

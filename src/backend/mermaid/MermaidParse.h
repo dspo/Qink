@@ -10,7 +10,7 @@
 class QQmlEngine;
 class QJSEngine;
 
-// 纯 mermaid flowchart 子集解析器（原 Steer/thinking/mermaid/mermaid-parse.js
+// 纯 mermaid flowchart 子集解析器（原 Steer/piano/mermaid/mermaid-parse.js
 // 迁 C++）。输出与渲染无关的图结构 QVariantMap，经 QJSValue 返回 QML。
 class MermaidParse : public QObject {
     Q_OBJECT

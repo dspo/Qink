@@ -8,7 +8,7 @@ Rectangle {
     property string label
     property bool primary: false
     property bool danger: false
-    // 可选字体覆写（thinking 对话面用 ThinkTokens；其余调用保持默认字体）
+    // 可选字体覆写（Piano 对话面用 PianoTokens；其余调用保持默认字体）
     property string labelFontFamily: ""
     property int labelFontSize: 0
     property int labelFontWeight: 0

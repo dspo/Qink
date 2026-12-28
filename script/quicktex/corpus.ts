@@ -845,7 +845,7 @@ export function buildCorpus(): Case[] {
   const ssPath = join(repoRoot, "tests/fixtures/quicktex/ss_data.yaml");
   const cases: Case[] = [
     ...parseSsData(readFileSync(ssPath, "utf8")),
-    ...qmlCases("Steer/thinking/math/MathShots.qml", "math-shots", "cases-array"),
+    ...qmlCases("Steer/piano/math/MathShots.qml", "math-shots", "cases-array"),
     ...qmlCases("script/fixb/FixBShots.qml", "fixb-shots", "tex-and-spans"),
     ...qmlCases("script/mathvisual/MathVisualShots.qml", "math-visual", "tex-and-spans"),
     ...qmlCases("script/render2/Render2Shots.qml", "render2-shots", "tex-and-spans"),

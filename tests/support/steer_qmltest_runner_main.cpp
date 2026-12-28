@@ -5,11 +5,13 @@
 
 #include "boundary/qt_ownership.h"
 #include "clipboard_fixture.h"
+#include "piano_qml_runner_types.h"
 #include "quickidea_qml_mocks.h"
 #include "steer_qml_runner_types.h"
 
 int main(int argc, char *argv[]) {
     registerSteerQmlRunnerTypes();
+    registerPianoQmlTestTypes();
     steer::test::registerQuickIdeaQmlMockTypes();
     // 剪贴板夹具（图文混贴门控回归）：仅 qmltest runner 注册，不进生产/台架 runner
     qmlRegisterSingletonType<steer::test::ClipboardFixture>(

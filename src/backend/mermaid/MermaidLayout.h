@@ -9,7 +9,7 @@
 class QQmlEngine;
 class QJSEngine;
 
-// mermaid flowchart 分层布局（原 Steer/thinking/mermaid/mermaid-layout.js 迁 C++）。
+// mermaid flowchart 分层布局（原 Steer/piano/mermaid/mermaid-layout.js 迁 C++）。
 // 输入 parsed {nodes, edges, direction}、nodeSizes、labelSizes；输出
 // {width, height, nodes:[{id,label,shape,x,y,w,h}], edges:[{points,arrowPoints,
 //   label,labelX,labelY,labelW,labelH,style}]}。

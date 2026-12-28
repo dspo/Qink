@@ -1,0 +1,417 @@
+{
+  "scenario": "images",
+  "attach": {
+    "op": "attach",
+    "id": 2,
+    "ok": true,
+    "conversation": {
+      "id": 2
+    },
+    "summary": {
+      "id": 2,
+      "title": "",
+      "cwd": "/var/folders/95/8zwvhfps75qfwg997qzy6vjw0000gn/T/piano-record-ws-FovdhZ",
+      "model": {
+        "provider": "faux",
+        "modelId": "faux-1"
+      },
+      "busy": false
+    },
+    "view": {
+      "conversation": {
+        "id": 2
+      },
+      "entries": [],
+      "docs": {
+        "pi.agent": {
+          "model": {
+            "provider": "faux",
+            "modelId": "faux-1"
+          },
+          "cwd": "/var/folders/95/8zwvhfps75qfwg997qzy6vjw0000gn/T/piano-record-ws-FovdhZ"
+        },
+        "pi.live": {},
+        "pi.inbox": {
+          "items": []
+        },
+        "pi.provider": {
+          "sessionId": "01a2bb22-0b3d-72c5-9a1b-b39a5c70241d"
+        },
+        "pi.usage": {
+          "models": {},
+          "tools": {}
+        }
+      }
+    }
+  },
+  "events": [
+    {
+      "event": "view",
+      "ops": [
+        [
+          "s",
+          [
+            "docs",
+            "pi.live",
+            "run"
+          ],
+          {
+            "taskId": 11,
+            "inputs": [
+              10
+            ],
+            "turns": 0,
+            "first": 9
+          }
+        ],
+        [
+          "p",
+          [
+            "entries"
+          ],
+          0,
+          0,
+          [
+            {
+              "model": [
+                {
+                  "role": "user",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "这张图里是什么布局？"
+                    },
+                    {
+                      "type": "image",
+                      "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+                      "mimeType": "image/png"
+                    }
+                  ],
+                  "timestamp": 1798435900225
+                }
+              ],
+              "kind": "pi.user",
+              "id": 9,
+              "conversationId": 2
+            }
+          ]
+        ]
+      ]
+    },
+    {
+      "event": "view",
+      "ops": [
+        [
+          "p",
+          [
+            "entries"
+          ],
+          1,
+          0,
+          [
+            {
+              "model": [
+                {
+                  "role": "system",
+                  "content": "",
+                  "sections": {
+                    "codemode": "<codemode>\nIn scripts, the tools you are offered resolve to text, except: `tools.read()` to `string | { data: string; mimeType: string; type: \"image\"; }`; `tools.bash()` to `{ output, truncated, fullOutputPath?, exitCode }`.\n</codemode>",
+                    "cwd": "<cwd>\n/var/folders/95/8zwvhfps75qfwg997qzy6vjw0000gn/T/piano-record-ws-FovdhZ\n</cwd>",
+                    "platform": "<platform>\ndarwin (arm64), shell: /bin/zsh\n</platform>",
+                    "date": "<date>\nToday is 2026-12-28.\n</date>"
+                  },
+                  "toolsAdded": [
+                    {
+                      "name": "read",
+                      "description": "Read the contents of a file. Supports text files and images (jpg, png, gif, webp, bmp). Images are sent as attachments. For text files, output is truncated to 2000 lines or 50KB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete.",
+                      "parameters": {
+                        "type": "object",
+                        "properties": {
+                          "path": {
+                            "type": "string",
+                            "description": "Path to the file to read (relative or absolute)"
+                          },
+                          "offset": {
+                            "type": "number",
+                            "description": "Line number to start reading from (1-indexed)"
+                          },
+                          "limit": {
+                            "type": "number",
+                            "description": "Maximum number of lines to read"
+                          }
+                        },
+                        "required": [
+                          "path"
+                        ]
+                      }
+                    },
+                    {
+                      "name": "write",
+                      "description": "Write content to a file. Creates the file if it doesn't exist, overwrites if it does. Automatically creates parent directories.",
+                      "parameters": {
+                        "type": "object",
+                        "properties": {
+                          "path": {
+                            "type": "string",
+                            "description": "Path to the file to write (relative or absolute)"
+                          },
+                          "content": {
+                            "type": "string",
+                            "description": "Content to write to the file"
+                          }
+                        },
+                        "required": [
+                          "path",
+                          "content"
+                        ]
+                      }
+                    },
+                    {
+                      "name": "edit",
+                      "description": "Edit a single file using exact text replacement. Every edits[].oldText must match a unique, non-overlapping region of the original file. If two changes affect the same block or nearby lines, merge them into one edit instead of emitting overlapping edits. Do not include large unchanged regions just to connect distant changes.",
+                      "parameters": {
+                        "type": "object",
+                        "properties": {
+                          "path": {
+                            "type": "string",
+                            "description": "Path to the file to edit (relative or absolute)"
+                          },
+                          "edits": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "oldText": {
+                                  "type": "string",
+                                  "description": "Exact text for one targeted replacement. It must be unique in the original file and must not overlap with any other edits[].oldText in the same call."
+                                },
+                                "newText": {
+                                  "type": "string",
+                                  "description": "Replacement text for this targeted edit."
+                                }
+                              },
+                              "required": [
+                                "oldText",
+                                "newText"
+                              ]
+                            },
+                            "description": "One or more targeted replacements. Each edit is matched against the original file, not incrementally. Do not include overlapping or nested edits. If two changes touch the same block or nearby lines, merge them into one edit instead."
+                          }
+                        },
+                        "required": [
+                          "path",
+                          "edits"
+                        ]
+                      }
+                    },
+                    {
+                      "name": "bash",
+                      "description": "Execute a bash command in the current working directory. Returns combined stdout and stderr. The output you see is truncated to last 2000 lines or 50KB (whichever is hit first). If truncated, full output is saved to a temp file. Optionally provide a timeout in seconds.",
+                      "parameters": {
+                        "type": "object",
+                        "properties": {
+                          "command": {
+                            "type": "string",
+                            "description": "Bash command to execute"
+                          },
+                          "timeout": {
+                            "type": "number",
+                            "description": "Timeout in seconds (optional, no default timeout)"
+                          }
+                        },
+                        "required": [
+                          "command"
+                        ]
+                      }
+                    },
+                    {
+                      "name": "codemode",
+                      "description": "Run JavaScript in a sandbox: the input is the raw body of an async function (not JSON, no code fence). Tools are `await tools.<name>(args)`: the tools you are offered, and the tools and namespaces in the `codemode` section. Calls resolve to JSON values, or text for tools without an output type, and reject on failure, unless a tool with an output type resolves with a value reporting it (check its fields). Only what you `return` or `text()` comes back, so filter, join and count inside the script. The sandbox is plain JavaScript without Node or browser APIs (no `process`, `require`, `fs`, `fetch` or timers): reach files, commands and the network through tools.\nBefore first use, `return await api(...)` shows APIs: a namespace (signatures, or its tool names when it is large), tools by name (with their whole documentation), or `{ query: \"what you want to do\", namespace? }` to search. Ask for everything you need in one call; \"…\" marks text cut short.\nAlso: `console.log()`, `image(dataUrlOrImageBlock)`, `exit()`, `store(key, value)`/`load(key)` across calls, an optional first line `// @options: {\"max_output_tokens\": 10000, \"timeout_ms\": 60000}`.\n\n`models` (all functions return promises):\n- `models.getModelsOfType(type, provider?)`, `models.getAvailableOfType(type, provider?)` (configured auth only), `models.getModelOfType(type, provider, id)`: the catalog; `type` is \"chat\", \"image\", or \"classifier\".\n- `models.classify(model, { state: { ... }, images?: [{ type: \"image\", data, mimeType }], questions: { <id>: { type: \"choice\", instructions, criteria: { <label>: <meaning> } } | { type: \"score\", instructions, criteria: [<lowest level>, ..., <highest level>] } | { type: \"bool\", instructions, criteria: { true: <meaning>, false: <meaning> } } } })` resolves to `{ answers: { <id>: ... }, stopReason, errorMessage?, usage? }`.\n- `models.generateImages(model, { input: [{ type: \"text\", text: <prompt> }, ...optional { type: \"image\", data, mimeType }] })` resolves to `{ output: [image blocks], stopReason, errorMessage?, usage? }`; show each image with `image(block)`.\nAt most 4 classify/generateImages calls run at once; more wait.",
+                      "parameters": {
+                        "type": "object",
+                        "properties": {
+                          "code": {
+                            "type": "string",
+                            "description": "Raw JavaScript source."
+                          }
+                        },
+                        "required": [
+                          "code"
+                        ]
+                      },
+                      "constrainedSampling": {
+                        "type": "grammar",
+                        "variants": {
+                          "openai_lark": "\nstart: options_source | plain_source\noptions_source: OPTIONS_LINE NEWLINE SOURCE\nplain_source: SOURCE\n\nOPTIONS_LINE: /[ \\t]*\\/\\/ @options:[^\\r\\n]*/\nNEWLINE: /\\r?\\n/\nSOURCE: /[\\s\\S]+/\n"
+                        }
+                      }
+                    }
+                  ],
+                  "timestamp": 1798435900227
+                }
+              ],
+              "kind": "pi.system",
+              "id": 12,
+              "conversationId": 2,
+              "byTaskId": 11
+            }
+          ]
+        ]
+      ]
+    },
+    {
+      "event": "view",
+      "ops": [
+        [
+          "s",
+          [
+            "docs",
+            "pi.live",
+            "generation"
+          ],
+          {
+            "attempt": 1
+          }
+        ]
+      ]
+    },
+    {
+      "event": "view",
+      "ops": [
+        [
+          "s",
+          [
+            "docs",
+            "pi.live",
+            "generation",
+            "message"
+          ],
+          {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "单像素 PNG，布局无从谈起——"
+              }
+            ],
+            "api": "faux:1798435900201:wcdqd5fexwq",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 0,
+              "output": 7,
+              "cacheRead": 0,
+              "cacheWrite": 1461,
+              "totalTokens": 1468,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending",
+            "timestamp": 1798435900201
+          }
+        ]
+      ]
+    },
+    {
+      "event": "view",
+      "ops": [
+        [
+          "d",
+          [
+            "docs",
+            "pi.live",
+            "run"
+          ]
+        ],
+        [
+          "d",
+          [
+            "docs",
+            "pi.live",
+            "generation"
+          ]
+        ],
+        [
+          "s",
+          [
+            "docs",
+            "pi.usage",
+            "models",
+            "faux/faux-1"
+          ],
+          {
+            "input": 0,
+            "output": 7,
+            "cacheRead": 0,
+            "cacheWrite": 1461,
+            "totalTokens": 1468,
+            "cost": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "total": 0
+            }
+          }
+        ],
+        [
+          "p",
+          [
+            "entries"
+          ],
+          2,
+          0,
+          [
+            {
+              "model": [
+                {
+                  "role": "assistant",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "单像素 PNG，布局无从谈起——但图块已入上下文。"
+                    }
+                  ],
+                  "api": "faux:1798435900201:wcdqd5fexwq",
+                  "provider": "faux",
+                  "model": "faux-1",
+                  "usage": {
+                    "input": 0,
+                    "output": 7,
+                    "cacheRead": 0,
+                    "cacheWrite": 1461,
+                    "totalTokens": 1468,
+                    "cost": {
+                      "input": 0,
+                      "output": 0,
+                      "cacheRead": 0,
+                      "cacheWrite": 0,
+                      "total": 0
+                    }
+                  },
+                  "stopReason": "stop",
+                  "timestamp": 1798435900201,
+                  "thinkingLevel": "off"
+                }
+              ],
+              "kind": "pi.assistant",
+              "id": 13,
+              "conversationId": 2,
+              "byTaskId": 11
+            }
+          ]
+        ]
+      ]
+    },
+    {
+      "event": "settled",
+      "submissionId": 10,
+      "status": "done"
+    }
+  ]
+}

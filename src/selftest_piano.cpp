@@ -1,0 +1,268 @@
+// 自检 PIANO 组合（STEER_SELFTEST_PIANO=1）：Piano 子应用端到端——真实
+// piano-harness sidecar（bun compile 产物，piano-harness/dist/piano-harness）+
+// 真 PianoSheet QML + 真实菜单入口。覆盖：临时项目夹具 → 侧栏「+」菜单的真实
+// 「Piano」项（newSheetMenu.sidebar.piano，anchorPath 预置为夹具项目，
+// StyledMenuItem.trigger 是评审定的 qmltest 程序化触发缝）→ sheet 实例化
+//（id 形如 piano:<containerId>-<n>，workspaceRoot = 项目 cwd）→ body 就位
+//（objectName pianoBody）→ PianoLink ready / statusError 空 / hello 契约 →
+// 会话附着（conversation.attached，key = 宿主 sheet id）→ 目录两模型
+//（conversations 有该键行、models 刷新无错误）→ 关闭 sheet 走 immediate 终止
+//（drain 不进确认相、页签摘除；会话对象由 PianoLink 按键持有，关闭只是脱离
+// 视图）。
+// 夹具：临时项目目录作 workspaceRoot（attach 建会话的 cwd 是真实目录）；piano
+// 会话库经宿主注入的 STEER_STATE_DIR 落临时状态根，不碰真实 ~/.steer。sidecar
+// 二进制缺失时如实 SKIP（镜像 REAL 组对 pi-harness/dist/zu 的门槛）。
+#include <QCoreApplication>
+#include <QDebug>
+#include <QDir>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QMetaObject>
+#include <QQuickItem>
+#include <QQuickWindow>
+#include <QSet>
+
+#include "PianoCatalogModels.h"
+#include "selftest_util.h"
+
+namespace SteerSelfTest {
+
+namespace {
+
+QSet<QString> openSheetIds(QQuickItem *selfTest) {
+    const QJsonArray arr =
+        QJsonDocument::fromJson(call(selfTest, "openSheetIdsJson").toString().toUtf8()).array();
+    QSet<QString> out;
+    for (const auto &v : arr) out.insert(v.toString());
+    return out;
+}
+
+}  // namespace
+
+int runPiano(QQuickWindow *window, QQuickItem *selfTest) {
+    const QString harness =
+        QStringLiteral(STEER_SOURCE_DIR) + QStringLiteral("/piano-harness/dist/piano-harness");
+    if (!QFileInfo::exists(harness)) {
+        qDebug().noquote() << "SKIP  PIANO 组：找不到" << harness
+                           << "（先 bun run build:piano-harness）";
+        return 0;
+    }
+    // 登录环境探针快路径（sidecar 经 SidecarRuntime 拉起；本组断言不在环境面）
+    qputenv("STEER_PI_NO_LOGIN_ENV", "1");
+
+    // ---- 夹具：临时项目（attach 的 workspaceRoot 用真实目录）----
+    const QString projectDir =
+        QDir::tempPath() +
+        QStringLiteral("/steer-piano-selftest-%1").arg(QCoreApplication::applicationPid());
+    QDir(projectDir).removeRecursively();
+    check(QDir().mkpath(projectDir), "PIANO 夹具：临时项目目录就位");
+    const QJsonObject project =
+        QJsonDocument::fromJson(
+            call(selfTest, "createProject", QStringLiteral("Piano 自检"), projectDir, 2)
+                .toString()
+                .toUtf8())
+            .object();
+    const QString projectId = project.value(QStringLiteral("id")).toString();
+    check(!projectId.isEmpty() && !project.contains(QStringLiteral("error")),
+          "PIANO 夹具：项目登记（createContainerWithPage 取其 path 作容器 cwd）");
+    if (projectId.isEmpty()) return 1;
+
+    // ---- 入口：侧栏「+」菜单的真实「Piano」项（程序化触发缝 = trigger()）----
+    QQuickItem *sidebar = findItem(window->contentItem(), QStringLiteral("sidebar"));
+    check(sidebar != nullptr, "入口：侧栏就位（objectName sidebar）");
+    if (!sidebar) return 1;
+    // 真实点击序：项目行「+」先把 anchorPath 置成项目 id（Sidebar onMenuRequested
+    // 同款写点），菜单项 onTriggered 再用该路径 createContainerWithPage
+    sidebar->setProperty("headerPlusAnchorPath", projectId);
+    QObject *entry = findNamedObject(window, QStringLiteral("newSheetMenu.sidebar.piano"));
+    check(entry != nullptr, "入口：侧栏「+」菜单有「Piano」项（newSheetMenu.sidebar.piano）");
+    if (!entry) return 1;
+    const QSet<QString> before = openSheetIds(selfTest);
+    if (!QMetaObject::invokeMethod(entry, "trigger")) {
+        check(false, "入口：StyledMenuItem.trigger() 触发失败");
+        return 1;
+    }
+    QString sheetId;
+    const bool got = waitUntil(
+        [&] {
+            for (const QString &id : openSheetIds(selfTest)) {
+                if (!before.contains(id)) {
+                    sheetId = id;
+                    return true;
+                }
+            }
+            return false;
+        },
+        5000);
+    check(got && sheetId.startsWith(QLatin1String("piano:")) &&
+              call(selfTest, "sheetKind", sheetId, {}, 1).toString() == QLatin1String("piano"),
+          "实例化：菜单入口创建 piano sheet（id 形如 piano:<containerId>-<n>）");
+    if (!got) return 1;
+
+    // ---- body 就位 + PianoLink 握手 ----
+    QPointer<QQuickItem> body;
+    waitUntil([&] {
+        body = findSheetBody(window, QStringLiteral("pianoBody"), sheetId);
+        return body != nullptr;
+    });
+    check(body != nullptr, "body：PianoSheet 就位（objectName pianoBody）");
+
+    QObject *link = call(selfTest, "pianoLink").value<QObject *>();
+    check(link != nullptr, "探针：拿到 PianoLink 单例");
+    if (!link) return 1;
+    const bool ready = waitUntil(
+        [&] { return link->property("status").toString() == QLatin1String("ready"); }, 20000);
+    check(ready, "PianoLink：hello 握手 ok（status=ready）");
+    check(link->property("statusError").toString().isEmpty(),
+          "PianoLink：statusError 为空（进程健康）");
+    const QVariantMap hello = link->property("helloReply").toMap();
+    check(hello.value(QStringLiteral("protocolVersion")).toInt() == 3,
+          "PianoLink：hello 契约（protocolVersion 3，频道化信封）");
+
+    // ---- attach：会话附着，键 = 宿主 sheet id ----
+    QObject *conversation = nullptr;
+    const bool attached = waitUntil(
+        [&] {
+            if (!body) return false;
+            conversation = body->property("conversation").value<QObject *>();
+            return conversation != nullptr && conversation->property("attached").toBool();
+        },
+        20000);
+    check(attached, "会话：attach 应答就位（conversation.attached）");
+    check(conversation != nullptr && conversation->property("key").toString() == sheetId,
+          "会话键：piano.meta.key = 宿主 sheet id（恢复身份同一性）");
+    check(conversation != nullptr && conversation->property("cwd").toString() == projectDir,
+          "会话 cwd：workspaceRoot 随 attach 建会话（服务端派生）");
+    check(conversation != nullptr && conversation->property("lastError").toString().isEmpty(),
+          "会话：频道级无错误（commandFailed 未发生）");
+
+    // ---- 目录两模型：conversations 行（键命中）+ models 刷新 ----
+    auto *conversations = qobject_cast<steer::piano::PianoConversationListModel *>(
+        link->property("conversations").value<QObject *>());
+    bool hasKeyRow = false;
+    if (conversations) {
+        QMetaObject::invokeMethod(link, "refreshConversations");
+        waitUntil(
+            [&] {
+                for (int i = 0; i < conversations->count(); ++i) {
+                    if (conversations
+                            ->data(conversations->index(i, 0),
+                                   static_cast<int>(steer::piano::PianoConversationListModel::Role::
+                                                        ConversationKeyRole))
+                            .toString() == sheetId) {
+                        return true;
+                    }
+                }
+                return false;
+            },
+            10000);
+        for (int i = 0; i < conversations->count(); ++i) {
+            if (conversations
+                    ->data(conversations->index(i, 0),
+                           static_cast<int>(
+                               steer::piano::PianoConversationListModel::Role::ConversationKeyRole))
+                    .toString() == sheetId) {
+                hasKeyRow = true;
+            }
+        }
+    }
+    check(hasKeyRow, "目录：conversations 有 conversationKey == sheet id 的行");
+
+    auto *models =
+        qobject_cast<steer::piano::PianoModelModel *>(link->property("models").value<QObject *>());
+    check(models != nullptr && models->count() >= 0 &&
+              link->property("statusError").toString().isEmpty(),
+          QStringLiteral("目录：models 已刷新（count=%1，无错误）")
+              .arg(models ? models->count() : -1));
+
+    // ---- 模型来源不空转（前代 Thinking 的死因：来源静默读空、UI 却怪用户没配置）----
+    // auth.json 存在且有 provider 凭据 → 目录必须非空，auth.json 里凡在注册表内的
+    // provider 都带凭据类型出现；诊断报告带真实 agentDir 路径（可读、可核对）。
+    const QVariantMap report = link->property("modelsReport").toMap();
+    check(!report.isEmpty() && !report.value(QStringLiteral("agentDir")).toString().isEmpty(),
+          "目录：models.list 带诊断报告（agentDir 真路径）");
+    const QVariantMap auth = report.value(QStringLiteral("auth")).toMap();
+    const QStringList credentialed = auth.value(QStringLiteral("providers")).toStringList();
+    const auto roleText = [models](int row, steer::piano::PianoModelModel::Role role) {
+        return models->data(models->index(row, 0), static_cast<int>(role)).toString();
+    };
+    const auto rowsForProvider = [models, &roleText](const QString &providerId) {
+        QList<int> rows;
+        for (int i = 0; i < models->count(); ++i) {
+            if (roleText(i, steer::piano::PianoModelModel::Role::ProviderRole) == providerId)
+                rows.append(i);
+        }
+        return rows;
+    };
+    if (auth.value(QStringLiteral("exists")).toBool() && !credentialed.isEmpty()) {
+        check(models != nullptr && models->count() > 0, "目录：auth.json 有凭据 → 目录非空");
+        for (const QString &providerId : credentialed) {
+            const QList<int> rows = rowsForProvider(providerId);
+            if (rows.isEmpty()) continue;  // 注册表里没有的 provider（如仅凭据无定义）不计
+            check(!roleText(rows.first(), steer::piano::PianoModelModel::Role::CredentialTypeRole)
+                       .isEmpty(),
+                  QStringLiteral("目录：有凭据的 provider %1 带凭据类型").arg(providerId));
+        }
+    }
+    // pi settings.json 的默认模型在目录里 → 新建的会话就带它（不会落到 no_model）
+    const QVariantMap settings = report.value(QStringLiteral("settings")).toMap();
+    const QString defaultProvider = settings.value(QStringLiteral("defaultProvider")).toString();
+    const QString defaultModel = settings.value(QStringLiteral("defaultModel")).toString();
+    QString resolvedProvider;
+    if (!defaultProvider.isEmpty() && !rowsForProvider(defaultProvider).isEmpty()) {
+        resolvedProvider = defaultProvider;
+    } else if (!defaultModel.isEmpty()) {
+        for (int i = 0; i < models->count() && resolvedProvider.isEmpty(); ++i) {
+            if (roleText(i, steer::piano::PianoModelModel::Role::ModelIdRole) == defaultModel)
+                resolvedProvider = roleText(i, steer::piano::PianoModelModel::Role::ProviderRole);
+        }
+    }
+    if (!resolvedProvider.isEmpty()) {
+        const bool hasModel = [models, &roleText, &resolvedProvider, &defaultModel]() {
+            for (int i = 0; i < models->count(); ++i) {
+                if (roleText(i, steer::piano::PianoModelModel::Role::ProviderRole) ==
+                        resolvedProvider &&
+                    roleText(i, steer::piano::PianoModelModel::Role::ModelIdRole) == defaultModel)
+                    return true;
+            }
+            return false;
+        }();
+        check(hasModel && conversation != nullptr &&
+                  conversation->property("modelProvider").toString() == resolvedProvider &&
+                  conversation->property("modelId").toString() == defaultModel,
+              QStringLiteral("会话：新建即带 pi settings 默认模型 %1/%2")
+                  .arg(resolvedProvider, defaultModel));
+    }
+
+    // ---- 关闭：immediate 终止（termination immediate，graceMs 0）----
+    QStringList drainPhases;
+    call(selfTest, "closeSheet", sheetId, {}, 1);
+    waitUntil(
+        [&] {
+            const QString phase = call(selfTest, "drainPhase").toString();
+            drainPhases.append(phase);
+            return !openSheetIds(selfTest).contains(sheetId) && phase == QLatin1String("idle");
+        },
+        10000);
+    check(!drainPhases.contains(QLatin1String("confirming")),
+          QStringLiteral("终止：immediate 不进确认相（无弹窗，drain 相观测 %1）")
+              .arg(drainPhases.join(QLatin1Char('/'))));
+    check(!openSheetIds(selfTest).contains(sheetId) &&
+              call(selfTest, "drainPhase").toString() == QLatin1String("idle"),
+          "终止：sheet 摘除且 drain 收尾（idle）");
+    check(conversation != nullptr && conversation->property("attached").toBool(),
+          "终止：会话对象仍由 PianoLink 持有且保持附着（关闭 = 脱离视图，运行继续）");
+
+    // ---- 收尾：停 sidecar（干净退出回 idle），清理临时项目 ----
+    QMetaObject::invokeMethod(link, "shutdown");
+    check(waitUntil([&] { return link->property("status").toString() == QLatin1String("idle"); },
+                    10000),
+          "收尾：shutdown 干净退出（status 回 idle）");
+    QDir(projectDir).removeRecursively();
+
+    qDebug().noquote() << (s_failures == 0 ? "PIANO 组 OK" : "PIANO 组 FAILED");
+    return s_failures == 0 ? 0 : 1;
+}
+
+}  // namespace SteerSelfTest

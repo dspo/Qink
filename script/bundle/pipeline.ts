@@ -124,8 +124,8 @@ export async function pipeline(ctx: Ctx): Promise<{ result: string; dmg: string 
   r.emit({ t: "detail", text: "required tools present: cmake ninja bun codesign hdiutil ditto" });
   // node_modules 若是 symlink（worktree 省空间），bun 会穿透链接装进别的 checkout：移除后真装
   for (const m of [
-    `${root}/node_modules`, `${root}/pi-harness/node_modules`,
-    `${root}/contracts/node_modules`, `${root}/src/thinking/node_modules`,
+    `${root}/node_modules`, `${root}/pi-harness/node_modules`, `${root}/piano-harness/node_modules`,
+    `${root}/contracts/node_modules`,
   ]) {
     if (existsSync(m) && lstatSync(m).isSymbolicLink()) {
       r.emit({ t: "detail", text: `${m} is a symlink; removing so dependencies install into this checkout` });
@@ -158,8 +158,6 @@ export async function pipeline(ctx: Ctx): Promise<{ result: string; dmg: string 
   mkdirSync(cfg.logDir, { recursive: true });
   // frozen-lockfile：依赖严格按 bun.lock 钉死，不同步宁可失败也不漂移
   await runner.run("bun install: workspace (frozen-lockfile)", ["bun", "install", "--frozen-lockfile"], { cwd: root });
-  // thinkingjs 是独立 bun 工程（非根 workspace），自带 esbuild + bun.lock，根 install 不覆盖
-  await runner.run("bun install: thinkingjs (frozen-lockfile)", ["bun", "install", "--frozen-lockfile"], { cwd: `${root}/src/thinking` });
   const conf = await runner.run(
     "cmake configure: Release/Ninja, vcpkg manifest + fetched C++ dependencies",
     [
@@ -201,14 +199,16 @@ export async function pipeline(ctx: Ctx): Promise<{ result: string; dmg: string 
   r.emit({ t: "detail", text: `Qt: ${qtPrefix}` });
 
   // ---- [3/6] 构建（同工具链分步）----------------------------------------
-  // 随包 sidecar（bun compile）→ pi-app/codespace（vite）→ thinkingjs 业务（esbuild）→ 原生（ninja）
+  // 随包 sidecar（bun compile）→ pi-app/codespace（vite）→ 原生（ninja）
   r.emit({ t: "phase", index: 3, total: PHASES, title: "Build" });
-  // 随包 sidecar 的构建：现只有 pi-harness 一个（bun compile + copy-wasm + copy-skills，由其
-  // build 脚本产出 dist/{zu,photon_rs_bg.wasm,skills}）。产物位置与旁件以 manifest 声明为准
-  // （下面按声明预检、Deploy 按声明拷贝），这里不写死「只有 pi-harness」的语义。
-  // dist 全清重建：copy-wasm 缺 wasm 只警告，残留旧文件会顶包
+  // 随包 sidecar 的构建：pi-harness 与 piano-harness 两个（各 bun compile，build 脚本
+  // 自带旁件/wasm 步）。产物位置以 manifest 声明为准（下面按声明预检、Deploy 按
+  // 声明拷贝），这里不写死「只有这两个」的语义。dist 全清重建：copy-wasm 缺 wasm
+  // 只警告，残留旧文件会顶包
   rmSync(`${root}/pi-harness/dist`, { recursive: true, force: true });
   await runner.run("bun build: pi-harness sidecar (compile, wasm, skills)", ["bun", "run", "build"], { cwd: `${root}/pi-harness` });
+  rmSync(`${root}/piano-harness/dist`, { recursive: true, force: true });
+  await runner.run("bun build: piano-harness sidecar (compile, wasm)", ["bun", "run", "build"], { cwd: `${root}/piano-harness` });
   // 按声明预检随包 sidecar（devOnly 的不进包）：二进制可执行、旁件 files/dirs 在场——缺了拒绝
   // 出包并点名应用与项。manifest 事实源走 gen 脚本临时生成（loadManifestText，与
   // check-surface-dispatch 同源：不读 configure 产物），同一份文本 Deploy 阶段复用
@@ -236,7 +236,6 @@ export async function pipeline(ctx: Ctx): Promise<{ result: string; dmg: string 
   }
   await runner.run("vite build: pi-app", ["cmake", "--build", cfg.buildDir, "--target", "pi-app-build"]);
   await runner.run("vite build: codespace-app", ["cmake", "--build", cfg.buildDir, "--target", "codespace-build"]);
-  await runner.run("esbuild: thinkingjs business (business/*.js)", ["cmake", "--build", cfg.buildDir, "--target", "business-build"]);
   // 只构建随包应用目标 Steer（连同它依赖的库/资源/前端构建目标）；默认 all 还含
   // 91 个测试/bench/shots 可执行，打包管线不需要，省掉近半原生构建时间。
   await runner.run("ninja: native C++/Qt (Steer, harness, dependencies, resources, linking)", ["cmake", "--build", cfg.buildDir, "--target", "Steer"]);

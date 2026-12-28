@@ -14,7 +14,6 @@
 #include "MathMl.h"
 #include "MermaidLayout.h"
 #include "MermaidParse.h"
-#include "MockAgent.h"
 #include "ModelPickerLogic.h"
 #include "QueueReorderLogic.h"
 #include "QuickTex.h"
@@ -24,11 +23,6 @@
 #include "ShellDeriveLogic.h"
 #include "SidebarLogic.h"
 #include "SuggestSources.h"
-#include "ThinkingPort.h"
-#include "ThinkingSession.h"
-#include "TranscriptRowModel.h"
-#include "TranscriptStore.h"
-#include "TranscriptViewportModel.h"
 #include "streamdown/document.h"
 #include "streamdown/renderer_singleton.h"
 
@@ -39,12 +33,10 @@ inline void registerSteerQmlRunnerTypes() {
     qmlRegisterType<ContainerDrain>("Steer", 1, 0, "ContainerDrain");
     qmlRegisterType<SheetLifecycle>("Steer", 1, 0, "SheetLifecycle");
     qmlRegisterType<SelectionController>("Steer", 1, 0, "SelectionController");
-    qmlRegisterType<TranscriptRowModel>("Steer", 1, 0, "TranscriptRowModel");
-    qmlRegisterType<TranscriptViewportModel>("Steer", 1, 0, "TranscriptViewportModel");
-    qmlRegisterType<steer::thinking::ImageAttachment>("Steer", 1, 0, "ImageAttachment");
-    qmlRegisterSingletonType<steer::thinking::ImageViewerState>(
+    qmlRegisterType<steer::piano::ImageAttachment>("Steer", 1, 0, "ImageAttachment");
+    qmlRegisterSingletonType<steer::piano::ImageViewerState>(
         "Steer", 1, 0, "ImageViewerState", [](QQmlEngine *e, QJSEngine *j) -> QObject * {
-            return steer::thinking::ImageViewerState::create(e, j);
+            return steer::piano::ImageViewerState::create(e, j);
         });
     qmlRegisterType<streamdown::StreamDocument>("StreamDown", 1, 0, "StreamDocument");
     qmlRegisterSingletonType<streamdown::StreamRenderer>(
@@ -110,18 +102,6 @@ inline void registerSteerQmlRunnerTypes() {
         [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {
             return ModelPickerLogic::create(engine, jsEngine);
         });
-    qmlRegisterSingletonType<MockAgent>("Steer", 1, 0, "MockAgent",
-                                        [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {
-                                            return MockAgent::create(engine, jsEngine);
-                                        });
-    qmlRegisterSingletonType<ThinkingPort>(
-        "Steer", 1, 0, "ThinkingPort", [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {
-            return ThinkingPort::create(engine, jsEngine);
-        });
-    // 会话端点契约类型（property ThinkingSession session 的静态类型面；实例只经
-    // ThinkingPort.attach 取得，与 QML_UNCREATABLE 同语义）
-    qmlRegisterUncreatableType<ThinkingSession>("Steer", 1, 0, "ThinkingSession",
-                                                "ThinkingSession 只能经 ThinkingPort.attach 获取");
     qmlRegisterSingletonType<QueueReorderLogic>(
         "Steer", 1, 0, "QueueReorderLogic",
         [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {
@@ -131,9 +111,5 @@ inline void registerSteerQmlRunnerTypes() {
         "Steer", 1, 0, "QuoteComposerLogic",
         [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {
             return QuoteComposerLogic::create(engine, jsEngine);
-        });
-    qmlRegisterSingletonType<TranscriptStore>(
-        "Steer", 1, 0, "TranscriptStore", [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {
-            return TranscriptStore::create(engine, jsEngine);
         });
 }

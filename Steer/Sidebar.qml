@@ -219,10 +219,10 @@ Rectangle {
                 sidebarRoot.headerPlusAnchorPath, "codespace")
         }
         StyledMenuItem {
-            objectName: "newSheetMenu.sidebar.thinking"
-            text: qsTr("Thinking")
+            objectName: "newSheetMenu.sidebar.piano"
+            text: qsTr("Piano")
             onTriggered: ShellStore.createContainerWithPage(
-                sidebarRoot.headerPlusAnchorPath, "thinking")
+                sidebarRoot.headerPlusAnchorPath, "piano")
         }
     }
 

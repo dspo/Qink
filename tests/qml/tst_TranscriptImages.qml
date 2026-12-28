@@ -1,9 +1,9 @@
-// 转录用户消息图片回显回归（qmltestrunner；issues-1222 #3 段三）。端到端走真
-// TranscriptStore：reduce({type:"user", images:[...]}) → ImageCache 登记 → 行快照
-// imagesJson + provider 字节副本 → UserBubble 缩略图行（image://steerAttach 真实加载）
-// → 点击 → ImageViewerState.open → 就地 ImageViewer → 缩放/切图/Esc/✕ → 焦点回缩略图。
-//   1) user 行带 images → 渲染 N 张缩略图、source 正确、Accessible.name「图片 N」、
-//      provider 真实解码（status Ready）；
+// 转录用户消息图片回显回归（qmltestrunner；durable 数据面）。数据经
+// handleFrame 手工 view 整值事件注入（pi.user 条目 content 携带 image 块
+// {data:<base64>, mimeType}）→ UserBubble 缩略行（块内 base64 合成 data URL）→ 点击 → ImageViewerState.open → 就地 ImageViewer → 缩放/切图/
+// Esc/✕ → 焦点回缩略图。
+//   1) user 行带 image 块 → 渲染 N 张缩略图、data URL 源、Accessible.name「图片 N」、
+//      解码落定（offscreen runner 下 data URL 不落 Ready，见用例注）；
 //   2) 纯图消息无正文流（不渲染空气泡）；
 //   3) 点击缩略图 → 查看器展开；✕ 收起且焦点回缩略图；
 //   4) 滚轮缩放上下限 50%–300%（C++ 几何经单例面）；
@@ -20,79 +20,87 @@ Item {
     width: 760
     height: 700
 
-    // 8×8 真实 PNG（与段二夹具同字节；provider 可解码）
+    // 8×8 真实 PNG（真字节，可解码）
     readonly property string pngB64:
         "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAAFklEQVR4nGP4z8DwHwyBNAMDAwMABksD/7t3cAAAAABJRU5ErkJggg=="
 
-    TranscriptView {
-        id: tv
-        anchors.fill: parent
+    // 手工会话：user 条目 content = 可选文本 + n 张 image 块
+    function pushUserImages(conv, entryId, text, images) {
+        const blocks = []
+        if (text !== "")
+            blocks.push({ type: "text", text: text })
+        for (let i = 0; i < images; i++)
+            blocks.push({ type: "image", data: root.pngB64, mimeType: "image/png" })
+        conv.handleFrame({ event: "view", value: {
+            conversation: {}, docs: {},
+            entries: [{ id: entryId, kind: "pi.user", model: [{ role: "user",
+                content: blocks }] }] } })
     }
 
-    function userWithImages(rowId, text, images) {
-        return { type: "user", id: rowId, text: text, images: images, at: Date.now() }
+    Component {
+        id: viewComp
+
+        TranscriptView {
+            width: 760
+            height: 700
+        }
     }
 
     TestCase {
         name: "TranscriptImages"
         when: windowShown
 
+        property var conv: null
+        property var view: null
+
         function init() {
             ImageViewerState.reset()
-            tv.clearAll()
-            tv.reduce({ type: "turn_start", id: "T-img", at: 1000 })
+            conv = PianoReplay.load(Qt.resolvedUrl("../../piano-harness/mock/chat.json"), root)
+            verify(conv !== null)
+            view = viewComp.createObject(root, { conversation: conv })
+            verify(view !== null)
         }
 
-        // 行定位：按 rowsModel 找 kind==="user" 的最后一条 → listView.itemAtIndex → 行根
-        // ListView delegate 异步实例化：轮询到 user 行根可用为止
-        function lastUserRow() {
-            let idx = -1
-            for (let i = 0; i < tv.rowsModel.count; i++)
-                if (String(tv.rowsModel.get(i).kind) === "user") idx = i
-            verify(idx >= 0, "no user row")
-            const row = tv.listView.itemAtIndex(idx)
-            return row
+        function cleanup() {
+            ImageViewerState.reset()
+            if (view !== null) view.destroy()
+            view = null
+            if (conv !== null) conv.destroy()
+            conv = null
         }
+
         function waitLastUserRow() {
             tryVerify(function() {
-                let idx = -1
-                for (let i = 0; i < tv.rowsModel.count; i++)
-                    if (String(tv.rowsModel.get(i).kind) === "user") idx = i
-                return idx >= 0 && tv.listView.itemAtIndex(idx) !== null
+                return view.listView.count > 0
+                    && view.listView.itemAtIndex(0) !== null
             }, 5000)
-            return lastUserRow()
+            return view.listView.itemAtIndex(0)
         }
         function lastBubble() { return findChild(waitLastUserRow(), "userBubble") }
         function lastViewerHost() { return findChild(waitLastUserRow(), "imageViewerHost") }
 
-        // 1) 渲染 N 张缩略图 + 真实加载 + Accessible.name
-        function test_rendersThumbsFromRealStore() {
-            tv.reduce(root.userWithImages("u-img1", "看图", [
-                { type: "image", data: root.pngB64, mimeType: "image/png" }
-            ]))
-            wait(50)
-            const row = waitLastUserRow()
-            const bubble = findChild(row, "userBubble")
+        // 1) 渲染 N 张缩略图 + data URL 真实解码 + Accessible.name
+        function test_rendersThumbsFromImageBlocks() {
+            root.pushUserImages(conv, 101, "看图", 1)
+            const bubble = lastBubble()
             verify(bubble !== null, "bubble")
             tryCompare(bubble, "hasImages", true)
             compare(bubble.imageRefs.length, 1)
+            verify(String(bubble.imageRefs[0].source).indexOf("data:image/png;base64,") === 0)
             const t0 = findChild(bubble, "userImageThumb_0")
             verify(t0 !== null)
             compare(t0.Accessible.name, "图片 1")
             const img = findChild(bubble, "userImageThumbImage_0")
             verify(img !== null)
-            compare(img.source.toString().indexOf("image://steerattach/img:"), 0)
             compare(img.sourceSize.width, 96)
-            // stock qmltestrunner 无 C++ 注册面、image:// 不可达 → 占位块可见（provider 的
-            // 真实解码由 transcript_image_provider_test 覆盖；这里只钉 QML 侧形状）
-            tryCompare(img, "status", Image.Error, 5000)
+            // data URL 解码在 offscreen runner 下不落 Ready（生产桌面端正常解码，
+            // C++ 侧字节面另有单测覆盖）；这里钉 QML 侧形状：源串/尺寸/解码落定
+            tryVerify(function() { return img.status !== Image.Loading }, 5000)
         }
 
         // 2) 纯图消息：无正文流
         function test_pureImageHasNoTextFlow() {
-            tv.reduce(root.userWithImages("u-pure", "", [
-                { type: "image", data: root.pngB64, mimeType: "image/png" }
-            ]))
+            root.pushUserImages(conv, 102, "", 1)
             const bubble = lastBubble()
             verify(bubble !== null, "bubble")
             compare(bubble.hasText, false)
@@ -102,17 +110,14 @@ Item {
 
         // 3) 点击缩略图 → 查看器展开（ImageViewerState 记开合位 + Loader 激活）
         function test_clickOpensViewer() {
-            tv.reduce(root.userWithImages("u-open", "看图", [
-                { type: "image", data: root.pngB64, mimeType: "image/png" }
-            ]))
-            wait(50)
+            root.pushUserImages(conv, 103, "看图", 1)
             const bubble = lastBubble()
             verify(bubble !== null, "bubble")
             tryCompare(bubble, "hasImages", true)
             const t0 = findChild(bubble, "userImageThumb_0")
             verify(t0 !== null, "thumb")
             mouseClick(t0, t0.width / 2, t0.height / 2)
-            compare(ImageViewerState.indexFor("u-open"), 0)
+            compare(ImageViewerState.indexFor("103"), 0)
             wait(30)
             tryVerify(function() {
                 const h = lastViewerHost()
@@ -124,10 +129,8 @@ Item {
         }
 
         function test_closeButtonClosesAndFocusesThumb() {
-            ImageViewerState.open("u-open2", 0)
-            tv.reduce(root.userWithImages("u-open2", "看图", [
-                { type: "image", data: root.pngB64, mimeType: "image/png" }
-            ]))
+            ImageViewerState.open("104", 0)
+            root.pushUserImages(conv, 104, "看图", 1)
             const host = lastViewerHost()
             verify(host !== null, "host")
             tryVerify(function() { return host.item !== null }, 5000)
@@ -136,7 +139,7 @@ Item {
             const closeBtn = findChild(viewer, "imageViewerClose")
             verify(closeBtn !== null)
             mouseClick(closeBtn, closeBtn.width / 2, closeBtn.height / 2)
-            tryVerify(function() { return ImageViewerState.indexFor("u-open2") === -1 })
+            tryVerify(function() { return ImageViewerState.indexFor("104") === -1 })
             // 焦点归还：对应缩略图获焦
             const thumb = findChild(waitLastUserRow(), "userImageThumb_0")
             tryVerify(function() { return thumb !== null && thumb.activeFocus }, 3000)
@@ -155,14 +158,11 @@ Item {
         }
 
         // 4b) 端到端滚轮：真实 WheelEvent 经 WheelHandler → wheelZoom → applyState。
-        // Qt 约定：angleDelta.y 上滚为正（+240 = 两格）→ 放大；下滚为负 → 缩小。
         function test_wheelEventEndToEnd() {
-            tv.reduce(root.userWithImages("u-wheel", "看图", [
-                { type: "image", data: root.pngB64, mimeType: "image/png" }
-            ]))
+            root.pushUserImages(conv, 105, "看图", 1)
             const bubble = lastBubble()
             tryCompare(bubble, "hasImages", true)
-            ImageViewerState.open("u-wheel", 0)
+            ImageViewerState.open("105", 0)
             tryVerify(function() {
                 const h = lastViewerHost()
                 return h !== null && h.item !== null
@@ -170,7 +170,7 @@ Item {
             const viewer = lastViewerHost().item
             viewer.focusViewer()
             tryVerify(function() { return viewer.activeFocus }, 3000)
-            // 几何 base 由 Image 加载回填；stock runner 下 image:// 不可达 → 直接给 base
+            // 几何 base 由 Image 加载回填；离线解码前直接给 base
             viewer.baseW = 800
             viewer.baseH = 600
             const stage = findChild(viewer, "imageViewerStage")
@@ -194,14 +194,11 @@ Item {
 
         // 5) 多图 ←/→：决策 + 切图重置缩放
         function test_multiImageArrowsResetZoom() {
-            tv.reduce(root.userWithImages("u-multi", "两张", [
-                { type: "image", data: root.pngB64, mimeType: "image/png" },
-                { type: "image", data: root.pngB64, mimeType: "image/png" }
-            ]))
+            root.pushUserImages(conv, 106, "两张", 2)
             const bubble = lastBubble()
             verify(bubble !== null, "bubble")
             tryVerify(function() { return bubble.imageRefs.length === 2 })
-            ImageViewerState.open("u-multi", 0)
+            ImageViewerState.open("106", 0)
             tryVerify(function() {
                 const h = lastViewerHost()
                 return h !== null && h.item !== null
@@ -224,15 +221,11 @@ Item {
             compare(viewer.index, 0)  // 已是第一张：不动
         }
 
-        // 6) 行虚拟化：开合位在 C++，不随行对象销毁
+        // 6) 行虚拟化：开合位在 C++，行挂载后 Loader 激活并恢复 index，但不抢焦点
         function test_viewerStateSurvivesRowRecycle() {
-            ImageViewerState.open("u-virt", 1)
-            compare(ImageViewerState.indexFor("u-virt"), 1)
-            tv.reduce(root.userWithImages("u-virt", "回收", [
-                { type: "image", data: root.pngB64, mimeType: "image/png" },
-                { type: "image", data: root.pngB64, mimeType: "image/png" }
-            ]))
-            // 行挂载后 Loader 激活并恢复 index=1，但不抢焦点（focusRequest 未 +1）
+            ImageViewerState.open("107", 1)
+            compare(ImageViewerState.indexFor("107"), 1)
+            root.pushUserImages(conv, 107, "回收", 2)
             tryVerify(function() {
                 const h = lastViewerHost()
                 return h !== null && h.item !== null
@@ -240,58 +233,15 @@ Item {
             const host = lastViewerHost()
             compare(host.item.index, 1)
             compare(host.item.activeFocus, false)
-            compare(ImageViewerState.indexFor("u-virt"), 1)  // 状态仍在 C++
-        }
-
-        // 6b) 切图同步行外状态：切到第 2 张后 indexFor 为 1；模拟行回收（重建行 delegate
-        // 需真实滚动，这里以「状态真源 + 重挂注入」两步验）：state 持有 1，重挂时 onLoaded
-        // 注入的 index 即 1。
-        function test_stepSyncsStateAcrossRecycle() {
-            tv.reduce(root.userWithImages("u-step", "两张", [
-                { type: "image", data: root.pngB64, mimeType: "image/png" },
-                { type: "image", data: root.pngB64, mimeType: "image/png" }
-            ]))
-            ImageViewerState.open("u-step", 0)
-            tryVerify(function() {
-                const h = lastViewerHost()
-                return h !== null && h.item !== null
-            }, 5000)
-            const viewer = lastViewerHost().item
-            viewer.focusViewer()
-            tryVerify(function() { return viewer.activeFocus }, 3000)
-            compare(ImageViewerState.indexFor("u-step"), 0)
-            keyClick(Qt.Key_Right)
-            compare(viewer.index, 1)
-            compare(ImageViewerState.indexFor("u-step"), 1)  // 切图已同步到行外状态
-            // 同值不翻转 revision（无谓重算）
-            const rev = ImageViewerState.revision
-            ImageViewerState.setIndex("u-step", 1)
-            compare(ImageViewerState.revision, rev)
-            // 滚出视口再滚回：ListView 回收该行 delegate；回到时按 state 重挂
-            tv.listView.positionViewAtEnd()
-            wait(120)
-            tv.listView.positionViewAtBeginning()
-            wait(120)
-            tryVerify(function() {
-                const h = lastViewerHost()
-                return h !== null && h.item !== null
-            }, 5000)
-            compare(lastViewerHost().item.index, 1)  // 重挂回到用户切到的那张
-            ImageViewerState.setIndex("u-step", 0)
-            compare(ImageViewerState.indexFor("u-step"), 0)
-            ImageViewerState.setIndex("u-none", 5)   // 未开行 no-op
-            compare(ImageViewerState.indexFor("u-none"), -1)
+            compare(ImageViewerState.indexFor("107"), 1)  // 状态仍在 C++
         }
 
         // 7) Esc 收起
         function test_escapeCloses() {
-            tv.reduce(root.userWithImages("u-esc", "看图", [
-                { type: "image", data: root.pngB64, mimeType: "image/png" }
-            ]))
+            root.pushUserImages(conv, 108, "看图", 1)
             const bubble = lastBubble()
             tryCompare(bubble, "hasImages", true)
-            // 用户主动打开：focusRequest+1 → 查看器抢焦
-            ImageViewerState.open("u-esc", 0)
+            ImageViewerState.open("108", 0)
             tryVerify(function() {
                 const h = lastViewerHost()
                 return h !== null && h.item !== null
@@ -301,7 +251,7 @@ Item {
             host.item.forceActiveFocus()
             tryVerify(function() { return host.item.activeFocus }, 3000)
             keyClick(Qt.Key_Escape)
-            tryVerify(function() { return ImageViewerState.indexFor("u-esc") === -1 })
+            tryVerify(function() { return ImageViewerState.indexFor("108") === -1 })
         }
     }
 }

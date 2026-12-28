@@ -62,7 +62,7 @@ Checks: >
   -readability-convert-member-functions-to-static,
   -readability-avoid-nested-conditional-operator
 WarningsAsErrors: ''
-HeaderFilterRegex: '.*/(src/(backend|thinking/src|thinking/tools)|Steer/thinking|tests/support)/.*'
+HeaderFilterRegex: '.*/(src/backend|Steer/piano|tests/support)/.*'
 ExcludeHeaderFilterRegex: '.*/(build|third_party|libs/quickmirror|node_modules|_deps|vcpkg_installed)/.*'
 CheckOptions:
   - key: readability-identifier-naming.ClassCase

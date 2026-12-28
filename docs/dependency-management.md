@@ -1,6 +1,6 @@
 # 依赖与工具链管理（四层取料）
 
-本文是 Steer.app 原生侧（根 CMake 工程 + src/thinking 子项目）的依赖政策与台账。
+本文是 Steer.app 原生侧（根 CMake 工程）的依赖政策与台账。
 web 侧（bun workspaces）不在此管辖，见根 package.json / bun.lock。
 
 ## 政策：四层取料
@@ -82,13 +82,10 @@ preset 不设 `CMAKE_BUILD_TYPE`，与改造前 `cmake -B build -G Ninja` 的开
 | 依赖 | 版本 | 路线 | 钉法位置 | 许可 |
 |---|---|---|---|---|
 | Qt6（Quick/WebEngine/...） | 6.12.0（含 qtwebengine/qtwebchannel/qtshadertools/qtpositioning/qttasktree） | 第 1 层 | setup-qt.sh + ci.yml 双锚 | LGPL v3（动态链接） |
-| libuv | 1.53.0 | 第 2 层 | vcpkg.json overrides | MIT 等宽松（BSD-2/3） |
-| simdjson | 3.13.0 | 第 2 层 | vcpkg.json overrides | Apache-2.0 |
-| xxhash | 0.8.4 | 第 2 层 | vcpkg.json overrides | BSD-2-Clause |
-| curl | 8.23.0（随 baseline） | 第 2 层 | vcpkg.json baseline（不 override） | curl license（MIT 衍生） |
+| OpenSSL | 随 baseline | 第 2 层 | vcpkg.json 显式声明（Ed25519 验签；此前经 curl 的 ssl feature 传递带入，curl 随 thinking harness 退役后改显式） | Apache-2.0 |
 | cmark-gfm | 0.29.0.13（随 baseline） | 第 2 层 | vcpkg.json（StreamDown 解析内核，BSD-2-Clause；vcpkg port 已存在） | BSD-2-Clause（GitHub cmark-gfm；分发随附许可证文本） |
-| OpenSSL（curl 传递依赖） | 随 baseline | 第 2 层 | 由 vcpkg 解析 | Apache-2.0 |
-| quickjs-ng | v0.18.0 | 第 3 层例外 D1 | src/thinking/CMakeLists.txt FetchContent | MIT |
+| ~~libuv / simdjson / xxhash / curl / sqlite3~~ | — | — | 已随 thinkingjs harness 退役从 vcpkg.json 移除（2026-12；唯一消费方是已删除的 src/thinking） | — |
+| quickjs-ng | v0.18.0 | 第 3 层例外 D1 | 根 CMakeLists FetchContent（mermaid 全语法服务消费；原 src/thinking 承载已随该子项目退役迁入根工程） | MIT |
 | tree-sitter core | v0.27.2 | 第 3 层例外 D2 | 根 CMakeLists FetchContent | MIT |
 | tree-sitter 语法库 ×10 | 见根 CMakeLists 白名单注释 | 第 3 层例外 D2 | 根 CMakeLists FetchContent | MIT（逐仓实证） |
 | QuickMirror（本仓自研） | 随主仓（原隔离 spike，完成后搬回） | 本仓代码（libs/quickmirror），非第三方依赖 | 随主仓源码；README/LICENSE/NOTICE 同目录 | 随主仓 Apache-2.0；其中 `src/core/` 的 rope/ChangeSet/Selection/扩展机制/history 移植自 CodeMirror 6（MIT，Marijn Haverbeke），`src/core/NOTICE` 保留出处，NOTICE 随分发 |
@@ -244,6 +241,8 @@ FetchContent 版本一致（libuv 1.53.0 / simdjson 3.13.0 / xxhash 0.8.4），
   ghostty-vt 迁第 3 层；libuv/simdjson/xxhash/curl 迁第 2 层。
   此前形态：libuv/simdjson/xxhash/quickjs 全走 src/thinking 的
   FetchContent（GIT_TAG 钉版），ghostty-vt 为 vendor 源码树（git 历史可查）。
+  （src/thinking 子项目已随 thinkingjs 引擎退役删除；quickjs-ng 迁根
+  CMakeLists，libuv/simdjson/xxhash 不再被任何目标消费。历史记录保留。）
 - 2026-12（vcpkg sibling MR）：checkout 安放位从 `~/.steer-tools/vcpkg`
   迁主仓根平级 `<主仓名>.vcpkg`（拓扑约定而非全局常量）；三处消费方
   （setup 脚本 / bundle 管线 / 根 CMakeLists）统一解析顺序 env → 规范位，

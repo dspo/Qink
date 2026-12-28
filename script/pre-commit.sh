@@ -29,7 +29,6 @@ while IFS= read -r f; do
 done < "$TMP"
 
 if [ "$has_cpp" -eq 1 ] || [ "$has_qml" -eq 1 ]; then
-    sh script/check-thinking-boundary.sh
     python3 script/check-cpp-boundaries.py
     sh script/check-host-boundary.sh
 fi

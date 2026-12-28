@@ -1363,7 +1363,7 @@ QVariantMap ShellDeriveLogic::newContainerLayout(const QVariant &layouts, const 
     QVariantMap params;
     if (kind == QLatin1String("codespace") || kind == QLatin1String("quickidea"))
         params.insert(QStringLiteral("root"), cwd);
-    else if (kind == QLatin1String("thinking"))
+    else if (kind == QLatin1String("piano"))
         params.insert(QStringLiteral("workspaceRoot"), cwd);
     const QVariantMap descriptor{{QStringLiteral("kind"), kind},
                                  {QStringLiteral("restore"), restoreForKind(kind)},

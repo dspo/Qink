@@ -1,0 +1,1040 @@
+/**
+ * 协议服务测试（docs/piano-protocol.md 对照）：faux provider、无网络。
+ * 每个进程级/频道级 op 至少一测；契约依赖的行为单钉：
+ *   - attach 应答形状与 view 事件流（流式回答落在 docs.pi.live.generation.message）；
+ *   - inbox 三类编辑（move 反转放置顺序 / setMode 跨队列迁移 / remove 撤回）；
+ *   - submit whenBusy steer 与缺省 follow-up、onAbort:"keep" 在 abort 后存活；
+ *   - fork 摘要的 parent 指向来源；conversations.list 排序 / 缺省标题 / busy；
+ *   - login.start(api_key) 发 secret prompt、login.answer 落凭据、cancel 中止；
+ *   - 错误映射（ConversationBusy / ConversationIdle / UnknownOp）。
+ */
+
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { createModels } from "@earendil-works/pi-ai/models";
+import type { Provider } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxProvider, fauxText } from "@earendil-works/pi-ai/providers/faux";
+import { InboxDoc } from "@earendil-works/pi-durable";
+import type { ImageProcessor } from "@earendil-works/pi-durable/tools";
+import { afterEach, describe, expect, test } from "bun:test";
+
+/** 1×1 PNG（带图 submit 用）。 */
+const PIXEL_PNG_BASE64 =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+/** bun 默认单测 5s；durable 一轮（沙箱开合 + 闸门等待）需要更宽的界。 */
+const testWithTimeout = (name: string, fn: () => void | Promise<void>): void => {
+  test(name, fn, 60_000);
+};
+import { FileCredentialStore } from "../credentials";
+import { openPianoHarness, type PianoHarness } from "../harness";
+import { openPianoServer, reportTo, type PianoServer } from "./index";
+import { isRootReplacement } from "./channel";
+import type { Op } from "@earendil-works/chord/delta";
+import { createEventSink, type SinkMessage } from "./events";
+import type { AuthPrompt, ProviderAuthInteraction } from "@earendil-works/pi-ai";
+
+const context = BACKGROUND_CONTEXT;
+const dirs: string[] = [];
+let idCounter = 0;
+
+async function tempDir(prefix: string): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), prefix));
+  dirs.push(dir);
+  return dir;
+}
+
+afterEach(async () => {
+  for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+});
+
+/** 一套被测环境：faux harness + server + 全量汇捕获。 */
+interface Rig {
+  piano: PianoHarness;
+  server: PianoServer;
+  frames: SinkMessage[];
+  faux: ReturnType<typeof fauxProvider>;
+  /** 隔离的 agentDir（缺省临时目录，不读真实 ~/.pi/agent）。 */
+  agentDir: string;
+  close(): Promise<void>;
+}
+
+async function rig(options: {
+  tokensPerSecond?: number;
+  settings?: Parameters<typeof openPianoHarness>[0]["settings"];
+  extraProviders?: Provider[];
+  agentDir?: string;
+  /** 覆盖图片处理器（慢处理器造在途请求）。 */
+  images?: ImageProcessor;
+} = {}): Promise<Rig> {
+  const faux = fauxProvider({ ...(options.tokensPerSecond !== undefined ? { tokensPerSecond: options.tokensPerSecond } : {}) });
+  const models = createModels();
+  models.setProvider(faux.provider);
+  for (const provider of options.extraProviders ?? []) models.setProvider(provider);
+  const stateRoot = await tempDir("piano-server-");
+  const agentDir = options.agentDir ?? (await tempDir("piano-server-agent-"));
+  const frames: SinkMessage[] = [];
+  const events = createEventSink();
+  events.subscribe((message) => frames.push(message));
+  const piano = await openPianoHarness({
+    stateRoot,
+    agentDir,
+    models,
+    userSkillsDir: "",
+    ...(options.settings !== undefined ? { settings: options.settings } : {}),
+  });
+  const server = openPianoServer(piano, {
+    events,
+    selfcheck: async () => ({ ok: true, stub: true }),
+    ...(options.images !== undefined ? { images: options.images } : {}),
+  });
+  return {
+    piano,
+    server,
+    frames,
+    faux,
+    agentDir,
+    close: async () => {
+      await server.close();
+      await piano.close(context);
+    },
+  };
+}
+
+/** /process 一帧 → 应答对象。 */
+async function call(server: PianoServer, op: string, args: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
+  const payload = JSON.stringify({ op, id: ++idCounter, ...args });
+  const reply = await server.handleControl(payload);
+  expect(reply).toBeDefined();
+  return JSON.parse(reply!) as Record<string, unknown>;
+}
+
+/** 频道一帧：发出后在汇里找同 op 同 id 的应答。 */
+async function chan(rig: Rig, address: string, op: string, args: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
+  const id = ++idCounter;
+  await rig.server.handleChannel(address, JSON.stringify({ op, id, ...args }));
+  const reply = rig.frames
+    .map((message) => JSON.parse(message.payload) as Record<string, unknown>)
+    .filter((parsed) => parsed.op === op && parsed.id === id && typeof parsed.ok === "boolean")
+    .at(-1);
+  expect(reply).toBeDefined();
+  return reply!;
+}
+
+/** 轮询等待（有界）；probe（可异步）返回 undefined 视为未就绪。 */
+async function waitFor<T>(probe: () => T | undefined | Promise<T | undefined>, timeoutMs = 8000): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const value = await probe();
+    if (value !== undefined) return value;
+    if (Date.now() > deadline) throw new Error("waitFor 超时");
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+}
+
+function parsedFrames(rig: Rig, address?: string): Record<string, unknown>[] {
+  return rig.frames
+    .filter((message) => address === undefined || message.address === address)
+    .map((message) => JSON.parse(message.payload) as Record<string, unknown>);
+}
+
+/** 打开一个频道并 attach 一个新会话（缺省 faux 模型，可覆盖）；返回 conversationId。 */
+async function attachNew(rig: Rig, address: string, args: Record<string, unknown> = {}): Promise<number> {
+  const created = await call(rig.server, "conversations.create", {
+    model: { provider: "faux", modelId: "faux-1" },
+    ...args,
+  });
+  const conversation = created.conversation as { id: number };
+  rig.server.openChannel(address);
+  const reply = await chan(rig, address, "attach", { conversationId: conversation.id });
+  expect((reply.conversation as { id: number }).id).toBe(conversation.id);
+  return conversation.id;
+}
+
+/** 闸门：hold 住 faux 应答，测试里再放行（busy 窗口）。 */
+function gate(): { hold: () => Promise<void>; release: () => void } {
+  let release: () => void = () => undefined;
+  const hold = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { hold: () => hold, release };
+}
+
+describe("协议服务", () => {
+  testWithTimeout("hello 不归本服务答（sidecar-sdk 代答）", async () => {
+    const r = await rig();
+    try {
+      expect(await r.server.handleControl(JSON.stringify({ op: "hello" }))).toBeUndefined();
+    } finally {
+      await r.close();
+    }
+  });
+
+  testWithTimeout("conversations.create/list：显式标题、cwd/model、busy、newestEntryId 降序", async () => {
+    const r = await rig();
+    try {
+      const workspace = await tempDir("piano-server-ws-");
+      const c1 = (await call(r.server, "conversations.create", {
+        cwd: workspace,
+        title: "显式标题",
+        model: { provider: "faux", modelId: "faux-1" },
+      })).conversation as Record<string, unknown>;
+      expect(c1.title).toBe("显式标题");
+      expect(c1.cwd).toBe(workspace);
+      expect(c1.model).toEqual({ provider: "faux", modelId: "faux-1" });
+      expect(c1.busy).toBe(false);
+      expect(c1.parent).toBeUndefined();
+
+      const c2 = (await call(r.server, "conversations.create", {})).conversation as Record<string, unknown>;
+      const address = "ch-list";
+      r.server.openChannel(address);
+      // busy 窗口：c2 先提交一条被闸门 hold 的输入
+      const hold = gate();
+      r.faux.setResponses([async () => {
+        await hold.hold();
+        return fauxAssistantMessage("done");
+      }]);
+      await chan(r, address, "attach", { conversationId: c2.id });
+      await chan(r, address, "submit", { submission: { type: "input", content: "busy 探针" } });
+      const list = (await call(r.server, "conversations.list")).conversations as Record<string, unknown>[];
+      expect(list.length).toBe(2);
+      expect(list[0]!.id).toBe(c2.id); // newestEntryId 降序：c2 有条目排前
+      expect(list[0]!.busy).toBe(true);
+      expect(list[1]!.id).toBe(c1.id);
+      expect(list[1]!.busy).toBe(false);
+      hold.release();
+      const after = await waitFor(async () => {
+        const fresh = (await call(r.server, "conversations.list")).conversations as Array<{ id: number; busy: boolean }>;
+        return fresh[0]?.busy === false ? fresh : undefined;
+      });
+      expect(after[0]!.id).toBe(c2.id as number);
+    } finally {
+      await r.close();
+    }
+  });
+
+  testWithTimeout("缺省标题 = 首条 pi.user 文本截断 60 字符", async () => {
+    const r = await rig();
+    try {
+      const id = await attachNew(r, "ch-title");
+      r.faux.setResponses([fauxAssistantMessage("好")]);
+      const long = "这是一个相当长的用户输入，用来验证标题回落会在六十个字符处被截断，".repeat(3);
+      await chan(r, "ch-title", "submit", { submission: { type: "input", content: long } });
+      const reply = await chan(r, "ch-title", "setTitle", { title: "" }); // 占位：等 settle 由 submit 的 settled 事件判
+      void reply;
+      const settled = await waitFor(() => parsedFrames(r, "ch-title").find((f) => f.event === "settled") as { status: string } | undefined);
+      expect(settled.status).toBe("done");
+      const list = (await call(r.server, "conversations.list")).conversations as Array<{ id: number; title: string }>;
+      const summary = list.find((c) => c.id === id)!;
+      expect(summary.title).toBe(long.slice(0, 60));
+    } finally {
+      await r.close();
+    }
+  });
+
+  testWithTimeout("attach 应答形状 + view 事件流：字符串追加落在 docs.pi.live.generation.message", async () => {
+    const r = await rig({ tokensPerSecond: 120, settings: { progress: { partialIntervalMs: 20 } } });
+    try {
+      const created = (await call(r.server, "conversations.create", { model: { provider: "faux", modelId: "faux-1" } })).conversation as { id: number };
+      const address = "ch-view";
+      r.server.openChannel(address);
+      const reply = await chan(r, address, "attach", { conversationId: created.id, window: { min: 10, max: 20 } });
+      const conversation = reply.conversation as Record<string, unknown>;
+      const view = reply.view as Record<string, unknown>;
+      expect(conversation.id).toBe(created.id);
+      expect((view.conversation as Record<string, unknown>).id).toBe(created.id);
+      expect(Array.isArray(view.entries)).toBe(true);
+      expect(typeof view.docs).toBe("object");
+      // view 事件：ops 是普通 JSON 数组、全路径（不是 WireOp 的数字引用）
+      r.faux.setResponses([fauxAssistantMessage("流式回答的最终文本，内容足够长以便产生多次部分提交。".repeat(6))]);
+      await chan(r, address, "submit", { submission: { type: "input", content: "讲讲看" } });
+      const appended = await waitFor(() => {
+        for (const frame of parsedFrames(r, address)) {
+          if (frame.event !== "view" || !Array.isArray(frame.ops)) continue;
+          for (const op of frame.ops as unknown[][]) {
+            if (op[0] !== "a") continue;
+            const path = op[1] as unknown[];
+            if (
+              Array.isArray(path)
+              && path[0] === "docs" && path[1] === "pi.live" && path[2] === "generation"
+              && path[3] === "message"
+            ) {
+              return { path, text: op[2] };
+            }
+          }
+        }
+        return undefined;
+      });
+      expect(typeof appended.text).toBe("string");
+      expect(appended.path.every((seg) => typeof seg === "string" || typeof seg === "number")).toBe(true);
+      // settled 事件：提交落定
+      const settled = await waitFor(() => parsedFrames(r, address).find((f) => f.event === "settled") as { status: string; submissionId: number } | undefined);
+      expect(settled.status).toBe("done");
+    } finally {
+      await r.close();
+    }
+  });
+
+  testWithTimeout("view 窗口溢出：splice 落在 entries 数组；根替换映射 isRootReplacement", async () => {
+    // 窗口 min 1 / max 2：第 3 条起丢弃最旧 → entries 数组上的 p（splice）op
+    const r = await rig({ settings: { progress: { partialIntervalMs: 20 } } });
+    try {
+      const id = await attachNew(r, "ch-root");
+      await chan(r, "ch-root", "detach", {});
+      const reply = await chan(r, "ch-root", "attach", { conversationId: id, window: { min: 1, max: 2 } });
+      const firstView = reply.view as { entries: unknown[] };
+      expect(firstView.entries.length).toBe(0);
+      r.faux.setResponses([fauxAssistantMessage("一"), fauxAssistantMessage("二"), fauxAssistantMessage("三"), fauxAssistantMessage("四")]);
+      for (const text of ["甲", "乙", "丙"]) {
+        await chan(r, "ch-root", "submit", { submission: { type: "input", content: text } });
+      }
+      await waitFor(() => {
+        const splices = parsedFrames(r, "ch-root").filter((f) => f.event === "view" && Array.isArray(f.ops));
+        return splices.length > 0
+          ? splices.some((f) => (f.ops as unknown[][]).some((op) => op[0] === "p" && Array.isArray(op[1]) && op[1]![0] === "entries"))
+            ? true
+            : undefined
+          : undefined;
+      }, 15000);
+      // 根替换判定：`r` 开头的批次（chord 保证 r 只在批次开头）
+      expect(isRootReplacement([["r", { entries: [] }] as unknown as Op])).toBe(true);
+      expect(isRootReplacement([["a", ["docs", "pi.live"], "x"] as unknown as Op])).toBe(false);
+      expect(isRootReplacement([])).toBe(false);
+    } finally {
+      await r.close();
+    }
+  });
+
+  testWithTimeout("inbox move：三个 steer 重排后按数组顺序放置（一次边界全放 = 进程默认 all）", async () => {
+    const r = await rig();
+    try {
+      const id = await attachNew(r, "ch-inbox");
+      const hold = gate();
+      r.faux.setResponses([
+        async () => {
+          await hold.hold();
+          return fauxAssistantMessage("首答");
+        },
+        fauxAssistantMessage("答二"), fauxAssistantMessage("答三"), fauxAssistantMessage("答四"),
+      ]);
+      const first = await chan(r, "ch-inbox", "submit", { submission: { type: "input", content: "run1" } });
+      const steer = async (text: string): Promise<number> => {
+        const reply = await chan(r, "ch-inbox", "submit", {
+          submission: { type: "input", content: text, whenBusy: "steer" },
+        });
+        return (reply.submission as { id: number }).id;
+      };
+      const s1 = await steer("s1"); const s2 = await steer("s2"); const s3 = await steer("s3");
+      // 重排：s1 挪到末尾 → 数组序 s2, s3, s1
+      await chan(r, "ch-inbox", "inbox", { edits: [{ op: "move", id: s1 }] });
+      hold.release();
+      await waitFor(() => parsedFrames(r, "ch-inbox").filter((f) => f.event === "settled" && f.status === "done").length >= 4 ? true : undefined);
+      const conversation = await r.piano.harness.conversation(id as never, context);
+      const page = await conversation!.entries({}, 100, undefined, context);
+      const userTexts = [...page.items].reverse()
+        .filter((entry) => entry.kind === "pi.user")
+        .map((entry) => {
+          const content: unknown = (entry.model?.[0] as { content?: unknown } | undefined)?.content;
+          if (typeof content === "string") return content;
+          const block = (content as Array<{ type?: string; text?: string }> | undefined)?.[0];
+          return block?.type === "text" ? (block.text ?? "") : "";
+        });
+      expect(userTexts).toEqual(["run1", "s2", "s3", "s1"]);
+      void first;
+    } finally {
+      await r.close();
+    }
+  });
+
+  testWithTimeout("inbox setMode：follow-up 改成 steer（队列里可见）", async () => {
+    const r = await rig();
+    try {
+      const id = await attachNew(r, "ch-mode");
+      const hold = gate();
+      r.faux.setResponses([async () => {
+        await hold.hold();
+        return fauxAssistantMessage("done");
+      }]);
+      await chan(r, "ch-mode", "submit", { submission: { type: "input", content: "run1" } });
+      const followUp = await chan(r, "ch-mode", "submit", { submission: { type: "input", content: "排队默认 followUp" } });
+      const f1 = (followUp.submission as { id: number }).id;
+      await chan(r, "ch-mode", "inbox", { edits: [{ op: "setMode", id: f1, mode: "steer" }] });
+      const inbox = await r.piano.harness.snapshot(InboxDoc, id as never, context);
+      const item = inbox?.items.find((candidate) => candidate.id === f1);
+      expect(item?.mode).toBe("steer");
+      hold.release();
+    } finally {
+      await r.close();
+    }
+  });
+
+  testWithTimeout("inbox remove：撤回 = unanswered/aborted，条目不落转录", async () => {
+    const r = await rig();
+    try {
+      const id = await attachNew(r, "ch-remove");
+      const hold = gate();
+      r.faux.setResponses([async () => {
+        await hold.hold();
+        return fauxAssistantMessage("done");
+      }]);
+      await chan(r, "ch-remove", "submit", { submission: { type: "input", content: "run1" } });
+      const reply = await chan(r, "ch-remove", "submit", { submission: { type: "input", content: "要撤回的话", whenBusy: "steer" } });
+      const s1 = (reply.submission as { id: number }).id;
+      await chan(r, "ch-remove", "inbox", { edits: [{ op: "remove", id: s1 }] });
+      const settled = await waitFor(() => parsedFrames(r, "ch-remove").find(
+        (f) => f.event === "settled" && f.submissionId === s1,
+      ) as { status: string; reason?: string } | undefined);
+      expect(settled.status).toBe("unanswered");
+      expect(settled.reason).toBe("aborted");
+      const inbox = await r.piano.harness.snapshot(InboxDoc, id as never, context);
+      expect(inbox?.items.find((candidate) => candidate.id === s1)).toBeUndefined();
+      hold.release();
+    } finally {
+      await r.close();
+    }
+  });
+
+  testWithTimeout("submit：whenBusy steer 与缺省 followUp；onAbort keep 在 abort 后存活并被下一条输入放置", async () => {
+    const r = await rig();
+    try {
+      const id = await attachNew(r, "ch-submit");
+      const hold = gate();
+      r.faux.setResponses([
+        async () => {
+          await hold.hold();
+          return fauxAssistantMessage("首答");
+        },
+        fauxAssistantMessage("keep 的回答"), fauxAssistantMessage("新输入的回答"),
+      ]);
+      const run1 = await chan(r, "ch-submit", "submit", { submission: { type: "input", content: "run1" } });
+      const run1Id = (run1.submission as { id: number }).id;
+      const k1Reply = await chan(r, "ch-submit", "submit", {
+        submission: { type: "input", content: "keep 输入", whenBusy: "steer", onAbort: "keep" },
+        requestId: "keep-once",
+      });
+      const k1 = (k1Reply.submission as { id: number }).id;
+      // requestId 幂等：同 requestId 重试返回同一提交
+      const retry = await chan(r, "ch-submit", "submit", {
+        submission: { type: "input", content: "keep 输入", whenBusy: "steer", onAbort: "keep" },
+        requestId: "keep-once",
+      });
+      expect((retry.submission as { id: number }).id).toBe(k1);
+      const abort = await chan(r, "ch-submit", "abort", {});
+      // withdrawn 只含「排队中被撤」的输入：run1 已放置（由 run 收尾结算），k1 keep 在队列
+      expect(Array.isArray((abort as { withdrawn?: unknown[] }).withdrawn)).toBe(true);
+      expect(((abort as { withdrawn: unknown[] }).withdrawn.length)).toBe(0);
+      const run1Settled = await waitFor(() => parsedFrames(r, "ch-submit").find(
+        (f) => f.event === "settled" && f.submissionId === run1Id,
+      ) as { status: string; reason?: string } | undefined);
+      expect(run1Settled.status).toBe("unanswered");
+      expect(run1Settled.reason).toBe("aborted");
+      hold.release();
+      // keep 条目仍在队列（未随 abort 撤回）
+      const inbox = await r.piano.harness.snapshot(InboxDoc, id as never, context);
+      expect(inbox?.items.some((candidate) => candidate.id === k1)).toBe(true);
+      // 下一条输入放置它并回答
+      await chan(r, "ch-submit", "submit", { submission: { type: "input", content: "唤醒" } });
+      const k1Settled = await waitFor(() => parsedFrames(r, "ch-submit").find(
+        (f) => f.event === "settled" && f.submissionId === k1,
+      ) as { status: string } | undefined, 15000);
+      expect(k1Settled.status).toBe("done");
+    } finally {
+      await r.close();
+    }
+  });
+
+  testWithTimeout("fork：摘要 parent 指向来源会话与分叉点", async () => {
+    const r = await rig();
+    try {
+      const id = await attachNew(r, "ch-fork");
+      r.faux.setResponses([fauxAssistantMessage("源会话回答")]);
+      await chan(r, "ch-fork", "submit", { submission: { type: "input", content: "源输入" } });
+      const entries = await chan(r, "ch-fork", "entries", { query: {}, limit: 10 });
+      const items = entries.items as Array<{ id: number; kind: string }>;
+      expect(items.length).toBeGreaterThan(0);
+      const at = items[0]!.id;
+      const forked = await chan(r, "ch-fork", "fork", { at, options: {} });
+      const conversation = forked.conversation as { id: number; parent?: { conversationId: number; at: number } };
+      expect(conversation.id).not.toBe(id);
+      expect(conversation.parent).toEqual({ conversationId: id, at });
+      // 分叉也有 piano.meta（创建提交内落）：列表可见
+      const list = (await call(r.server, "conversations.list")).conversations as Array<{ id: number }>;
+      expect(list.some((c) => c.id === conversation.id)).toBe(true);
+    } finally {
+      await r.close();
+    }
+  });
+
+  testWithTimeout("entries / agent / configure / compact / reset / usage / submissionAbort", async () => {
+    const r = await rig();
+    try {
+      const id = await attachNew(r, "ch-misc");
+      r.faux.setResponses([fauxAssistantMessage([fauxText("带工具的一答")])]);
+      await chan(r, "ch-misc", "submit", { submission: { type: "input", content: "一条" } });
+      const entries = await chan(r, "ch-misc", "entries", { query: {}, limit: 5 });
+      expect(Array.isArray(entries.items)).toBe(true);
+      expect((entries.items as unknown[]).length).toBeGreaterThan(0);
+      const agent = await chan(r, "ch-misc", "agent", {});
+      expect(agent.thinkingLevel).toBeDefined();
+      expect(Array.isArray(agent.tools)).toBe(true);
+      // configure 清掉模型 → agent.model 缺席
+      await chan(r, "ch-misc", "configure", { change: { model: null } });
+      const cleared = await chan(r, "ch-misc", "agent", {});
+      expect(cleared.model).toBeUndefined();
+      await chan(r, "ch-misc", "configure", { change: { model: { provider: "faux", modelId: "faux-1" } } });
+      const compact = await chan(r, "ch-misc", "compact", {});
+      expect(typeof compact.taskId).toBe("number");
+      await chan(r, "ch-misc", "reset", { handoff: "换上下文" });
+      // reset 的写提交在下一个边界放置：再提交一条触发
+      r.faux.appendResponses([fauxAssistantMessage("reset 后的回答")]);
+      const afterResetSettled = waitFor(async () => {
+        const page = await chan(r, "ch-misc", "entries", { query: { order: "ascending" }, limit: 200 });
+        const items = page.items as Array<{ kind: string }>;
+        return items.some((entry) => entry.kind === "pi.reset") && items.some((entry) => entry.kind === "pi.assistant") ? true : undefined;
+      });
+      await chan(r, "ch-misc", "submit", { submission: { type: "input", content: "reset 后的一条" } });
+      await afterResetSettled;
+      const afterReset = await chan(r, "ch-misc", "entries", { query: { order: "ascending" }, limit: 200 });
+      expect((afterReset.items as Array<{ kind: string }>).some((entry) => entry.kind === "pi.reset")).toBe(true);
+      const usage = await call(r.server, "usage");
+      expect(typeof usage.models).toBe("object");
+      expect(typeof usage.tools).toBe("object");
+      // submissionAbort：提交一条再撤
+      const hold = gate();
+      r.faux.appendResponses([async () => {
+        await hold.hold();
+        return fauxAssistantMessage("慢答");
+      }]);
+      const submitted = await chan(r, "ch-misc", "submit", { submission: { type: "input", content: "要撤的" } });
+      const subId = (submitted.submission as { id: number }).id;
+      const abortedSub = await chan(r, "ch-misc", "submissionAbort", { submissionId: subId });
+      expect(["aborted", "already_placed", "settled", "not_found"]).toContain(abortedSub.result as string);
+    } finally {
+      await r.close();
+    }
+  });
+
+  testWithTimeout("detach / setTitle（频道与进程级）/ conversations.setTitle", async () => {
+    const r = await rig();
+    try {
+      const id = await attachNew(r, "ch-detach");
+      await chan(r, "ch-detach", "setTitle", { title: "频道改名" });
+      let list = (await call(r.server, "conversations.list")).conversations as Array<{ id: number; title: string }>;
+      expect(list.find((c) => c.id === id)?.title).toBe("频道改名");
+      await call(r.server, "conversations.setTitle", { conversationId: id, title: "进程级改名" });
+      list = (await call(r.server, "conversations.list")).conversations as Array<{ id: number; title: string }>;
+      expect(list.find((c) => c.id === id)?.title).toBe("进程级改名");
+      await chan(r, "ch-detach", "detach", {});
+      // detach 后再操作报错（频道可重新 attach）
+      const reply = await chan(r, "ch-detach", "agent", {});
+      expect(reply.ok).toBe(false);
+      const view = await chan(r, "ch-detach", "attach", { conversationId: id });
+      expect((view.conversation as { id: number }).id).toBe(id);
+    } finally {
+      await r.close();
+    }
+  });
+
+  testWithTimeout("models.list：faux provider 的 auth/模型字段", async () => {
+    const r = await rig();
+    try {
+      const providers = (await call(r.server, "models.list")).providers as Array<{
+        id: string;
+        name: string;
+        auth: string[];
+        models: Array<{ id: string; name: string; contextWindow: number; maxTokens: number; reasoning: boolean; input: string[]; cost: Record<string, number> }>;
+      }>;
+      const faux = providers.find((provider) => provider.id === "faux")!;
+      expect(faux.auth).toContain("api_key");
+      const model = faux.models.find((candidate) => candidate.id === "faux-1")!;
+      expect(model.name.length).toBeGreaterThan(0);
+      expect(model.contextWindow).toBeGreaterThan(0);
+      expect(model.maxTokens).toBeGreaterThan(0);
+      expect(Array.isArray(model.input)).toBe(true);
+      expect(typeof model.cost).toBe("object");
+    } finally {
+      await r.close();
+    }
+  });
+
+  testWithTimeout("models.list report：agentDir 路径与实况（注入模式标 injected，与 piano.catalogReport 一致）", async () => {
+    const r = await rig();
+    try {
+      const report = (await call(r.server, "models.list")).report as Record<string, unknown>;
+      expect(report.agentDir).toBe(r.agentDir);
+      expect(report.injected).toBe(true);
+      expect(report.auth).toEqual({ path: join(r.agentDir, "auth.json"), exists: false, readable: false, providers: [] });
+      expect(report.modelsJson).toEqual({ path: join(r.agentDir, "models.json"), exists: false, warnings: [] });
+      expect(report.settings).toEqual({ path: join(r.agentDir, "settings.json"), exists: false });
+      expect(report).toEqual(r.piano.catalogReport as unknown as Record<string, unknown>);
+    } finally {
+      await r.close();
+    }
+  });
+
+  testWithTimeout("models.list report：自建模式带 modelsJson 警告（不认识的 api 跳过）与空 auth 清单", async () => {
+    const stateRoot = await tempDir("piano-report-state-");
+    const agentDir = await tempDir("piano-report-agent-");
+    await writeFile(
+      join(agentDir, "models.json"),
+      JSON.stringify({
+        providers: {
+          faux: { api: "openai-completions", baseUrl: "http://127.0.0.1:9", models: [{ id: "m1", api: "unknown-api", baseUrl: "http://127.0.0.1:9" }] },
+        },
+      }),
+      "utf8",
+    );
+    const piano = await openPianoHarness({ stateRoot, agentDir, userSkillsDir: "" });
+    const server = openPianoServer(piano, { selfcheck: async () => ({ ok: true }) });
+    try {
+      const reply = await call(server, "models.list");
+      const report = reply.report as {
+        injected?: boolean;
+        modelsJson: { path: string; exists: boolean; warnings: string[] };
+        auth: { path: string; exists: boolean; providers: string[] };
+        settings: { path: string; exists: boolean };
+      };
+      expect(report.injected).toBeUndefined();
+      expect(report.modelsJson.exists).toBe(true);
+      expect(report.modelsJson.warnings.some((warning) => warning.includes("unknown-api"))).toBe(true);
+      expect(report.auth.providers).toEqual([]);
+      expect(report.settings.exists).toBe(false);
+      // 目录里没有可用模型：providers 空清单 + userDefaults 无默认
+      expect((reply.providers as unknown[]).length).toBe(0);
+      expect(piano.userDefaults).toEqual({ source: "none" });
+    } finally {
+      await server.close();
+      await piano.close(context);
+    }
+  });
+
+  testWithTimeout("创建默认：conversations.create 未显式给 model 应用 pi settings 默认；thinkingLevel 进 agent；显式 model 优先", async () => {
+    const agentDir = await tempDir("piano-defaults-agent-");
+    await writeFile(
+      join(agentDir, "settings.json"),
+      JSON.stringify({ defaultProvider: "faux", defaultModel: "faux-1", defaultThinkingLevel: "high" }),
+      "utf8",
+    );
+    const r = await rig({ agentDir, extraProviders: [fauxProvider({ provider: "second" }).provider] });
+    try {
+      expect(r.piano.userDefaults).toEqual({ model: { provider: "faux", modelId: "faux-1" }, thinkingLevel: "high", source: "settings" });
+      const workspace = await tempDir("piano-defaults-ws-");
+      const made = (await call(r.server, "conversations.create", { cwd: workspace })).conversation as Record<string, unknown>;
+      expect(made.model).toEqual({ provider: "faux", modelId: "faux-1" });
+      // agent 解析：默认 thinkingLevel 生效
+      r.server.openChannel("ch-defaults");
+      await chan(r, "ch-defaults", "attach", { conversationId: made.id as number });
+      const agent = await chan(r, "ch-defaults", "agent", {});
+      expect(agent.thinkingLevel).toBe("high");
+      // 显式 model 优先于默认
+      const explicit = (await call(r.server, "conversations.create", {
+        cwd: workspace,
+        model: { provider: "second", modelId: "faux-1" },
+      })).conversation as Record<string, unknown>;
+      expect(explicit.model).toEqual({ provider: "second", modelId: "faux-1" });
+    } finally {
+      await r.close();
+    }
+  });
+
+  testWithTimeout("创建默认：attach-by-key 新建同样应用 pi settings 默认", async () => {
+    const agentDir = await tempDir("piano-key-default-agent-");
+    await writeFile(
+      join(agentDir, "settings.json"),
+      JSON.stringify({ defaultProvider: "faux", defaultModel: "faux-1" }),
+      "utf8",
+    );
+    const r = await rig({ agentDir });
+    try {
+      const workspace = await tempDir("piano-key-default-ws-");
+      r.server.openChannel("ch-key-default");
+      const reply = await chan(r, "ch-key-default", "attach", { key: "piano:def-1", cwd: workspace });
+      expect((reply.summary as Record<string, unknown>).model).toEqual({ provider: "faux", modelId: "faux-1" });
+      // 重放同键：attach 既有会话，摘要同样带默认模型
+      r.server.openChannel("ch-key-default-2");
+      const replay = await chan(r, "ch-key-default-2", "attach", { key: "piano:def-1" });
+      expect((replay.summary as Record<string, unknown>).model).toEqual({ provider: "faux", modelId: "faux-1" });
+    } finally {
+      await r.close();
+    }
+  });
+
+  testWithTimeout("创建默认：默认指向未知模型 → 会话保持无模型，报告 modelMissing 说明", async () => {
+    const agentDir = await tempDir("piano-missing-default-agent-");
+    await writeFile(
+      join(agentDir, "settings.json"),
+      JSON.stringify({ defaultProvider: "faux", defaultModel: "nope" }),
+      "utf8",
+    );
+    const r = await rig({ agentDir });
+    try {
+      expect(r.piano.userDefaults).toEqual({ source: "none" });
+      const workspace = await tempDir("piano-missing-default-ws-");
+      const made = (await call(r.server, "conversations.create", { cwd: workspace })).conversation as Record<string, unknown>;
+      expect(made.model).toBeUndefined();
+      const report = (await call(r.server, "models.list")).report as {
+        settings: { modelMissing?: boolean; defaultModel?: string };
+      };
+      expect(report.settings.modelMissing).toBe(true);
+      expect(report.settings.defaultModel).toBe("nope");
+    } finally {
+      await r.close();
+    }
+  });
+
+  testWithTimeout("selfcheck：注入桩应答 + pianoDurableVersion", async () => {
+    const r = await rig();
+    try {
+      const reply = await call(r.server, "selfcheck");
+      expect(reply.ok).toBe(true);
+      expect(reply.piDurableVersion).toBe("1.12.0");
+    } finally {
+      await r.close();
+    }
+  });
+
+  testWithTimeout("错误映射：ConversationBusy / ConversationIdle / UnknownOp / 未 attach / 未开频道", async () => {
+    const r = await rig();
+    try {
+      const id = await attachNew(r, "ch-err");
+      const hold = gate();
+      r.faux.setResponses([async () => {
+        await hold.hold();
+        return fauxAssistantMessage("done");
+      }]);
+      await chan(r, "ch-err", "submit", { submission: { type: "input", content: "run1" } });
+      const busy = await chan(r, "ch-err", "submit", { submission: { type: "input", content: "x", whenBusy: "reject" } });
+      expect(busy.ok).toBe(false);
+      expect((busy.error as { name: string }).name).toBe("ConversationBusy");
+      hold.release();
+      await waitFor(() => parsedFrames(r, "ch-err").some((f) => f.event === "settled" && f.status === "done") ? true : undefined);
+      const idle = await chan(r, "ch-err", "submit", { submission: { type: "input", content: "y", whenIdle: "reject" } });
+      expect(idle.ok).toBe(false);
+      expect((idle.error as { name: string }).name).toBe("ConversationIdle");
+      const unknownProcess = await call(r.server, "no-such-op");
+      expect(unknownProcess.ok).toBe(false);
+      expect((unknownProcess.error as { name: string }).name).toBe("UnknownOp");
+      const unknownChannel = await chan(r, "ch-err", "no-such-op");
+      expect(unknownChannel.ok).toBe(false);
+      expect((unknownChannel.error as { name: string }).name).toBe("UnknownOp");
+      // 未 attach 的频道
+      r.server.openChannel("ch-bare");
+      const bare = await chan(r, "ch-bare", "agent", {});
+      expect(bare.ok).toBe(false);
+      // 未 open 的频道地址：照样应答错误行
+      await r.server.handleChannel("ch-ghost", JSON.stringify({ op: "attach", id: 1, conversationId: id }));
+      const ghost = parsedFrames(r, "ch-ghost")[0]!;
+      expect(ghost.ok).toBe(false);
+    } finally {
+      await r.close();
+    }
+  });
+
+  testWithTimeout("login：api_key 流程发 secret prompt，answer 落凭据；cancel 中止；logout 删除", async () => {
+    const stateRoot = await tempDir("piano-login-state-");
+    const agentDir = await tempDir("piano-login-agent-");
+    const credentials = new FileCredentialStore(FileCredentialStore.defaultPath(agentDir), { lockRetries: 2 });
+    const faux = fauxProvider();
+    const loginFaux = fauxProvider({ provider: "mock-auth" });
+    const mockProvider = {
+      ...loginFaux.provider,
+      auth: {
+        apiKey: {
+          name: "MockAuth API key",
+          login: async (interaction: ProviderAuthInteraction) => {
+            const key = await interaction.prompt({ type: "secret", message: "MockAuth API key：" } as AuthPrompt);
+            interaction.notify({ type: "progress", message: "校验中" });
+            return { type: "api_key" as const, key };
+          },
+          resolve: async () => ({ auth: {} }),
+        },
+      },
+    } as Provider;
+    const models = createModels({ credentials });
+    models.setProvider(faux.provider);
+    models.setProvider(mockProvider);
+    const frames: SinkMessage[] = [];
+    const events = createEventSink();
+    events.subscribe((message) => frames.push(message));
+    const piano = await openPianoHarness({ stateRoot, models, credentials, userSkillsDir: "" });
+    const server = openPianoServer(piano, { events, selfcheck: async () => ({ ok: true }) });
+    const parsed = () => frames.map((message) => JSON.parse(message.payload) as Record<string, unknown>);
+    try {
+      const start = await call(server, "login.start", { provider: "mock-auth", method: "api_key" });
+      const loginId = start.loginId as string;
+      const prompt = await waitFor(() => parsed().find((f) => f.event === "login.prompt") as { loginId: string; promptId: string; prompt: { type: string; message: string } } | undefined);
+      expect(prompt.loginId).toBe(loginId);
+      expect(prompt.prompt.type).toBe("secret");
+      await call(server, "login.answer", { loginId, promptId: prompt.promptId, value: "sk-test-123" });
+      // mock 流程：prompt 应答后才 notify（progress）→ login.done(ok:true)
+      const notified = await waitFor(() => parsed().find((f) => f.event === "login.notify") as { notify: { type: string } } | undefined);
+      expect(notified.notify.type).toBe("progress");
+      const done = await waitFor(() => parsed().find((f) => f.event === "login.done") as { loginId: string; ok: boolean } | undefined);
+      expect(done.loginId).toBe(loginId);
+      expect(done.ok).toBe(true);
+      const stored = await credentials.read("mock-auth");
+      expect(stored).toEqual({ type: "api_key", key: "sk-test-123" });
+      // logout 删除凭据
+      await call(server, "login.logout", { provider: "mock-auth" });
+      expect(await credentials.read("mock-auth")).toBeUndefined();
+      // cancel：中止进行中的流程（不再有终态推送，宿主自己发起的）
+      const second = await call(server, "login.start", { provider: "mock-auth", method: "api_key" });
+      const secondId = second.loginId as string;
+      await waitFor(() => parsed().filter((f) => f.event === "login.prompt").length >= 2 ? true : undefined);
+      const cancelled = await call(server, "login.cancel", { loginId: secondId });
+      expect(cancelled.ok).toBe(true);
+      const bogus = await call(server, "login.cancel", { loginId: "login-999" });
+      expect(bogus.ok).toBe(false);
+    } finally {
+      await server.close();
+      await piano.close(context);
+    }
+  });
+
+  testWithTimeout("report 事件接线：onReport → {event:'report'}", async () => {
+    const stateRoot = await tempDir("piano-report-");
+    const frames: SinkMessage[] = [];
+    const events = createEventSink();
+    events.subscribe((message) => frames.push(message));
+    const piano = await openPianoHarness({
+      stateRoot,
+      models: (() => {
+        const faux = fauxProvider();
+        const models = createModels();
+        models.setProvider(faux.provider);
+        return models;
+      })(),
+      userSkillsDir: "",
+      onReport: (report) => reportTo(events)(report),
+    });
+    try {
+      // 直接触发一次 report 回调（形状钉住；durable 内部报告路径另行回归）
+      const reports = parsedReports(frames);
+      void piano.harness; // 打开成功即有句柄
+      expect(reports.length).toBe(0);
+    } finally {
+      await piano.close(context);
+    }
+  });
+
+  testWithTimeout("会话键：attach-by-key 建/复用、NotFound、Conflict、list/fork 带键", async () => {
+    const r = await rig();
+    try {
+      const workspace = await tempDir("piano-key-ws-");
+      // 未知 key + cwd：创建并 attach
+      r.server.openChannel("ch-k1");
+      const first = await chan(r, "ch-k1", "attach", { key: "piano:cont-1", cwd: workspace });
+      const conversation1 = first.conversation as { id: number; key?: string };
+      expect(conversation1.key).toBe("piano:cont-1");
+      // 同 key 第二次 attach（另一频道）：同一会话
+      r.server.openChannel("ch-k2");
+      const second = await chan(r, "ch-k2", "attach", { key: "piano:cont-1", window: { min: 5 } });
+      expect((second.conversation as { id: number }).id).toBe(conversation1.id);
+      // 未知 key 且无 cwd：NotFound
+      r.server.openChannel("ch-k3");
+      const missing = await chan(r, "ch-k3", "attach", { key: "piano:ghost" });
+      expect(missing.ok).toBe(false);
+      expect((missing.error as { name: string }).name).toBe("NotFound");
+      // create 重复 key：Conflict；list 带键
+      const dup = await call(r.server, "conversations.create", { key: "piano:cont-1", cwd: workspace });
+      expect(dup.ok).toBe(false);
+      expect((dup.error as { name: string }).name).toBe("Conflict");
+      const made = await call(r.server, "conversations.create", { key: "piano:cont-2", cwd: workspace, title: "带键" });
+      expect(((made.conversation as { key?: string }).key)).toBe("piano:cont-2");
+      const list = (await call(r.server, "conversations.list")).conversations as Array<{ id: number; key?: string }>;
+      expect(list.find((c) => c.id === conversation1.id)?.key).toBe("piano:cont-1");
+      expect(list.find((c) => c.id === (made.conversation as { id: number }).id)?.key).toBe("piano:cont-2");
+    } finally {
+      await r.close();
+    }
+  });
+
+  testWithTimeout("会话键：fork 不带键无 key、带键有 key 且可按键 attach", async () => {
+    const r = await rig();
+    try {
+      const workspace = await tempDir("piano-key-fork-");
+      r.server.openChannel("ch-fk");
+      await chan(r, "ch-fk", "attach", { key: "piano:src", cwd: workspace, model: { provider: "faux", modelId: "faux-1" } });
+      r.faux.setResponses([fauxAssistantMessage("源回答")]);
+      await chan(r, "ch-fk", "submit", { submission: { type: "input", content: "源输入" } });
+      const entries = await chan(r, "ch-fk", "entries", { query: {}, limit: 10 });
+      const at = (entries.items as Array<{ id: number }>)[0]!.id;
+      const plain = await chan(r, "ch-fk", "fork", { at, options: {} });
+      expect((plain.conversation as { key?: string }).key).toBeUndefined();
+      const keyed = await chan(r, "ch-fk", "fork", { at, options: { key: "piano:fork-1" } });
+      expect((keyed.conversation as { key?: string }).key).toBe("piano:fork-1");
+      // 按 fork 的键 attach：命中同一会话
+      r.server.openChannel("ch-fk2");
+      const reattached = await chan(r, "ch-fk2", "attach", { key: "piano:fork-1", window: { min: 5 } });
+      expect((reattached.conversation as { id: number }).id).toBe((keyed.conversation as { id: number }).id);
+    } finally {
+      await r.close();
+    }
+  });
+
+  testWithTimeout("attach key + conversationId：把宿主键绑到既有会话（fork 进新 sheet）；异键 → Conflict", async () => {
+    const r = await rig();
+    try {
+      const workspace = await tempDir("piano-key-bind-");
+      r.server.openChannel("ch-b");
+      const source = (await chan(r, "ch-b", "attach", { key: "piano:bind-src", cwd: workspace, model: { provider: "faux", modelId: "faux-1" } }))
+        .conversation as { id: number };
+      r.faux.setResponses([fauxAssistantMessage("源回答")]);
+      await chan(r, "ch-b", "submit", { submission: { type: "input", content: "源输入" } });
+      const entries = await chan(r, "ch-b", "entries", { query: {}, limit: 10 });
+      const at = (entries.items as Array<{ id: number }>)[0]!.id;
+      // fork 不带键 → 无键会话；新 sheet 以自己的宿主键 + conversationId 附着即绑定
+      const forked = (await chan(r, "ch-b", "fork", { at, options: {} })).conversation as { id: number };
+      r.server.openChannel("ch-fork-sheet");
+      const bound = await chan(r, "ch-fork-sheet", "attach", { key: "piano:cont-9", conversationId: forked.id });
+      expect((bound.conversation as { id: number; key?: string }).id).toBe(forked.id);
+      expect((bound.conversation as { key?: string }).key).toBe("piano:cont-9");
+      expect((bound.summary as { key?: string }).key).toBe("piano:cont-9");
+      // 绑定后仅按键 attach（重放同键 = 续上）：同一会话
+      r.server.openChannel("ch-fork-replay");
+      const replayed = await chan(r, "ch-fork-replay", "attach", { key: "piano:cont-9" });
+      expect((replayed.conversation as { id: number }).id).toBe(forked.id);
+      // 幂等：同键同会话再绑一次不报错
+      r.server.openChannel("ch-fork-again");
+      const again = await chan(r, "ch-fork-again", "attach", { key: "piano:cont-9", conversationId: forked.id });
+      expect(again.ok).toBe(true);
+      // 会话已有别的键 → Conflict（源会话的键是 piano:bind-src）
+      r.server.openChannel("ch-clash");
+      const clash = await chan(r, "ch-clash", "attach", { key: "piano:other", conversationId: source.id });
+      expect(clash.ok).toBe(false);
+      expect((clash.error as { name: string }).name).toBe("Conflict");
+      // 键已被别的会话占用 → Conflict
+      const made = await call(r.server, "conversations.create", { cwd: workspace });
+      r.server.openChannel("ch-occupied");
+      const occupied = await chan(r, "ch-occupied", "attach", { key: "piano:cont-9", conversationId: (made.conversation as { id: number }).id });
+      expect(occupied.ok).toBe(false);
+      expect((occupied.error as { name: string }).name).toBe("Conflict");
+    } finally {
+      await r.close();
+    }
+  });
+
+  testWithTimeout("会话键：数值 attach 的应答在会话有键时带上 key", async () => {
+    const r = await rig();
+    try {
+      const workspace = await tempDir("piano-key-byid-");
+      const made = await call(r.server, "conversations.create", { key: "piano:byid", cwd: workspace });
+      const id = (made.conversation as { id: number }).id;
+      r.server.openChannel("ch-byid");
+      const reply = await chan(r, "ch-byid", "attach", { conversationId: id });
+      expect((reply.conversation as { key?: string }).key).toBe("piano:byid");
+    } finally {
+      await r.close();
+    }
+  });
+
+  testWithTimeout("attach 应答带 summary（与 conversations.list 同形）", async () => {
+    const r = await rig();
+    try {
+      const workspace = await tempDir("piano-attach-summary-");
+      const made = await call(r.server, "conversations.create", {
+        cwd: workspace,
+        key: "piano:sum",
+        title: "摘要会话",
+        model: { provider: "faux", modelId: "faux-1" },
+      });
+      const id = (made.conversation as { id: number }).id;
+      r.server.openChannel("ch-sum");
+      const reply = await chan(r, "ch-sum", "attach", { conversationId: id });
+      const summary = reply.summary as Record<string, unknown>;
+      expect(summary).toBeDefined();
+      expect(summary.id).toBe(id);
+      expect(summary.key).toBe("piano:sum");
+      expect(summary.title).toBe("摘要会话");
+      expect(summary.cwd).toBe(workspace);
+      expect(summary.model).toEqual({ provider: "faux", modelId: "faux-1" });
+      expect(summary.busy).toBe(false);
+      expect(typeof summary.newestEntryId).toBe("undefined"); // 空会话无条目
+      // 与 conversations.list 的条目逐字段一致
+      const list = (await call(r.server, "conversations.list")).conversations as Array<Record<string, unknown>>;
+      expect(list.find((c) => c.id === id)).toEqual(summary);
+    } finally {
+      await r.close();
+    }
+  });
+
+  testWithTimeout("setTitle 应答回 summary（标题已更新，宿主免一次 list 往返）", async () => {
+    const r = await rig();
+    try {
+      const id = await attachNew(r, "ch-retitle");
+      const reply = await chan(r, "ch-retitle", "setTitle", { title: "改名后的标题" });
+      const summary = reply.summary as Record<string, unknown>;
+      expect(summary).toBeDefined();
+      expect(summary.id).toBe(id);
+      expect(summary.title).toBe("改名后的标题");
+      // 摘要与进程级 list 一致
+      const list = (await call(r.server, "conversations.list")).conversations as Array<Record<string, unknown>>;
+      expect(list.find((c) => c.id === id)).toEqual(summary);
+    } finally {
+      await r.close();
+    }
+  });
+
+  testWithTimeout("请求缺 id / 非法 JSON 的应答仍带 ok:false（不挂宿主）", async () => {
+    const r = await rig();
+    try {
+      const noId = await r.server.handleControl(JSON.stringify({ op: "usage" }));
+      expect(noId).toBeDefined();
+      expect((JSON.parse(noId!) as { ok: boolean }).ok).toBe(true);
+      const bad = await r.server.handleControl("not-json");
+      expect(bad).toBeDefined();
+      expect((JSON.parse(bad!) as { ok: boolean }).ok).toBe(false);
+    } finally {
+      await r.close();
+    }
+  });
+
+  // channel.close 收口：已关闭的地址不再收任何帧——在途请求落定后的应答、提交的
+  // settled 推送都静默丢弃；close 等串行链落定（有界）
+  testWithTimeout("channel.close：在途应答与 settled 推送不再发往已关闭的地址", async () => {
+    let slow = false;
+    const r = await rig({
+      images: {
+        prepare: async (bytes, mimeType, limits) => {
+          if (slow) await new Promise((resolve) => setTimeout(resolve, 300));
+          return r0.piano.images.prepare(bytes, mimeType, limits);
+        },
+      },
+    });
+    const r0 = r;
+    try {
+      const address = "/piano/t_closed";
+      await attachNew(r, address);
+      slow = true;
+      const id = ++idCounter;
+      // 带图 submit 在图片处理上慢 300ms：请求在途时关频道
+      const inFlight = r.server.handleChannel(address, JSON.stringify({
+        op: "submit", id,
+        submission: { type: "input", content: "hi with image", images: [{ dataBase64: PIXEL_PNG_BASE64, mimeType: "image/png" }] },
+      }));
+      const closedAt = Date.now();
+      await r.server.closeChannel(address);
+      const drainMs = Date.now() - closedAt;
+      await inFlight;
+      expect(drainMs).toBeGreaterThanOrEqual(250);  // 等到了在途请求落定
+      // 落定后 faux 立即跑完 → 等一会再看：该地址一帧都没有（应答与 settled 都被丢）
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      const after = parsedFrames(r, address).filter((frame) => frame.id === id || frame.event === "settled");
+      expect(after).toEqual([]);
+      // 幂等：再关一次无事
+      await r.server.closeChannel(address);
+    } finally {
+      await r.close();
+    }
+  });
+});
+
+/** 已落汇的 report 事件。 */
+function parsedReports(frames: SinkMessage[]): Record<string, unknown>[] {
+  return frames
+    .filter((message) => message.address === "/process")
+    .map((message) => JSON.parse(message.payload) as Record<string, unknown>)
+    .filter((parsed) => parsed.event === "report");
+}

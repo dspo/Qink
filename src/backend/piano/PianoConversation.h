@@ -1,0 +1,280 @@
+#pragma once
+
+#include <QtQml/qqmlregistration.h>
+
+#include <QByteArray>
+#include <QHash>
+#include <QObject>
+#include <QString>
+#include <QUrl>
+#include <QVariantList>
+#include <QVariantMap>
+#include <functional>
+
+#include "PianoEntryModel.h"
+#include "PianoInboxModel.h"
+#include "PianoToolCallModel.h"
+
+// Piano 频道控制器（docs/piano-protocol.md §5–§6）：一条频道上一个会话的
+// 协议端点。持有视图树（QVariantMap/QVariantList，数字保持 double），把 durable
+// 状态投影为 Qt 模型与类型化属性；命令是「一命令一 op」的异步请求帧，应答按
+// id 匹配，ok:false 转 commandFailed。传输经 PianoChannelTransport 注入（真实
+// sidecar 实现在下一块；测试用录制 fake），本类不含进程装配。
+//
+// 回放（loadRecording / replayStep / replayAll）：piano-harness/mock 的录制是
+// 真实协议服务的频道帧序列，宿主 QML 测试与台架直接吃它；回放模式下传输为
+// 无操作汇，命令照常受理但不产生帧。
+
+namespace steer::piano {
+
+// 频道传输接口：控制器把单行 JSON 请求帧写到自己的频道地址上；帧路由（换行
+// 分帧、地址前缀）由传输实现负责，控制器只见 payload。
+class PianoChannelTransport {
+public:
+    virtual ~PianoChannelTransport() = default;
+    virtual void sendChannelRequest(const QByteArray &payload) = 0;
+};
+
+class PianoConversation : public QObject {
+    Q_OBJECT
+    QML_ELEMENT
+    QML_UNCREATABLE("PianoConversation 只能经 PianoLink 获取")
+
+    // 生命周期：构造即待附着；attach(window) 发 attach，应答的 view 初始化树。
+    Q_PROPERTY(bool attached READ attached NOTIFY attachedChanged)
+    // 宿主铸造的稳定会话键（piano:<containerId>-<n>）：attach 按它附着或创建
+    // （恢复描述符重放同一 id）；应答 conversation 可能回带，落回本属性。
+    Q_PROPERTY(QString key READ key WRITE setKey NOTIFY keyChanged)
+    // 会话 id（2^53 内精确十进制串）；创建方可后填，attach 应答亦回填（诊断用）。
+    Q_PROPERTY(QString conversationId READ conversationId WRITE setConversationId NOTIFY
+                   conversationIdChanged)
+    // 视图会话记录不携带标题（piano.meta 不在视图挂载面）；经 setTitle 命令写。
+    Q_PROPERTY(QString title READ title NOTIFY titleChanged)
+    Q_PROPERTY(
+        QString parentConversationId READ parentConversationId NOTIFY parentConversationIdChanged)
+    // attach 前可设（按 key 创建时随请求携带）；附着后从 pi.agent.cwd 派生。
+    Q_PROPERTY(QString cwd READ cwd WRITE setCwd NOTIFY cwdChanged)
+    Q_PROPERTY(QString lastError READ lastError NOTIFY lastErrorChanged)
+
+    Q_PROPERTY(steer::piano::PianoEntryModel *entries READ entries CONSTANT)
+    Q_PROPERTY(steer::piano::PianoToolCallModel *toolCalls READ toolCalls CONSTANT)
+    Q_PROPERTY(steer::piano::PianoInboxModel *inbox READ inbox CONSTANT)
+
+    // 派生状态：每批 op 后从树上重读，等值守卫发 NOTIFY。
+    Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
+    Q_PROPERTY(bool streaming READ streaming NOTIFY streamingChanged)
+    Q_PROPERTY(QString streamingText READ streamingText NOTIFY streamingTextChanged)
+    Q_PROPERTY(QString streamingReasoning READ streamingReasoning NOTIFY streamingReasoningChanged)
+    Q_PROPERTY(int generationAttempt READ generationAttempt NOTIFY generationAttemptChanged)
+    Q_PROPERTY(QString runFailureReason READ runFailureReason NOTIFY runFailureReasonChanged)
+    Q_PROPERTY(QString runFailureDetail READ runFailureDetail NOTIFY runFailureDetailChanged)
+    Q_PROPERTY(bool compacting READ compacting NOTIFY compactingChanged)
+    // pi.live.contextTokens（现契约未携带；在场即取，缺省 0）。
+    Q_PROPERTY(int contextTokens READ contextTokens NOTIFY contextTokensChanged)
+    // pi.agent（AgentState 原词）：thinkingLevel 缺省 "off"（durable 的 Agent
+    // 解析同款），maxTurns 缺省 0（未设上限）。
+    Q_PROPERTY(QString modelProvider READ modelProvider NOTIFY modelProviderChanged)
+    Q_PROPERTY(QString modelId READ modelId NOTIFY modelIdChanged)
+    Q_PROPERTY(QString thinkingLevel READ thinkingLevel NOTIFY thinkingLevelChanged)
+    Q_PROPERTY(int maxTurns READ maxTurns NOTIFY maxTurnsChanged)
+    // pi.usage.models 各桶累计（Usage 原词；reasoning 为可选计数，缺省 0）。
+    Q_PROPERTY(qlonglong inputTokens READ inputTokens NOTIFY inputTokensChanged)
+    Q_PROPERTY(qlonglong outputTokens READ outputTokens NOTIFY outputTokensChanged)
+    Q_PROPERTY(qlonglong cacheReadTokens READ cacheReadTokens NOTIFY cacheReadTokensChanged)
+    Q_PROPERTY(qlonglong cacheWriteTokens READ cacheWriteTokens NOTIFY cacheWriteTokensChanged)
+    Q_PROPERTY(qlonglong reasoningTokens READ reasoningTokens NOTIFY reasoningTokensChanged)
+    Q_PROPERTY(double costUsd READ costUsd NOTIFY costUsdChanged)
+
+    // 翻页：视图带 before 即有更早条目；loadEarlier 页无 next 即到底。
+    Q_PROPERTY(bool canLoadEarlier READ canLoadEarlier NOTIFY canLoadEarlierChanged)
+    Q_PROPERTY(int replayRemaining READ replayRemaining NOTIFY replayRemainingChanged)
+
+public:
+    explicit PianoConversation(QObject *parent = nullptr);
+
+    // 非拥有注入：宿主/测试持有传输（真实 sidecar 传输下一块接入）。
+    void setTransport(PianoChannelTransport *transport);
+
+    [[nodiscard]] bool attached() const;
+    [[nodiscard]] QString key() const;
+    void setKey(const QString &key);
+    [[nodiscard]] QString conversationId() const;
+    void setConversationId(const QString &id);
+    [[nodiscard]] QString title() const;
+    [[nodiscard]] QString parentConversationId() const;
+    [[nodiscard]] QString cwd() const;
+    void setCwd(const QString &cwd);
+    [[nodiscard]] QString lastError() const;
+    [[nodiscard]] PianoEntryModel *entries();
+    [[nodiscard]] PianoToolCallModel *toolCalls();
+    [[nodiscard]] PianoInboxModel *inbox();
+    [[nodiscard]] bool busy() const;
+    [[nodiscard]] bool streaming() const;
+    [[nodiscard]] QString streamingText() const;
+    [[nodiscard]] QString streamingReasoning() const;
+    [[nodiscard]] int generationAttempt() const;
+    [[nodiscard]] QString runFailureReason() const;
+    [[nodiscard]] QString runFailureDetail() const;
+    [[nodiscard]] bool compacting() const;
+    [[nodiscard]] int contextTokens() const;
+    [[nodiscard]] QString modelProvider() const;
+    [[nodiscard]] QString modelId() const;
+    [[nodiscard]] QString thinkingLevel() const;
+    [[nodiscard]] int maxTurns() const;
+    [[nodiscard]] qlonglong inputTokens() const;
+    [[nodiscard]] qlonglong outputTokens() const;
+    [[nodiscard]] qlonglong cacheReadTokens() const;
+    [[nodiscard]] qlonglong cacheWriteTokens() const;
+    [[nodiscard]] qlonglong reasoningTokens() const;
+    [[nodiscard]] double costUsd() const;
+    [[nodiscard]] bool canLoadEarlier() const;
+    [[nodiscard]] int replayRemaining() const;
+
+    // 入站帧：应答（op + id + ok）按 id 匹配在途请求；事件（view / settled）
+    // 应用到视图树或转发为信号。宿主传输回调里直接调用。
+    Q_INVOKABLE void handleFrame(const QVariantMap &msg);
+
+    // 附着：第一条频道请求必须是 attach（契约 §5）。
+    Q_INVOKABLE void attach(const QVariantMap &window = {});
+
+    // 进程断开（exited / startFailed）时由 PianoLink 调用：只翻转 attached 并清
+    // 在途表——视图数据保留（QML 据此画「已断开」，恢复附着时整树替换）。
+    void markDetached();
+
+    // 会话摘要（契约 §5 ConversationSummary：attach / setTitle 应答与 conversations.list
+    // 条目同形）：piano.meta 不在视图挂载面，标题只能从摘要来——attach / setTitle 应答
+    // 与 PianoLink 的列表刷新三处同走这里。
+    void applySummary(const QVariantMap &summary);
+
+    // 提交族（submit op）：requestId 每次新铸 UUID。
+    Q_INVOKABLE void send(const QString &text, const QVariantList &images = {});
+    Q_INVOKABLE void steer(const QString &text, const QVariantList &images = {});
+    Q_INVOKABLE void followUp(const QString &text, const QVariantList &images = {});
+    // abort 的应答回来才发 submit（契约顺序）。
+    Q_INVOKABLE void interruptAndSend(const QString &text, const QVariantList &images = {});
+    Q_INVOKABLE void continueRun();
+
+    Q_INVOKABLE void abort();
+    Q_INVOKABLE void compact(const QString &instructions = {});
+    Q_INVOKABLE void reset(const QString &handoff = {});
+    Q_INVOKABLE void forkFrom(const QString &entryId);
+    // configure op（AgentChange 原词）。
+    Q_INVOKABLE void setModel(const QString &provider, const QString &modelId);
+    Q_INVOKABLE void setThinkingLevel(const QString &level);
+    Q_INVOKABLE void setTitle(const QString &title);
+    // inbox op（InboxEdit 一次一编辑）；id 为收箱行 submissionId 的十进制串。
+    Q_INVOKABLE void queueRemove(const QString &id);
+    Q_INVOKABLE void queueSetMode(const QString &id, const QString &mode);
+    Q_INVOKABLE void queueMove(const QString &id, const QString &beforeId);
+    // entries op：以模型持有最老条目的 id 上界翻一页降序页，升序前置。
+    Q_INVOKABLE void loadEarlier();
+
+    // 录制回放（piano-harness/mock 形状）：回放模式下传输无操作、命令受理不产帧。
+    Q_INVOKABLE bool loadRecording(const QUrl &file);
+    Q_INVOKABLE void replayStep();
+    Q_INVOKABLE void replayAll();
+
+signals:
+    void attachedChanged();
+    void keyChanged();
+    void conversationIdChanged();
+    void titleChanged();
+    void parentConversationIdChanged();
+    void cwdChanged();
+    void lastErrorChanged();
+    void busyChanged();
+    void streamingChanged();
+    void streamingTextChanged();
+    void streamingReasoningChanged();
+    void generationAttemptChanged();
+    void runFailureReasonChanged();
+    void runFailureDetailChanged();
+    void compactingChanged();
+    void contextTokensChanged();
+    void modelProviderChanged();
+    void modelIdChanged();
+    void thinkingLevelChanged();
+    void maxTurnsChanged();
+    void inputTokensChanged();
+    void outputTokensChanged();
+    void cacheReadTokensChanged();
+    void cacheWriteTokensChanged();
+    void reasoningTokensChanged();
+    void costUsdChanged();
+    void canLoadEarlierChanged();
+    void replayRemainingChanged();
+
+    // 提交落定（契约 §6 settled 事件原样转发；reason 仅 unanswered 携带）。
+    void settled(const QString &submissionId, const QString &status, const QString &reason);
+    // ok:false 应答：op 名 + durable 错误类名（宿主按名字分支，不解析 message）。
+    void commandFailed(const QString &op, const QString &errorName, const QString &message);
+    void commandFinished(const QString &op);
+    // fork 应答：新会话的数值 id（十进制串）与标题——宿主据此开新 sheet 并以
+    // attach { key, conversationId } 绑定
+    void forked(const QString &conversationId, const QString &title);
+
+private:
+    // 在途请求登记：id → ok 应答续体（可为空；handleFrame 同步调用）。
+    using ReplyContinuation = std::function<void(const QVariantMap &reply)>;
+
+    int sendRequest(const QString &op, const QVariantMap &body, ReplyContinuation onOk);
+    void submitInput(const QString &text, const QVariantList &images, const QString &whenBusy);
+    // 每批视图变化（attach / view 事件）后重投影：模型 sync + 派生属性重读。
+    // rootReplaced（attach / 整值 view 事件）时丢弃翻页前置页并按 before 重置翻页位。
+    void refreshAfterBatch(bool rootReplaced);
+    void refreshDerived();
+    void resetForAttach();
+    void setLastError(const QString &message);
+
+    PianoChannelTransport *m_transport = nullptr;
+    PianoEntryModel *const m_entries;
+    PianoToolCallModel *const m_toolCalls;
+    PianoInboxModel *const m_inbox;
+
+    QVariant m_view;  // ConversationView：conversation / entries / before? / docs（map 形）
+    QHash<int, ReplyContinuation> m_pending;
+    int m_nextRequestId = 1;
+
+    // 翻页状态：前置页（升序）+ 是否可能还有更早（视图 before / 页 next）。
+    QVariantList m_earlierPages;
+    bool m_canLoadEarlier = false;
+
+    // 回放状态。
+    bool m_replayMode = false;
+    QVariantList m_replayEvents;
+    int m_replayCursor = 0;
+
+    QString m_conversationId;
+    QString m_lastError;
+
+    // 派生属性现值（等值守卫的对比侧）。
+    bool m_attached = false;
+    // attach 在途：请求已发、应答未到——重入直接返回（第二条 attach 会被服务端以
+    // 「频道已 attach」拒绝，宿主白收一个 commandFailed）；应答 / 失败 / 脱离复位
+    bool m_attaching = false;
+    QString m_key;
+    QString m_title;
+    QString m_parentConversationId;
+    QString m_cwd;
+    bool m_busy = false;
+    bool m_streaming = false;
+    QString m_streamingText;
+    QString m_streamingReasoning;
+    int m_generationAttempt = 0;
+    QString m_runFailureReason;
+    QString m_runFailureDetail;
+    bool m_compacting = false;
+    int m_contextTokens = 0;
+    QString m_modelProvider;
+    QString m_modelId;
+    QString m_thinkingLevel;
+    int m_maxTurns = 0;
+    qlonglong m_inputTokens = 0;
+    qlonglong m_outputTokens = 0;
+    qlonglong m_cacheReadTokens = 0;
+    qlonglong m_cacheWriteTokens = 0;
+    qlonglong m_reasoningTokens = 0;
+    double m_costUsd = 0.0;
+};
+
+}  // namespace steer::piano

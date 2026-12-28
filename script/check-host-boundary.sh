@@ -4,15 +4,14 @@
 #
 # 框架宪法：依赖方向 app → host，永不反向。src/backend/host/、src/backend/plugins/
 # 与 src/backend/metrics/（若存在）是宿主底座，不得 include 任何应用头——
-# 应用侧后端头——ThinkingLink.h / terminal/* / codespace/* / mermaid/* /
-# editor/* / execworld/* 等。
-# 本脚本照 check-thinking-boundary.sh 范式，是 CI 与 make lint 上的硬断言：
+# 应用侧后端头——terminal/* / codespace/* / mermaid/* / piano/* / editor/* 等。
+# 本脚本是 CI 与 make lint 上的硬断言：
 #   ① 应用头基名集合 = src/backend 下 host/、plugins/ 与 metrics/ 之外的全部
 #      .h/.hpp，剔除共享机制白名单；host/plugins/metrics 源码 include 命中即
 #      违规。plugins/（qink-plugin-shell）是宿主插件——只组合 SidecarRuntime
 #      等宿主公共品，不 include 应用头，故既不进应用头集合（否则插件自己的
 #      头互相 include 会被误报），也不许 reach 应用头
-#   ② 应用子目录路径前缀（terminal/ codespace/ mermaid/ editor/ execworld/）的
+#   ② 应用子目录路径前缀（terminal/ codespace/ mermaid/ piano/ editor/）的
 #      include 亦违规（目录形 reach，双保险）。
 # 违例逐条打印并退出非零。
 #

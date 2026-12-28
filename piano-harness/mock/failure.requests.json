@@ -1,0 +1,27 @@
+{
+  "scenario": "failure",
+  "requests": [
+    {
+      "op": "conversations.create",
+      "id": 1,
+      "cwd": "/var/folders/95/8zwvhfps75qfwg997qzy6vjw0000gn/T/piano-record-ws-Lo8GeD",
+      "model": {
+        "provider": "faux",
+        "modelId": "faux-1"
+      }
+    },
+    {
+      "op": "attach",
+      "id": 2,
+      "conversationId": 2
+    },
+    {
+      "op": "submit",
+      "id": 3,
+      "submission": {
+        "type": "input",
+        "content": "这条会撞上 provider 故障。"
+      }
+    }
+  ]
+}

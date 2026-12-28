@@ -39,7 +39,7 @@ export const DISPATCH_EXPECTATIONS: Readonly<Record<string, { body: string; host
   web: { body: "webC", hosting: "web" },
   wasm: { body: "webC", hosting: "web" },
   terminal: { body: "terminalC", hosting: "qml" },
-  thinking: { body: "thinkingC", hosting: "qml" },
+  piano: { body: "pianoC", hosting: "qml" },
   quickidea: { body: "quickIdeaC", hosting: "qml" },
   browsercontext: { body: "browserContextC", hosting: "qml" },
 };

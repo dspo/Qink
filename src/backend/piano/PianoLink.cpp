@@ -1,0 +1,418 @@
+#include "PianoLink.h"
+
+#include <QDebug>
+#include <QJsonDocument>
+#include <QQmlEngine>
+#include <utility>
+
+#include "PianoDiff.h"
+#include "PianoSidecarTransport.h"
+#include "PianoWire.h"
+#include "boundary/qt_ownership.h"
+#include "host/AppRegistry.h"
+#include "plugins/shell/SidecarChannel.h"
+#include "plugins/shell/SidecarDeclarations.h"
+#include "plugins/shell/SidecarProcess.h"
+
+// PianoLink 实现：进程级 op 走 /process（自增 id 应答匹配），会话频道走
+// mintAddress → getChannel → openChannel → attach（docs/piano-host.md）。
+// 全部状态属性经等值守卫发 NOTIFY；模型重建走 begin/endResetModel。
+
+namespace steer::piano {
+
+constexpr char kPianoAppId[] = "piano";
+constexpr char kProcessRoute[] = "/process";
+
+namespace {
+
+// 等值守卫：写前比较，变了才发 NOTIFY。
+template <typename T>
+bool assignIfChanged(T *member, const T &value) {
+    if (*member == value) return false;
+    *member = value;
+    return true;
+}
+
+}  // namespace
+
+// ── PianoLink：构造与 QML 单例 ─────────────────────────────────────────
+
+PianoLink *PianoLink::create(QQmlEngine *qmlEngine, QJSEngine *jsEngine) {
+    // 引擎 AppRegistry 单例懒取（SidecarPlugin::declarations 同款纪律）；manifest
+    // 未注册时仍创建——status=failed 报给 QML，下一块落地 manifest 后恢复。
+    Q_UNUSED(jsEngine)
+    if (qmlEngine != nullptr) {
+        auto *registry = qmlEngine->singletonInstance<steer::host::AppRegistry *>(
+            QStringLiteral("Steer"), QStringLiteral("AppRegistry"));
+        if (registry != nullptr) {
+            const QList<plugin::SidecarDeclaration> declarations =
+                plugin::parseSidecarDeclarations(registry->apps());
+            for (const plugin::SidecarDeclaration &decl : declarations) {
+                if (decl.appId == QLatin1String(kPianoAppId))
+                    return boundary::qt::createQt<PianoLink>(decl);
+            }
+        }
+    }
+    qWarning().noquote() << "PianoLink: manifest 未注册 piano sidecar，"
+                            "以 failed 态创建（等待 subapp manifest 落地）";
+    return boundary::qt::createQt<PianoLink>(UnregisteredTag{});
+}
+
+PianoLink::PianoLink(const plugin::SidecarDeclaration &decl, QObject *parent)
+    : QObject(parent),
+      m_conversationListModel(boundary::qt::createQt<PianoConversationListModel>(this)),
+      m_modelModel(boundary::qt::createQt<PianoModelModel>(this)),
+      m_process(boundary::qt::createQt<plugin::SidecarProcess>(decl, this)) {
+    connectProcess();
+}
+
+PianoLink::PianoLink(UnregisteredTag, QObject *parent)
+    : QObject(parent),
+      m_conversationListModel(boundary::qt::createQt<PianoConversationListModel>(this)),
+      m_modelModel(boundary::qt::createQt<PianoModelModel>(this)) {
+    // 无声明：不建进程句柄，直接报 failed（attach / 进程级 op 一律 commandFailed）。
+    m_status = QStringLiteral("failed");
+    m_statusError = QStringLiteral("piano sidecar 未注册（manifest 缺 runtime.type=sidecar 声明）");
+}
+
+bool PianoLink::ready() const { return m_ready; }
+QString PianoLink::status() const { return m_status; }
+QString PianoLink::statusError() const { return m_statusError; }
+PianoConversationListModel *PianoLink::conversations() { return m_conversationListModel; }
+PianoModelModel *PianoLink::models() { return m_modelModel; }
+QVariantMap PianoLink::helloReply() const { return m_helloReply; }
+
+QVariantMap PianoLink::modelsReport() const { return m_modelsReport; }
+
+void PianoLink::connectProcess() {
+    connect(m_process, &plugin::SidecarProcess::ready, this, &PianoLink::onReady);
+    connect(m_process, &plugin::SidecarProcess::exited, this, &PianoLink::onExited);
+    connect(m_process, &plugin::SidecarProcess::startFailed, this, &PianoLink::onStartFailed);
+    connect(m_process, &plugin::SidecarProcess::controlReceived, this,
+            &PianoLink::onControlReceived);
+}
+
+// ── 状态属性 ───────────────────────────────────────────────────────────
+
+void PianoLink::ensureStarting() {
+    // 首帧触达：idle / failed → starting（懒启动归 SidecarRuntime，这里只表态）。
+    if (m_ready || !hasProcess()) return;
+    if (m_status == QLatin1String("starting")) return;
+    if (m_status != QLatin1String("idle") && m_status != QLatin1String("failed")) return;
+    if (assignIfChanged(&m_status, QStringLiteral("starting"))) emit statusChanged();
+}
+
+int PianoLink::sendProcessRequest(const QString &op, const QVariantMap &body,
+                                  std::function<void(const QVariantMap &reply)> onOk) {
+    if (!hasProcess()) {
+        emit commandFailed(op, QStringLiteral("Error"), m_statusError);
+        return 0;
+    }
+    ensureStarting();
+    const int id = m_nextRequestId++;
+    QVariantMap frame = body;
+    frame.insert(QStringLiteral("op"), op);
+    frame.insert(QStringLiteral("id"), id);
+    m_process->sendToChannel(QLatin1String(kProcessRoute),
+                             QJsonDocument::fromVariant(frame).toJson(QJsonDocument::Compact));
+    m_pending.insert(id, PendingOp{op, std::move(onOk)});
+    return id;
+}
+
+// ── 进程级收尾（ready / exited / startFailed）──────────────────────────
+
+void PianoLink::onReady(const QVariantMap &helloReply) {
+    m_helloReply = helloReply;
+    emit helloReplyChanged();
+    if (assignIfChanged(&m_ready, true)) emit readyChanged();
+    if (assignIfChanged(&m_status, QStringLiteral("ready"))) emit statusChanged();
+    if (assignIfChanged(&m_statusError, QString())) emit statusErrorChanged();
+    refreshModels();
+    refreshConversations();
+    // 崩溃/重启恢复：频道仍在表里（established 已随退出翻 false），逐频道重发
+    // channel.open；应答的 opened() → conversation->attach(重放窗口)。
+    for (auto it = m_slots.constBegin(); it != m_slots.constEnd(); ++it) openSlotChannel(it.key());
+}
+
+void PianoLink::markAllDetached() {
+    // 视图数据保留（QML 画「已断开」），恢复附着时整树替换。open 在途标记一并
+    // 复位：重启后的 ready 对全部槽位重发 channel.open。
+    for (const ConversationSlot &slot : m_slots) slot.conversation->markDetached();
+    for (ConversationSlot &slot : m_slots) slot.openSent = false;
+}
+
+void PianoLink::failPending(const QString &reason) {
+    // 先整表摘下再逐条通知：commandFailed 的宿主处理里若再发请求，不会被本次
+    // 清算误伤
+    const QHash<int, PendingOp> pending = std::exchange(m_pending, {});
+    for (const PendingOp &op : pending) emit commandFailed(op.op, QStringLiteral("Error"), reason);
+}
+
+void PianoLink::onExited(int exitCode) {
+    if (assignIfChanged(&m_ready, false)) emit readyChanged();
+    markAllDetached();
+    if (exitCode == 0) {
+        // 主动停（shutdown / app quit）：回到 idle，不算失败。
+        failPending(QStringLiteral("sidecar 已停止"));
+        if (assignIfChanged(&m_status, QStringLiteral("idle"))) emit statusChanged();
+        if (assignIfChanged(&m_statusError, QString())) emit statusErrorChanged();
+        return;
+    }
+    const QString reason = QStringLiteral("sidecar 进程退出（code %1）").arg(exitCode);
+    failPending(reason);
+    if (assignIfChanged(&m_status, QStringLiteral("failed"))) emit statusChanged();
+    if (assignIfChanged(&m_statusError, reason)) emit statusErrorChanged();
+}
+
+void PianoLink::onStartFailed(const QString &reason) {
+    if (assignIfChanged(&m_ready, false)) emit readyChanged();
+    markAllDetached();
+    failPending(reason);
+    if (assignIfChanged(&m_status, QStringLiteral("failed"))) emit statusChanged();
+    if (assignIfChanged(&m_statusError, reason)) emit statusErrorChanged();
+}
+
+// ── /process 应答匹配与事件投影 ────────────────────────────────────────
+
+void PianoLink::onControlReceived(const QVariantMap &msg) {
+    if (msg.contains(QStringLiteral("event"))) {
+        onProcessEvent(msg);
+        return;
+    }
+    const QVariant idValue = msg.value(QStringLiteral("id"));
+    if (!idValue.isValid()) return;
+    auto it = m_pending.find(idValue.toInt());
+    if (it == m_pending.end()) return;
+    const PendingOp pending = std::move(it.value());
+    m_pending.erase(it);
+    if (!msg.value(QStringLiteral("ok")).toBool()) {
+        const QVariantMap error = msg.value(QStringLiteral("error")).toMap();
+        QString errorName = error.value(QStringLiteral("name")).toString();
+        if (errorName.isEmpty()) errorName = QStringLiteral("Error");
+        emit commandFailed(pending.op, errorName,
+                           error.value(QStringLiteral("message")).toString());
+        return;
+    }
+    if (pending.onOk) pending.onOk(msg);
+}
+
+void PianoLink::onProcessEvent(const QVariantMap &msg) {
+    const QString event = msg.value(QStringLiteral("event")).toString();
+    const QString loginId = msg.value(QStringLiteral("loginId")).toString();
+    if (event == QLatin1String("login.notify")) {
+        // pi-ai notify 原词映射（契约 §4）：负载键是 notify（事件名与负载同名
+        // 在 JSON 上是重复键，sidecar 已改名）。
+        const QVariantMap notify = msg.value(QStringLiteral("notify")).toMap();
+        const QString type = notify.value(QStringLiteral("type")).toString();
+        QString message;
+        QUrl url;
+        QString userCode;
+        QUrl verificationUri;
+        if (type == QLatin1String("auth_url")) {
+            url = QUrl(notify.value(QStringLiteral("url")).toString());
+        } else if (type == QLatin1String("device_code")) {
+            userCode = notify.value(QStringLiteral("user_code")).toString();
+            verificationUri = QUrl(notify.value(QStringLiteral("verification_uri")).toString());
+        } else {
+            message = notify.value(QStringLiteral("message")).toString();
+        }
+        emit loginNotify(loginId, type, message, url, userCode, verificationUri);
+        return;
+    }
+    if (event == QLatin1String("login.prompt")) {
+        const QVariantMap prompt = msg.value(QStringLiteral("prompt")).toMap();
+        emit loginPrompt(loginId, msg.value(QStringLiteral("promptId")).toString(),
+                         prompt.value(QStringLiteral("type")).toString(),
+                         prompt.value(QStringLiteral("message")).toString(),
+                         prompt.value(QStringLiteral("options")).toList(),
+                         prompt.value(QStringLiteral("defaultValue")).toString());
+        return;
+    }
+    if (event == QLatin1String("login.done")) {
+        const bool ok = msg.value(QStringLiteral("ok")).toBool();
+        QString error;
+        if (!ok)
+            error = msg.value(QStringLiteral("error"))
+                        .toMap()
+                        .value(QStringLiteral("message"))
+                        .toString();
+        emit loginDone(loginId, ok, error);
+        if (ok) {
+            // 凭据就位：模型目录（credential 字段）与会话列表刷新。
+            refreshModels();
+            refreshConversations();
+        }
+        return;
+    }
+    if (event == QLatin1String("report")) {
+        emit report(msg.value(QStringLiteral("report")).toMap());
+        return;
+    }
+    // 其余进程级事件不属于本面：忽略
+}
+
+// ── 进程级 invokables ──────────────────────────────────────────────────
+
+void PianoLink::refreshConversations() {
+    sendProcessRequest(QStringLiteral("conversations.list"), {}, [this](const QVariantMap &reply) {
+        const QVariantList summaries = reply.value(QStringLiteral("conversations")).toList();
+        m_conversationListModel->resetFromSummaries(summaries);
+        // 列表是标题（piano.meta）的事实源：首条输入落定后的缺省标题只在摘要里，
+        // 推给同键的活会话，sheet 的 title 随之更新
+        for (const QVariant &item : summaries) {
+            const QVariantMap summary = item.toMap();
+            const QString key = summary.value(QStringLiteral("key")).toString();
+            if (key.isEmpty()) continue;
+            if (PianoConversation *conversation = m_slots.value(key).conversation)
+                conversation->applySummary(summary);
+        }
+    });
+}
+
+void PianoLink::refreshModels() {
+    sendProcessRequest(QStringLiteral("models.list"), {}, [this](const QVariantMap &reply) {
+        m_modelModel->resetFromProviders(reply.value(QStringLiteral("providers")).toList());
+        if (assignIfChanged(&m_modelsReport, reply.value(QStringLiteral("report")).toMap()))
+            emit modelsReportChanged();
+    });
+}
+
+void PianoLink::loginStart(const QString &provider, const QString &method) {
+    QVariantMap body;
+    body.insert(QStringLiteral("provider"), provider);
+    body.insert(QStringLiteral("method"), method);
+    sendProcessRequest(QStringLiteral("login.start"), body, {});
+}
+
+void PianoLink::loginAnswer(const QString &loginId, const QString &promptId, const QString &value) {
+    QVariantMap body;
+    body.insert(QStringLiteral("loginId"), loginId);
+    body.insert(QStringLiteral("promptId"), promptId);
+    body.insert(QStringLiteral("value"), value);
+    sendProcessRequest(QStringLiteral("login.answer"), body, {});
+}
+
+void PianoLink::loginCancel(const QString &loginId) {
+    QVariantMap body;
+    body.insert(QStringLiteral("loginId"), loginId);
+    sendProcessRequest(QStringLiteral("login.cancel"), body, {});
+}
+
+void PianoLink::loginLogout(const QString &provider) {
+    QVariantMap body;
+    body.insert(QStringLiteral("provider"), provider);
+    sendProcessRequest(QStringLiteral("login.logout"), body,
+                       [this](const QVariantMap &) { refreshModels(); });
+}
+
+void PianoLink::shutdown() {
+    if (!hasProcess()) return;
+    m_process->stop();
+}
+
+// ── 会话频道装配 ───────────────────────────────────────────────────────
+
+PianoConversation *PianoLink::conversationForKey(const QString &key) const {
+    const auto it = m_slots.constFind(key);
+    return it == m_slots.constEnd() ? nullptr : it->conversation;
+}
+
+void PianoLink::connectSlot(const QString &key) {
+    // 建槽时接好两根线：channel.open 应答 → attach（重放窗口）；入站频道帧 →
+    // handleFrame。lambda 按键找槽（槽对象不在途移动，键是稳定身份）。
+    const auto it = m_slots.constFind(key);
+    if (it == m_slots.constEnd()) return;
+    connect(it->channel, &plugin::SidecarChannel::opened, this, [this, key] {
+        const auto slotIt = m_slots.constFind(key);
+        if (slotIt == m_slots.constEnd()) return;
+        slotIt->conversation->attach(slotIt->window);
+    });
+    connect(it->channel, &plugin::SidecarChannel::openFailed, this, [this](const QString &reason) {
+        emit commandFailed(QStringLiteral("channel.open"), QStringLiteral("Error"), reason);
+    });
+    connect(it->channel, &plugin::SidecarChannel::bytesReceived, this,
+            [this, key](const QByteArray &payload) {
+                const auto slotIt = m_slots.constFind(key);
+                if (slotIt == m_slots.constEnd()) return;
+                const auto parsed = parseJsonPayload(payload);
+                if (!parsed.has_value()) {
+                    qWarning().noquote() << "PianoLink: 频道帧解析失败，丢弃：key =" << key;
+                    return;
+                }
+                slotIt->conversation->handleFrame(parsed->toMap());
+            });
+    // 活会话 → 列表行刷新（settled / 改标题 / 派生属性变化）。
+    connect(it->conversation, &PianoConversation::busyChanged, this, [this, key] {
+        if (const auto slotIt = m_slots.constFind(key); slotIt != m_slots.constEnd())
+            m_conversationListModel->applyConversation(*slotIt->conversation);
+    });
+    connect(it->conversation, &PianoConversation::settled, this, [this, key] {
+        if (const auto slotIt = m_slots.constFind(key); slotIt != m_slots.constEnd())
+            m_conversationListModel->applyConversation(*slotIt->conversation);
+    });
+    connect(it->conversation, &PianoConversation::commandFinished, this,
+            [this, key](const QString &op) {
+                if (op != QLatin1String("setTitle")) return;
+                if (const auto slotIt = m_slots.constFind(key); slotIt != m_slots.constEnd())
+                    m_conversationListModel->applyConversation(*slotIt->conversation);
+            });
+}
+
+void PianoLink::openSlotChannel(const QString &key) {
+    if (!hasProcess()) return;
+    auto it = m_slots.find(key);
+    if (it == m_slots.end() || it->channel == nullptr) return;
+    // established：频道开着；openSent：open 已发、应答在途（排队/启动中同款）。
+    // 两者都挡重复 open——懒启动排队的 open 与 ready 后的重发是同一条在途。
+    if (it->channel->established() || it->openSent) return;
+    ensureStarting();
+    // 幂等 open 的重发面：地址已写（首建时 mint）则 openChannel 不再铸新地址。
+    m_process->openChannel(it->channel, {});
+    it->openSent = true;
+}
+
+PianoConversation *PianoLink::attach(const QString &key, const QString &workspaceRoot,
+                                     const QString &conversationId) {
+    if (key.isEmpty()) {
+        emit commandFailed(QStringLiteral("attach"), QStringLiteral("Error"),
+                           QStringLiteral("会话键为空"));
+        return nullptr;
+    }
+    if (const auto it = m_slots.constFind(key); it != m_slots.constEnd()) {
+        // 活会话原样返回（重开 sheet / 侧栏同一对象）；频道没开（进程重启中、
+        // open 失败）就重发 open，开着的直接补 attach（attached 时是 no-op）。
+        if (it->channel != nullptr && it->channel->established())
+            it->conversation->attach(it->window);
+        else
+            openSlotChannel(key);
+        return it->conversation;
+    }
+    if (!hasProcess()) {
+        emit commandFailed(QStringLiteral("attach"), QStringLiteral("Error"), m_statusError);
+        return nullptr;
+    }
+    ConversationSlot slot;
+    slot.conversation = boundary::qt::createQt<PianoConversation>(this);
+    slot.conversation->setKey(key);
+    if (!workspaceRoot.isEmpty()) slot.conversation->setCwd(workspaceRoot);
+    // fork 进新 sheet / 从列表重开历史：宿主键绑定到既有会话（契约 §5 attach 同给
+    // key + conversationId）；活会话按键命中时忽略该参数
+    if (!conversationId.isEmpty()) slot.conversation->setConversationId(conversationId);
+    const QString address = m_process->mintAddress();
+    slot.channel = m_process->getChannel(address);
+    if (slot.channel == nullptr) {
+        emit commandFailed(QStringLiteral("attach"), QStringLiteral("Error"),
+                           QStringLiteral("频道句柄创建失败：%1").arg(address));
+        slot.conversation->deleteLater();
+        return nullptr;
+    }
+    // 传输 parent 到会话上：会话析构时传输随之消失，链上无悬挂。
+    slot.conversation->setTransport(
+        boundary::qt::createQt<PianoSidecarTransport>(m_process, address, slot.conversation));
+    m_slots.insert(key, slot);
+    connectSlot(key);
+    openSlotChannel(key);
+    return slot.conversation;
+}
+
+}  // namespace steer::piano

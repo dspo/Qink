@@ -3,7 +3,7 @@
 // 深色四图（sequence alt/class/gantt/state）、display Σ 基线探针、0.5px
 // 档栅格对照。QML 页在 script/mathvisual/MathVisualShots.qml（自存截图到
 // build/shots/mathvisual/）。argv[1]=mermaid 切 mermaid 六图页
-// （Steer/thinking/mermaid/MermaidShots.qml → build/shots/mathmermaid/）；
+// （Steer/piano/mermaid/MermaidShots.qml → build/shots/mathmermaid/）；
 // argv[1]=fixb 切泳道 B 修复验收页（script/fixb/FixBShots.qml →
 // build/shots/fixb/）。
 #include <QCoreApplication>

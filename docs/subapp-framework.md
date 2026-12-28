@@ -8,7 +8,7 @@
 
 ## 1. 一句话
 
-把 pi、codespace、terminal、thinking、browser、mermaid 这些各自手写的集成收敛为显式的 **sub-app** 模型：每个子应用用一份 TS manifest 声明自己的呈现面（surface）、运行时（runtime）与能力（capability）；宿主提供统一的 C++ 底座（进程监管、桥基类、注册表、指标库、设置写者）与两套 TS SDK（sidecar 侧、页面侧）；**负载协议永不进宿主**——宿主只认声明、地址与生命周期契约。
+把 pi、piano、codespace、terminal、browser、mermaid 这些各自手写的集成收敛为显式的 **sub-app** 模型：每个子应用用一份 TS manifest 声明自己的呈现面（surface）、运行时（runtime）与能力（capability）；宿主提供统一的 C++ 底座（进程监管、桥基类、注册表、指标库、设置写者）与两套 TS SDK（sidecar 侧、页面侧）；**负载协议永不进宿主**——宿主只认声明、地址与生命周期契约。
 
 ## 2. 目标 / 非目标
 
@@ -23,9 +23,9 @@
 非目标：
 
 - 不做运行时动态加载 / 第三方子应用分发（License 合规与 qrc 打包模型都不支持，§13）。
-- 不统一三种 runtime archetype 的数据面（terminal GPU 直渲、thinking 进程内事件、pi JSON 行各保持最优传输）。
-- 不改现有线协议与冻结契约：Pi RPC 信纸、`_zu/*`、控制面 op、ThinkingPort API、SheetLifecycle 协议原样；SheetHandle 有一处框架级扩展（renderer 上报，§6.1）。
-- 不迁移各应用权威存储（`~/.pi`、thinking JSONL、session loadout）；`settings.json` 是共享契约，本框架补写者而非另立权威（§10.3）。
+- 不统一各 runtime archetype 的数据面（terminal GPU 直渲、piano 频道化 JSON 行、pi JSON 行各保持最优传输）。
+- 不改现有线协议与冻结契约：Pi RPC 信纸、`_zu/*`、piano 频道 op（docs/piano-protocol.md）、SheetLifecycle 协议原样；SheetHandle 有一处框架级扩展（renderer 上报，§6.1）。
+- 不迁移各应用权威存储（`~/.pi`、piano 会话库、session loadout）；`settings.json` 是共享契约，本框架补写者而非另立权威（§10.3）。
 - 具体应用（含活动监视器）的 UI、实现与排期不在本文范围：本文只定宿主面与接入契约；先于框架写就的应用设计实施前按本框架复审适配（§3.3）。
 - 不造无消费方的机制（评审 P2 裁决）：`settings.get` / `log` 控制 op、JSON Schema 导出、capability 执法机器均移出 v1（§5.2 / §8.2 / §10.1）。
 
@@ -36,7 +36,7 @@
 | 概念 | 是什么 | 现状对应 |
 |---|---|---|
 | **Surface** | 呈现面：sheet kind（将来还有配置分区、侧栏入口、overlay）。声明 hosting / restore / termination / graceMs / 静态标题字形 | `AppRegistry.surfaceSpec` + `ShellStore.kindSpecs` |
-| **Runtime** | 执行体：sidecar / in-process-engine / native / webengine。声明启动方式、生命周期归属、指标来源 | qink-plugin-shell 的 `SidecarProcess`（Pi）/ ThinkingLink / TerminalSession / WebEngineInit |
+| **Runtime** | 执行体：sidecar / in-process-engine / native / webengine。声明启动方式、生命周期归属、指标来源 | qink-plugin-shell 的 `SidecarProcess`（Pi / Piano）/ TerminalSession / WebEngineInit |
 | **Capability** | 宿主提供给子应用的 host API：外壳动作、沙箱 fs、ExecutionWorld、主题、持久化、指标、清单、设置 | ShellBridge 白名单、CodespaceBridge 沙箱、SteerExecutionWorld |
 | **Manifest** | 把以上三者绑在一起 + 身份 / 版本 / 能力声明 | 无（散在硬编码表里）——本方案新增 |
 
@@ -48,7 +48,7 @@ flowchart LR
         PI["pi"]
         CS["codespace"]
         TERM["terminal"]
-        TH["thinking"]
+        TH["piano"]
         BR["browser"]
         MM["mermaid"]
         MON["monitor（新）"]
@@ -58,14 +58,14 @@ flowchart LR
         S2["subsession"]
         S3["codespace"]
         S4["terminal"]
-        S5["thinking"]
+        S5["piano"]
         S6["web / wasm"]
         S7["monitor"]
     end
     subgraph Runtimes["Runtime"]
         R1["sidecar：pi-harness（Bun，产物 zu）"]
         R2["native：fs / git / PTY+VT"]
-        R3["in-process-engine：thinkingjs / quickjs-ng"]
+        R3["in-process-engine：quickjs-ng"]
         R4["webengine：Chromium 宿主设施"]
     end
     PI --> S1
@@ -84,7 +84,7 @@ flowchart LR
 ```
 
 - **一个 runtime 服务 N 个 surface**：pi-harness 同时服务 session 与 subsession（只读镜像地址，同一 WebAppSheet 同一频道模型）。【源码】`subapps/pi.ts`（两 surface 共享一个 runtime）
-- **一个 surface 契约可换 runtime**：thinking 接线方案冻结 ThinkingPort 契约，「sidecar 共存，切换 = 换 Link 实现，UI 零改动」——pi 与 thinking 事件词汇同构是**应用层契约**，框架只保证两者都能注册 surface，不在框架层统一事件词汇。
+- **一个 surface 契约可换 runtime**：piano 的 sheet 身份（宿主键）与冻结 UI 不随传输换形态——in-process 引擎换 sidecar 时 UI 零改动是**应用层契约**（docs/piano-protocol.md），框架只保证两者都能注册 surface，不在框架层统一事件词汇。
 - **runtime 可以没有 surface**：mermaid 是纯共享服务（QML Image 消费 SVG），无 sheet。【源码】`src/backend/mermaid/MermaidService.h`
 - **surface 可以没有 runtime**：monitor 看板是纯 QML 消费方，读宿主公共品（指标库 / 进程清单 / 负载采样服务），自己不声明 runtime。**采样服务是宿主组件而非应用组件**（§5.6）——它随消费 surface 可见性启停是宿主接线，不是应用 runtime 声明。
 
@@ -97,16 +97,16 @@ flowchart LR
 | pi | session、subsession | sidecar（Bun 单文件，产物 `zu`） | PiSessionLink（进程级单例）+ PiSessionBridge（per-sheet）+ ShellBridge | 全部删除：进程监管 → SidecarRuntime，路由/频道 → qink-plugin-shell（SidecarProcess / SidecarChannel），页面 → `@steer/plugin-shell` 直接消费频道；dark/title → SheetBridge（§5.7、§7.4） |
 | codespace | codespace | native（进程内 fs/git） | CodespaceBridge + GitService + ChangelistStore | dark/title → SheetBridge（CodespaceBridge 继承它）；uiState/request/watch 留应用桥，经 WebAppSheet 的 extraBridges 扩展槽注册 |
 | terminal | terminal | native（PTY + libghostty-vt + GPU 渲染） | Pty / TerminalSession / TerminalItem / GlyphAtlas / TerminalRenderer | 整栈留应用侧；业务计数直调指标库 |
-| thinking | thinking | in-process-engine（thinkingjs，QuickJS worker） | ThinkingLink + ThinkingChannel + SteerExecutionWorld | 整栈留应用侧；ExecutionWorld 是 capability provider 范例 |
+| piano | piano | sidecar（Bun 单文件，产物 `piano-harness`） | PianoLink（进程装配层）+ PianoConversation（频道控制器） | 全部留应用侧；进程监管/频道归 qink-plugin-shell（SidecarProcess / SidecarChannel），见 docs/piano-host.md |
 | browser | web、wasm | webengine | WebEngineInit / BrowserProfile / Omnibox | WebEngine 宿主设施归框架；browser 应用是薄消费方 |
-| mermaid | —（无 surface） | in-process-engine（quickjs-ng 独立实例） | MermaidService | 留应用侧；与 thinking 零共享的边界守卫不变 |
+| mermaid | —（无 surface） | in-process-engine（quickjs-ng 独立实例） | MermaidService | 留应用侧；进程内独立 quickjs-ng 实例，不经任何 sidecar 频道 |
 | monitor（新） | monitor | —（纯 host API 消费） | — | MonitorSheet.qml + subapps/monitor.ts；采样器/指标库/清单归宿主核心（§5.4 / §5.6） |
 
 ### 3.2 框架宪法（三条红线）
 
 1. **宿主不解应用负载。** pi 的盲透传纪律（[pi-harness-architecture.md](pi-harness-architecture.md) §3）升级为框架宪法：宿主核心只认四种东西——manifest（声明）、信封地址（路由）、框架控制 op（hello / metrics，§5.2）、生命周期契约信号。应用负载（Pi JSON、fs 请求、VT 字节流）永远 opaque。**推论：谁解释语义，谁拥有计数器**（§9.2）。
 2. **数据面不统一，生命周期统一。** 三种 archetype 的失败模型与线程模型本质不同（进程边界 / 线程边界 / 进程内直调），强行共同接口是错的。统一的是：注册、终止 drain、handle 上报、指标模型、设置契约、能力声明。
-3. **依赖方向 app → host，永不反向。** `src/backend/host/`、`src/backend/plugins/` 与 `src/backend/metrics/` 不得 include 任何应用头（ThinkingLink.h、terminal/*、codespace/*、mermaid/*）；`check-host-boundary.sh` 已交付（接 make lint 与 CI，LoginShellEnv.h 作共享机制白名单——SidecarRuntime 与 TerminalSession 共用，归宿主公共品），照搬 `check-thinking-boundary.sh` 纪律。插件（§5.7）依赖 host，host 不依赖插件。
+3. **依赖方向 app → host，永不反向。** `src/backend/host/`、`src/backend/plugins/` 与 `src/backend/metrics/` 不得 include 任何应用头（PianoLink.h、terminal/*、codespace/*、mermaid/*）；`check-host-boundary.sh` 已交付（接 make lint 与 CI，LoginShellEnv.h 作共享机制白名单——SidecarRuntime 与 TerminalSession 共用，归宿主公共品）。插件（§5.7）依赖 host，host 不依赖插件。
 
 ### 3.3 框架与应用设计的优先级
 
@@ -163,7 +163,7 @@ const RuntimeDecl = Type.Union([
       dirs: Type.Optional(Type.Array(Type.String())),   // 整目录，如 skills
     })),
   }),
-  Type.Object({                             // 进程内 JS 引擎（thinkingjs / quickjs-ng）
+  Type.Object({                             // 进程内 JS 引擎（quickjs-ng）
     type: Type.Literal("in-process-engine"),
     engine: Type.String(),
   }),
@@ -248,7 +248,7 @@ export default {
 } satisfies SubAppManifest;
 ```
 
-其余应用：codespace（surface codespace / runtime native / fs.read）、terminal（surface terminal / runtime native）、thinking（surface thinking / in-process-engine engine=thinkingjs / exec.world）、browser（surfaces web+wasm，**wasm kind 映射 hosting web**【源码】`subapps/browser.ts` / runtime webengine）、mermaid（surfaces [] / in-process-engine engine=quickjs-ng）、monitor（surface monitor / 无 runtime / metrics.read + inventory.read，入口按固定 id `monitor:app` 走 ensureSheet 幂等）。各 surface 的 restore/termination/graceMs 逐字转录现注册表，行为不变。
+其余应用：codespace（surface codespace / runtime native / fs.read）、terminal（surface terminal / runtime native）、piano（surface piano / runtime sidecar，docs/piano-protocol.md）、browser（surfaces web+wasm，**wasm kind 映射 hosting web**【源码】`subapps/browser.ts` / runtime webengine）、mermaid（surfaces [] / in-process-engine engine=quickjs-ng）、monitor（surface monitor / 无 runtime / metrics.read + inventory.read，入口按固定 id `monitor:app` 走 ensureSheet 幂等）。各 surface 的 restore/termination/graceMs 逐字转录现注册表，行为不变。
 
 ### 4.3 构建期聚合与注册流
 
@@ -272,7 +272,7 @@ flowchart TB
 
 ## 5. C++ 宿主核心（`src/backend/host/` + `src/backend/metrics/`，namespace `steer::host` / `steer::metrics`）
 
-新增目录与命名空间（与现有 `steer::mermaid`、`steer::thinking` 同款惯例），进 Steer QML 模块 SOURCES（现 CMake 惯例）。
+新增目录与命名空间（与现有 `steer::mermaid`、`steer::piano` 同款惯例），进 Steer QML 模块 SOURCES（现 CMake 惯例）。
 
 ```mermaid
 classDiagram
@@ -518,7 +518,7 @@ signals:
 
 ### 5.4 指标库：Registry（纯 C++）+ MetricsBus（Qt 面）（PR-M1，随监视器首纵切片交付）
 
-Prometheus 数据模型（User 拍板，监视器方案 §4 吸纳），两层结构，ThinkingChannel 同款先例（Qt 无关核心 + headless 测试【源码】`src/backend/ThinkingChannel.h` 头注）：
+Prometheus 数据模型（User 拍板，监视器方案 §4 吸纳），两层结构（Qt 无关核心 + headless 测试）：
 
 ```cpp
 // src/backend/metrics/Registry.h —— 纯 C++，无 Qt 类型，headless 可测
@@ -548,7 +548,7 @@ signals:
 };
 ```
 
-- **线程归属（评审 P2）**：`report` 只在 GUI 线程调用；worker 生产者（ThinkingLink 的 QuickJS worker、终端 PTY 线程）经 queued 信号投递到 GUI 线程再入 Registry。Registry 纯 C++ 核心本身不做线程假设，同步点归 Qt 面。
+- **线程归属（评审 P2）**：`report` 只在 GUI 线程调用；worker 生产者（终端 PTY 线程等）经 queued 信号投递到 GUI 线程再入 Registry。Registry 纯 C++ 核心本身不做线程假设，同步点归 Qt 面。
 - **存储**：系列表（name + labelset → 当前值），软上限 256 系列，超限拒新 + qWarning。**不做历史环形缓冲**——2 分钟曲线 / sparkline 的环形历史归看板自管（监视器方案 §3.3 同款切分）。
 - **rate 归查询侧**：counter 只存累计值，CPU% = 消费方每 tick 差分 ×100。sidecar **进程退出重启**（含内存回收触发的退出）会重置其推送的 counter；会话休眠/回收不重置（二轮 P3 措辞纠正）。消费方按 rate 重置检测处理，不假装连续。
 - **CPU 聚合 counter 的单调性**（二轮 P1-2）：`steer_proc_cpu_seconds_total{kind}` **不是活进程累计值求和**——同角色进程有生有灭，求和随退出下降，差分误判重置丢拍（renderer 卸载后 250ms 内退出、重显拿新 PID【实测】评审 spike B）。规则：采样器维护 per-PID 上次累计值，每 tick 把差分累加进单调 counter（新 PID 计全额、消失 PID 已计至末次采样、PID 复用按进程启动时刻甄别）；逐进程累计与速率留清单行。
@@ -672,7 +672,7 @@ SheetLifecycle（终止契约）、ContainerDrain（两相编排）、Workspaces
 
 ### 6.2 SheetHost 分派：保留类型化适配器，元数据单源到 manifest
 
-**主方案 = 显式 kind→Component 表保留**（评审 P1-1 裁决，v1 的 Loader.source + parent 绑定方案撤销）。非 web-app 的 kind 各有一个内联 Component，是手写的**类型化适配器**：`required property` 契约（全仓 Steer/ 下 191 处在用的 Qt 6 推荐范式，项目 Skills qt-qml-review DEL-1）、`pragma ComponentBehavior: Bound` 编译期隔离、自检探针（`objectName: "thinkingBody"`【源码】`SheetHost.qml` thinkingC）全部保留。web-app 类 kind 例外——它们共用一个按 manifest 工作的通用 `WebAppSheet`，应用的差异全在 manifest（见本节末）。manifest 单源的是**元数据**（hosting/restore/termination/graceMs/title/glyph/readOnly、webApp.entry），不是分派代码。
+**主方案 = 显式 kind→Component 表保留**（评审 P1-1 裁决，v1 的 Loader.source + parent 绑定方案撤销）。非 web-app 的 kind 各有一个内联 Component，是手写的**类型化适配器**：`required property` 契约（全仓 Steer/ 下 191 处在用的 Qt 6 推荐范式，项目 Skills qt-qml-review DEL-1）、`pragma ComponentBehavior: Bound` 编译期隔离、自检探针（`objectName: "pianoBody"`【源码】`SheetHost.qml` pianoC）全部保留。web-app 类 kind 例外——它们共用一个按 manifest 工作的通用 `WebAppSheet`，应用的差异全在 manifest（见本节末）。manifest 单源的是**元数据**（hosting/restore/termination/graceMs/title/glyph/readOnly、webApp.entry），不是分派代码。
 
 评审 spike 实测（附录 A/B，Qt 6.12.1 + 项目 .qmllint.ini）撤销 parent 绑定方案的依据：
 
@@ -680,7 +680,7 @@ SheetLifecycle（终止契约）、ContainerDrain（两相编排）、Workspaces
 |---|---|
 | qmllint 门禁 | `property …: parent.xxx` 原样写法报 3 条 `[missing-property]`，rc=255（MaxWarnings=0）；要过门须每条注入加 `as` 转型到带声明属性的宿主类型 |
 | required 契约 | `required` + `source` 绑定直接失败（Required property not initialized，Loader Error、item null）；7 个 body 的 required 全拆 |
-| 夹具兼容 | 「显式赋值保护夹具」不成立：夹具式父项下 shown 从默认 true 翻 false + `Unable to assign [undefined] to bool`；ThinkingSheet 4 处直接实例化（tst_Wave3H / FixaShots / ThinkingBench / ComposerShots）都没显式写 shown |
+| 夹具兼容 | 「显式赋值保护夹具」不成立：夹具式父项下 shown 从默认 true 翻 false + `Unable to assign [undefined] to bool`（历史证据：退役前的 ThinkingSheet 4 处直接实例化都没显式写 shown） |
 | 自检探针 | objectName 探针没有通道送进 URL 加载的 body |
 | 作用域 | URL body 裸名可见宿主文件 id 与根属性（动态作用域回流），只剩 qmllint `[unqualified]` 兜 |
 
@@ -688,7 +688,7 @@ SheetLifecycle（终止契约）、ContainerDrain（两相编排）、Workspaces
 
 **分派表显式化 + 漂移守卫**（二轮 P2）：现三元链按 hosting 分支 + kind 特判，session/subsession/wasm 没有字面量（前两个走 web-app 默认支、wasm 走 hosting 分支），守卫无从枚举。PR1 把三元链改成显式 **kind→Component 表**（行为保持的小重构：每 kind 一个条目），守卫读这张表断言「manifest kinds ≡ 分派表 keys」。新增子应用 = manifest + body 文件 + 表里一个条目 + 守卫绿。manifest 不设 body / seedMap 字段（失去消费者，评审建议删除）；seed 注入仍是适配器里的手写绑定（现状逐字保持，含 `initialUrl: frame.seed.url || ""` 的空串回退【源码】`SheetHost.qml` webC）。
 
-**web-app 类 kind 一律 WebAppSheet**（2026-12-15，Pi 原生对接 qink-plugin-shell）：分派表里 `hosting === "web-app"` 的 kind 不再各有内联 Component，全部指向通用的 `Steer/WebAppSheet.qml`——它按 manifest 工作（入口 `webApp.entry`、runtime 声明、surface 策略），宿主 QML 里没有任何应用的专属 sheet。【源码】`SheetHost.qml` bodyByKind：`session` / `subsession` → `webAppC`（裸 WebAppSheet）；`codespace` → `webAppCodespaceC`（同一个 WebAppSheet，只多 `extraBridges: [CodespaceBridge { WebChannel.id: "codespace" }]`——QML 不能在三元式里声明对象，带扩展槽的形态单独一个 Component）。表的其余条目（web / wasm / terminal / thinking）不变（未知 kind 仍落 placeholderC 兜底），守卫照样「manifest kinds ≡ 表 keys」双向。
+**web-app 类 kind 一律 WebAppSheet**（2026-12-15，Pi 原生对接 qink-plugin-shell）：分派表里 `hosting === "web-app"` 的 kind 不再各有内联 Component，全部指向通用的 `Steer/WebAppSheet.qml`——它按 manifest 工作（入口 `webApp.entry`、runtime 声明、surface 策略），宿主 QML 里没有任何应用的专属 sheet。【源码】`SheetHost.qml` bodyByKind：`session` / `subsession` → `webAppC`（裸 WebAppSheet）；`codespace` → `webAppCodespaceC`（同一个 WebAppSheet，只多 `extraBridges: [CodespaceBridge { WebChannel.id: "codespace" }]`——QML 不能在三元式里声明对象，带扩展槽的形态单独一个 Component）。表的其余条目（web / wasm / terminal / piano）不变（未知 kind 仍落 placeholderC 兜底），守卫照样「manifest kinds ≡ 表 keys」双向。
 
 WebAppSheet 注册进页面 WebChannel 的对象按声明来（`registeredObjects`，【源码】`WebAppSheet.qml`）：`channel`（`SidecarChannel`，**sidecar 类 runtime 才有**：codespace 是 native，没有频道）、`sheet`（`SheetBridge`，恒有）、`shell`（`ShellBridge`，**只给 manifest `capabilities` 声明了 `shell.*` 的应用**——「声明 == 接线」纪律（§8.2）不因通用 sheet 而破：codespace 只声明 `fs.read`，它的页面里就没有外壳动作）、其后是 `extraBridges`。自检探针 `registeredChannelIds()` 给 CAPABILITIES 组核对。
 
@@ -831,9 +831,9 @@ export async function connectSidecarChannel(channelId = "channel"): Promise<Side
 - **形状判据**：缺 send / establish / close 方法或缺 messageReceived 信号 reject（文案照 shell 的口吻）；其余信号在 `on()` 订阅时点名抛错，不静默。宿主侧的 process / filter / attach / sendBytes / bytesReceived / stateReceived 是 QML 或字节面的成员，页面不用，不在客户端面。
 - **消费方**：pi-app（§5.7 的 Pi 迁移）；`SheetBridgeClient`（dark / title / attached / pageState / notice）不在这——它跟 sidecar 无关，归 web-sdk（§7.3）。
 
-### 7.5 QuickJS 面（thinking / mermaid）：不发 Bun SDK
+### 7.5 QuickJS 面（mermaid）：不发 Bun SDK
 
-thinking 业务 JS 跑在 QuickJS worker 里，没有 Bun API；它的「SDK」是 harness 既有的 `engine:*` 原语 + plugin-sdk，host capability 经 C++ seam 接入（SteerExecutionWorld 是范例）。mermaid 同款（独立 quickjs-ng 实例，边界守卫不变）。**框架对这一 archetype 的供给是 C++ 侧的**：Registry / MetricsBus / SettingsStore 单例 + ExecutionWorld provider 模式，不造第三套 TS SDK。
+mermaid 跑在进程内独立 quickjs-ng 实例上，没有 Bun API。**框架对这一 archetype 的供给是 C++ 侧的**：Registry / MetricsBus / SettingsStore 单例；sidecar archetype（pi / piano）另走 §7.2 的 Bun SDK。
 
 ## 8. Capability 模型
 
@@ -843,7 +843,6 @@ thinking 业务 JS 跑在 QuickJS worker 里，没有 Bun API；它的「SDK」�
 |---|---|---|
 | shell.openExternal / openFile / openFileInBrowser / openBrowserSheet / closeSheet / openSubagentSheet | ShellBridge（web-app channel 并列注册） | scheme 白名单、路径解析校验、id 段纪律、桥只发信号不碰画布【源码】`ShellBridge.h` |
 | fs.read | CodespaceBridge request/watch | root 沙箱 canonicalize + 前缀包含，越界即拒 |
-| exec.world | SteerExecutionWorld（thinking seam provider） | workspace 围栏 + writable_roots fail-closed + 线程/cwd 路由 |
 | metrics.report / metrics.read | Registry / MetricsBus | 声明校验 + 标签基数纪律（§9.1） |
 | inventory.read | ProcessInventory | 只读本 app 进程树；角色未分类不猜 |
 | settings.read / settings.write | SettingsStore（QML / 设置窗） | 分区 schema 校验 + 未知键保留 |
@@ -880,7 +879,7 @@ manifest 的 `capabilities` 是**权限声明**（子应用能用哪些 host API
 | 信封 / 控制面 / 传输 | 宿主（qink-plugin-shell 的 `SidecarProcess` / `SidecarRuntime`；PR1 时代是 PiSessionLink） | steer_sessions_active（channel.open/close 控制面事实）、steer_harness_restarts_total、steer_protocol_errors_total（分帧/路由错误） |
 | 外壳 / 生命周期 | ShellStore / 宿主 | steer_sheets_open{kind}、steer_renderer_discards_total、steer_sheets_discarded_views（sheet 级计数：已打开但视图已卸载的 web/web-app sheet 数——discarded 的 renderer 进程已退出，按进程数恒 0【实测】二轮 P3）、steer_ptys |
 | 进程 / OS | SystemMonitor（宿主采样器，1Hz） | steer_proc_cpu_seconds_total{kind}（**PID 差分累加的单调 counter**，§5.4）、steer_proc_memory_bytes{kind}、steer_processes、steer_proc_threads、steer_renderers（active 进程数）、steer_gpu_*（Win） |
-| **信纸语义** | **应用后端**（宿主不得代计） | pi：steer_messages_total{role}、steer_tokens_total{kind}、steer_tool_calls_total{tool}、steer_turns_total → **pi-harness mux 计**（出站路径计数 + 1s activityTicker 经 `/host` metrics 推送）；thinking / terminal：应用侧 C++ 直调（worker 经 queued 信号，§5.4） |
+| **信纸语义** | **应用后端**（宿主不得代计） | pi：steer_messages_total{role}、steer_tokens_total{kind}、steer_tool_calls_total{tool}、steer_turns_total → **pi-harness mux 计**（出站路径计数 + 1s activityTicker 经 `/host` metrics 推送）；terminal：应用侧 C++ 直调（worker 经 queued 信号，§5.4） |
 
 **典型误判（碰撞实例）**：让宿主 Link 计 messages/tokens/tools 必须解析信纸——`message_update.usage`、`toolcall_start.toolName` 是**信纸**不是信封（信封只有路由 id，[pi-harness-protocol.md](pi-harness-protocol.md) §2），违反宪法；此类计数归 mux。页面一律不发累计值；sidecar 进程退出重启重置其 counter（会话休眠/回收不重置），消费方按 rate 重置检测处理，宿主另计 restarts_total 供对账。
 
@@ -890,7 +889,7 @@ manifest 的 `capabilities` 是**权限声明**（子应用能用哪些 host API
 |---|---|
 | OS 进程树（含 renderer、sidecar、PTY 子进程、瞬时 bash） | SystemMonitor 1Hz pull（平台 API），随 monitor surface 可见性启停 |
 | sidecar 业务计数 | mux 出站计数 + 1s activityTicker push（`/host` metrics），不随 monitor 关闭而停（搭既有 ticker 无新计时器，成本一行/秒；「零常驻成本」口径仅指采样器——二轮 P3） |
-| native / in-process 业务计数 | 应用侧直调 Registry（thinking dropped 计数已有出处【源码】`ThinkingChannel.h` FrameBuffer::dropped） |
+| native / in-process 业务计数 | 应用侧直调 Registry |
 | renderer 内存 / CPU | `renderProcessPid`（QML 天然给出）+ OS 按 PID 采样，经 SheetHandle 扩展（§6.1）关联到 sheet——「Qt 无公开 API」只是 Qt 面盲区，不是采集盲区 |
 
 ### 9.3 首个消费方：活动监视器
@@ -948,7 +947,7 @@ SettingsWindow 按 AppRegistry.settingsSections() 列分区；字段变更 → S
 | `~/.steer/settings.json` | **共享契约：SettingsStore 唯一写者（本框架补位），pi-harness 装配层只读** | 未知键宽容是既有契约【源码】settings.ts 头注；不另立第二权威 |
 | `~/.pi` 会话文件 / Pi 模型配置 | pi-harness（Pi SDK） | 文件是事实，宿主设置不碰模型语义 |
 | session loadout（六面 pending 编辑） | pi 协议 `_zu/loadout/*` | 会话级、首条消息定稿，不是应用偏好 |
-| thinking JSONL v3 | thinking 业务层 | 会话权威，围栏内自管 |
+| piano 会话库（durable，piano/sessions.sqlite） | piano-harness 业务层 | 会话权威，围栏内自管（docs/piano-protocol.md §8） |
 | 布局 / registry / projects | Workspaces | 已是宿主公共品，不变 |
 
 ## 11. 迁移序列（框架三 PR + 监视器首纵切片）
@@ -960,7 +959,7 @@ SettingsWindow 按 AppRegistry.settingsSections() 列分区；字段变更 → S
 新增：
 
 - `framework/protocol/`（根入口纯类型纯函数 + `/manifest` TypeBox 子路径，钉 1.3.27）；frame.ts 自 contracts 迁入（re-export 垫片，测试随迁）。
-- `subapps/{pi,codespace,terminal,thinking,browser,mermaid}.ts`：逐字转录现 AppRegistry.surfaceSpec + kindSpecs，**决策理由注释随迁**。
+- `subapps/{pi,codespace,terminal,browser,mermaid}.ts`（thinking 已随其 sheet 退役删除，现为 `piano.ts`）：逐字转录现 AppRegistry.surfaceSpec + kindSpecs，**决策理由注释随迁**。
 - `script/gen-app-registry.ts` + CMake configure 期 execute_process + qt_add_resources（二进制目录产物，不入库）。
 - `src/backend/host/{AppRegistry,SidecarRuntime,SheetBridgeBase}.{h,cpp}`（基类收窄 dark/title，QML_UNCREATABLE）。
 
@@ -1017,7 +1016,7 @@ SettingsWindow 按 AppRegistry.settingsSections() 列分区；字段变更 → S
 | 声明==接线断言（selftest CAPABILITIES 组） | 逐 web-app surface 核对 manifest `shell.*` 声明与 body WebChannel 注册面一致：声明必登记 shell（ShellBridge），未声明必不含（§8.2）——WebAppSheet 的 `hasShell` 就是按这条纪律写的，本组钉住它 |
 | 漂移守卫 | manifest kinds ≡ SheetHost 分派表 kinds（双向）；configure 期校验失败即构建失败 |
 | Pi 自检组（`src/selftest_pi.cpp`） | 已按频道与进程句柄重写（TERMINATE 含 T5「崩溃仍问」、SUBSESSION、P / W / R / T / WAITFOCUS、脚本化后端 SC；sheet-termination-protocol.md §9、pi-harness-transport.md §7）；SC 组真窗用例须 `exposed=true`（后台抢不到前台时整片失效，环境行如实打印） |
-| check-host-boundary.sh（已交付） | host/ 与 metrics/ 不得 include 应用头（LoginShellEnv.h 共享白名单）；接 make lint + CI；check-thinking-boundary.sh 原样保留 |
+| check-host-boundary.sh（已交付） | host/ 与 metrics/ 不得 include 应用头（LoginShellEnv.h 共享白名单）；接 make lint + CI |
 
 ## 12. 风险与对策
 
@@ -1027,7 +1026,7 @@ SettingsWindow 按 AppRegistry.settingsSections() 列分区；字段变更 → S
 | 2 | settings.json 共享契约写坏（未知键丢失 / 半截文件 / **topLevel 错位静默失效**） | read-modify-write 保留未知键 + QSaveFile 原子 + 读取方宽容是既有契约；宿主唯一写者无竞争；topLevel 显式标记 + golden 双向锁定（§5.5） |
 | 3 | 指标 schema 漂移 | 上报名/标签按声明校验，未声明拒绝 + 告警 |
 | 4 | 依赖双实例（CM6 教训） | workspace:* 对齐，isolated 布局同版本单实例；typebox 钉 1.3.27，bump 全工作区同 PR |
-| 5 | thinking / 宿主边界被穿透 | check-host-boundary.sh + check-thinking-boundary.sh 双守卫；ThinkingLink 留应用侧 |
+| 5 | piano / 宿主边界被穿透 | check-host-boundary.sh 硬断言（app → host 永不反向）；PianoLink 留应用侧（docs/piano-host.md） |
 | 6 | renderer 状态词汇超前于生命周期机（frozen 假态） | §6.1 词汇对现状诚实：active/discarded，frozen 预留；UI 不画假态 |
 | 7 | 标签基数爆炸（sessionId/标题混进指标） | §9.1 纪律 + Registry 系列上限拒新；逐实例明细归清单面 |
 | 8 | sidecar 进程退出重启重置业务 counter，曲线误读 | rate 重置检测；restarts_total 宿主另计供对账；CPU 聚合 counter 由采样器 PID 差分保单调（§5.4） |

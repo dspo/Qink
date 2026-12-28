@@ -1,0 +1,76 @@
+{
+  "scenario": "queue",
+  "requests": [
+    {
+      "op": "conversations.create",
+      "id": 1,
+      "cwd": "/var/folders/95/8zwvhfps75qfwg997qzy6vjw0000gn/T/piano-record-ws-hbYKEO",
+      "model": {
+        "provider": "faux",
+        "modelId": "faux-1"
+      }
+    },
+    {
+      "op": "attach",
+      "id": 2,
+      "conversationId": 2
+    },
+    {
+      "op": "submit",
+      "id": 3,
+      "submission": {
+        "type": "input",
+        "content": "先跑一条慢命令（sleep 0.6）。"
+      }
+    },
+    {
+      "op": "submit",
+      "id": 4,
+      "submission": {
+        "type": "input",
+        "content": "steer 1：顺带看下磁盘。",
+        "whenBusy": "steer"
+      }
+    },
+    {
+      "op": "submit",
+      "id": 5,
+      "submission": {
+        "type": "input",
+        "content": "steer 2：别动 .env。",
+        "whenBusy": "steer"
+      }
+    },
+    {
+      "op": "submit",
+      "id": 6,
+      "submission": {
+        "type": "input",
+        "content": "follow-up 1：完了总结。"
+      }
+    },
+    {
+      "op": "submit",
+      "id": 7,
+      "submission": {
+        "type": "input",
+        "content": "follow-up 2：改成立即执行。"
+      }
+    },
+    {
+      "op": "inbox",
+      "id": 8,
+      "edits": [
+        {
+          "op": "move",
+          "id": 12
+        },
+        {
+          "op": "setMode",
+          "id": 15,
+          "mode": "steer"
+        }
+      ]
+    }
+  ]
+}
