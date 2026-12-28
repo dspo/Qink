@@ -1740,6 +1740,57 @@ void runPixelTests(GlyphAtlas *atlas, const QString &cwd, int requestedDpr) {
         }
     }
 
+    stageRunning = "Stage B2（光标闪烁 0→N 几何回升）";
+    // ---- Stage B2：光标亮（初态）→ 灭（测试缝）→ 亮几何节点往返 ----
+    // 0 顶点 QSGGeometry 会被场景图移出批次，之后同节点数顶点回升时只标
+    // DirtyGeometry 不会重新入批：真实窗口表现为光标在第一次灭半周期后
+    // 永不出现。这里用真实渲染链路验证初态可见、灭相位撤下、0→N 重新可见。
+    {
+        bool ok = true;
+        TerminalItem *item = spawnStageItem(harness, "printf '\\033[6 qZ'; cat", cwd, &ok);
+        if (!ok || !item) return;
+        TerminalFrameData blinkFrame;
+        const bool settled = waitForFrameCondition(
+            item->session(), item->glyphAtlas(),
+            [](const TerminalFrameData &f) {
+                return f.cursor.style == GHOSTTY_TERMINAL_CURSOR_STYLE_BAR && f.cursor.x == 1 &&
+                       f.cursor.y == 0;
+            },
+            &blinkFrame);
+        check(settled, "像素：闪烁回归夹具就位（bar 光标 (1,0)）");
+        if (settled) {
+            const float cw = cellW(blinkFrame);
+            const float ch = cellH(blinkFrame);
+            const int pad =
+                static_cast<int>(item->padding() * harness.window->effectiveDevicePixelRatio());
+            const int sampleX =
+                pad + static_cast<int>(static_cast<float>(blinkFrame.cursor.x) * cw) + 1;
+            const int sampleY =
+                pad + static_cast<int>(static_cast<float>(blinkFrame.cursor.y) * ch + ch / 2.0f);
+
+            const QImage initialGrab = snap("blink-on-initial");
+            item->setCursorBlinkPhaseForTest(false);
+            const QImage offGrab = snap("blink-off");
+            item->setCursorBlinkPhaseForTest(true);
+            const QImage onGrab = snap("blink-on");
+            if (!initialGrab.isNull() && !offGrab.isNull() && !onGrab.isNull()) {
+                const QColor initialPixel = initialGrab.pixelColor(sampleX, sampleY);
+                check(colorNear(initialPixel, blinkFrame.cursorColor), "像素：初态亮相位光标可见",
+                      QStringLiteral("读回 %1 vs 光标 %2")
+                          .arg(initialPixel.name(), blinkFrame.cursorColor.name()));
+                const QColor offPixel = offGrab.pixelColor(sampleX, sampleY);
+                check(colorNear(offPixel, blinkFrame.bgColor), "像素：灭半相位光标撤下",
+                      QStringLiteral("读回 %1 vs 背景 %2")
+                          .arg(offPixel.name(), blinkFrame.bgColor.name()));
+                const QColor onPixel = onGrab.pixelColor(sampleX, sampleY);
+                check(colorNear(onPixel, blinkFrame.cursorColor),
+                      "像素：亮半相位光标重新可见（0→N 几何回升）",
+                      QStringLiteral("读回 %1 vs 光标 %2")
+                          .arg(onPixel.name(), blinkFrame.cursorColor.name()));
+            }
+        }
+    }
+
     stageRunning = "Stage C（underline 光标）";
     // ---- Stage C：DECSCUSR underline 光标 ----
     {

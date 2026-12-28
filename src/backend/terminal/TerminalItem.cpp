@@ -1054,7 +1054,18 @@ void TerminalItem::setCursorBlinkIdleMsForTest(uint64_t idleMs) {
     syncBlinkTimer();
 }
 
+void TerminalItem::setCursorBlinkPhaseForTest(bool on) {
+    m_cursorBlinkPinnedForTest = true;
+    m_blinkTimer->stop();
+    m_cursorBlinkOn = on;
+    refresh();
+}
+
 void TerminalItem::syncBlinkTimer() {
+    if (m_cursorBlinkPinnedForTest) {
+        if (m_blinkTimer->isActive()) m_blinkTimer->stop();
+        return;
+    }
     const uint64_t now = steadyNowMs();
     const bool need = m_cursorBlinking && isVisible() && !m_cursorBlink.resting(now);
     // 相位始终与此刻应呈状态对齐：隐藏/非闪烁/resting（闲置 >= 阈值）都应为亮；

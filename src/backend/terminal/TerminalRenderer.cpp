@@ -1246,15 +1246,25 @@ qsizetype TerminalFrameNode::buildCellGeometry(QSGGeometryNode *node,
     const qsizetype begin = std::clamp<qsizetype>(start, 0, total);
     const qsizetype instanceCount = std::clamp<qsizetype>(count, 0, total - begin);
     const int vertexCount = static_cast<int>(instanceCount) * 6;
+    // 空集必须保留退化占位几何（6 个重合顶点 = 0 面积，光栅化不产出像素）：
+    // 0 顶点的 QSGGeometry 会被 Qt Quick 批处理移出批次，之后同一节点从
+    // 0 增回 N 顶点时 DirtyGeometry 不会让它重回渲染——表现为光标在第一次
+    // 灭半周期后永久消失（overlay 帧数据正确但屏幕不再出现光标）。
+    const int storageCount = vertexCount > 0 ? vertexCount : 6;
     QSGGeometry *geometry = node->geometry();
-    if (!geometry || geometry->vertexCount() != vertexCount) {
-        // 网格规模变化才重建（QSGGeometry 交给节点释放）。DrawTriangles：
+    if (!geometry) {
+        // 首次创建（QSGGeometry 交给节点释放）。DrawTriangles：
         // 批渲染器对 TriangleStrip 的合批处理在本机实证不可靠（只出首 quad），
         // 三角列表无歧义
-        auto fresh = std::make_unique<QSGGeometry>(cellAttributeSet(), vertexCount);
+        auto fresh = std::make_unique<QSGGeometry>(cellAttributeSet(), 0);
         fresh->setDrawingMode(QSGGeometry::DrawTriangles);
         geometry = fresh.release();
         node->setGeometry(geometry);
+    }
+    if (geometry->vertexCount() != storageCount) {
+        // 复用同一几何对象、只调整容量（不替换指针）；顶点数变化由
+        // markVertexDataDirty + DirtyGeometry 驱动重传。
+        geometry->allocate(storageCount);
     }
     // 顶点数据脏标记必须无条件打：节点级 DirtyGeometry 只触发批重建，
     // GPU 缓冲重传由 markVertexDataDirty 驱动——漏标则 GPU 一直用旧缓冲
@@ -1264,6 +1274,11 @@ qsizetype TerminalFrameNode::buildCellGeometry(QSGGeometryNode *node,
     // 实例 → 6 顶点展开（两三角形）。设备像素 ÷ dpr 落 item 逻辑坐标
     //（QSG 顶点 = item 本地坐标，矩阵由场景图供给）
     CellVertex *vertices = static_cast<CellVertex *>(geometry->vertexData());
+    if (instanceCount == 0) {
+        for (int i = 0; i < 6; ++i) vertices[i] = CellVertex{};
+        node->markDirty(QSGNode::DirtyGeometry);
+        return 0;
+    }
     for (qsizetype i = 0; i < instanceCount; ++i) {
         const TerminalCellInstance &inst = instances[begin + i];
         const float x = inst.x * invDpr;

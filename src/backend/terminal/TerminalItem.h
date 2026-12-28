@@ -150,6 +150,8 @@ public:
     bool cursorBlinkOn() const { return m_cursorBlinkOn; }
     // 测试缝：缩短闲置常亮阈值，覆盖「隐藏跨闲置阈值回场」时序（0 恢复默认）
     void setCursorBlinkIdleMsForTest(uint64_t idleMs);
+    // 测试缝：直接钉住闪烁相位（停表）——像素回归驱动 overlay 0↔N 几何往返
+    void setCursorBlinkPhaseForTest(bool on);
 
     // GUI 线程建帧剖析 + 帧时间预算（report-only / 诊断；见 docs/terminal-perf.md）。
     // totalNs 是 rebuildFrame 墙钟；atlasRasterNs/atlasMisses 来自 GlyphAtlas
@@ -451,13 +453,14 @@ private:
     FrameProfile m_frameProfile;
 
     // ---- PR4b：IME / 光标闪烁 / 滚动累计 ----
-    QString m_preeditText;                   // 组合中文本（overlay 渲染源，不进 vt）
-    TerminalFrameData::Cursor m_lastCursor;  // consumeFrame 从帧快照同步
-    bool m_cursorBlinking = false;           // vt 报的 blinking 模式（计时器开关）
-    bool m_cursorBlinkOn = true;             // 当前相位（true = 亮半周期）
-    TerminalUx::CursorBlink m_cursorBlink;   // 相位锁定闪烁状态机（60s 闲置常亮）
-    QTimer *m_blinkTimer = nullptr;          // 500ms 半周期翻转
-    qreal m_scrollRemainder = 0.0;           // 滚轮角度余数（trackpad 细粒度累计成整行）
+    QString m_preeditText;                    // 组合中文本（overlay 渲染源，不进 vt）
+    TerminalFrameData::Cursor m_lastCursor;   // consumeFrame 从帧快照同步
+    bool m_cursorBlinking = false;            // vt 报的 blinking 模式（计时器开关）
+    bool m_cursorBlinkOn = true;              // 当前相位（true = 亮半周期）
+    bool m_cursorBlinkPinnedForTest = false;  // 测试缝钉住相位：syncBlinkTimer 不再改写
+    TerminalUx::CursorBlink m_cursorBlink;    // 相位锁定闪烁状态机（60s 闲置常亮）
+    QTimer *m_blinkTimer = nullptr;           // 500ms 半周期翻转
+    qreal m_scrollRemainder = 0.0;            // 滚轮角度余数（trackpad 细粒度累计成整行）
 
     // ---- UI 长尾/叠加层状态 ----
     QString m_ownerKey;
