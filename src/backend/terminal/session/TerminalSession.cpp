@@ -454,6 +454,18 @@ public:
         return f.get();
     }
 
+    std::optional<std::string> recentOutputSync(int maxLines) {
+        Command c;
+        c.kind = Kind::RecentOutput;
+        c.i1 = maxLines;
+        c.strOptP = std::make_shared<std::promise<std::optional<std::string>>>();
+        auto f = c.strOptP->get_future();
+        push(std::move(c));
+        if (f.wait_for(std::chrono::milliseconds(1500)) != std::future_status::ready)
+            return std::nullopt;
+        return f.get();
+    }
+
     bool hasSelectionSync() {
         Command c;
         c.kind = Kind::QueryHasSelection;
@@ -527,6 +539,7 @@ private:
         Terminate,
         Interact,
         UpdateClipboard,
+        RecentOutput,
         QuerySelectionText,
         QuerySelectionHtml,
         QueryHasSelection,
@@ -1007,6 +1020,20 @@ private:
             }
             case Kind::UpdateClipboard: {
                 m_clipboardText = cmd.text.toStdString();
+                break;
+            }
+            case Kind::RecentOutput: {
+                std::string out;
+                if (m_authority) {
+                    const int want = std::clamp(cmd.i1, 1, 1000);
+                    const std::vector<std::string> rows =
+                        m_authority->readRows(static_cast<uint16_t>(want));
+                    for (const std::string &row : rows) {
+                        if (!out.empty()) out += '\n';
+                        out += row;
+                    }
+                }
+                if (cmd.strOptP) cmd.strOptP->set_value(out);
                 break;
             }
             case Kind::QuerySelectionText: {
@@ -1955,6 +1982,12 @@ QString TerminalSession::selectionText() const {
 
 QString TerminalSession::selectionHtml() const {
     auto s = selected_html();
+    return s ? QString::fromStdString(*s) : QString();
+}
+
+QString TerminalSession::recentOutput(int maxLines) const {
+    if (!m_worker) return {};
+    auto s = const_cast<Worker *>(m_worker.get())->recentOutputSync(maxLines);
     return s ? QString::fromStdString(*s) : QString();
 }
 

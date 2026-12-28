@@ -41,6 +41,7 @@ export const DISPATCH_EXPECTATIONS: Readonly<Record<string, { body: string; host
   terminal: { body: "terminalC", hosting: "qml" },
   thinking: { body: "thinkingC", hosting: "qml" },
   quickidea: { body: "quickIdeaC", hosting: "qml" },
+  browsercontext: { body: "browserContextC", hosting: "qml" },
 };
 
 export interface DispatchEntry {

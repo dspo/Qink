@@ -130,6 +130,8 @@ public:
     Q_INVOKABLE bool hasSelection() const;
     Q_INVOKABLE QString selectionText() const;
     Q_INVOKABLE QString selectionHtml() const;
+    // 近期输出（权威层 plain text 尾部；供 TerminalSheetApi/外部查询，不消费渲染快照）
+    QString recentOutput(int maxLines) const;
     Q_INVOKABLE void clearSelection();
     Q_INVOKABLE void selectWordAt(int col, int row);
     Q_INVOKABLE void selectLineAt(int col, int row);

@@ -265,6 +265,12 @@ int runBadge(QQuickWindow *window, QQuickItem *selfTest);
 // QUICKIDEA 组合入口（定义见 selftest_quickidea.cpp）
 int runQuickIdea(QQuickWindow *window, QQuickItem *selfTest);
 
+// BROWSER_CONTEXT 组合入口（定义见 selftest_browser_context.cpp）
+int runBrowserContext(QQuickWindow *window, QQuickItem *selfTest);
+
+// SHEET_API 组合入口（定义见 selftest_sheet_exposure.cpp）
+int runSheetExposure(QQuickWindow *window, QQuickItem *selfTest);
+
 int run(QQmlApplicationEngine *engine) {
     // 注：自检串行锁在 main.cpp 装载 Main QML（建窗/抢焦点）之前就已取得，
     // 持有到进程退出（issues-1209 issue_5；锁不在此处，免得建窗后才串行化）。
@@ -306,6 +312,10 @@ int run(QQmlApplicationEngine *engine) {
     if (qEnvironmentVariableIsSet("STEER_SELFTEST_BADGE")) return runBadge(window, selfTest);
     if (qEnvironmentVariableIsSet("STEER_SELFTEST_QUICKIDEA"))
         return runQuickIdea(window, selfTest);
+    if (qEnvironmentVariableIsSet("STEER_SELFTEST_BROWSER_CONTEXT"))
+        return runBrowserContext(window, selfTest);
+    if (qEnvironmentVariableIsSet("STEER_SELFTEST_SHEET_API"))
+        return runSheetExposure(window, selfTest);
 
     runShellGroups(window, selfTest, canvas);
     return runPiGroups(window, selfTest);

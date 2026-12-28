@@ -19,6 +19,16 @@ WebEngineProfile {
     // empty」告警噪音）
     storageName: "browser"
 
+    function insertBridgeScript(name, point, source) {
+        const script = WebEngine.script()
+        script.name = name
+        script.injectionPoint = point
+        script.worldId = WebEngineScript.MainWorld
+        script.runsOnSubFrames = false
+        script.sourceCode = source
+        userScripts.insert(script)
+    }
+
     Component.onCompleted: {
         // Chromium 引导前置（P3 泳道 J，幂等）：WebSheet 的 WebEngineView 是
         // 直挂子项（不在 Loader 里），sheet 根的 Component.onCompleted 晚于
@@ -44,5 +54,15 @@ WebEngineProfile {
         shim.runsOnSubFrames = true
         shim.sourceCode = BrowserUa.chromeShimSource()
         userScripts.insert(shim)
+
+        // 浏览器上下文桥（BrowserContext / BrowserPageBridge）：qwebchannel.js 在
+        // DocumentCreation 注入（任意来源页面都能连上 WebEngineView.webChannel 的
+        // transport）；选区监听 + 元素拾取脚本在 DocumentReady 注入（DOM 就绪后才挂
+        // window.__steerElementPicker）。只挂 BrowserProfile，第一方 WebAppProfile
+        // 保持零注入。
+        insertBridgeScript(BrowserScripts.webChannelScriptName(), WebEngineScript.DocumentCreation,
+            BrowserScripts.webChannelClientSource())
+        insertBridgeScript(BrowserScripts.contextBridgeScriptName(), WebEngineScript.DocumentReady,
+            BrowserScripts.contextBridgeSource())
     }
 }

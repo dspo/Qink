@@ -29,6 +29,18 @@ export default {
       termination: "immediate",
       graceMs: 0,
     },
+    // browsercontext：浏览器上下文回显 Demo（浏览器侧选中文本/页面元素 →
+    // 有界、agent 可读的 JSON 快照）。入口是浏览器工具栏「上下文 Demo」按钮
+    // （向右拆分，和浏览器并排）；restore never：演示态不跨启动恢复。
+    {
+      kind: "browsercontext",
+      hosting: "qml",
+      restore: "never",
+      termination: "immediate",
+      graceMs: 0,
+      title: "浏览器上下文",
+      glyph: "file-text",
+    },
   ],
   // Chromium 宿主设施（WebEngine profile/页面承载）
   runtime: { type: "webengine" },

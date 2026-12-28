@@ -40,6 +40,9 @@ Item {
     // 终止契约对象（docs/sheet-termination-protocol.md）：graceful kind 必须实现
     required property SheetLifecycle lifecycle
 
+    // SheetHost 注入：Sheet 自描述能力端点（可空：独立实例化时不暴露 API）
+    property SheetExposure exposure: null
+
     // cwd：所属容器的 cwd（与 session 同款查询，拿不到容器时回退空——
     // Pty 侧空 cwd 即继承宿主工作目录）
     readonly property string cwd: {
@@ -136,6 +139,16 @@ Item {
             root.handle.progressError = state === 2
             root.handle.progressPercent = (state === 1 && percent >= 0) ? percent : -1
         }
+    }
+
+    // 终端 SheetExposure 实现：声明 terminal.v1、上报状态、响应读/写方法；
+    // 复杂逻辑全在 C++ TerminalSheetApi，QML 只做装配绑定。
+    TerminalSheetApi {
+        id: terminalApi
+        exposure: root.exposure
+        terminalItem: term
+        shellPath: root.shellPath
+        fallbackCwd: root.cwd
     }
 
     // 启动空白期占位（§7.2）：真实终端路径要先异步解析登录 shell 环境与
@@ -626,6 +639,8 @@ Item {
             root.lifecyclePhase = "idle"
         }
     }
+
+    Component.onDestruction: terminalApi.shutdown()
 
     Component.onCompleted: {
         root.applyHostTheme()

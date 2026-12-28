@@ -30,13 +30,14 @@ Item {
             wasm: webC,
             terminal: terminalC,
             thinking: thinkingC,
-            quickidea: quickIdeaC
+            quickidea: quickIdeaC,
+            browsercontext: browserContextC
         })
     }
 }
 `;
 
-const KINDS = ["session", "subsession", "codespace", "web", "wasm", "terminal", "thinking", "quickidea"];
+const KINDS = ["session", "subsession", "codespace", "web", "wasm", "terminal", "thinking", "quickidea", "browsercontext"];
 
 // 夹具 hosting 逐字对齐 DISPATCH_EXPECTATIONS（monitor 是漂移负例用的未知 kind）
 const FIXTURE_HOSTING: Record<string, string> = {
@@ -48,6 +49,7 @@ const FIXTURE_HOSTING: Record<string, string> = {
   terminal: "qml",
   thinking: "qml",
   quickidea: "qml",
+  browsercontext: "qml",
   monitor: "qml",
 };
 

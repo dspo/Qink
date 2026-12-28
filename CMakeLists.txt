@@ -526,6 +526,8 @@ qt_add_executable(Steer
     src/selftest.cpp
     # 自检按组合拆分（纯移动）：共享夹具/工具见 selftest_util.h，入口 run() 仍在 selftest.cpp
     src/selftest_capabilities.cpp
+    src/selftest_browser_context.cpp
+    src/selftest_sheet_exposure.cpp
     src/selftest_codespace.cpp
     src/selftest_events.cpp
     src/selftest_notify.cpp
@@ -591,6 +593,19 @@ qt_add_qml_module(Steer
         src/backend/browser/BrowserUa.cpp
         src/backend/browser/Omnibox.h
         src/backend/browser/Omnibox.cpp
+        # 浏览器上下文（选区/元素点选 → 有界 agent 可读 JSON 快照；demo 回显）
+        src/backend/browser/BrowserContext.h
+        src/backend/browser/BrowserContext.cpp
+        src/backend/browser/BrowserPageBridge.h
+        src/backend/browser/BrowserPageBridge.cpp
+        src/backend/browser/BrowserScripts.h
+        src/backend/browser/BrowserScripts.cpp
+        # BrowserSheetApi：浏览器 sheet 的 SheetExposure 实现（首个暴露自身 API 的 kind）
+        src/backend/browser/BrowserSheetApi.h
+        src/backend/browser/BrowserSheetApi.cpp
+        # TerminalSheetApi：集成终端的 SheetExposure 实现（terminal.v1）
+        src/backend/terminal/TerminalSheetApi.h
+        src/backend/terminal/TerminalSheetApi.cpp
         # 宿主注意力投影（原 Steer/AttentionRegistry.qml 迁入 C++）：EventBus
         # attention 事实的单一登记，toast/系统通知/dock badge 只读消费
         src/backend/host/AttentionRegistry.h
@@ -700,6 +715,18 @@ qt_add_qml_module(Steer
         src/backend/host/HostNotifier.cpp
         src/backend/host/SheetLifecycle.h
         src/backend/host/SheetLifecycle.cpp
+        # Sheet 自描述能力协议（SheetExposure）与容器内目录/调用路由（SheetBroker）
+        src/backend/host/SheetExposure.h
+        src/backend/host/SheetExposure.cpp
+        src/backend/host/SheetBroker.h
+        src/backend/host/SheetBroker.cpp
+        src/backend/host/SheetConfirmation.h
+        src/backend/host/SheetConfirmation.cpp
+        src/backend/host/SheetClient.h
+        src/backend/host/SheetClient.cpp
+        # 宿主剪贴板写入口
+        src/backend/host/HostClipboard.h
+        src/backend/host/HostClipboard.cpp
         # QuickIdea 子应用（正式移植）：sidecar 多 window 宿主 / 每 Sheet 控制器 /
         # 编辑器布局 / 文件树 / 搜索 / 代码洞察 / Git / Markdown。应用层不进入
         # 宿主核心，host 边界守卫不覆盖本目录。
@@ -913,6 +940,8 @@ qt_add_qml_module(Steer
         Steer/TabGroup.qml
         Steer/SheetHost.qml
         Steer/WebSheet.qml
+        # 浏览器上下文回显 Demo sheet（浏览器侧选区/元素 → 有界 JSON 快照）
+        Steer/BrowserContextSheet.qml
         # 浏览器 sheet 专用持久 profile（UA 别名 + window.chrome 存在性 shim +
         # Chromium 引导前置）；UA derive / Omnibox 已迁 C++（SOURCES 段）
         Steer/BrowserProfile.qml
@@ -2174,6 +2203,25 @@ set_target_properties(update_controller_test PROPERTIES
 )
 add_test(NAME update_controller COMMAND update_controller_test)
 
+# ---- sheet_exposure_test：SheetExposure 协议端点 headless 回归 ----
+qt_add_executable(sheet_exposure_test
+    src/backend/host/sheet_exposure_test.cpp
+    src/backend/host/SheetExposure.h
+    src/backend/host/SheetExposure.cpp
+    src/backend/host/SheetConfirmation.h
+    src/backend/host/SheetConfirmation.cpp
+)
+target_include_directories(sheet_exposure_test PRIVATE src/backend src/backend/host)
+target_link_libraries(sheet_exposure_test PRIVATE
+    Qt6::Core
+    Qt6::Qml
+)
+set_target_properties(sheet_exposure_test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+    AUTOMOC ON
+)
+add_test(NAME sheet_exposure COMMAND sheet_exposure_test)
+
 # ---- browser_test：浏览器纯逻辑 C++ 单例回归（QML JS 迁入 C++）----
 # 原 tests/qml/tst_BrowserUa.qml / tst_Omnibox.qml 的断言等义迁移：BrowserUa
 # Chrome UA 别名 derive（跨平台/版本无关/幂等）+ Omnibox 地址栏启发式与
@@ -2184,6 +2232,16 @@ qt_add_executable(browser_test
     src/backend/browser/BrowserUa.cpp
     src/backend/browser/Omnibox.h
     src/backend/browser/Omnibox.cpp
+    src/backend/browser/BrowserContext.h
+    src/backend/browser/BrowserContext.cpp
+    src/backend/browser/BrowserPageBridge.h
+    src/backend/browser/BrowserPageBridge.cpp
+    src/backend/browser/BrowserScripts.h
+    src/backend/browser/BrowserScripts.cpp
+    src/backend/browser/BrowserSheetApi.h
+    src/backend/browser/BrowserSheetApi.cpp
+    src/backend/host/SheetExposure.h
+    src/backend/host/SheetExposure.cpp
     src/backend/host/SettingsStore.h
     src/backend/host/SettingsStore.cpp
     src/backend/host/AppRegistry.h
@@ -2196,6 +2254,8 @@ target_link_libraries(browser_test PRIVATE
     Qt6::Core
     # QML_ELEMENT/QML_SINGLETON 注解 + QQmlEngine::singletonInstance 需要 QtQml
     Qt6::Qml
+    # BrowserScripts 读 :/qtwebchannel/qwebchannel.js（QtWebChannel qrc 资源）
+    Qt6::WebChannel
 )
 set_target_properties(browser_test PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"

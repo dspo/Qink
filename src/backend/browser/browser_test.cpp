@@ -2,15 +2,30 @@
 // 后原 tests/qml 用例等义迁移）。纯控制台 QCoreApplication，不依赖 QML 引擎。
 // 验证：ctest -R browser 或 ./build/browser_test（逐条 PASS/FAIL，退出码非 0 即失败）
 #include <QCoreApplication>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonValue>
 #include <QStringList>
 #include <QVariant>
 #include <cstdio>
 
+#include "boundary/qt_ownership.h"
+#include "browser/BrowserContext.h"
+#include "browser/BrowserPageBridge.h"
+#include "browser/BrowserScripts.h"
+#include "browser/BrowserSheetApi.h"
 #include "browser/BrowserUa.h"
 #include "browser/Omnibox.h"
+#include "host/SheetExposure.h"
 
+using steer::browser::BrowserContext;
+using steer::browser::BrowserPageBridge;
+using steer::browser::BrowserScripts;
 using steer::browser::BrowserUa;
+using steer::browser::buildElementContext;
+using steer::browser::buildTextContext;
 using steer::browser::Omnibox;
+using steer::browser::serializeContext;
 
 namespace {
 
@@ -213,6 +228,204 @@ void testOmniboxResolve(Omnibox &omni) {
           "Omnibox ipv6 strictness");
 }
 
+void testBrowserContextBuild() {
+    const QString title = QStringLiteral("Kubernetes 入门");
+    const QString url = QStringLiteral("file:///tmp/demo.html");
+    const QJsonObject text = buildTextContext(title, url, QStringLiteral("hello world"));
+    const QJsonObject textPage = text.value(QStringLiteral("page")).toObject();
+    const QJsonObject textSel = text.value(QStringLiteral("selection")).toObject();
+    check(text.value(QStringLiteral("schema")).toString() ==
+                  QStringLiteral("steer.browser-context.v1") &&
+              textPage.value(QStringLiteral("title")).toString() == title &&
+              textPage.value(QStringLiteral("url")).toString() == url &&
+              textSel.value(QStringLiteral("type")).toString() == QStringLiteral("text") &&
+              textSel.value(QStringLiteral("text")).toString() == QStringLiteral("hello world") &&
+              textSel.value(QStringLiteral("chars")).toInt() == 11 &&
+              !textSel.value(QStringLiteral("truncated")).toBool(),
+          "BrowserContext text snapshot fields");
+
+    const QString longTitle(500, QChar('t'));
+    const QString longUrl(1000, QChar('u'));
+    const QString longText(5000, QChar('a'));
+    const QJsonObject longCtx = buildTextContext(longTitle, longUrl, longText);
+    const QJsonObject longPage = longCtx.value(QStringLiteral("page")).toObject();
+    const QJsonObject longSel = longCtx.value(QStringLiteral("selection")).toObject();
+    const QString clipped = longSel.value(QStringLiteral("text")).toString();
+    check(longPage.value(QStringLiteral("title")).toString().size() ==
+                  steer::browser::kMaxContextPageTitleChars + 1 &&
+              longPage.value(QStringLiteral("url")).toString().size() ==
+                  steer::browser::kMaxContextPageUrlChars + 1,
+          "BrowserContext clips page title/url with ellipsis");
+    check(longSel.value(QStringLiteral("truncated")).toBool() &&
+              longSel.value(QStringLiteral("chars")).toInt() == 5000 &&
+              clipped.size() == steer::browser::kMaxContextSelectedTextChars + 1 &&
+              clipped.endsWith(QStringLiteral("…")),
+          "BrowserContext caps selected text + keeps original char count");
+
+    const QString surrogateInput =
+        QString(steer::browser::kMaxContextSelectedTextChars - 1, QChar('a')) +
+        QStringLiteral("😀");
+    const QString surrogateClipped = buildTextContext(title, url, surrogateInput)
+                                         .value(QStringLiteral("selection"))
+                                         .toObject()
+                                         .value(QStringLiteral("text"))
+                                         .toString();
+    check(surrogateClipped.endsWith(QStringLiteral("…")) &&
+              surrogateClipped.size() <= steer::browser::kMaxContextSelectedTextChars,
+          "BrowserContext truncation does not split surrogate pair");
+
+    QJsonObject attributes{{"id", "main"}, {"class", "prose"}, {"href", "https://example.com"}};
+    for (int i = 0; i < 20; ++i) {
+        attributes.insert(QStringLiteral("data-%1").arg(i), QString(500, QChar('v')));
+    }
+    attributes.insert(QStringLiteral("style"), QStringLiteral("color:red"));
+    attributes.insert(QStringLiteral("onclick"), QStringLiteral("evil()"));
+    const QJsonObject element{
+        {QStringLiteral("tag"), QStringLiteral("a")},
+        {QStringLiteral("selector"), QString(500, QChar('s'))},
+        {QStringLiteral("text"), QString(2000, QChar('x'))},
+        {QStringLiteral("textChars"), 9000.0},
+        {QStringLiteral("html"), QString(4000, QChar('<'))},
+        {QStringLiteral("htmlChars"), 12000.0},
+        {QStringLiteral("attributes"), attributes},
+        {QStringLiteral("rect"), QJsonObject{{"x", 1}, {"y", 2}, {"width", 3}, {"height", 4}}},
+    };
+    const QJsonObject elementCtx = buildElementContext(title, url, element);
+    const QJsonObject elementSel = elementCtx.value(QStringLiteral("selection")).toObject();
+    const QJsonObject compactAttrs = elementSel.value(QStringLiteral("attributes")).toObject();
+    check(elementSel.value(QStringLiteral("type")).toString() == QStringLiteral("element") &&
+              elementSel.value(QStringLiteral("tag")).toString() == QStringLiteral("a") &&
+              elementSel.value(QStringLiteral("textTruncated")).toBool() &&
+              elementSel.value(QStringLiteral("textChars")).toInt() == 9000 &&
+              elementSel.value(QStringLiteral("text")).toString().size() ==
+                  steer::browser::kMaxContextElementTextChars + 1 &&
+              elementSel.value(QStringLiteral("htmlTruncated")).toBool() &&
+              elementSel.value(QStringLiteral("htmlChars")).toInt() == 12000 &&
+              elementSel.value(QStringLiteral("rect"))
+                      .toObject()
+                      .value(QStringLiteral("width"))
+                      .toInt() == 3,
+          "BrowserContext element snapshot fields + truncation metadata");
+    check(compactAttrs.size() == steer::browser::kMaxContextAttributeCount &&
+              compactAttrs.contains(QStringLiteral("id")) &&
+              compactAttrs.contains(QStringLiteral("class")) &&
+              !compactAttrs.contains(QStringLiteral("style")) &&
+              !compactAttrs.contains(QStringLiteral("onclick")) &&
+              elementSel.value(QStringLiteral("attributesTruncated")).toBool(),
+          "BrowserContext attributes: priority keys, capped, style/on* stripped");
+    const QString serialized = serializeContext(elementCtx);
+    const QJsonDocument roundTrip = QJsonDocument::fromJson(serialized.toUtf8());
+    check(roundTrip.isObject() && roundTrip.object() == elementCtx && serialized.size() <= 8192,
+          "BrowserContext serialized JSON round-trips and stays bounded");
+}
+
+void testBrowserContextState() {
+    BrowserContext context;
+    int changes = 0;
+    QObject::connect(&context, &BrowserContext::contextChanged, [&changes]() { ++changes; });
+    check(!context.hasContext() && context.contextJson().isEmpty() &&
+              context.selectionKind().isEmpty(),
+          "BrowserContext starts empty");
+
+    context.publishText(QStringLiteral("web:c1"), QStringLiteral("Title"),
+                        QStringLiteral("file:///a.html"), QStringLiteral("  selected text  "));
+    bool ok = context.hasContext() && context.selectionKind() == QStringLiteral("text") &&
+              context.contextJson().contains(QStringLiteral("selected text")) &&
+              !context.contextJson().contains(QStringLiteral("  selected text  "));
+    check(ok && changes == 1, "BrowserContext publishText trims + notifies once");
+    const int firstChanges = changes;
+    context.publishText(QStringLiteral("web:c1"), QStringLiteral("Title"),
+                        QStringLiteral("file:///a.html"), QStringLiteral("selected text"));
+    check(changes == firstChanges, "BrowserContext republishing same text does not notify");
+
+    context.publishText(QStringLiteral("web:c1"), QStringLiteral("Title"),
+                        QStringLiteral("file:///a.html"), QStringLiteral("   "));
+    check(!context.hasContext() && changes == firstChanges + 1,
+          "BrowserContext empty text clears current text context");
+
+    const QJsonObject element{{QStringLiteral("tag"), QStringLiteral("p")},
+                              {QStringLiteral("text"), QStringLiteral("hi")}};
+    context.publishElement(QStringLiteral("web:c1"), QStringLiteral("Title"),
+                           QStringLiteral("file:///a.html"), element);
+    check(context.selectionKind() == QStringLiteral("element") &&
+              context.contextJson().contains(QStringLiteral("\"element\"")),
+          "BrowserContext publishElement sets element context");
+    context.publishText(QStringLiteral("web:c1"), QStringLiteral("Title"),
+                        QStringLiteral("file:///a.html"), QString());
+    check(context.selectionKind() == QStringLiteral("element"),
+          "BrowserContext empty text does not clear an element context");
+
+    context.clearForSheet(QStringLiteral("web:other"));
+    check(context.hasContext(), "BrowserContext clearForSheet ignores other sheet");
+    context.clearForSheet(QStringLiteral("web:c1"));
+    check(!context.hasContext(), "BrowserContext clearForSheet clears matching sheet");
+    context.publishText(QStringLiteral("web:c2"), QStringLiteral("T"), QStringLiteral("u"),
+                        QStringLiteral("x"));
+    context.clearForSheet(QStringLiteral("web:c1"));
+    check(context.hasContext(), "BrowserContext clearForSheet keeps other sheet context");
+    context.clear();
+    check(!context.hasContext(), "BrowserContext clear resets state");
+}
+
+void testBrowserScriptsAndBridge() {
+    BrowserScripts scripts;
+    const QString channel = scripts.webChannelClientSource();
+    check(channel.size() > 1000 && channel.contains(QStringLiteral("QWebChannel")),
+          "BrowserScripts loads qwebchannel.js resource");
+    const QString bridge = scripts.contextBridgeSource();
+    check(bridge.contains(QStringLiteral("selectionchange")) &&
+              bridge.contains(QStringLiteral("__steerElementPicker")) &&
+              bridge.contains(QStringLiteral("browserPage")) &&
+              bridge.contains(QStringLiteral("cancelPicker")),
+          "BrowserScripts context bridge contains selection + picker protocol");
+    check(!scripts.webChannelScriptName().isEmpty() &&
+              scripts.webChannelScriptName() != scripts.contextBridgeScriptName(),
+          "BrowserScripts script names distinct");
+
+    BrowserPageBridge pageBridge;
+    int urlChanges = 0;
+    int pickerFinished = 0;
+    QObject::connect(&pageBridge, &BrowserPageBridge::pageUrlChanged,
+                     [&urlChanges]() { ++urlChanges; });
+    QObject::connect(&pageBridge, &BrowserPageBridge::pickerFinished,
+                     [&pickerFinished]() { ++pickerFinished; });
+    pageBridge.setSheetId(QStringLiteral("web:c1"));
+    pageBridge.setPageTitle(QStringLiteral("Title"));
+    pageBridge.setPageUrl(QStringLiteral("file:///a.html"));
+    pageBridge.setPageUrl(QStringLiteral("file:///a.html"));
+    check(urlChanges == 1 && pageBridge.sheetId() == QStringLiteral("web:c1") &&
+              pageBridge.pageTitle() == QStringLiteral("Title"),
+          "BrowserPageBridge setters guard equality");
+    pageBridge.cancelPicker();
+    pageBridge.report(QStringLiteral("not json"));
+    pageBridge.report(QStringLiteral("{}"));
+    check(pickerFinished == 1, "BrowserPageBridge cancelPicker notifies pickerFinished");
+}
+
+void testBrowserSheetApiExposureLifetime() {
+    auto *exposure = steer::boundary::qt::createQt<SheetExposure>(QStringLiteral("web:test"));
+    BrowserSheetApi api;
+    int statusChanges = 0;
+    QObject::connect(exposure, &SheetExposure::statusChanged,
+                     [&statusChanges]() { ++statusChanges; });
+    api.setExposure(exposure);
+    check(api.exposure() == exposure, "BrowserSheetApi attaches exposure");
+    const int afterAttach = statusChanges;
+    api.setPageTitle(QStringLiteral("Title"));
+    check(statusChanges == afterAttach + 1,
+          "BrowserSheetApi updates exposure status while attached");
+
+    exposure->deleteLater();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    check(api.exposure() == nullptr, "BrowserSheetApi QPointer clears after exposure deletion");
+    const int afterDelete = statusChanges;
+    api.setPageTitle(QStringLiteral("After"));
+    api.setPageUrl(QStringLiteral("http://example.com"));
+    api.setLoading(true);
+    api.shutdown();
+    check(statusChanges == afterDelete, "BrowserSheetApi ignores updates after exposure deletion");
+}
+
 }  // namespace
 
 int main(int argc, char *argv[]) {
@@ -221,6 +434,10 @@ int main(int argc, char *argv[]) {
     Omnibox omni;
     testOmniboxConstants(omni);
     testOmniboxResolve(omni);
+    testBrowserContextBuild();
+    testBrowserContextState();
+    testBrowserScriptsAndBridge();
+    testBrowserSheetApiExposureLifetime();
     std::printf("%s\n", s_failures == 0 ? "ALL PASS" : "FAILURES");
     return s_failures == 0 ? 0 : 1;
 }

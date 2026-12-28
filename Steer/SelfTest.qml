@@ -245,6 +245,23 @@ Item {
         return id
     }
 
+    // ---- 浏览器上下文 Demo（浏览器侧选区/元素 → 有界 JSON；暂不接 agent）----
+
+    // 建一个带浏览器页的容器并向右拆出 browsercontext Demo sheet；返回浏览器 sheetId
+    function setupBrowserContextDemo(sheetId) {
+        ShellStore.createContainerWithPage("", "web", sheetId)
+        const tab = ShellDeriveLogic.locateSheetTab(ShellStore.layout, sheetId)
+        if (tab.found)
+            ShellStore.splitWithNew(String(tab.nid), "right", "browsercontext")
+        return sheetId
+    }
+
+    // 在活动容器当前页签组新建一个终端 sheet（SHEET_API 自检用）
+    function openTerminalSheetForApi(shellPath) {
+        return ShellStore.instantiate("terminal", ShellStore.activeNodeNid,
+            { shell: String(shellPath) })
+    }
+
     // ---- 子代理只读页签用例（src/selftest.cpp 的 SUBSESSION 组）----
 
     // 经宿主侧唯一的开页签路径：ShellStore.openSubsessionSheet（B3 的名册行经

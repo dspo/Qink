@@ -160,6 +160,9 @@ int main(int argc, char *argv[]) {
               QStringLiteral("browser"));
     checkSpec(reg, QStringLiteral("wasm"), QStringLiteral("web"), QStringLiteral("manual"),
               QStringLiteral("immediate"), 0, QString(), QString(), QStringLiteral("browser"));
+    checkSpec(reg, QStringLiteral("browsercontext"), QStringLiteral("qml"), QStringLiteral("never"),
+              QStringLiteral("immediate"), 0, QStringLiteral("浏览器上下文"),
+              QStringLiteral("file-text"), QStringLiteral("browser"));
     checkSpec(reg, QStringLiteral("codespace"), QStringLiteral("web-app"), QStringLiteral("auto"),
               QStringLiteral("immediate"), 0, QStringLiteral("代码空间"), QStringLiteral("file"),
               QStringLiteral("codespace"));
@@ -216,7 +219,7 @@ int main(int argc, char *argv[]) {
             if (spec.value(QStringLiteral("appId")).toString() != appId) crossOk = false;
         }
     }
-    check(crossChecked == 8 && crossOk, QStringLiteral("8 kind 对 qrc JSON 逐字段交叉核对"));
+    check(crossChecked == 9 && crossOk, QStringLiteral("9 kind 对 qrc JSON 逐字段交叉核对"));
 
     // ---- 3. app()/apps()/settingsSections()/metricDecls() ----
     const QVariantList apps = reg.apps();

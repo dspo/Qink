@@ -11,6 +11,8 @@ Item {
 
     required property var canvas
 
+    Component.onCompleted: SheetBroker.registerCanvas(host.canvas)
+
     Repeater {
         model: ShellStore.openSheetsModel
 
@@ -23,7 +25,14 @@ Item {
             readonly property SheetHandle handle: ShellStore.handleFor(frame.sheetId)
             // 终止契约对象（控制通道），注入给 body——docs/sheet-termination-protocol.md
             readonly property SheetLifecycle lifecycle: ShellStore.lifecycleFor(frame.sheetId)
+            // Sheet 自描述能力端点（SheetExposure / SheetBroker）：每 sheet 一个，
+            // body 声明 API/状态并响应调用；未接入的 kind 保持 api 空缺
+            readonly property SheetExposure exposure: SheetBroker.exposureFor(frame.sheetId)
+            readonly property bool sheetShown: proj.shown
             readonly property string hosting: AppRegistry.surfaceSpec(handle.kind).hosting
+
+            objectName: "sheetFrame"
+            Component.onDestruction: SheetBroker.releaseExposure(frame.sheetId)
             readonly property bool heavy: hosting === "web" || hosting === "web-app"
             // 恢复门控（docs/canvas-persistence.md）：装载恢复的 manual 策略 sheet
             // 先落 RestoreGateSheet，liftGate 解除后 Loader 换真 body；qml 承载
@@ -47,7 +56,8 @@ Item {
                 wasm: webC,
                 terminal: terminalC,
                 thinking: thinkingC,
-                quickidea: quickIdeaC
+                quickidea: quickIdeaC,
+                browsercontext: browserContextC
             })
 
             // ---- 换页签滑动 ----
@@ -134,6 +144,7 @@ Item {
                 id: webC
                 WebSheet {
                     handle: frame.handle
+                    exposure: frame.exposure
                     initialUrl: frame.seed.url || ""
                 }
             }
@@ -184,6 +195,16 @@ Item {
                     shown: frame.proj.shown
                     handle: frame.handle
                     lifecycle: frame.lifecycle
+                    exposure: frame.exposure
+                }
+            }
+
+            // 浏览器上下文回显（demo）：浏览器侧选区/元素点选的紧凑 JSON 快照；
+            // 读全局 BrowserContext 单例，不持有浏览器 sheet 的引用。
+            Component {
+                id: browserContextC
+                BrowserContextSheet {
+                    handle: frame.handle
                 }
             }
 
