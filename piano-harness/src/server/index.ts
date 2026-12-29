@@ -17,13 +17,15 @@ import { ChannelLayer } from "./channel";
 import { createEventSink, type EventSink } from "./events";
 import { LoginRegistry } from "./login";
 import { ConversationKeyIndex } from "./meta";
-import type { PianoHarness } from "../harness";
+import type { EconomizerAdmin, PianoHarness } from "../harness";
 import { handleProcessRequest, reportEvent, type ProcessDeps } from "./process";
 
 /** 服务面依赖：打开的 PianoHarness（models/credentials/images 由它带出）+ 可覆盖项。 */
 export interface PianoServerOptions {
   /** 事件汇；缺省内部新建（stdio 适配层与测试都直接拿 server.events）。 */
   readonly events?: EventSink;
+  /** economizer 管理面；缺省取 piano.economizer。 */
+  readonly economizer?: EconomizerAdmin;
   /** selfcheck op 实现；缺省应答错误（测试注入桩，main.ts 注入完整自检）。 */
   readonly selfcheck?: () => Promise<Record<string, unknown>>;
   /** 模型集合；缺省 piano.models。 */
@@ -65,6 +67,7 @@ export function openPianoServer(piano: PianoHarness, options: PianoServerOptions
     userDefaults: piano.userDefaults,
     catalogReport: piano.catalogReport,
     selfcheck: options.selfcheck ?? (async () => ({ ok: false, results: [], error: "selfcheck 未配置" })),
+    economizer: options.economizer ?? piano.economizer,
     push: (event) => events.emit("/process", event),
     log,
   };

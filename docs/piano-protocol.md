@@ -55,6 +55,9 @@
 | `login.logout` | `provider` | — |
 | `usage` | — | `UsageState`（`harness.usage()` 原样） |
 | `selfcheck` | — | 见 spike 报告 |
+| `economizer.status` | `cwd` | repo 级 economizer 状态（`piano.economizer.repo` 快照：microskills facts / toolprune 证据与决策 / loopguard envelope） |
+| `economizer.restoreTool` | `cwd, tool` | `{ restored: boolean }`——恢复被剪工具（追加新决策快照；`restored` 后不再自动剪） |
+| `economizer.forgetFact` | `cwd, factId` | `{ forgotten: boolean }`——忘记一条 micro-skill fact（进 forgotten，后续新会话不再注入） |
 
 `ConversationSummary`：
 
@@ -165,6 +168,7 @@ settings.json；`models.list` 的 `report.settings` 给原值与解析失败原�
 | `agent` | — | `Agent` |
 | `inbox` | `edits: InboxEdit[]` | — |
 | `todo` | — | `{ items: TodoItem[] }`——会话文档 `piano.todo` 的快照（`todo_read`/`todo_write` 工具写的同一份；自定义文档不进 `ConversationView.docs`，宿主读清单走这里；从未写过/分叉空白回空数组） |
+| `economizer` | — | `{ notice: LoopGuardNotice \| null, judge: JudgeVerdict \| null }`——对话级 loop guard 状态（二次卡死提示 / 最近 judge verdict）；repo 级状态与 restore/forget 走 `/process` `economizer.*` |
 | `setTitle` | `title` | `summary: ConversationSummary` |
 
 `attach` 的寻址（会话身份归宿主）：给 `conversationId`（数值，诊断/工具路径）

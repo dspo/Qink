@@ -58,11 +58,17 @@ import { compileImages } from "@earendil-works/pi-images";
 import { applyModelsConfig, FileCredentialStore, loadModelsConfig, type LoadedModelsConfig } from "./credentials";
 import { MemoryCredentialStore } from "./credentials";
 import { createPianoCodingTools } from "./extensions/coding-tools";
+import { createPianoEconomizerExtension } from "./extensions/economizer";
 import { createPianoContextExtension } from "./extensions/context";
 import { createMcpExtension, type McpExtension } from "./extensions/mcp";
 import { createPianoSkillsExtension } from "./extensions/skills";
 import { createSubagentsExtension } from "./extensions/subagents";
 import { createTodoExtension } from "./extensions/todo";
+import { economizerOptionsFromEnv, loadEconomizerConfigFile, resolveEconomizerOptions, type EconomizerOptions, type ResolvedEconomizerOptions } from "./economizer/config";
+import { EconomizerConvDoc, EconomizerRepoDoc, emptyConvState, normalizeRepoState, type RepoEconomizerState } from "./economizer/docs";
+import { forgetFact } from "./economizer/microskills";
+import { repositoryTop } from "./economizer/repo-key";
+import { restoreTool } from "./economizer/toolprune";
 import { configureNatives, loadNatives, nativesStatus, type NativesStatus } from "./natives";
 import { buildCatalogReport, readPiSettings, resolveUserDefaults, type CatalogReport, type UserDefaults } from "./pi-settings";
 import { PianoMetaDoc } from "./server/meta";
@@ -100,6 +106,16 @@ export interface PianoHarnessOptions {
   onReport?: (report: Report) => void;
   /** 全量替换环境构造；缺省按会话 cwd 建 plain NodeExecutionEnv。 */
   env?: (target: EnvTarget, context: Context) => ExecutionEnv | undefined | Promise<ExecutionEnv | undefined>;
+  /** TokenEconomizer 三板斧配置（默认 microskills off / toolprune on / loopguard on）。 */
+  economizer?: EconomizerOptions;
+}
+
+/** economizer 管理面：状态读取与可逆操作（restore/forget）；所有写操作走 durable commit。 */
+export interface EconomizerAdmin {
+  readonly config: ResolvedEconomizerOptions;
+  status(cwd: string, context?: Context): Promise<RepoEconomizerState>;
+  restoreTool(cwd: string, tool: string, context?: Context): Promise<boolean>;
+  forgetFact(cwd: string, factId: string, context?: Context): Promise<boolean>;
 }
 
 /** openPianoHarness 的产物：纯组合对象，durable Harness 原样放在 harness 字段。 */
@@ -124,6 +140,8 @@ export interface PianoHarness {
   readonly catalogReport: CatalogReport;
   /** @oh-my-pi/pi-natives 装载状态（selfcheck / 诊断用；failed 时工具集已回落 durable 自带）。 */
   readonly natives: NativesStatus;
+  /** economizer 管理面（只读状态 / restore tool / forget fact）与生效配置。 */
+  readonly economizer: EconomizerAdmin;
   /** 会话级工具状态（EditStore / 持久 shell / 后台作业表）；natives 不可用时为 undefined。 */
   readonly toolState: PianoToolState | undefined;
   readonly storageKind: "sqlite" | "jsonl";
@@ -204,6 +222,24 @@ async function openPiImages(): Promise<ImageProcessor> {
 export async function openPianoHarness(options: PianoHarnessOptions): Promise<PianoHarness> {
   const agentDir = options.agentDir ?? defaultAgentDir();
   const kind = options.storage ?? "sqlite";
+  // 配置合并顺序：默认值 < <agentDir>/economizer.json < STEER_ECONOMIZER_* 环境变量 < 显式 options
+  const fileConfig = await loadEconomizerConfigFile(agentDir);
+  for (const warning of fileConfig.warnings) console.error(`[economizer] ${warning}`);
+  const explicit = Object.fromEntries(
+    Object.entries(options.economizer ?? {}).filter(([, value]) => value !== undefined),
+  ) as EconomizerOptions;
+  const mergedEconomizer = {
+    ...fileConfig.options,
+    ...economizerOptionsFromEnv(process.env),
+    ...explicit,
+  };
+  const economizerConfig = resolveEconomizerOptions({
+    ...mergedEconomizer,
+    cacheRetention:
+      mergedEconomizer.cacheRetention ??
+      options.settings?.stream?.cacheRetention ??
+      "short",
+  });
   await mkdir(options.stateRoot, { recursive: true });
 
   // 原生能力库最早开始装载（冷 dlopen 1.6–1.9 s）：与存储打开、模型目录、图片
@@ -292,6 +328,9 @@ export async function openPianoHarness(options: PianoHarnessOptions): Promise<Pi
       ...(options.mcp === false ? { disabled: true } : {}),
     });
     registry.install(mcpHandle.extension);
+    if (economizerConfig.microskills !== "off" || economizerConfig.toolprune || economizerConfig.loopguard) {
+      registry.install(createPianoEconomizerExtension(economizerConfig));
+    }
 
     // 环境：plain NodeExecutionEnv；cwd 缺省回落 stateRoot（会话未显式给 cwd 时）
     const env =
@@ -316,6 +355,11 @@ export async function openPianoHarness(options: PianoHarnessOptions): Promise<Pi
         // 给分叉一份空白初值，fork 不继承标题）
         conversationCreated: async (tx, conversation) => {
           await tx.doc(PianoMetaDoc, conversation.id);
+          const conv = await tx.doc(EconomizerConvDoc, conversation.id);
+          const fresh = emptyConvState(options.now?.() ?? Date.now(), conversation.owner !== undefined);
+          conv.createdAt = fresh.createdAt;
+          conv.child = fresh.child;
+          if (conv.loopguard === undefined) conv.loopguard = {};
         },
         ...(options.now !== undefined ? { now: options.now } : {}),
         ...(options.onReport !== undefined ? { onReport: options.onReport } : {}),
@@ -337,6 +381,28 @@ export async function openPianoHarness(options: PianoHarnessOptions): Promise<Pi
       catalogReport,
       natives: nativesStatus(),
       toolState,
+      economizer: {
+        config: economizerConfig,
+        status: async (cwd: string, context?: Context) => {
+          const repoKey = repositoryTop(cwd);
+          const snap = await harness.snapshot(EconomizerRepoDoc, repoKey, context ?? BACKGROUND_CONTEXT);
+          return normalizeRepoState(snap, repoKey);
+        },
+        restoreTool: async (cwd: string, tool: string, context?: Context) => {
+          const repoKey = repositoryTop(cwd);
+          return await harness.commit(async (tx) => {
+            const doc = await tx.doc(EconomizerRepoDoc, repoKey, { repo: repoKey });
+            return restoreTool(doc, tool, options.now?.() ?? Date.now());
+          }, context ?? BACKGROUND_CONTEXT);
+        },
+        forgetFact: async (cwd: string, factId: string, context?: Context) => {
+          const repoKey = repositoryTop(cwd);
+          return await harness.commit(async (tx) => {
+            const doc = await tx.doc(EconomizerRepoDoc, repoKey, { repo: repoKey });
+            return forgetFact(doc, factId);
+          }, context ?? BACKGROUND_CONTEXT);
+        },
+      },
       storageKind: kind,
       storagePath,
       close: async (context: Context) => {

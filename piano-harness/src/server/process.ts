@@ -13,6 +13,7 @@ import { errorMessage, errorName, isRecord } from "./util";
 import { LoginRegistry } from "./login";
 import { CHILD_SESSION_READ_ONLY, conversationSummary, ConversationKeyIndex, readKey, writeKey, writeTitle } from "./meta";
 import type { CatalogReport, UserDefaults } from "../pi-settings";
+import type { EconomizerAdmin } from "../harness";
 
 /** 进程面依赖（openPianoServer 装配，测试可注入替身）。 */
 export interface ProcessDeps {
@@ -28,6 +29,8 @@ export interface ProcessDeps {
   readonly catalogReport: CatalogReport;
   /** selfcheck op 的实现（进程级自检，不依赖已开的 harness）。 */
   readonly selfcheck: () => Promise<Record<string, unknown>>;
+  /** economizer 管理面（状态/restore/forget）；缺省时不暴露 economizer.* op。 */
+  readonly economizer?: EconomizerAdmin;
   /** 进程级事件推送（login.*、report）。 */
   readonly push: (event: object) => void;
   readonly log: (line: string) => void;
@@ -107,12 +110,51 @@ async function dispatchProcessOp(deps: ProcessDeps, request: ProcessRequest): Pr
       return { ...(await deps.harness.usage(BACKGROUND_CONTEXT)) };
     case "selfcheck":
       return { piDurableVersion: PI_DURABLE_VERSION, ...(await deps.selfcheck()) };
+    case "economizer.status":
+      return { ...(await economizerStatus(deps, body)) };
+    case "economizer.restoreTool":
+      return { ...(await economizerRestoreTool(deps, body)) };
+    case "economizer.forgetFact":
+      return { ...(await economizerForgetFact(deps, body)) };
     default: {
       const error = new Error(`未知 op：${request.op}`);
       error.name = UNKNOWN_OP;
       throw error;
     }
   }
+}
+
+// ── economizer 管理面 ────────────────────────────────────────────────────────
+
+function requireEconomizer(deps: ProcessDeps): EconomizerAdmin {
+  if (deps.economizer === undefined) throw new Error("economizer 管理面未配置");
+  return deps.economizer;
+}
+
+function requireString(body: Record<string, unknown>, key: string): string {
+  const value = body[key];
+  if (typeof value !== "string" || value === "") throw new Error(`${key} 必须是非空字符串`);
+  return value;
+}
+
+async function economizerStatus(deps: ProcessDeps, body: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const cwd = requireString(body, "cwd");
+  const state = await requireEconomizer(deps).status(cwd, BACKGROUND_CONTEXT);
+  return { ...state };
+}
+
+async function economizerRestoreTool(deps: ProcessDeps, body: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const cwd = requireString(body, "cwd");
+  const tool = requireString(body, "tool");
+  const restored = await requireEconomizer(deps).restoreTool(cwd, tool, BACKGROUND_CONTEXT);
+  return { restored };
+}
+
+async function economizerForgetFact(deps: ProcessDeps, body: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const cwd = requireString(body, "cwd");
+  const factId = requireString(body, "factId");
+  const forgotten = await requireEconomizer(deps).forgetFact(cwd, factId, BACKGROUND_CONTEXT);
+  return { forgotten };
 }
 
 // ── 会话面 ────────────────────────────────────────────────────────────────────

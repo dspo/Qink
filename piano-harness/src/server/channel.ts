@@ -17,6 +17,7 @@ import { InboxDoc } from "@earendil-works/pi-durable";
 import { imageLimits, type ImageProcessor } from "@earendil-works/pi-durable/tools";
 import { fitImage } from "@earendil-works/pi-durable/images/fit";
 import { CHILD_SESSION_READ_ONLY, conversationSummary, ConversationKeyIndex, readKey, writeKey, writeTitle } from "./meta";
+import { EconomizerConvDoc, emptyConvState, normalizeConvState } from "../economizer/docs";
 import { PianoTodoDoc, todoItemsOf } from "../todo/doc";
 import type { UserDefaults } from "../pi-settings";
 import type { EventSink } from "./events";
@@ -235,6 +236,16 @@ export class ChannelLayer {
         // 宿主读清单走这里；清单为空（从未写过/分叉空白）返回空数组
         const state = await this.deps.harness.snapshot(PianoTodoDoc, conversation.id, CONTEXT);
         return { items: todoItemsOf(state) };
+      }
+      case "economizer": {
+        // 会话级 economizer 状态（loop guard notice / 最近 judge verdict）；repo 级状态与
+        // restore/forget 走 /process 的 economizer.* op。
+        const snap = await this.deps.harness.snapshot(EconomizerConvDoc, conversation.id, CONTEXT);
+        const conv = normalizeConvState(snap, emptyConvState(0, false));
+        return {
+          notice: conv.loopguard.notice ?? null,
+          judge: conv.loopguard.judge ?? null,
+        };
       }
       case "setTitle": {
         const title = typeof body.title === "string" ? body.title : undefined;

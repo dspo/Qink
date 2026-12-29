@@ -86,6 +86,9 @@ async function bootstrap(): Promise<void> {
   const events = createEventSink();
   let piano: PianoHarness | undefined;
   try {
+    // economizer 配置由 openPianoHarness 统一解析：<agentDir>/economizer.json <
+    // STEER_ECONOMIZER_* 环境变量 < 显式 options（默认 microskills=off / toolprune=on /
+    // loopguard=on，对齐 TokenEconomizer plugin 默认）。
     piano = await openPianoHarness({
       stateRoot,
       onReport: (report) => {

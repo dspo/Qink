@@ -224,6 +224,9 @@ models 展平（一行一模型；credential / oauth 是 provider 级字段投�
 | `STEER_PIANO_HARNESS` | piano sidecar 程序路径覆盖键（manifest runtime.envOverride；绝对路径原样用）。未设时按 `<源码根>/piano-harness/dist/piano-harness` 候选（SidecarRuntime devPath，本机源码树不存在即无害）。测试夹具另有 `STEER_PIANO_FIXTURE`（piano_link_test 专用，不进生产 manifest） |
 | `STEER_STATE_ROOT` | 宿主状态根（不设回落 `~/.steer`）。宿主经 `STEER_STATE_DIR` 注入给 sidecar |
 | `STEER_PI_NO_LOGIN_ENV` | 设 1 全局关登录 shell 环境叠加（测试快路径） |
+| `STEER_ECONOMIZER_MICROSKILLS` | TokenEconomizer micro-skills 模式：`off`（缺省）/ `envfacts` / `distiller` / `envfacts+distiller` |
+| `STEER_ECONOMIZER_TOOLPRUNE` | 工具剪裁开关（`on`/`off`，缺省 on）；等价于 `<agentDir>/economizer.json` 的 `toolprune` |
+| `STEER_ECONOMIZER_LOOPGUARD` / `STEER_ECONOMIZER_JUDGE` | loop guard / 其后台 judge 开关（`on`/`off`，缺省 on） |
 
 状态根（协议 §8）：sidecar 的会话库落 `<STEER_STATE_DIR>/piano/sessions.sqlite`
 （`STEER_STATE_DIR` 由宿主按 `stateRoot()` 每次冷启前注入；无注入时
