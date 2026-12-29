@@ -6,6 +6,9 @@
 
 - Qt 6（LGPL v3 开源授权，动态链接使用；禁止引入 GPL v3 传染性模块，如 GPL-only 的 Qt Charts / Qt Data Visualization 等）
 - Qt WebEngine 内嵌 Chromium（LGPL v3 + Chromium 各自许可），分发时需按 LGPL 要求提供许可文本与重链接说明
+- Piano 会话后端（`piano-harness/`）：引擎 [`@earendil-works/pi-durable`](https://github.com/badlogic/pi-mono)（MIT）；
+  原生能力与工具语义来自 [oh-my-pi](https://github.com/can1357/oh-my-pi)（MIT）——`@oh-my-pi/pi-natives` 以 npm 依赖引入，
+  工具层为其语义移植（出处与许可见 `piano-harness/src/tools/README.md`；第三方声明随 addon 分发）
 
 ## 开发环境（macOS）
 

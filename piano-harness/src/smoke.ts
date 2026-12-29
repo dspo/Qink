@@ -10,8 +10,11 @@
  *      S2.3 OAuth 流装载（github-copilot toAuth，无网络）——单文件产物里 pi-ai 的
  *      变量 specifier 动态 import 落到 $bunfs 解析不到，靠 main.ts 静态注册；
  *   S3 开根会话 + watch()，逐修订摘要（entry kinds、pi.live 键）；
+ *   S2.4 pi-natives 原生库装载（版本戳、搜索根）——工具集的引擎在位；
  *   S4 脚本化 faux 应答驱动 write / read / bash / codemode / 终答，
  *      断言落盘文件内容与 submission 终态 done；
+ *   S6 第二轮脚本化应答走替换/新增的工具：edit / grep / glob / ast_grep / wait，
+ *      逐个断言工具结果非错误且内容命中（durable 全链路：参数校验、注册表、结果入库）；
  *   S5 close 后原存储重开，断言条目数量与种类保持；
  *   crash/resume 探针见 CLI（--crash-probe / --resume-probe）。
  *
@@ -19,7 +22,7 @@
  * 使用；sidecar 内一律走 log 回调（stderr），保持 stdout 协议干净。
  */
 
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -46,6 +49,10 @@ const FAUX_MODEL = "faux-1";
 /** write 工具落盘的文件名与内容（S4 断言依据） */
 const FILE_NAME = "piano.txt";
 const FILE_CONTENT = "piano speaks\n";
+/** S6 用：ast_grep 的样本源码（workspace 里先落盘） */
+const SAMPLE_TS = "console.log('piano');\n";
+/** S6 用：grep 样本与编辑后的词 */
+const EDITED_WORD = "whispers";
 /** codemode 脚本返回的标记（工具结果文本里要能找到） */
 const CODEMODE_MARKER = "PIANO-CODEMODE-OK";
 const CODEMODE_SCRIPT = `const f = await tools.read({ path: ${JSON.stringify(FILE_NAME)} });\nreturn ${JSON.stringify(`${CODEMODE_MARKER}-`)} + typeof f;`;
@@ -106,6 +113,13 @@ function scriptedResponses(): ReturnType<typeof fauxProvider> {
     toolCall("bash", { command: "echo hello && pwd" }, "b"),
     toolCall("codemode", { code: CODEMODE_SCRIPT }, "c"),
     fauxAssistantMessage([fauxText("All four tools answered; the file is on disk.")]),
+    // S6（第二轮）：替换/新增的工具各打一枪
+    toolCall("edit", { path: FILE_NAME, old_string: "speaks", new_string: EDITED_WORD }, "e"),
+    toolCall("grep", { pattern: EDITED_WORD }, "g"),
+    toolCall("glob", { pattern: "*.txt" }, "G"),
+    toolCall("ast_grep", { pattern: "console.log($$$ARGS)" }, "a"),
+    toolCall("wait", {}, "W"),
+    fauxAssistantMessage([fauxText("Edited, searched, and confirmed nothing is running.")]),
   ]);
   return faux;
 }
@@ -213,6 +227,21 @@ export async function runSmoke(options: SmokeOptions): Promise<SmokeResult> {
     }
     recorder.step("S2.3", "OAuth 流装载（github-copilot toAuth）", oauthOk, oauthDetail);
 
+    // S2.4：pi-natives 装载（read/edit/bash/grep/glob/ast_* 的引擎；失败时 harness 已回落
+    // durable 自带工具集——这里如实判 FAIL，selfcheck 要暴露的是「能力降级了」）
+    const natives = piano.natives;
+    const nativesOk = natives.state === "ready";
+    recorder.step(
+      "S2.4",
+      "pi-natives 原生库装载",
+      nativesOk,
+      natives.state === "ready"
+        ? `version=${natives.version} dir=${natives.nativesDir} grammarDir=${natives.grammarDir}`
+        : `state=${natives.state}${natives.state === "failed" ? ` error=${natives.error}` : ""}`,
+    );
+    // S6 的样本源码（ast_grep 的对象）
+    await writeFile(join(workspace, "sample.ts"), SAMPLE_TS, "utf8");
+
     // S3：根会话 + watch（先挂上再 submit，修订全覆盖）
     const root = await piano.harness.root(context, {
       agent: { model: { provider: "faux", modelId: FAUX_MODEL }, cwd: workspace },
@@ -270,9 +299,41 @@ export async function runSmoke(options: SmokeOptions): Promise<SmokeResult> {
     const codemodeOk = codemodeText.includes(CODEMODE_MARKER);
     recorder.step("S4.4", "codemode 工具结果含标记", codemodeOk, `len=${codemodeText.length} head=${codemodeText.slice(0, 80)}`);
 
-    // S5：close 后原存储重开，条目应原样还在
+    // S6：第二轮——edit / grep / glob / ast_grep / wait 全链路（faux 脚本续写）
+    const submission2 = await root.submit({ type: "input", content: "编辑、检索、结构化搜索，然后确认没有后台作业。" }, context);
+    const settled2 = await submission2.wait(context);
+    recorder.step("S6.1", "第二轮 submission 终态", settled2.status === "done" && settled2.type === "input", `status=${settled2.status}`);
+    const transcript2 = await root.entries({}, 200, undefined, context);
+    const results = new Map<string, { text: string; isError: boolean }>();
+    for (const entry of [...transcript2.items].reverse()) {
+      if (!ToolResultEntry.is(entry)) continue;
+      const message = entry.model?.[0];
+      if (!message || message.role !== "toolResult") continue;
+      const text = message.content
+        .map((item: { type: string; text?: string }) => (item.type === "text" && typeof item.text === "string" ? item.text : ""))
+        .join("");
+      if (!results.has(message.toolName)) results.set(message.toolName, { text, isError: message.isError });
+    }
+    const probe = (name: string, needle: string): { ok: boolean; detail: string } => {
+      const result = results.get(name);
+      const ok = result !== undefined && !result.isError && result.text.includes(needle);
+      return { ok, detail: result === undefined ? "无结果" : `isError=${String(result.isError)} len=${result.text.length} head=${result.text.slice(0, 80)}` };
+    };
+    const edited = await readFile(join(workspace, FILE_NAME), "utf8");
+    const editProbe = probe("edit", EDITED_WORD);
+    recorder.step("S6.2", "edit 落盘 + 结果非错误", editProbe.ok && edited === FILE_CONTENT.replace("speaks", EDITED_WORD), `${editProbe.detail} file=${JSON.stringify(edited)}`);
+    const grepProbe = probe("grep", `${FILE_NAME}:1:`);
+    recorder.step("S6.3", "grep 命中编辑后的行", grepProbe.ok, grepProbe.detail);
+    const globProbe = probe("glob", FILE_NAME);
+    recorder.step("S6.4", "glob 列出 piano.txt", globProbe.ok, globProbe.detail);
+    const astProbe = probe("ast_grep", "console.log('piano')");
+    recorder.step("S6.5", "ast_grep 结构化命中", astProbe.ok, astProbe.detail);
+    const waitProbe = probe("wait", "No background jobs");
+    recorder.step("S6.6", "wait 无作业即回", waitProbe.ok, waitProbe.detail);
+
+    // S5：close 后原存储重开，条目应原样还在（基线取 S6 之后的 transcript2：两轮都在库里）
     await watch.stop();
-    const before = [...transcript.items].reverse().map((entry) => String(entry.kind));
+    const before = [...transcript2.items].reverse().map((entry) => String(entry.kind));
     await piano.close(context);
     let reopenOk = false;
     let reopenDetail = "";

@@ -25,6 +25,7 @@ import { PROCESS_ROUTE, PROTOCOL_VERSION } from "@steer/protocol";
 import { createSidecarHost } from "@steer/sidecar-sdk";
 import { createEventSink } from "./server/events";
 import { openPianoHarness, type PianoHarness } from "./harness";
+import { nativesStatus } from "./natives";
 import { openPianoServer, reportTo, SERVER_CONTEXT } from "./server";
 import { PI_DURABLE_VERSION } from "./server/process";
 import { runSmokeAll, type SmokeResult } from "./smoke";
@@ -44,13 +45,14 @@ export function pianoStateRoot(env: NodeJS.ProcessEnv = process.env): string {
   return join(homedir(), ".local", "share", "steer", "piano");
 }
 
-/** selfcheck：进程内完整场景（sqlite + jsonl），应答带步骤、时长与 RSS 峰值。 */
+/** selfcheck：进程内完整场景（sqlite + jsonl），应答带步骤、时长、RSS 峰值与 natives 装载状态。 */
 async function selfcheck(): Promise<{
   ok: boolean;
   results: SmokeResult[];
   durationMs: number;
   rssPeakBytes: number;
   rssBytes: number;
+  natives: ReturnType<typeof nativesStatus>;
 }> {
   const started = Date.now();
   let rssPeakBytes = 0;
@@ -65,6 +67,7 @@ async function selfcheck(): Promise<{
       durationMs: Date.now() - started,
       rssPeakBytes,
       rssBytes: process.memoryUsage.rss(),
+      natives: nativesStatus(),
     };
   } finally {
     clearInterval(sampler);

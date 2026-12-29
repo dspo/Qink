@@ -5,9 +5,7 @@
 // 语义检查失败 throw Error（index 负责发 error 事件并退出）；步骤失败由 Runner 抛 StepError。
 // 主动日志一律英文，且专业、严肃、准确：标签如实反映实际构建器，不臆断、不口语化。
 import { $ } from "bun";
-import {
-  existsSync, lstatSync, rmSync, mkdirSync, writeFileSync, readFileSync, readdirSync, statSync,
-} from "node:fs";
+import { existsSync, lstatSync, rmSync, mkdirSync, writeFileSync, readFileSync, readdirSync, statSync, globSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
 import type { Config, } from "./cli";
@@ -190,13 +188,21 @@ export async function pipeline(ctx: Ctx): Promise<{ result: string; bundle: stri
   if (!existsSync(`${root}/piano-harness/dist/piano-harness`)) {
     throw new Error("piano-harness/dist/piano-harness missing or not executable");
   }
+  // pi-natives 原生 addon 旁件（copy-natives 落 dist/natives/<version>/）：缺了 native
+  // 工具（read/edit/bash/grep/glob/ast_*）全部不可用，与 harness 本体同为必需件
+  const nativesDir = `${root}/piano-harness/dist/natives`;
+  const nativesVersions = existsSync(nativesDir) ? readdirSync(nativesDir) : [];
+  const nativesAddons = globSync(`${nativesDir}/*/pi_natives.*.node`);
+  if (nativesVersions.length === 0 || nativesAddons.length === 0) {
+    throw new Error(`${nativesDir.slice(root.length + 1)} missing or without a pi_natives.*.node addon; copy-natives did not run`);
+  }
   // photon wasm 与 harness 本体一样是 app 的一部分：缺了拒绝出包
   for (const w of WASMS) {
     if (!existsSync(`${root}/pi-harness/dist/${w}`)) throw new Error(`pi-harness/dist/${w} missing; copy-wasm could not locate it (verify bun install completed)`);
   }
   // 随包技能与 harness 同源：缺了它扩展会宣传一个不存在的技能
   if (!existsSync(`${root}/pi-harness/dist/skills/todos/SKILL.md`)) throw new Error("pi-harness/dist/skills missing; copy-skills did not run");
-  r.emit({ t: "detail", text: "sidecar ready: pi-harness/dist/{zu,skills,wasm}" });
+  r.emit({ t: "detail", text: `sidecar ready: pi-harness/dist/{zu,skills,wasm}, piano-harness/dist/{piano-harness,natives/${nativesVersions.join(",")}}` });
 
   // ---- [3/6] Stage（Qt + bun + 版本事实 → 沙箱可读的 staging）------------
   r.emit({ t: "phase", index: 3, total: PHASES, title: "Stage" });
@@ -274,6 +280,7 @@ export async function pipeline(ctx: Ctx): Promise<{ result: string; bundle: stri
   // sidecar 与桌面集成核验
   for (const rel of [
     "Helpers/zu", `Helpers/${WASMS[0]}`, "Helpers/skills/todos/SKILL.md",
+    "Helpers/piano-harness", ...nativesAddons.map((addon) => `Helpers/natives/${addon.slice(nativesDir.length + 1)}`),
     "share/applications/app.steer.desktop",
     "share/icons/hicolor/128x128/apps/app.steer.desktop.png",
     "share/icons/hicolor/256x256/apps/app.steer.desktop.png",

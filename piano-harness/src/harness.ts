@@ -10,8 +10,11 @@
  *     settings.json 的用户默认（defaultProvider/defaultModel/defaultThinkingLevel，
  *     pi CLI 约定）解析成 userDefaults + catalogReport（契约 §4 report），
  *     会话创建未显式给 model 时应用（src/pi-settings.ts）。
- *   - 工具与扩展：coding-tools（read/write/edit/bash + powershell）、
- *     codemode（QuickJS 沙箱，嵌入 wasm + worker entrypoint，与 spike 一致）、
+ *   - 工具与扩展：coding-tools——oh-my-pi 工具语义在 @oh-my-pi/pi-natives 引擎上的
+ *     移植（src/tools/）：read / write / edit / bash（持久会话）替换 durable 自带同名
+ *     工具，新增 wait / grep / glob / ast_grep / ast_edit；原生库装载失败则**回落**
+ *     durable 自带工具集（名字不变、能力降级、natives 字段如实报告）。
+ *     其余：codemode（QuickJS 沙箱，嵌入 wasm + worker entrypoint，与 spike 一致）、
  *     fit-images、piano-context（cwd/platform/date/agents_md）、piano-skills、
  *     piano-todo、subagents、tool_search、mcp（pi 约定 mcp.json，按会话 cwd 惰性连接）。
  *   - 环境：每个会话 plain NodeExecutionEnv({ cwd })（cwd 缺省回落 stateRoot）。
@@ -54,13 +57,16 @@ import { createToolSearchExtension } from "@earendil-works/pi-durable/tool-searc
 import { compileImages } from "@earendil-works/pi-images";
 import { applyModelsConfig, FileCredentialStore, loadModelsConfig, type LoadedModelsConfig } from "./credentials";
 import { MemoryCredentialStore } from "./credentials";
+import { createPianoCodingTools } from "./extensions/coding-tools";
 import { createPianoContextExtension } from "./extensions/context";
 import { createMcpExtension, type McpExtension } from "./extensions/mcp";
 import { createPianoSkillsExtension } from "./extensions/skills";
 import { createSubagentsExtension } from "./extensions/subagents";
 import { createTodoExtension } from "./extensions/todo";
+import { configureNatives, loadNatives, nativesStatus, type NativesStatus } from "./natives";
 import { buildCatalogReport, readPiSettings, resolveUserDefaults, type CatalogReport, type UserDefaults } from "./pi-settings";
 import { PianoMetaDoc } from "./server/meta";
+import { PianoToolState } from "./tools/state";
 import { locateWasm } from "./wasm";
 
 export type { CodemodeSandboxBase };
@@ -116,6 +122,10 @@ export interface PianoHarness {
   readonly userDefaults: UserDefaults;
   /** 目录实况诊断（契约 §4 models.list 的 report 字段）。 */
   readonly catalogReport: CatalogReport;
+  /** @oh-my-pi/pi-natives 装载状态（selfcheck / 诊断用；failed 时工具集已回落 durable 自带）。 */
+  readonly natives: NativesStatus;
+  /** 会话级工具状态（EditStore / 持久 shell / 后台作业表）；natives 不可用时为 undefined。 */
+  readonly toolState: PianoToolState | undefined;
   readonly storageKind: "sqlite" | "jsonl";
   readonly storagePath: string;
   /** 关闭 harness 并收尾 codemode 沙箱。 */
@@ -196,6 +206,12 @@ export async function openPianoHarness(options: PianoHarnessOptions): Promise<Pi
   const kind = options.storage ?? "sqlite";
   await mkdir(options.stateRoot, { recursive: true });
 
+  // 原生能力库最早开始装载（冷 dlopen 1.6–1.9 s）：与存储打开、模型目录、图片
+  // 处理器 wasm 编译、codemode 沙箱探针并行，到注册工具集时才等它。按需语法的下载
+  // 目录放状态根（包内 natives/ 只读）
+  configureNatives({ grammarDir: join(options.stateRoot, "natives", "grammars") });
+  const nativesLoading = loadNatives();
+
   // 存储：sqlite 单文件 / jsonl 目录（调试旁路）
   const storagePath = kind === "sqlite" ? join(options.stateRoot, "sessions.sqlite") : options.stateRoot;
   const storage =
@@ -206,6 +222,7 @@ export async function openPianoHarness(options: PianoHarnessOptions): Promise<Pi
   // 失败不留 sqlite 句柄与 worker
   let sandbox: CodemodeSandboxBase | undefined;
   let mcpHandle: McpExtension | undefined;
+  let toolState: PianoToolState | undefined;
   try {
     // 模型：注入优先，否则从 agentDir 构建（坏 models.json 报告不抛）
     const built =
@@ -240,11 +257,20 @@ export async function openPianoHarness(options: PianoHarnessOptions): Promise<Pi
     const mode = opened.mode;
 
     const registry = createRegistry();
-    // coding-tools（read/write/edit/bash）；powershell 仅 Windows 注册——
-    // durable 的 powershell 走 pwsh/Windows PowerShell，非 Windows 平台注册只是模型噪音
-    const tools = [...(createCodingTools({ images }).tools ?? [])];
-    if (process.platform === "win32") tools.push(createPowerShellTool());
-    registry.install(defineExtension({ name: "coding-tools", tools }));
+    // coding-tools：原生库可用 → Piano 工具集（替换 read/write/edit/bash + 新增
+    // wait/grep/glob/ast_*）；不可用 → 回落 durable 自带（read/write/edit/bash；
+    // powershell 仅 Windows 注册——durable 的 powershell 走 pwsh/Windows PowerShell，
+    // 非 Windows 平台注册只是模型噪音）。两边扩展名与工具名一致，codemode/宿主零改动
+    const natives = await nativesLoading;
+    if (natives === undefined) {
+      const fallback = [...(createCodingTools({ images }).tools ?? [])];
+      if (process.platform === "win32") fallback.push(createPowerShellTool());
+      registry.install(defineExtension({ name: "coding-tools", tools: fallback }));
+    } else {
+      const state = new PianoToolState(natives);
+      toolState = state;
+      registry.install(createPianoCodingTools({ toolState: state, images, natives }));
+    }
     registry.install(createCodemodeExtension({ sandbox }));
     registry.install(createFitImagesExtension(images));
     registry.install(createPianoContextExtension());
@@ -309,15 +335,19 @@ export async function openPianoHarness(options: PianoHarnessOptions): Promise<Pi
       modelsReport,
       userDefaults,
       catalogReport,
+      natives: nativesStatus(),
+      toolState,
       storageKind: kind,
       storagePath,
       close: async (context: Context) => {
         await harness.close(context);
+        await toolState?.close().catch(() => undefined);
         await codemode.close().catch(() => undefined);
         await mcpHandle?.close().catch(() => undefined);
       },
     };
   } catch (error) {
+    await toolState?.close().catch(() => undefined);
     await mcpHandle?.close().catch(() => undefined);
     await sandbox?.close().catch(() => undefined);
     await storage.close(BACKGROUND_CONTEXT).catch(() => undefined);

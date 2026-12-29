@@ -103,9 +103,10 @@ Rectangle {
         if (name === "subagent") return "bot"
         if (name === "bash" || name === "execute") return "terminal"
         if (name === "read") return "file-text"
-        if (name === "edit") return "file-diff"
+        if (name === "edit" || name === "ast_edit") return "file-diff"
         if (name === "write") return "file-pen"
-        if (name === "search" || name === "grep" || name === "glob") return "search"
+        if (name === "search" || name === "grep" || name === "glob" || name === "ast_grep") return "search"
+        if (name === "wait") return "pulse"
         return "wrench"
     }
 

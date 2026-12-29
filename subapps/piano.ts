@@ -42,7 +42,11 @@ export default {
     singleton: true,
     // framing 缺省 newline（换行分帧，协议 §2），不另声明；
     // wasm 资产经 bun `import with { type: "file" }` 嵌进编译产物（piano-harness
-    // src/wasm.ts 定位序），二进制自包含——无 bundle 旁件声明
+    // src/wasm.ts 定位序）。唯一的旁件是 @oh-my-pi/pi-natives 的原生 addon：
+    // 其 loader 用 process.dlopen 按磁盘路径加载（不走 bun 的 .node 内嵌），
+    // copy-natives 落 dist/natives/<version>/，运行时 PI_NATIVES_DIR 钉在
+    // dirname(execPath)/natives（src/natives.ts），整目录随包进 Helpers/
+    bundle: { dirs: ["natives"] },
   },
   capabilities: [],
 } satisfies SubAppManifest;

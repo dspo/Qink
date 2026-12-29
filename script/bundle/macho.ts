@@ -326,8 +326,8 @@ export function verifySidecarArtifacts(root: string, decls: readonly SidecarDecl
  * `${root}/${distDir}/${binary}` → `Helpers/<binary>`；旁件 files 同名落 Helpers（子目录先建），
  * 旁件 dirs 整目录 ditto（保留可执行位/符号链接等元数据）→ `Helpers/<dir>`，sidecar 运行时
  * 按 dirname(execPath)/<dir> 找（pi-harness registry.skillsBase 同款布局）。devOnly 的不进包。
- * 返回已放置的二进制名（调用方拼成 Helpers 内绝对路径进 MachoPaths.sidecars，审计枚举与
- * 签名逐个处理）。
+ * 返回已放置的二进制名，以及旁件目录内的 Mach-O（`*.node`，相对 Helpers 的路径）——
+ * 调用方拼成 Helpers 内绝对路径进 MachoPaths.sidecars，审计枚举与签名逐个处理。
  * manifestText 可注入供单测；缺省走 gen 脚本临时生成（loadManifestText：不读 build 产物，
  * 与 check-surface-dispatch 同理，评审 th_W5G58D）。
  */
@@ -350,6 +350,12 @@ export async function placeSidecar(
     }
     for (const dir of decl.bundleDirs) {
       await $`ditto ${`${dist}/${dir}`} ${`${helpers}/${dir}`}`.quiet();
+      // 旁件目录里的 Mach-O（如 pi-natives 的 *.node addon）是可加载的原生代码：
+      // 一并报出，让它进 MachoPaths.sidecars 的自包含审计与签名枚举——否则
+      // --deep 不重签它，整包换签名身份时它仍是上游厂商的签名
+      for (const found of await findLines(["find", `${helpers}/${dir}`, "-name", "*.node"])) {
+        placed.push(found.slice(helpers.length + 1));
+      }
     }
     out(`placed sidecar ${decl.binary} (app ${decl.appId}): ${decl.bundleFiles.length} bundle file(s), ${decl.bundleDirs.length} bundle dir(s)`);
   }
