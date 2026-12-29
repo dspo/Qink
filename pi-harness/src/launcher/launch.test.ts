@@ -411,6 +411,7 @@ describe("runLaunch 编排", () => {
       interactive: true,
       readConfig: () => cfgSingle,
       credential: { resolveCredential: () => ({ ok: true, value: apiKey }) },
+      which: () => "/usr/bin/fake",
       picker: {
         step: async (title, items) => {
           titles.push(title);
@@ -453,6 +454,7 @@ describe("runLaunch 编排", () => {
         resolveCredential: (p) =>
           p.id === "unauth" ? { ok: true, value: { kind: "not-logged-in" } } : { ok: true, value: apiKey },
       },
+      which: () => "/usr/bin/fake",
       picker: {
         step: async (title, items) => {
           titles.push(title);
@@ -481,6 +483,7 @@ describe("runLaunch 编排", () => {
       readConfig: () =>
         config([provider("anthropic", ["m1", "m2"])], { defaultProvider: "anthropic", defaultModel: "m1" }),
       credential: { resolveCredential: () => ({ ok: true, value: apiKey }) },
+      which: () => "/usr/bin/fake",
       picker: {
         step: async (title, items, options) => {
           titles.push(title);
@@ -504,6 +507,7 @@ describe("runLaunch 编排", () => {
       interactive: true,
       readConfig: () => config([provider("anthropic", ["m1", "m2"])]),
       credential: { resolveCredential: () => ({ ok: true, value: apiKey }) },
+      which: () => "/usr/bin/fake",
       picker: {
         step: async (title) => {
           titles.push(title);
@@ -523,6 +527,7 @@ describe("runLaunch 编排", () => {
       interactive: true,
       readConfig: () => config([provider("anthropic", ["m1", "m2"])]),
       credential: { resolveCredential: () => ({ ok: true, value: apiKey }) },
+      which: () => "/usr/bin/fake",
       picker: {
         step: async (title, items) => {
           titles.push(title);
@@ -591,6 +596,7 @@ describe("runLaunch 编排", () => {
       interactive: true,
       readConfig: () => config([provider("anthropic", ["a1"]), openaiProvider]),
       credential: { resolveCredential: () => ({ ok: true, value: apiKey }) },
+      which: () => "/usr/bin/fake",
       picker: {
         step: async (title, items) => {
           record.titles.push(title);
@@ -685,6 +691,7 @@ describe("runLaunch 编排", () => {
     return {
       interactive: true,
       credential: { resolveCredential: () => ({ ok: true, value: apiKey }) },
+      which: () => "/usr/bin/fake",
       picker: {
         step: async (title: string, items: PickerItem[], options?: PickerStepOptions) => {
           record.titles.push(title);
@@ -798,6 +805,7 @@ describe("runLaunch 编排", () => {
     const code = await runLaunch([], {
       interactive: true,
       credential: { resolveCredential: () => ({ ok: true, value: apiKey }) },
+      which: () => "/usr/bin/fake",
       picker: {
         step: async (title, items, options) => {
           record.titles.push(title);
@@ -830,6 +838,7 @@ describe("runLaunch 编排", () => {
     const code = await runLaunch([], {
       interactive: true,
       credential: { resolveCredential: () => ({ ok: true, value: apiKey }) },
+      which: () => "/usr/bin/fake",
       picker: {
         step: async (title, items) => {
           titles.push(title);
@@ -858,6 +867,7 @@ describe("runLaunch 编排", () => {
       interactive: true,
       readConfig: () => config([provider("anthropic", ["m1", "m2"])]),
       credential: { resolveCredential: () => ({ ok: true, value: apiKey }) },
+      which: () => "/usr/bin/fake",
       resolvePlan: () => ({ ok: true, value: { program: "claude", args: [], env: {}, envRemove: [], summary: "s" } }),
       spawnDirect: async () => 7,
     };
@@ -910,6 +920,7 @@ describe("runLaunch 编排", () => {
       interactive: true,
       readConfig: () => config([provider("anthropic", ["m1", "m2"])]),
       credential: { resolveCredential: () => ({ ok: true, value: apiKey }) },
+      which: () => "/usr/bin/fake",
       resolvePlan: () => ({ ok: true, value: { program: "claude", args: [], env: {}, envRemove: [], summary: "s" } }),
       spawnDirect: async () => 0,
     };
