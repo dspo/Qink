@@ -3,6 +3,7 @@
 // 过滤与 suggest 同源模糊内核（子序列命中 / 前缀优先 / 组按组内最高分降序 / 组内降序 /
 // 空 filter 原序）、四字段并集与 nullish 回退。纯控制台。
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QStringList>
 #include <QVariantList>
 #include <QVariantMap>
@@ -229,6 +230,36 @@ int main(int argc, char *argv[]) {
         QString());
     check(emptyName.value(0).toMap().value(QStringLiteral("label")).toString().isEmpty(),
           "explicit empty providerName is preserved (not fallback)");
+
+    // ---- goUsageLines：OpenCode Go 用量面文案（四期）----
+    {
+        // 未拉取（空 map）：提示打开气泡拉取
+        check(logic.goUsageLines({}).size() == 1, "goUsage: empty -> single hint line");
+        // 不可用：按 reason 出一行
+        const QVariantMap noCred{{QStringLiteral("available"), false},
+                                 {QStringLiteral("reason"), QStringLiteral("no-credential")}};
+        check(logic.goUsageLines(noCred).size() == 1 &&
+                  logic.goUsageLines(noCred).first().contains(QStringLiteral("凭据")),
+              "goUsage: no-credential reason line");
+        const QVariantMap noGo{{QStringLiteral("available"), false},
+                               {QStringLiteral("reason"), QStringLiteral("no-go")}};
+        check(logic.goUsageLines(noGo).first().contains(QStringLiteral("Go")),
+              "goUsage: no-go reason line");
+        // 可用：三窗各一行，含「% 已用」；resetsAt 过去 → 「即将」
+        const QVariantMap win{{QStringLiteral("percent"), 42},
+                              {QStringLiteral("limited"), false},
+                              {QStringLiteral("resetsAt"),
+                               QDateTime::currentDateTime().addSecs(90).toString(Qt::ISODate)}};
+        const QVariantMap usage{{QStringLiteral("available"), true},
+                                {QStringLiteral("rolling"), win},
+                                {QStringLiteral("weekly"), win},
+                                {QStringLiteral("monthly"), win}};
+        const QStringList lines = logic.goUsageLines(usage);
+        check(lines.size() == 3, "goUsage: three windows -> three lines");
+        check(lines.first().contains(QStringLiteral("42%")) &&
+                  lines.first().contains(QStringLiteral("1 分钟后")),
+              "goUsage: percent + relative reset");
+    }
 
     std::printf("%s\n", s_failures == 0 ? "ALL PASS" : "FAILURES");
     return s_failures == 0 ? 0 : 1;

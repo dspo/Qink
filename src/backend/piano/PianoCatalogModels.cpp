@@ -165,6 +165,11 @@ void PianoModelModel::resetFromProviders(const QVariantList &providers) {
                                            .toString();
         for (const QVariant &modelValue : provider.value(QStringLiteral("models")).toList()) {
             const QVariantMap model = modelValue.toMap();
+            // type 过滤（四期，models.list 线上带 type）：目录模型只进 chat 条目，
+            // classifier 等自建条目留在 report（报告 warnings）不进 picker；键缺失
+            // 视作 chat（旧录制/mock 不带 type）。
+            const QVariant type = model.value(QStringLiteral("type"));
+            if (type.isValid() && type.toString() != QLatin1String("chat")) continue;
             Row row;
             row.provider = providerId;
             row.providerName = providerName;

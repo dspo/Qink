@@ -12,16 +12,22 @@ import Steer
 //         的条目，不自动发送）+ 清空
 //   行：抓柄（拖拽同泳道重排）→ 队首圆点（index===0 高亮）→ 单行正文（elide +
 //       ToolTip；点击=编辑移回 composer）→ 图片角标 → 行尾四钮
-//       （引导开关 / 编辑 / 立即发送 / 移除）
-//   泳道分隔线：steer / followUp 两泳道都非空时在 2px 行距内画 1px 线（不占行步长）
+//       （引导开关 / 编辑 / 立即发送 / 移除；write 行仅「移除」，正文不可点击编辑）
+//   泳道分隔线：泳道交界处在 2px 行距内画 1px 线（不占行步长）
 //   入列闪光：面板级 fresh id 差分 + 600ms 行底色淡出（Theme.reduceMotion 时不做）
 //
 // 泳道映射（durable 原词 → 面板泳道）：mode "steer" → steering；"followUp" →
-// follow_up；"write"（文件写入提交）Phase 1 不入面板（协议 InboxEdit 无 write 编辑，
-// 录制素材亦无此行——后续如需再开独立泳道）。面板不持业务状态（拖拽视觉态除外：
+// follow_up；"write" → write（A4 起入面板：上下文写入——排队的 pi.reset / 压缩摘要
+// 等 entry 写入，非文件写入）。协议 InboxEdit 无 write 编辑动词（setMode 跳过
+// write，send-now 只重放文本），故 write 行只留「移除」（cancel 对任意提交 id
+// 可用）且不可拖拽重排；行文 = 摘要（reset 的 handoff 文本）否则 kind 标签。
+// write 行 kind/summary 读模型角色 entryKind/summary，旧模型（无角色）回落
+// Q_INVOKABLE entryKindOf/summaryOf，两者皆无则行文回落「写入」标签（面板照常渲染）。
+// 面板不持业务状态（拖拽视觉态除外：
 // 松手保留至模型回流、400ms 超时兜底；不乐观本地重排）。拖拽落点/重排/分隔线/
-// 闪光差分逻辑在 C++ QueueReorderLogic（QML 卫生门禁）；行投影（Instantiator 类型化
-// 行对象 → 行 map）是 QAbstractListModel 在 QML 无声明式行读取的唯一边界。
+// 闪光差分逻辑在 C++ QueueReorderLogic（QML 卫生门禁；泳道尾一律锚到首个更高秩
+// 泳道行之前——move 协议的空 beforeId 是追加队尾）；行投影（Instantiator 类型化行
+// 对象 → 行 map）是 QAbstractListModel 在 QML 无声明式行读取的唯一边界。
 Item {
     id: root
 
@@ -49,6 +55,15 @@ Item {
             required property string mode
             required property string text
             required property bool hasImages
+            // write 行 kind/summary 角色：required 直接声明会在旧模型（无此角色）
+            // 上建败 delegate，经 model 对象动态读——角色缺席时取值为空串
+            required property QtObject model
+            // qmllint disable missing-property
+            readonly property string entryKind: "entryKind" in model
+                ? String(model.entryKind) : ""
+            readonly property string summary: "summary" in model
+                ? String(model.summary) : ""
+            // qmllint enable missing-property
         }
     }
 
@@ -70,15 +85,31 @@ Item {
         const out = []
         for (let i = 0; i < rowCache.count; i++) {
             const r = rowCache.objectAt(i)
-            if (r.mode !== "write")
-                out.push(root.rowMap(r))
+            out.push(root.rowMap(r))
         }
         return out
     }
 
     function rowMap(r) {
+        const write = r.mode === "write"
         return { id: r.submissionId, mode: r.mode, text: r.text, hasImages: r.hasImages,
-            lane: r.mode === "steer" ? "steering" : "follow_up" }
+            entryKind: write ? root._entryKindOf(r) : "",
+            summary: write ? root._summaryOf(r) : "",
+            lane: write ? "write" : r.mode === "steer" ? "steering" : "follow_up" }
+    }
+
+    // write 行 kind/summary 取值：模型角色优先，缺席（旧模型）回落 Q_INVOKABLE，
+    // 两者皆无 → 空串（行文回落「写入」标签）
+    function _entryKindOf(r) {
+        if (r.entryKind !== "") return String(r.entryKind)
+        if (root.inbox === null || typeof root.inbox.entryKindOf !== "function") return ""
+        return String(root.inbox.entryKindOf(r.submissionId) || "")
+    }
+
+    function _summaryOf(r) {
+        if (r.summary !== "") return String(r.summary)
+        if (root.inbox === null || typeof root.inbox.summaryOf !== "function") return ""
+        return String(root.inbox.summaryOf(r.submissionId) || "")
     }
     // qmllint enable missing-property
 
@@ -105,6 +136,8 @@ Item {
     readonly property real rowsHeight: root.items.length > 0
         ? root.items.length * root.rowHeight + (root.items.length - 1) * root.rowSpacing : 0
     readonly property int laneBoundary: QueueReorderLogic.laneBoundaryIndex(root.items)
+    // write 泳道首行平面 index（无 write 行 = -1）：write 分隔线与重排钳制用
+    readonly property int writeLaneStart: QueueReorderLogic.laneStartIndex(root.items, "write")
 
     signal editRequested(string id)
     signal removeRequested(string id)
@@ -159,8 +192,8 @@ Item {
     function updateDrag(sceneY) {
         const y = rowsColumn.mapFromItem(null, 0, sceneY).y
         const r = QueueReorderLogic.resolveDrop(root.items, root.dragId, y, root.rowStride)
-        root.indicatorIndex = Number(r.indicatorIndex)
         root.dropBeforeId = String(r.beforeId)
+        root.indicatorIndex = Number(r.indicatorIndex)
         root.dropChanged = Boolean(r.changed)
     }
 
@@ -193,6 +226,15 @@ Item {
 
     function _modeLabel(mode) {
         return mode === "steer" ? qsTr("引导") : qsTr("排队")
+    }
+
+    // write 行 kind 标签：已知 kind 走映射（qsTr 收字面量），未知 kind 原样展示，
+    // kind 缺席（旧模型/裸 write 项）回落泳道标签「写入」
+    function _kindLabel(kind) {
+        if (kind === "pi.reset") return qsTr("重置上下文")
+        if (kind === "pi.compaction") return qsTr("压缩摘要")
+        if (kind !== "") return kind
+        return qsTr("写入")
     }
 
     Timer {
@@ -329,6 +371,13 @@ Item {
                     readonly property string rowText: String(modelData.text || "")
                     readonly property string rowMode: String(modelData.mode || "followUp")
                     readonly property bool rowHasImages: modelData.hasImages === true
+                    readonly property bool rowWrite: row.rowMode === "write"
+                    readonly property string rowKind: String(modelData.entryKind || "")
+                    readonly property string rowSummary: String(modelData.summary || "")
+                    // write 行文案 = 摘要（reset 的 handoff 文本）否则 kind 标签
+                    readonly property string rowDisplayText: row.rowWrite
+                        ? (row.rowSummary !== "" ? row.rowSummary : root._kindLabel(row.rowKind))
+                        : row.rowText
                     readonly property bool flashing: QueueReorderLogic.isFlashing(
                         root.flashIdsJson, row.rowId)
                     readonly property bool activeDrag: root.dragging && root.dragId === row.rowId
@@ -364,13 +413,15 @@ Item {
                         anchors.fill: parent
                         spacing: Theme.space2
 
-                        // 抓柄：拖拽重排（同泳道；DragHandler 阈值显式，单击不进入拖拽视觉）
+                        // 抓柄：拖拽重排（同泳道；DragHandler 阈值显式，单击不进入拖拽视觉）；
+                        // write 行不可重排（协议无 write 编辑动词）
                         Item {
                             id: grip
                             objectName: "queueGrip_" + row.index
                             Layout.preferredWidth: 18
                             Layout.fillHeight: true
-                            enabled: root.items.length > 1 && root.dragPhase !== "commit"
+                            enabled: !row.rowWrite && root.items.length > 1
+                                && root.dragPhase !== "commit"
                             activeFocusOnTab: enabled
                             opacity: enabled ? 1 : 0.4
                             Accessible.role: Accessible.Button
@@ -422,13 +473,17 @@ Item {
                         }
 
                         // 正文：单行省略；hover ToolTip 全文；点击/铅笔=编辑移回 composer
+                        //（write 行正文只读：协议无 write 编辑动词）
                         Item {
                             Layout.fillWidth: true
                             Layout.fillHeight: true
                             opacity: rowTextMouse.pressed ? 0.7 : 1
-                            Accessible.role: Accessible.Button
-                            Accessible.name: qsTr("编辑暂存消息：%1").arg(row.rowText)
-                            Accessible.onPressAction: root.editRequested(row.rowId)
+                            Accessible.role: row.rowWrite
+                                ? Accessible.StaticText : Accessible.Button
+                            Accessible.name: row.rowWrite
+                                ? row.rowDisplayText
+                                : qsTr("编辑暂存消息：%1").arg(row.rowText)
+                            Accessible.onPressAction: if (!row.rowWrite) root.editRequested(row.rowId)
 
                             // 多行暂存消息的单行预览（换行折成空格、ElideRight 截尾，
                             // 全文在 ToolTip）：NoWrap 不压显式换行，原样绑定会把
@@ -438,7 +493,7 @@ Item {
                                 objectName: "queueRowText_" + row.index
                                 anchors.verticalCenter: parent.verticalCenter
                                 width: parent.width
-                                text: row.rowText.replace(/[\r\n]+/g, " ")
+                                text: row.rowDisplayText.replace(/[\r\n]+/g, " ")
                                 color: Theme.foreground
                                 font.family: PianoTokens.sans
                                 font.pixelSize: Theme.uiSm
@@ -447,13 +502,14 @@ Item {
                                 maximumLineCount: 1
                             }
                             HoverHandler { id: textHover }
-                            ToolTip.visible: textHover.hovered && row.rowText !== ""
+                            ToolTip.visible: textHover.hovered && row.rowDisplayText !== ""
                             ToolTip.delay: 400
-                            ToolTip.text: row.rowText
+                            ToolTip.text: row.rowDisplayText
                             MouseArea {
                                 id: rowTextMouse
                                 anchors.fill: parent
                                 hoverEnabled: true
+                                enabled: !row.rowWrite
                                 cursorShape: Qt.PointingHandCursor
                                 onClicked: root.editRequested(row.rowId)
                             }
@@ -472,15 +528,17 @@ Item {
                             textFormat: Text.PlainText
                         }
 
-                        // 行尾四钮（恒可见）：引导开关 / 编辑 / 立即发送 / 移除
+                        // 行尾四钮（write 行仅移除）：引导开关 / 编辑 / 立即发送 / 移除
                         Row {
                             Layout.alignment: Qt.AlignVCenter
                             spacing: Theme.space1
 
-                            // 引导开关（steer↔followUp 两档直达；当前为引导时琥珀高亮）
+                            // 引导开关（steer↔followUp 两档直达；当前为引导时琥珀高亮；
+                            // write 行无 steer/followUp 语义——setMode 跳过 write）
                             Item {
                                 id: steerToggle
                                 objectName: "queueSteerToggle_" + row.index
+                                visible: !row.rowWrite
                                 width: 22
                                 height: 22
                                 readonly property bool active: row.rowMode === "steer"
@@ -522,10 +580,11 @@ Item {
                                 }
                             }
 
-                            // 编辑（移回 composer）
+                            // 编辑（移回 composer；write 行不可编辑）
                             Item {
                                 id: editBtn
                                 objectName: "queueEditBtn"
+                                visible: !row.rowWrite
                                 width: 22
                                 height: 22
                                 opacity: editMouse.pressed ? 0.6 : 1
@@ -559,10 +618,12 @@ Item {
                                 }
                             }
 
-                            // 立即发送（Zap/bolt）：运行中打断接管，空闲直发新 turn
+                            // 立即发送（Zap/bolt）：运行中打断接管，空闲直发新 turn；
+                            // write 行不重放文本
                             Item {
                                 id: sendNowBtn
                                 objectName: "queueSendNowBtn_" + row.index
+                                visible: !row.rowWrite
                                 width: 22
                                 height: 22
                                 opacity: sendNowMouse.pressed ? 0.6 : 1
@@ -640,7 +701,7 @@ Item {
             }
         }
 
-        // 泳道分隔线：两泳道都非空时落在 2px 行距内（1px；不占步长）
+        // 泳道分隔线：泳道交界处落在 2px 行距内（1px；不占步长）
         Rectangle {
             objectName: "queueLaneSeparator"
             visible: root.laneBoundary > 0 && root.laneBoundary < root.items.length
@@ -648,6 +709,17 @@ Item {
             width: parent.width
             height: 1
             y: root.laneBoundary * root.rowStride - 1
+            color: Theme.borderColor
+        }
+
+        // write 泳道分隔线：write 行不顶队首时画在泳道首行之前（同 1px 惯例）
+        Rectangle {
+            objectName: "queueWriteLaneSeparator"
+            visible: root.writeLaneStart > 0 && root.writeLaneStart < root.items.length
+            x: 0
+            width: parent.width
+            height: 1
+            y: root.writeLaneStart * root.rowStride - 1
             color: Theme.borderColor
         }
 

@@ -202,5 +202,25 @@ Item {
             compare(String(a.images[0].state), "ready")
             ClipboardFixture.clear()
         }
+
+        // ---- 图片拖拽（四期 A2）：本地文件 url 判定 + 落图入附件管线 ----
+        function test_hasLocalFileUrls_onlyLocalFiles() {
+            const local = Qt.resolvedUrl(pngPath()).toString()
+            compare(comp.hasLocalFileUrls(null), false, "null → 不接受")
+            compare(comp.hasLocalFileUrls([]), false, "空 → 不接受")
+            compare(comp.hasLocalFileUrls([local]), true, "本地文件 url → 接受")
+            compare(comp.hasLocalFileUrls(["https://example.com/a.png"]), false, "远端 url → 不接受")
+            compare(comp.hasLocalFileUrls(["https://example.com/a.png", local]), true, "含一个本地即可")
+        }
+
+        function test_addDroppedImages_feedsAttachmentPipeline() {
+            const a = attacher(this)
+            a.clear()
+            const local = Qt.resolvedUrl(pngPath()).toString()
+            comp.addDroppedImages([local, "https://example.com/x.png"])
+            waitSettled(this, a)
+            compare(a.images.length, 1, "只有本地文件进附件管线（远端忽略）")
+            compare(String(a.images[0].state), "ready")
+        }
     }
 }

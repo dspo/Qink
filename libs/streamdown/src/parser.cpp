@@ -366,10 +366,9 @@ bool makeListItemBlock(const LinePart &line, const SimpleItemLine &item, bool or
     return true;
 }
 
-QString tableOpenTag() {
-    return QStringLiteral(
-        "<table width=\"100%\" border=\"1\" cellspacing=\"0\" cellpadding=\"4\">");
-}
+// 与 renderer.cpp 的 renderTable 同形：只发结构类，表现归宿主默认样式表（长表格
+// 拆分路径与流式快路径必须与小表格走同一套标签，否则同一文档内样式不一致）
+QString tableOpenTag() { return QStringLiteral("<table class=\"sd-table\">"); }
 
 int columnWidthPercent(int index, int columns) {
     if (columns <= 0) return 100;

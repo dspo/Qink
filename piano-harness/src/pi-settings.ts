@@ -11,13 +11,14 @@
  *   合法档位（Unknown 档位按未配置处理，报告里仍留原值）。
  * - `buildCatalogReport(...)`：models.list 的 `report` 字段（契约 §4）——
  *   agentDir、auth.json 实况 + 有凭据的 provider 清单、models.json 装载
- *   结果、settings 解析报告。Models 注入（测试）时 `injected: true`，
- *   其余字段仍按 agentDir 实况如实报告。
+ *   结果、settings 解析报告；传了 Models 再带 classifier 模型面
+ *   （`classifiers: { count, providers[] }`）。Models 注入（测试）时
+ *   `injected: true`，其余字段仍按 agentDir 实况如实报告。
  */
 
 import { access, constants, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
-import type { CredentialStore, ModelThinkingLevel, Models } from "@earendil-works/pi-ai";
+import type { ClassifierApi, ClassifierModel, CredentialStore, ModelThinkingLevel, Models } from "@earendil-works/pi-ai";
 import type { LoadedModelsConfig } from "./credentials";
 
 /** settings.json 报告：路径、存在性、坏文件 error、三个字符串默认项。 */
@@ -52,6 +53,12 @@ export interface ModelsJsonReport {
   warnings: string[];
 }
 
+/** 目录里的 classifier 模型面（report.classifiers，契约 §4）：数量与所属 provider。 */
+export interface ClassifiersReport {
+  count: number;
+  providers: string[];
+}
+
 /** models.list 的 `report`（契约 §4）：agentDir 实况诊断，供宿主 UI 说明「为什么没有可用模型」。 */
 export interface CatalogReport {
   agentDir: string;
@@ -60,6 +67,12 @@ export interface CatalogReport {
   auth: AuthReport;
   modelsJson: ModelsJsonReport;
   settings: PiSettingsReport;
+  /**
+   * 目录里可用的 classifier 模型面（鉴权已配置才算可用；Models 未传入时缺席）。
+   * classifier 不进 getModels（chat 视图 / models.list / ModelPicker），宿主从
+   * 这里读分类器装载实况。
+   */
+  classifiers?: ClassifiersReport;
 }
 
 /** 用户默认：pi settings 解析产物；会话创建未显式给 model/thinkingLevel 时应用。 */
@@ -166,6 +179,8 @@ export interface CatalogReportInput {
   /** 自建模式的 models.json 装载结果；注入模式（未装载）为 undefined。 */
   modelsJson?: LoadedModelsConfig;
   settings: PiSettingsReport;
+  /** 传入 Models 才计算 report.classifiers（diagnostics 需要目录实况）。 */
+  models?: Models;
 }
 
 async function fileExists(path: string): Promise<boolean> {
@@ -199,6 +214,28 @@ async function buildAuthReport(path: string, credentials: CredentialStore): Prom
   return { path, exists, readable, ...(error !== undefined ? { error } : {}), providers };
 }
 
+/**
+ * 汇总目录里的 classifier 模型面：可用面（getAvailableOfType，鉴权已配置）为准，
+ * 查询失败回落全量目录——诊断面绝不抛。
+ */
+async function buildClassifiersReport(models: Models): Promise<ClassifiersReport> {
+  let classifiers: readonly ClassifierModel<ClassifierApi>[] = [];
+  try {
+    classifiers = await models.getAvailableOfType("classifier");
+  } catch {
+    // 回落全量目录；这一路同样不抛（注入的残缺 Models 会让诊断面盖掉真正的 open 失败原因）
+    try {
+      classifiers = models.getAllModels().filter((model): model is ClassifierModel<ClassifierApi> =>
+        model.type === "classifier",
+      );
+    } catch {
+      classifiers = [];
+    }
+  }
+  const providers = [...new Set(classifiers.map((model) => model.provider))].sort();
+  return { count: classifiers.length, providers };
+}
+
 /** 装配 models.list 的 `report`（契约 §4）。全部字段按 agentDir 实况如实报告。 */
 export async function buildCatalogReport(input: CatalogReportInput): Promise<CatalogReport> {
   const { agentDir, credentials, settings } = input;
@@ -215,5 +252,6 @@ export async function buildCatalogReport(input: CatalogReportInput): Promise<Cat
     auth: await buildAuthReport(join(agentDir, "auth.json"), credentials),
     modelsJson,
     settings,
+    ...(input.models !== undefined ? { classifiers: await buildClassifiersReport(input.models) } : {}),
   };
 }

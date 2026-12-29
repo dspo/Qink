@@ -129,9 +129,12 @@ void testRendererBasics() {
 
     const auto table =
         renderMarkdownToRichText(QStringLiteral("| A | B |\n| --- | ---: |\n| 1 | 2 |"), options);
-    check(contains(table.html, QStringLiteral("<table")), "table html");
-    check(contains(table.html, QStringLiteral("<th>A</th>")), "table header");
-    check(contains(table.html, QStringLiteral("<td>1</td>")), "table cell");
+    // 表格只发结构类（sd-table / sd-th / sd-td），表现归宿主默认样式表
+    check(contains(table.html, QStringLiteral("<table class=\"sd-table\">")), "table html");
+    check(contains(table.html, QStringLiteral("<th class=\"sd-th\">A</th>")), "table header");
+    check(contains(table.html, QStringLiteral("<td class=\"sd-td\">1</td>")), "table cell");
+    check(!contains(table.html, QStringLiteral("border=")),
+          "table carries no presentational attrs");
 
     const auto quote = renderMarkdownToRichText(QStringLiteral("> hello\n> world"), options);
     check(contains(quote.html, QStringLiteral("<blockquote>")), "blockquote html");
@@ -213,6 +216,37 @@ void testRawHtmlEscaping() {
           "plain text keeps literal html tag");
     check(allPlain.contains(QStringLiteral("bullet one")), "list item one preserved");
     check(allPlain.contains(QStringLiteral("bullet two")), "list item two preserved");
+}
+
+// 长表格（表头 + 分隔线 + ≥32 行触发 trySplitSimpleTableSource 拆分路径）与流式
+// 增量路径都必须与小表格发同一套结构类标签：table.sd-table、无 border= 表现属性。
+void testLongTableEmitsStructuralClasses() {
+    QStringList rows;
+    for (int i = 0; i < 40; ++i) rows << QStringLiteral("| r%1 | v%1 |").arg(i);
+    const QString table = QStringLiteral("| A | B |\n| --- | --- |\n") +
+                          rows.join(QLatin1Char('\n')) + QStringLiteral("\n");
+    IncrementalParser parser;
+    auto update = parser.reset(table);
+    check(update.has_value(), "long table reset");
+    const QString html = joinedHtml(parser);
+    check(html.contains(QStringLiteral("<table class=\"sd-table\">")),
+          "long table (split path) carries sd-table");
+    check(!html.contains(QStringLiteral("border=")),
+          "long table (split path) carries no border attr");
+    // 流式：逐行追加到同一解析器，完成后产出同一套标签
+    IncrementalParser streaming;
+    QString src = QStringLiteral("| A | B |\n| --- | --- |\n");
+    check(streaming.reset(src).has_value(), "streamed long table reset");
+    for (int i = 0; i < 40; ++i) {
+        src += QStringLiteral("| r%1 | v%1 |\n").arg(i);
+        check(streaming.append(QStringLiteral("| r%1 | v%1 |\n").arg(i)).has_value(),
+              "streamed row");
+    }
+    const QString streamed = joinedHtml(streaming);
+    check(streamed.contains(QStringLiteral("<table class=\"sd-table\">")),
+          "streamed long table carries sd-table");
+    check(!streamed.contains(QStringLiteral("border=")),
+          "streamed long table carries no border attr");
 }
 
 // 旧 MarkdownCompat.escapeHtmlTags（QuickIdea Text.MarkdownText 预转义桥，已退役）的
@@ -909,6 +943,7 @@ int main(int argc, char **argv) {
     testRendererBasics();
     testRawHtmlEscaping();
     testRawHtmlBridgeRegressions();
+    testLongTableEmitsStructuralClasses();
     testParserStreaming();
     testLimitsAndDocument();
     testListTableTail();

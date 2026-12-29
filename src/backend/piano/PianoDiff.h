@@ -34,4 +34,8 @@ struct PianoRange {
 // double 条目 id → 精确十进制字符串（2^53 内无精度损失，不进科学计数法）。
 [[nodiscard]] QString pianoIdToString(double id);
 
+// 会话标题 → 文件名 slug（/export 缺省落点用）：字母 / 数字 / CJK 保留，其余归一为
+//「-」，首尾去「-」，40 字截断后再去尾「-」；全空回落「无标题」。纯函数。
+[[nodiscard]] QString pianoExportSlug(const QString &title);
+
 }  // namespace steer::piano

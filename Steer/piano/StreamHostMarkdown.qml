@@ -38,6 +38,7 @@ Item {
         textComponent: hostTextComp
         codeComponent: hostCodeComp
         mathComponent: hostMathComp
+        mermaidComponent: hostMermaidComp
     }
 
     Text {
@@ -67,5 +68,10 @@ Item {
     Component {
         id: hostMathComp
         StreamHostMath {}
+    }
+
+    Component {
+        id: hostMermaidComp
+        StreamHostMermaid {}
     }
 }

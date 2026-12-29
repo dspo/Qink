@@ -18,6 +18,8 @@ name: ci
 #                                        （全量组合，含真实后端/QuickIdea 真 sidecar）
 #     REAL_HARNESS 自检与 smoke:dist 只能跑这条腿：pi-harness 的编译目标硬编码
 #     bun-darwin-arm64（sidecar 就该以 darwin 产物验证），Linux 腿拿到也执行不了。
+#     piano-harness 例外：编译目标随宿主平台（linux → bun-linux-x64），Linux 腿
+#     构建真 sidecar → smoke:dist → STEER_SELFTEST_PIANO 真侧车自检。
 #
 # 不进 CI 的（刻意的裁剪，不是留白）：
 #   - Windows 腿：自检桩靠 shebang 拉起（Windows 无此语义）、sidecar 无 windows
@@ -119,6 +121,16 @@ jobs:
       - name: bun test（bun run test，包集合随根脚本演进）
         run: bun run test
 
+      # piano-harness 的编译目标按宿主平台选（scripts/build.mjs：linux → bun-linux-x64），
+      # 不像 pi-harness 硬编码 darwin-arm64；Linux 腿构建真 sidecar，供 smoke:dist 与
+      # STEER_SELFTEST_PIANO 自检（下面 Selftest 步）。根 `bun run build` 会连带
+      # pi-harness（darwin 专用目标），这里只建 piano。
+      - name: Build piano-harness sidecar (linux-x64)
+        run: bun run build:piano-harness
+
+      - name: piano-harness smoke:dist
+        run: cd piano-harness && bun run smoke:dist
+
       - name: Install system dependencies
         # aqt 的 Qt 自带 Qt 库本身，缺的是 WebEngine(Chromium) 的系统运行时：
         # NSS 是硬依赖，ALSA/X11 扩展是 Chromium 的链接面；ubuntu-24.04 镜像
@@ -207,9 +219,12 @@ jobs:
         # singleton 成员，所以排在 Build 之后。
         run: sh script/lint.sh
 
-      - name: Selftest (stub / stub+QUIT_OPEN / scripted / RESTORE)
-        # make selftest-all 的前四种组合；REAL_HARNESS 两种要 darwin 的 sidecar，
-        # 归 macOS 腿。app 是 Linux 裸二进制（MACOSX_BUNDLE 只在 mac 生效），
+      - name: Selftest (stub / stub+QUIT_OPEN / scripted / RESTORE / PIANO 真侧车)
+        # make selftest-all 的前四种组合；REAL_HARNESS 两种要 darwin 的 pi sidecar，
+        # 归 macOS 腿。PIANO 组用上面构建的 linux-x64 piano-harness 真 sidecar
+        # （selftest_piano 按 STEER_SOURCE_DIR/piano-harness/dist 定位；产物缺席时
+        # 如实 SKIP，所以这一步绿不等于侧车跑了——smoke:dist 步是产物在场的硬门）。
+        # app 是 Linux 裸二进制（MACOSX_BUNDLE 只在 mac 生效），
         # 所以不经 make（它的 APP_BIN 是 mac bundle 路径）。
         run: |
           set -euo pipefail
@@ -218,6 +233,7 @@ jobs:
           STEER_SELFTEST=1 STEER_SELFTEST_SCRIPTED_HARNESS=1 ./build/Steer
           STEER_SELFTEST=1 STEER_SELFTEST_RESTORE=1 ./build/Steer
           QT_QPA_PLATFORM=offscreen STEER_SELFTEST=1 STEER_SELFTEST_PLACEHOLDER=1 ./build/Steer
+          QT_QPA_PLATFORM=offscreen STEER_SELFTEST=1 STEER_SELFTEST_PIANO=1 ./build/Steer
 
   verify_macos:
     name: verify (macOS arm64)

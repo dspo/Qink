@@ -1,5 +1,6 @@
 #include "PianoConversation.h"
 
+#include <QDateTime>
 #include <QDebug>
 #include <QFile>
 #include <QJsonDocument>
@@ -71,6 +72,27 @@ double sumUsageCost(const QVariantMap &usage) {
                      .value(QStringLiteral("total"))
                      .toDouble();
     return total;
+}
+
+// 导出面的小件（exportMarkdown 专用，纯函数）。
+QString truncated(const QString &text, qsizetype maxChars) {
+    if (text.size() <= maxChars) return text;
+    return text.left(maxChars) + QStringLiteral("…");
+}
+
+QString compactJson(const QVariant &value) {
+    return QString::fromUtf8(QJsonDocument::fromVariant(value).toJson(QJsonDocument::Compact));
+}
+
+// user 消息 content 里的 image 块数（导出只给 `*[图片 ×N]*` 计数）。
+int countImageBlocks(const QVariant &content) {
+    if (content.typeId() != QMetaType::QVariantList) return 0;
+    int count = 0;
+    for (const QVariant &blockValue : content.toList()) {
+        if (blockValue.toMap().value(QStringLiteral("type")).toString() == QLatin1String("image"))
+            ++count;
+    }
+    return count;
 }
 
 }  // namespace
@@ -340,18 +362,102 @@ void PianoConversation::reset(const QString &handoff) {
     sendRequest(QStringLiteral("reset"), body, {});
 }
 
-void PianoConversation::forkFrom(const QString &entryId) {
+void PianoConversation::forkFrom(const QString &entryId) { forkWithOptions(entryId, {}); }
+
+void PianoConversation::retryFrom(const QString &userEntryId) {
+    // fork 的 at 含该条目（durable 语义）：从本轮首条 pi.user 分叉即重跑本轮，
+    // 分叉后立即 continue 提交（reason 随 piano.meta.forkOrigin 落档）。
+    forkWithOptions(
+        userEntryId,
+        QVariantMap{{QStringLiteral("reason"), QStringLiteral("retry")},
+                    {QStringLiteral("then"),
+                     QVariantMap{{QStringLiteral("type"), QStringLiteral("continue")}}}});
+}
+
+void PianoConversation::editFrom(const QString &userEntryId, const QString &text) {
+    // 从本轮首条 pi.user（含）分叉，sidecar 在新会话上 reset 后 send 新文本：模型
+    // 上下文恰为「新文本起」（durable 的 at 须是真实条目，第一轮之前无条目）。
+    forkWithOptions(userEntryId,
+                    QVariantMap{{QStringLiteral("reason"), QStringLiteral("edit")},
+                                {QStringLiteral("then"),
+                                 QVariantMap{{QStringLiteral("type"), QStringLiteral("edit")},
+                                             {QStringLiteral("text"), text}}}});
+}
+
+void PianoConversation::forkWithOptions(const QString &entryId, const QVariantMap &options) {
     QVariantMap body;
     body.insert(QStringLiteral("at"), toWireId(entryId));
+    if (!options.isEmpty()) body.insert(QStringLiteral("options"), options);
     // 应答 conversation（ConversationSummary）：新会话无键（piano.meta fork:"initial"
     // 起空白），宿主在新 sheet 里以 attach { key, conversationId } 绑定——所以把
-    // 数值 id 回传给 QML
+    // 数值 id 回传给 QML。三个 fork 入口共用这一投影。
     sendRequest(QStringLiteral("fork"), body, [this](const QVariantMap &reply) {
         const QVariantMap summary = reply.value(QStringLiteral("conversation")).toMap();
         const QString forkedId = pianoIdToString(summary.value(QStringLiteral("id")).toDouble());
         if (!forkedId.isEmpty())
             emit forked(forkedId, summary.value(QStringLiteral("title")).toString());
+        // then 提交失败（fork 已提交）：新 sheet 照常开，这里把失败原因经既有错误通道
+        // 提示出去（否则用户开到的是闲置分叉会话而不知道为什么）
+        const QString thenError = reply.value(QStringLiteral("thenError")).toString();
+        if (!thenError.isEmpty())
+            emit commandFailed(QStringLiteral("fork-then"), QStringLiteral("Error"),
+                               QStringLiteral("已分叉到新会话，但自动提交失败：") + thenError);
     });
+}
+
+void PianoConversation::rewindList(const QString &at) {
+    QVariantMap body;
+    body.insert(QStringLiteral("at"), toWireId(at));
+    // files：[{path, hasPreImage, currentChanged}]（前镜像面，sidecar 的
+    // piano-rewind 扩展维护）；at 原样带回调用串方便 QML 逐请求对账。
+    sendRequest(QStringLiteral("rewind.list"), body, [this, at](const QVariantMap &reply) {
+        emit rewindListReply(at, reply.value(QStringLiteral("files")).toList());
+    });
+}
+
+void PianoConversation::rewindFiles(const QString &at, const QStringList &paths, const bool force) {
+    QVariantMap body;
+    body.insert(QStringLiteral("at"), toWireId(at));
+    QVariantList wirePaths;
+    wirePaths.reserve(paths.size());
+    for (const QString &path : paths) wirePaths.append(path);
+    body.insert(QStringLiteral("paths"), wirePaths);
+    body.insert(QStringLiteral("force"), force);
+    // result：{ restored, skipped }（信封键剥掉，QML 拿纯载荷）；路径在轮后又被改
+    // 且未 force 的进 skipped（reason "changedAfterTurn"，sidecar 判定）。
+    sendRequest(QStringLiteral("rewind.apply"), body, [this, at](const QVariantMap &reply) {
+        QVariantMap result = reply;
+        result.remove(QStringLiteral("op"));
+        result.remove(QStringLiteral("id"));
+        result.remove(QStringLiteral("ok"));
+        emit rewindApplied(at, result);
+    });
+}
+
+QString PianoConversation::turnStartUserEntry(const QString &entryId) const {
+    return adjacentUserEntry(entryId);
+}
+
+QString PianoConversation::adjacentUserEntry(const QString &entryId) const {
+    const qlonglong target = entryId.toLongLong();
+    QString best;
+    qlonglong bestId = 0;
+    for (int row = 0; row < m_entries->rowCount(); ++row) {
+        const QString id = m_entries->index(row, 0)
+                               .data(static_cast<int>(PianoEntryModel::Role::EntryIdRole))
+                               .toString();
+        const QString kind = m_entries->index(row, 0)
+                                 .data(static_cast<int>(PianoEntryModel::Role::KindRole))
+                                 .toString();
+        if (kind != QLatin1String("pi.user")) continue;
+        const qlonglong value = id.toLongLong();
+        if (value > target) continue;
+        if (best.isEmpty() || value > bestId) {
+            best = id;
+            bestId = value;
+        }
+    }
+    return best;
 }
 
 void PianoConversation::setModel(const QString &provider, const QString &modelId) {
@@ -478,6 +584,76 @@ void PianoConversation::replayStep() {
 
 void PianoConversation::replayAll() {
     while (m_replayCursor < m_replayEvents.size()) replayStep();
+}
+
+// ── 导出（纯函数 over 三模型）───────────────────────────────────────────
+
+QString PianoConversation::exportMarkdown() const {
+    const QString heading = m_title.isEmpty() ? QStringLiteral("无标题会话") : m_title;
+    QString out = QStringLiteral("# ") + heading + QStringLiteral("\n\n");
+    // 元数据行（模型/目录缺省时省行——导出如实，不造空值）。
+    if (!m_modelProvider.isEmpty() || !m_modelId.isEmpty())
+        out += QStringLiteral("- 模型：") + m_modelProvider + QLatin1Char('/') + m_modelId +
+               QLatin1Char('\n');
+    if (!m_cwd.isEmpty()) out += QStringLiteral("- 目录：") + m_cwd + QLatin1Char('\n');
+    out += QStringLiteral("- 导出时间：") +
+           QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH:mm")) +
+           QStringLiteral("\n\n");
+
+    QString body;
+    const auto append = [&body](const QString &block) {
+        if (!body.isEmpty()) body += QStringLiteral("\n\n");
+        body += block;
+    };
+    for (int row = 0; row < m_entries->rowCount(); ++row) {
+        const QModelIndex idx = m_entries->index(row, 0);
+        const QString kind = idx.data(static_cast<int>(PianoEntryModel::Role::KindRole)).toString();
+        const QString text = idx.data(static_cast<int>(PianoEntryModel::Role::TextRole)).toString();
+
+        if (kind == QLatin1String("pi.user")) {
+            // 用户段：文本 + 图片计数（图片字节不进导出，data URL 太重）。
+            const QVariant message = idx.data(static_cast<int>(PianoEntryModel::Role::MessageRole));
+            const int images = countImageBlocks(message.toMap().value(QStringLiteral("content")));
+            QString block = QStringLiteral("**用户**\n\n") + text;
+            if (images > 0) block += QStringLiteral("\n\n*[图片 ×%1]*").arg(images);
+            append(block);
+            continue;
+        }
+        if (kind == QLatin1String("pi.assistant")) {
+            // 助手段：文本 + 本条目发起的工具调用围栏（结果经 toolCalls 模型按
+            // callId join；tool-result 条目本身不再渲染）。
+            QStringList parts;
+            if (!text.isEmpty()) parts.append(QStringLiteral("**助手**\n\n") + text);
+            const QVariantList calls =
+                idx.data(static_cast<int>(PianoEntryModel::Role::ToolCallsRole)).toList();
+            for (const QVariant &callValue : calls) {
+                const QVariantMap call = callValue.toMap();
+                QString fence = QStringLiteral("```text\n[工具] ");
+                fence += call.value(QStringLiteral("name")).toString();
+                const QString args = compactJson(call.value(QStringLiteral("arguments")));
+                if (!args.isEmpty()) fence += QLatin1Char(' ') + truncated(args, 500);
+                fence += QLatin1Char('\n');
+                const QString callId = call.value(QStringLiteral("callId")).toString();
+                const int callRow = m_toolCalls->rowOf(callId);
+                if (callRow >= 0) {
+                    const QString result = m_toolCalls->rowAt(callRow).resultText;
+                    if (!result.isEmpty()) fence += truncated(result, 2000) + QLatin1Char('\n');
+                }
+                fence += QStringLiteral("```");
+                parts.append(fence);
+            }
+            if (!parts.isEmpty()) append(parts.join(QStringLiteral("\n\n")));
+            continue;
+        }
+        if (kind == QLatin1String("pi.tool-result")) continue;  // 结果已并入助手围栏
+        // 其余（pi.reset / pi.compaction / 未知）：系统引注；reset 的 handoff 以
+        // user 消息随条目携带，作为引注续行。
+        QString quote = QStringLiteral("> [系统] ") + kind;
+        if (!text.isEmpty()) quote += QStringLiteral("\n> ") + text;
+        append(quote);
+    }
+    if (!body.isEmpty()) out += body + QLatin1Char('\n');
+    return out;
 }
 
 // ── 派生刷新 ────────────────────────────────────────────────────────────

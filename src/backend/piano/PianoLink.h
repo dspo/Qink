@@ -61,6 +61,12 @@ class PianoLink : public QObject {
     // 此说出真实原因，而不是只报「没有可用模型」——前代 Thinking 死在授予 seam 静默
     // 返回空上，UI 却怪用户没配置
     Q_PROPERTY(QVariantMap modelsReport READ modelsReport NOTIFY modelsReportChanged)
+    // conversations.graph 应答（四期分叉 graph：{ nodes, edges }，信封键已剥）——
+    // refreshGraph 请求后刷新，无请求前为空 map。
+    Q_PROPERTY(QVariantMap forkGraph READ forkGraph NOTIFY forkGraphChanged)
+    // usage.go 应答原样（{ available, reason?, rolling?, weekly?, monthly?, fetchedAt }，
+    // 信封键已剥）——refreshGoUsage 请求后刷新，无请求前为空 map。
+    Q_PROPERTY(QVariantMap goUsage READ goUsage NOTIFY goUsageChanged)
 
 public:
     // QML 单例入口：经引擎 AppRegistry 单例查 appId "piano" 的声明；manifest
@@ -85,6 +91,8 @@ public:
     [[nodiscard]] PianoModelModel *models();
     [[nodiscard]] QVariantMap helloReply() const;
     [[nodiscard]] QVariantMap modelsReport() const;
+    [[nodiscard]] QVariantMap forkGraph() const;
+    [[nodiscard]] QVariantMap goUsage() const;
 
     // 会话频道装配：按宿主键取活会话（存在即返回，重开 sheet 同一对象），
     // 不存在则立即创建（key / cwd 就位）并开频道；channel.open 应答回来才
@@ -106,6 +114,29 @@ public:
     // 进程级目录刷新（conversations.list / models.list 应答重建模型）。
     Q_INVOKABLE void refreshConversations();
     Q_INVOKABLE void refreshModels();
+    // 分叉 graph（四期）：conversations.graph { conversationId } 应答落 forkGraph
+    //（{ nodes, edges }，沿 parent 边上溯到根再收全部后代）。
+    Q_INVOKABLE void refreshGraph(const QString &conversationId);
+    // opencode-go 用量面（四期）：usage.go {} 应答原样落 goUsage；非 2xx 侧
+    // available:false + reason，无凭据/无 org 同形——失败也是合法载荷，不走
+    // commandFailed。
+    Q_INVOKABLE void refreshGoUsage();
+    // 落盘（四期导出/看图器）：原子写（QSaveFile 同目录临时文件 + rename），
+    // 自动建父目录；失败 emit commandFailed("saveFile", "Error", 原因) 并回 false，
+    // 空路径直接拒。
+    Q_INVOKABLE bool saveTextFile(const QString &path, const QString &text);
+    // data:<mime>;base64,<...> 解码后同 saveTextFile 落盘；形状不对/解码失败同样
+    // commandFailed + false。
+    Q_INVOKABLE bool saveDataUrl(const QString &path, const QString &dataUrl);
+    // /export 缺省落点：<cwd>/<yyyyMMdd-HHmm>-<slug>.md（标题空回落「无标题」；
+    // slug 保留字母/数字/CJK，其余归一为「-」，40 字截断）。纯函数，不落盘。
+    [[nodiscard]] Q_INVOKABLE QString exportPath(const QString &cwd, const QString &title) const;
+    // 导出会话 Markdown 落盘：path 为空取 exportPath，非空原样当路径（剪贴板
+    // 分支不在此——HostClipboard 是 GUI 单例，归 QML 一行）。目标已在场且未
+    // overwrite → { ok:false, exists:true, path }（宿主二次确认后带 overwrite 重调）；
+    // 成功 { ok:true, path }。
+    [[nodiscard]] Q_INVOKABLE QVariantMap exportConversation(
+        steer::piano::PianoConversation *conversation, const QString &path, bool overwrite = false);
     // 登录面（契约 §4）：start 后事件经 loginNotify / loginPrompt / loginDone
     // 到达；loginId 从事件取。成功落地的 login.done(ok) 之后自动刷新两张目录。
     Q_INVOKABLE void loginStart(const QString &provider, const QString &method);
@@ -122,6 +153,8 @@ signals:
     void statusErrorChanged();
     void helloReplyChanged();
     void modelsReportChanged();
+    void forkGraphChanged();
+    void goUsageChanged();
     // 进程级 op 的 ok:false（与 PianoConversation::commandFailed 区分：
     // 这是 link 面——conversations/models/login 族）。
     void commandFailed(const QString &op, const QString &errorName, const QString &message);
@@ -186,6 +219,8 @@ private:
     QString m_statusError;
     QVariantMap m_helloReply;
     QVariantMap m_modelsReport;
+    QVariantMap m_forkGraph;
+    QVariantMap m_goUsage;
 };
 
 }  // namespace steer::piano

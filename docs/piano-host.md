@@ -55,7 +55,11 @@ attach 的 ok 应答以 `view` 初始化整棵视图树，`conversation` 的 `ke
 | `abort()` | `abort` | |
 | `compact(instructions)` | `compact` | |
 | `reset(handoff)` | `reset` | |
-| `forkFrom(entryId)` | `fork` | `at` 为数值条目 id |
+| `forkFrom(entryId)` | `fork` | `at` 为数值条目 id；无 options（reason 服务端缺省 `fork`） |
+| `retryFrom(userEntryId)` | `fork` | 四期：`options.reason = "retry"`、`then: {type:"continue"}`——fork 后新会话立即续跑；`at` = 本轮首条 `pi.user` |
+| `editFrom(userEntryId, text)` | `fork` | 四期：`options.reason = "edit"`、`then: {type:"edit", text}`——sidecar 在新会话上先 `reset` 再 send；`at` = 本轮首条 `pi.user`（durable 的 at 须是真实条目，第一轮亦可编辑） |
+| `rewindList(at)` | `rewind.list` | 四期：应答 `rewindListReply(at, files)`，`files = [{path, hasPreImage, currentChanged, skipped?}]` |
+| `rewindFiles(at, paths, force)` | `rewind.apply` | 四期：应答 `rewindApplied(at, {restored, skipped})`；`force` 覆盖轮后又改的文件 |
 | `setModel / setThinkingLevel` | `configure` | `AgentChange` 原词 |
 | `setTitle(title)` | `setTitle` | |
 | `queueRemove / queueSetMode / queueMove` | `inbox` | 一次提交一编辑（数值 id） |
@@ -137,6 +141,8 @@ AppRegistry 单例查 appId `piano` 的 sidecar 声明装配，manifest 未注�
 | `conversations` | `PianoConversationListModel` | 会话列表行模型（CONSTANT，对象身份恒定） |
 | `models` | `PianoModelModel` | 模型目录扁平模型（CONSTANT 同上） |
 | `helloReply` | var（map） | 最近一次 hello 应答原样（`protocolVersion` / `pianoProtocol` / `pianoDurableVersion` …；进程退出不清） |
+| `forkGraph` | var（map） | 四期：最近一次 `conversations.graph` 应答 `{nodes, edges}`（信封键已剥；`ForkGraphLayout.projectNodes` 投影 → `layoutWithSize` 布局）；未请求为空 map |
+| `goUsage` | var（map） | 四期：最近一次 `usage.go` 应答原样；文案经 `ModelPickerLogic.goUsageLines` |
 
 ### Invokables
 
@@ -146,7 +152,13 @@ AppRegistry 单例查 appId `piano` 的 sidecar 声明装配，manifest 未注�
 | `attachObserved(slotKey, conversationId) → PianoConversation*` | 只读观察（子代理只读页签，二期 #2）：按 conversationId 附着既有会话，协议 attach 不带 key——不向子会话写 `piano.meta.key`。`slotKey` 只是宿主侧槽位身份（频道装配 / 活会话复用按它索引；PianoSheet 以页签 id 充当），与协议 attach 的 key 无关。任一参数为空 → `commandFailed("attach", "Error", …)` 返回 null |
 | `conversationForKey(key) → PianoConversation*` | 活会话查找（无则 null） |
 | `refreshConversations()` | 发 `conversations.list`，应答重建 `conversations` 模型 |
-| `refreshModels()` | 发 `models.list`，应答重建 `models` 模型 |
+| `refreshModels()` | 发 `models.list`，应答重建 `models` 模型（只收 `type == "chat"` 条目；`report.classifiers` 是分类器面） |
+| `refreshGraph(conversationId)` | 四期：发 `conversations.graph`，应答落 `forkGraph`（`{nodes, edges}`） |
+| `refreshGoUsage()` | 四期：发 `usage.go`，应答落 `goUsage`（`{available, reason?, rolling?, weekly?, monthly?}`；不可用也是合法载荷，不走 commandFailed） |
+| `saveTextFile(path, text) → bool` | 四期：原子写 + 建父目录；失败 `commandFailed("saveFile", "Error", …)` 回 false |
+| `saveDataUrl(path, dataUrl) → bool` | 四期：`data:<mime>;base64,…` 解码后同 saveTextFile |
+| `exportPath(cwd, title) → QString` | 四期：`/export` 缺省落点 `<cwd>/<yyyyMMdd-HHmm>-<slug>.md`（纯函数） |
+| `exportConversation(conversation, path) → {ok, path}` | 四期：`path` 空取 exportPath；落盘 `conversation.exportMarkdown()` |
 | `loginStart(provider, method)` | method 为 `"oauth"` \| `"api_key"`；loginId 从后续事件取 |
 | `loginAnswer(loginId, promptId, value)` | 应答 prompt（secret/text/select/manual_code 同一入口） |
 | `loginCancel(loginId)` | 中止流程（宿主自己 cancel 的不发 `loginDone`） |
@@ -157,7 +169,7 @@ AppRegistry 单例查 appId `piano` 的 sidecar 声明装配，manifest 未注�
 
 | 签名 | 语义 |
 | --- | --- |
-| `commandFailed(op, errorName, message)` | **link 级**进程 op 的 `ok:false`（conversations/models/login 族 + `attach` 装配失败）。与 `PianoConversation::commandFailed`（频道级）区分 |
+| `commandFailed(op, errorName, message)` | **link 级**进程 op 的 `ok:false`（conversations/models/login 族 + `attach` 装配失败 + `saveFile` / `export` 落盘失败）。与 `PianoConversation::commandFailed`（频道级）区分 |
 | `loginNotify(loginId, type, message, url, userCode, verificationUri)` | `login.notify` 投影。type ∈ `info` \| `progress` \| `auth_url` \| `device_code`：info/progress → `message`；auth_url → `url`；device_code → `userCode` + `verificationUri`（pi-ai 事件的 `user_code` / `verification_uri` 字段） |
 | `loginPrompt(loginId, promptId, type, message, options, defaultValue)` | `login.prompt` 投影（prompt 原词） |
 | `loginDone(loginId, ok, error)` | 流程终态；`error` 仅 ok=false 携带（error.message）。成功后自动 `refreshModels()` + `refreshConversations()`（凭据/凭据类型就位） |
@@ -216,6 +228,24 @@ models 展平（一行一模型；credential / oauth 是 provider 级字段投�
 | `reasoning` | bool | 模型推理开关 |
 | `credentialType` | string | `"api_key"` \| `"oauth"`；provider 无凭据为空串 |
 | `supportsOauth` | bool | provider.auth 含 `"oauth"` |
+
+`models[].type` 非缺省的条目（`classifier` 等）不入表——分类器面在
+`PianoLink.modelsReport.classifiers`（`{count, providers[]}`）。
+
+**WorkspaceFileIndex**（四期 `@` 文件补全真源；`QML_ELEMENT`，Composer 持一份）：
+
+| 成员 | 语义 |
+| --- | --- |
+| `rootDir` | string，工作区根（绝对路径）。置值即异步重建；置空清空（`ready` 回 true、空集） |
+| `ready` | bool，重建完成（空集也算就绪）；重建中为 false |
+| `count` | int，行数 |
+| `query(q, cap) → list` | `SuggestSources::fileItemsFrom` 同形条目（label = 相对路径 / detail = 目录 / kind `"file"` / ranges / rich / score），模糊内核同一份；`cap ≤ 0` 取 200 |
+| 角色 `path` / `relativePath` / `name` | 绝对路径 / 相对 rootDir / basename |
+
+git 仓库内用 `git ls-files -co --exclude-standard`（tracked + untracked-not-ignored），
+否则有界走查（跳隐藏目录与 `node_modules` / `build` / `dist` / `target`，20000 文件、
+12 层封顶）。重建在 worker 线程（QtConcurrent），`rootDir` 在途中变更时旧结果按代际
+号丢弃。
 
 ## 10. 环境变量与状态根
 

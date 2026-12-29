@@ -30,6 +30,11 @@ Rectangle {
     readonly property Item markdownBlock: markdown
 
     signal imageClicked(int index)
+    // 编辑重发（四期）：hover 右上铅笔 → 上抛原文本（宿主开编辑弹层，确认即 editFrom）
+    signal editRequested(string text)
+    // 编辑入口可用（宿主注入：只读页签不出场）
+    property bool editable: false
+    readonly property bool hovered: editHover.hovered
 
     function _buildImageRefs() {
         const out = []
@@ -67,6 +72,40 @@ Rectangle {
         width: 3
         height: parent.height
         color: Theme.primary
+    }
+
+    HoverHandler {
+        id: editHover
+    }
+
+    // 编辑铅笔（hover 右上角外侧；editable=false 不出场）
+    Rectangle {
+        objectName: "userBubbleEdit"
+        visible: root.editable && root.hovered
+        x: parent.width + Theme.space1
+        y: -Theme.space1
+        width: 20
+        height: 20
+        radius: 10
+        color: editMouse.containsMouse ? Theme.hover : Theme.popover
+        border.width: 1
+        border.color: Theme.line
+        Glyph {
+            anchors.centerIn: parent
+            name: "pencil"
+            size: 11
+            tint: Theme.mutedForeground
+        }
+        MouseArea {
+            id: editMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: root.editRequested(root.text)
+        }
+        Accessible.role: Accessible.Button
+        Accessible.name: qsTr("编辑并重新发送")
+        Accessible.onPressAction: root.editRequested(root.text)
     }
 
     Item {

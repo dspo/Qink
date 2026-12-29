@@ -632,6 +632,9 @@ qt_add_qml_module(Steer
         # QueuePanel 纯逻辑（拖拽落点/重排/mock 归一/分隔线/闪光差分）
         Steer/piano/QueueReorderLogic.h
         Steer/piano/QueueReorderLogic.cpp
+        # 分叉 graph 布局纯逻辑（四期：自根向下的树，子树宽度递归）
+        Steer/piano/ForkGraphLayout.h
+        Steer/piano/ForkGraphLayout.cpp
         # 引用批注载荷纯逻辑（原 QuoteComposer.qml 内嵌 JS 迁入 C++）
         Steer/piano/annotate/QuoteComposerLogic.h
         Steer/piano/annotate/QuoteComposerLogic.cpp
@@ -684,6 +687,11 @@ qt_add_qml_module(Steer
         # 会话是本地对象，唯一出口在本单例
         src/backend/piano/PianoReplay.h
         src/backend/piano/PianoReplay.cpp
+        # WorkspaceFileIndex（四期 @ 文件补全真源）：root 异步重建的工作区文件
+        # 索引（git ls-files -co 或有界走查，QtConcurrent 后台 + 代际号丢迟到），
+        # query 经 SuggestSources 模糊内核出 fileItems 同形条目
+        src/backend/piano/WorkspaceFileIndex.h
+        src/backend/piano/WorkspaceFileIndex.cpp
         src/backend/Workspaces.h
         src/backend/Workspaces.cpp
         # 原生多选目录面板（PR multi-root，进程内 API）：macOS Obj-C++
@@ -1001,11 +1009,20 @@ qt_add_qml_module(Steer
         Steer/piano/StreamSelectableTextEdit.qml
         Steer/piano/StreamHostCode.qml
         Steer/piano/StreamHostMath.qml
+        Steer/piano/StreamHostMermaid.qml
         Steer/piano/UserBubble.qml
         Steer/piano/Composer.qml
+        # 四期：历史会话重开弹层（C1）+ 重命名内联弹层（C6，RowActions 铅笔入口）
+        Steer/piano/HistoryPopup.qml
+        Steer/piano/InlineTextPrompt.qml
+        # 四期 B1：回卷文件弹层 + 分叉 graph 视图
+        Steer/piano/RewindDialog.qml
+        Steer/piano/ForkGraphView.qml
         # composer 图片附件条（issues-1222 #3 段二：thumb 缩略 / 三态 / 移除·重试）
         Steer/piano/ImageStrip.qml
         Steer/piano/ImageViewer.qml
+        # 四期：看图器标注画布（A5：自由笔/矩形/箭头，随缩放平移走）
+        Steer/piano/ImageAnnotateCanvas.qml
         # OpenCode UI 三交互（登录卡 + 用量气泡）：PianoLink login 流/Composer
         # 模型来源与上下文用量面板消费面
         Steer/piano/LoginCard.qml
@@ -2368,6 +2385,25 @@ set_target_properties(queue_reorder_logic_test PROPERTIES
 )
 add_test(NAME queue_reorder_logic COMMAND queue_reorder_logic_test)
 
+# ---- fork_graph_layout_test：分叉 graph 布局纯逻辑单测 ----
+# 覆盖单根链、多叉子树宽度、多根横排、断链按独立根、badge 取 reason / child。
+qt_add_executable(fork_graph_layout_test
+    Steer/piano/fork_graph_layout_test.cpp
+    Steer/piano/ForkGraphLayout.h
+    Steer/piano/ForkGraphLayout.cpp
+    src/backend/piano/PianoDiff.h
+    src/backend/piano/PianoDiff.cpp
+)
+target_include_directories(fork_graph_layout_test PRIVATE src/backend Steer/piano)
+target_link_libraries(fork_graph_layout_test PRIVATE
+    Qt6::Core
+    Qt6::Qml
+)
+set_target_properties(fork_graph_layout_test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+)
+add_test(NAME fork_graph_layout COMMAND fork_graph_layout_test)
+
 # ---- quote_composer_logic_test：QuoteComposer 内嵌 JS 迁入 C++ 后的语义锁定 ----
 # 覆盖 rowFromQuote、buildQuotes、canFire。纯控制台。
 qt_add_executable(quote_composer_logic_test
@@ -2408,7 +2444,8 @@ add_test(NAME piano_wire COMMAND piano_wire_test)
 # ---- piano_models_test：Piano 三列表模型差分/角色语义锁定 ----
 # 覆盖条目模型（追加/earlier 前置/窗口头部裁剪/根替换/角色内容）、工具调用模型
 # （pending → running+output → done+result、错误结果、槽位差分）、收箱模型
-# （rowsMoved 重排/增删差分/角色内容）。纯控制台。
+# （rowsMoved 重排/增删差分/角色内容 + write 条目 entry.kind/summary 角色）、
+# 模型目录的 type 过滤（非 chat 条目不入表）。纯控制台。
 qt_add_executable(piano_models_test
     src/backend/piano/piano_models_test.cpp
     src/backend/piano/PianoWire.h
@@ -2421,6 +2458,11 @@ qt_add_executable(piano_models_test
     src/backend/piano/PianoToolCallModel.cpp
     src/backend/piano/PianoInboxModel.h
     src/backend/piano/PianoInboxModel.cpp
+    src/backend/piano/PianoCatalogModels.h
+    src/backend/piano/PianoCatalogModels.cpp
+    # CatalogModels 持活会话的 QPointer<PianoConversation>，需其完整类型与实现
+    src/backend/piano/PianoConversation.h
+    src/backend/piano/PianoConversation.cpp
 )
 target_include_directories(piano_models_test PRIVATE src/backend)
 target_link_libraries(piano_models_test PRIVATE
@@ -2461,6 +2503,30 @@ set_target_properties(piano_conversation_test PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
 )
 add_test(NAME piano_conversation COMMAND piano_conversation_test)
+
+# ---- workspace_file_index_test：工作区文件索引语义锁定 ----
+# 覆盖 git 仓内 ls-files 口径（ignored 不入、untracked 入）与非仓走查的剪枝
+# （隐藏目录/文件、node_modules、深度与条数封顶）、三角色内容、query 的
+# fileItems 同形条目与模糊排序、root 变更的代际作废（迟到结果不落模型）、
+# 清空回就绪空集。worker 结果经事件循环等待；git 在场才跑 git 分支（无 git
+# 环境自动回落走查，断言只锁走查口径）。纯控制台。
+qt_add_executable(workspace_file_index_test
+    src/backend/piano/workspace_file_index_test.cpp
+    src/backend/piano/WorkspaceFileIndex.h
+    src/backend/piano/WorkspaceFileIndex.cpp
+    Steer/piano/suggest/SuggestSources.h
+    Steer/piano/suggest/SuggestSources.cpp
+)
+target_include_directories(workspace_file_index_test PRIVATE src/backend Steer/piano)
+target_link_libraries(workspace_file_index_test PRIVATE
+    Qt6::Core
+    Qt6::Concurrent
+    Qt6::Qml
+)
+set_target_properties(workspace_file_index_test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+)
+add_test(NAME workspace_file_index COMMAND workspace_file_index_test)
 
 # ---- piano_link_test：PianoLink 进程装配层 headless 回归 ----
 # 纯控制台 QCoreApplication，绝不打开 GUI；自写最小 piano sidecar
@@ -2628,6 +2694,10 @@ qt_add_executable(steer_qml_runner
     Steer/piano/ModelPickerLogic.cpp
     Steer/piano/QueueReorderLogic.h
     Steer/piano/QueueReorderLogic.cpp
+        Steer/piano/ForkGraphLayout.h
+        Steer/piano/ForkGraphLayout.cpp
+        src/backend/piano/WorkspaceFileIndex.h
+        src/backend/piano/WorkspaceFileIndex.cpp
     Steer/piano/annotate/QuoteComposerLogic.h
     Steer/piano/annotate/QuoteComposerLogic.cpp
     src/backend/piano/ImageCache.h
@@ -3183,6 +3253,7 @@ qt_add_qml_module(mathvisual_shots
         Steer/piano/StreamHostText.qml
         Steer/piano/StreamHostCode.qml
         Steer/piano/StreamHostMath.qml
+        Steer/piano/StreamHostMermaid.qml
         Steer/piano/StreamSelectableTextEdit.qml
         # StreamDown 真路径依赖面：块分派 + math/mermaid 子树
         Steer/piano/CodeCard.qml
@@ -3384,6 +3455,10 @@ if(TARGET Qt6::QuickTest)
         Steer/piano/ModelPickerLogic.cpp
         Steer/piano/QueueReorderLogic.h
         Steer/piano/QueueReorderLogic.cpp
+        Steer/piano/ForkGraphLayout.h
+        Steer/piano/ForkGraphLayout.cpp
+        src/backend/piano/WorkspaceFileIndex.h
+        src/backend/piano/WorkspaceFileIndex.cpp
         Steer/piano/annotate/QuoteComposerLogic.h
         Steer/piano/annotate/QuoteComposerLogic.cpp
         # 转录图片引用装载（issues-1222 #3：行快照 imagesJson 的 id → 字节反解，LRU 有界）
@@ -3501,6 +3576,12 @@ if(TARGET Qt6::QuickTest)
         Steer/piano/ModelPickerLogic.cpp
         Steer/piano/QueueReorderLogic.h
         Steer/piano/QueueReorderLogic.cpp
+        Steer/piano/ForkGraphLayout.h
+        Steer/piano/ForkGraphLayout.cpp
+        src/backend/piano/WorkspaceFileIndex.h
+        src/backend/piano/WorkspaceFileIndex.cpp
+        src/backend/piano/PianoDiff.h
+        src/backend/piano/PianoDiff.cpp
         Steer/piano/annotate/QuoteComposerLogic.h
         Steer/piano/annotate/QuoteComposerLogic.cpp
         # 转录图片引用装载（issues-1222 #3：行快照 imagesJson 的 id → 字节反解，LRU 有界）

@@ -48,12 +48,14 @@
 | `conversations.list` | `includeChildren?: boolean` | `conversations: ConversationSummary[]` |
 | `conversations.create` | `cwd, title?, model?` | `conversation: ConversationSummary` |
 | `conversations.setTitle` | `conversationId, title` | — |
+| `conversations.graph` | `conversationId` | `nodes: ConversationSummary[]`, `edges: GraphEdge[]`（§12） |
 | `models.list` | — | `providers: ProviderSummary[]`, `report: CatalogReport` |
 | `login.start` | `provider, method: "oauth" \| "api_key"` | `loginId` |
 | `login.answer` | `loginId, promptId, value: string` | — |
 | `login.cancel` | `loginId` | — |
 | `login.logout` | `provider` | — |
 | `usage` | — | `UsageState`（`harness.usage()` 原样） |
+| `usage.go` | — | `{ available, reason?, rolling?, weekly?, monthly?, fetchedAt }`（§12） |
 | `selfcheck` | — | 见 spike 报告 |
 | `economizer.status` | `cwd` | repo 级 economizer 状态（`piano.economizer.repo` 快照：microskills facts / toolprune 证据与决策 / loopguard envelope） |
 | `economizer.restoreTool` | `cwd, tool` | `{ restored: boolean }`——恢复被剪工具（追加新决策快照；`restored` 后不再自动剪） |
@@ -63,6 +65,7 @@
 
 ```
 { id, title, key?, cwd, model?: { provider, modelId }, parent?: { conversationId, at },
+  forkOrigin?: { conversationId, entryId, reason },   // 仅分叉会话带（§5 fork / §12）
   newestEntryId?: number, busy: boolean,
   child?: true, parentConversationId?: number }   // 仅子会话带末尾两字段（§11）
 ```
@@ -79,9 +82,13 @@
 
 ```
 { id, name, auth: ("oauth" | "api_key")[], credential?: { type },
-  models: [{ id, name, contextWindow, maxTokens, reasoning, input: string[],
+  models: [{ id, type, name, contextWindow, maxTokens, reasoning, input: string[],
              cost: { input, output, cacheRead, cacheWrite } }] }
 ```
+
+`models[].type` 是模型面类型（"chat" 为缺省；分类器 "classifier" 不进这个
+清单，见 `report.classifiers`）——`PianoModelModel::resetFromProviders` 只收
+`type == "chat"`。
 
 `CatalogReport`（`models.list` 的 `report`）：agentDir 实况诊断。providers 为空
 时宿主 UI 不该只说「没有可用模型」——用它说明真实原因与确切路径（历史教训：
@@ -114,14 +121,20 @@
     defaultThinkingLevel?: string,   // 原值；非法档位不会进 userDefaults
     modelMissing?: boolean           // 声明了默认模型但没解析出用户默认
                                      // （目录里没有，或 provider/model 字段不全）
-  }
+  },
+  classifiers?: {                    // 目录里可用的 classifier 模型面
+    count: number,                   // 鉴权已配置（可用）的 classifier 模型数
+    providers: string[]              // 有可用分类器的 provider id（升序去重）
+  }                                  // Models 未传入（如注入测试未给）时整个字段缺席
 }
 ```
 
 字段含义：`auth.exists/readable` 是该路径上文件的 fs 实况（injected 时同样
 如实报告，`injected: true` 提醒宿主这不是权威清单）；`modelsJson.warnings`
 含 models.json 装载与注册两个阶段合流的警告；`settings.defaultThinkingLevel`
-是原值，解析后的生效默认见下。
+是原值，解析后的生效默认见下。`classifiers.count/providers` 是目录里鉴权已
+配置的 classifier 模型面——classifier 不进 `providers[].models`（那是 chat
+视图），宿主从这里读分类器装载实况。
 
 用户默认（pi settings）：sidecar 打开时读 `<agentDir>/settings.json` 的
 `defaultProvider` / `defaultModel` / `defaultThinkingLevel`（pi CLI 约定），
@@ -163,8 +176,10 @@ settings.json；`models.list` 的 `report.settings` 给原值与解析失败原�
 | `configure` | `change: AgentChange` | — |
 | `compact` | `instructions?` | `taskId` |
 | `reset` | `handoff?` | — |
-| `fork` | `at, options?: ConversationCreateOptions & { key? }` | `conversation: ConversationSummary` |
+| `fork` | `at, options?: ConversationCreateOptions & { key?, reason?, then? }` | `conversation: ConversationSummary, thenError?: string`（then 提交失败但 fork 已提交时携带，§5） |
 | `entries` | `query, limit, cursor?` | `Page<EntryRecord, Cursor>` 原样 |
+| `rewind.list` | `at` | `{ files: [{ path, hasPreImage, currentChanged, skipped? }] }`（§12） |
+| `rewind.apply` | `at, paths?: string[], force?: boolean` | `{ restored: string[], skipped: [{ path, reason }] }`（§12） |
 | `agent` | — | `Agent` |
 | `inbox` | `edits: InboxEdit[]` | — |
 | `todo` | — | `{ items: TodoItem[] }`——会话文档 `piano.todo` 的快照（`todo_read`/`todo_write` 工具写的同一份；自定义文档不进 `ConversationView.docs`，宿主读清单走这里；从未写过/分叉空白回空数组） |
@@ -195,6 +210,26 @@ settings.json；`models.list` 的 `report.settings` 给原值与解析失败原�
 即默认模型。显式 `model` 优先于默认；默认指向目录里没有的模型时会话保持
 无模型（`report.settings.modelMissing` 说明原因）。fork 继承来源会话的
 agent，不应用默认。
+
+**fork 的 reason 与 then（§12 分叉图）**：`options.reason` ∈ `"fork" | "retry" |
+"edit"`（缺省 `"fork"`），随 fork 的创建提交落 `piano.meta.forkOrigin =
+{ conversationId: 来源会话, entryId: at, reason }`——每次分叉都写（graph 的
+fork 边人类标签），摘要 `ConversationSummary.forkOrigin` 随应答带出。
+`options.then` 在 fork 之后立即向**新会话**提交（受理级，应答不等运行结束）：
+- `{ type: "continue" }`——重试几何：fork at 本轮 `pi.user` 条目（历史含该输入），
+  新会话立即续跑。
+- `{ type: "edit", text }`——编辑重发几何：fork at 本轮 `pi.user` 条目（含），
+  sidecar 在新会话上先 `reset`（活动上下文切到空白）再 `send` text。模型上下文
+  恰为「system + 新文本」；原输入与 `pi.reset` 留在条目历史里（转录如实可见）。
+  at 取本轮首条 `pi.user` 而非「它之前那条」——durable 的 `at` 必须是真实条目，
+  第一轮之前没有条目可用，这样第一轮也能编辑。
+- `{ type: "send", text }`——fork 后直接 send（不改上下文；历史含原输入）。
+
+then 缺席时 fork 出的会话保持闲置（宿主经 `forked(id,title)` 开新 sheet 绑键，
+§5 attach 绑定）。非法 `reason` / `then` 形状应答 `ok:false`（`Error`）。
+then 本身提交失败（durable 内部错误）**不回滚已提交的 fork**：应答仍为 `ok:true`
+并带 `conversation`，另附 `thenError`（错误消息）——宿主照常开新 sheet，并经
+`commandFailed("fork-then", "Error", …)` 提示「已分叉，自动提交失败」。
 
 `SubmissionDraft`、`AgentChange`、`ConversationCreateOptions`、`EntryQuery`、
 `ConversationAbortResult` 均为 durable 类型原样（JSON 表示）。
@@ -258,9 +293,11 @@ path: (string | number)[]             对象键或数组下标；s/d/a/t 不作�
 ## 7. Piano 自有文档
 
 `piano.meta`（`defineDoc`，scope `conversation`，`history: "latest"`，
-`fork: "initial"`）：`{ title?: string, key?: string }`。会话标题与宿主会话键
-的唯一存放处；`key` 在创建提交写入（`fork: "initial"` 的分叉起空白，默认无
-键），此后只读不改。
+`fork: "initial"`）：`{ title?: string, key?: string,
+forkOrigin?: { conversationId, entryId, reason } }`。会话标题、宿主会话键与
+fork 来源标注的唯一存放处；`key` 在创建提交写入（`fork: "initial"` 的分叉起
+空白，默认无键），此后只读不改；`forkOrigin` 由 fork 的创建提交写入（每次
+分叉都写，reason 见 §5），此后只读不改。
 
 ## 8. 会话存储
 
@@ -331,3 +368,97 @@ busy/streaming 落点），不硬编码事件数或文本分块。
 - **等待是 durable 的**：工具 park 在 `SubmissionSettled` 信号上（提交时带
   `notify`），不占长 invocation；sidecar 重启后凭 memo/checkpoint 续结，子会话
   照常跑完。宿主侧表现即：父会话 busy 直到子会话收束、工具结果落转录。
+
+## 12. 前镜像回卷 / 分叉图 / Go 用量
+
+### 前镜像回卷（rewind）
+
+重试 / 回卷 / 编辑重发都走 fork 开新 sheet（§5 fork 的 reason/then）；文件回卷
+用**前镜像**——write / edit / ast_edit 真正改过的文件，改之前的现有内容快照。
+**bash 等其他工具的改动不在回卷范围**（UI 明示这一限制）。
+
+- **捕获**：sidecar 进程内扩展 `piano-rewind`，在工具任务钩子上
+  （`beforeTool` / `afterTool`）看 `arguments.path` 为非空字符串的 write /
+  edit / ast_edit 调用——模型直发与 codemode 嵌套调用都看到（钩子按解析后的
+  工具名）。路径按会话 cwd 解析为绝对路径；调用前是普通文件则读字节存前镜像，
+  不在场（ENOENT）记 `exists: false`（回卷 = 删除该文件）；超过 5 MiB 或前 8 KiB
+  含 NUL（二进制）只记 `skipped: "skipped:large" | "skipped:binary"`、不存字节；单会话
+  `.pre` 总量超过 64 MiB 时最旧的 `.pre` 被清理并改记 `skipped: "skipped:evicted"`
+  （meta 保留，`rewind.list` 如实报 `hasPreImage: false`）。
+  调用前是其他形态（目录、FIFO、socket、末段符号链接）记
+  `skipped: "skipped:not-file"`、不存字节——回卷对这些路径永不触碰（`exists: false`
+  专指 ENOENT：把现存链接 / 管道记成「不存在」会在回卷时删掉它们；末段符号链接按
+  `lstat` 判定，捕获跟链接读而写回 `rename` 会盖掉链接本身）。
+  钩子幂等（同键不覆盖——唤醒/重启恢复会重放钩子）且绝不抛错（捕获失败不打
+  断工具调用）。
+- **落盘**：`<STEER_STATE_DIR>/piano/rewind/<conversationId>/<sha1(callId)>/<sha1(absPath)>.pre`
+  （前镜像字节）与同名 `.meta.json`（`callId` 是模型 / 供应商给的 toolCall id，外部
+  输入，只经 sha1 作目录段；原值留在 meta 的 `callId` 字段供诊断）：
+
+  ```
+  { path, absPath, exists, size?, hash?, postHash?, capturedAt, skipped?, callId }
+  // path = 调用参数原样；absPath = 解析后的绝对路径
+  // hash = 前镜像 sha256；postHash = 工具成功落定后的 sha256（afterTool 补，
+  //   rewind.list 的 currentChanged 判据；≤5 MiB 才算，与捕获同界）
+  ```
+
+  `.pre` 先落、meta 后落（meta 在场即 .pre 在场）；两写都临时文件 + rename
+  原子落。
+- **`rewind.list`（频道 op）**：`at` = 本轮首条 `pi.user` 条目 id。一轮 = 从
+  `at` 到下一条 `pi.user` 之前（或末尾）。扫轮内 `pi.assistant` 条目的
+  toolCall 块（callId = 块 id）与 `pi.tool-result` 条目的 `nestedCalls.calls`
+  （codemode 嵌套调用，callId = 嵌套调用 id，钩子看到的就是它），按
+  `(conversationId, callId, absPath)` exact 键查 meta；未命中回退到同会话同
+  absPath 的最新捕获（钩子捕获失败等落空的兜底）。应答按轮内首次出现顺序：
+
+  ```
+  { files: [{ path, hasPreImage, currentChanged, skipped? }] }
+  // hasPreImage = 有可回卷记录（exists:false 也算——回卷 = 删文件）
+  // currentChanged = postHash 已知且（文件没了 或 当前 sha256 ≠ postHash）
+  // skipped 在场 = 该调用捕获被跳过（值即 skipped 标记）
+  ```
+
+- **`rewind.apply`（频道 op）**：`paths` 缺省 = 轮内全部；每条路径——无可回
+  记录（捕获跳过 / meta 缺席 / 路径不在轮内）→ `skipped` reason
+  `"noPreImage"`；`currentChanged` 且未 `force` → reason
+  `"changedAfterTurn"`；否则回卷（`exists: false` 删文件，否则把 `.pre` 原子
+  写回；写失败 → reason `"ioError"`）并进 `restored`（值为调用参数里的
+  path）。应答 `{ restored: string[], skipped: [{ path, reason }] }`。
+- **子会话只读**：两个 op 都进频道对子会话的只读守卫（§11，Forbidden）。
+  子会话内的文件改动捕获在它自己的会话目录下，附着会话的 rewind 不覆盖。
+- **状态根**：`<STEER_STATE_DIR>/piano/rewind/`（与 §8 同根）；sidecar 开
+  harness 时由 `piano-rewind` 扩展登记，rewind 双 op 同根（单进程单写者）。
+
+### 分叉图（conversations.graph）
+
+`{ conversationId }` → `{ nodes: ConversationSummary[], edges: GraphEdge[] }`：
+沿 parent 边上溯到根，再收全部后代（家族闭包），节点按 id 升序。边：
+
+```
+{ from, to, kind: "fork" | "subagent", at? }
+// fork：from = 来源会话，to = 分叉会话，at = 分叉点条目 id（§5）
+// subagent：from = 父会话，to = 子会话（§11 owner 边），无 at
+```
+
+fork 边的人类标签（reason）在节点的 `summary.forkOrigin` 上（§7）。未知
+conversationId 应答 `NotFound`。家族覆盖多级分叉与「分叉再派子代理」等混合
+形态（闭包迭代到不动点）。
+
+### Go 用量（usage.go）
+
+进程 op `{}` → 用存储的 `opencode-go` 凭据（`CredentialStore.read`；api_key
+取 `key`，oauth 取 `access`）请求 opencode 端点
+`GET {origin}/zen/go/v1/usage`（`Authorization: Bearer`，10 s 超时）。origin
+缺省 `https://opencode.ai`，env `STEER_OPENCODE_CONSOLE_ORIGIN` 可覆盖（测
+试）。opencode 还发 `x-opencode-org-id` 头；我们没有 org id，先不带试（凭据
+元数据也无 org id 可补，不重试）。
+
+```
+{ available: true,  rolling?, weekly?, monthly?, fetchedAt }   // 每窗 { percent, limited, resetsAt? }
+{ available: false, reason, fetchedAt }
+// reason: "no-credential"（无凭据/空令牌）| "no-go"（403，无 Go 订阅）
+//        | "http-<status>"（其余非 2xx）| "unavailable"（网络失败/超时）
+//        | "invalid-response"（2xx 但 usage 三窗形状都不合）
+```
+
+测试不打网络：`fetch` 可注入（faux fetch），origin 可注入或 env 覆盖。

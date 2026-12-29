@@ -14,8 +14,9 @@
 namespace SteerSelfTest {
 
 // ---- 持久化重启环夹具（STEER_SELFTEST_RESTORE=1，main.cpp 在引擎装载前调用）----
-// 向 STEER_STATE_ROOT 播一套 v1 状态：一个容器，分屏两组，每组一个页签——
-//   左组 session（auto）：装载即后台重建 body；
+// 向 STEER_STATE_ROOT 播一套 v1 状态：一个容器，分屏两组——
+//   左组 session（auto）：装载即后台重建 body；同组另有 piano（auto，Piano 四期
+//   重启恢复验证：描述符还原为常驻 body，真 sidecar 在场时同键 attach 就位）；
 //   右组 web（manual）：恢复为占位（RestoreGateSheet），titleCache 落页签，
 //   描述符带 params.url 供「重新打开」后验证种子。
 // id/nid 全部写实。Workspaces 在构造函数里读盘，夹具必须先于引擎装载落盘。
@@ -32,6 +33,10 @@ void seedRestoreFixture() {
     const QString cid = QStringLiteral("c-fixture-1");
     const QString web2Id = QStringLiteral("web:c-fixture-2-1");
     const QString cid2 = QStringLiteral("c-fixture-2");
+    // Piano 夹具页签（id 写实 piano:<容器>-<n>，与 ShellDeriveLogic::nextSheetId 同形）：
+    // 它的 attach 按键建会话要真实 cwd，落在状态根下的夹具目录
+    const QString pianoId = QStringLiteral("piano:c-fixture-1-1");
+    QDir().mkpath(root + QStringLiteral("/fixture-cwd"));
 
     const QJsonObject registry{
         {"containers",
@@ -94,7 +99,7 @@ void seedRestoreFixture() {
               QJsonArray{
                   QJsonObject{{"type", QStringLiteral("tabs")},
                               {"nid", QStringLiteral("n2")},
-                              {"sheets", QJsonArray{sessionId}}},
+                              {"sheets", QJsonArray{sessionId, pianoId}}},
                   QJsonObject{{"type", QStringLiteral("tabs")},
                               {"nid", QStringLiteral("n3")},
                               {"sheets", QJsonArray{webId}}},
@@ -110,6 +115,13 @@ void seedRestoreFixture() {
                   {"restore", QStringLiteral("auto")},
                   {"titleCache", QStringLiteral("夹具会话")},
                   {"params", QJsonObject{}},
+              }},
+             {pianoId,
+              QJsonObject{
+                  {"kind", QStringLiteral("piano")},
+                  {"restore", QStringLiteral("auto")},
+                  {"titleCache", QStringLiteral("夹具 Piano")},
+                  {"params", QJsonObject{{"workspaceRoot", root + QStringLiteral("/fixture-cwd")}}},
               }},
              {webId,
               QJsonObject{

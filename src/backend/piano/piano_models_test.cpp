@@ -10,6 +10,7 @@
 #include <QVariantMap>
 #include <cstdio>
 
+#include "PianoCatalogModels.h"
 #include "PianoDiff.h"
 #include "PianoEntryModel.h"
 #include "PianoInboxModel.h"
@@ -572,6 +573,107 @@ int main(int argc, char **argv) {
         check(model.count() == 1 &&
                   model.data(model.index(0, 0), submissionIdRole).toString() == QLatin1String("8"),
               "inbox: final row correct");
+
+        // write 条目（上下文写入）：entry.kind 进 EntryKindRole；pi.reset 的
+        // handoff（entry.model 的 user 消息）作 SummaryRole / summaryOf；
+        // steer/followUp 条目两角色恒空。
+        const int entryKindRole = static_cast<int>(PianoInboxModel::Role::EntryKindRole);
+        const int summaryRole = static_cast<int>(PianoInboxModel::Role::SummaryRole);
+        QVariantList writes;
+        writes.append(QVariantMap{
+            {QStringLiteral("id"), 9.0},
+            {QStringLiteral("mode"), QStringLiteral("write")},
+            {QStringLiteral("entry"),
+             QVariantMap{{QStringLiteral("kind"), QStringLiteral("pi.reset")},
+                         {QStringLiteral("head"), QStringLiteral("self")},
+                         {QStringLiteral("model"),
+                          QVariantList{QVariantMap{
+                              {QStringLiteral("role"), QStringLiteral("user")},
+                              {QStringLiteral("content"), QStringLiteral("收尾便签")}}}}}}});
+        writes.append(
+            QVariantMap{{QStringLiteral("id"), 10.0},
+                        {QStringLiteral("mode"), QStringLiteral("write")},
+                        {QStringLiteral("entry"),
+                         QVariantMap{{QStringLiteral("kind"), QStringLiteral("pi.compaction")}}}});
+        writes.append(item(11, QStringLiteral("normal input")));
+        model.sync(writes);
+        check(model.count() == 3, "inbox: write rows synced");
+        check(
+            model.data(model.index(0, 0), entryKindRole).toString() == QLatin1String("pi.reset") &&
+                model.data(model.index(0, 0), summaryRole).toString() == QStringLiteral("收尾便签"),
+            "inbox: pi.reset write row carries entryKind + handoff summary");
+        check(model.data(model.index(1, 0), entryKindRole).toString() ==
+                      QLatin1String("pi.compaction") &&
+                  model.data(model.index(1, 0), summaryRole).toString().isEmpty(),
+              "inbox: pi.compaction write row has kind but empty summary");
+        check(model.data(model.index(2, 0), entryKindRole).toString().isEmpty() &&
+                  model.data(model.index(2, 0), summaryRole).toString().isEmpty(),
+              "inbox: non-write row leaves both roles empty");
+        check(model.entryKindOf(QStringLiteral("9")) == QLatin1String("pi.reset") &&
+                  model.summaryOf(QStringLiteral("9")) == QStringLiteral("收尾便签"),
+              "inbox: entryKindOf / summaryOf by id");
+        check(model.entryKindOf(QStringLiteral("11")).isEmpty() &&
+                  model.summaryOf(QStringLiteral("ghost")).isEmpty(),
+              "inbox: invokables fall back to empty");
+    }
+
+    // ── PianoModelModel：type 过滤（四期 models.list 带 type）────────────
+    {
+        using steer::piano::PianoModelModel;
+        PianoModelModel model;
+        const auto providerWith = [](const QVariantList &models) {
+            return QVariantMap{{QStringLiteral("id"), QStringLiteral("faux")},
+                               {QStringLiteral("name"), QStringLiteral("Faux")},
+                               {QStringLiteral("auth"), QVariantList{QStringLiteral("api_key")}},
+                               {QStringLiteral("credential"),
+                                QVariantMap{{QStringLiteral("type"), QStringLiteral("api_key")}}},
+                               {QStringLiteral("models"), models}};
+        };
+        const auto modelRow = [](const QString &id, const QString &name, const QVariant &type) {
+            QVariantMap row{{QStringLiteral("id"), id},
+                            {QStringLiteral("name"), name},
+                            {QStringLiteral("contextWindow"), 128000.0},
+                            {QStringLiteral("maxTokens"), 8192.0},
+                            {QStringLiteral("reasoning"), true}};
+            if (type.isValid()) row.insert(QStringLiteral("type"), type);
+            return row;
+        };
+        model.resetFromProviders(QVariantList{providerWith(QVariantList{
+            modelRow(QStringLiteral("faux-1"), QStringLiteral("Faux One"), QVariant()),
+            modelRow(QStringLiteral("faux-chat"), QStringLiteral("Chat"), QStringLiteral("chat")),
+            modelRow(QStringLiteral("faux-classifier"), QStringLiteral("Classifier"),
+                     QStringLiteral("classifier")),
+            modelRow(QStringLiteral("faux-image"), QStringLiteral("Image"),
+                     QStringLiteral("image")),
+        })});
+        const int modelIdRole = static_cast<int>(PianoModelModel::Role::ModelIdRole);
+        check(model.count() == 2, "models: non-chat types filtered out");
+        check(
+            model.data(model.index(0, 0), modelIdRole).toString() == QLatin1String("faux-1") &&
+                model.data(model.index(1, 0), modelIdRole).toString() == QLatin1String("faux-chat"),
+            "models: missing type treated as chat, explicit chat kept");
+        check(model.data(model.index(0, 0),
+                         static_cast<int>(PianoModelModel::Role::CredentialTypeRole))
+                      .toString() == QLatin1String("api_key"),
+              "models: provider-level fields still projected");
+    }
+
+    // ── pianoExportSlug：/export 缺省文件名的标题 slug（四期）──────────────
+    {
+        using steer::piano::pianoExportSlug;
+        check(
+            pianoExportSlug(QStringLiteral("Fix: parser bug!")) == QStringLiteral("Fix-parser-bug"),
+            "slug: 标点归一为 -，首尾去 -");
+        check(
+            pianoExportSlug(QStringLiteral("修复 解析器 bug")) == QStringLiteral("修复-解析器-bug"),
+            "slug: CJK 保留，空白归一");
+        check(pianoExportSlug(QStringLiteral("   ")) == QStringLiteral("无标题"),
+              "slug: 全空回落无标题");
+        check(pianoExportSlug(QStringLiteral("---a---")).size() == 1 &&
+                  pianoExportSlug(QStringLiteral("---a---")) == QStringLiteral("a"),
+              "slug: 首尾分隔符去除");
+        const QString longTitle(60, QLatin1Char('x'));
+        check(pianoExportSlug(longTitle).size() == 40, "slug: 40 字截断");
     }
 
     std::printf("%s\n", s_failures == 0 ? "ALL PASS" : "FAILURES");

@@ -77,6 +77,10 @@ class MathDoc : public QObject {
 
     // 行字号（px）。任意浮点值按 0.5px 量化入档；缓存键用量化值。
     Q_PROPERTY(double fontPixels READ fontPixels WRITE setFontPixels NOTIFY fontPixelsChanged)
+    // 富文本默认样式表（QTextDocument::setDefaultStyleSheet；每次 setHtml 前应用）。
+    // 宿主以 Theme 色拼 CSS 注入——streamdown 的表格只发结构类（sd-table / sd-th /
+    // sd-td），表现全部归这里，深浅色由宿主切换。空 = 不设（Qt 内建默认）。
+    Q_PROPERTY(QString styleSheet READ styleSheet WRITE setStyleSheet NOTIFY styleSheetChanged)
     // 离屏渲染组件 qrc URL（MathCache 创建载体用）
     Q_PROPERTY(QUrl renderItemUrl READ renderItemUrl CONSTANT)
     // PNG 缓存根目录（绝对路径，MathCache grabToImage 落盘用）
@@ -90,6 +94,8 @@ public:
 
     double fontPixels() const;
     void setFontPixels(double pixels);
+    QString styleSheet() const;
+    void setStyleSheet(const QString &css);
     QUrl renderItemUrl() const;
     QUrl cacheRootUrl() const;
     QObject *renderer() const;
@@ -174,6 +180,7 @@ public:
 
 signals:
     void fontPixelsChanged();
+    void styleSheetChanged();
     // cache miss：MathCache 订阅后离屏渲染
     void renderRequested(const QString &tex, double fontSize, bool display, bool dark);
     // 唯一 renderer 注册/让位广播（闲置 MathCache 据此再竞争接管）
@@ -215,6 +222,7 @@ private:
     QPointer<QObject> m_renderer;
     QMetaObject::Connection m_rendererDeath;
     double m_fontPixels = 16.0;
+    QString m_styleSheet;
 };
 
 #endif  // STEER_PIANO_MATH_MATHDOC_H

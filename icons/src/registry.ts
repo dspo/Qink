@@ -238,6 +238,19 @@ export const registry = {
     ],
     fill: [],
   },
+  download: {
+    box: 24,
+    stroke: ["M12 15V3", "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4", "m7 10 5 5 5-5"],
+    fill: [],
+  },
+  "rotate-ccw": {
+    box: 24,
+    stroke: [
+      "M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8",
+      "M3 3v5h5",
+    ],
+    fill: [],
+  },
 
   // ---- brand mascot (24-box) ----
   // Meerkat "thinking" state: path d verbatim from

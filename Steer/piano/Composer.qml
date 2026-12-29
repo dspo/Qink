@@ -22,7 +22,9 @@ import "editor"
 //
 // 工具条（RowLayout 语义）：
 //   middle   弹性 spacer（Layout.fillWidth；工具条收缩缺额全由它吃）
-//   trailing 上下文用量触发钮（icon-only ◔；用量气泡入口）|
+//   trailing 历史会话触发钮（icon-only；弹层与宿主 focus/instantiate 归 sheet，
+//            本件只上抛 historyRequested）|
+//            上下文用量触发钮（icon-only ◔；用量气泡入口）|
 //            思考档位触发钮（pi 档位值 off/low/medium/high/max + ▾，五档菜单，
 //            select → conversation.setThinkingLevel 直调）| 模型触发钮（标签
 //            provider · model，定宽；ModelPicker 自持，select →
@@ -35,7 +37,8 @@ import "editor"
 //   当前标签变即可避免选中跳动）；超帽由钮内 elide 兜底。
 //
 // 折叠优先级（窄宽自右向左收）：spacer 吃缺额 → 模型钮 icon-only（levelMicro，
-//   I-206 极窄地板）→ 仍不够工具条 clip 兜底 → 发送区永不截断。
+//   I-206 极窄地板）→ 仍不够工具条 clip 兜底 → 发送区永不截断。历史/用量钮
+//   icon-only 恒定宽，不参与收拢。
 //
 // 宽帽：composerMaxWidth = 160 × 输入体等宽列宽（contentColumns）+ 输入体内衬 +
 //   卡内边距 + 边框；宿主（PianoSheet）据它居中限宽。
@@ -47,8 +50,8 @@ import "editor"
 // IME 双守卫（composing 与 inputMethodComposing 两独立源）：包装键道组合态
 // 守卫前移（组合中按键先落引擎，不进 suggest）+ suggest handleKey 自持守卫。
 //
-// 斜杠命令（Phase 1 静态六条）：键入 "/" 弹候选（model/thinking/compact/rename/
-// new/help），Enter 接受插入 "/cmd "；发送时 trimmed 文本以 "/" 起首且首段命中
+// 斜杠命令（静态八条）：键入 "/" 弹候选（model/thinking/compact/rename/reset/
+// new/history/help），Enter 接受插入 "/cmd "；发送时 trimmed 文本以 "/" 起首且首段命中
 // 命令表 → commandRequested(name, args)（args = 余部去前导空白）替代 compose；
 // 未知的 "/x" 按纯文本发送。帮助文案归 sheet（本件只上抛）。
 //
@@ -81,7 +84,9 @@ import "editor"
 // 归一化（ImageAttachment.prepare，QtConcurrent 离 UI 线程）→ 附件条 ImageStrip
 //（thumb 缩略、三态、移除/重试）→ 发送随 compose(images) 上抛。compose 携带的
 // images 是协议形（ImageInput）：base64 条目 → {dataBase64, mimeType}（文件路径
-// 条目侧车端归一化后同为 base64；path 形随拖拽面 Phase 2）。能力门控恒放行：
+// 条目经 addFromPath 读入同一归一化管线）。拖拽落图：sheet 持 DropArea（图片
+// URL 判定与悬停遮罩归 sheet），落点上抛 addDroppedImages(urls) 逐个进管线。
+// 能力门控恒放行：
 // PianoModelModel 目录无 input 模态角色（「input 可用才拦，缺省放行」）。表格文本
 // 优先按文本（不误判为图）。发送拦截：附件有 preparing / failed 条目时不发送
 //（内联提示），不静默部分发送。
@@ -120,6 +125,11 @@ Rectangle {
     signal sendNowRequested(string submissionId)
     // 斜杠命令：name 不带 "/"，args = 余部去前导空白；未知 "/x" 不上抛（按纯文本发）
     signal commandRequested(string name, string args)
+    // 历史会话弹层开关请求（工具条「历史」钮 / sheet 的 /history 命令同一路径）：
+    // 弹层自持在本件（Popover 基座，与 ModelPicker / UsageBubble 同级互斥）
+    signal historyRequested()
+    // 分叉 graph 内点击子代理节点：宿主开只读页签（与 TranscriptView 同一意图）
+    signal subagentOpenRequested(string conversationId)
 
     // ---- 会话派生面（全部读 conversation，无本地镜像）----
     readonly property bool busy: root.conversation !== null && root.conversation.busy
@@ -159,6 +169,17 @@ Rectangle {
                 return r
         }
         return null
+    }
+    // /model 参数领地候选行（modelItemsFrom 的输入行：provider/providerName/id/name；
+    // label/detail/routeKey 由内核投影）：每次现读，无本地镜像
+    function catalogRows() {
+        const out = []
+        for (let i = 0; i < modelRows.count; i++) {
+            const r = modelRows.objectAt(i)
+            out.push({ provider: r.provider, providerName: r.providerName,
+                id: r.modelId, name: r.modelName })
+        }
+        return out
     }
     // qmllint enable missing-property
 
@@ -277,6 +298,8 @@ Rectangle {
     // 仍不够则工具条 clip 兜底（I-206 地板）。
     // 上下文用量钮（icon-only 单态）：icon + 内衬 16
     readonly property real usageIconNat: usageIconMetrics.advanceWidth + 16
+    // 历史会话钮（icon-only 单态）：Glyph 14 + 内衬 16（fixed，不走量宽）
+    readonly property real historyIconNat: 30
     // 思考档位钮（单态：值 + ▾）：值 + 缝 4 + ▾ + 内衬 16
     readonly property real effortNat: effortValueMetrics.advanceWidth + Theme.space2
         + root.caretBox + 16
@@ -304,14 +327,14 @@ Rectangle {
         Math.min(Math.ceil(root.modelLabelMaxNat) + root.modelIconOnlyNat, root.modelMaxNat))
     readonly property real sendNat: 32 // 空闲发送 / 停止钮宽度，永不截断（常量无隐宽回环）
     readonly property real sendSlotNat: root.sendSplit ? root.splitSendNat : root.sendNat
-    // 缝隙常量：恒 5 项（含 spacer）4 缝 × spacing 4 + spacer min 4
-    readonly property real toolbarGaps: 20
+    // 缝隙常量：恒 6 项（含 spacer）5 缝 × spacing 4 + spacer min 4
+    readonly property real toolbarGaps: 24
     // I-206 极窄：模型钮转 icon-only；低于 micro 阈值的自然宽再切工具条 clip 兜底
     //（溢出收容在行内；浮层越卡顶可见，不受裁）
     readonly property bool levelMicro:
-        colLayout.width < usageIconNat + effortNat + modelBtnWidth
+        colLayout.width < historyIconNat + usageIconNat + effortNat + modelBtnWidth
             + sendSlotNat + toolbarGaps + 8
-    readonly property real microFloor: usageIconNat + effortNat
+    readonly property real microFloor: historyIconNat + usageIconNat + effortNat
         + modelIconOnlyNat + sendSlotNat + toolbarGaps
 
     // caret-down Glyph box width (fixed by icon size, not font metrics)
@@ -327,6 +350,8 @@ Rectangle {
     readonly property alias benchUsagePopover: usagePopover
     readonly property alias benchLoginPopover: loginPopover
     readonly property alias benchToolbar: toolbar // clip 下沉验收探针（qmltest）
+    // 历史钮（sheet 侧弹层锚定件）
+    readonly property alias historyButton: historyBtn
 
     implicitWidth: 400
     // 根卡容纳面：全部子件在单一 ColumnLayout 内，卡片随内容整卡长高
@@ -538,6 +563,36 @@ Rectangle {
                 implicitHeight: 1
                 Layout.fillWidth: true
                 Layout.minimumWidth: 4
+            }
+
+            // 历史会话触发钮（重开历史会话入口；弹层归 sheet——需要宿主
+            // focusSheet / instantiate，本件只上抛）：icon-only 单态（读屏名补语义）
+            Button {
+                id: historyBtn
+                objectName: "historyButton"
+                opacity: historyBtn.down ? 0.7 : 1
+                implicitHeight: 28
+                implicitWidth: root.historyIconNat
+                leftPadding: 8
+                rightPadding: 8
+                hoverEnabled: true
+                background: Rectangle {
+                    radius: Theme.radiusControl
+                    color: historyBtn.hovered ? Theme.hover : Theme.hoverOff
+                    border.width: 0
+                }
+                contentItem: Item {
+                    Glyph {
+                        anchors.centerIn: parent
+                        name: "archive"
+                        size: 14
+                        tint: Theme.mutedForeground
+                    }
+                }
+                Accessible.role: Accessible.Button
+                Accessible.name: qsTr("历史会话")
+                Accessible.onPressAction: root.toggleHistory()
+                onClicked: root.toggleHistory()
             }
 
             // 上下文用量触发钮（用量气泡入口）：icon-only 单态（读屏名补语义）
@@ -984,6 +1039,52 @@ Rectangle {
         }
     }
 
+    // 历史会话弹层：Popover 基座（锚「历史」钮上方弹出，清单封顶内滚），HistoryPopup
+    // 为内容件（行激活的 focusSheet / instantiate 由它直接调宿主，不经本件）。
+    // 当前会话 id 绑 conversation：排除自身；空 id（未附着）时清单不排除
+    Popover {
+        id: historyPopover
+        objectName: "historyPopover"
+        accessibleName: qsTr("历史会话")
+        onAboutToShow: historyPopup.reset()
+        onOpened: historyPopup.focusSearch()
+        onAboutToHide: root.releasePopoverFocus()
+
+        HistoryPopup {
+            id: historyPopup
+            objectName: "historyPopup"
+            anchors.fill: parent
+            currentConversationId: root.conversation !== null
+                ? root.conversation.conversationId : ""
+            onCloseRequested: historyPopover.close()
+        }
+    }
+
+    // 分叉 graph 弹层：Popover 基座（锚 Composer 上方，宽随内容封顶），ForkGraphView
+    // 为内容件（节点点击的 focusSheet / instantiate / 子代理直开由它直接调宿主）。
+    // 开弹即刷新当前会话的 graph（conversations.graph 应答落 PianoLink.forkGraph）
+    Popover {
+        id: graphPopover
+        objectName: "graphPopover"
+        accessibleName: qsTr("会话分叉图")
+        padding: Theme.space2
+        onAboutToShow: {
+            if (root.conversation !== null)
+                PianoLink.refreshGraph(root.conversation.conversationId)
+        }
+        onAboutToHide: root.releasePopoverFocus()
+
+        ForkGraphView {
+            id: forkGraph
+            objectName: "forkGraphView"
+            anchors.fill: parent
+            currentConversationId: root.conversation !== null
+                ? root.conversation.conversationId : ""
+            onCloseRequested: graphPopover.close()
+            onSubagentOpenRequested: (cid) => root.subagentOpenRequested(cid)
+        }
+    }
+
     // 登录卡弹层：pi-ai 登录流 over PianoLink（choose provider → method →
     // loginStart → notify/prompt/done）。成功（ok）后 PianoLink 已刷新模型目录，
     // 关弹层即可；失败错误面留卡内短态。
@@ -1009,6 +1110,21 @@ Rectangle {
     // suggest 触发注册表（Phase 1 静态斜杠命令表；parseSlash 与候选同一份）
     SuggestTriggers {
         id: suggestTriggers
+        // /model 参数领地的目录行：本件 modelRows Instantiator 的投影（单一投影源；
+        // 绑定 modelRevision 使目录任何变化都重投影——等行数 reset 也算）
+        modelRows: {
+            const stamp = root.modelRevision
+            return root.catalogRows()
+        }
+        // @ 文件补全：会话 cwd 的工作区索引（WorkspaceFileIndex 异步重建，查询同步）
+        fileIndex: workspaceFiles
+    }
+
+    // 工作区文件索引（@ 文件补全真源）：root 随会话 cwd；cwd 空则清空
+    WorkspaceFileIndex {
+        id: workspaceFiles
+        objectName: "composerFileIndex"
+        rootDir: root.conversation !== null ? root.conversation.cwd : ""
     }
 
     // suggest 弹层：与 root 同坐标系（widget 自带 x/y/width/height 几何绑定，
@@ -1023,6 +1139,37 @@ Rectangle {
     }
 
     // 归一化 + 附件列表控制器（每 Composer 一份；QtConcurrent 离 UI 线程；状态机在 C++）
+    // 图片拖放落点（整卡）：只认带本地文件 url 的拖拽，悬停给一圈高亮提示
+    property bool dropHasImages: false
+    DropArea {
+        id: imageDrop
+        objectName: "composerImageDrop"
+        anchors.fill: parent
+        enabled: root.enabled
+        keys: ["file"]
+        onEntered: (drag) => {
+            root.dropHasImages = root.hasLocalFileUrls(drag.urls)
+        }
+        onDropped: (drop) => {
+            if (root.hasLocalFileUrls(drop.urls)) {
+                root.addDroppedImages(drop.urls)
+                drop.acceptProposedAction()
+            }
+        }
+
+        // 悬停提示（2px 内描边）：只在本拖拽确实带本地文件时显示
+        Rectangle {
+            id: dragHint
+            anchors.fill: parent
+            anchors.margins: 2
+            radius: root.radius
+            color: "transparent"
+            border.width: 2
+            border.color: Theme.info
+            visible: imageDrop.containsDrag && root.dropHasImages
+        }
+    }
+
     ImageAttachment {
         id: attacher
         objectName: "composerAttacher" // qmltest 注入面（findChild 喂图 / 读列表）
@@ -1054,6 +1201,31 @@ Rectangle {
         else
             attacher.addFromClipboard()
         return true
+    }
+
+    // 拖拽落图：本地文件 url 逐个进附件管线（addFromPath 按内容判 mime；非图 url
+    // 静默忽略、svg 落失败 chip，与粘贴路径同语义）。无本地文件 url 的拖拽不接受。
+    // url 元素按 QML url（有 toLocalFile）或字符串（file:///…）两种形态解析
+    function localPathOf(url) {
+        if (url !== null && url !== undefined && typeof url.toLocalFile === "function")
+            return String(url.toLocalFile())
+        const s = String(url !== null && url !== undefined ? url : "")
+        return s.indexOf("file://") === 0 ? decodeURIComponent(s.slice(7)) : ""
+    }
+
+    function hasLocalFileUrls(urls) {
+        if (!urls) return false
+        for (let i = 0; i < urls.length; i++)
+            if (root.localPathOf(urls[i]) !== "") return true
+        return false
+    }
+
+    // 落图（urls 为本地 / 远端混合；非本地静默跳过）
+    function addDroppedImages(urls) {
+        for (let i = 0; i < urls.length; i++) {
+            const path = root.localPathOf(urls[i])
+            if (path !== "") attacher.addFromPath(path)
+        }
     }
 
     // 发送后清空草稿（文本 / 内建引用 / 附件 / 托管槽位清钩——QuoteComposer 暴露
@@ -1252,7 +1424,17 @@ Rectangle {
         modelPopover.close()
     }
 
-    // 用量气泡开合（用量随 conversation 即时 NOTIFY，无刷新面）
+    // 用量气泡开合（用量随 conversation 即时 NOTIFY，无刷新面）；打开时顺带拉
+    // OpenCode Go 配额（60 s 内不重复）
+    property double goUsageFetchedAt: 0
+
+    function refreshGoUsageIfStale() {
+        const now = Date.now()
+        if (now - root.goUsageFetchedAt < 60000) return
+        root.goUsageFetchedAt = now
+        PianoLink.refreshGoUsage()
+    }
+
     function toggleUsageBubble() {
         if (usagePopover.visible)
             root.closeUsageBubble()
@@ -1261,13 +1443,43 @@ Rectangle {
     }
 
     function openUsageBubble() {
-        modelPopover.close()
-        loginPopover.close()
+        root.refreshGoUsageIfStale()
+        root.closeAllPopovers()
         usagePopover.popupAttachedTo(usageBtn, root.popoverGap)
     }
 
     function closeUsageBubble() {
         usagePopover.close()
+    }
+
+    // 互斥弹层开关（历史 / 分叉 graph 同一路径）：目标已开则收；否则收起其余弹层
+    // 后锚 anchorItem 弹出。模型 / 用量 / 登录三弹层沿用各自入口（openModelPicker 等）
+    function toggleExclusive(target, anchorItem) {
+        if (target.visible) {
+            target.close()
+            return
+        }
+        root.closeAllPopovers()
+        target.popupAttachedTo(anchorItem, root.popoverGap)
+    }
+
+    // 四弹层互斥：开任一前收齐其余
+    function closeAllPopovers() {
+        modelPopover.close()
+        usagePopover.close()
+        loginPopover.close()
+        historyPopover.close()
+        graphPopover.close()
+    }
+
+    // 历史会话弹层（触发钮 / /history）：HistoryPopup.reset 自带清过滤词 + 拉会话清单
+    function toggleHistory() {
+        root.toggleExclusive(historyPopover, historyBtn)
+    }
+
+    // 分叉 graph（/graph）：锚输入区上方；onAboutToShow 刷新当前会话的 graph
+    function toggleGraph() {
+        root.toggleExclusive(graphPopover, root.inputArea)
     }
 
     // 登录卡弹层：provider 预选（""=卡内自行选）；openLogin 为显式入口

@@ -7,8 +7,10 @@ import "annotate"
 // piano sheet body（docs/piano-host.md）：转录（TranscriptView）+ 队列面板
 //（QueuePanel）+ Composer 的装配面。生命周期：attach 铸键（sheet id 即稳定会话键）、
 // 标题镜像、表现三态上报、immediate 终止=脱离（关闭 sheet 运行继续，显式停止才
-// abort）、录制回放 mock 路径（recordingUrl）。斜杠命令与 fork 进新 sheet 在这里
-// 收口——它们需要宿主（ShellStore 开新 sheet / handle 改标题），组件不碰宿主。
+// abort）、录制回放 mock 路径（recordingUrl）。斜杠命令（含 /reset /export）与
+// fork 进新 sheet 在这里收口——它们需要宿主（ShellStore 开新 sheet / handle 改
+// 标题）或会话端点，组件不碰宿主。历史会话弹层与图片拖放归 Composer 自持
+//（前者直接调宿主 focusSheet / instantiate，后者落本件附件管线）。
 Item {
     id: root
 
@@ -39,8 +41,10 @@ Item {
     property PianoConversation conversation: null
     readonly property int inboxCount: root.conversation !== null ? root.conversation.inbox.count : 0
     readonly property bool failed: root.conversation !== null && root.conversation.runFailureReason !== ""
-    // commandFailed 的瞬态行（link 级 + 频道级）
-    property string errorLine: ""
+    // 瞬态行（同一浮条：commandFailed 的错误 / 导出成功的提示；后写覆盖前写，
+    // transientIsError 决定底色）
+    property string transientLine: ""
+    property bool transientIsError: false
     // /help 浮层
     property bool helpOpen: false
 
@@ -208,15 +212,25 @@ Item {
         return access !== "" ? access : root.catalogGap(report)
     }
 
-    // 斜杠命令收口：/model /thinking /compact /rename /new /help
+    // 斜杠命令收口：查表分发（命令名 → 处理函数名），命令表与 Composer.parseSlash
+    // 的静态八条同源。需参数的（thinking / rename / compact / reset / export）取 args
     function runCommand(name, args) {
         if (root.conversation === null) return
-        if (name === "model") { composer.openModelPicker(); return }
-        if (name === "thinking") { root.thinkingCommand(args); return }
-        if (name === "compact") { root.conversation.compact(args); return }
-        if (name === "rename") { root.rename(args); return }
-        if (name === "new") { root.openNewSheet(""); return }
-        if (name === "help") root.helpOpen = true
+        const handlers = { model: root.modelCommand, history: root.historyCommand,
+                           new: root.openNewSheet, thinking: root.thinkingCommand,
+                           rename: root.rename, compact: root.compactCommand,
+                           reset: root.resetCommand, export: root.exportCommand }
+        if (name === "help") { root.helpOpen = true; return }
+        if (name === "graph") { composer.toggleGraph(); return }
+        if (handlers[name] !== undefined) handlers[name](args)
+    }
+
+    function modelCommand() {
+        composer.openModelPicker()
+    }
+
+    function historyCommand() {
+        composer.toggleHistory()
     }
 
     // /thinking <级别>：合法级别直接设，缺省/非法则开选择器
@@ -225,6 +239,58 @@ Item {
             root.conversation.setThinkingLevel(args)
         else
             composer.openThinkingPicker()
+    }
+
+    // /compact [备注] / /reset [交接]：原样透传给会话（空参由 sidecar 走缺省语义）
+    function compactCommand(args) {
+        root.conversation.compact(args)
+    }
+
+    function resetCommand(args) {
+        root.conversation.reset(args)
+    }
+
+    // /export [路径|clipboard]：clipboard 写剪贴板；其余经 PianoLink.exportConversation
+    // 落盘（无参取 <cwd>/<时间戳>-<标题>.md）；目标已在场先经弹层确认再覆盖
+    function exportCommand(args) {
+        const arg = args !== null && args !== undefined ? String(args).trim() : ""
+        if (arg === "clipboard") {
+            HostClipboard.setText(root.conversation.exportMarkdown())
+            root.showInfoLine(qsTr("已复制会话 Markdown"))
+            return
+        }
+        root.exportToFile(arg)
+    }
+
+    function exportToFile(arg) {
+        const r = PianoLink.exportConversation(root.conversation, arg)
+        if (r.ok) root.showInfoLine(qsTr("已导出到 %1").arg(r.path))
+        else if (r.exists === true) root.confirmExportOverwrite(r.path)
+    }
+
+    function exportOverwrite(path) {
+        const r = PianoLink.exportConversation(root.conversation, path, true)
+        if (r.ok) root.showInfoLine(qsTr("已导出到 %1").arg(r.path))
+    }
+
+    // 覆盖确认：复用单行弹层（mode=export，预填目标路径，可改）；确认后以弹层文本为
+    // 目标带 overwrite 重调——所见即所得
+    function confirmExportOverwrite(path) {
+        textPrompt.mode = "export"
+        textPrompt.openWith(qsTr("文件已存在，Enter 覆盖："), path)
+    }
+
+    // 瞬态行写入（info 深底 / error 红底；8s 自清，errorClear 同一定时器）
+    function showInfoLine(text) {
+        root.transientIsError = false
+        root.transientLine = text
+        errorClear.restart()
+    }
+
+    function showErrorLine(text) {
+        root.transientIsError = true
+        root.transientLine = text
+        errorClear.restart()
     }
 
     function rename(title) {
@@ -297,9 +363,14 @@ Item {
                 root.handle.unread = true
         }
         function onForked(conversationId, title) { root.openNewSheet(conversationId) }
+        function onRewindListReply(at, files) { rewindDialog.openWith(at, files) }
+        function onRewindApplied(at, result) {
+            rewindDialog.applying = false
+            rewindDialog.restored = result.restored !== undefined ? result.restored : []
+            rewindDialog.skipped = result.skipped !== undefined ? result.skipped : []
+        }
         function onCommandFailed(op, errorName, message) {
-            root.errorLine = op + " 失败：" + errorName + " " + message
-            errorClear.restart()
+            root.showErrorLine(op + " 失败：" + errorName + " " + message)
         }
     }
 
@@ -308,15 +379,14 @@ Item {
         target: PianoLink
 
         function onCommandFailed(op, errorName, message) {
-            root.errorLine = "Piano " + op + " 失败：" + errorName + " " + message
-            errorClear.restart()
+            root.showErrorLine("Piano " + op + " 失败：" + errorName + " " + message)
         }
     }
 
     Timer {
         id: errorClear
         interval: 8000
-        onTriggered: root.errorLine = ""
+        onTriggered: root.transientLine = ""
     }
 
     // 终止契约（immediate，docs/sheet-termination-protocol.md）：关闭 sheet =
@@ -364,6 +434,57 @@ Item {
         }
         // 子代理工具卡直开：宿主机制开子会话只读页签
         onSubagentOpenRequested: (cid) => root.openSubagentSheet(cid)
+        onRenameRequested: {
+            if (root.readOnly || root.conversation === null) return
+            textPrompt.mode = "rename"
+            textPrompt.openWith(qsTr("重命名会话"), root.conversation.title)
+        }
+        // 编辑重发：预填原输入，确认即 editFrom(本轮首条, 新文本) → 新 sheet
+        onEditRequested: (entryId, text) => {
+            if (root.readOnly || root.conversation === null) return
+            const at = root.conversation.turnStartUserEntry(entryId)
+            if (at === "") return
+            textPrompt.mode = "edit"
+            textPrompt.editAt = at
+            textPrompt.openWith(qsTr("编辑并重新发送"), text)
+        }
+        // 重试本轮：fork at 本轮首条 pi.user → 新 sheet 立即续跑（reason retry）
+        onRetryRequested: (entryId) => {
+            if (root.readOnly || root.conversation === null) return
+            const at = root.conversation.turnStartUserEntry(entryId)
+            if (at !== "") root.conversation.retryFrom(at)
+        }
+        // 回卷本轮文件：先问清单，rewindListReply 到达后开弹层
+        onRewindRequested: (entryId) => {
+            if (root.readOnly || root.conversation === null) return
+            const at = root.conversation.turnStartUserEntry(entryId)
+            if (at !== "") root.conversation.rewindList(at)
+        }
+    }
+
+    // 回卷弹层（RowActions「回卷文件」）：清单经 rewindListReply 注入；确认调
+    // rewindFiles；结果经 rewindApplied 回显
+    RewindDialog {
+        id: rewindDialog
+        x: Math.max(0, Math.min(parent.width - width, parent.width / 2 - width / 2))
+        y: composer.y - height - Theme.space2
+        onRewindRequested: (at, paths, force) => root.conversation.rewindFiles(at, paths, force)
+    }
+
+    // 单行文本弹层（重命名 / 编辑重发共用）：各自确认路径在此收口
+    InlineTextPrompt {
+        id: textPrompt
+        x: Math.max(0, Math.min(parent.width - width, parent.width / 2 - width / 2))
+        y: composer.y - height - Theme.space2
+        // 重命名：改会话标题并镜像页签
+        onConfirmed: (text) => {
+            if (textPrompt.mode === "rename") root.rename(text)
+            else if (textPrompt.mode === "edit" && root.conversation !== null)
+                root.conversation.editFrom(textPrompt.editAt, text)
+            else if (textPrompt.mode === "export") root.exportOverwrite(text)
+        }
+        property string mode: "rename"
+        property string editAt: ""
     }
 
     // 暂存面板（pi.inbox）：有排队/引导条目才占位，堆在 Composer 正上方；空闲仍有
@@ -427,6 +548,7 @@ Item {
         }
         onSendNowRequested: (id) => root.sendNow(id)
         onCommandRequested: (name, args) => root.runCommand(name, args)
+        onSubagentOpenRequested: (cid) => root.openSubagentSheet(cid)
     }
 
     // 顶部横幅：sidecar 失败 / 会话未连接 / 上一轮失败（持久显示，非瞬态）
@@ -510,17 +632,19 @@ Item {
             bottomMargin: Theme.space2
         }
         width: errorText.implicitWidth + Theme.space6
-        height: root.errorLine !== "" ? 26 : 0
+        height: root.transientLine !== "" ? 26 : 0
         visible: height > 0
         radius: Theme.radiusControl
-        color: Theme.destructive
+        color: root.transientIsError ? Theme.destructive : Theme.inset
+        border.width: root.transientIsError ? 0 : 1
+        border.color: Theme.borderColor
         opacity: 0.92
 
         Text {
             id: errorText
             anchors.centerIn: parent
-            text: root.errorLine
-            color: Theme.primaryForeground
+            text: root.transientLine
+            color: root.transientIsError ? Theme.primaryForeground : Theme.foreground
             font.pixelSize: Theme.uiXs
             textFormat: Text.PlainText
         }
@@ -578,7 +702,11 @@ Item {
         "/thinking <级别>  off | low | medium | high | max",
         "/compact [说明]   压缩上下文",
         "/rename <标题>    重命名会话",
+        "/reset [交接]     重置上下文（同会话清空历史）",
         "/new              新建会话",
+        "/history          重开历史会话",
+        "/graph            查看会话分叉图",
+        "/export [路径|clipboard]  导出会话为 Markdown",
         "/help             本帮助"
     ]
 }

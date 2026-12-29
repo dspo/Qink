@@ -372,7 +372,9 @@ QString renderBlocks(cmark_node *parent, bool *hasMath, const RenderOptions &opt
 }
 
 QString renderTable(cmark_node *node, bool *hasMath, const RenderOptions &options) {
-    QString out = QStringLiteral("<table border=\"1\" cellspacing=\"0\" cellpadding=\"4\">");
+    // 结构类而非表现属性：宿主经 QTextDocument::setDefaultStyleSheet 按主题给样式
+    //（sd-table / sd-th / sd-td；Qt 富文本支持 CSS 2.1 class 选择器）
+    QString out = QStringLiteral("<table class=\"sd-table\">");
     for (cmark_node *row = cmark_node_first_child(node); row != nullptr;
          row = cmark_node_next(row)) {
         const bool header = cmark_gfm_extensions_get_table_row_is_header(row) != 0 ||
@@ -381,7 +383,9 @@ QString renderTable(cmark_node *node, bool *hasMath, const RenderOptions &option
         for (cmark_node *cell = cmark_node_first_child(row); cell != nullptr;
              cell = cmark_node_next(cell)) {
             const QString tag = header ? QStringLiteral("th") : QStringLiteral("td");
-            out += QStringLiteral("<") + tag + QStringLiteral(">");
+            const QString cls = header ? QStringLiteral("sd-th") : QStringLiteral("sd-td");
+            out += QStringLiteral("<") + tag + QStringLiteral(" class=\"") + cls +
+                   QStringLiteral("\">");
             for (cmark_node *child = cmark_node_first_child(cell); child != nullptr;
                  child = cmark_node_next(child)) {
                 const cmark_node_type childType = cmark_node_get_type(child);

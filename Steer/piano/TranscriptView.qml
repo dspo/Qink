@@ -34,6 +34,13 @@ Item {
     signal quoteRequested(var info)
     // 行级分叉意图上抛（assistant 行的 RowActions 透传）
     signal forkRequested(string entryId)
+    // 重命名意图上抛（assistant 行 RowActions 的铅笔；rename = 会话标题，行只是入口）
+    signal renameRequested()
+    // 重试 / 回卷意图上抛（assistant 行 RowActions；sheet 取本轮首条 pi.user 后调会话）
+    signal retryRequested(string entryId)
+    signal rewindRequested(string entryId)
+    // 编辑重发意图（user 行铅笔；text = 原输入，sheet 预填弹层）
+    signal editRequested(string entryId, string text)
     // 子代理工具卡直开意图上抛（ToolCard 透传；sheet 以 { workspaceRoot,
     // conversationId, readOnly: true } 为 seed 经宿主机制开只读页签）
     signal subagentOpenRequested(string conversationId)
@@ -560,6 +567,8 @@ Item {
                         text: userGate.text
                         imageBlocks: userGate._imageBlocks()
                         selectionController: selectionCtl
+                        editable: !root.readOnly && root.conversation !== null && !root.conversation.busy
+                        onEditRequested: (text) => root.editRequested(userGate.entryId, text)
                         onImageClicked: (index) => {
                             ImageViewerState.open(userGate.entryId, index)
                             userGate.viewerFocusRequest++
@@ -895,6 +904,9 @@ Item {
                             isLast: assistantGate.index === root.lastAssistantRow
                             hovered: assistantGate.rowHovered
                             onForkRequested: (entryId) => root.forkRequested(entryId)
+                            onRenameRequested: root.renameRequested()
+                            onRetryRequested: (entryId) => root.retryRequested(entryId)
+                            onRewindRequested: (entryId) => root.rewindRequested(entryId)
                         }
                     }
                 }

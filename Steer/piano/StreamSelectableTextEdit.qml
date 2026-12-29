@@ -60,10 +60,18 @@ Item {
         return MathDoc.selectionMarkdown(edit.textDocument, 0, edit.length)
     }
 
+    // 富文本默认样式表（表格等结构类的表现；深浅色随 Theme）：无外框、表头加粗 +
+    // 1px 下边线、行间 1px 细线、单元格 6px 10px 内衬、隔行不底色
+    readonly property string tableCss: "table.sd-table { border-collapse: collapse; border-style: none; }"
+        + "table.sd-table th.sd-th { border-top: none; border-left: none; border-right: none;"
+        + " border-bottom: 1px solid " + Theme.borderColor + "; font-weight: bold;"
+        + " padding: 6px 10px; }"
+        + "table.sd-table td.sd-td { border-top: 1px solid " + Theme.line
+        + "; border-left: none; border-right: none; border-bottom: none; padding: 6px 10px; }"
     function applyDoc() {
         if (!root.mathMode) return
         MathDoc.fontPixels = root.pixelSize
-        MathDoc.attach(edit.textDocument)
+        MathDoc.styleSheet = root.tableCss
         MathDoc.setHtml(edit.textDocument, root.richHtml, root.dark)
     }
 

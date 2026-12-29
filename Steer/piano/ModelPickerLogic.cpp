@@ -1,5 +1,7 @@
 #include "ModelPickerLogic.h"
 
+#include <QCoreApplication>
+#include <QDateTime>
 #include <QList>
 #include <QMetaType>
 #include <QVariantMap>
@@ -144,5 +146,55 @@ QVariantList ModelPickerLogic::groups(const QVariantList &models, const QString 
             {QStringLiteral("items"), items},
         });
     }
+    return out;
+}
+
+namespace {
+
+QString trLine(const char *text) { return QCoreApplication::translate("ModelPickerLogic", text); }
+
+// 相对时间的粗档文案（本地时区；缺失 / 已过回空或「即将」）
+QString relativeReset(const QString &resetsAt) {
+    const QDateTime at = QDateTime::fromString(resetsAt, Qt::ISODate);
+    if (!at.isValid()) return {};
+    const qint64 secs = QDateTime::currentDateTime().secsTo(at);
+    if (secs <= 0) return trLine("即将");
+    if (secs < 3600) return trLine("%1 分钟后").arg(qMax<qint64>(1, secs / 60));
+    if (secs < 86400) return trLine("%1 小时后").arg(secs / 3600);
+    return trLine("%1 天后").arg(secs / 86400);
+}
+
+QString windowLine(const QString &label, const QVariantMap &window) {
+    if (window.isEmpty()) return {};
+    const int percent = window.value(QStringLiteral("percent")).toInt();
+    const QString resets = relativeReset(window.value(QStringLiteral("resetsAt")).toString());
+    QString line = label + QStringLiteral("：") + trLine("%1% 已用").arg(percent);
+    if (!resets.isEmpty()) line += QStringLiteral(" · ") + trLine("Resets %1").arg(resets);
+    return line;
+}
+
+}  // namespace
+
+QStringList ModelPickerLogic::goUsageLines(const QVariantMap &goUsage) const {
+    if (goUsage.isEmpty()) return {tr("OpenCode Go：打开气泡时拉取用量")};
+    if (!goUsage.value(QStringLiteral("available")).toBool()) {
+        const QString reason = goUsage.value(QStringLiteral("reason")).toString();
+        if (reason == QLatin1String("no-credential"))
+            return {tr("OpenCode Go：未配置 opencode 凭据")};
+        if (reason == QLatin1String("no-go")) return {tr("OpenCode Go：当前账号无 Go 套餐")};
+        if (reason == QLatin1String("invalid-response"))
+            return {tr("OpenCode Go：用量响应无法解析")};
+        return {
+            tr("OpenCode Go：用量暂不可用（%1）").arg(reason.isEmpty() ? tr("未知原因") : reason)};
+    }
+    QStringList out;
+    const QString rolling =
+        windowLine(tr("5 小时滚动"), goUsage.value(QStringLiteral("rolling")).toMap());
+    const QString weekly = windowLine(tr("本周"), goUsage.value(QStringLiteral("weekly")).toMap());
+    const QString monthly =
+        windowLine(tr("本月"), goUsage.value(QStringLiteral("monthly")).toMap());
+    for (const QString &line : {rolling, weekly, monthly})
+        if (!line.isEmpty()) out.append(line);
+    if (out.isEmpty()) out.append(tr("OpenCode Go：用量暂不可用"));
     return out;
 }

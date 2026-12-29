@@ -30,6 +30,8 @@ public:
         ModeRole,                             // "steer" | "followUp" | "write"
         TextRole,                             // content 的文本（串或 text 块拼接；write 为空）
         HasImagesRole,                        // content 里含 image 块
+        EntryKindRole,  // write 条目的 entry.kind（pi.reset / pi.compaction；其余空）
+        SummaryRole,    // write 条目的人话摘要（pi.reset 的 handoff 文本；其余空）
     };
     Q_ENUM(Role)
 
@@ -38,6 +40,8 @@ public:
         QString mode;
         QString text;
         bool hasImages = false;
+        QString entryKind;
+        QString summary;
         bool operator==(const Row &) const = default;
     };
 
@@ -54,6 +58,10 @@ public:
     Q_INVOKABLE QString textOf(const QString &submissionId) const;
     Q_INVOKABLE QString modeOf(const QString &submissionId) const;
     Q_INVOKABLE bool hasImagesOf(const QString &submissionId) const;
+    // write 条目（上下文写入）的 kind 与人话摘要（QueuePanel 的 write 泳道用）；
+    // 非 write 条目 / 无此 id 返回空串。
+    Q_INVOKABLE QString entryKindOf(const QString &submissionId) const;
+    Q_INVOKABLE QString summaryOf(const QString &submissionId) const;
 
     // pi.inbox.items 差分同步（id 身份；重排发 rowsMoved / layoutChanged）。
     void sync(const QVariantList &items);

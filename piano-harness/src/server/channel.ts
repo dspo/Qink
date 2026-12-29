@@ -16,9 +16,11 @@ import type { AgentChange, Conversation, ConversationId, ConversationView, Conve
 import { InboxDoc } from "@earendil-works/pi-durable";
 import { imageLimits, type ImageProcessor } from "@earendil-works/pi-durable/tools";
 import { fitImage } from "@earendil-works/pi-durable/images/fit";
-import { CHILD_SESSION_READ_ONLY, conversationSummary, ConversationKeyIndex, readKey, writeKey, writeTitle } from "./meta";
+import { CHILD_SESSION_READ_ONLY, conversationSummary, ConversationKeyIndex, readKey, truncateTitle, writeForkOrigin, writeKey, writeTitle } from "./meta";
 import { EconomizerConvDoc, emptyConvState, normalizeConvState } from "../economizer/docs";
 import { PianoTodoDoc, todoItemsOf } from "../todo/doc";
+import { rewindApply, rewindList } from "../rewind/ops";
+import { activeRewindStateRoot } from "../rewind/store";
 import type { UserDefaults } from "../pi-settings";
 import type { EventSink } from "./events";
 import { namedError, requireId } from "./process";
@@ -104,7 +106,7 @@ export function isRootReplacement(ops: readonly Op[]): boolean {
 }
 
 /** 对子会话只读的 op（契约 §5）：宿主不能向子会话输入、中止或改配置。 */
-const CHILD_READ_ONLY_OPS = new Set(["submit", "submissionAbort", "abort", "configure", "compact", "reset", "fork", "setTitle"]);
+const CHILD_READ_ONLY_OPS = new Set(["submit", "submissionAbort", "abort", "configure", "compact", "reset", "fork", "setTitle", "rewind.list", "rewind.apply"]);
 
 export class ChannelLayer {
   private readonly channels = new Map<string, ChannelSession>();
@@ -221,6 +223,10 @@ export class ChannelLayer {
       }
       case "fork":
         return await this.fork(conversation, body);
+      case "rewind.list":
+        return await this.rewindList(conversation, body);
+      case "rewind.apply":
+        return await this.rewindApply(conversation, body);
       case "entries": {
         const query = (isRecord(body.query) ? body.query : {}) as Omit<EntryQuery, "conversationId">;
         const limit = typeof body.limit === "number" && Number.isInteger(body.limit) && body.limit > 0 ? body.limit : 50;
@@ -434,37 +440,98 @@ export class ChannelLayer {
     return { submission: { id: admitted.id } };
   }
 
+  /**
+   * fork（契约 §5）：`options.reason`（"fork"|"retry"|"edit"，缺省 "fork"）随
+   * piano.meta.forkOrigin 落库（graph 的 fork 边标签）；`options.then` 在 fork
+   * 后立即向新会话提交（见 parseForkThen）：重试 = fork at 本轮 pi.user + continue；
+   * 编辑重发 = fork at 本轮 pi.user（含）+ reset + send 新文本。then 抛错不回滚
+   * 已提交的 fork——应答仍带 conversation，并附 `thenError` 供宿主提示。
+   * 应答形状：`{ conversation: ConversationSummary, thenError?: string }`。
+   */
   private async fork(conversation: Conversation, body: Record<string, unknown>): Promise<Record<string, unknown>> {
     const at = requireId(body.at, "at") as unknown as EntryId;
     const options = isRecord(body.options) ? body.options : {};
     const key = typeof options.key === "string" && options.key !== "" ? options.key : undefined;
+    const reason = parseForkReason(options.reason);
+    const then = parseForkThen(options.then);
     if (key !== undefined) {
       await this.deps.keys.ensureBuilt();
       if (this.deps.keys.has(key)) throw namedError("Conflict", `会话键已存在：${key}`);
     }
+    const sourceId = conversation.id;
     const created = await conversation.fork(
       at,
       {
         ownership: { kind: "ownerless" },
         ...(isRecord(options.agent) ? { agent: options.agent as AgentChange } : {}),
-        // fork 默认不带键（piano.meta fork:"initial" 起空白）；调用方给 key 才写
-        ...(key !== undefined
-          ? {
-              init: async (tx, conversationId: ConversationId) => {
-                await writeKey(tx, conversationId, key);
-              },
-            }
-          : {}),
+        // fork 默认不带键（piano.meta fork:"initial" 起空白）；调用方给 key 才写。
+        // forkOrigin 每次分叉都写（graph 需要每个 fork 边的 reason 标签）
+        init: async (tx, conversationId: ConversationId) => {
+          if (key !== undefined) await writeKey(tx, conversationId, key);
+          await writeForkOrigin(tx, conversationId, { conversationId: sourceId, entryId: at, reason });
+        },
       },
       CONTEXT,
     );
     if (key !== undefined) this.deps.keys.register(key, created.id);
+    // then 提交在新会话上（受理级，不等收束）。提交失败不回滚已提交的 fork：
+    // 新会话已存在，宿主照常开 sheet，thenError 让 UI 提示「已分叉，自动提交失败」
+    let thenError: string | undefined;
+    if (then !== undefined) {
+      try {
+        const forked = await this.deps.harness.conversation(created.id, CONTEXT);
+        if (forked === undefined) throw new Error("forked conversation unavailable");
+        if (then.type === "edit") {
+          // 编辑重发：新会话的首条真实上下文是新文本，标题随之（否则缺省标题会取到
+          // 分叉历史里被替换的旧输入）
+          await this.deps.harness.commit(
+            async (tx) => {
+              await writeTitle(tx, created.id, truncateTitle(then.text));
+            },
+            CONTEXT,
+          );
+          await forked.reset(undefined, CONTEXT);
+          await forked.submit({ type: "input", content: then.text }, CONTEXT);
+        } else if (then.type === "send") {
+          await forked.submit({ type: "input", content: then.text }, CONTEXT);
+        } else {
+          await forked.submit({ type: "continue" }, CONTEXT);
+        }
+      } catch (error) {
+        thenError = error instanceof Error ? error.message : String(error);
+      }
+    }
+    // 摘要在 then 之后构造：busy / newestEntryId 如实反映新会话（then 已受理）
     const summary = await this.deps.harness.commit(async (tx) => {
       const record = await tx.conversation(created.id);
       if (record === undefined) throw namedError("NotFound", `conversation not found: ${created.id}`);
       return conversationSummary(tx, record);
     }, CONTEXT);
-    return { conversation: summary };
+    return thenError === undefined ? { conversation: summary } : { conversation: summary, thenError };
+  }
+
+  /** rewind.list（契约 §5/§12）：本轮 write/edit/ast_edit 改过的文件与前镜像实况。 */
+  private async rewindList(conversation: Conversation, body: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const at = requireId(body.at, "at") as unknown as EntryId;
+    const { stateRoot, cwd } = await this.rewindEnv(conversation);
+    return { files: await rewindList(stateRoot, this.deps.harness, conversation.id, at, cwd) };
+  }
+
+  /** rewind.apply（契约 §5/§12）：把前镜像写回（force 越过轮后改动检查）。 */
+  private async rewindApply(conversation: Conversation, body: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const at = requireId(body.at, "at") as unknown as EntryId;
+    const paths = Array.isArray(body.paths) ? (body.paths as unknown[]).filter((p): p is string => typeof p === "string") : undefined;
+    const force = body.force === true;
+    const { stateRoot, cwd } = await this.rewindEnv(conversation);
+    return { ...(await rewindApply(stateRoot, this.deps.harness, conversation.id, at, cwd, { paths, force })) };
+  }
+
+  /** rewind 双 op 的公共环境：状态根（rewind 扩展登记）与会话 cwd（无显式 cwd 回落进程 cwd，与钩子同口径）。 */
+  private async rewindEnv(conversation: Conversation): Promise<{ stateRoot: string; cwd: string }> {
+    const stateRoot = activeRewindStateRoot();
+    if (stateRoot === undefined) throw new Error("rewind 未启用：harness 未安装 piano-rewind 扩展");
+    const agent = await conversation.agent(CONTEXT);
+    return { stateRoot, cwd: agent.cwd ?? process.cwd() };
   }
 
   /** 三类 inbox 编辑在一个 harness.commit 内按序应用（契约 §5，原子）。 */
@@ -515,6 +582,39 @@ export class ChannelLayer {
   private reply(channel: ChannelSession, op: string | null, id: unknown, error: { name: string; message: string }): void {
     this.emit(channel, { op, ...(id !== undefined ? { id } : {}), ok: false, error });
   }
+}
+
+/** fork 的合法 reason（契约 §5）；缺省 "fork"。 */
+const FORK_REASONS = new Set(["fork", "retry", "edit"]);
+
+/** 解析 fork options.reason：缺席 → "fork"；非法值报错（写库前拦住）。 */
+function parseForkReason(value: unknown): "fork" | "retry" | "edit" {
+  if (value === undefined) return "fork";
+  if (typeof value === "string" && FORK_REASONS.has(value)) return value as "fork" | "retry" | "edit";
+  throw new Error(`fork reason 必须是 "fork" | "retry" | "edit"，收到：${String(value)}`);
+}
+
+/** fork 的 then 动作：continue（重试）/ send（fork 后直接发）/ edit（编辑重发）。 */
+type ForkThen =
+  | { readonly type: "continue" }
+  | { readonly type: "send"; readonly text: string }
+  | { readonly type: "edit"; readonly text: string };
+
+/**
+ * 解析 options.then。`edit` 是编辑重发的几何：fork at 目标 user 条目（durable 的
+ * at 必须是真实条目，第一轮之前没有条目可用），sidecar 在新会话上先 reset（活动
+ * 上下文切到空白）再 send——模型看到的正是「system + 新文本」，与「丢弃该轮之后
+ * 重说」一致；原输入与 pi.reset 留在条目历史里（转录如实可见）。
+ */
+function parseForkThen(value: unknown): ForkThen | undefined {
+  if (value === undefined) return undefined;
+  if (!isRecord(value)) throw new Error("fork then 必须是 { type: \"continue\" | \"send\" | \"edit\", text }");
+  if (value.type === "continue") return { type: "continue" };
+  if (value.type === "send" || value.type === "edit") {
+    if (typeof value.text !== "string" || value.text === "") throw new Error(`fork then ${value.type} 需要非空 text`);
+    return { type: value.type, text: value.text };
+  }
+  throw new Error(`fork then.type 必须是 "continue" | "send" | "edit"，收到：${String(value.type)}`);
 }
 
 /** wire draft 拆出 images（契约 §5：images 不是 SubmissionDraft 的字段）。 */

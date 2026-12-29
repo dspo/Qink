@@ -9,9 +9,10 @@
  *   - 错误映射（ConversationBusy / ConversationIdle / UnknownOp）。
  */
 
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createHash } from "node:crypto";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import type { Provider } from "@earendil-works/pi-ai";
@@ -31,6 +32,7 @@ const testWithTimeout = (name: string, fn: () => void | Promise<void>): void => 
 };
 import { FileCredentialStore } from "../credentials";
 import { openPianoHarness, type PianoHarness } from "../harness";
+import { activeRewindStateRoot, sha1Hex } from "../rewind/store";
 import { openPianoServer, reportTo, type PianoServer } from "./index";
 import { isRootReplacement } from "./channel";
 import type { Op } from "@earendil-works/chord/delta";
@@ -1073,6 +1075,134 @@ describe("协议服务", () => {
       await r.close();
     }
   });
+
+  testWithTimeout("fork：options.reason / then——forkOrigin 落库，continue 立即开跑，send 落新输入", async () => {
+    const r = await rig();
+    try {
+      const id = await attachNew(r, "ch-fork-then");
+      r.faux.setResponses([fauxAssistantMessage("源会话回答")]);
+      await chan(r, "ch-fork-then", "submit", { submission: { type: "input", content: "源输入" } });
+      const entries = await chan(r, "ch-fork-then", "entries", { query: { order: "ascending" }, limit: 10 });
+      const userEntry = (entries.items as Array<{ id: number; kind: string }>).find((e) => e.kind === "pi.user");
+      expect(userEntry).toBeDefined();
+
+      // retry = fork at 本轮 pi.user + then continue：forkOrigin 进摘要，新会话立即开跑
+      r.faux.appendResponses([fauxAssistantMessage("fork 后 continue 的回答")]);
+      const forked = await chan(r, "ch-fork-then", "fork", { at: userEntry!.id, options: { reason: "retry", then: { type: "continue" } } });
+      const summary = forked.conversation as { id: number; forkOrigin?: { conversationId: number; entryId: number; reason: string } };
+      expect(summary.forkOrigin).toEqual({ conversationId: id, entryId: userEntry!.id, reason: "retry" });
+      const forkedConv = await r.piano.harness.conversation(summary.id as never, context);
+      expect(forkedConv).toBeDefined();
+      await waitFor(async () => {
+        const page = await forkedConv!.entries({}, 20, undefined, context);
+        return page.items.some((e) => e.kind === "pi.assistant") ? true : undefined;
+      });
+
+      // edit = fork + then send：send 文本以 pi.user 落在新会话并得到回答
+      r.faux.appendResponses([fauxAssistantMessage("编辑重发的回答")]);
+      const forked2 = await chan(r, "ch-fork-then", "fork", { at: userEntry!.id, options: { reason: "edit", then: { type: "send", text: "编辑后的文本" } } });
+      const summary2 = forked2.conversation as { id: number; forkOrigin?: { reason: string } };
+      expect(summary2.forkOrigin?.reason).toBe("edit");
+      const forked2Conv = await r.piano.harness.conversation(summary2.id as never, context);
+      await waitFor(async () => {
+        const page = await forked2Conv!.entries({ order: "ascending" }, 20, undefined, context);
+        const sent = page.items.some((e) => e.kind === "pi.user" && JSON.stringify(e.model?.[0] ?? {}).includes("编辑后的文本"));
+        return sent && page.items.some((e) => e.kind === "pi.assistant") ? true : undefined;
+      });
+
+      // edit 的正规几何（then: edit）：fork at 本轮首条 pi.user（含）后 sidecar 先 reset
+      // 再 send——模型上下文恰为「新文本起」，原输入不在活动上下文里（第一轮也可编辑：
+      // durable 的 at 须是真实条目，不能从「上一条」分叉）
+      r.faux.appendResponses([fauxAssistantMessage("编辑重发（reset 几何）的回答")]);
+      const forkedEdit = await chan(r, "ch-fork-then", "fork", { at: userEntry!.id, options: { reason: "edit", then: { type: "edit", text: "重说的文本" } } });
+      const summaryEdit = forkedEdit.conversation as { id: number; forkOrigin?: { reason: string } };
+      expect(summaryEdit.forkOrigin?.reason).toBe("edit");
+      const editConv = await r.piano.harness.conversation(summaryEdit.id as never, context);
+      await waitFor(async () => {
+        const page = await editConv!.entries({ order: "ascending" }, 20, undefined, context);
+        return page.items.some((e) => e.kind === "pi.assistant") ? true : undefined;
+      });
+      const editPage = await editConv!.entries({ order: "ascending" }, 20, undefined, context);
+      expect(editPage.items.some((e) => e.kind === "pi.reset")).toBe(true);
+      // 标题 = 新文本（而非分叉历史里被替换的旧输入「源输入」）；then 无错不带 thenError
+      const editSummary = summaryEdit as { title?: string; thenError?: string };
+      expect(editSummary.title).toBe("重说的文本");
+      expect(editSummary.thenError).toBeUndefined();
+      const editCtx = await editConv!.context(context);
+      const ctxText = JSON.stringify(editCtx.messages);
+      expect(ctxText).toContain("重说的文本");
+      expect(ctxText).not.toContain("源输入");
+
+      // reason 缺省 "fork"；then 缺席不提交（fork 出的会话保持闲置）
+      const forked3 = await chan(r, "ch-fork-then", "fork", { at: userEntry!.id, options: {} });
+      const summary3 = forked3.conversation as { id: number; forkOrigin?: { conversationId: number; entryId: number; reason: string } };
+      expect(summary3.forkOrigin).toEqual({ conversationId: id, entryId: userEntry!.id, reason: "fork" });
+      const idleConv = await r.piano.harness.conversation(summary3.id as never, context);
+      const idle = await idleConv!.entries({}, 20, undefined, context);
+      expect(idle.items.some((e) => e.kind === "pi.assistant")).toBe(false);
+    } finally {
+      await r.close();
+    }
+  });
+
+  testWithTimeout("conversations.graph：根 + fork 边 + 子代理边，节点带 forkOrigin；未知 id NotFound；子会话 rewind Forbidden", async () => {
+    const r = await rig();
+    try {
+      const id = await attachNew(r, "ch-graph");
+      r.faux.setResponses([fauxAssistantMessage("源会话回答")]);
+      await chan(r, "ch-graph", "submit", { submission: { type: "input", content: "源输入" } });
+      const entries = await chan(r, "ch-graph", "entries", { query: { order: "ascending" }, limit: 10 });
+      const userEntry = (entries.items as Array<{ id: number; kind: string }>).find((e) => e.kind === "pi.user")!;
+
+      // fork 一支（reason retry）
+      const forked = await chan(r, "ch-graph", "fork", { at: userEntry.id, options: { reason: "retry" } });
+      const forkId = (forked.conversation as { id: number }).id;
+
+      // 再派一个子代理（owner 边）
+      r.faux.appendResponses([
+        fauxAssistantMessage([fauxToolCall("subagent", { prompt: "查一件事。", title: "图上的子代理" }, { id: "s1" })], { stopReason: "toolUse" }),
+        fauxAssistantMessage("子会话的回答文本"),
+        fauxAssistantMessage("父会话拿到子回答后的总结"),
+      ]);
+      await chan(r, "ch-graph", "submit", { submission: { type: "input", content: "派个子代理。" } });
+      await waitFor(() => parsedFrames(r, "ch-graph").some((f) => f.event === "settled" && f.status === "done") ? true : undefined, 20000);
+      const child = await waitFor(async () => {
+        const list = (await call(r.server, "conversations.list", { includeChildren: true })).conversations as Array<{ id: number; child?: boolean }>;
+        return list.find((c) => c.child === true);
+      });
+
+      // 图：从根看含 fork 与子代理；边形状与标签（forkOrigin）齐
+      const graph = await call(r.server, "conversations.graph", { conversationId: id });
+      expect(graph.ok).toBe(true);
+      const nodes = graph.nodes as Array<{ id: number; forkOrigin?: { reason: string }; child?: boolean }>;
+      const edges = graph.edges as Array<{ from: number; to: number; kind: string; at?: number }>;
+      expect(nodes.map((n) => n.id).sort((a, b) => a - b)).toEqual([id, forkId, child.id].sort((a, b) => a - b));
+      expect(edges.find((e) => e.kind === "fork")).toEqual({ from: id, to: forkId, kind: "fork", at: userEntry.id });
+      expect(edges.find((e) => e.kind === "subagent")).toEqual({ from: id, to: child.id, kind: "subagent" });
+      expect(nodes.find((n) => n.id === forkId)?.forkOrigin?.reason).toBe("retry");
+      expect(nodes.find((n) => n.id === child.id)?.child).toBe(true);
+
+      // 从 fork 上看：沿 parent 上溯含根
+      const fromFork = await call(r.server, "conversations.graph", { conversationId: forkId });
+      expect((fromFork.nodes as Array<{ id: number }>).map((n) => n.id)).toContain(id);
+      // 未知会话 → NotFound
+      const missing = await call(r.server, "conversations.graph", { conversationId: 9999 });
+      expect(missing.ok).toBe(false);
+      expect((missing.error as { name: string }).name).toBe("NotFound");
+
+      // 子会话只读同样约束 rewind 双 op（契约 §12）
+      r.server.openChannel("ch-graph-child");
+      await chan(r, "ch-graph-child", "attach", { conversationId: child.id });
+      const childList = await chan(r, "ch-graph-child", "rewind.list", { at: 0 });
+      expect(childList.ok).toBe(false);
+      expect((childList.error as { name: string }).name).toBe("Forbidden");
+      const childApply = await chan(r, "ch-graph-child", "rewind.apply", { at: 0 });
+      expect(childApply.ok).toBe(false);
+      expect((childApply.error as { name: string }).name).toBe("Forbidden");
+    } finally {
+      await r.close();
+    }
+  });
 });
 
 // ── 子会话（subagent，契约 §11）────────────────────────────────────────────────
@@ -1237,6 +1367,112 @@ describe("todo 读面（channel op）", () => {
     } finally {
       await r.server.close();
       await r.piano.close(context);
+    }
+  });
+});
+
+// ── 前镜像回卷（rewind，契约 §12）──────────────────────────────────────────────
+
+describe("前镜像回卷（rewind，契约 §12）", () => {
+  const sha1Hex = (text: string): string => createHash("sha1").update(text).digest("hex");
+  const sha256Hex = (bytes: string): string => createHash("sha256").update(bytes).digest("hex");
+
+  /** 等一轮 submit 收束并返回本轮首条 pi.user 条目 id（rewind 双 op 的 at）。 */
+  async function runTurnAndFindAt(r: Rig, address: string): Promise<number> {
+    await waitFor(() => parsedFrames(r, address).some((f) => f.event === "settled" && f.status === "done") ? true : undefined, 20000);
+    const entries = await chan(r, address, "entries", { query: { order: "ascending" }, limit: 100 });
+    const items = entries.items as Array<{ id: number; kind: string }>;
+    const users = items.filter((e) => e.kind === "pi.user");
+    return users.at(-1)!.id;
+  }
+
+  testWithTimeout("write 前镜像捕获：落盘形状、rewind.list 实况、apply 回卷（changedAfterTurn 未 force 跳过 / force 回卷）", async () => {
+    const r = await rig();
+    try {
+      const workspace = await tempDir("piano-rewind-ws-");
+      const id = await attachNew(r, "ch-rewind", { cwd: workspace });
+      const file = join(workspace, "note.txt");
+      await writeFile(file, "原始内容");
+
+      // 一轮：模型直发 write 覆盖 note.txt
+      r.faux.setResponses([
+        fauxAssistantMessage([fauxToolCall("write", { path: "note.txt", content: "新内容" }, { id: "w1" })], { stopReason: "toolUse" }),
+        fauxAssistantMessage("写完了"),
+      ]);
+      await chan(r, "ch-rewind", "submit", { submission: { type: "input", content: "改 note.txt" } });
+      const at = await runTurnAndFindAt(r, "ch-rewind");
+      expect(await readFile(file, "utf8")).toBe("新内容");
+
+      // 落盘形状：<stateRoot>/rewind/<conversationId>/<callId>/<sha1(absPath)>.pre + .meta.json
+      const stateRoot = activeRewindStateRoot();
+      expect(stateRoot).toBeDefined();
+      const base = join(stateRoot!, "rewind", String(id), sha1Hex("w1"));
+      const key = sha1Hex(file);
+      expect(await readFile(join(base, `${key}.pre`), "utf8")).toBe("原始内容");
+      const meta = JSON.parse(await readFile(join(base, `${key}.meta.json`), "utf8")) as {
+        path: string; absPath: string; exists: boolean; size: number; hash: string; postHash?: string; capturedAt: number; skipped?: string;
+      };
+      expect(meta.path).toBe("note.txt");
+      expect(meta.absPath).toBe(file);
+      expect(meta.exists).toBe(true);
+      expect(meta.hash).toBe(sha256Hex("原始内容"));
+      expect(meta.postHash).toBe(sha256Hex("新内容"));
+      expect(meta.skipped).toBeUndefined();
+
+      // list：有前镜像、轮后未再改
+      let list = await chan(r, "ch-rewind", "rewind.list", { at });
+      expect(list.files).toEqual([{ path: "note.txt", hasPreImage: true, currentChanged: false }]);
+
+      // 轮后外部改动：currentChanged；未 force 跳过；force 回卷
+      await writeFile(file, "外部改动");
+      list = await chan(r, "ch-rewind", "rewind.list", { at });
+      expect((list.files as Array<{ currentChanged: boolean }>)[0]!.currentChanged).toBe(true);
+      let applied = await chan(r, "ch-rewind", "rewind.apply", { at, paths: ["note.txt"] });
+      expect(applied.restored).toEqual([]);
+      expect(applied.skipped).toEqual([{ path: "note.txt", reason: "changedAfterTurn" }]);
+      applied = await chan(r, "ch-rewind", "rewind.apply", { at, force: true, paths: ["note.txt"] });
+      expect(applied.restored).toEqual(["note.txt"]);
+      expect(await readFile(file, "utf8")).toBe("原始内容");
+
+      // 轮外路径：无可回记录 → noPreImage
+      applied = await chan(r, "ch-rewind", "rewind.apply", { at, paths: ["其他.txt"] });
+      expect(applied.skipped).toEqual([{ path: "其他.txt", reason: "noPreImage" }]);
+    } finally {
+      await r.close();
+    }
+  });
+
+  testWithTimeout("新建文件的前镜像（exists:false）回卷为删除；paths 缺省 = 轮内全部", async () => {
+    const r = await rig();
+    try {
+      const workspace = await tempDir("piano-rewind-ws2-");
+      const id = await attachNew(r, "ch-rewind2", { cwd: workspace });
+      const file = join(workspace, "fresh.txt");
+
+      // 一轮：write 一个此前不存在的文件（前镜像 = null）
+      r.faux.setResponses([
+        fauxAssistantMessage([fauxToolCall("write", { path: "fresh.txt", content: "新文件" }, { id: "w2" })], { stopReason: "toolUse" }),
+        fauxAssistantMessage("建好了"),
+      ]);
+      await chan(r, "ch-rewind2", "submit", { submission: { type: "input", content: "建 fresh.txt" } });
+      const at = await runTurnAndFindAt(r, "ch-rewind2");
+      expect(await readFile(file, "utf8")).toBe("新文件");
+
+      // meta：exists false、无 hash/postHash 有（工具成功后文件在场）
+      const base = join(activeRewindStateRoot()!, "rewind", String(id), sha1Hex("w2"));
+      const meta = JSON.parse(await readFile(join(base, `${sha1Hex(file)}.meta.json`), "utf8")) as { exists: boolean; hash?: string; postHash?: string };
+      expect(meta.exists).toBe(false);
+      expect(meta.hash).toBeUndefined();
+      expect(meta.postHash).toBe(sha256Hex("新文件"));
+
+      // list 与 apply（paths 缺省 = 全部）：回卷 = 删除
+      const list = await chan(r, "ch-rewind2", "rewind.list", { at });
+      expect(list.files).toEqual([{ path: "fresh.txt", hasPreImage: true, currentChanged: false }]);
+      const applied = await chan(r, "ch-rewind2", "rewind.apply", { at });
+      expect(applied.restored).toEqual(["fresh.txt"]);
+      expect(await readFile(file, "utf8").catch(() => "gone")).toBe("gone");
+    } finally {
+      await r.close();
     }
   });
 });

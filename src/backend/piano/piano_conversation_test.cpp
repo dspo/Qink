@@ -119,6 +119,136 @@ QVariantMap userEntry(double id, const QString &text) {
                                                  {QStringLiteral("content"), text}}}}};
 }
 
+QVariantMap textBlock(const QString &text) {
+    return QVariantMap{{QStringLiteral("type"), QStringLiteral("text")},
+                       {QStringLiteral("text"), text}};
+}
+
+QVariantMap toolCallBlock(const QString &callId, const QString &name,
+                          const QVariantMap &arguments) {
+    return QVariantMap{{QStringLiteral("type"), QStringLiteral("toolCall")},
+                       {QStringLiteral("id"), callId},
+                       {QStringLiteral("name"), name},
+                       {QStringLiteral("arguments"), arguments}};
+}
+
+QVariantMap assistantEntry(double id, const QVariantList &content) {
+    return QVariantMap{
+        {QStringLiteral("id"), id},
+        {QStringLiteral("kind"), QStringLiteral("pi.assistant")},
+        {QStringLiteral("model"),
+         QVariantList{QVariantMap{{QStringLiteral("role"), QStringLiteral("assistant")},
+                                  {QStringLiteral("content"), content},
+                                  {QStringLiteral("stopReason"), QStringLiteral("stop")}}}}};
+}
+
+QVariantMap toolResultEntry(double id, const QString &callId, const QString &toolName,
+                            const QString &text) {
+    return QVariantMap{
+        {QStringLiteral("id"), id},
+        {QStringLiteral("kind"), QStringLiteral("pi.tool-result")},
+        {QStringLiteral("model"),
+         QVariantList{
+             QVariantMap{{QStringLiteral("role"), QStringLiteral("toolResult")},
+                         {QStringLiteral("toolCallId"), callId},
+                         {QStringLiteral("toolName"), toolName},
+                         {QStringLiteral("isError"), false},
+                         {QStringLiteral("content"),
+                          QVariantList{QVariantMap{{QStringLiteral("type"), QStringLiteral("text")},
+                                                   {QStringLiteral("text"), text}}}}}}}};
+}
+
+// pi.reset（reset 条目）：handoff 以 user 消息随 model 携带（durable 写入形状）。
+QVariantMap resetEntry(double id, const QString &handoff) {
+    return QVariantMap{{QStringLiteral("id"), id},
+                       {QStringLiteral("kind"), QStringLiteral("pi.reset")},
+                       {QStringLiteral("model"),
+                        QVariantList{QVariantMap{{QStringLiteral("role"), QStringLiteral("user")},
+                                                 {QStringLiteral("content"), handoff}}}}};
+}
+
+// 三轮小会话夹具：user / assistant(+工具调用+结果) / user / assistant / reset / user。
+QVariantList exportFixtureEntries() {
+    return {
+        userEntry(10, QStringLiteral("第一轮问题")),
+        assistantEntry(
+            11, {textBlock(QStringLiteral("回答一")),
+                 toolCallBlock(QStringLiteral("c1"), QStringLiteral("read"),
+                               QVariantMap{{QStringLiteral("path"), QStringLiteral("a.txt")}})}),
+        toolResultEntry(12, QStringLiteral("c1"), QStringLiteral("read"),
+                        QStringLiteral("文件内容")),
+        userEntry(13, QStringLiteral("第二轮问题")),
+        assistantEntry(14, {textBlock(QStringLiteral("回答二"))}),
+        resetEntry(15, QStringLiteral("交接便签")),
+        userEntry(16, QStringLiteral("第三轮问题"))};
+}
+
+// 附着 + 灌入夹具视图（pi.agent 提供 cwd/model 元数据），返回 attach 请求帧。
+QVariantMap attachFixture(steer::piano::PianoConversation &conversation, FrameSink &sink,
+                          const QString &title) {
+    conversation.setConversationId(QStringLiteral("2"));
+    conversation.attach();
+    const QVariantMap frame = lastFrame(sink);
+    // pi.agent 视图文档：cwd + 模型路由（exportMarkdown 的元数据行取这里）。
+    const QVariantMap model{{QStringLiteral("provider"), QStringLiteral("faux")},
+                            {QStringLiteral("modelId"), QStringLiteral("faux-1")}};
+    const QVariantMap agent{{QStringLiteral("cwd"), QStringLiteral("/tmp/ws")},
+                            {QStringLiteral("model"), model}};
+    const QVariantMap docs{{QStringLiteral("pi.agent"), agent}};
+    const QVariantMap conversationView{{QStringLiteral("id"), 2}};
+    const QVariantMap view{{QStringLiteral("conversation"), conversationView},
+                           {QStringLiteral("entries"), exportFixtureEntries()},
+                           {QStringLiteral("docs"), docs}};
+    const QVariantMap summary{{QStringLiteral("title"), title}};
+    const QVariantMap reply{{QStringLiteral("conversation"), conversationView},
+                            {QStringLiteral("summary"), summary},
+                            {QStringLiteral("view"), view}};
+    deliverOk(conversation, frame, reply);
+    return frame;
+}
+
+struct ForkSpy {
+    int count = 0;
+    QString conversationId;
+    QString title;
+    void connect(steer::piano::PianoConversation &conversation) {
+        QObject::connect(&conversation, &steer::piano::PianoConversation::forked, &conversation,
+                         [this](const QString &id, const QString &t) {
+                             ++count;
+                             conversationId = id;
+                             title = t;
+                         });
+    }
+};
+
+struct RewindListSpy {
+    int count = 0;
+    QString at;
+    QVariantList files;
+    void connect(steer::piano::PianoConversation &conversation) {
+        QObject::connect(&conversation, &steer::piano::PianoConversation::rewindListReply,
+                         &conversation, [this](const QString &a, const QVariantList &f) {
+                             ++count;
+                             at = a;
+                             files = f;
+                         });
+    }
+};
+
+struct RewindAppliedSpy {
+    int count = 0;
+    QString at;
+    QVariantMap result;
+    void connect(steer::piano::PianoConversation &conversation) {
+        QObject::connect(&conversation, &steer::piano::PianoConversation::rewindApplied,
+                         &conversation, [this](const QString &a, const QVariantMap &r) {
+                             ++count;
+                             at = a;
+                             result = r;
+                         });
+    }
+};
+
 QString inboxCell(steer::piano::PianoConversation &conversation, int row,
                   steer::piano::PianoInboxModel::Role role) {
     return conversation.inbox()->index(row, 0).data(static_cast<int>(role)).toString();
@@ -493,6 +623,224 @@ int main(int argc, char **argv) {
                   edit.value(QStringLiteral("beforeId")).toDouble() == 14.0,
               "queueMove: move 编辑形状（id + beforeId）");
         Q_UNUSED(failedSpy)
+    }
+
+    // ── reset（/reset 入口）：handoff 透传，空 handoff 不带键 ─────────────
+    {
+        steer::piano::PianoConversation conversation;
+        FrameSink sink;
+        conversation.setTransport(&sink);
+        attachFixture(conversation, sink, QStringLiteral("重置会话"));
+        conversation.reset(QStringLiteral("交接便签"));
+        QVariantMap frame = lastFrame(sink);
+        check(frame.value(QStringLiteral("op")).toString() == QLatin1String("reset") &&
+                  frame.value(QStringLiteral("handoff")).toString() == QStringLiteral("交接便签"),
+              "reset: op=reset，handoff 原样透传");
+        conversation.reset();
+        frame = lastFrame(sink);
+        check(frame.value(QStringLiteral("op")).toString() == QLatin1String("reset") &&
+                  !frame.contains(QStringLiteral("handoff")),
+              "reset: 空 handoff 不带键");
+    }
+
+    // ── retryFrom / editFrom：fork + options（reason / then）线形 ─────────
+    {
+        steer::piano::PianoConversation conversation;
+        FrameSink sink;
+        conversation.setTransport(&sink);
+        ForkSpy forkSpy;
+        forkSpy.connect(conversation);
+
+        FailedSpy thenFailedSpy;
+        thenFailedSpy.connect(conversation);
+
+        conversation.retryFrom(QStringLiteral("13"));
+        QVariantMap frame = lastFrame(sink);
+        check(frame.value(QStringLiteral("op")).toString() == QLatin1String("fork") &&
+                  frame.value(QStringLiteral("at")).toDouble() == 13.0 &&
+                  frame.value(QStringLiteral("options"))
+                          .toMap()
+                          .value(QStringLiteral("reason"))
+                          .toString() == QLatin1String("retry") &&
+                  frame.value(QStringLiteral("options"))
+                          .toMap()
+                          .value(QStringLiteral("then"))
+                          .toMap()
+                          .value(QStringLiteral("type"))
+                          .toString() == QLatin1String("continue"),
+              "retryFrom: fork(at, options.reason=retry, then=continue)");
+        deliverOk(conversation, frame,
+                  QVariantMap{{QStringLiteral("conversation"),
+                               QVariantMap{{QStringLiteral("id"), 21},
+                                           {QStringLiteral("title"), QStringLiteral("重试")}}}});
+        check(forkSpy.count == 1 && forkSpy.conversationId == QLatin1String("21") &&
+                  forkSpy.title == QStringLiteral("重试"),
+              "retryFrom: 应答经 forked 回传新会话 id 与标题");
+        check(thenFailedSpy.count == 0, "fork: then 无错不发 commandFailed");
+
+        // then 提交失败：fork 仍成功（forked 照发），thenError 经 commandFailed 提示
+        conversation.retryFrom(QStringLiteral("13"));
+        frame = lastFrame(sink);
+        deliverOk(conversation, frame,
+                  QVariantMap{{QStringLiteral("conversation"),
+                               QVariantMap{{QStringLiteral("id"), 22},
+                                           {QStringLiteral("title"), QString()}}},
+                              {QStringLiteral("thenError"), QStringLiteral("submit rejected")}});
+        check(forkSpy.count == 2 && forkSpy.conversationId == QLatin1String("22"),
+              "fork thenError: forked 照发（新 sheet 照常开）");
+        check(thenFailedSpy.count == 1 && thenFailedSpy.op == QLatin1String("fork-then") &&
+                  thenFailedSpy.errorName == QLatin1String("Error") &&
+                  thenFailedSpy.message.contains(QStringLiteral("submit rejected")),
+              "fork thenError: 经 commandFailed(fork-then) 提示");
+
+        // 编辑重发：at = 本轮首条 pi.user（含；durable 的 at 须是真实条目），sidecar
+        // 在新会话上 reset 后 send（then: edit）
+        conversation.editFrom(QStringLiteral("10"), QStringLiteral("改写后的问题"));
+        frame = lastFrame(sink);
+        check(frame.value(QStringLiteral("at")).toDouble() == 10.0 &&
+                  frame.value(QStringLiteral("options"))
+                          .toMap()
+                          .value(QStringLiteral("reason"))
+                          .toString() == QLatin1String("edit") &&
+                  frame.value(QStringLiteral("options"))
+                          .toMap()
+                          .value(QStringLiteral("then"))
+                          .toMap()
+                          .value(QStringLiteral("type"))
+                          .toString() == QLatin1String("edit") &&
+                  frame.value(QStringLiteral("options"))
+                          .toMap()
+                          .value(QStringLiteral("then"))
+                          .toMap()
+                          .value(QStringLiteral("text"))
+                          .toString() == QStringLiteral("改写后的问题"),
+              "editFrom: fork(at=本轮首条 user, options.reason=edit, then=edit+text)");
+
+        // forkFrom 保持裸形状（无 options 键，reason 由服务端缺省 "fork"）。
+        conversation.forkFrom(QStringLiteral("11"));
+        check(lastFrame(sink).value(QStringLiteral("at")).toDouble() == 11.0 &&
+                  !lastFrame(sink).contains(QStringLiteral("options")),
+              "forkFrom: 无 options 键（reason 服务端缺省 fork）");
+    }
+
+    // ── rewindList / rewindFiles：线形 + 应答信号 + 错误面 ────────────────
+    {
+        steer::piano::PianoConversation conversation;
+        FrameSink sink;
+        conversation.setTransport(&sink);
+        FailedSpy failedSpy;
+        failedSpy.connect(conversation);
+        RewindListSpy listSpy;
+        listSpy.connect(conversation);
+        RewindAppliedSpy appliedSpy;
+        appliedSpy.connect(conversation);
+
+        conversation.rewindList(QStringLiteral("13"));
+        QVariantMap frame = lastFrame(sink);
+        check(frame.value(QStringLiteral("op")).toString() == QLatin1String("rewind.list") &&
+                  frame.value(QStringLiteral("at")).toDouble() == 13.0,
+              "rewindList: rewind.list(at 数值条目 id)");
+        deliverOk(
+            conversation, frame,
+            QVariantMap{{QStringLiteral("files"),
+                         QVariantList{QVariantMap{{QStringLiteral("path"), QStringLiteral("a.txt")},
+                                                  {QStringLiteral("hasPreImage"), true},
+                                                  {QStringLiteral("currentChanged"), false}},
+                                      QVariantMap{{QStringLiteral("path"), QStringLiteral("b.txt")},
+                                                  {QStringLiteral("hasPreImage"), true},
+                                                  {QStringLiteral("currentChanged"), true}}}}});
+        check(listSpy.count == 1 && listSpy.at == QLatin1String("13") &&
+                  listSpy.files.size() == 2 &&
+                  listSpy.files.first().toMap().value(QStringLiteral("path")).toString() ==
+                      QLatin1String("a.txt"),
+              "rewindList: 应答 files 经 rewindListReply（at 原样带回）");
+
+        conversation.rewindFiles(QStringLiteral("13"), {QStringLiteral("a.txt")}, false);
+        frame = lastFrame(sink);
+        check(frame.value(QStringLiteral("op")).toString() == QLatin1String("rewind.apply") &&
+                  frame.value(QStringLiteral("at")).toDouble() == 13.0 &&
+                  frame.value(QStringLiteral("paths")).toList().size() == 1 &&
+                  frame.value(QStringLiteral("paths")).toList().first().toString() ==
+                      QLatin1String("a.txt") &&
+                  !frame.value(QStringLiteral("force")).toBool(),
+              "rewindFiles: rewind.apply(at, paths, force)");
+        deliverOk(
+            conversation, frame,
+            QVariantMap{{QStringLiteral("restored"), QVariantList{QStringLiteral("a.txt")}},
+                        {QStringLiteral("skipped"),
+                         QVariantList{QVariantMap{
+                             {QStringLiteral("path"), QStringLiteral("b.txt")},
+                             {QStringLiteral("reason"), QStringLiteral("changedAfterTurn")}}}}});
+        check(appliedSpy.count == 1 && appliedSpy.at == QLatin1String("13") &&
+                  appliedSpy.result.value(QStringLiteral("restored")).toList().size() == 1 &&
+                  appliedSpy.result.value(QStringLiteral("skipped")).toList().size() == 1 &&
+                  !appliedSpy.result.contains(QStringLiteral("op")) &&
+                  !appliedSpy.result.contains(QStringLiteral("id")),
+              "rewindFiles: 应答 {restored, skipped} 经 rewindApplied（信封键已剥）");
+
+        // 错误面：新发一条 rewind.apply，服务端直接回错误（上一条已 ok 应答，不能复用）
+        conversation.rewindFiles(QStringLiteral("13"), {QStringLiteral("a.txt")}, true);
+        deliverError(conversation, lastFrame(sink), QStringLiteral("Forbidden"),
+                     QStringLiteral("子会话只读"));
+        check(failedSpy.count == 1 && failedSpy.op == QLatin1String("rewind.apply") &&
+                  failedSpy.errorName == QLatin1String("Forbidden"),
+              "rewindFiles: ok:false 走 commandFailed");
+        conversation.rewindList(QStringLiteral("13"));
+        deliverError(conversation, lastFrame(sink), QStringLiteral("NotFound"),
+                     QStringLiteral("无前镜像"));
+        check(failedSpy.count == 2 && failedSpy.op == QLatin1String("rewind.list"),
+              "rewindList: 错误面同走 commandFailed");
+    }
+
+    // ── turnStartUserEntry：本轮边界计算 ─────────────────────────────────
+    {
+        steer::piano::PianoConversation conversation;
+        FrameSink sink;
+        conversation.setTransport(&sink);
+        attachFixture(conversation, sink, QStringLiteral("边界会话"));
+        check(conversation.entries()->count() == 7, "边界: 夹具七条目入窗");
+        // 第一轮的边界就是它自己（编辑第一轮：at = 该条，sidecar reset 后 send）
+        check(conversation.turnStartUserEntry(QStringLiteral("10")) == QLatin1String("10"),
+              "turnStartUserEntry: 首轮 pi.user 的本轮首条是自身");
+        check(conversation.turnStartUserEntry(QStringLiteral("7")).isEmpty(),
+              "turnStartUserEntry: 之前无 pi.user 回空");
+        check(conversation.turnStartUserEntry(QStringLiteral("14")) == QLatin1String("13"),
+              "turnStartUserEntry: 14 所在轮首条是 13");
+        check(conversation.turnStartUserEntry(QStringLiteral("12")) == QLatin1String("10"),
+              "turnStartUserEntry: 工具结果条目归属上一轮（10）");
+        check(conversation.turnStartUserEntry(QStringLiteral("10")) == QLatin1String("10"),
+              "turnStartUserEntry: 自身即 pi.user 时含自身");
+        check(conversation.turnStartUserEntry(QStringLiteral("9")).isEmpty(),
+              "turnStartUserEntry: 之前无 pi.user 回空");
+    }
+
+    // ── exportMarkdown：夹具条目集的导出投影 ─────────────────────────────
+    {
+        steer::piano::PianoConversation conversation;
+        FrameSink sink;
+        conversation.setTransport(&sink);
+        const QString exported = [&] {
+            attachFixture(conversation, sink, QStringLiteral("导出会话"));
+            return conversation.exportMarkdown();
+        }();
+        check(exported.startsWith(QStringLiteral("# 导出会话\n\n")),
+              "exportMarkdown: 首行标题取 summary");
+        check(exported.contains(QStringLiteral("- 模型：faux/faux-1\n")) &&
+                  exported.contains(QStringLiteral("- 目录：/tmp/ws\n")) &&
+                  exported.contains(QStringLiteral("- 导出时间：")),
+              "exportMarkdown: 元数据行（模型/目录/导出时间）");
+        check(exported.contains(QStringLiteral("**用户**\n\n第一轮问题")),
+              "exportMarkdown: 用户段");
+        check(exported.contains(QStringLiteral("**助手**\n\n回答一")), "exportMarkdown: 助手段");
+        check(exported.contains(
+                  QStringLiteral("```text\n[工具] read {\"path\":\"a.txt\"}\n文件内容\n```")),
+              "exportMarkdown: 工具围栏（args JSON + 结果按 callId join）");
+        check(exported.contains(QStringLiteral("**用户**\n\n第三轮问题")),
+              "exportMarkdown: reset 之后的新轮照常入文");
+        check(exported.contains(QStringLiteral("> [系统] pi.reset\n> 交接便签")),
+              "exportMarkdown: reset 条目作系统引注（handoff 随注）");
+        check(!exported.contains(QStringLiteral("pi.tool-result")),
+              "exportMarkdown: tool-result 条目不重复渲染");
     }
 
     // ── interruptAndSend：abort 应答回来才 submit ────────────────────────

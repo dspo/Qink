@@ -12,6 +12,8 @@ import type { ConversationId, Harness, Report } from "@earendil-works/pi-durable
 import { errorMessage, errorName, isRecord } from "./util";
 import { LoginRegistry } from "./login";
 import { CHILD_SESSION_READ_ONLY, conversationSummary, ConversationKeyIndex, readKey, writeKey, writeTitle } from "./meta";
+import { conversationGraph } from "./graph";
+import { fetchGoUsage, type GoUsageOptions } from "./usage-go";
 import type { CatalogReport, UserDefaults } from "../pi-settings";
 import type { EconomizerAdmin } from "../harness";
 
@@ -31,6 +33,8 @@ export interface ProcessDeps {
   readonly selfcheck: () => Promise<Record<string, unknown>>;
   /** economizer 管理面（状态/restore/forget）；缺省时不暴露 economizer.* op。 */
   readonly economizer?: EconomizerAdmin;
+  /** usage.go 的注入项（faux fetch / origin 覆盖，测试用；缺省真实 fetch + env origin）。 */
+  readonly goUsage?: GoUsageOptions;
   /** 进程级事件推送（login.*、report）。 */
   readonly push: (event: object) => void;
   readonly log: (line: string) => void;
@@ -96,6 +100,10 @@ async function dispatchProcessOp(deps: ProcessDeps, request: ProcessRequest): Pr
       return { conversation: await conversationsCreate(deps, body) };
     case "conversations.setTitle":
       return await conversationsSetTitle(deps, body);
+    case "conversations.graph": {
+      const conversationId = requireId(body.conversationId, "conversationId");
+      return { ...(await conversationGraph(deps.harness, conversationId)) };
+    }
     case "models.list":
       return { providers: await modelsList(deps), report: deps.catalogReport };
     case "login.start":
@@ -108,6 +116,8 @@ async function dispatchProcessOp(deps: ProcessDeps, request: ProcessRequest): Pr
       return await loginLogout(deps, body);
     case "usage":
       return { ...(await deps.harness.usage(BACKGROUND_CONTEXT)) };
+    case "usage.go":
+      return { ...(await fetchGoUsage(deps.credentials, deps.goUsage)) };
     case "selfcheck":
       return { piDurableVersion: PI_DURABLE_VERSION, ...(await deps.selfcheck()) };
     case "economizer.status":
@@ -256,6 +266,8 @@ async function modelsList(deps: ProcessDeps): Promise<unknown[]> {
     ...(stored.has(provider.id) ? { credential: { type: stored.get(provider.id) } } : {}),
     models: deps.models.getModels(provider.id).map((model) => ({
       id: model.id,
+      // 类型随线上走（chat 为缺省）：getModels 是 chat 视图，但宿主按它过滤不依赖这一实现细节
+      type: model.type ?? "chat",
       name: model.name,
       contextWindow: model.contextWindow,
       maxTokens: model.maxTokens,

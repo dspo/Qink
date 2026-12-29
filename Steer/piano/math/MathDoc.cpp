@@ -112,6 +112,14 @@ MathDoc::MathDoc(QObject *parent)
 
 double MathDoc::fontPixels() const { return m_fontPixels; }
 
+QString MathDoc::styleSheet() const { return m_styleSheet; }
+
+void MathDoc::setStyleSheet(const QString &css) {
+    if (css == m_styleSheet) return;
+    m_styleSheet = css;
+    emit styleSheetChanged();
+}
+
 void MathDoc::setFontPixels(double pixels) {
     const double q = quantize(pixels);
     if (q <= 0 || q == m_fontPixels) return;
@@ -218,6 +226,8 @@ int MathDoc::setHtmlDoc(QTextDocument *doc, const QString &html, bool dark) {
     QFont font = doc->defaultFont();
     font.setPixelSize(qRound(m_fontPixels));
     doc->setDefaultFont(font);
+    // 默认样式表须在 setHtml 之前生效（表格等结构类的表现由它给；见 styleSheet 属性）
+    if (!m_styleSheet.isEmpty()) doc->setDefaultStyleSheet(m_styleSheet);
     doc->setHtml(processed);
     return placeTokens(doc, spans);
 }

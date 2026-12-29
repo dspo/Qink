@@ -256,15 +256,16 @@ Item {
         function test_drag_cross_lane_clamped() {
             reorderSpy.clear()
             panel.beginDrag("12", 0)
-            // 指针拖到 followUp 区域（第 4 行中心）：钳制在 steering 泳道尾（13 之后）
+            // 指针拖到 followUp 区域（第 4 行中心）：钳制在 steering 泳道尾（13 之后）。
+            // 泳道尾锚到下一泳道首行（move 协议的空 beforeId = 追加队尾，会越过泳道）
             panel.updateDrag(sceneYForRowOffset(this, 20 + 3 * 34))
             verify(panel.dropChanged)
-            compare(panel.dropBeforeId, "")
-            compare(panel.indicatorIndex, 2, "steering 泳道尾（下一泳道首行前）")
+            compare(panel.dropBeforeId, "14", "steering 泳道尾锚到 followUp 首行")
+            compare(panel.indicatorIndex, 2, "指示线在 followUp 首行前")
             panel.endDrag()
             compare(reorderSpy.count, 1)
             compare(reorderSpy.signalArguments[0][0], "12")
-            compare(reorderSpy.signalArguments[0][1], "")
+            compare(reorderSpy.signalArguments[0][1], "14")
         }
 
         function test_keyboard_step_move() {
@@ -272,7 +273,7 @@ Item {
             panel.stepMove("12", 1)
             compare(reorderSpy.count, 1, "键盘下移上抛 reorderRequested")
             compare(reorderSpy.signalArguments[0][0], "12")
-            compare(reorderSpy.signalArguments[0][1], "", "下移到泳道尾 = beforeId 空")
+            compare(reorderSpy.signalArguments[0][1], "14", "下移到泳道尾 = 锚到 followUp 首行")
             reorderSpy.clear()
             panel.stepMove("12", -1)
             compare(reorderSpy.count, 0, "队首上移不可动（beforeId 等自身）")

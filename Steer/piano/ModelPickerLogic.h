@@ -18,6 +18,11 @@ class QJSEngine;
 // K 档进位到 1000K 并入 M；非正 / 非有限值不出文案）。
 // capabilityTags：清单行第二行的能力标签——reasoning（支持思考）/ text / image
 //（输入模态，input 缺失或为空视为纯文本；缺的属性不出）。
+// goUsageLines：OpenCode Go 用量面（usage.go 应答 { available, reason?, rolling?,
+// weekly?, monthly? }，每窗 { percent, limited, resetsAt? }）→ 气泡行文案：
+//   可用：三行「5 小时滚动 / 本周 / 本月：N% 已用 · Resets <相对时间>」
+//   不可用：一行原因（无凭据 / 无 Go 套餐 / 服务不可用 / 响应异常）。相对时间
+//   只做粗档（n 分钟 / 小时 / 天），本地时区。
 // metaLine：能力标签 + 上下文窗口（+ 无凭据尾缀 no key）拼成第二行，一律英文不 i18n。
 // displayLabel：模型触发钮标签「provider · model」——provider 段与 groups() 分组标
 // 同口径（providerName 缺省回落 provider），模型段 name 缺省回落 id；缺 provider
@@ -42,5 +47,6 @@ public:
     Q_INVOKABLE QStringList capabilityTags(const QVariantMap &model) const;
     Q_INVOKABLE QString metaLine(const QVariantMap &model) const;
     Q_INVOKABLE QString displayLabel(const QVariantMap &model) const;
+    Q_INVOKABLE QStringList goUsageLines(const QVariantMap &goUsage) const;
     Q_INVOKABLE QVariantList groups(const QVariantList &models, const QString &filter) const;
 };

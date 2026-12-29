@@ -12,6 +12,7 @@ import { join } from "node:path";
 import lockfile from "proper-lockfile";
 import { createModels } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, test } from "bun:test";
+import { clearConfigValueCache } from "./config-value";
 import {
   FileCredentialStore,
   MemoryCredentialStore,
@@ -38,6 +39,7 @@ afterEach(async () => {
   for (const dir of dirs.splice(0)) {
     await rm(dir, { recursive: true, force: true }).catch(() => undefined);
   }
+  clearConfigValueCache(); // !command 成功结果是进程级缓存，测试间互不污染
 });
 
 describe("FileCredentialStore", () => {
@@ -296,7 +298,7 @@ describe("loadModelsConfig + applyModelsConfig", () => {
         providers: {
           mixed: {
             baseUrl: "http://x/v1",
-            apiKey: "!run-a-command",
+            apiKey: "!exit 7", // 命令失败：警告 + 未配置（不再是不支持）
             api: "openai-completions",
             models: [
               { id: "good" },
@@ -318,11 +320,11 @@ describe("loadModelsConfig + applyModelsConfig", () => {
     // 自建 provider 的 chat modelOverrides 就地生效（不再警告）
     expect(models.getModel("mixed", "good")?.contextWindow).toBe(5);
     const joined = config.warnings.join("\n");
-    expect(joined).toContain('"!command" 形态');
-    expect(joined).toContain("type \"image\" 条目");
+    expect(joined).toContain("命令失败或无输出：exit 7");
+    expect(joined).toContain("出图本期不支持");
     expect(joined).toContain('"made-up-api" 不支持');
     const auth = await models.getAuth("mixed");
-    expect(auth).toBeUndefined(); // !command 不执行 → 未配置
+    expect(auth).toBeUndefined(); // !command 失败 → 未配置
   });
 
   test("resolveConfiguredApiKey：字面量原样、$ENV 缺失报告", () => {
@@ -374,5 +376,269 @@ describe("loadModelsConfig + applyModelsConfig", () => {
     await applyModelsConfig(models, config);
     expect(config.warnings.join("\n")).toContain("modelOverrides.no-such-model");
     expect(models.getModels("anthropic").length).toBeGreaterThan(0);
+  });
+});
+
+// ── B2：models.json apiKey 的 "!command" 与模板形态（config-value 委托） ──────
+
+describe("resolveConfiguredApiKey：config-value 委托", () => {
+  const savedEnv = new Map<string, string | undefined>();
+
+  function setEnv(name: string, value: string | undefined): void {
+    if (!savedEnv.has(name)) savedEnv.set(name, process.env[name]);
+    if (value === undefined) delete process.env[name];
+    else process.env[name] = value;
+  }
+
+  afterEach(() => {
+    for (const [name, value] of savedEnv) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    savedEnv.clear();
+    clearConfigValueCache();
+  });
+
+  test("字面量原样通过", () => {
+    expect(resolveConfiguredApiKey("sk-literal", [], "providers.p")).toBe("sk-literal");
+  });
+
+  test("$ENV 在场取值；${NAME} 同效；缺失警告变量名并按未配置处理", () => {
+    setEnv("PIANO_TEST_TOKEN", "env-tok");
+    const warnings: string[] = [];
+    expect(resolveConfiguredApiKey("$PIANO_TEST_TOKEN", warnings, "providers.p")).toBe("env-tok");
+    expect(resolveConfiguredApiKey("${PIANO_TEST_TOKEN}", warnings, "providers.p")).toBe("env-tok");
+    expect(resolveConfiguredApiKey("Bearer $PIANO_TEST_TOKEN", warnings, "providers.p")).toBe("Bearer env-tok");
+    const missing: string[] = [];
+    expect(resolveConfiguredApiKey("$PIANO_TEST_MISSING_XY", missing, "providers.p")).toBeUndefined();
+    expect(missing.join("\n")).toContain("PIANO_TEST_MISSING_XY");
+    expect(missing.join("\n")).toContain("按未配置处理");
+  });
+
+  test("模板转义：$$ → 字面 $、$! → 字面 !（不是命令、不是变量）", () => {
+    expect(resolveConfiguredApiKey("$$PIANO_TEST_TOKEN", [], "w")).toBe("$PIANO_TEST_TOKEN");
+    expect(resolveConfiguredApiKey("$!bang", [], "w")).toBe("!bang");
+  });
+
+  test("!command 成功取 stdout（trim）", () => {
+    const warnings: string[] = [];
+    expect(resolveConfiguredApiKey("!printf tok", warnings, "providers.p")).toBe("tok");
+    expect(warnings).toEqual([]);
+  });
+
+  test("!command 失败 → 未配置 + 命令失败警告（不带 key 值）", () => {
+    const warnings: string[] = [];
+    expect(resolveConfiguredApiKey("!exit 3", warnings, "providers.p")).toBeUndefined();
+    const joined = warnings.join("\n");
+    expect(joined).toContain("providers.p");
+    expect(joined).toContain("命令失败或无输出");
+    expect(joined).not.toContain("sk-"); // 警告绝不携带 key 值
+  });
+
+  test("失败不缓存：条件满足后再解析即成功；成功结果照旧缓存", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "piano-credentials-keycmd-"));
+    dirs.push(dir);
+    const file = join(dir, "token");
+    const command = `!cat ${file}`;
+    const warnings: string[] = [];
+    expect(resolveConfiguredApiKey(command, warnings, "w")).toBeUndefined(); // 文件不在：失败
+    await writeFile(file, "tok", "utf8");
+    expect(resolveConfiguredApiKey(command, warnings, "w")).toBe("tok"); // 失败没被缓存：重试成功
+    await writeFile(file, "tok2", "utf8");
+    expect(resolveConfiguredApiKey(command, warnings, "w")).toBe("tok"); // 成功结果进缓存，不再执行
+  });
+
+  test("apply 阶段 !command 成功：provider 鉴权按 configured API key 解析", async () => {
+    const agentDir = await tempAgentDir();
+    await writeFile(
+      join(agentDir, "models.json"),
+      JSON.stringify({
+        providers: {
+          "cmd-gw": { baseUrl: "http://x/v1", apiKey: "!printf cmd-key-1", api: "openai-completions", models: [{ id: "m" }] },
+        },
+      }),
+      "utf8",
+    );
+    const models = createModels({ credentials: new FileCredentialStore(join(agentDir, "auth.json")) });
+    await applyModelsConfig(models, await loadModelsConfig(agentDir));
+    const auth = await models.getAuth("cmd-gw");
+    expect(auth?.auth.apiKey).toBe("cmd-key-1");
+    expect(auth?.source).toBe("configured API key");
+  });
+});
+
+// ── B3：classifier 自建条目（最小范围：装载进目录 + 诊断，不进 chat 视图） ───
+
+describe("models.json classifier 条目", () => {
+  test("自建 provider：classifier 进目录、不进 chat 视图，字段按 pi 口径构建", async () => {
+    const agentDir = await tempAgentDir();
+    await writeFile(
+      join(agentDir, "models.json"),
+      JSON.stringify({
+        providers: {
+          "my-gateway": {
+            name: "My Gateway",
+            baseUrl: "http://localhost:9931/v1",
+            apiKey: "k",
+            api: "openai-completions",
+            headers: { "X-Provider": "p" },
+            models: [
+              { id: "chat-1", name: "Chat One" },
+              {
+                type: "classifier",
+                id: "cls-1",
+                name: "Cls One",
+                api: "pi-decision",
+                contextWindow: 8192,
+                input: ["text", "image"],
+                cost: { input: 1.5 },
+                headers: { "X-Cls": "c" },
+              },
+            ],
+          },
+        },
+      }),
+      "utf8",
+    );
+    const config = await loadModelsConfig(agentDir);
+    expect(config.error).toBeUndefined();
+    expect(config.warnings).toEqual([]);
+    const models = createModels({ credentials: new MemoryCredentialStore() });
+    await applyModelsConfig(models, config);
+    // chat 视图（models.list / ModelPicker 的数据源）只有 chat 模型
+    expect(models.getModels("my-gateway").map((m) => m.id)).toEqual(["chat-1"]);
+    // classifier 在分类器面
+    const cls = models.getModelOfType("classifier", "my-gateway", "cls-1");
+    expect(cls?.type).toBe("classifier");
+    expect(cls?.name).toBe("Cls One");
+    expect(cls?.api).toBe("pi-decision");
+    expect(cls?.provider).toBe("my-gateway");
+    expect(cls?.baseUrl).toBe("http://localhost:9931/v1");
+    expect(cls?.contextWindow).toBe(8192);
+    expect(cls?.input).toEqual(["text", "image"]);
+    expect(cls?.cost).toEqual({ input: 1.5, output: 0, cacheRead: 0, cacheWrite: 0 });
+    expect(cls?.headers).toEqual({ "X-Provider": "p", "X-Cls": "c" });
+    expect(models.getModelsOfType("classifier", "my-gateway").map((m) => m.id)).toEqual(["cls-1"]);
+    expect(models.getAllModels("my-gateway").map((m) => m.id).sort()).toEqual(["chat-1", "cls-1"]);
+  });
+
+  test("classifier-only provider：{classify} 对象原样透传，models.classify 走通", async () => {
+    const agentDir = await tempAgentDir();
+    await writeFile(
+      join(agentDir, "models.json"),
+      JSON.stringify({
+        providers: {
+          "cls-gw": {
+            name: "Cls Gateway",
+            baseUrl: "http://localhost:9931/v1",
+            apiKey: "k",
+            models: [{ type: "classifier", id: "cls-1", api: "piano-test-classify", contextWindow: 4096 }],
+          },
+        },
+      }),
+      "utf8",
+    );
+    const config = await loadModelsConfig(agentDir);
+    const models = createModels({ credentials: new MemoryCredentialStore() });
+    const seen: string[] = [];
+    await applyModelsConfig(models, config, {
+      classifierImplementations: {
+        "piano-test-classify": {
+          classify: async (model) => {
+            seen.push(model.id);
+            return { api: model.api, provider: model.provider, model: model.id, answers: {}, stopReason: "stop", timestamp: 0 };
+          },
+        },
+      },
+    });
+    expect(models.getModels("cls-gw")).toEqual([]);
+    const cls = models.getModelOfType("classifier", "cls-gw", "cls-1");
+    expect(cls).toBeDefined();
+    const result = await models.classify(cls!, { state: {}, questions: {} });
+    expect(seen).toEqual(["cls-1"]);
+    expect(result.stopReason).toBe("stop");
+    expect(result.model).toBe("cls-1");
+  });
+
+  test("classifier 条目缺 api / 缺 contextWindow / 未知 api：警告跳过；全坏则 provider 不注册", async () => {
+    const agentDir = await tempAgentDir();
+    await writeFile(
+      join(agentDir, "models.json"),
+      JSON.stringify({
+        providers: {
+          broken: {
+            baseUrl: "http://x/v1",
+            models: [
+              { type: "classifier", id: "no-api", contextWindow: 1 },
+              { type: "classifier", id: "no-cw", api: "pi-decision" },
+              { type: "classifier", id: "bad-api", api: "made-up-classifier", contextWindow: 1 },
+              { type: "classifier", id: "chat-api", api: "openai-completions", contextWindow: 1 },
+            ],
+          },
+        },
+      }),
+      "utf8",
+    );
+    const config = await loadModelsConfig(agentDir);
+    const models = createModels({ credentials: new MemoryCredentialStore() });
+    await applyModelsConfig(models, config);
+    const joined = config.warnings.join("\n");
+    expect(joined).toContain("classifier 条目 no-api 的 api \"（缺）\"");
+    expect(joined).toContain("classifier 条目 no-cw 缺有效 contextWindow");
+    expect(joined).toContain("classifier 条目 bad-api 的 api \"made-up-classifier\"");
+    expect(joined).toContain("classifier 条目 chat-api 的 api \"openai-completions\""); // chat wire api 不是 classifier 实现
+    expect(joined).toContain("没有可用模型，整个 provider 未注册");
+    expect(models.getProvider("broken")).toBeUndefined();
+  });
+
+  test("内置 provider 的 classifier 条目：替换/追加不支持，警告跳过；内置分类器保持原样", async () => {
+    const agentDir = await tempAgentDir();
+    await writeFile(
+      join(agentDir, "models.json"),
+      JSON.stringify({
+        providers: {
+          openai: {
+            models: [{ type: "classifier", id: "brand-new-cls", api: "pi-decision", contextWindow: 10 }],
+          },
+        },
+      }),
+      "utf8",
+    );
+    const config = await loadModelsConfig(agentDir);
+    const models = createModels({ credentials: new MemoryCredentialStore() });
+    await applyModelsConfig(models, config);
+    expect(config.warnings.join("\n")).toContain("内置 provider 的 classifier 条目 brand-new-cls");
+    expect(models.getModelOfType("classifier", "openai", "brand-new-cls")).toBeUndefined();
+    // 内置分类器目录原样在场
+    expect(models.getModelOfType("classifier", "openai", "gpt-6-luna")?.type).toBe("classifier");
+    expect(models.getModels("openai").length).toBeGreaterThan(0); // chat 视图不受影响
+  });
+
+  test("内置 provider：modelOverrides 命中 classifier 条目按字段合并", async () => {
+    const agentDir = await tempAgentDir();
+    await writeFile(
+      join(agentDir, "models.json"),
+      JSON.stringify({
+        providers: {
+          openai: {
+            modelOverrides: {
+              "gpt-6-luna": { contextWindow: 123_456, cost: { input: 9 }, headers: { "X-Gateway": "g" }, reasoning: true },
+            },
+          },
+        },
+      }),
+      "utf8",
+    );
+    const config = await loadModelsConfig(agentDir);
+    const models = createModels({ credentials: new MemoryCredentialStore() });
+    await applyModelsConfig(models, config);
+    const merged = models.getModelOfType("classifier", "openai", "gpt-6-luna");
+    expect(merged?.contextWindow).toBe(123_456);
+    expect(merged?.cost.input).toBe(9);
+    expect(merged?.cost.tiers).toBeDefined(); // 其余 cost 字段保持内置原样
+    expect(merged?.headers).toEqual({ "X-Gateway": "g" });
+    expect(merged?.name).toBe("GPT-6 Luna"); // 未覆盖字段保持原样
+    // classifier 的 override 不再报「没有对应 chat 模型」
+    expect(config.warnings.join("\n")).not.toContain("没有对应 chat 模型");
   });
 });

@@ -101,9 +101,14 @@ int main(int argc, char *argv[]) {
         qputenv("STEER_PI_HARNESS", QByteArrayLiteral(STEER_SOURCE_DIR) +
                                         QByteArrayLiteral("/script/stub-pi-harness.mjs"));
         // 持久化重启环（STEER_SELFTEST_RESTORE=1）：在引擎装载前把 v1 布局
-        // 夹具播进状态根，Workspaces 随启动读入，断言按 restore 策略还原
-        if (qEnvironmentVariableIsSet("STEER_SELFTEST_RESTORE"))
+        // 夹具播进状态根，Workspaces 随启动读入，断言按 restore 策略还原。
+        // 夹具里的 piano auto 页签一装载就拉起真 sidecar：本组断言不在环境面，
+        // 登录 shell 探针必须在装载前关掉（PIANO 组在入口设同名变量，但它
+        // 的页签是测试自己建的；这里页签随装载还原，只能更早）
+        if (qEnvironmentVariableIsSet("STEER_SELFTEST_RESTORE")) {
+            qputenv("STEER_PI_NO_LOGIN_ENV", QByteArrayLiteral("1"));
             SteerSelfTest::seedRestoreFixture();
+        }
         if (qEnvironmentVariableIsSet("STEER_SELFTEST_PLACEHOLDER"))
             SteerSelfTest::seedPlaceholderFixture();
     }

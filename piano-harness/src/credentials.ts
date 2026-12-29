@@ -9,19 +9,24 @@
  *   realpath(auth.json) 上（symlink 别名共用一把锁），stale 阈值 30s
  *   自动接管陈锁；auth.json 是符号链接时原子写落到真实文件，不替换链接。
  * - `loadModelsConfig(dir)`：解析 `<dir>/models.json` 为 createModels 可用
- *   的 provider 清单。schema 只取 Piano 消费的子集（chat 模型 + provider 级
- *   apiKey/baseUrl/api/headers），文件缺失不算错误；JSON 坏、结构坏、不认识
- *   的形态一律**报告**（warnings/error），绝不在 open 路径上抛。`!command`
- *   形态的 apiKey、image/classifier 条目、modelOverrides 记为不支持（与
- *   src/thinking/business/src/pi-config.ts 的缺口口径一致）。
+ *   的 provider 清单。schema 只取 Piano 消费的子集（chat/classifier 模型 +
+ *   provider 级 apiKey/baseUrl/api/headers），文件缺失不算错误；JSON 坏、结构
+ *   坏、不认识的形态一律**报告**（warnings/error），绝不在 open 路径上抛。
+ *   apiKey 支持 字面量/"$ENV"/"!command" 三种形态（插值与命令执行收口在
+ *   config-value，resolve 只发生在 apply 阶段）；image 条目与
+ *   imageModelOverrides 仍记为不支持（出图本期不做）；classifier 条目按最小
+ *   范围装载——自建 provider 进目录 + 诊断报告（不进 chat 视图、不进
+ *   ModelPicker），内置 provider 的 classifier 条目替换/追加仍不支持。
  * - `applyModelsConfig(models, config)`：把 provider 注册进 Models 集合。
  *   自建 provider（models + api/baseUrl）按三种标准 wire api（openai-completions
  *   / openai-responses / anthropic-messages，懒加载实现）注册；provider id 命中
  *   pi 内置目录（providers/all）时走**内置合并**路径：chat 的 modelOverrides
- *   逐字段并入内置模型条目，models 条目按 (type,id) 替换或追加（pi CLI 的
+ *   逐字段并入内置模型条目（命中内置 classifier 条目同样合并，只换 classifier
+ *   有的字段），models 条目按 (type,id) 替换或追加（pi CLI 的
  *   provider-composer 行为）；auth 优先级 = auth.json 存储凭据（api_key 的
- *   key；oauth 的 access 当 bearer）→ models.json 的 apiKey（$ENV 插值，
- *   绝不执行命令）→ 内置 provider 自己的解析（环境变量等）。
+ *   key；oauth 的 access 当 bearer）→ models.json 的 apiKey（$ENV 插值 /
+ *   "!command" 执行，见 resolveConfiguredApiKey）→ 内置 provider 自己的解析
+ *   （环境变量等）。
  *
  * 行为参照（MIT，读源码只取格式与语义，不拷代码）：pi coding-agent 的
  * core/auth-storage.ts（auth.json 形状、0600 权限、BOM 处理）与
@@ -34,16 +39,21 @@ import lockfile from "proper-lockfile";
 import {
   type Api,
   type AuthOperationOptions,
+  type ClassifierApi,
+  type ClassifierModel,
   type Credential,
   type CredentialInfo,
   type CredentialStore,
   type Model,
   type Models,
   type MutableModels,
+  type ProviderClassifier,
   type ProviderStreams,
   createProvider,
+  isModelType,
   lazyApi,
 } from "@earendil-works/pi-ai";
+import { resolveConfigValueOrThrow } from "./config-value";
 
 // ── auth.json 凭据存储 ────────────────────────────────────────────────────────
 
@@ -321,6 +331,22 @@ export interface ModelsJsonModelEntry {
 }
 
 /**
+ * models.json 的 classifier 模型条目（`type: "classifier"`，pi 同 schema 的消费
+ * 子集）。`api`/`contextWindow` pi 要求必填（缺了在 apply 阶段警告跳过）；
+ * provider `api` 只描述 chat 模型，不回落到 classifier 条目（pi 同口径）。
+ */
+export interface ModelsJsonClassifierEntry {
+  id: string;
+  name?: string;
+  api?: string;
+  baseUrl?: string;
+  contextWindow?: number;
+  input?: readonly string[];
+  cost?: Partial<{ input: number; output: number; cacheRead: number; cacheWrite: number }>;
+  headers?: Record<string, string>;
+}
+
+/**
  * chat 模型的 modelOverrides 条目（按模型 id 合并进既有条目，pi CLI 同语义）。
  * 高级字段（thinkingLevelMap/promptCache/samplingParams/compat）按上游 schema
  * 形状透传——models.json 是受信配置，这里不做逐字段校验。
@@ -347,13 +373,18 @@ export interface ModelsJsonProviderEntry {
   id: string;
   name?: string;
   baseUrl?: string;
-  /** 原样保留：字面量 / "$ENV" / "!command"；apply 阶段才插值，load 阶段绝不执行命令。 */
+  /** 原样保留：字面量 / "$ENV" 模板 / "!command"；apply 阶段才插值，load 阶段绝不执行命令。 */
   apiKey?: string;
   api?: string;
   authHeader?: boolean;
   headers?: Record<string, string>;
   models: ModelsJsonModelEntry[];
-  /** chat 模型的 modelOverrides（按 id 合并；image/classifier 覆盖仍不支持、警告）。 */
+  /** `type: "classifier"` 的模型条目（最小范围：自建 provider 进目录 + 诊断报告）。 */
+  classifiers: ModelsJsonClassifierEntry[];
+  /**
+   * chat 模型的 modelOverrides（按 id 合并；内置路径命中 classifier 条目同样
+   * 合并，image 覆盖仍不支持、警告）。
+   */
   chatModelOverrides: Record<string, ModelsJsonChatOverride>;
 }
 
@@ -362,7 +393,7 @@ export interface LoadedModelsConfig {
   providers: ModelsJsonProviderEntry[];
   /** 文件读不到/JSON 坏/顶层结构坏时的单条错误说明（装载继续，不抛）。 */
   error?: string;
-  /** 结构性问题（不认识的 api、image/classifier 条目、modelOverrides 等）逐条报告。 */
+  /** 结构性问题（不认识的 api、image 条目、modelOverrides 等）逐条报告。 */
   warnings: string[];
 }
 
@@ -413,10 +444,16 @@ export async function loadModelsConfig(dir: string): Promise<LoadedModelsConfig>
       ...(entry.authHeader === true ? { authHeader: true } : {}),
       ...(isStringRecord(entry.headers) ? { headers: entry.headers } : {}),
       models: [],
+      classifiers: [],
       chatModelOverrides: parseChatOverrides(id, entry.modelOverrides, warnings),
     };
     if (Array.isArray(entry.models)) {
       for (const [index, rawModel] of entry.models.entries()) {
+        if (isRecord(rawModel) && rawModel.type === "classifier") {
+          const classifier = parseClassifierEntry(id, index, rawModel, warnings);
+          if (classifier !== undefined) provider.classifiers.push(classifier);
+          continue;
+        }
         const model = parseModelEntry(id, index, rawModel, warnings);
         if (model !== undefined) provider.models.push(model);
       }
@@ -462,7 +499,7 @@ function isStringRecord(value: unknown): value is Record<string, string> {
   return Object.values(value).every((item) => typeof item === "string");
 }
 
-/** 单条模型条目解析：image/classifier 报告跳过，缺 id 报告跳过。 */
+/** 单条 chat 模型条目解析：image 条目报告跳过（出图本期不做），缺 id 报告跳过。 */
 function parseModelEntry(
   providerId: string,
   index: number,
@@ -475,8 +512,8 @@ function parseModelEntry(
     return undefined;
   }
   const entry = raw as Record<string, unknown>;
-  if (entry.type === "image" || entry.type === "classifier") {
-    warnings.push(`${where}：type "${String(entry.type)}" 条目 Piano 暂不支持，已跳过`);
+  if (entry.type === "image") {
+    warnings.push(`${where}：type "image" 条目出图本期不支持，已跳过`);
     return undefined;
   }
   if (typeof entry.id !== "string" || entry.id.length === 0) {
@@ -501,6 +538,37 @@ function parseModelEntry(
   };
 }
 
+/**
+ * 单条 classifier 模型条目解析（schema 同 pi 的 classifier 定义，只取 Piano 消费
+ * 的子集）：`api`/`contextWindow` 的必填性在 apply 阶段裁决（pi 的 schema 在
+ * load 阶段整体拒绝，这里保持逐条警告跳过的宽容口径）。
+ */
+function parseClassifierEntry(
+  providerId: string,
+  index: number,
+  entry: Record<string, unknown>,
+  warnings: string[],
+): ModelsJsonClassifierEntry | undefined {
+  const where = `providers.${providerId}.models[${index}]`;
+  if (typeof entry.id !== "string" || entry.id.length === 0) {
+    warnings.push(`${where}：classifier 条目缺 id，已跳过`);
+    return undefined;
+  }
+  return {
+    id: entry.id,
+    ...(typeof entry.name === "string" ? { name: entry.name } : {}),
+    ...(typeof entry.api === "string" ? { api: entry.api } : {}),
+    ...(typeof entry.baseUrl === "string" ? { baseUrl: entry.baseUrl } : {}),
+    ...(typeof entry.contextWindow === "number" ? { contextWindow: entry.contextWindow } : {}),
+    ...(Array.isArray(entry.input)
+      ? { input: entry.input.filter((m): m is string => typeof m === "string") }
+      : {}),
+    ...(typeof entry.cost === "object" && entry.cost !== null
+      ? { cost: entry.cost as ModelsJsonClassifierEntry["cost"] }
+      : {}),
+    ...(isStringRecord(entry.headers) ? { headers: entry.headers } : {}),
+  };
+}
 /** 三种标准 wire api 的懒加载实现（首流才装载模块；bun 编译产物静态可打包）。 */
 const API_IMPLEMENTATIONS: Record<string, () => ProviderStreams> = {
   "openai-completions": () =>
@@ -520,32 +588,93 @@ const API_IMPLEMENTATIONS: Record<string, () => ProviderStreams> = {
     }),
 };
 
-/** 解析 models.json 的 apiKey：字面量原样、"$NAME" 查环境、"!command" 不执行（报告缺口）。 */
+/**
+ * classifier api 实现：现成 `{ classify }` 对象原样透传，或返回它的工厂（懒加载）。
+ * 自定义实现（测试注入等）给对象即可；内置表给工厂。
+ */
+export type ClassifierImplementation = ProviderClassifier | (() => ProviderClassifier);
+
+/** 归一 classifier 实现：工厂就地调用，对象原样返回。 */
+function resolveClassifierImplementation(impl: ClassifierImplementation): ProviderClassifier {
+  return typeof impl === "function" ? impl() : impl;
+}
+
+/**
+ * classifier 实现的懒加载包装：工厂立即返回 `{ classify }`，重模块在首次
+ * classify 才装载；装载失败不缓存，下次调用重试。
+ */
+function lazyClassifier(load: () => Promise<ProviderClassifier>): () => ProviderClassifier {
+  let impl: Promise<ProviderClassifier> | undefined;
+  return () => ({
+    classify: async (model, context, options) => {
+      impl ??= load().catch((error: unknown) => {
+        impl = undefined;
+        throw error;
+      });
+      return (await impl).classify(model, context, options);
+    },
+  });
+}
+
+/**
+ * 已知 classifier api 的懒加载实现表（pi-ai 的 `<api>.lazy` 入口；bun 编译产物
+ * 静态可打包）。不在表内也不是注入对象的字符串 api，其条目警告跳过——chat 的
+ * wire api（openai-completions 等）不是 classifier 实现，天然被拒（pi 的
+ * checkApiType 同口径）。
+ */
+const CLASSIFIER_IMPLEMENTATIONS: Record<string, () => ProviderClassifier> = {
+  "typesafe-system-one": lazyClassifier(async () => {
+    const module = await import("@earendil-works/pi-ai/api/typesafe-system-one.lazy");
+    return module.typesafeSystemOneApi();
+  }),
+  "cloudflare-workers-ai-system-one": lazyClassifier(async () => {
+    const module = await import("@earendil-works/pi-ai/api/cloudflare-workers-ai-system-one.lazy");
+    return module.cloudflareWorkersAISystemOneApi();
+  }),
+  "llama-cpp-classify": lazyClassifier(async () => {
+    const module = await import("@earendil-works/pi-ai/api/llama-cpp-classify.lazy");
+    return module.llamaCppClassifyApi();
+  }),
+  "openai-decisions": lazyClassifier(async () => {
+    const module = await import("@earendil-works/pi-ai/api/openai-decisions.lazy");
+    return module.openAIDecisionsApi();
+  }),
+  "pi-decision": lazyClassifier(async () => {
+    const module = await import("@earendil-works/pi-ai/api/pi-decision.lazy");
+    return module.piDecisionApi();
+  }),
+};
+
+/**
+ * 解析 models.json 的 apiKey（config-value 委托，pi 同口径）：字面量原样；
+ * "${NAME}"/"$NAME" 模板查环境（"$$"/"$!" 转义字面量）；"!command" 以
+ * $SHELL（回落 /bin/sh）执行取 stdout（10 s 超时；成功结果进程内缓存，失败不
+ * 缓存、下次解析重试）。解析只发生在 apply 阶段——load 阶段绝不执行命令。
+ * 失败（命令非零退出/超时/空输出、环境变量缺失）→ 警告 + 未配置；警告只提
+ * 命令文本与变量名，绝不携带 key 值。
+ */
 export function resolveConfiguredApiKey(
   value: string | undefined,
   warnings: string[],
   where: string,
 ): string | undefined {
   if (value === undefined) return undefined;
-  if (value.startsWith("!")) {
-    warnings.push(`${where}：apiKey "!command" 形态 Piano 暂不支持（不从配置执行命令），按未配置处理`);
+  try {
+    return resolveConfigValueOrThrow(value, where);
+  } catch (error) {
+    warnings.push(`${where}：${error instanceof Error ? error.message : String(error)}，按未配置处理`);
     return undefined;
   }
-  if (value.startsWith("$")) {
-    const name = value.slice(1);
-    const fromEnv = process.env[name];
-    if (fromEnv === undefined || fromEnv === "") {
-      warnings.push(`${where}：环境变量 ${name} 未设置，按未配置处理`);
-      return undefined;
-    }
-    return fromEnv;
-  }
-  return value;
 }
 
 export interface ApplyModelsConfigOptions {
   /** 额外的 wire api 实现（测试注入）；缺省只认三种标准 api。 */
   apiImplementations?: Record<string, () => ProviderStreams>;
+  /**
+   * 额外的 classifier api 实现，并置在内置表之上（同名覆盖；值为现成
+   * `{ classify }` 对象或懒工厂）。缺省只认五个内置 classifier api。
+   */
+  classifierImplementations?: Record<string, ClassifierImplementation>;
   /**
    * 凭据存储：给了就按「有存储凭据」把 models.json 没提的内置 provider 也注册
    *（见 registerUnconfiguredBuiltins）。
@@ -664,6 +793,10 @@ export async function applyModelsConfig(
   options?: ApplyModelsConfigOptions,
 ): Promise<void> {
   const impls = options?.apiImplementations ?? API_IMPLEMENTATIONS;
+  const classifierImpls: Record<string, ClassifierImplementation> = {
+    ...CLASSIFIER_IMPLEMENTATIONS,
+    ...(options?.classifierImplementations ?? {}),
+  };
   const builtins = new Map<string, import("@earendil-works/pi-ai").Provider<Api>>();
   for (const provider of config.providers) {
     const warnings: string[] = [];
@@ -717,18 +850,32 @@ export async function applyModelsConfig(
           chatById.set(entry.id, built);
         }
       }
-      for (const modelId of Object.keys(overrides)) {
-        if (!chatById.has(modelId)) {
-          warnings.push(`providers.${provider.id}：modelOverrides.${modelId} 在内置目录没有对应 chat 模型，已忽略`);
-        }
+      // 内置 provider 的 classifier 条目替换/追加本期不支持：内置分类器目录照旧
+      // 经 getAllModels 原样进目录（诊断报告可见）
+      for (const entry of provider.classifiers) {
+        warnings.push(
+          `providers.${provider.id}：内置 provider 的 classifier 条目 ${entry.id} Piano 本期不支持替换/追加（内置分类器模型保持原样），已跳过`,
+        );
       }
       const allBase = builtin.getAllModels?.() ?? [];
+      const builtinClassifierIds = new Set(
+        allBase.filter((model) => isModelType(model, "classifier")).map((model) => model.id),
+      );
+      for (const modelId of Object.keys(overrides)) {
+        if (chatById.has(modelId) || builtinClassifierIds.has(modelId)) continue;
+        warnings.push(`providers.${provider.id}：modelOverrides.${modelId} 在内置目录没有对应 chat 模型，已忽略`);
+      }
       const mergedAll = allBase.map((model) => {
-        const isChat = ((model as { type?: string }).type ?? "chat") === "chat";
-        const replaced = chatById.get(model.id);
-        if (isChat && replaced !== undefined) return replaced;
+        if (isModelType(model, "chat")) {
+          const replaced = chatById.get(model.id);
+          return replaced !== undefined ? replaced : model;
+        }
+        if (isModelType(model, "classifier")) {
+          const override = overrides[model.id];
+          return override !== undefined ? applyClassifierOverride(model, override, provider) : model;
+        }
         if (overrides[model.id] !== undefined) {
-          warnings.push(`providers.${provider.id}：modelOverrides.${model.id} 命中非 chat 条目（image/classifier），Piano 暂不支持，已保持原样`);
+          warnings.push(`providers.${provider.id}：modelOverrides.${model.id} 命中 image 条目（出图本期不支持），已保持原样`);
         }
         return model;
       });
@@ -761,14 +908,24 @@ export async function applyModelsConfig(
 
     // ── 自建 provider 路径：models 条目全量构建 + overrides 就地合并 ──
     const modelsOut: Model<Api>[] = [];
+    const classifiersOut: ClassifierModel<ClassifierApi>[] = [];
     const apis = new Map<string, () => ProviderStreams>();
+    const classifierApis = new Map<string, ProviderClassifier>();
     for (const entry of provider.models) {
       const built = buildCustomModel(entry, provider, impls, warnings, undefined);
       if (built === undefined) continue;
       apis.set(built.api, impls[built.api]!);
       modelsOut.push(applyChatOverride(built, overrides[entry.id], provider));
     }
-    if (modelsOut.length === 0) {
+    for (const entry of provider.classifiers) {
+      const built = buildCustomClassifierModel(entry, provider, classifierImpls, warnings);
+      if (built === undefined) continue;
+      if (!classifierApis.has(built.api)) {
+        classifierApis.set(built.api, resolveClassifierImplementation(classifierImpls[built.api]!));
+      }
+      classifiersOut.push(built);
+    }
+    if (modelsOut.length === 0 && classifiersOut.length === 0) {
       warnings.push(`providers.${provider.id}：没有可用模型，整个 provider 未注册`);
       config.warnings.push(...warnings);
       continue;
@@ -793,8 +950,11 @@ export async function applyModelsConfig(
             },
           },
         },
-        models: modelsOut,
-        api: Object.fromEntries([...apis].map(([api, factory]) => [api, factory()])),
+        // classifier 条目与 chat 同住 models 数组（pi-ai createProvider 按类型
+        // 分拣：getModels 是 chat 视图，classifier 只在 getAllModels/classify 面）
+        models: [...modelsOut, ...classifiersOut],
+        ...(apis.size > 0 ? { api: Object.fromEntries([...apis].map(([api, factory]) => [api, factory()])) } : {}),
+        ...(classifierApis.size > 0 ? { classifiers: Object.fromEntries(classifierApis) } : {}),
       }),
     );
     config.warnings.push(...warnings);
@@ -875,6 +1035,86 @@ function buildCustomModel(
     contextWindow: entry.contextWindow ?? 128_000,
     maxTokens: entry.maxTokens ?? 16_384,
     headers: mergeRecords(provider.headers, entry.headers),
+  };
+}
+
+/**
+ * 自建 classifier 条目构建（pi 的 nonChatModelFromJson 同语义，镜像
+ * buildCustomModel）：`api` 必须是可用的 classifier 实现（provider `api` 只描述
+ * chat 模型，不回落）；`contextWindow` pi 要求必填（缺/非正数警告跳过）；
+ * cost 缺省 0，headers 按 provider+条目合并。仅自建 provider 路径使用——
+ * 内置 provider 的 classifier 条目在 applyModelsConfig 里警告跳过。
+ */
+function buildCustomClassifierModel(
+  entry: ModelsJsonClassifierEntry,
+  provider: ModelsJsonProviderEntry,
+  impls: Record<string, ClassifierImplementation>,
+  warnings: string[],
+): ClassifierModel<ClassifierApi> | undefined {
+  const api = entry.api;
+  if (api === undefined || impls[api] === undefined) {
+    warnings.push(
+      `providers.${provider.id}：classifier 条目 ${entry.id} 的 api "${api ?? "（缺）"}" 不是可用的 classifier 实现，已跳过`,
+    );
+    return undefined;
+  }
+  if (typeof entry.contextWindow !== "number" || entry.contextWindow <= 0) {
+    warnings.push(`providers.${provider.id}：classifier 条目 ${entry.id} 缺有效 contextWindow（pi 要求必填），已跳过`);
+    return undefined;
+  }
+  const baseUrl = entry.baseUrl ?? provider.baseUrl;
+  if (baseUrl === undefined) {
+    warnings.push(`providers.${provider.id}：classifier 条目 ${entry.id} 缺 baseUrl（条目、provider 都未给），已跳过`);
+    return undefined;
+  }
+  return {
+    type: "classifier",
+    id: entry.id,
+    name: entry.name ?? entry.id,
+    api,
+    provider: provider.id,
+    baseUrl,
+    input: (entry.input ?? ["text"]).filter(
+      (modality): modality is "text" | "image" => modality === "text" || modality === "image",
+    ),
+    cost: {
+      input: entry.cost?.input ?? 0,
+      output: entry.cost?.output ?? 0,
+      cacheRead: entry.cost?.cacheRead ?? 0,
+      cacheWrite: entry.cost?.cacheWrite ?? 0,
+    },
+    contextWindow: entry.contextWindow,
+    headers: mergeRecords(provider.headers, entry.headers),
+  };
+}
+
+/**
+ * 内置 classifier 条目的 modelOverrides 合并（chat 的 applyChatOverride 在
+ * classifier 面上的镜像，pi 的 applyClassifierModelOverride 同语义）：只换
+ * classifier 有的字段（name/contextWindow/input/cost 部分合并/headers/baseUrl），
+ * reasoning/maxTokens 等 chat 专属字段不适用、忽略；其余字段保持内置原样。
+ */
+function applyClassifierOverride(
+  model: ClassifierModel<ClassifierApi>,
+  override: ModelsJsonChatOverride,
+  provider: ModelsJsonProviderEntry,
+): ClassifierModel<ClassifierApi> {
+  return {
+    ...model,
+    ...(override.name !== undefined ? { name: override.name } : {}),
+    ...(override.contextWindow !== undefined ? { contextWindow: override.contextWindow } : {}),
+    ...(override.input !== undefined
+      ? {
+          input: override.input.filter(
+            (modality): modality is "text" | "image" => modality === "text" || modality === "image",
+          ),
+        }
+      : {}),
+    cost: { ...model.cost, ...(override.cost ?? {}) },
+    headers: mergeRecords(model.headers, override.headers),
+    ...(override.baseUrl !== undefined || provider.baseUrl !== undefined
+      ? { baseUrl: override.baseUrl ?? provider.baseUrl }
+      : {}),
   };
 }
 

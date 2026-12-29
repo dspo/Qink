@@ -387,6 +387,33 @@ int runPiano(QQuickWindow *window, QQuickItem *selfTest) {
         closeChild(reopened);
     }
 
+    // ---- 重启恢复（Piano 四期 C4）：sidecar 进程停再起 → 同键重附着、身份不变 ----
+    // 关闭 = 脱离（协议 §9）：shutdown 让 sidecar 退出，宿主槽位保留；下一次 attach
+    // 按键命中活槽 → 懒启动 sidecar → onReady 逐频道重发 open → 视图从存储重放
+    {
+        const QString cidBefore = conversation->property("conversationId").toString();
+        QMetaObject::invokeMethod(link, "shutdown");
+        const bool stopped = waitUntil(
+            [&] {
+                return link->property("status").toString() == QLatin1String("idle") &&
+                       !conversation->property("attached").toBool();
+            },
+            15000);
+        check(stopped, "重启环：shutdown 后 sidecar 停止（status 回 idle）、会话标记脱离");
+        const bool reattached = waitUntil(
+            [&] {
+                QMetaObject::invokeMethod(link, "attach", Q_ARG(QString, sheetId),
+                                          Q_ARG(QString, projectDir), Q_ARG(QString, QString()));
+                return link->property("status").toString() == QLatin1String("ready") &&
+                       conversation->property("attached").toBool();
+            },
+            30000);
+        check(reattached, "重启环：懒启动后握手 ok、同键会话重新附着（视图重放）");
+        check(conversation->property("conversationId").toString() == cidBefore &&
+                  conversation->property("key").toString() == sheetId,
+              "重启环：会话身份不变（conversationId / key 与重启前一致）");
+    }
+
     // ---- 关闭：immediate 终止（termination immediate，graceMs 0）----
     QStringList drainPhases;
     call(selfTest, "closeSheet", sheetId, {}, 1);

@@ -10,9 +10,14 @@
 //   - 键道作用域：只认查看器内焦点（focus 守卫），非模态——composer 打字时的方向键不被截走。
 //   - 开合位不在此件：由 ImageViewerState（C++ 单例）按 rowId 记，行回收再挂回时按 state
 //     恢复但不抢焦点（activeFocus 只在用户主动打开时请求——宿主经 focusRequest 计数驱动）。
-//   - 不做标注 / 编辑 / 下载。
+//   - 标注（四期）：标注模式覆盖在手势之上——自由笔/矩形/箭头画进图像坐标（随缩放平移走），
+//     可撤销/重做/清空、导出标注图（ImageAnnotateCanvas）；Esc 先退标注再收看图器。
+//   - 保存（四期）：FileDialog 选位 → PianoLink.saveDataUrl（C++ 契约：原子写，失败
+//     返 false 并上抛 commandFailed）；导出标注图复用同一保存流。不做编辑。
 pragma ComponentBehavior: Bound
 import QtQuick
+import QtQuick.Dialogs
+import QtCore
 import Steer
 
 Item {
@@ -39,6 +44,16 @@ Item {
     property real baseW: 0
     property real baseH: 0
 
+    // 标注模式（四期）：开启时禁查看器手势，画布接管指针；笔画在 ImageAnnotateCanvas
+    property bool annotateMode: false
+    // 保存目录（宿主注入会话 cwd；缺省下载目录）
+    property string saveDir: StandardPaths.writableLocation(StandardPaths.DownloadLocation)
+    // 导出标注图流程的暂存 data URL（exportReady → 开保存对话框 → saveTo 消费后清空）
+    property string exportedUrl: ""
+    // 瞬态状态行（保存/导出回执与错误，6s 自清）
+    property string statusText: ""
+    property bool statusIsError: false
+
     signal closeRequested(int index)
 
     function applyState(s) {
@@ -53,12 +68,19 @@ Item {
         root.offsetY = 0
     }
 
-    // 键道（只认查看器内焦点）：决策在 C++（viewerKeyAction），此处只分派
+    // 键道（只认查看器内焦点）：决策在 C++（viewerKeyAction），此处只分派；
+    // 标注模式下 Esc 先退标注（不收看图器）
     function handleKey(event) {
+        if (root.annotateMode && event.key === Qt.Key_Escape) return root.exitAnnotate(event)
         const action = ImageViewerState.viewerKeyAction(event.key, root.index, root.refs.length)
         if (action === "none") return
         if (action === "close") root.closeRequested(root.index)
         else root.step(action === "prev" ? -1 : 1)
+        event.accepted = true
+    }
+
+    function exitAnnotate(event) {
+        root.annotateMode = false
         event.accepted = true
     }
 
@@ -90,6 +112,71 @@ Item {
     // ——显式入口供宿主在用户主动打开后调用
     function focusViewer() { root.forceActiveFocus() }
 
+    // ---- 保存 / 导出（四期）：FileDialog 选位 → PianoLink.saveDataUrl（C++ 契约）----
+
+    // 缺省扩展名：data URL 的 mime（jpeg → jpg）；非 data URL 回落 png
+    function extOf(source) {
+        const head = String(source).slice(0, 30)
+        if (head.indexOf("data:image/") !== 0) return "png"
+        const mime = head.slice(11).split(";")[0]
+        return mime === "jpeg" ? "jpg" : mime
+    }
+
+    // 缺省名 piano-image-<序号>[-annotated].[ext]；导出恒为 PNG（Canvas.toDataURL 编码面）
+    function defaultName(annotated) {
+        const ext = annotated ? "png" : root.extOf(root.currentSource)
+        const tail = annotated ? "-annotated" : ""
+        return "piano-image-" + (root.index + 1) + tail + "." + ext
+    }
+
+    function showStatus(text, ok) {
+        root.statusText = text
+        root.statusIsError = !ok
+        statusTimer.restart()
+    }
+
+    // 保存落点：exportedUrl 优先（导出标注图流），否则原图 data URL
+    function saveTo(fileUrl) {
+        const payload = root.exportedUrl !== "" ? root.exportedUrl : root.currentSource
+        const path = fileUrl !== null ? String(fileUrl.toLocalFile()) : ""
+        if (path === "" || payload === "") return
+        const ok = PianoLink.saveDataUrl(path, payload)
+        root.exportedUrl = ""
+        root.showStatus(ok ? qsTr("已保存 %1").arg(path) : qsTr("保存失败"), ok)
+    }
+
+    // 保存原图 / 导出标注图（导出先经画布 1:1 重绘，exportReady 回来再开对话框）
+    function requestSave() {
+        if (root.currentSource === "") return
+        saveDialog.currentFile = root.saveDir + "/" + root.defaultName(false)
+        saveDialog.open()
+    }
+
+    function requestAnnotatedExport() {
+        if (root.currentSource === "") return
+        annotateCanvas.exportDataUrl()
+    }
+
+    function onExportReady(dataUrl) {
+        if (dataUrl === "") {
+            root.showStatus(qsTr("导出失败"), false)
+            return
+        }
+        root.exportedUrl = dataUrl
+        saveDialog.currentFile = root.saveDir + "/" + root.defaultName(true)
+        saveDialog.open()
+    }
+
+    FileDialog {
+        id: saveDialog
+        objectName: "imageViewerSaveDialog"
+        title: qsTr("保存图片")
+        fileMode: FileDialog.SaveFile
+        nameFilters: [qsTr("图片 (*.png *.jpg *.jpeg *.webp)"), qsTr("所有文件 (*)")]
+        onAccepted: root.saveTo(selectedFile)
+        onRejected: root.exportedUrl = ""
+    }
+
     Rectangle {
         id: stage
         objectName: "imageViewerStage"
@@ -100,9 +187,10 @@ Item {
         border.color: root.activeFocus ? Theme.ring : Theme.line
         clip: true
         // 键道在根（root.Keys）；stage 只承视觉与指针
-        // 滚轮缩放：无需修饰键，指针锚定（坐标相对舞台中心）
+        // 滚轮缩放：无需修饰键，指针锚定（坐标相对舞台中心）；标注模式下让位给画笔
         WheelHandler {
             acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+            enabled: !root.annotateMode
             onWheel: (ev) => {
                 root.applyState(ImageViewerState.wheelZoom(
                     { zoom: root.zoom, offsetX: root.offsetX, offsetY: root.offsetY },
@@ -111,14 +199,14 @@ Item {
                 ev.accepted = true
             }
         }
-        // 拖拽平移：只在溢出时；cursor 仅溢出时 OpenHand/ClosedHand
+        // 拖拽平移：只在溢出时；cursor 仅溢出时 OpenHand/ClosedHand；标注模式让位
         // id 不与 MouseArea.drag 属性同名（qmllint id-shadows-member）
         MouseArea {
             id: panArea
             anchors.fill: parent
-            enabled: root.pannable
-            cursorShape: root.pannable ? (pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor)
-                : Qt.ArrowCursor
+            enabled: root.pannable && !root.annotateMode
+            cursorShape: !root.annotateMode && root.pannable
+                ? (pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor) : Qt.ArrowCursor
             property real lastX: 0
             property real lastY: 0
             onPressed: (mouse) => {
@@ -166,6 +254,20 @@ Item {
             }
         }
 
+        // 标注画布（四期）：贴 Image 的显示几何，笔画存图像坐标随缩放平移走；
+        // 非标注模式只重绘不出手（MouseArea 按 active 禁用，查看器手势照常）
+        ImageAnnotateCanvas {
+            id: annotateCanvas
+            objectName: "imageAnnotateCanvas"
+            sourceImage: image
+            baseW: root.baseW
+            baseH: root.baseH
+            imgSrc: root.currentSource
+            imgIndex: root.index
+            active: root.annotateMode
+            onExportReady: (dataUrl) => root.onExportReady(dataUrl)
+        }
+
         // 不可用占位（provider 无副本 / 解码失败）
         Text {
             anchors.centerIn: parent
@@ -175,6 +277,72 @@ Item {
             font.family: PianoTokens.sans
             font.pixelSize: Theme.uiSm
             textFormat: Text.PlainText
+        }
+
+        // 右上：保存 / 标注（✕ 左侧；标注模式中「标注」钮为退出）
+        Rectangle {
+            id: annotateBtn
+            objectName: "imageViewerAnnotate"
+            anchors {
+                right: saveBtn.left
+                top: parent.top
+                margins: Theme.space2
+            }
+            width: 24
+            height: 24
+            radius: 12
+            color: root.annotateMode ? Theme.accent
+                : (annotateMouse.containsMouse ? Theme.hover : Theme.popover)
+            border.width: 1
+            border.color: root.annotateMode ? Theme.primary : Theme.line
+            Glyph {
+                anchors.centerIn: parent
+                name: "pencil"
+                size: 12
+                tint: root.annotateMode ? Theme.primary : Theme.mutedForeground
+            }
+            MouseArea {
+                id: annotateMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.annotateMode = !root.annotateMode
+            }
+            Accessible.role: Accessible.Button
+            Accessible.name: root.annotateMode ? qsTr("退出标注") : qsTr("标注图片")
+            Accessible.onPressAction: root.annotateMode = !root.annotateMode
+        }
+
+        Rectangle {
+            id: saveBtn
+            objectName: "imageViewerSave"
+            anchors {
+                right: closeBtn.left
+                top: parent.top
+                margins: Theme.space2
+            }
+            width: 24
+            height: 24
+            radius: 12
+            color: saveMouse.containsMouse ? Theme.hover : Theme.popover
+            border.width: 1
+            border.color: Theme.line
+            Glyph {
+                anchors.centerIn: parent
+                name: "download"
+                size: 12
+                tint: Theme.mutedForeground
+            }
+            MouseArea {
+                id: saveMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.requestSave()
+            }
+            Accessible.role: Accessible.Button
+            Accessible.name: qsTr("保存图片")
+            Accessible.onPressAction: root.requestSave()
         }
 
         // 左上：缩放比例
@@ -289,5 +457,39 @@ Item {
             Accessible.role: Accessible.Button
             Accessible.name: qsTr("下一张")
         }
+
+        // 底部：保存 / 导出回执（6s 自清；错误红底）
+        Rectangle {
+            id: statusBar
+            objectName: "imageViewerStatus"
+            anchors {
+                horizontalCenter: parent.horizontalCenter
+                bottom: parent.bottom
+                bottomMargin: root.annotateMode
+                    ? annotateCanvas.toolbarFootprint + Theme.space2 : Theme.space3
+            }
+            width: statusText.implicitWidth + Theme.space5
+            height: root.statusText !== "" ? 22 : 0
+            visible: height > 0
+            radius: Theme.radiusControl
+            color: root.statusIsError ? Theme.destructive : Theme.popover
+            border.width: root.statusIsError ? 0 : 1
+            border.color: Theme.line
+            Text {
+                id: statusText
+                anchors.centerIn: parent
+                text: root.statusText
+                color: root.statusIsError ? Theme.primaryForeground : Theme.foreground
+                font.family: PianoTokens.sans
+                font.pixelSize: Theme.ui2xs
+                textFormat: Text.PlainText
+            }
+        }
+    }
+
+    Timer {
+        id: statusTimer
+        interval: 6000
+        onTriggered: root.statusText = ""
     }
 }

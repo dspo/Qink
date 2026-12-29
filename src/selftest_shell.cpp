@@ -1,6 +1,7 @@
 // 自检 SHELL 组合：占位回归（PH）、持久化重启环（X/RESTORE）、
 // 鼠标/布局/外壳通道默认流（场景注入 + Z..S3 + W/V/V6 + STATUS/PJ/PJ-ROOTS）。
 // 从 selftest.cpp 纯移动；UrlHandlerProbe 的 Q_OBJECT 经文末 selftest_shell.moc。
+#include <QFileInfo>
 #include <algorithm>
 
 #include "ShellBridge.h"
@@ -171,6 +172,55 @@ int runRestore(QQuickWindow *window, QQuickItem *selfTest) {
             10000);
     check(sessLive, "RESTORE：auto 策略——会话 body 常驻、频道登记（后台真实装载）");
 
+    // auto（piano，Piano 四期重启恢复验证）：描述符还原为常驻 body、不挂门，
+    // titleCache 落页签标题；握手级断言以真 sidecar 在场为门（缺产物如实 SKIP，
+    // 与 PIANO 组同款门）
+    const QString pianoId = QStringLiteral("piano:c-fixture-1-1");
+    const bool pianoRestored = waitUntil(
+        [&] {
+            const QJsonArray openArr =
+                QJsonDocument::fromJson(call(selfTest, "openSheetIdsJson").toString().toUtf8())
+                    .array();
+            return openArr.contains(pianoId) &&
+                   findSheetBody(window, QStringLiteral("pianoBody"), pianoId) != nullptr;
+        },
+        10000);
+    check(pianoRestored &&
+              call(selfTest, "sheetKind", pianoId, {}, 1).toString() == QLatin1String("piano") &&
+              !call(selfTest, "sheetGated", pianoId, {}, 1).toBool(),
+          "RESTORE：piano auto——描述符还原为常驻 body、不挂门");
+    check(call(selfTest, "sheetTitle", pianoId, {}, 1).toString() == QStringLiteral("夹具 Piano"),
+          "RESTORE：piano titleCache 落页签标题");
+    const QString pianoHarness =
+        QStringLiteral(STEER_SOURCE_DIR) + QStringLiteral("/piano-harness/dist/piano-harness");
+    if (!QFileInfo::exists(pianoHarness)) {
+        qDebug().noquote() << "SKIP  RESTORE piano 握手级断言：找不到" << pianoHarness
+                           << "（先 bun run build:piano-harness）";
+    } else {
+        QObject *pianoLink = call(selfTest, "pianoLink").value<QObject *>();
+        const bool pianoReady =
+            pianoLink &&
+            waitUntil(
+                [&] { return pianoLink->property("status").toString() == QLatin1String("ready"); },
+                20000);
+        check(pianoReady, "RESTORE：piano auto——真 sidecar 握手 ok（status=ready）");
+        QPointer<QQuickItem> pianoBody;
+        QObject *pianoConversation = nullptr;
+        const bool pianoAttached = waitUntil(
+            [&] {
+                pianoBody = findSheetBody(window, QStringLiteral("pianoBody"), pianoId);
+                if (!pianoBody) return false;
+                pianoConversation = pianoBody->property("conversation").value<QObject *>();
+                return pianoConversation != nullptr &&
+                       pianoConversation->property("attached").toBool();
+            },
+            20000);
+        check(pianoAttached, "RESTORE：piano auto——重放同键 attach 就位（conversation.attached）");
+        check(pianoConversation != nullptr &&
+                  pianoConversation->property("key").toString() == pianoId,
+              "RESTORE：piano 会话键 = 还原后的 sheet id（重启身份同一性）");
+    }
+
     // manual：挂门、不真装载；titleCache 作为 handle 初值落到页签
     check(call(selfTest, "sheetGated", webId, {}, 1).toBool(),
           "RESTORE：manual 策略——web 挂恢复门");
@@ -217,10 +267,9 @@ int runRestore(QQuickWindow *window, QQuickItem *selfTest) {
             .object();
     check(persisted["v"].toInt() == 1 &&
               persisted["root"].toObject()["type"].toString() == QLatin1String("tabs") &&
-              persisted["root"].toObject()["sheets"].toArray().size() == 1 &&
-              persisted["root"].toObject()["sheets"].toArray().at(0).toString() == sessionId &&
+              persisted["root"].toObject()["sheets"].toArray() == QJsonArray{sessionId, pianoId} &&
               !persisted["sheets"].toObject().contains(webId),
-          "RESTORE：关闭 sheet 立即持久化（web 摘除、分屏折叠为单组）");
+          "RESTORE：关闭 sheet 立即持久化（web 摘除、分屏折叠为单组，左组余 session + piano）");
 
     // auto 会话照常关闭（释放运行时，频道注销）
     call(selfTest, "closeSheet", sessionId, {}, 1);
@@ -232,6 +281,10 @@ int runRestore(QQuickWindow *window, QQuickItem *selfTest) {
                         },
                         5000);
     check(sessClosed, "RESTORE：auto 会话关闭释放运行时");
+
+    // piano 页签照常关闭（产品路径；末页签关闭即自动归档 cid 的前提由此恢复）
+    call(selfTest, "closeSheet", pianoId, {}, 1);
+    pump(100);
 
     // 归档一个本轮从未打开的容器：persistContainer 必须拒绝投影（无内存态），
     // 磁盘布局原样保留——N1 回归（曾把真实布局抹成空画布）

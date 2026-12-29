@@ -4,6 +4,7 @@
 
 #include "CanvasGeometry.h"
 #include "ContainerDrain.h"
+#include "ForkGraphLayout.h"
 #include "GlyphTable.h"
 #include "Highlight.h"
 #include "HostNotifier.h"
@@ -23,6 +24,7 @@
 #include "ShellDeriveLogic.h"
 #include "SidebarLogic.h"
 #include "SuggestSources.h"
+#include "WorkspaceFileIndex.h"
 #include "streamdown/document.h"
 #include "streamdown/renderer_singleton.h"
 
@@ -34,6 +36,7 @@ inline void registerSteerQmlRunnerTypes() {
     qmlRegisterType<SheetLifecycle>("Steer", 1, 0, "SheetLifecycle");
     qmlRegisterType<SelectionController>("Steer", 1, 0, "SelectionController");
     qmlRegisterType<steer::piano::ImageAttachment>("Steer", 1, 0, "ImageAttachment");
+    qmlRegisterType<steer::piano::WorkspaceFileIndex>("Steer", 1, 0, "WorkspaceFileIndex");
     qmlRegisterSingletonType<steer::piano::ImageViewerState>(
         "Steer", 1, 0, "ImageViewerState", [](QQmlEngine *e, QJSEngine *j) -> QObject * {
             return steer::piano::ImageViewerState::create(e, j);
@@ -106,6 +109,10 @@ inline void registerSteerQmlRunnerTypes() {
         "Steer", 1, 0, "QueueReorderLogic",
         [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {
             return QueueReorderLogic::create(engine, jsEngine);
+        });
+    qmlRegisterSingletonType<ForkGraphLayout>(
+        "Steer", 1, 0, "ForkGraphLayout", [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {
+            return ForkGraphLayout::create(engine, jsEngine);
         });
     qmlRegisterSingletonType<QuoteComposerLogic>(
         "Steer", 1, 0, "QuoteComposerLogic",

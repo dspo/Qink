@@ -9,7 +9,8 @@ import { join } from "node:path";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 import { afterEach, describe, expect, test } from "bun:test";
-import { readPiSettings, resolveUserDefaults } from "./pi-settings";
+import { MemoryCredentialStore, applyModelsConfig, loadModelsConfig } from "./credentials";
+import { buildCatalogReport, readPiSettings, resolveUserDefaults } from "./pi-settings";
 
 const dirs: string[] = [];
 
@@ -132,5 +133,85 @@ describe("resolveUserDefaults", () => {
     );
     expect(userDefaults).toEqual({ source: "none" });
     expect(settings.modelMissing).toBeUndefined();
+  });
+});
+
+describe("buildCatalogReport", () => {
+  test("传 Models：report 带 classifier 面；classifier 不在 chat 视图（models.list 不出分类器）", async () => {
+    const dir = await tempDir("pi-settings-catalog-");
+    await writeFile(
+      join(dir, "models.json"),
+      JSON.stringify({
+        providers: {
+          "my-gateway": {
+            name: "My Gateway",
+            baseUrl: "http://localhost:9931/v1",
+            apiKey: "k",
+            api: "openai-completions",
+            models: [
+              { id: "chat-1" },
+              { type: "classifier", id: "cls-1", api: "pi-decision", contextWindow: 8192 },
+            ],
+          },
+        },
+      }),
+      "utf8",
+    );
+    const config = await loadModelsConfig(dir);
+    const models = createModels({ credentials: new MemoryCredentialStore() });
+    await applyModelsConfig(models, config);
+    // chat 视图（models.list 的数据源）只有 chat 模型，分类器不出现
+    expect(models.getModels("my-gateway").map((model) => model.id)).toEqual(["chat-1"]);
+    const report = await buildCatalogReport({
+      agentDir: dir,
+      credentials: new MemoryCredentialStore(),
+      modelsJson: config,
+      settings: { path: join(dir, "settings.json"), exists: false },
+      models,
+    });
+    expect(report.classifiers).toEqual({ count: 1, providers: ["my-gateway"] });
+  });
+
+  test("多个 provider 的分类器：providers 去重排序；不传 Models 则无 classifiers 字段", async () => {
+    const dir = await tempDir("pi-settings-catalog-multi-");
+    await writeFile(
+      join(dir, "models.json"),
+      JSON.stringify({
+        providers: {
+          "b-gw": {
+            baseUrl: "http://b/v1",
+            apiKey: "k",
+            models: [{ type: "classifier", id: "cls-b", api: "pi-decision", contextWindow: 4 } ],
+          },
+          "a-gw": {
+            baseUrl: "http://a/v1",
+            apiKey: "k",
+            models: [
+              { type: "classifier", id: "cls-a1", api: "pi-decision", contextWindow: 4 },
+              { type: "classifier", id: "cls-a2", api: "pi-decision", contextWindow: 4 },
+            ],
+          },
+        },
+      }),
+      "utf8",
+    );
+    const config = await loadModelsConfig(dir);
+    const models = createModels({ credentials: new MemoryCredentialStore() });
+    await applyModelsConfig(models, config);
+    const report = await buildCatalogReport({
+      agentDir: dir,
+      credentials: new MemoryCredentialStore(),
+      modelsJson: config,
+      settings: { path: join(dir, "settings.json"), exists: false },
+      models,
+    });
+    expect(report.classifiers).toEqual({ count: 3, providers: ["a-gw", "b-gw"] });
+    const bare = await buildCatalogReport({
+      agentDir: dir,
+      credentials: new MemoryCredentialStore(),
+      modelsJson: config,
+      settings: { path: join(dir, "settings.json"), exists: false },
+    });
+    expect(bare.classifiers).toBeUndefined();
   });
 });

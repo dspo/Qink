@@ -6,8 +6,9 @@ import Steer
 // 锚定归 Popover，本件只交付内容）。数据面自持：conversation（PianoConversation）
 // 的 pi.usage 投影属性即真源（input/output/cacheRead/cacheWrite/reasoning/costUsd），
 // 无需刷新信号——用量随视图流即时 NOTIFY。contextWindowTokens 由宿主从当前模型行
-// 查找绑入（pi.live 无 contextTokens 时上下文行显「—」）。OpenCode Go 用量随
-// Phase 2 摘除（pi-durable 无此面）。
+// 查找绑入（pi.live 无 contextTokens 时上下文行显「—」）。OpenCode Go 用量面
+//（四期）：PianoLink.goUsage（usage.go 应答原样），打开气泡时宿主拉取（60 s 内
+// 不重复），文案经 ModelPickerLogic.goUsageLines 格式化（含相对重置时间）。
 Item {
     id: root
 
@@ -73,6 +74,9 @@ Item {
     }
 
     readonly property list<var> rows: root.collectRows()
+    // OpenCode Go 用量行（空 = 不出该节：尚未拉取）
+    // qml-var-exempt（BND-1）：C++ 格式化输出的 QStringList 接收边界
+    readonly property var goRows: ModelPickerLogic.goUsageLines(PianoLink.goUsage)
 
     // 内容宽：卡片总宽 320 − Popover 左右内衬 12×2
     implicitWidth: 296
@@ -158,6 +162,40 @@ Item {
                 font.pixelSize: Theme.uiXs
                 textFormat: Text.PlainText
                 wrapMode: Text.WordWrap
+            }
+        }
+
+        // OpenCode Go 配额面（三窗：5 小时滚动 / 本周 / 本月；limited 行 destructive 色）
+        Column {
+            id: goSection
+            objectName: "usageGoSection"
+            width: parent.width
+            spacing: Theme.space2
+            visible: root.goRows.length > 0
+
+            Rectangle {
+                width: parent.width
+                height: 1
+                color: Theme.line
+            }
+
+            Repeater {
+                model: root.goRows
+
+                Text {
+                    id: goLine
+                    required property string modelData
+                    required property int index
+
+                    objectName: "usageGoLine_" + goLine.index
+                    width: parent.width
+                    text: goLine.modelData
+                    color: Theme.mutedForeground
+                    font.family: PianoTokens.sans
+                    font.pixelSize: Theme.uiXs
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                }
             }
         }
     }

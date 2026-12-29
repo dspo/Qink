@@ -61,6 +61,7 @@ import { createPianoCodingTools } from "./extensions/coding-tools";
 import { createPianoEconomizerExtension } from "./extensions/economizer";
 import { createPianoContextExtension } from "./extensions/context";
 import { createMcpExtension, type McpExtension } from "./extensions/mcp";
+import { createRewindExtension } from "./extensions/rewind";
 import { createPianoSkillsExtension } from "./extensions/skills";
 import { createSubagentsExtension } from "./extensions/subagents";
 import { createTodoExtension } from "./extensions/todo";
@@ -281,6 +282,7 @@ export async function openPianoHarness(options: PianoHarnessOptions): Promise<Pi
       credentials,
       ...(modelsReport !== undefined ? { modelsJson: modelsReport } : {}),
       settings: settingsReport,
+      models,
     });
 
     // 图片处理器（pi-images，非 worker 形态——单文件产物里最稳）
@@ -322,6 +324,8 @@ export async function openPianoHarness(options: PianoHarnessOptions): Promise<Pi
     registry.install(createTodoExtension());
     registry.install(createSubagentsExtension());
     registry.install(createToolSearchExtension());
+    // 前镜像回卷扩展（契约 §12）：write/edit/ast_edit 捕获 <stateRoot>/rewind/…，rewind 双 op 同根
+    registry.install(createRewindExtension({ stateRoot: options.stateRoot }));
     mcpHandle = createMcpExtension({
       agentDir,
       registry,

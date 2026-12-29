@@ -158,6 +158,17 @@ public:
     Q_INVOKABLE void compact(const QString &instructions = {});
     Q_INVOKABLE void reset(const QString &handoff = {});
     Q_INVOKABLE void forkFrom(const QString &entryId);
+    // 重试 / 编辑重发（四期）：都走 fork 开新 sheet（fork 含 at 的历史），at 都是
+    // 本轮首条 pi.user 条目（durable 的 at 必须是真实条目——第一轮之前无条目可用，
+    // 所以编辑不能「从上一条分叉」）。retry：fork 后 continue；edit：fork 后
+    // sidecar 先 reset 再 send 新文本（then: edit），模型上下文恰为「新文本起」。
+    // 本轮首条由 QML 用 turnStartUserEntry 自取——「本轮」是客户端事实。
+    Q_INVOKABLE void retryFrom(const QString &userEntryId);
+    Q_INVOKABLE void editFrom(const QString &userEntryId, const QString &text);
+    // 文件回卷（四期，前镜像）：rewind.list 问本轮改过哪些文件（含是否有前镜像），
+    // rewind.apply 按路径恢复；errors 走 commandFailed。
+    Q_INVOKABLE void rewindList(const QString &at);
+    Q_INVOKABLE void rewindFiles(const QString &at, const QStringList &paths, bool force);
     // configure op（AgentChange 原词）。
     Q_INVOKABLE void setModel(const QString &provider, const QString &modelId);
     Q_INVOKABLE void setThinkingLevel(const QString &level);
@@ -168,6 +179,14 @@ public:
     Q_INVOKABLE void queueMove(const QString &id, const QString &beforeId);
     // entries op：以模型持有最老条目的 id 上界翻一页降序页，升序前置。
     Q_INVOKABLE void loadEarlier();
+
+    // 导出（四期）：对三模型当前行的纯函数投影——`# 标题` + 元数据行 + 逐条目
+    // Markdown（用户/助手/工具围栏/系统引注）；无 I/O。
+    [[nodiscard]] Q_INVOKABLE QString exportMarkdown() const;
+    // 「本轮」边界（纯函数 over 条目模型，id 十进制串按数值比较）：
+    // turnStartUserEntry = ≤ entryId 的最大 pi.user 条目（本轮首条；retry / edit /
+    // rewind 的 at）。无命中回空串。
+    [[nodiscard]] Q_INVOKABLE QString turnStartUserEntry(const QString &entryId) const;
 
     // 录制回放（piano-harness/mock 形状）：回放模式下传输无操作、命令受理不产帧。
     Q_INVOKABLE bool loadRecording(const QUrl &file);
@@ -212,6 +231,11 @@ signals:
     // fork 应答：新会话的数值 id（十进制串）与标题——宿主据此开新 sheet 并以
     // attach { key, conversationId } 绑定
     void forked(const QString &conversationId, const QString &title);
+    // 回卷面（四期）：rewind.list / rewind.apply 应答投影；at 原样带回调用串，
+    // files 为 [{path, hasPreImage, currentChanged}]，result 为
+    // { restored: string[], skipped: [{path, reason}] }（信封键已剥）。
+    void rewindListReply(const QString &at, const QVariantList &files);
+    void rewindApplied(const QString &at, const QVariantMap &result);
 
 private:
     // 在途请求登记：id → ok 应答续体（可为空；handleFrame 同步调用）。
@@ -219,6 +243,11 @@ private:
 
     int sendRequest(const QString &op, const QVariantMap &body, ReplyContinuation onOk);
     void submitInput(const QString &text, const QVariantList &images, const QString &whenBusy);
+    // fork 共面（forkFrom / retryFrom / editFrom 三入口同走；options 缺省无键，
+    // 服务端 reason 缺省 "fork"）。应答续体共用 forked 投影。
+    void forkWithOptions(const QString &entryId, const QVariantMap &options);
+    // 「本轮」边界共面：id ≤ entryId 的最大 pi.user 条目 id（十进制串数值比较）。
+    [[nodiscard]] QString adjacentUserEntry(const QString &entryId) const;
     // 每批视图变化（attach / view 事件）后重投影：模型 sync + 派生属性重读。
     // rootReplaced（attach / 整值 view 事件）时丢弃翻页前置页并按 before 重置翻页位。
     void refreshAfterBatch(bool rootReplaced);

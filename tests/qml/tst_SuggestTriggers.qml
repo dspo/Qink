@@ -104,7 +104,8 @@ Item {
         }
 
         function test_fullTableOnEmptyQuery() {
-            compare(labels(probe("").list), ["model", "thinking", "compact", "rename", "new", "help"])
+            compare(labels(probe("").list),
+                    ["model", "thinking", "compact", "rename", "reset", "new", "history", "graph", "help"])
         }
 
         function test_unknownQueryIsEmpty() {
@@ -175,7 +176,7 @@ Item {
             input.text = "/"
             input.cursorPosition = 1
             tryVerify(function() { return comp.suggestWidget.open }, 500, "键入 / 弹候选")
-            compare(comp.suggestWidget.items.length, 6, "候选 = 静态六条")
+            compare(comp.suggestWidget.items.length, 9, "候选 = 静态九条")
             input.text = ""
             input.cursorPosition = 0
         }

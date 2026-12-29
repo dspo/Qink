@@ -12,6 +12,8 @@ Item {
     property Component textComponent: null
     property Component codeComponent: null
     property Component mathComponent: null
+    // ```mermaid fence renderer (see StreamBlockView.mermaidComponent).
+    property Component mermaidComponent: null
     property bool selectable: false
     property QtObject selectionController: null
     property color foreground: "black"
@@ -79,6 +81,7 @@ Item {
                     textComponent: root.textComponent
                     codeComponent: root.codeComponent
                     mathComponent: root.mathComponent
+                    mermaidComponent: root.mermaidComponent
                 }
             }
         }

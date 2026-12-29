@@ -11,10 +11,8 @@ namespace {
 
 const QStringList &keys() {
     static const QStringList kKeys = {
-        QStringLiteral("submissionId"),
-        QStringLiteral("mode"),
-        QStringLiteral("text"),
-        QStringLiteral("hasImages"),
+        QStringLiteral("submissionId"), QStringLiteral("mode"),      QStringLiteral("text"),
+        QStringLiteral("hasImages"),    QStringLiteral("entryKind"), QStringLiteral("summary"),
     };
     return kKeys;
 }
@@ -90,6 +88,16 @@ bool PianoInboxModel::hasImagesOf(const QString &submissionId) const {
     return row != nullptr && row->hasImages;
 }
 
+QString PianoInboxModel::entryKindOf(const QString &submissionId) const {
+    const Row *row = rowById(m_rows, submissionId);
+    return row != nullptr ? row->entryKind : QString();
+}
+
+QString PianoInboxModel::summaryOf(const QString &submissionId) const {
+    const Row *row = rowById(m_rows, submissionId);
+    return row != nullptr ? row->summary : QString();
+}
+
 QVariant PianoInboxModel::data(const QModelIndex &index, int role) const {
     if (!index.isValid() || index.row() < 0 || index.row() >= m_rows.size()) return {};
     const Row &row = m_rows.at(index.row());
@@ -102,6 +110,10 @@ QVariant PianoInboxModel::data(const QModelIndex &index, int role) const {
             return row.text;
         case static_cast<int>(Role::HasImagesRole):
             return row.hasImages;
+        case static_cast<int>(Role::EntryKindRole):
+            return row.entryKind;
+        case static_cast<int>(Role::SummaryRole):
+            return row.summary;
         default:
             return {};
     }
@@ -120,6 +132,27 @@ PianoInboxModel::Row PianoInboxModel::rowFromItem(const QVariantMap &item) {
     row.submissionId = pianoIdToString(item.value(QStringLiteral("id")).toDouble());
     row.mode = item.value(QStringLiteral("mode")).toString();
     collectInput(item.value(QStringLiteral("content")), &row.text, &row.hasImages);
+    // write 条目（上下文写入：排队的 reset / 压缩摘要）携带 entry 草稿
+    //（{ kind, data?, model?, head? }）：kind 原词进 EntryKindRole；pi.reset 的
+    // handoff 以 user 消息随 entry.model 携带（durable harness.reset 的写入形状），
+    // 作人话摘要，其余 kind 摘要留空。
+    if (row.mode == QLatin1String("write")) {
+        const QVariantMap entry = item.value(QStringLiteral("entry")).toMap();
+        row.entryKind = entry.value(QStringLiteral("kind")).toString();
+        if (row.entryKind == QLatin1String("pi.reset")) {
+            const QVariantList model = entry.value(QStringLiteral("model")).toList();
+            for (const QVariant &messageValue : model) {
+                const QVariantMap message = messageValue.toMap();
+                if (message.value(QStringLiteral("role")).toString() != QLatin1String("user"))
+                    continue;
+                QString handoff;
+                bool ignoredImages = false;
+                collectInput(message.value(QStringLiteral("content")), &handoff, &ignoredImages);
+                row.summary = handoff;
+                break;
+            }
+        }
+    }
     return row;
 }
 

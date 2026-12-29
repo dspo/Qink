@@ -1,23 +1,35 @@
 /**
  * piano 自有文档与标题/摘要派生（docs/piano-protocol.md §7）。
  *
- * - `PianoMetaDoc`：会话标题的唯一存放处（`{ title?: string }`，latest-only，
- *   fork 从 initial 起一份空白——fork 不继承标题）。定义形状由契约钉死，
- *   不得改名。创建发生在 `openPianoHarness` 的 `conversationCreated` 钩子里
- *   （每个新建/分叉会话的创建提交内），本模块只供定义与读取。
+ * - `PianoMetaDoc`：会话标题的唯一存放处（`{ title?, key?, forkOrigin? }`，latest-only，
+ *   fork 从 initial 起一份空白——fork 不继承标题/键；forkOrigin 由 fork 的创建提交
+ *   写入）。定义形状由契约钉死，不得改名。创建发生在 `openPianoHarness` 的
+ *   `conversationCreated` 钩子里（每个新建/分叉会话的创建提交内），本模块只供定义与读取。
  * - 标题缺省回落：首条 `pi.user` 的文本截断 60 字符。
  */
 
 import { AgentDoc, defineDoc, LiveDoc, type ConversationId, type ConversationRecord, type EntryRecord, type Tx } from "@earendil-works/pi-durable";
 import type { JsonObject } from "@earendil-works/pi-durable";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import type { JsonValue } from "@earendil-works/chord/json";
 import { isRecord } from "./util";
 
-/** piano.meta 的值：会话标题 + 宿主铸造的会话键。读写在 meta.ts 内经访问器。 */
+/** fork 来源标注（契约 §5 fork options.reason；graph 的 fork 边标签，§12）。 */
+export interface ForkOrigin {
+  conversationId: number;
+  entryId: number;
+  reason: string;
+  /** piano.meta 的值是 JsonObject（索引签名是文档令牌的约束）。 */
+  [key: string]: JsonValue;
+}
+
+/** piano.meta 的值：会话标题 + 宿主铸造的会话键 + fork 来源标注。读写在 meta.ts 内经访问器。 */
 export interface PianoMetaState {
   title?: string;
   /** 宿主铸造的稳定会话键（`piano:<containerId>-<n>`）；创建提交写入，其后只读。 */
   key?: string;
+  /** 分叉来源（来源会话、分叉点、原因）；fork 的创建提交写入，其后只读。 */
+  forkOrigin?: ForkOrigin;
 }
 
 /**
@@ -35,7 +47,7 @@ export const PianoMetaDoc = defineDoc<JsonObject>({
   fork: "initial",
   initial: () => ({}),
   checkpointWhen: () => false,
-}) as unknown as import("@earendil-works/pi-durable").ConversationDocToken<{ title: string; key: string }>;
+}) as unknown as import("@earendil-works/pi-durable").ConversationDocToken<{ title: string; key: string; forkOrigin: ForkOrigin }>;
 
 /** 读标题（absent/非字符串 → undefined）。 */
 export async function readTitle(tx: Tx, conversationId: ConversationId): Promise<string | undefined> {
@@ -57,6 +69,20 @@ export async function readKey(tx: Tx, conversationId: ConversationId): Promise<s
 /** 写会话键（只在创建提交里写一次；此后不改）。 */
 export async function writeKey(tx: Tx, conversationId: ConversationId, key: string): Promise<void> {
   (await tx.doc(PianoMetaDoc, conversationId)).key = key;
+}
+
+/** 读 fork 来源（absent/形状不对 → undefined）。 */
+export async function readForkOrigin(tx: Tx, conversationId: ConversationId): Promise<ForkOrigin | undefined> {
+  const value: unknown = (await tx.doc(PianoMetaDoc, conversationId)).forkOrigin;
+  if (!isRecord(value)) return undefined;
+  const { conversationId: parent, entryId, reason } = value;
+  if (typeof parent !== "number" || typeof entryId !== "number" || typeof reason !== "string") return undefined;
+  return { conversationId: parent, entryId, reason };
+}
+
+/** 写 fork 来源（fork 的创建提交里写一次；此后不改）。 */
+export async function writeForkOrigin(tx: Tx, conversationId: ConversationId, origin: ForkOrigin): Promise<void> {
+  (await tx.doc(PianoMetaDoc, conversationId)).forkOrigin = origin;
 }
 
 /** 标题截断上限（契约：首条用户输入文本截断 60 字符）。 */
@@ -93,6 +119,8 @@ export interface ConversationSummary {
   cwd?: string;
   model?: { provider: string; modelId: string };
   parent?: { conversationId: number; at: number };
+  /** fork 来源标注（§5 fork 的 reason；graph fork 边的人类标签，§12）。仅分叉会话带。 */
+  forkOrigin?: ForkOrigin;
   newestEntryId?: number;
   busy: boolean;
   /** 子会话标记（仅子会话带，随带 parentConversationId；非子会话两字段都省略）。 */
@@ -105,10 +133,11 @@ export const CHILD_SESSION_READ_ONLY = "子会话只读";
 
 /** 在事务内构造一个会话的摘要（conversations.list / create / fork 共用）。 */
 export async function conversationSummary(tx: Tx, record: ConversationRecord): Promise<ConversationSummary> {
-  const [newestEntryId, title, key, agent, live] = [
+  const [newestEntryId, title, key, forkOrigin, agent, live] = [
     await tx.latestEntryId(record.id),
     await conversationTitle(tx, record.id),
     await readKey(tx, record.id),
+    await readForkOrigin(tx, record.id),
     await tx.doc(AgentDoc, record.id),
     await tx.doc(LiveDoc, record.id),
   ];
@@ -123,6 +152,7 @@ export async function conversationSummary(tx: Tx, record: ConversationRecord): P
     ...(record.parent !== undefined
       ? { parent: { conversationId: record.parent.conversationId, at: record.parent.at } }
       : {}),
+    ...(forkOrigin !== undefined ? { forkOrigin } : {}),
     ...(newestEntryId !== undefined ? { newestEntryId } : {}),
     busy: live.run !== undefined,
     ...(child ? { child: true as const, parentConversationId: record.owner.conversationId } : {}),

@@ -29,6 +29,12 @@ Item {
     property Component textComponent: null
     property Component codeComponent: null
     property Component mathComponent: null
+    // ```mermaid fences render with this component when set (host sets `source` /
+    // `dark` / `maxLayoutWidth` on it via the `host` item); otherwise they fall back
+    // to codeComponent. One named slot per language — a second custom fence gets its
+    // own slot rather than a language-keyed map (a map would turn a misspelled
+    // language into a silent fallback to the code card).
+    property Component mermaidComponent: null
 
     readonly property bool incomplete: status === StreamDocument.Incomplete
     readonly property bool completed: !streaming && !incomplete
@@ -42,8 +48,11 @@ Item {
         // 加载件是 StreamBlock* / 宿主注入件（Item 派生）；显式收窄供 qmllint 静态解析隐式尺寸
         readonly property Item loadedItem: item as Item
         sourceComponent: {
-            if (root.kind === StreamDocument.CodeBlock)
+            if (root.kind === StreamDocument.CodeBlock) {
+                if (root.language === "mermaid" && root.mermaidComponent !== null)
+                    return root.mermaidComponent
                 return root.codeComponent !== null ? root.codeComponent : defaultCodeComp
+            }
             if (root.kind === StreamDocument.MathBlock)
                 return root.mathComponent !== null ? root.mathComponent : defaultMathComp
             return root.textComponent !== null ? root.textComponent : defaultTextComp

@@ -36,6 +36,25 @@ QVector<PianoRange> pianoGroupRanges(const QVector<int> &indexes) {
 
 QString pianoIdToString(double id) { return QString::number(id, 'f', 0); }
 
+QString pianoExportSlug(const QString &title) {
+    QString slug;
+    bool pendingSep = true;
+    for (const QChar c : title) {
+        if (c.isLetterOrNumber()) {
+            if (!slug.isEmpty() && pendingSep) slug += QLatin1Char('-');
+            slug += c;
+            pendingSep = false;
+        } else {
+            pendingSep = true;
+        }
+    }
+    if (slug.size() > 40) {
+        slug.truncate(40);
+        while (slug.endsWith(QLatin1Char('-'))) slug.chop(1);
+    }
+    return slug.isEmpty() ? QStringLiteral("无标题") : slug;
+}
+
 PianoDiffPlan pianoDiffById(const QList<QString> &oldIds, const QList<QString> &newIds) {
     PianoDiffPlan plan;
     const int oldN = static_cast<int>(oldIds.size());

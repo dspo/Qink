@@ -14,14 +14,33 @@ namespace {
 
 constexpr double kRowHeight = 32.0;
 
+// 泳道秩（展示序 = 快照序 = drain 序）：steering → follow_up → write。
+// move 协议的空 beforeId 是「追加队尾」，所以「本泳道尾」在协议上必须表达为
+// 「首个更高秩泳道行之前」——有 write 行时锚到首条 write 行，没有才是空串。
+int laneRank(const QString &lane) {
+    if (lane == QLatin1String("steering")) return 0;
+    if (lane == QLatin1String("write")) return 2;
+    return 1;
+}
+
 QString laneOf(const QVariant &item) {
-    const QVariantMap map = item.toMap();
-    return map.value(QStringLiteral("lane")).toString() == QLatin1String("steering")
-               ? QStringLiteral("steering")
-               : QStringLiteral("follow_up");
+    const QString lane = item.toMap().value(QStringLiteral("lane")).toString();
+    if (lane == QLatin1String("steering")) return QStringLiteral("steering");
+    if (lane == QLatin1String("write")) return QStringLiteral("write");
+    return QStringLiteral("follow_up");
 }
 
 QString idOf(const QVariant &item) { return item.toMap().value(QStringLiteral("id")).toString(); }
+
+// 首个「秩 ≥ rank」的泳道行：从 scanFrom 起扫描，跳过 skipRow（拖拽行自身）；
+// rank+1 调用即「严格更高秩」。没有返回 -1。
+int nextSameOrLaterLane(const QVariantList &items, int rank, int scanFrom, int skipRow) {
+    for (int i = scanFrom; i < items.size(); ++i) {
+        if (i == skipRow) continue;
+        if (laneRank(laneOf(items.at(i))) >= rank) return i;
+    }
+    return -1;
+}
 
 QStringList parseIds(const QString &json) {
     QStringList out;
@@ -63,11 +82,13 @@ QVariantMap QueueReorderLogic::resolveDrop(const QVariantList &items, const QStr
         }
     }
     if (dragIndex < 0) return out;
+    // write 行不可重排（协议无 write 编辑动词）：逻辑层设防，不靠 QML grip disabled
+    if (laneRank(laneOf(items.at(dragIndex))) == 2) return out;
 
-    const QString lane = laneOf(items.at(dragIndex));
+    const int lane = laneRank(laneOf(items.at(dragIndex)));
     QList<int> laneIndices;
     for (int i = 0; i < items.size(); ++i) {
-        if (laneOf(items.at(i)) == lane) laneIndices.append(i);
+        if (laneRank(laneOf(items.at(i))) == lane) laneIndices.append(i);
     }
     if (laneIndices.isEmpty()) return out;
     const int laneStart = laneIndices.first();
@@ -78,28 +99,16 @@ QVariantMap QueueReorderLogic::resolveDrop(const QVariantList &items, const QStr
     rawSlot = std::max(0, std::min(static_cast<int>(items.size()), rawSlot));
     const int clampedSlot = std::max(laneStart, std::min(laneEnd, rawSlot));
 
-    // 移除拖拽条目后的同泳道剩余条目：取平面 index >= 目标槽的第一条作为 beforeId。
-    QString beforeId;
-    int indicatorIndex = laneEnd;
-    for (int i = 0; i < items.size(); ++i) {
-        if (i == dragIndex || laneOf(items.at(i)) != lane) continue;
-        if (i >= clampedSlot) {
-            beforeId = idOf(items.at(i));
-            indicatorIndex = i;
-            break;
-        }
-    }
-    // 当前原位之后的下一条同泳道条目（尾部 = ""）：beforeId 与之一致即 no-op。
-    QString nextAfter;
-    for (int i = dragIndex + 1; i < items.size(); ++i) {
-        if (laneOf(items.at(i)) == lane) {
-            nextAfter = idOf(items.at(i));
-            break;
-        }
-    }
+    // 槽位锚点：平面 index >= 目标槽的首条同泳道行；本泳道已到尾则锚到首个
+    // 更高秩泳道行（协议上 beforeId 空是追加队尾，会落到 write 行之后）。
+    const int anchor = nextSameOrLaterLane(items, lane, clampedSlot, dragIndex);
+    // 当前原位之后的首条同泳道/更高秩泳道行：锚点与之一致即 no-op。
+    const int nextAfter = nextSameOrLaterLane(items, lane, dragIndex + 1, -1);
+    const QString beforeId = anchor >= 0 ? idOf(items.at(anchor)) : QString();
     out.insert(QStringLiteral("beforeId"), beforeId);
-    out.insert(QStringLiteral("indicatorIndex"), indicatorIndex);
-    out.insert(QStringLiteral("changed"), beforeId != nextAfter);
+    out.insert(QStringLiteral("indicatorIndex"), anchor >= 0 ? anchor : laneEnd);
+    out.insert(QStringLiteral("changed"),
+               beforeId != (nextAfter >= 0 ? idOf(items.at(nextAfter)) : QString()));
     return out;
 }
 
@@ -113,15 +122,17 @@ QVariantList QueueReorderLogic::applyReorder(const QVariantList &items, const QS
         }
     }
     if (dragIndex < 0 || beforeId == id) return items;
-    const QString lane = laneOf(items.at(dragIndex));
+    const int lane = laneRank(laneOf(items.at(dragIndex)));
+    if (lane == 2) return items;  // write 行不可重排
     if (!beforeId.isEmpty()) {
-        bool foundSameLane = false;
+        // 锚点须是同泳道行，或更高秩泳道行（泳道尾的协议表达）；更低秩泳道拒绝。
+        bool anchorOk = false;
         for (const QVariant &item : items) {
-            if (item.toMap().value(QStringLiteral("id")).toString() != beforeId) continue;
-            foundSameLane = laneOf(item) == lane;
+            if (idOf(item) != beforeId) continue;
+            anchorOk = laneRank(laneOf(item)) >= lane;
             break;
         }
-        if (!foundSameLane) return items;
+        if (!anchorOk) return items;
     }
 
     QVariantList remaining = items;
@@ -131,11 +142,11 @@ QVariantList QueueReorderLogic::applyReorder(const QVariantList &items, const QS
         // 泳道尾：同泳道剩余条目之后；无同泳道条目则按 lane 分组落位。
         int lastLaneIndex = -1;
         for (int i = 0; i < remaining.size(); ++i) {
-            if (laneOf(remaining.at(i)) == lane) lastLaneIndex = i;
+            if (laneRank(laneOf(remaining.at(i))) == lane) lastLaneIndex = i;
         }
         if (lastLaneIndex >= 0) {
             insertAt = lastLaneIndex + 1;
-        } else if (lane == QLatin1String("steering")) {
+        } else if (lane == 0) {
             insertAt = 0;
         } else {
             insertAt = static_cast<int>(remaining.size());
@@ -154,16 +165,11 @@ QVariantList QueueReorderLogic::applyReorder(const QVariantList &items, const QS
 }
 
 QVariantList QueueReorderLogic::snapshotOrder(const QVariantList &items) const {
-    QVariantList steering;
-    QVariantList followUp;
-    for (const QVariant &item : items) {
-        if (laneOf(item) == QLatin1String("steering"))
-            steering.append(item);
-        else
-            followUp.append(item);
-    }
-    steering.append(followUp);
-    return steering;
+    QVariantList sorted = items;
+    std::stable_sort(sorted.begin(), sorted.end(), [](const QVariant &a, const QVariant &b) {
+        return laneRank(laneOf(a)) < laneRank(laneOf(b));
+    });
+    return sorted;
 }
 
 QString QueueReorderLogic::stepBeforeId(const QVariantList &items, const QString &id,
@@ -176,10 +182,11 @@ QString QueueReorderLogic::stepBeforeId(const QVariantList &items, const QString
         }
     }
     if (dragIndex < 0 || delta == 0) return id;
-    const QString lane = laneOf(items.at(dragIndex));
+    const int lane = laneRank(laneOf(items.at(dragIndex)));
+    if (lane == 2) return id;  // write 行不可重排：no-op
     QList<int> laneIndices;
     for (int i = 0; i < items.size(); ++i) {
-        if (laneOf(items.at(i)) == lane) laneIndices.append(i);
+        if (laneRank(laneOf(items.at(i))) == lane) laneIndices.append(i);
     }
     const int pos = static_cast<int>(laneIndices.indexOf(dragIndex));
     if (pos < 0) return id;
@@ -189,26 +196,32 @@ QString QueueReorderLogic::stepBeforeId(const QVariantList &items, const QString
         // 上移一格：插到前一条之前。
         return idOf(items.at(laneIndices.at(nextPos)));
     }
-    // 下移一格：插到后一条的下一条之前（尾部 = ""）。
+    // 下移一格：插到后一条的下一条之前；后一条已是泳道尾则锚到首个更高秩泳道行。
     const int afterPos = nextPos + 1;
-    return afterPos < static_cast<int>(laneIndices.size())
-               ? idOf(items.at(laneIndices.at(afterPos)))
-               : QString();
+    if (afterPos < static_cast<int>(laneIndices.size()))
+        return idOf(items.at(laneIndices.at(afterPos)));
+    const int later = nextSameOrLaterLane(items, lane + 1, 0, -1);
+    return later >= 0 ? idOf(items.at(later)) : QString();
 }
 
 int QueueReorderLogic::laneBoundaryIndex(const QVariantList &items) const {
-    int boundary = -1;
+    return laneStartIndex(items, QStringLiteral("follow_up"));
+}
+
+int QueueReorderLogic::laneStartIndex(const QVariantList &items, const QString &lane) const {
+    const int rank = laneRank(lane);
+    int start = -1;
     for (int i = 0; i < items.size(); ++i) {
-        if (laneOf(items.at(i)) != QLatin1String("steering")) {
-            boundary = i;
-            break;
-        }
+        if (laneRank(laneOf(items.at(i))) < rank) continue;
+        start = i;
+        break;
     }
-    if (boundary <= 0 || boundary >= items.size()) return -1;
-    for (int i = boundary; i < items.size(); ++i) {
-        if (laneOf(items.at(i)) == QLatin1String("steering")) return -1;
+    // 泳道首行之前没有别的泳道、或其后混入更低秩泳道（非连续块）→ 不画分隔线
+    if (start <= 0) return -1;
+    for (int i = start; i < items.size(); ++i) {
+        if (laneRank(laneOf(items.at(i))) < rank) return -1;
     }
-    return boundary;
+    return start;
 }
 
 QString QueueReorderLogic::freshIdsJson(const QString &seenIdsJson,

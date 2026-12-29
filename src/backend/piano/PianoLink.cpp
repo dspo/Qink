@@ -1,8 +1,13 @@
 #include "PianoLink.h"
 
+#include <QDateTime>
 #include <QDebug>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
 #include <QJsonDocument>
 #include <QQmlEngine>
+#include <QSaveFile>
 #include <utility>
 
 #include "PianoDiff.h"
@@ -30,6 +35,48 @@ template <typename T>
 bool assignIfChanged(T *member, const T &value) {
     if (*member == value) return false;
     *member = value;
+    return true;
+}
+
+// 精确十进制 id 串 → 线上数值 id（与 PianoConversation 的 toWireId 同款；2^53 内
+// qlonglong 直转无损）。
+qlonglong toWireId(const QString &id) { return id.toLongLong(); }
+
+// 应答帧剥协议信封键（op/id/ok），QML 属性拿纯载荷（forkGraph / goUsage / 回卷面）。
+QVariantMap payloadOf(const QVariantMap &reply) {
+    QVariantMap payload = reply;
+    payload.remove(QStringLiteral("op"));
+    payload.remove(QStringLiteral("id"));
+    payload.remove(QStringLiteral("ok"));
+    return payload;
+}
+
+// 原子写共面（saveTextFile / saveDataUrl）：QSaveFile 即「同目录临时文件 + rename」，
+// 先建父目录。失败原因进 *reason（指针形式：规约禁止非 const 引用参数）。
+bool writeFileAtomic(const QString &path, const QByteArray &bytes, QString *reason) {
+    if (path.isEmpty()) {
+        *reason = QStringLiteral("路径为空");
+        return false;
+    }
+    const QDir parentDir = QFileInfo(path).dir();
+    if (!parentDir.exists() && !QDir().mkpath(parentDir.absolutePath())) {
+        *reason = QStringLiteral("父目录创建失败：%1").arg(parentDir.absolutePath());
+        return false;
+    }
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly)) {
+        *reason = QStringLiteral("文件打不开：%1").arg(file.errorString());
+        return false;
+    }
+    if (file.write(bytes) != bytes.size()) {
+        *reason = QStringLiteral("写入失败：%1").arg(file.errorString());
+        file.cancelWriting();
+        return false;
+    }
+    if (!file.commit()) {
+        *reason = QStringLiteral("落盘失败：%1").arg(file.errorString());
+        return false;
+    }
     return true;
 }
 
@@ -83,6 +130,10 @@ PianoModelModel *PianoLink::models() { return m_modelModel; }
 QVariantMap PianoLink::helloReply() const { return m_helloReply; }
 
 QVariantMap PianoLink::modelsReport() const { return m_modelsReport; }
+
+QVariantMap PianoLink::forkGraph() const { return m_forkGraph; }
+
+QVariantMap PianoLink::goUsage() const { return m_goUsage; }
 
 void PianoLink::connectProcess() {
     connect(m_process, &plugin::SidecarProcess::ready, this, &PianoLink::onReady);
@@ -275,6 +326,91 @@ void PianoLink::refreshModels() {
         if (assignIfChanged(&m_modelsReport, reply.value(QStringLiteral("report")).toMap()))
             emit modelsReportChanged();
     });
+}
+
+void PianoLink::refreshGraph(const QString &conversationId) {
+    QVariantMap body;
+    body.insert(QStringLiteral("conversationId"), toWireId(conversationId));
+    sendProcessRequest(QStringLiteral("conversations.graph"), body,
+                       [this](const QVariantMap &reply) {
+                           if (assignIfChanged(&m_forkGraph, payloadOf(reply)))
+                               emit forkGraphChanged();
+                       });
+}
+
+void PianoLink::refreshGoUsage() {
+    sendProcessRequest(QStringLiteral("usage.go"), {}, [this](const QVariantMap &reply) {
+        if (assignIfChanged(&m_goUsage, payloadOf(reply))) emit goUsageChanged();
+    });
+}
+
+bool PianoLink::saveTextFile(const QString &path, const QString &text) {
+    QString reason;
+    if (!writeFileAtomic(path, text.toUtf8(), &reason)) {
+        emit commandFailed(QStringLiteral("saveFile"), QStringLiteral("Error"), reason);
+        return false;
+    }
+    return true;
+}
+
+bool PianoLink::saveDataUrl(const QString &path, const QString &dataUrl) {
+    // data:<mime>;base64,<payload>：仅收 base64 data URL（看图器的图片字节形态），
+    // 形状不对 / 解码失败都拒绝——静默落半截字节比失败更难排查。
+    const qsizetype marker = dataUrl.indexOf(QStringLiteral(";base64,"));
+    QString reason;
+    QByteArray bytes;
+    if (!dataUrl.startsWith(QLatin1String("data:")) || marker < 0) {
+        reason = QStringLiteral("dataUrl 不是 data:<mime>;base64,<...> 形状");
+    } else {
+        const QByteArray payload = dataUrl.mid(marker + 8).toLatin1();
+        const QByteArray::FromBase64Result decoded = QByteArray::fromBase64Encoding(
+            payload, QByteArray::Base64Encoding | QByteArray::AbortOnBase64DecodingErrors);
+        if (!decoded)
+            reason = QStringLiteral("base64 载荷解码失败");
+        else
+            bytes = *decoded;
+    }
+    if (!reason.isEmpty()) {
+        emit commandFailed(QStringLiteral("saveFile"), QStringLiteral("Error"), reason);
+        return false;
+    }
+    if (!writeFileAtomic(path, bytes, &reason)) {
+        emit commandFailed(QStringLiteral("saveFile"), QStringLiteral("Error"), reason);
+        return false;
+    }
+    return true;
+}
+
+QString PianoLink::exportPath(const QString &cwd, const QString &title) const {
+    const QString stamp = QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmm"));
+    return QDir(cwd).filePath(stamp + QLatin1Char('-') + steer::piano::pianoExportSlug(title) +
+                              QStringLiteral(".md"));
+}
+
+QVariantMap PianoLink::exportConversation(PianoConversation *conversation, const QString &path,
+                                          const bool overwrite) {
+    QVariantMap out{{QStringLiteral("ok"), false}, {QStringLiteral("path"), QString()}};
+    if (conversation == nullptr) {
+        emit commandFailed(QStringLiteral("export"), QStringLiteral("Error"),
+                           QStringLiteral("会话未附着"));
+        return out;
+    }
+    const QString target =
+        path.isEmpty() ? exportPath(conversation->cwd(), conversation->title()) : path;
+    out.insert(QStringLiteral("path"), target);
+    // 用户手输的目标已在场：不静默覆盖——回 exists:true 让宿主二次确认后带 overwrite 重调
+    //（缺省落点带时间戳，撞名概率可忽略，但同样受此守卫）
+    if (!overwrite && QFileInfo::exists(target)) {
+        out.insert(QStringLiteral("exists"), true);
+        return out;
+    }
+    QString reason;
+    if (writeFileAtomic(target, conversation->exportMarkdown().toUtf8(), &reason)) {
+        out.insert(QStringLiteral("ok"), true);
+    } else {
+        emit commandFailed(QStringLiteral("saveFile"), QStringLiteral("Error"), reason);
+    }
+    return out;
 }
 
 void PianoLink::loginStart(const QString &provider, const QString &method) {
