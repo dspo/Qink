@@ -9,7 +9,7 @@
  * 临时根（SessionManager.create 第二参缺省走全局 agentDir，绝不写真实
  * ~/.pi/agent/sessions）。
  */
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -25,9 +25,11 @@ import { ZU_SETTINGS_FILE, zuStateDir } from "./settings";
 const roots: string[] = [];
 const envKeys = ["PI_CODING_AGENT_DIR", "STEER_STATE_DIR"] as const;
 let savedEnv: Partial<Record<(typeof envKeys)[number], string | undefined>> = {};
+let envBeforeUnitTests: Array<string | undefined>;
 
 afterEach(() => {
   for (const key of envKeys) {
+    if (!(key in savedEnv)) continue;
     const previous = savedEnv[key];
     if (previous === undefined) delete process.env[key];
     else process.env[key] = previous;
@@ -590,6 +592,10 @@ describe("写侧健壮性（review 意见 2）：sidecar 失败只记日志，�
 });
 
 describe("sidecar 存储（单元）", () => {
+  beforeAll(() => {
+    envBeforeUnitTests = envKeys.map((key) => process.env[key]);
+  });
+
   test("写读清 round-trip；清是幂等的（会话删除路径的回收原语）", () => {
     const stateDir = tempDir("zu-mem-unit-");
     writeModelMemory("s1", stateDir, { model: { provider: "p", modelId: "m" }, thinkingLevel: "high" });
@@ -619,5 +625,9 @@ describe("sidecar 存储（单元）", () => {
     const stateDir = tempDir("zu-mem-id-");
     expect(() => modelMemoryPath("../escape", stateDir)).toThrow();
     expect(() => modelMemoryPath("a/b", stateDir)).toThrow();
+  });
+
+  test("未使用环境夹具的用例不改变进程环境", () => {
+    expect(envKeys.map((key) => process.env[key])).toEqual(envBeforeUnitTests);
   });
 });
