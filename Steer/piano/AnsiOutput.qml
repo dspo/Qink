@@ -75,7 +75,7 @@ Item {
         text: root.html
         textFormat: Text.RichText
         color: Theme.foreground
-        font.family: Theme.monoFont
+        font.family: PianoTokens.mono
         font.pixelSize: Theme.uiBase
         font.weight: Theme.weightRegular
         lineHeightMode: Text.FixedHeight

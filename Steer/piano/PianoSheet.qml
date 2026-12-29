@@ -12,6 +12,10 @@ import "annotate"
 Item {
     id: root
 
+    // Piano 对话面等宽字面装载（Maple Mono NF CN 四字面；家族名经 PianoTokens.mono
+    // 单源在 piano 子树生效）
+    PianoFonts { id: pianoFonts }
+
     // SheetHost 注入
     required property string sheetId
     property bool shown: true
@@ -20,6 +24,10 @@ Item {
     property string workspaceRoot: ""
     // fork / 重开历史进新 sheet：宿主键绑既有会话（协议 §5 attach { key, conversationId }）
     property string conversationId: ""
+    // 子会话只读页签（子代理工具卡直开，SheetHost 注入 seed.readOnly）：隐藏一切
+    // 输入/改写面（Composer、队列面板、行级动作、选区「引用并批注」），转录保持
+    // 实时与可选可拷贝
+    property bool readOnly: false
 
     // bench/qmltest 注入（docs/piano-host.md §12）：recordingUrl 非空 = 录制回放
     // mock 路径（PianoReplay 装配本地回放会话，无 sidecar 进程）；缺省 autoAttach
@@ -51,9 +59,13 @@ Item {
         }
     }
 
+    // 只读页签按 conversationId 观察（attachObserved），不把页签 id 当宿主键绑到
+    // 子会话：绑定会写子会话的 piano.meta.key，关闭重开 / 多页签附着都会撞键
     function attachConversation() {
         if (root.recordingUrl.toString() !== "")
             root.conversation = root.attachRecording()
+        else if (root.readOnly && root.autoAttach)
+            root.conversation = PianoLink.attachObserved(root.sheetId, root.conversationId)
         else if (root.autoAttach)
             root.conversation = PianoLink.attach(root.sheetId, root.workspaceRoot, root.conversationId)
         root.publishHandleState()
@@ -216,7 +228,7 @@ Item {
     }
 
     function rename(title) {
-        if (root.conversation === null || title === "") return
+        if (root.readOnly || root.conversation === null || title === "") return
         root.conversation.setTitle(title)
         root.handle.title = title
     }
@@ -227,6 +239,25 @@ Item {
         const params = { workspaceRoot: cwd }
         if (forkedId !== "") params.conversationId = forkedId
         ShellStore.instantiate("piano", ShellStore.activeNodeNid, params)
+    }
+
+    // 子代理只读页签的 seed（契约：按子会话 conversationId 观察 + readOnly 让宿主
+    // 走只读装配；不携带宿主键——只读附着不向子会话写 piano.meta.key）。
+    // 纯函数面（qmltest 断言形状），openSubagentSheet 经宿主机制消费
+    function subagentSeed(workspaceRoot, childConversationId) {
+        return { workspaceRoot: workspaceRoot,
+            conversationId: childConversationId, readOnly: true }
+    }
+
+    // 子代理工具卡直开（TranscriptView 上抛）：经宿主 focus-or-create 开页签——
+    // ShellStore.openPianoChildSheet(父页签, 子会话 id, 标题, seed)：同一子会话恒
+    // 一个页签（页签 id 确定 = 容器 + 子会话 id，已开则聚焦），落在父页签同组；
+    // 工作目录取父会话 cwd。返回页签 id（"" = 未打开）
+    function openSubagentSheet(childConversationId) {
+        if (childConversationId === "") return ""
+        const cwd = root.conversation !== null ? root.conversation.cwd : root.workspaceRoot
+        return ShellStore.openPianoChildSheet(root.sheetId, childConversationId, qsTr("子会话"),
+            root.subagentSeed(cwd, childConversationId))
     }
 
     // 队列「立即发送」：撤回后按当前忙闲 steer / send（排队条目只回放文本）
@@ -311,6 +342,7 @@ Item {
         id: transcript
         conversation: root.conversation
         streamActive: root.shown && (!Window.window || Window.window.active)
+        readOnly: root.readOnly
         anchors {
             top: banner.height > 0 ? banner.bottom : parent.top
             bottom: composer.top
@@ -321,11 +353,17 @@ Item {
         // 队列面板浮在转录下缘（锚 composer.top，向上生长）：面板可见时抬转录
         // 底部补偿，末行不被面板盖住
         bottomInset: queueStrip.visible ? queueStrip.height + Theme.space3 + 12 : 0
-        onQuoteRequested: (info) => { composer.addQuote(info) }
+        // 引用落 Composer 的 QuoteComposer：只读子会话没有可落的面（Composer 整面
+        // 让位），意图在此拦下（菜单侧同步不出场，见 TranscriptView 选区菜单）
+        onQuoteRequested: (info) => { if (!root.readOnly) composer.addQuote(info) }
         // 行级分叉：fork 出的新会话无键，经 forked(conversationId) 开新 sheet 绑定
+        //（只读子会话拦截——fork 是对子会话历史的改写）
         onForkRequested: (entryId) => {
-            if (root.conversation !== null) root.conversation.forkFrom(entryId)
+            if (!root.readOnly && root.conversation !== null)
+                root.conversation.forkFrom(entryId)
         }
+        // 子代理工具卡直开：宿主机制开子会话只读页签
+        onSubagentOpenRequested: (cid) => root.openSubagentSheet(cid)
     }
 
     // 暂存面板（pi.inbox）：有排队/引导条目才占位，堆在 Composer 正上方；空闲仍有
@@ -340,7 +378,7 @@ Item {
             rightMargin: Theme.space6
             bottomMargin: Theme.space3
         }
-        visible: root.inboxCount > 0
+        visible: root.inboxCount > 0 && !root.readOnly
         inbox: root.conversation !== null ? root.conversation.inbox : null
         paused: root.conversation !== null && !root.conversation.busy && root.inboxCount > 0
         onEditRequested: (id) => root.takeBack(id)
@@ -362,7 +400,8 @@ Item {
         }
     }
 
-    // Composer：水平居中、宽度受 160 列宽帽约束（QML 里 left+right 锚与 width 互斥）
+    // Composer：水平居中、宽度受 160 列宽帽约束（QML 里 left+right 锚与 width 互斥）。
+    // 只读子会话整面让位（可见性归零 + 高度收零，转录贴到页底不留空洞）
     Composer {
         id: composer
         anchors {
@@ -371,6 +410,8 @@ Item {
             margins: Theme.space6
         }
         width: Math.min(parent.width - Theme.space6 * 2, composer.composerMaxWidth)
+        visible: !root.readOnly
+        height: root.readOnly ? 0 : composer.implicitHeight
         // Qt 6.12.1 lint 工具多文件模式的解析局限：本文件单独检查、或与 Composer
         // 两两检查均零告警；只要同批含根目录的 SheetHost.qml（实例化本件的文件）
         // 就报 Composer 的这两个 C++ 类型属性缺类型（二分实证：触发文件
@@ -417,6 +458,48 @@ Item {
             font.pixelSize: Theme.uiSm
             textFormat: Text.PlainText
         }
+    }
+
+    // 只读徽标（子会话 · 只读）：贴右上角浮在转录上方，标示当前页签是子会话
+    // 只读镜像（隔离决策：用户不能向子会话输入）
+    Rectangle {
+        objectName: "readOnlyBadge" // qmltest 探针
+        anchors {
+            top: parent.top
+            right: parent.right
+            margins: Theme.space3
+        }
+        width: readOnlyRow.implicitWidth + Theme.space3 * 2
+        height: 22
+        visible: root.readOnly
+        radius: 11
+        color: Theme.inset
+        border.width: 1
+        border.color: Theme.line
+
+        Row {
+            id: readOnlyRow
+            anchors.centerIn: parent
+            spacing: 4
+
+            Glyph {
+                name: "lock"
+                size: 12
+                tint: Theme.mutedForeground
+                anchors.verticalCenter: parent.verticalCenter
+            }
+            Text {
+                text: qsTr("子会话 · 只读")
+                color: Theme.mutedForeground
+                font.family: PianoTokens.sans
+                font.pixelSize: Theme.uiXs
+                textFormat: Text.PlainText
+                anchors.verticalCenter: parent.verticalCenter
+            }
+        }
+
+        Accessible.role: Accessible.StaticText
+        Accessible.name: qsTr("子会话只读页签")
     }
 
     // 瞬态错误行（commandFailed）：贴 Composer 上缘，8 秒自清
@@ -482,7 +565,7 @@ Item {
                     required property var modelData
                     text: modelData
                     font.pixelSize: Theme.uiXs
-                    font.family: Theme.monoFont
+                    font.family: PianoTokens.mono
                     color: Theme.mutedForeground
                     textFormat: Text.PlainText
                 }

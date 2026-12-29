@@ -19,6 +19,8 @@ export interface Config {
   logDir: string;
   noColor: boolean;
   tty: boolean;
+  /** STEER_BUNDLE_RECLAIM=1：打包前回收磁盘（CI 专用——runner 盘小，见 pipeline 的 reclaim 段）。 */
+  reclaim: boolean;
 }
 
 export type ParseResult =
@@ -37,7 +39,11 @@ export const USAGE = `Usage: script/bundle-mac [-i] [-o] [-v] [--git-tag <tag>] 
   -h             show this help
   VCPKG_ROOT     optional override of the vcpkg checkout; by default resolved
                  automatically at the main repo root's sibling <name>.vcpkg
-                 (installed by script/setup-vcpkg.sh)`;
+                 (installed by script/setup-vcpkg.sh)
+  STEER_BUNDLE_RECLAIM=1
+                 reclaim disk before packaging (CI runners have a small SSD):
+                 drop the build tree (except logs), workspace node_modules and
+                 vcpkg buildtrees once the app is deployed. Off by default.`;
 
 export function parseArgs(
   argv: string[],
@@ -50,6 +56,8 @@ export function parseArgs(
   let verbose = false;
   let gitTag: string | null = null;
   let outDirArg = "";
+  // 经 env 而非命令行：它描述的是「在哪跑」而不是「打什么包」，与 VCPKG_ROOT 同类。
+  const reclaim = env.STEER_BUNDLE_RECLAIM === "1";
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
     switch (arg) {
@@ -91,6 +99,7 @@ export function parseArgs(
     logDir: `${buildDir}/logs`,
     noColor: env.NO_COLOR !== undefined && env.NO_COLOR !== "",
     tty,
+    reclaim,
   };
   return { kind: "config", config };
 }

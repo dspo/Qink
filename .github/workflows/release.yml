@@ -134,6 +134,10 @@ jobs:
           set -euo pipefail
           brew install ninja cmake llvm@22
           echo "$(brew --prefix llvm@22)/bin" >> "$GITHUB_PATH"
+          # runner 只有 14 GB SSD：llvm 瓶子下载缓存（~1 GB）此后用不上，就地清掉
+          brew cleanup --prune=all
+          rm -rf "$(brew --cache)"
+          df -h /
 
       - name: Install bun
         uses: oven-sh/setup-bun@v2
@@ -175,7 +179,26 @@ jobs:
         # 版本单一事实源 = tag：临时 worktree 干净检出 tag 指向的 commit，产物版本
         # 恒为 tag 本身（无 -hash/-dirty 后缀），与协议的严格 tag 校验一致。
         # 不传 -i/-o：不安装、不打开。
-        run: script/bundle-mac --git-tag "${{ steps.tag.outputs.tag }}" "$RUNNER_TEMP/dist"
+        # STEER_BUNDLE_RECLAIM：v0.1.14 在 hdiutil 建镜像中途 exit 1（同镜像同管线、前一版
+        # 成功；错误行被 -quiet 吞空，写满 14 GB 盘由同签名的本地复现判定，见
+        # script/bundle/reclaim.ts）。管线在打包前回收构建树 / node_modules / vcpkg
+        # buildtrees，并打印剩余空间；hdiutil 不再 -quiet。
+        env:
+          STEER_BUNDLE_RECLAIM: "1"
+        run: |
+          df -h /
+          script/bundle-mac --git-tag "${{ steps.tag.outputs.tag }}" "$RUNNER_TEMP/dist"
+
+      - name: Upload bundle logs (on failure)
+        # 步骤日志（每个工具一份：macdeployqt/hdiutil/…）默认只留在 runner 上；失败时
+        # 随工件上传，不必再靠猜。
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bundle-logs-${{ steps.tag.outputs.tag }}
+          path: build-bundle/logs/
+          if-no-files-found: ignore
+          retention-days: 14
 
       - name: Rename to versioned asset name
         # 资产名由发布协议单源给出（protocol.ts assetFileName）：

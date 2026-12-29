@@ -824,6 +824,20 @@ QtObject {
                                                      sheetContainer, function() { return newNid() })
     }
 
+    // ---- Piano 子代理只读页签（Piano 二期 #2）----
+    // 打开（或聚焦）一个子会话的只读页签，与 openSubsessionSheet 同一纪律：页签
+    // id 确定 = piano:<容器>-child-<conversationId>，同一子会话恒一个页签——
+    // 只读附着按 conversationId 不绑宿主键，页签身份由子会话决定而非铸号，重复
+    // 直开聚焦回已有页签、关闭重开沿用同一 id。落点：父页签（parentSheetId）所在
+    // 容器的同一个 tabs 组（查不到归属容器就返回 ""，不猜活动容器）。params 为
+    // 描述符种子（PianoSheet.subagentSeed 同形：workspaceRoot / conversationId /
+    // readOnly）。返回页签 id（"" = 未打开）
+    function openPianoChildSheet(parentSheetId, conversationId, title, params) {
+        return ShellDeriveLogic.openPianoChildSheet(parentSheetId, conversationId, title,
+                                                     params || {}, sheetHandles, sheetContainer,
+                                                     function() { return newNid() })
+    }
+
     // 分隔柄拖完：把最终份额写回树（flex 语义，读取端归一化）
     function commitSplitSizes(nid, arr) {
         if (!arr)

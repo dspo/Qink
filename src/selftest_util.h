@@ -104,6 +104,16 @@ inline QVariant call3(QQuickItem *obj, const QString &method, const QVariant &a0
     return ret;
 }
 
+// 四个参数的版本（PIANO 组用：openPianoChildSheet(parentSheetId, conversationId, title, params)）
+inline QVariant call4(QQuickItem *obj, const QString &method, const QVariant &a0,
+                      const QVariant &a1, const QVariant &a2, const QVariant &a3) {
+    QVariant ret;
+    QMetaObject::invokeMethod(obj, method.toUtf8().constData(), Q_RETURN_ARG(QVariant, ret),
+                              Q_ARG(QVariant, a0), Q_ARG(QVariant, a1), Q_ARG(QVariant, a2),
+                              Q_ARG(QVariant, a3));
+    return ret;
+}
+
 // 调返回 JS 数组的 QML 函数：QML 数组经 Q_RETURN_ARG(QVariant) 回来时是
 // QJSValue，需先 toVariant() 才转成 QVariantList（直接 toList() 为空）
 inline QVariantList callList(QQuickItem *obj, const QString &method) {

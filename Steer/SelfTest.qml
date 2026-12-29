@@ -275,6 +275,23 @@ Item {
         return ShellStore.openSubsessionSheet(captainId, runId, title)
     }
 
+    // ---- Piano 子代理只读页签用例（src/selftest_piano.cpp 的 PIANO 组）----
+
+    // 经宿主侧唯一的开页签路径：ShellStore.openPianoChildSheet（PianoSheet.
+    // openSubagentSheet 同达这里）。返回页签 id（"" = 未打开）
+    function openPianoChildSheet(parentSheetId, conversationId, title, params) {
+        return ShellStore.openPianoChildSheet(parentSheetId, conversationId, title, params)
+    }
+
+    // 改页签标题（经宿主同一写点；PIANO 组用来验证重复直开不覆盖真实标题）
+    function setSheetTitle(sheetId, title) { ShellStore.setSheetTitle(sheetId, title) }
+
+    // sheet 描述符的 params 种子（持久化还原合同；未登记 → null）
+    function sheetSeed(sheetId) {
+        const descriptor = ShellStore.descriptorFor(sheetId)
+        return descriptor !== null ? descriptor.params : null
+    }
+
     // sheet 的只读旗标（manifest surface readOnly：只读镜像页由它派生「不计 unread、
     // 终止不问用户」，页面从自己的后端读同一事实）；未登记 id 回 false
     function sheetReadOnly(sheetId) {

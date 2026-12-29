@@ -18,6 +18,10 @@ Item {
     property SelectionController controller: null
     property string rowId: ""
     property string blockId: ""
+    // 块 markdown 源（宿主注入，StreamDown 块 source 为据）：非空且选区整块
+    // 覆盖时 SelectionController.copyCurrent 以此产出 text/markdown；
+    // 部分块选区按块内选区纯文本。纯段落留空串（纯文本选区不产 markdown 面）
+    property string markdownSource: ""
     property color foreground: Theme.foreground
     property string fontFamily: PianoTokens.sans
     property real pixelSize: Theme.uiLg

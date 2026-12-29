@@ -479,7 +479,7 @@ Item {
                 anchors.margins: Theme.space5
                 text: root.source
                 color: root.codeColor
-                font.family: Theme.monoFont
+                font.family: PianoTokens.mono
                 font.pixelSize: Theme.uiSm
                 wrapMode: Text.WrapAnywhere
                 textFormat: Text.PlainText

@@ -45,7 +45,7 @@
 
 | op | 参数 | 结果 |
 | --- | --- | --- |
-| `conversations.list` | — | `conversations: ConversationSummary[]` |
+| `conversations.list` | `includeChildren?: boolean` | `conversations: ConversationSummary[]` |
 | `conversations.create` | `cwd, title?, model?` | `conversation: ConversationSummary` |
 | `conversations.setTitle` | `conversationId, title` | — |
 | `models.list` | — | `providers: ProviderSummary[]`, `report: CatalogReport` |
@@ -60,7 +60,8 @@
 
 ```
 { id, title, key?, cwd, model?: { provider, modelId }, parent?: { conversationId, at },
-  newestEntryId?: number, busy: boolean }
+  newestEntryId?: number, busy: boolean,
+  child?: true, parentConversationId?: number }   // 仅子会话带末尾两字段（§11）
 ```
 
 - `title` 取自会话文档 `piano.meta`（§7）；没有时用首条用户输入的文本截断。
@@ -68,6 +69,8 @@
   归宿主，数值 `id` 只作 sidecar 内部/诊断。创建提交写入 piano.meta 后不变；
   fork 默认无键，调用方给 `options.key` 才有。
 - `busy` 即该会话 `pi.live.run` 是否在场。列表按 `newestEntryId` 降序。
+- `conversations.list` 缺省排除子会话（`child` 在场的，§11）；`includeChildren: true`
+  才包含。
 
 `ProviderSummary`：
 
@@ -161,6 +164,7 @@ settings.json；`models.list` 的 `report.settings` 给原值与解析失败原�
 | `entries` | `query, limit, cursor?` | `Page<EntryRecord, Cursor>` 原样 |
 | `agent` | — | `Agent` |
 | `inbox` | `edits: InboxEdit[]` | — |
+| `todo` | — | `{ items: TodoItem[] }`——会话文档 `piano.todo` 的快照（`todo_read`/`todo_write` 工具写的同一份；自定义文档不进 `ConversationView.docs`，宿主读清单走这里；从未写过/分叉空白回空数组） |
 | `setTitle` | `title` | `summary: ConversationSummary` |
 
 `attach` 的寻址（会话身份归宿主）：给 `conversationId`（数值，诊断/工具路径）
@@ -174,7 +178,8 @@ settings.json；`models.list` 的 `report.settings` 给原值与解析失败原�
 `conversations.create` 也可带 `key`（测试/工具路径可省）；键已存在应答
 `ok:false`，`error.name = "Conflict"`。应答的 `conversation` 在会话有键时带上
 `key`。`summary` 与 `conversations.list` 对该会话的条目逐字段一致
-（`id, key?, title, cwd, model?, parent?, newestEntryId?, busy`）——piano.meta
+（`id, key?, title, cwd, model?, parent?, newestEntryId?, busy`，子会话另有
+`child` / `parentConversationId`，§11）——piano.meta
 不是挂载视图文档，标题/cwd/model 宿主从视图流里读不到，attach/setTitle
 随应答带全量摘要，免得为刷新标题再走一次 list。键 → 会话 id 由 sidecar
 进程内索引（首用扫描一次建立，create/fork 登记），attach 不扫描。
@@ -285,3 +290,40 @@ QML 测试与台架回放直接吃它；`<scenario>.requests.json` 列出产生�
 里加场景）。录制不是逐字节可重现的（faux 分块大小随机、消息 id 带时间戳、
 workspace 为临时目录、节流时序随负载变化）——测试断言语义（收尾条目数、
 busy/streaming 落点），不硬编码事件数或文本分块。
+
+## 11. 子会话（subagent 派生）
+
+`subagent` 工具为每次调用建一个**完整独立会话**（独立上下文），提交 prompt 并
+等其收束后把最终回答还给父会话的模型。隔离级别按宿主决策（子会话侧页签）：
+
+- **归属与父子关系持久化**：子会话 `ownership = { kind: "task", taskId }`（创建它的
+  工具调用任务），`ConversationRecord.owner` 在场 ⇒ 子会话；`owner.conversationId`
+  是父会话。子 agent 继承父会话的 model（可被参数覆盖）/thinkingLevel/extensions/
+  cwd/maxTurns；tools 去掉 `subagent`（一层隔离，子会话不可再派生）。父会话
+  abort 的级联会一并中止子会话。
+- **列表过滤**：`conversations.list` 缺省排除子会话，`{ includeChildren: true }`
+  才包含；子会话不进宿主主列表。
+- **summary 字段**：仅子会话带 `child: true` 与 `parentConversationId`（父会话 id）；
+  非子会话两字段都省略（既有录音 mock 不受影响）。attach / setTitle 随应答的
+  `summary` 同样带——宿主据此对子会话开只读页签（父级只显示摘要行）。
+- **只读语义**：子会话不进主列表、用户不能向其输入。频道对子会话的
+  `submit` / `submissionAbort` / `abort` / `configure` / `compact` / `reset` /
+  `fork` / `setTitle` 一律应答 `ok:false`，`error.name = "Forbidden"`，消息
+  「子会话只读」；`detach` / `entries` / `agent` / `inbox` 照常（只读页签要读
+  转录与 agent）。进程级 `conversations.setTitle` 对子会话同样 Forbidden。
+- **工具结果 details**（宿主 ToolCard 消费）：
+
+  ```
+  { kind: "subagent", conversationId: number, title: string,
+    status: "done" | "error" | "aborted" | "unanswered",
+    durationMs?: number, usage?: { input, output, cacheRead, cacheWrite } }
+  ```
+
+  工具建成子会话后先以 `status: "running"` 报中间 details（边跑边开只读页签），
+  最终结果只落四态：正常回答 `done`；子会话被中止 `aborted`；其余未回答
+  （模型错误、轮数上限等）`unanswered`；派发失败（含子会话再派生的守卫拒绝）
+  `error`。非 `done` 一律 `isError: true`；守卫拒绝发生在建子会话之前，无
+  conversationId 可指，details 省略。
+- **等待是 durable 的**：工具 park 在 `SubmissionSettled` 信号上（提交时带
+  `notify`），不占长 invocation；sidecar 重启后凭 memo/checkpoint 续结，子会话
+  照常跑完。宿主侧表现即：父会话 busy 直到子会话收束、工具结果落转录。

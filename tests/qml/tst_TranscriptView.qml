@@ -15,6 +15,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtTest
 import Steer
+import SteerTest
 
 Item {
     id: root
@@ -33,6 +34,43 @@ Item {
         TranscriptView {
             width: 760
             height: 620
+        }
+    }
+
+    // ⌘C 守卫回归夹具（按需创建，用毕销毁——常驻会让 Composer 在装配时夺走
+    // 初始焦点，污染同文件其他用例的焦点前提）：
+    // 1) 生产 Composer——焦点入口同生产（inputArea.forceActiveFocus 落引擎）；
+    // 2) 模拟生产形态的引擎件：Composer 的焦点持有者 QuickMirror EditorView 是
+    //    C++ QQuickItem（非 TextInput/TextEdit），标记 editableTextSurface 声明在
+    //    其包装面 EditorInput 根上；垫片台架下引擎焦点落在内层 TextEdit，测不到
+    //    父链分支，故以「带标记宿主 + 普通子 Item 持焦点」同构模拟
+    Component {
+        id: guardCompComp
+
+        Composer {
+            x: 2000
+            y: 0
+            width: 680
+            height: 200
+        }
+    }
+
+    Component {
+        id: engineHostComp
+
+        Item {
+            x: 2000
+            y: 300
+            width: 100
+            height: 100
+            readonly property bool editableTextSurface: true
+
+            Item {
+                anchors.fill: parent
+                objectName: "fakeEngine"
+                // 不自动持焦点：夹具在选区提交后才创建，由用例显式 forceActiveFocus
+                focus: false
+            }
         }
     }
 
@@ -66,6 +104,19 @@ Item {
                 return true
         }
         return false
+    }
+
+    // 首个可选文本块（mdEdit）：行序扫描（各 mock 的 assistant 行块构成不同）
+    function firstSelectableEdit(view) {
+        for (let i = 0; i < view.listView.count; i++) {
+            const gate = view.listView.itemAtIndex(i)
+            if (gate === null) continue
+            const edits = findAll(gate, function(o) {
+                return o.objectName === "mdEdit"
+            })
+            if (edits.length > 0) return edits[0]
+        }
+        return null
     }
 
     // 长内容手工会话（follow/回底用）：600 段文本撑高内容
@@ -278,6 +329,8 @@ Item {
 
         property var conv: null
         property var view: null
+        // ⌘C 守卫回归夹具（Composer / 模拟引擎件）：按需创建，cleanup 统一销毁
+        property var guardFixtures: []
 
         SignalSpy {
             id: forkSpy
@@ -298,6 +351,9 @@ Item {
             view = null
             if (conv !== null) conv.destroy()
             conv = null
+            for (let i = 0; i < guardFixtures.length; i++)
+                guardFixtures[i].destroy()
+            guardFixtures = []
         }
 
         function test_tool_card_count_and_result() {
@@ -348,6 +404,104 @@ Item {
             compare(forkSpy.signalArguments[0][0], "17")
             forkSpy.target = null
         }
+
+        function test_assistant_row_height_invariant_under_hover() {
+            // Piano 二期 #6：assistant 行 hover 进入/离开不改行高——RowActions
+            // 恒高 24，行高绑定里不再有 hover 分量（曾随 hover 在 0/24 间跳变，
+            // 内容高度抖动 → 滚动位置上下闪烁）
+            const gate = view.listView.itemAtIndex(4)
+            verify(gate !== null, "assistant 行在场")
+            const before = gate.height
+            const p = gate.mapToItem(root, gate.width / 2, gate.height / 2)
+            mouseMove(root, p.x, p.y)
+            tryVerify(function() { return gate.rowHovered === true }, 2000, "行 hover 进入")
+            const during = gate.height
+            mouseMove(root, 2, root.height - 2)
+            tryVerify(function() { return gate.rowHovered === false }, 2000, "行 hover 离开")
+            const after = gate.height
+            compare(during, before, "hover 进入行高不变")
+            compare(after, before, "hover 离开行高不变")
+            const actions = findChild(gate, "assistantActionsHost").item
+            verify(actions !== null)
+            compare(actions.height, 24, "操作行恒高（两态一致）")
+            compare(actions.implicitHeight, 24, "操作行 implicitHeight 恒定")
+        }
+
+        function test_copy_shortcut_focus_guard() {
+            // Piano 二期 #7：⌘C 快捷键在场；焦点在可编辑文本（查找输入框）
+            // 时 focusInEditable 翻真、快捷键禁用（让位原生拷贝）；焦点回到
+            // 非可编辑件即恢复守卫语义（关闭查找后由内容面收焦点）
+            const sc = findChild(view, "transcriptCopyShortcut")
+            verify(sc !== null, "拷贝快捷键在场")
+            compare(root.windowActiveFocusEditable(), false, "初始焦点不在可编辑文本")
+            view.openFind()
+            tryVerify(function() { return view.focusInEditable }, 2000, "查找框聚焦 → 可编辑焦点")
+            compare(sc.enabled, false, "可编辑焦点下快捷键禁用")
+            view.closeFind()
+            view.listView.forceActiveFocus()
+            tryVerify(function() { return !view.focusInEditable }, 2000, "焦点让出内容面")
+            compare(root.windowActiveFocusEditable(), false, "activeFocusItem 非可编辑件")
+        }
+
+        function test_copy_shortcut_focus_guard_composer() {
+            // review th_AJCAB2 回归：Composer 的焦点持有者是 QuickMirror
+            // EditorView（C++ QQuickItem，非 TextInput/TextEdit），只按类型判定
+            // 会让 ⌘C 在 Composer 聚焦时抢走转录的陈旧选区。先按生产入口
+            // （inputArea.forceActiveFocus）验 Composer 场景，再以夹具里的
+            // 「带标记宿主 + 普通 Item 持焦点」锁定生产形态的父链分支
+            const sc = findChild(view, "transcriptCopyShortcut")
+            verify(sc !== null, "拷贝快捷键在场")
+            const e0 = root.firstSelectableEdit(view)
+            verify(e0 !== null, "转录有可选文本块")
+            const p0 = e0.mapToItem(view, 6, 6)
+            const p1 = e0.mapToItem(view, 40, 6)
+            mouseDrag(view, p0.x, p0.y, p1.x - p0.x, p1.y - p0.y, Qt.LeftButton)
+            tryVerify(function() { return sc.enabled }, 2000, "选区提交 → 快捷键启用")
+            // 夹具在选区提交后创建（Composer 装配即可能夺焦点）
+            const guardComp = guardCompComp.createObject(root)
+            const engineHost = engineHostComp.createObject(root)
+            verify(guardComp !== null && engineHost !== null, "守卫夹具装配")
+            guardFixtures.push(guardComp, engineHost)
+            guardComp.inputArea.forceActiveFocus()
+            tryVerify(function() { return view.focusInEditable }, 2000, "Composer 聚焦 → 可编辑焦点")
+            compare(sc.enabled, false, "Composer 聚焦时快捷键禁用，让位编辑器原生拷贝")
+            view.listView.forceActiveFocus()
+            tryVerify(function() { return !view.focusInEditable }, 2000, "焦点让出内容面")
+            compare(sc.enabled, true, "选区仍在 → 快捷键恢复")
+            findChild(engineHost, "fakeEngine").forceActiveFocus()
+            tryVerify(function() { return view.focusInEditable }, 2000, "引擎件持焦点 → 沿父链认标记")
+            compare(sc.enabled, false, "引擎件聚焦时快捷键禁用")
+        }
+
+        function test_cmd_c_copies_selection_to_clipboard() {
+            // Piano 二期 #7：块内部分选区提交后，拷贝键处理链直写剪贴板——
+            // text/plain = 块内选区文本，部分块选区无 markdown 面。
+            // 键位→activated 的映射（StandardKey.Copy = macOS ⌘C / 其他
+            // Ctrl+C）是 Qt 自身保证，合成键事件在 qmltest 管线不保证过
+            // QShortcutMap——enabled 门禁 + activated 处理链在此锁定
+            const sc = findChild(view, "transcriptCopyShortcut")
+            verify(sc !== null, "拷贝快捷键在场")
+            compare(sc.enabled, false, "无选区禁用")
+            const e0 = root.firstSelectableEdit(view)
+            verify(e0 !== null, "转录有可选文本块")
+            const p0 = e0.mapToItem(view, 6, 6)
+            const p1 = e0.mapToItem(view, 40, 6)
+            mouseDrag(view, p0.x, p0.y, p1.x - p0.x, p1.y - p0.y, Qt.LeftButton)
+            tryVerify(function() { return sc.enabled }, 2000, "选区提交 → 快捷键启用")
+            verify(e0.selectedText.length > 0, "块内选区在场")
+            ClipboardFixture.clear()
+            sc.activated()
+            compare(ClipboardFixture.text(), e0.selectedText, "拷贝处理链写剪贴板")
+            compare(ClipboardFixture.markdown(), "", "部分块选区无 markdown 面")
+        }
+    }
+
+    // windowActiveFocusItem 是否 TextInput/TextEdit（测试探针：与
+    // TranscriptView.focusInEditable 的判定同形，供初始态对照）
+    function windowActiveFocusEditable() {
+        const focused = root.Window.window !== null ? root.Window.window.activeFocusItem : null
+        return focused !== null
+            && (focused instanceof TextInput || focused instanceof TextEdit)
     }
 
     // 折叠工具卡摘要行（手工会话：多行 bash 命令 + 读文件调用）：回归——摘要 Text
@@ -407,7 +561,8 @@ Item {
                 "摘要文字落在 24px 摘要行内（不上下外溢）")
             // 折叠卡高 = 摘要 24 + 间隙 6 + 页脚 16，不随命令行数增长
             compare(cards[0].height, 46)
-            verify(gate.height < 160, "assistant 行高不随命令行数增长")
+            // 行高上界含恒高操作行 24（Piano 二期 #6：RowActions 恒高不随 hover）
+            verify(gate.height < 184, "assistant 行高不随命令行数增长")
         }
     }
 

@@ -72,4 +72,12 @@ describe("parseArgs", () => {
     const r2 = parseArgs([], root, { NO_COLOR: "" }, false);
     if (r2.kind === "config") expect(r2.config.noColor).toBe(false);
   });
+  test("STEER_BUNDLE_RECLAIM: only the exact '1' opts in (CI disk reclaim)", () => {
+    const on = parseArgs([], root, { STEER_BUNDLE_RECLAIM: "1" }, false);
+    if (on.kind === "config") expect(on.config.reclaim).toBe(true);
+    for (const v of [undefined, "", "true", "0", "yes"]) {
+      const off = parseArgs([], root, { STEER_BUNDLE_RECLAIM: v }, false);
+      if (off.kind === "config") expect(off.config.reclaim).toBe(false);
+    }
+  });
 });

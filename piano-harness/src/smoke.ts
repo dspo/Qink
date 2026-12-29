@@ -141,7 +141,7 @@ async function buildHarness(stateRoot: string, kind: StorageKind): Promise<Piano
   const faux = scriptedResponses();
   const models = createModels();
   models.setProvider(faux.provider);
-  return openPianoHarness({ stateRoot, storage: kind, models, userSkillsDir: "" });
+  return openPianoHarness({ stateRoot, storage: kind, models, userSkillsDir: "", mcp: false });
 }
 
 /** photon 处理器旁测（不进 registry，只记录能否初始化）。 */

@@ -11,7 +11,7 @@ import type { AuthType, CredentialStore, ModelThinkingLevel, Models } from "@ear
 import type { ConversationId, Harness, Report } from "@earendil-works/pi-durable";
 import { errorMessage, errorName, isRecord } from "./util";
 import { LoginRegistry } from "./login";
-import { conversationSummary, ConversationKeyIndex, readKey, writeKey, writeTitle } from "./meta";
+import { CHILD_SESSION_READ_ONLY, conversationSummary, ConversationKeyIndex, readKey, writeKey, writeTitle } from "./meta";
 import type { CatalogReport, UserDefaults } from "../pi-settings";
 
 /** 进程面依赖（openPianoServer 装配，测试可注入替身）。 */
@@ -88,7 +88,7 @@ async function dispatchProcessOp(deps: ProcessDeps, request: ProcessRequest): Pr
     case "hello":
       return undefined; // sidecar-sdk 编排，应用不复答
     case "conversations.list":
-      return { conversations: await conversationsList(deps) };
+      return { conversations: await conversationsList(deps, body) };
     case "conversations.create":
       return { conversation: await conversationsCreate(deps, body) };
     case "conversations.setTitle":
@@ -117,12 +117,19 @@ async function dispatchProcessOp(deps: ProcessDeps, request: ProcessRequest): Pr
 
 // ── 会话面 ────────────────────────────────────────────────────────────────────
 
-/** 全量会话列表：按 newestEntryId 降序（契约 §4）。 */
-async function conversationsList(deps: ProcessDeps): Promise<unknown[]> {
+/**
+ * 全量会话列表：按 newestEntryId 降序（契约 §4）。子会话（ConversationRecord.owner
+ * 在场，subagent 派生）缺省排除，`{ includeChildren: true }` 才包含。
+ */
+async function conversationsList(deps: ProcessDeps, body: Record<string, unknown>): Promise<unknown[]> {
+  const includeChildren = body.includeChildren === true;
   return deps.harness.commit(async (tx) => {
     const page = await tx.scanConversations({ order: "ascending" }, 10_000, undefined);
     const summaries = [];
-    for (const record of page.items) summaries.push(await conversationSummary(tx, record));
+    for (const record of page.items) {
+      if (record.owner !== undefined && !includeChildren) continue;
+      summaries.push(await conversationSummary(tx, record));
+    }
     summaries.sort((a, b) => (b.newestEntryId ?? -1) - (a.newestEntryId ?? -1));
     return summaries;
   }, BACKGROUND_CONTEXT);
@@ -177,12 +184,15 @@ export function namedError(name: string, message: string): Error {
 /** 读取 piano.meta.key（attach 应答与频道层共用）。 */
 export { readKey };
 
-/** 改会话标题（写 piano.meta；进程级版本按 conversationId 寻址）。 */
+/** 改会话标题（写 piano.meta；进程级版本按 conversationId 寻址；子会话 Forbidden）。 */
 async function conversationsSetTitle(deps: ProcessDeps, body: Record<string, unknown>): Promise<Record<string, unknown>> {
   const conversationId = requireId(body.conversationId, "conversationId");
   const title = typeof body.title === "string" ? body.title : undefined;
   if (title === undefined) throw new Error("title 必须是字符串");
   await deps.harness.commit(async (tx) => {
+    const record = await tx.conversation(conversationId);
+    if (record === undefined) throw namedError("NotFound", `conversation not found: ${conversationId}`);
+    if (record.owner !== undefined) throw namedError("Forbidden", CHILD_SESSION_READ_ONLY);
     await writeTitle(tx, conversationId, title);
   }, BACKGROUND_CONTEXT);
   return {};

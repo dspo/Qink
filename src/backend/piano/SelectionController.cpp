@@ -1,11 +1,17 @@
 #include "SelectionController.h"
 
+#include <QClipboard>
+#include <QGuiApplication>
 #include <QJSEngine>
 #include <QMetaObject>
+#include <QMimeData>
 #include <QQmlEngine>
 #include <QQuickItem>
+#include <QStringList>
 #include <cmath>
 #include <limits>
+
+#include "boundary/qt_ownership.h"
 
 namespace {
 
@@ -620,5 +626,41 @@ QVariant SelectionController::describeCurrent() const {
         {QStringLiteral("text"), m_current.value(QStringLiteral("text"))},
         {QStringLiteral("anchors"), m_current.value(QStringLiteral("anchors"))},
         {QStringLiteral("blockCount"), m_current.value(QStringLiteral("blockCount"))},
+    };
+}
+
+QVariantMap SelectionController::copyCurrent() {
+    const QList<Part> parts = selectionParts();
+    if (parts.isEmpty()) return {};
+    QStringList plainPieces;
+    QStringList markdownPieces;
+    bool hasMarkdown = false;
+    for (const Part &part : parts) {
+        const BlockPtr &block = part.block;
+        if (!block || !block->te) continue;
+        const QString plain = cleanText(getText(block->te.data(), part.start, part.end));
+        plainPieces.append(plain);
+        // markdown 面：格式化块（宿主经 markdownSource 注入 StreamDown 块源）
+        // 且选区整块覆盖 → 块 markdown 源；部分块选区 → 块内选区纯文本
+        const QString markdownSource = block->te.data()->property("markdownSource").toString();
+        const bool fullCoverage = part.start == 0 && part.end >= textLength(block->te.data());
+        if (!markdownSource.isEmpty() && fullCoverage) {
+            markdownPieces.append(markdownSource);
+            hasMarkdown = true;
+        } else {
+            markdownPieces.append(plain);
+        }
+    }
+    if (plainPieces.isEmpty()) return {};
+    const QString plain = plainPieces.join(QLatin1Char('\n'));
+    const QString markdown = hasMarkdown ? markdownPieces.join(QLatin1Char('\n')) : QString();
+    auto *mime = steer::boundary::qt::createQt<QMimeData>();
+    mime->setText(plain);
+    if (hasMarkdown) mime->setData(QStringLiteral("text/markdown"), markdown.toUtf8());
+    if (QClipboard *clip = QGuiApplication::clipboard()) clip->setMimeData(mime);
+    return QVariantMap{
+        {QStringLiteral("text"), plain},
+        {QStringLiteral("markdown"), markdown},
+        {QStringLiteral("hasMarkdown"), hasMarkdown},
     };
 }

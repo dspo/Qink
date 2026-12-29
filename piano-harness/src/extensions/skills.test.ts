@@ -1,10 +1,11 @@
 /**
  * skills 扩展测试：项目/用户两级发现、同名深胜、mtime 缓存失效、
- * 坏 frontmatter 跳过、无 skill 时省略 section、块标量解析。
+ * 坏 frontmatter 跳过、无 skill 时省略 section、块标量解析、项目级按
+ * trust.json 门控（未信任不装载、用户级不受影响）。
  * 请求路径用 faux provider + MemoryStorage 走通，断言 pi.system 里的 section。
  */
 
-import { mkdir, mkdtemp, rm, symlink, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -34,15 +35,24 @@ async function writeSkill(
   await writeFile(join(skillsRoot, name, "SKILL.md"), `---\n${frontmatter}\n---\n\n${body}`, "utf8");
 }
 
-/** 开一个带 skills 扩展的最小 harness；cwd 即工作区；跑 `rounds` 轮提交，返回 pi.system 全文累加。 */
-async function skillsTextFor(cwd: string, userSkillsDir?: string, rounds = 1): Promise<string> {
+/**
+ * 开一个带 skills 扩展的最小 harness；cwd 即工作区；跑 `rounds` 轮提交，返回 pi.system
+ * 全文累加。项目级 skills 要过信任门：缺省给一个临时 agentDir 并在 trust.json 里信任 cwd；
+ * `trusted=false` 时不写信任记录。
+ */
+async function skillsTextFor(cwd: string, userSkillsDir?: string, rounds = 1, trusted = true): Promise<string> {
+  const agentDir = await tempDir("piano-sk-agent-");
+  if (trusted) await writeFile(join(agentDir, "trust.json"), JSON.stringify({ [await realpath(cwd)]: true }));
   const faux = fauxProvider();
   const responses = Array.from({ length: rounds + 1 }, () => fauxAssistantMessage("ok"));
   faux.setResponses(responses);
   const models = createModels();
   models.setProvider(faux.provider);
   const registry = createRegistry();
-  registry.install(createPianoSkillsExtension(userSkillsDir === undefined ? {} : { userSkillsDir }));
+  registry.install(createPianoSkillsExtension({
+    ...(userSkillsDir !== undefined ? { userSkillsDir } : {}),
+    agentDir,
+  }));
   const harness = await Harness.open(new MemoryStorage(), {
     models,
     registry,
@@ -133,8 +143,10 @@ describe("skills section（走完整请求路径）", () => {
     faux.setResponses([fauxAssistantMessage("ok"), fauxAssistantMessage("ok"), fauxAssistantMessage("ok")]);
     const models = createModels();
     models.setProvider(faux.provider);
+    const agentDir = await tempDir("piano-sk-agent-");
+    await writeFile(join(agentDir, "trust.json"), JSON.stringify({ [await realpath(workspace)]: true }));
     const registry = createRegistry();
-    registry.install(createPianoSkillsExtension({ userSkillsDir: "" }));
+    registry.install(createPianoSkillsExtension({ userSkillsDir: "", agentDir }));
     const harness = await Harness.open(new MemoryStorage(), {
       models,
       registry,
@@ -229,5 +241,43 @@ describe("frontmatter 解析器", () => {
     expect(skillMetaFromFrontmatter("---\nname: x\n---\n", "x", "/p")).toBeUndefined();
     const meta = skillMetaFromFrontmatter("---\ndescription:  does things  \n---\n", "dirname", "/p/SKILL.md");
     expect(meta).toEqual({ name: "dirname", description: "does things", path: "/p/SKILL.md" });
+  });
+});
+
+describe("项目级 skills 的信任门（trust.json）", () => {
+  test("未信任的项目：项目级不装载、用户级照常、warn 一次", async () => {
+    const workspace = await tempDir("piano-sk-untrusted-");
+    await mkdir(join(workspace, ".git"), { recursive: true });
+    await writeSkill(join(workspace, ".agents", "skills"), "review", "description: Review code changes with care.");
+    const userSkills = await tempDir("piano-sk-user2-");
+    await writeSkill(userSkills, "notebook", "description: Take structured notes.");
+    const warned: string[] = [];
+    const original = console.warn;
+    console.warn = (message: string) => { warned.push(message); };
+    try {
+      // 两轮：warn 只应出现一次
+      const text = await skillsTextFor(workspace, userSkills, 2, false);
+      expect(text).not.toContain("- review:");
+      expect(text).toContain("- notebook:");
+      expect(warned.filter((m) => m.includes("未受信任")).length).toBe(1);
+      expect(warned[0]).toContain("trust.json");
+    } finally {
+      console.warn = original;
+    }
+  });
+
+  test("未信任且没有项目级目录：静默（不 warn）", async () => {
+    const workspace = await tempDir("piano-sk-bare-");
+    await mkdir(join(workspace, ".git"), { recursive: true });
+    const warned: string[] = [];
+    const original = console.warn;
+    console.warn = (message: string) => { warned.push(message); };
+    try {
+      const text = await skillsTextFor(workspace, "", 1, false);
+      expect(text === "" || !text.includes("Available skills")).toBe(true);
+      expect(warned).toEqual([]);
+    } finally {
+      console.warn = original;
+    }
   });
 });

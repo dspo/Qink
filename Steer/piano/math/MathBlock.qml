@@ -113,7 +113,7 @@ Item {
         Text {
             text: root.tex.length > 0 ? root.tex : "(empty TeX)"
             color: root.mutedColor
-            font.family: Theme.monoFont
+            font.family: PianoTokens.mono
             font.pixelSize: root.fontSize * 0.9
         }
 

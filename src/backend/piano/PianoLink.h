@@ -95,6 +95,12 @@ public:
     Q_INVOKABLE steer::piano::PianoConversation *attach(const QString &key,
                                                         const QString &workspaceRoot,
                                                         const QString &conversationId = {});
+    // 只读观察（子代理只读页签）：按 conversationId 附着既有会话，不把宿主键绑到
+    // 它——attach 不带 key，服务端不写 piano.meta.key、不占键位，同一子会话可被
+    // 多个只读页签附着，关闭重开也不会撞「会话已有异键」的 Conflict。slotKey 只是
+    // 宿主侧槽位身份（频道装配 / 活会话复用按它索引），与协议 attach 的 key 无关。
+    Q_INVOKABLE steer::piano::PianoConversation *attachObserved(const QString &slotKey,
+                                                                const QString &conversationId);
     // 活会话查找（无则 nullptr）。
     Q_INVOKABLE steer::piano::PianoConversation *conversationForKey(const QString &key) const;
     // 进程级目录刷新（conversations.list / models.list 应答重建模型）。
@@ -162,6 +168,11 @@ private:
     void markAllDetached();
     void openSlotChannel(const QString &key);
     void connectSlot(const QString &key);
+    // 建槽共面（attach / attachObserved）：活槽按键命中则复用（频道没开就补开），
+    // 否则新建会话 + 频道槽。bindHostKey = 把 key 写进会话（协议 attach 带 key）；
+    // 只读观察不带——会话只持 conversationId
+    [[nodiscard]] PianoConversation *attachSlot(const QString &key, const QString &workspaceRoot,
+                                                const QString &conversationId, bool bindHostKey);
 
     PianoConversationListModel *const m_conversationListModel;
     PianoModelModel *const m_modelModel;

@@ -116,7 +116,7 @@ Rectangle {
                         text: rowDel.modelData.oldNo
                         color: Theme.faint
                         font {
-                            family: Theme.monoFont
+                            family: PianoTokens.mono
                             pixelSize: Theme.uiXs
                             weight: Theme.weightRegular
                             preferShaping: false // I-207：纯数字 gutter 跳过整形
@@ -129,7 +129,7 @@ Rectangle {
                         text: rowDel.modelData.newNo
                         color: Theme.faint
                         font {
-                            family: Theme.monoFont
+                            family: PianoTokens.mono
                             pixelSize: Theme.uiXs
                             weight: Theme.weightRegular
                             preferShaping: false
@@ -144,7 +144,7 @@ Rectangle {
                             : rowDel.modelData.type === "del" ? Theme.destructive
                             : rowDel.modelData.type === "ctx" ? Theme.mutedForeground
                             : Theme.faint
-                        font.family: Theme.monoFont
+                        font.family: PianoTokens.mono
                         font.pixelSize: Theme.uiBase
                         font.weight: Theme.weightRegular
                         lineHeightMode: Text.FixedHeight

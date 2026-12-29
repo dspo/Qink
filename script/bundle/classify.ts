@@ -14,6 +14,9 @@ const BENIGN_RULES: BenignRule[] = [
   // 这些插件随后被自包含审计剪掉，退出码仍 0，无需用户处理。
   { tool: /macdeployqt/i, line: /^ERROR: Cannot resolve rpath/ },
   { tool: /macdeployqt/i, line: /^ERROR:\s+using QList/ },
+  // 新版 macOS（本地 27.2 实跑）的 hdiutil 对 `create` 的参数形式打「deprecated，
+  // 请用 diskutil image create」警告：命令仍被支持且退出码 0，不换工具链。
+  { tool: /hdiutil/i, line: /^hdiutil: WARNING: 'hdiutil create .*' is deprecated/ },
 ];
 
 export function classifyLine(tool: string, line: string): Disposition {

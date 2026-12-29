@@ -238,6 +238,8 @@ Item {
                     workspaceRoot: frame.seed.workspaceRoot || ""
                     // fork 进新 sheet / 从列表重开历史：宿主键绑既有会话
                     conversationId: frame.seed.conversationId || ""
+                    // 子代理只读页签（ToolCard 摘要行直开）：seed.readOnly 走只读装配
+                    readOnly: frame.seed.readOnly === true
                 }
             }
 

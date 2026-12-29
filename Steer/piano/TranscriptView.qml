@@ -18,6 +18,8 @@ Item {
     property PianoConversation conversation: null
     // shown && window active；false 冻结流式 markdown 增量（旧 setStreamActive 语义）
     property bool streamActive: true
+    // 子会话只读页签（PianoSheet 注入）：行级改写动作（fork/继续）隐藏
+    property bool readOnly: false
     // 跟随权在手：内容生长时程序化贴底（不夺权）
     property bool follow: true
     // queue 面板浮在转录下缘时宿主抬此值，末行不被面板盖住（I-402）
@@ -32,6 +34,9 @@ Item {
     signal quoteRequested(var info)
     // 行级分叉意图上抛（assistant 行的 RowActions 透传）
     signal forkRequested(string entryId)
+    // 子代理工具卡直开意图上抛（ToolCard 透传；sheet 以 { workspaceRoot,
+    // conversationId, readOnly: true } 为 seed 经宿主机制开只读页签）
+    signal subagentOpenRequested(string conversationId)
 
     // ---- 左侧 user message rail 快照（条目归约：user 行 + 其后首条 assistant
     // 文本 + busy 尾随标志；内部实现件，非装配面）----
@@ -824,6 +829,8 @@ Item {
                                         callId: blockHost.callId
                                         toolModel: root.conversation !== null
                                             ? root.conversation.toolCalls : null
+                                        onSubagentOpenRequested: (cid) =>
+                                            root.subagentOpenRequested(cid)
                                     }
                                 }
                             }
@@ -865,14 +872,16 @@ Item {
                     }
 
                     // 行级动作（RowActions 契约：conversation/entryId/text/isLast +
-                    // forkRequested 上抛；isLast = 最后一条 assistant 行）
+                    // forkRequested 上抛；isLast = 最后一条 assistant 行）。
+                    // 只读子会话整行不激活：fork/继续是改写动作，复制随行让位
+                    //（选区/批注仍走正文选层面）
                     Loader {
                         id: actionsLoader
                         objectName: "assistantActionsHost"
                         x: 0
                         y: assistantGate.actionsY
                         width: parent.width
-                        active: true
+                        active: !root.readOnly
                         sourceComponent: assistantActionsComp
                     }
 
@@ -1287,6 +1296,8 @@ Item {
                                 callId: liveHost.callId
                                 toolModel: root.conversation !== null
                                     ? root.conversation.toolCalls : null
+                                onSubagentOpenRequested: (cid) =>
+                                    root.subagentOpenRequested(cid)
                             }
                         }
                     }
@@ -1392,16 +1403,50 @@ Item {
     }
 
     // 选区浮动动作菜单：贴选区包围盒（controller coordinateRoot = 本视图根）。
-    // 提交时落位，拖拽/取消即隐匿。
+    // 提交时落位，拖拽/取消即隐匿。拷贝与 ⌘C 同路：selectionCtl.copyCurrent()
+    // 直写系统剪贴板。只读（子会话只读页签）没有可落的 QuoteComposer：
+    // 「引用并批注」不出场，菜单只剩拷贝。
     SelectionMenu {
         id: selectionMenu
         objectName: "selectionMenu" // qmltest 探针
         info: null
         visible: false
+        commentEnabled: !root.readOnly
         onCommentRequested: {
             if (selectionCtl.current !== null)
                 root.quoteRequested(selectionCtl.current)
         }
+        onCopyRequested: selectionCtl.copyCurrent()
+    }
+
+    // 选区拷贝快捷键（Piano 二期 #7）：存在已提交选区时响应 ⌘C/X 平台键；
+    // 焦点在可编辑文本（Composer 编辑器 / 只读 TextEdit 键盘选区 / CodeCard
+    // 等自带选区面）时让位其原生拷贝——不抢自家编辑器的 ⌘C。
+    // Composer 的焦点持有者是 QuickMirror EditorView（C++ QQuickItem，既非
+    // TextInput 也非 TextEdit），按类型认不出；其包装面 EditorInput 根声明
+    // editableTextSurface 标记，这里沿焦点件父链认标记（不 import 编辑器模块，
+    // 新的可编辑面只需声明同一标记）。
+    readonly property bool focusInEditable: {
+        const focused = Window.window !== null ? Window.window.activeFocusItem : null
+        if (focused === null) return false
+        if (focused instanceof TextInput || focused instanceof TextEdit) return true
+        // qmllint disable missing-property
+        let item = focused
+        while (item !== null) {
+            if (item.editableTextSurface === true) return true
+            item = item.parent
+        }
+        // qmllint enable missing-property
+        return false
+    }
+
+    Shortcut {
+        objectName: "transcriptCopyShortcut" // qmltest 探针
+        // sequences（复数）：StandardKey.Copy 在平台上有多个绑定（macOS 的 ⌘C 之外
+        // 还有 Ctrl+C 等），sequence 只吃第一个并打 QML Shortcut 警告
+        sequences: [StandardKey.Copy]
+        enabled: !root.focusInEditable && selectionCtl.current !== null
+        onActivated: selectionCtl.copyCurrent()
     }
 
     // 控制器三信号接线：拖拽续选保持隐匿、提交落位、取消作废——滚动清选仍由

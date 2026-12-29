@@ -61,16 +61,33 @@ Item {
             root.conversation = null
         }
 
-        function test_actions_visible_when_hovered() {
-            verify(actions.visible, "hovered=true 显操作行")
-            const copy = findChild(actions, "rowActionCopy")
-            const fork = findChild(actions, "rowActionFork")
-            const cont = findChild(actions, "rowActionContinue")
-            verify(copy !== null && copy.visible, "复制钮在场（有文本）")
-            verify(fork !== null && fork.visible, "分叉钮在场（有锚点）")
-            verify(cont !== null && cont.visible, "末行「继续」在场")
-            verify(cont.enabled, "不 busy 且末行 → 继续可用")
-        }
+    function test_actions_visible_when_hovered() {
+        verify(actions.visible, "hovered=true 显操作行")
+        const copy = findChild(actions, "rowActionCopy")
+        const fork = findChild(actions, "rowActionFork")
+        const cont = findChild(actions, "rowActionContinue")
+        verify(copy !== null && copy.visible, "复制钮在场（有文本）")
+        verify(fork !== null && fork.visible, "分叉钮在场（有锚点）")
+        verify(cont !== null && cont.visible, "末行「继续」在场")
+        verify(cont.enabled, "不 busy 且末行 → 继续可用")
+    }
+
+    function test_height_invariant_regardless_of_hover() {
+        // Piano 二期 #6：操作行恒高 24——hover 翻转只动 opacity，不改
+        // implicitHeight/height（曾随 hover 在 0/24 间跳变，牵动 assistant
+        // 行高 → 转录滚动位置上下闪烁）
+        actions.hovered = true
+        compare(actions.implicitHeight, 24, "hover 态恒高")
+        compare(actions.height, 24, "hover 态布局高恒定")
+        compare(actions.opacity, 1, "hover 态全显")
+        actions.hovered = false
+        compare(actions.implicitHeight, 24, "非 hover 态恒高")
+        compare(actions.height, 24, "非 hover 态布局高恒定")
+        tryCompare(actions, "opacity", 0, 2000, "非 hover 态隐没（120ms 渐隐）")
+        const buttonsRow = findChild(actions, "rowActionsButtons")
+        verify(buttonsRow !== null, "按钮行在场")
+        compare(buttonsRow.enabled, false, "非 hover 态按钮交互关")
+    }
 
         function test_copy_sets_copied_flag() {
             const copy = findChild(actions, "rowActionCopy")

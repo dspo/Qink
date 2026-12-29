@@ -221,6 +221,16 @@ public:
                                             const QJSValue &sheetContainer,
                                             const QJSValue &newNid) const;
 
+    // Piano 子代理只读页签（focus-or-create）：页签 id 确定 = piano:<容器>-child-
+    // <conversationId>，同一子会话恒一个页签；落点 = 父页签（parentSheetId）所在
+    // 容器的那一组 tabs（查不到归属容器返回 ""，不猜活动容器）。params 为描述符
+    // 种子（workspaceRoot / conversationId / readOnly，PianoSheet.subagentSeed 同形）
+    Q_INVOKABLE QString openPianoChildSheet(const QVariant &parentSheetId,
+                                            const QVariant &conversationId, const QVariant &title,
+                                            const QVariant &params, const QJSValue &sheetHandles,
+                                            const QJSValue &sheetContainer,
+                                            const QJSValue &newNid) const;
+
     Q_INVOKABLE void splitWithNewSheet(const QString &nid, const QString &side, const QString &kind,
                                        const QJSValue &sheetHandles, const QJSValue &sheetContainer,
                                        const QJSValue &newNid) const;

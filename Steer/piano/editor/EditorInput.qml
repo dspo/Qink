@@ -11,7 +11,7 @@ import QuickMirror.Editor
  *
  * 视觉纪律（照 Composer 原型）：placeholder 为输入框背景 Text（空文本且无
  * preedit 时可见），margins 单一源（hPad/vPad readonly 属性，placeholder 与
- * 编辑器同源取值）；caret 即焦点指示，无焦点描边；等宽 Theme.monoFont、
+ * 编辑器同源取值）；caret 即焦点指示，无焦点描边；等宽 PianoTokens.mono、
  * 字号 14、行高 1.5（21px 目标行框，经 lineHeightPx 反解 factor）；主题浅深
  * 全量重发（applyThemeColors，Theme.dark 监听）。
  *
@@ -51,6 +51,10 @@ FocusScope {
     // 引擎件访问别名（外部契约名 editor：Composer/SuggestWidget/验收台架
     // 消费 input.editor）
     readonly property alias editor: ed
+    // 可编辑文本面标记：焦点持有者是引擎 EditorView（C++ QQuickItem，非
+    // TextInput/TextEdit），外部按类型判定「焦点是否在可编辑文本」认不出它；
+    // 全局键位让位方（如 TranscriptView 的 ⌘C 守卫）沿焦点件父链认此标记
+    readonly property bool editableTextSurface: true
 
     // ---- TextEdit 同口径读写属性（宿主 hasDraft/fire 与 SuggestWidget 契约）----
     property string text: ""
@@ -117,7 +121,7 @@ FocusScope {
         y: root.vPad
         width: root.width
         height: Math.max(0, root.height - root.vPad * 2)
-        fontFamily: Theme.monoFont
+        fontFamily: PianoTokens.mono
         fontSize: 14
         lineHeight: 1.5
         gutterVisible: false
@@ -164,7 +168,7 @@ FocusScope {
         objectName: "composerPlaceholder" // 台架探针（禁声明序取子件）
         text: root.placeholder
         color: Theme.faint
-        font.family: Theme.monoFont
+        font.family: PianoTokens.mono
         font.pixelSize: Theme.uiLg
         textFormat: Text.PlainText // I-109：纯文本 placeholder 不富文本解析
         elide: Text.ElideRight

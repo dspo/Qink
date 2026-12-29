@@ -23,10 +23,16 @@ class QJSEngine;
 // 契约面保持：blocks / dragStart / dragCurrent / selectedItems / current /
 // registeredCount 属性，registerBlock/unregisterBlock/refreshBlocks/
 // beginFromItem/updateFromItem/beginAtMeta/updateAtMeta/finishDrag/cancelDrag/
-// clearSelection/describeCurrent 方法，以及三条选区信号。
+// clearSelection/describeCurrent/copyCurrent 方法，以及三条选区信号。
 // 文本面经 Qt Quick TextEdit Q_INVOKABLE（positionAt/getText/positionToRectangle/
 // select/deselect）驱动；几何面走 QQuickItem mapToItem。跨块拖选按登记表与
 // fixture selectableBlock 遍历合流，排序/吸附/并集锚点语义与原 QML 单源一致。
+//
+// 拷贝面（Piano 二期 #7）：copyCurrent 按阅读顺序（refreshBlocks 的 top/left
+// 排序）拼接当前选区写系统剪贴板——text/plain 必有；te 暴露非空 markdownSource
+// 且选区整块覆盖（格式化块：标题/代码/数学等）时按块 markdown 源产出
+// text/markdown，部分块选区按块内选区纯文本。返回 {text, markdown,
+// hasMarkdown} 供调用方回显，无选区返回空表且不动剪贴板。
 class SelectionController : public QObject {
     Q_OBJECT
     QML_ELEMENT
@@ -68,6 +74,7 @@ public:
     Q_INVOKABLE void cancelDrag();
     Q_INVOKABLE void clearSelection();
     Q_INVOKABLE QVariant describeCurrent() const;
+    Q_INVOKABLE QVariantMap copyCurrent();
 
 signals:
     void listViewChanged();

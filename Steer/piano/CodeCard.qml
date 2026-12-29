@@ -104,7 +104,7 @@ Rectangle {
         Text {
             text: root.lang
             color: Theme.mutedForeground
-            font.family: Theme.monoFont
+            font.family: PianoTokens.mono
             font.pixelSize: Theme.uiXs
             font.weight: Theme.weightRegular
             anchors.verticalCenter: parent.verticalCenter
@@ -176,7 +176,7 @@ Rectangle {
                     text: sHtml
                     textFormat: Text.RichText
                     color: Theme.foreground
-                    font.family: Theme.monoFont
+                    font.family: PianoTokens.mono
                     font.pixelSize: Theme.uiBase
                     font.weight: Theme.weightRegular
                     lineHeightMode: Text.FixedHeight

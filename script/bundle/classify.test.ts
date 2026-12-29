@@ -22,4 +22,11 @@ describe("classifyLine", () => {
   test("ordinary output -> normal", () => {
     expect(classifyLine("macdeployqt", "Deploying Qt frameworks")).toBe("normal");
   });
+  test("hdiutil create deprecation WARNING -> benign; real failures stay normal", () => {
+    expect(
+      classifyLine("hdiutil", "hdiutil: WARNING: 'hdiutil create -volname -format ...' is deprecated. Please use 'diskutil image create from/blank --volumeName --format ...' instead."),
+    ).toBe("benign");
+    expect(classifyLine("hdiutil", "hdiutil: create failed - No space left on device")).toBe("normal");
+    expect(classifyLine("diskutil", "hdiutil: WARNING: 'hdiutil create -volname -format ...' is deprecated.")).toBe("normal");
+  });
 });

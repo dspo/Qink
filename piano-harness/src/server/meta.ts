@@ -95,7 +95,13 @@ export interface ConversationSummary {
   parent?: { conversationId: number; at: number };
   newestEntryId?: number;
   busy: boolean;
+  /** 子会话标记（仅子会话带，随带 parentConversationId；非子会话两字段都省略）。 */
+  child?: true;
+  parentConversationId?: number;
 }
+
+/** 对子会话的写操作统一错误（channel 频道 op 与 process conversations.setTitle 共用）。 */
+export const CHILD_SESSION_READ_ONLY = "子会话只读";
 
 /** 在事务内构造一个会话的摘要（conversations.list / create / fork 共用）。 */
 export async function conversationSummary(tx: Tx, record: ConversationRecord): Promise<ConversationSummary> {
@@ -106,6 +112,8 @@ export async function conversationSummary(tx: Tx, record: ConversationRecord): P
     await tx.doc(AgentDoc, record.id),
     await tx.doc(LiveDoc, record.id),
   ];
+  // 子会话 = ConversationRecord.owner 在场（subagent 工具的 task 持有创建）；父会话 id 在 owner 边上
+  const child = record.owner !== undefined;
   return {
     id: record.id,
     title,
@@ -117,6 +125,7 @@ export async function conversationSummary(tx: Tx, record: ConversationRecord): P
       : {}),
     ...(newestEntryId !== undefined ? { newestEntryId } : {}),
     busy: live.run !== undefined,
+    ...(child ? { child: true as const, parentConversationId: record.owner.conversationId } : {}),
   };
 }
 

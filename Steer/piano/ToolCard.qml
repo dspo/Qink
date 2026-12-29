@@ -21,6 +21,29 @@ Rectangle {
     // 展开态自持（组件内自由态）；跨复用池的复位由宿主经 resetForReuse 兜底
     property bool expanded: false
 
+    // 子代理会话卡（二期 #2）：details.kind === "subagent"（无 details 时按工具名
+    // 兜底）走紧凑摘要行泳道——「子代理 · 标题 · 状态」，整行是动作入口（点击 /
+    // Enter / Space 直开子会话只读页签，隔离决策 subagent-session-side-tabs：父级
+    // 不展开行内详情，prompt 不整段铺开），由 sheet 经宿主机制开新 sheet
+    signal subagentOpenRequested(string conversationId)
+
+    readonly property bool subagentLane: ref.name === "subagent"
+        || String(ref.details["kind"] || "") === "subagent"
+    readonly property string subagentTitle: String(ref.details["title"] || "")
+    readonly property string subagentDetailsStatus: String(ref.details["status"] || "")
+    readonly property string subagentConversationId: _idString(ref.details["conversationId"])
+    // 状态合成：details.status 终态优先，ref.status（槽位/结果行态）补运行中/缺省
+    readonly property string subagentStatusLabel:
+        subagentDetailsStatus === "running" || status === "running" ? qsTr("运行中")
+        : subagentDetailsStatus === "done" ? qsTr("完成")
+        : subagentDetailsStatus === "error" || ref.isError ? qsTr("失败")
+        : (subagentDetailsStatus === "aborted" || subagentDetailsStatus === "unanswered")
+            ? qsTr("中止")
+        : status === "done" ? qsTr("完成") : qsTr("等待")
+    readonly property string subagentSummary: subagentTitle !== ""
+        ? qsTr("子代理 · %1 · %2").arg(subagentTitle).arg(subagentStatusLabel)
+        : qsTr("子代理 · %1").arg(subagentStatusLabel)
+
     // 按主键指进工具调用模型行：随模型插入/删除/dataChanged 重读，字段级 NOTIFY
     readonly property PianoToolCallRef ref: PianoToolCallRef {
         objectName: "toolCallRef"
@@ -43,7 +66,8 @@ Rectangle {
         ? _summary(ref.name, ref.arguments) : qsTr("工具调用")
     // edit 结果带文本 diff 时走 DiffBlock 泳道（Phase 1 契约未携带即不渲染）
     readonly property bool diffLane: String(ref.details["diffText"] || "") !== ""
-    readonly property real bodyExtra: expanded ? 8 + bodyArea.height : 0
+    readonly property real bodyExtra: expanded && !root.subagentLane
+        ? 8 + bodyArea.height : 0
     readonly property bool showStatusText: statusLabel !== qsTr("完成")
 
     // 复用池复位（评审 D-703 语义）：输出泳道展开态是 AnsiOutput 内的自由可变态，
@@ -58,7 +82,25 @@ Rectangle {
         // qmllint enable missing-property
     }
 
+    // 摘要行激活（整行动作入口）：子代理泳道直开只读页签，其余展开/收起详情
+    function _activate() {
+        if (root.subagentLane) {
+            if (root.subagentConversationId !== "")
+                root.subagentOpenRequested(root.subagentConversationId)
+            return
+        }
+        root.expanded = !root.expanded
+    }
+
+    // 数值 id → 十进制串（协议 id 是 2^53 内精确数值；round 兜非整数噪声）
+    function _idString(value) {
+        if (value === undefined || value === null) return ""
+        if (typeof value === "number") return String(Math.round(value))
+        return String(value)
+    }
+
     function _kindIcon(name) {
+        if (name === "subagent") return "bot"
         if (name === "bash" || name === "execute") return "terminal"
         if (name === "read") return "file-text"
         if (name === "edit") return "file-diff"
@@ -85,7 +127,9 @@ Rectangle {
     }
 
     implicitWidth: 400
-    implicitHeight: summary.height + root.bodyExtra + 6 + footer.height
+    // 子代理泳道只有摘要行（状态在行内，无页脚无展开体）
+    implicitHeight: root.subagentLane ? summary.height
+        : summary.height + root.bodyExtra + 6 + footer.height
     radius: 0
     color: "transparent"
     border.width: 0
@@ -116,10 +160,10 @@ Rectangle {
             width: parent.width - 20
             anchors.verticalCenter: parent.verticalCenter
             objectName: "toolCardSummary"
-            text: root.summaryText
+            text: root.subagentLane ? root.subagentSummary : root.summaryText
             color: root.ref.isError ? Theme.destructive
                 : root.hovered ? Theme.foreground : Theme.mutedForeground
-            font.family: Theme.monoFont
+            font.family: PianoTokens.mono
             font.pixelSize: Theme.uiBase
             font.weight: Theme.weightRegular
             elide: Text.ElideRight
@@ -136,12 +180,22 @@ Rectangle {
         cursorShape: Qt.PointingHandCursor
         onEntered: root.hovered = true
         onExited: root.hovered = false
-        onClicked: root.expanded = !root.expanded
+        onClicked: root._activate()
+        // 子代理泳道整行是动作入口（点击 / Enter / Space 同义，键道与读屏同权）
+        activeFocusOnTab: root.subagentLane
+        Keys.onPressed: (event) => {
+            if (!root.subagentLane) return
+            if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter
+                    || event.key === Qt.Key_Space) {
+                root._activate()
+                event.accepted = true
+            }
+        }
     }
 
     Item {
         id: bodyArea
-        visible: root.expanded
+        visible: root.expanded && !root.subagentLane
         x: 7
         y: summary.height + 8
         width: parent.width
@@ -266,9 +320,11 @@ Rectangle {
         }
     }
 
-    // 页脚：执行结果状态（对钩/失败/运行中）+ 非完成态的状态文字
+    // 页脚：执行结果状态（对钩/失败/运行中）+ 非完成态的状态文字（子代理泳道
+    // 状态已在摘要行内，页脚让位）
     Item {
         id: footer
+        visible: !root.subagentLane
         x: 4
         y: summary.height + root.bodyExtra + 6
         width: parent.width - 8
@@ -288,7 +344,7 @@ Rectangle {
                 visible: root.showStatusText
                 text: root.statusLabel
                 color: root.ref.isError ? root.statusColor : Theme.faint
-                font.family: Theme.monoFont
+                font.family: PianoTokens.mono
                 font.pixelSize: Theme.uiXs
                 font.weight: Theme.weightRegular
                 anchors.verticalCenter: parent.verticalCenter
@@ -297,6 +353,7 @@ Rectangle {
     }
 
     Accessible.role: Accessible.Button
-    Accessible.name: root.summaryText + " · " + root.statusLabel
-    Accessible.onPressAction: root.expanded = !root.expanded
+    Accessible.name: root.subagentLane
+        ? root.subagentSummary : root.summaryText + " · " + root.statusLabel
+    Accessible.onPressAction: root._activate()
 }

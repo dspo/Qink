@@ -235,6 +235,158 @@ int runPiano(QQuickWindow *window, QQuickItem *selfTest) {
                   .arg(resolvedProvider, defaultModel));
     }
 
+    // ---- 子代理只读页签（Piano 二期 #2）：focus-or-create + 只读附着不绑键 ----
+    // 以当前会话充当「子会话」目标（只读附着面向既有会话；子会话标记只影响写入
+    // 面，不改变附着语义）。它的键 = 父 sheet id：附着前后都不得被改写——旧实现
+    // 把子页签 id 当宿主键 attach，重复直开会向同一会话绑第二个键而 Conflict
+    {
+        const QString childConversationId = conversation->property("conversationId").toString();
+        const QString cid = call(selfTest, "sheetContainerId", sheetId, {}, 1).toString();
+        const QString expectedId =
+            QStringLiteral("piano:") + cid + QStringLiteral("-child-") + childConversationId;
+        const QVariantMap seed{{QStringLiteral("workspaceRoot"), projectDir},
+                               {QStringLiteral("conversationId"), childConversationId},
+                               {QStringLiteral("readOnly"), true}};
+        const auto openChild = [&] {
+            return call4(selfTest, "openPianoChildSheet", sheetId, childConversationId,
+                         QStringLiteral("子会话"), QVariant(seed))
+                .toString();
+        };
+        // 布局树里按 sheetId 找所在 tabs 组；组内活页签下标
+        const auto groupOf = [&](const QString &sid) {
+            QJsonObject found;
+            std::function<void(const QJsonObject &)> walk = [&](const QJsonObject &node) {
+                if (!found.isEmpty()) return;
+                if (node.value(QStringLiteral("type")).toString() == QLatin1String("tabs")) {
+                    for (const auto &v : node.value(QStringLiteral("sheets")).toArray())
+                        if (v.toString() == sid) {
+                            found = node;
+                            return;
+                        }
+                }
+                for (const auto &k : node.value(QStringLiteral("children")).toArray())
+                    walk(k.toObject());
+            };
+            walk(layout(selfTest));
+            return found;
+        };
+        const auto activeIndexIn = [&](const QString &nid) {
+            return QJsonDocument::fromJson(call(selfTest, "activeMapJson").toString().toUtf8())
+                .object()
+                .value(nid)
+                .toInt(-1);
+        };
+        const auto closeChild = [&](const QString &id) {
+            call(selfTest, "closeSheet", id, {}, 1);
+            waitUntil(
+                [&] {
+                    return !openSheetIds(selfTest).contains(id) &&
+                           call(selfTest, "drainPhase").toString() == QLatin1String("idle");
+                },
+                10000);
+        };
+        // 只读页签的会话：附着就位、无频道级错误
+        const auto observedOk = [&](const QString &id, QObject **out) {
+            QPointer<QQuickItem> childBody;
+            const bool found = waitUntil(
+                [&] {
+                    childBody = findSheetBody(window, QStringLiteral("pianoBody"), id);
+                    return childBody != nullptr;
+                },
+                5000);
+            if (!found) return false;
+            return waitUntil(
+                [&] {
+                    *out = childBody->property("conversation").value<QObject *>();
+                    return *out != nullptr && (*out)->property("attached").toBool();
+                },
+                20000);
+        };
+
+        const int countBefore = static_cast<int>(openSheetIds(selfTest).size());
+        const QString childId = openChild();
+        check(childId == expectedId,
+              "子页签：id 确定 = piano:<容器>-child-<conversationId>（同子会话恒一个页签）");
+        check(call(selfTest, "sheetKind", childId, {}, 1).toString() == QLatin1String("piano") &&
+                  call(selfTest, "sheetContainerId", childId, {}, 1).toString() == cid,
+              "子页签：kind piano、落在父页签所属容器");
+        const QVariantMap stored = call(selfTest, "sheetSeed", childId, {}, 1).toMap();
+        check(stored.value(QStringLiteral("conversationId")).toString() == childConversationId &&
+                  stored.value(QStringLiteral("readOnly")).toBool() &&
+                  stored.value(QStringLiteral("workspaceRoot")).toString() == projectDir,
+              "子页签：描述符 params = seed（conversationId / readOnly / workspaceRoot）");
+        const QJsonObject parentGroup = groupOf(sheetId);
+        const QJsonArray groupSheets = parentGroup.value(QStringLiteral("sheets")).toArray();
+        const QString groupNid = parentGroup.value(QStringLiteral("nid")).toString();
+        int childIdx = -1;
+        for (int i = 0; i < groupSheets.size(); i++)
+            if (groupSheets.at(i).toString() == childId) childIdx = i;
+        check(childIdx == groupSheets.size() - 1 && childIdx >= 0 && !groupNid.isEmpty() &&
+                  activeIndexIn(groupNid) == childIdx,
+              "子页签：追加在父页签那一组并激活它");
+
+        QObject *observed = nullptr;
+        const bool childAttached = observedOk(childId, &observed);
+        check(childAttached, "子页签：只读附着应答就位（conversation.attached）");
+        check(observed != nullptr && observed->property("lastError").toString().isEmpty(),
+              "子页签：附着无 Conflict（lastError 空）");
+        check(observed != nullptr &&
+                  observed->property("conversationId").toString() == childConversationId,
+              "子页签：附着的是目标会话");
+        // 不绑键：目标会话的键仍是父 sheet id，子页签 id 没有占任何键位
+        bool childKeyRow = false;
+        bool parentKeyRow = false;
+        if (conversations) {
+            QMetaObject::invokeMethod(link, "refreshConversations");
+            waitUntil(
+                [&] {
+                    parentKeyRow = childKeyRow = false;
+                    for (int i = 0; i < conversations->count(); ++i) {
+                        const QString key =
+                            conversations
+                                ->data(conversations->index(i, 0),
+                                       static_cast<int>(steer::piano::PianoConversationListModel::
+                                                            Role::ConversationKeyRole))
+                                .toString();
+                        if (key == sheetId) parentKeyRow = true;
+                        if (key == childId) childKeyRow = true;
+                    }
+                    return parentKeyRow;
+                },
+                10000);
+        }
+        check(parentKeyRow && !childKeyRow,
+              "子页签：不绑键——目标会话键仍是父 sheet id，子页签 id 未占键位");
+
+        // focus-or-create：切回父页签再直开 → 同 id、不新建、激活回去；标题是
+        // mirrorTitle 同步来的真实标题，不被占位 caption「子会话」覆盖
+        const QString realTitle = QStringLiteral("子会话真实标题");
+        call(selfTest, "setSheetTitle", childId, realTitle, 2);
+        check(call(selfTest, "sheetTitle", childId, {}, 1).toString() == realTitle,
+              "子页签：夹具写入真实标题");
+        call(selfTest, "activateTab", groupNid, 0, 2);
+        const QString again = openChild();
+        check(again == childId &&
+                  static_cast<int>(openSheetIds(selfTest).size()) == countBefore + 1 &&
+                  activeIndexIn(groupNid) == childIdx,
+              "子页签：重复直开聚焦回已有页签，不新建");
+        check(call(selfTest, "sheetTitle", childId, {}, 1).toString() == realTitle,
+              "子页签：重复直开不把真实标题覆盖回通用 caption");
+        // 关闭后重开：同 id、再附着仍 ok（旧实现：新页签 id 绑到已有键的会话 → Conflict）
+        closeChild(childId);
+        const QString reopened = openChild();
+        check(reopened == childId, "子页签：关闭重开沿用同一 id");
+        QObject *reobserved = nullptr;
+        const bool reattached = observedOk(reopened, &reobserved);
+        check(reattached && reobserved != nullptr &&
+                  reobserved->property("lastError").toString().isEmpty(),
+              "子页签：重开后只读再附着成功（无「会话已有异键」Conflict）");
+        check(conversation != nullptr && conversation->property("key").toString() == sheetId &&
+                  conversation->property("attached").toBool(),
+              "子页签：父会话键与附着态不受子页签开关影响");
+        closeChild(reopened);
+    }
+
     // ---- 关闭：immediate 终止（termination immediate，graceMs 0）----
     QStringList drainPhases;
     call(selfTest, "closeSheet", sheetId, {}, 1);

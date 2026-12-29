@@ -34,6 +34,7 @@ const PHASES = 6;
 const LICENSE_FILES = [
   "share/doc/steer/licenses/JetBrainsMono-OFL.txt",
   "share/doc/steer/licenses/Geist-OFL.txt",
+  "share/doc/steer/licenses/MapleMono-NF-CN-OFL.txt",
   "share/doc/steer/licenses/OFL.txt",
   "share/doc/steer/licenses/quickmirror-LICENSE",
   "share/doc/steer/licenses/quickmirror-NOTICE",
@@ -269,7 +270,7 @@ export async function pipeline(ctx: Ctx): Promise<{ result: string; bundle: stri
   if (missingLicenses.length > 0) {
     throw new Error(`license files missing from /app: ${missingLicenses.join(", ")}`);
   }
-  r.emit({ t: "detail", text: "licenses bundled: OFL ×3, quickmirror (Apache-2.0 + NOTICE), ghostty-vt (MIT)" });
+  r.emit({ t: "detail", text: "licenses bundled: OFL ×4, quickmirror (Apache-2.0 + NOTICE), ghostty-vt (MIT)" });
   // sidecar 与桌面集成核验
   for (const rel of [
     "Helpers/zu", `Helpers/${WASMS[0]}`, "Helpers/skills/todos/SKILL.md",

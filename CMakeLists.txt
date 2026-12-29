@@ -398,9 +398,11 @@ set_source_files_properties(${STEER_ICON_MACOS} PROPERTIES
 # pi-app-font-licenses section below.
 set(STEER_TERMINAL_FONT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/theme/assets/fonts/jetbrains-mono")
 set(STEER_GEIST_FONT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/theme/assets/fonts/geist")
+set(STEER_PIANO_FONT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/theme/assets/fonts/maple-mono-nf-cn")
 set_source_files_properties(
     "${STEER_TERMINAL_FONT_DIR}/JetBrainsMono-OFL.txt"
     "${STEER_GEIST_FONT_DIR}/Geist-OFL.txt"
+    "${STEER_PIANO_FONT_DIR}/MapleMono-NF-CN-OFL.txt"
     PROPERTIES MACOSX_PACKAGE_LOCATION "Resources")
 
 # ---- steer-terminal：集成终端静态库（复杂度隔离施工第四项）----
@@ -554,6 +556,7 @@ qt_add_executable(Steer
     # bundle Resources; qrc + Unix install cover the other forms)
     "${STEER_TERMINAL_FONT_DIR}/JetBrainsMono-OFL.txt"
     "${STEER_GEIST_FONT_DIR}/Geist-OFL.txt"
+    "${STEER_PIANO_FONT_DIR}/MapleMono-NF-CN-OFL.txt"
 )
 
 # ---- SteerUpdater：独立于被替换应用的 out-of-process apply helper ----
@@ -979,6 +982,10 @@ qt_add_qml_module(Steer
         # recordingUrl 走 PianoReplay（bench/qmltest 的 mock 路径）
         Steer/piano/PianoSheet.qml
         Steer/piano/PianoTokens.qml
+        # Piano 等宽字体装载件（Maple Mono NF CN 四字面 FontLoader；
+        # PianoSheet 实例化后 PianoTokens.mono 家族名生效，资产与许可见
+        # theme/assets/fonts/maple-mono-nf-cn/README.md）
+        Steer/piano/PianoFonts.qml
         Steer/piano/TranscriptView.qml
         # P3-H 泳道：queue/steer 面板 + subagent 下钻卡（wave3-H）
         Steer/piano/QueuePanel.qml
@@ -1376,6 +1383,24 @@ qt_add_resources(Steer "geist-font-license"
     PREFIX "/steer/fonts/geist"
     BASE "${STEER_GEIST_FONT_DIR}"
     FILES "${STEER_GEIST_FONT_DIR}/Geist-OFL.txt"
+)
+
+# ---- Piano 等宽字体（二期）：Maple Mono NF CN 四字面（OFL-1.1）----
+# 来源/版本/各文件 SHA256 门禁证据见 theme/assets/fonts/maple-mono-nf-cn/
+# README.md。PianoFonts.qml 以 qrc:/steer/fonts/maple-mono-nf-cn/… 路径装载；
+# OFL-1.1 要求许可文本随字体分发，OFL 文本一并进 qrc。不进终端 bench /
+# render_test（终端字体仍是 JetBrains Mono，消费面只有 Piano sheet）。
+set(STEER_PIANO_FONT_FILES
+    ${STEER_PIANO_FONT_DIR}/MapleMono-NF-CN-Regular.ttf
+    ${STEER_PIANO_FONT_DIR}/MapleMono-NF-CN-Bold.ttf
+    ${STEER_PIANO_FONT_DIR}/MapleMono-NF-CN-Italic.ttf
+    ${STEER_PIANO_FONT_DIR}/MapleMono-NF-CN-BoldItalic.ttf
+    ${STEER_PIANO_FONT_DIR}/MapleMono-NF-CN-OFL.txt
+)
+qt_add_resources(Steer "piano-fonts"
+    PREFIX "/steer/fonts/maple-mono-nf-cn"
+    BASE "${STEER_PIANO_FONT_DIR}"
+    FILES ${STEER_PIANO_FONT_FILES}
 )
 
 # ---- 数学内嵌字体（P2）：KaTeX 11 字面（OFL-1.1，TTF name 表实证）----
@@ -2528,6 +2553,26 @@ target_link_libraries(image_attachment_test PRIVATE
 set_target_properties(image_attachment_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 add_test(NAME image_attachment COMMAND image_attachment_test)
 
+# ---- selection_copy_test：转录选区拷贝拼接回归（Piano 二期 #7）----
+# 覆盖：跨块按阅读顺序拼接 text/plain / 格式化块（markdownSource + 整块覆盖）
+# 产 text/markdown、部分块按块内选区文本 / 无选区空返回且不动剪贴板。
+# FakeEdit 反射面与 Qt Quick TextEdit 同形子集（length/text/getText）。
+qt_add_executable(selection_copy_test
+    src/backend/piano/selection_copy_test.cpp
+    src/backend/piano/SelectionController.h
+    src/backend/piano/SelectionController.cpp
+)
+target_include_directories(selection_copy_test PRIVATE src/backend src/backend/piano)
+target_link_libraries(selection_copy_test PRIVATE
+    Qt6::Core
+    Qt6::Gui
+    Qt6::Quick
+    Qt6::Qml
+    Qt6::Test
+)
+set_target_properties(selection_copy_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+add_test(NAME piano_selection_copy COMMAND selection_copy_test)
+
 # ---- transcript_image_provider_test：转录图片 provider + 看图器开合位 + 缩放/平移几何 ----
 qt_add_executable(transcript_image_provider_test
     src/backend/piano/transcript_image_provider_test.cpp
@@ -3255,13 +3300,15 @@ endif()
 # OFL-1.1 许可文本随字体分发（macOS 走上面的 bundle Resources；Unix 安装
 # 落共享文档目录。Windows 便携包打包时同样应随包携带本文件）。
 # KaTeX 数学字体同款义务：文本也在 qrc 内（math-fonts 资源段）随包携带。
-# JetBrains/Geist 许可带家族前缀名，flat 目录里不与 KaTeX 的 OFL.txt 撞名。
+# JetBrains/Geist/Maple Mono 许可带家族前缀名，flat 目录里不与 KaTeX 的 OFL.txt 撞名。
 # pi-app 的 fontsource Geist 两份另算（字体文件自带的版权行不同，见
 # pi-app/licenses/README.md），文件名以 Fontsource 区分。
 if(UNIX)
     install(FILES "${STEER_TERMINAL_FONT_DIR}/JetBrainsMono-OFL.txt"
         DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/steer/licenses)
     install(FILES "${STEER_GEIST_FONT_DIR}/Geist-OFL.txt"
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/steer/licenses)
+    install(FILES "${STEER_PIANO_FONT_DIR}/MapleMono-NF-CN-OFL.txt"
         DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/steer/licenses)
     install(FILES ${STEER_PI_APP_GEIST_LICENSE} ${STEER_PI_APP_GEIST_MONO_LICENSE}
         DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/steer/licenses)
@@ -3425,6 +3472,14 @@ if(TARGET Qt6::QuickTest)
         # LoginShellEnv 对象库（SidecarRuntime 依赖，sidecar 测试不拖入 ghostty/Quick）
         steer-login-shell-env
         StreamDown::Quick
+)
+    # Piano 等宽字体随 runner 携带（tst_PianoFonts 断言 FontLoader.Ready；
+    # 与 render2_shots / mathvisual_shots 复制 math-fonts 资源段同款惯例——
+    # qrc 只落在声明它的可执行里，消费该资源的测试目标需自挂一份）
+    qt_add_resources(steer_qmltest_runner "piano-fonts"
+        PREFIX "/steer/fonts/maple-mono-nf-cn"
+        BASE "${STEER_PIANO_FONT_DIR}"
+        FILES ${STEER_PIANO_FONT_FILES}
 )
     set_target_properties(steer_qmltest_runner PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"

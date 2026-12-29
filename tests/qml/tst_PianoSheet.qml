@@ -151,6 +151,185 @@ Item {
         }
     }
 
+    // ---- 子会话只读页签（Piano 二期 #2）：seed.readOnly → 一切输入/改写面让位，
+    // 转录保持实时；徽标在场；rename 守卫；只读 seed 形状契约 ----
+    PianoSheet {
+        id: roSheet
+        x: 2000
+        width: 640
+        height: 720
+        sheetId: "piano:tst-ro"
+        handle: roHandle
+        lifecycle: roLifecycle
+        autoAttach: false
+        recordingUrl: root.chatRecording
+        readOnly: true
+    }
+
+    SheetHandle {
+        id: roHandle
+        sheetId: "piano:tst-ro"
+        kind: "piano"
+        title: "子会话"
+    }
+
+    SheetLifecycle {
+        id: roLifecycle
+        sheetId: "piano:tst-ro"
+    }
+
+    // 只读附着分流探针（生产形态：autoAttach 缺省、无录制）：缺 conversationId
+    // 时 attachObserved 同步报 attach 失败；无进程的 bench 里 PianoLink 不铸槽
+    PianoSheet {
+        id: obsSheet
+        x: 2000
+        width: 640
+        height: 720
+        sheetId: "piano:tst-obs"
+        handle: obsHandle
+        lifecycle: obsLifecycle
+        readOnly: true
+    }
+
+    SheetHandle {
+        id: obsHandle
+        sheetId: "piano:tst-obs"
+        kind: "piano"
+        title: "子会话"
+    }
+
+    SheetLifecycle {
+        id: obsLifecycle
+        sheetId: "piano:tst-obs"
+    }
+
+    // 注入形态的只读页签（autoAttach=false、无录制）：会话由调用方装配
+    PianoSheet {
+        id: injSheet
+        x: 2000
+        width: 640
+        height: 720
+        sheetId: "piano:tst-inj"
+        handle: injHandle
+        lifecycle: injLifecycle
+        autoAttach: false
+        readOnly: true
+    }
+
+    SheetHandle {
+        id: injHandle
+        sheetId: "piano:tst-inj"
+        kind: "piano"
+        title: "子会话"
+    }
+
+    SheetLifecycle {
+        id: injLifecycle
+        sheetId: "piano:tst-inj"
+    }
+
+    // link 级失败探针（onCompleted 时 spy 尚未建：用例里重调 attachConversation）
+    SignalSpy { id: attachSpy; target: PianoLink; signalName: "commandFailed" }
+
+    TestCase {
+        name: "PianoSheetReadOnly"
+        when: windowShown
+
+        function test_input_surfaces_hidden() {
+            verify(roSheet.conversation !== null, "只读页签同样装配回放会话")
+            verify(roSheet.readOnly)
+            compare(roSheet.transcriptView.conversation, roSheet.conversation,
+                "转录照常绑会话（entries 流不受只读影响）")
+            verify(!roSheet.composerItem.visible, "Composer（输入/建议/斜杠命令）整面让位")
+            compare(roSheet.composerItem.height, 0, "Composer 高度收零，转录贴底无空洞")
+            verify(!roSheet.queuePanel.visible, "队列面板让位")
+            verify(roSheet.transcriptView.readOnly, "转录收到只读注入")
+        }
+
+        function test_badge_visible() {
+            const badge = findChild(roSheet, "readOnlyBadge")
+            verify(badge !== null, "只读徽标在场")
+            verify(badge.visible)
+            verify(String(badge.children[0].children[1].text).indexOf("只读") >= 0,
+                "徽标文案「子会话 · 只读」")
+            // 默认 sheet 徽标让位
+            const normalBadge = findChild(sheet, "readOnlyBadge")
+            verify(normalBadge !== null)
+            verify(!normalBadge.visible)
+        }
+
+        function test_transcript_live_and_actions_hidden() {
+            const list = roSheet.transcriptView.listView
+            tryVerify(function() { return list.count === 3 }, 2000, "转录实时照常（3 条）")
+            const gate = list.itemAtIndex(2)
+            verify(gate !== null, "assistant 行已实例化")
+            const actions = findChild(gate, "assistantActionsHost")
+            verify(actions !== null)
+            verify(!actions.active, "行级动作（fork/继续/复制）只读不激活")
+        }
+
+        function test_rename_guarded() {
+            roHandle.title = "子会话标题"
+            roSheet.rename("改写尝试")
+            compare(roHandle.title, "子会话标题", "只读 rename 守卫不动标题")
+            // 非只读路径不受守卫影响（既有用例 /rename 已覆盖正向）
+        }
+
+        function test_subagent_seed_shape() {
+            const seed = sheet.subagentSeed("/tmp/ws", "425201")
+            compare(seed.workspaceRoot, "/tmp/ws")
+            compare(seed.conversationId, "425201")
+            compare(seed.readOnly, true, "只读 seed：readOnly 位恒 true")
+            const emptySeed = sheet.subagentSeed("", "")
+            compare(emptySeed.readOnly, true, "形状不随参数变")
+        }
+
+        // 只读附着分流：readOnly + autoAttach 走 PianoLink.attachObserved（按
+        // conversationId 观察，不把页签 id 当宿主键绑到子会话）。无进程的 bench
+        // 形态下 PianoLink 对缺 conversationId 的只读附着同步报 attach 失败且带
+        // 守卫文案；旧分流 PianoLink.attach(sheetId) 报的是进程级 statusError——
+        // 以文案为探针钉住分流
+        function test_readonly_attaches_observed_without_host_key() {
+            attachSpy.clear()
+            obsSheet.attachConversation()
+            compare(attachSpy.count, 1, "只读分流恰好发一次 attach（不经会话键路径）")
+            const args = attachSpy.signalArguments[0]
+            compare(args[0], "attach")
+            compare(args[2], "只读附着需要槽位键与 conversationId")
+            compare(obsSheet.conversation, null, "缺目标会话不装配")
+        }
+
+        // 注入形态（autoAttach=false、无录制）的只读页签不碰 PianoLink：bench
+        // 注入会话照旧由调用方装配，不被 attachObserved 覆盖
+        function test_readonly_injection_leaves_link_alone() {
+            attachSpy.clear()
+            injSheet.attachConversation()
+            compare(injSheet.conversation, null, "注入形态不自行装配会话")
+            compare(attachSpy.count, 0, "autoAttach=false 不走 link 级 attach")
+        }
+
+        // 只读：选区菜单「引用并批注」不出场；quoteRequested 意图被 sheet 拦下
+        //（Composer 整面让位，没有可落的 QuoteComposer）
+        function test_selection_quote_hidden_and_intercepted() {
+            const menu = findChild(roSheet.transcriptView, "selectionMenu")
+            verify(menu !== null, "选区菜单在场")
+            compare(menu.commentEnabled, false, "只读：引用并批注不出场")
+            const commentBtn = findChild(menu, "selectionMenuComment")
+            const copyBtn = findChild(menu, "selectionMenuCopy")
+            verify(commentBtn !== null && copyBtn !== null)
+            // Item.visible 读的是沿祖先链的有效可见性：菜单本身隐匿时子项都报
+            // false，先让菜单出场再比（显隐本身另由 tst_AnnotateSelection 台架覆盖）
+            menu.visible = true
+            compare(commentBtn.visible, false, "批注钮隐藏")
+            compare(copyBtn.visible, true, "拷贝照常")
+            menu.visible = false
+            roSheet.transcriptView.quoteRequested({ text: "t", anchors: [], blockCount: 1 })
+            compare(roSheet.composerItem.slotHasQuotes, false, "引用意图被拦下：QuoteComposer 不收")
+            // 非只读 sheet 的菜单不受影响
+            compare(findChild(sheet.transcriptView, "selectionMenu").commentEnabled, true)
+        }
+    }
+
     // catalogDiagnosis 纯函数单测：规则序固定（report 空 → 凭据缺失 → 不可读 →
     // 目录健康 → 零凭据 → 有凭据无模型）。hand-built CatalogReport JS 对象
     //（协议 §4 原样，QVariantMap → JS 对象同形）

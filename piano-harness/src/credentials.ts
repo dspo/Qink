@@ -546,6 +546,13 @@ export function resolveConfiguredApiKey(
 export interface ApplyModelsConfigOptions {
   /** 额外的 wire api 实现（测试注入）；缺省只认三种标准 api。 */
   apiImplementations?: Record<string, () => ProviderStreams>;
+  /**
+   * 凭据存储：给了就按「有存储凭据」把 models.json 没提的内置 provider 也注册
+   *（见 registerUnconfiguredBuiltins）。
+   */
+  credentials?: CredentialStore;
+  /** 环境 key 探针的 env 源（缺省 process.env；测试注入隔离宿主环境）。 */
+  env?: NodeJS.ProcessEnv;
 }
 
 /** auth.json 存储凭据折算成 bearer key：api_key 用 key；oauth 用 access。 */
@@ -792,7 +799,44 @@ export async function applyModelsConfig(
     );
     config.warnings.push(...warnings);
   }
+  await registerUnconfiguredBuiltins(models, config, options);
 }
+
+type BuiltinProvider = import("@earendil-works/pi-ai").Provider<Api>;
+
+/**
+ * 内置 provider 兜底注册：models.json 没提、但有存储凭据或环境 key 的内置 provider
+ * 也进目录——pi 的内置目录是事实源，models.json 只是覆盖层（实跑：auth.json 里有
+ * opencode-go 的 key，目录里却看不到）。环境 key 探针只读 env（不执行 "!command"
+ * 形态）；oauth 面只认存储凭据（不走刷新）。
+ */
+async function registerUnconfiguredBuiltins(
+  models: MutableModels,
+  config: LoadedModelsConfig,
+  options?: ApplyModelsConfigOptions,
+): Promise<void> {
+  const { builtinProviders } = await import("@earendil-works/pi-ai/providers/all");
+  const configured = new Set(config.providers.map((provider) => provider.id));
+  const stored = new Set(
+    (options?.credentials !== undefined ? await options.credentials.list() : []).map((info) => info.providerId),
+  );
+  const env = options?.env ?? process.env;
+  const probeCtx = {
+    env: async (name: string) => env[name],
+    fileExists: async () => false,
+  };
+  for (const builtin of builtinProviders() as BuiltinProvider[]) {
+    if (configured.has(builtin.id) || models.getProvider(builtin.id) !== undefined) continue;
+    let usable = stored.has(builtin.id);
+    if (!usable && builtin.auth.apiKey !== undefined) {
+      usable = await builtin.auth.apiKey
+        .resolve({ ctx: probeCtx, credential: undefined, signal: new AbortController().signal })
+        .then((result) => result !== undefined, () => false);
+    }
+    if (usable) models.setProvider(builtin);
+  }
+}
+
 
 /** 自建 models 条目构建（内置路径的追加条目同样用它）；不支持形态返回 undefined 并报告。 */
 function buildCustomModel(

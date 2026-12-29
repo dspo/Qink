@@ -7,12 +7,13 @@ import {
 import { basename, dirname } from "node:path";
 import { $ } from "bun";
 import type { Config } from "./cli";
-import type { Renderer } from "./events";
+import { StepError, type Renderer } from "./events";
 import type { Runner } from "./run";
 import { git, type BuildSource } from "./source";
 import { parseFetchDep } from "./progress";
 import { loadManifestText } from "../check-surface-dispatch";
 import * as macho from "./macho";
+import { reclaimPlan, reclaimLine, freeBytes, formatBytes } from "./reclaim";
 import { requireUpdatePublicKey } from "./update-key";
 
 export interface Ctx {
@@ -143,8 +144,10 @@ export async function pipeline(ctx: Ctx): Promise<{ result: string; dmg: string 
   //                与 Homebrew /opt/homebrew 的旧行为一致）
   // 旧 tag 树没有 vcpkg.json，不受此项约束（其依赖由树内 FetchContent 自给）。
   const treeArgs: string[] = [];
-  if (existsSync(`${root}/vcpkg.json`)) {
-    treeArgs.push(`-DCMAKE_TOOLCHAIN_FILE=${resolveVcpkgRoot(root, r)}/scripts/buildsystems/vcpkg.cmake`);
+  // 解析结果留给打包前的磁盘回收（buildtrees）；旧 tag 树没有 vcpkg.json 则不解析
+  const vcpkgRoot = existsSync(`${root}/vcpkg.json`) ? resolveVcpkgRoot(root, r) : null;
+  if (vcpkgRoot) {
+    treeArgs.push(`-DCMAKE_TOOLCHAIN_FILE=${vcpkgRoot}/scripts/buildsystems/vcpkg.cmake`);
   }
   const qtRootDir = process.env.QT_ROOT_DIR;
   if (qtRootDir) treeArgs.push(`-DCMAKE_PREFIX_PATH=${qtRootDir}`);
@@ -343,8 +346,39 @@ export async function pipeline(ctx: Ctx): Promise<{ result: string; dmg: string 
 
   // ---- [6/6] 打包 --------------------------------------------------------
   r.emit({ t: "phase", index: 6, total: PHASES, title: "Package" });
+  // 磁盘回收（CI 开 STEER_BUNDLE_RECLAIM=1）：部署与签名都已落在产物目录，构建树 /
+  // node_modules / vcpkg buildtrees 此后不再需要；hdiutil 要在同一卷再占约 1.5 倍
+  // app 体积，14 GB 的 runner 盘在 v0.1.14 就是在这一步 exit 1 的（错误行被 -quiet
+  // 吞空，写满盘由同签名的本地复现判定，见 reclaim.ts 头注）
+  if (cfg.reclaim) {
+    const before = freeBytes(cfg.outDir);
+    await runner.runFn("reclaim disk (build tree, node_modules, vcpkg buildtrees)", "reclaim_disk", async (out) => {
+      for (const target of reclaimPlan(cfg.buildDir, root, vcpkgRoot)) {
+        rmSync(target.path, { recursive: true, force: true });
+        out(reclaimLine(target));
+      }
+    });
+    const after = freeBytes(cfg.outDir);
+    if (before !== null && after !== null) {
+      r.emit({ t: "detail", text: `disk reclaimed: ${formatBytes(before)} → ${formatBytes(after)} free` });
+    }
+  }
   rmSync(cfg.dmg, { force: true });
-  await runner.run("hdiutil: create dmg", ["hdiutil", "create", "-volname", "Steer", "-srcfolder", cfg.app, "-ov", "-format", "UDZO", "-quiet", cfg.dmg]);
+  const free = freeBytes(cfg.outDir);
+  if (free !== null) r.emit({ t: "detail", text: `free space before dmg: ${formatBytes(free)}` });
+  // 不加 -quiet：它连「create failed - …」错误行一起吞，失败时步骤日志为空无从排查；
+  // hdiutil 的进度/错误行落步骤日志，失败由 Runner 贴尾部 + 退出码
+  const dmgArgs = ["hdiutil", "create", "-volname", "Steer", "-srcfolder", cfg.app, "-ov", "-format", "UDZO", cfg.dmg];
+  try {
+    await runner.run("hdiutil: create dmg", dmgArgs);
+  } catch (error) {
+    // 一次重试：runner 上 diskimages-helper 偶发卡死/卷忙等瞬态失败重跑即过；真因
+    //（如写满盘）第一次的日志尾部已贴出，重试再失败同样贴出并中断
+    if (!(error instanceof StepError)) throw error;
+    r.emit({ t: "detail", text: `hdiutil exited ${error.code}; retrying once` });
+    rmSync(cfg.dmg, { force: true });
+    await runner.run("hdiutil: create dmg (retry)", dmgArgs);
+  }
   // 安装/打开排在所有打包步骤之后：/Applications 拿到的是完整签名产物
   let result = cfg.app;
   if (cfg.install) {

@@ -14,6 +14,7 @@ import QtQuick
 import QtTest
 import Steer
 import StreamDown
+import SteerTest
 
 Item {
     id: root
@@ -107,6 +108,8 @@ Item {
             if (selector.current !== null)
                 composer.addQuote(selector.current)
         }
+        // 拷贝与 TranscriptView 同路：直调控制器 copyCurrent 写剪贴板
+        onCopyRequested: selector.copyCurrent()
     }
 
     QuoteComposer {
@@ -124,10 +127,11 @@ Item {
         name: "AnnotateSelection"
 
         function init() {
-            // 每用例复位：清选区与 chips、恢复链接捕获
+            // 每用例复位：清选区与 chips、恢复链接捕获、菜单动作复原
             selector.clearSelection()
             composer.clearQuotes()
             root.openedLinks = []
+            menu.commentEnabled = true
         }
 
         function blockMeta(blockId) {
@@ -170,8 +174,11 @@ Item {
             compare(selector.current.anchors[1].blockId, "r2:0")
             verify(String(selector.current.text).indexOf("\n") > 0)
 
-            // 菜单点击 → 「引用并批注」 → 引用入 chips（文本+锚点固化）
-            mouseClick(menu, menu.width / 2, menu.height / 2, Qt.LeftButton)
+            // 菜单点击 → 「引用并批注」钮（objectName 探针）→ 引用入 chips
+            // （文本+锚点固化）
+            const commentBtn = findChild(menu, "selectionMenuComment")
+            verify(commentBtn !== null, "批注钮在场")
+            mouseClick(commentBtn, commentBtn.width / 2, commentBtn.height / 2, Qt.LeftButton)
             tryCompare(composer, "count", 1)
             const q = composer.quotes[0]
             compare(q.text, selector.current.text)
@@ -240,6 +247,63 @@ Item {
             verify(!selector.dragging)
             verify(!menu.visible)
             compare(composer.count, 0)
+        }
+
+        function test_menu_copy_button_writes_clipboard() {
+            // Piano 二期 #7：菜单两动作并排，[拷贝] 点击直写系统剪贴板
+            // （text/plain = 选区拼接；纯段落选区无 markdown 面）
+            tryCompare(selector, "registeredCount", 3)
+            const copyBtn = findChild(menu, "selectionMenuCopy")
+            const commentBtn = findChild(menu, "selectionMenuComment")
+            verify(copyBtn !== null && commentBtn !== null, "菜单两钮在场")
+            const p0 = pointInRoot("r1:0", 15, 6)
+            const p1 = pointInRoot("r2:0", 15, 6)
+            mouseDrag(root, p0.x, p0.y, p1.x - p0.x, p1.y - p0.y, Qt.LeftButton)
+            tryCompare(menu, "visible", true)
+            ClipboardFixture.clear()
+            mouseClick(copyBtn, copyBtn.width / 2, copyBtn.height / 2, Qt.LeftButton)
+            compare(ClipboardFixture.text(), selector.current.text, "菜单拷贝写剪贴板")
+            compare(ClipboardFixture.markdown(), "", "纯段落选区无 markdown 面")
+            verify(menu.visible, "拷贝不清选区（菜单仍在）")
+        }
+
+        function test_comment_disabled_leaves_copy_only() {
+            // 只读页签形态：commentEnabled=false → 「引用并批注」与其后分隔线整组
+            // 不出场，菜单只剩拷贝且拷贝照常；切回 true 复原
+            tryCompare(selector, "registeredCount", 3)
+            const p0 = pointInRoot("r1:0", 15, 6)
+            const p1 = pointInRoot("r2:0", 15, 6)
+            mouseDrag(root, p0.x, p0.y, p1.x - p0.x, p1.y - p0.y, Qt.LeftButton)
+            tryCompare(menu, "visible", true)
+            const copyBtn = findChild(menu, "selectionMenuCopy")
+            const commentBtn = findChild(menu, "selectionMenuComment")
+            verify(copyBtn !== null && commentBtn !== null, "菜单两钮对象都在场（显隐由 commentEnabled 决定）")
+            compare(commentBtn.visible, true, "缺省两钮在场")
+            menu.commentEnabled = false
+            compare(commentBtn.visible, false, "批注钮不出场")
+            compare(copyBtn.visible, true, "拷贝在场")
+            compare(menu.accessibleName, "拷贝", "无障碍名只剩拷贝")
+            ClipboardFixture.clear()
+            mouseClick(copyBtn, copyBtn.width / 2, copyBtn.height / 2, Qt.LeftButton)
+            compare(ClipboardFixture.text(), selector.current.text, "只剩拷贝也照常写剪贴板")
+            compare(composer.count, 0, "没有批注入口，chips 不进")
+            menu.commentEnabled = true
+            compare(commentBtn.visible, true, "切回即复原")
+            compare(menu.accessibleName, "引用并批注 / 拷贝")
+        }
+
+        function test_copy_shortcut_contract_parked() {
+            // ⌘C 快捷键属 TranscriptView 装配面（transcriptCopyShortcut），
+            // 键盘路径回归在 tst_TranscriptView；此处锁定菜单拷贝与控制器
+            // 返回值契约（无 markdown 面的纯段落选区）
+            tryCompare(selector, "registeredCount", 3)
+            const p0 = pointInRoot("r1:0", 15, 6)
+            const p1 = pointInRoot("r2:0", 30, 6)
+            mouseDrag(root, p0.x, p0.y, p1.x - p0.x, p1.y - p0.y, Qt.LeftButton)
+            tryCompare(menu, "visible", true)
+            const out = selector.copyCurrent()
+            compare(out.text, selector.current.text, "copyCurrent 返回拼接面")
+            compare(out.hasMarkdown, false, "纯段落无 markdown 面")
         }
     }
 

@@ -10,6 +10,11 @@
  * 再加用户级 `~/.agents/skills/<名>/SKILL.md`（目录可经 harness options 覆盖）。
  * 同名 skill 更深的目录胜出（项目 > 用户）；无 SKILL.md 的目录与散文件跳过。
  *
+ * 项目级 skills 只在项目受信任时装载（pi 约定：<agentDir>/trust.json 的最近祖先
+ * 裁决，见 src/pi-trust.ts）：克隆来的仓库自带的 skills 是提示词注入面，与
+ * 项目级 mcp.json 同一道门。用户级目录不受影响；未信任且存在项目级目录时
+ * console.warn 一次（每个 cwd 一次），否则模型/用户看不到为何 skills 没出现。
+ *
  * 每个文件只解析 YAML frontmatter 的 `name` / `description`：支持普通
  * `key: value`（含单/双引号）与块标量 `|` / `>` 及 `-` / `+` chomping
  * （literal 保换行，folded 空格拼接）；更复杂的结构（列表/嵌套 map）跳过。
@@ -23,6 +28,7 @@ import { defineExtension, section } from "@earendil-works/pi-durable";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import type { Context } from "@earendil-works/chord/context";
 import { readCappedUtf8 } from "../env-read";
+import { projectTrust } from "../pi-trust";
 import { projectRootsForInstructions } from "./context";
 
 /** 单个 SKILL.md frontmatter 的读取护栏（frontmatter 在文件头部，8 KiB 足够）。 */
@@ -40,10 +46,16 @@ export interface SkillMeta {
 export interface PianoSkillsExtensionOptions {
   /** 用户级 skills 根目录；缺省 ~/.agents/skills。传空串禁用用户级。 */
   userSkillsDir?: string;
+  /** pi 信任存储所在目录（trust.json）；缺省 ~/.pi/agent。项目级 skills 只在 trusted 时装载。 */
+  agentDir?: string;
 }
 
 function defaultUserSkillsDir(): string {
   return join(homedir(), ".agents", "skills");
+}
+
+function defaultAgentDir(): string {
+  return join(homedir(), ".pi", "agent");
 }
 
 /**
@@ -153,6 +165,8 @@ type CacheEntry = { mtimeMs: number; meta: SkillMeta | undefined };
  */
 class SkillCatalog {
   private readonly cache = new Map<string, CacheEntry>();
+  /** 已提示过「未信任」的 cwd（每个 cwd 只 warn 一次）。 */
+  private readonly warnedUntrusted = new Set<string>();
 
   private async load(env: ExecutionEnv, path: string, dirName: string, context: Context): Promise<SkillMeta | undefined> {
     const info = await env.fileInfo(path, context);
@@ -189,11 +203,21 @@ class SkillCatalog {
    * 汇总：user 最浅优先级，project 由浅到深。同名 skill 深层胜出（覆盖
    * 浅层的 meta），展示位置取首次出现处（浅层位次），项目在前、用户级殿后。
    */
-  async collect(env: ExecutionEnv, cwd: string, userSkillsDir: string | undefined, context: Context): Promise<SkillMeta[]> {
+  async collect(
+    env: ExecutionEnv,
+    cwd: string,
+    userSkillsDir: string | undefined,
+    context: Context,
+    agentDir: string = defaultAgentDir(),
+  ): Promise<SkillMeta[]> {
     // 与 AGENTS.md 同一条线：projectRootsForInstructions 止于 work-tree 根（含）
     const projectDirs = (await projectRootsForInstructions(env, cwd, context)).slice().reverse(); // 浅在前
     const order: string[] = [];
-    for (const dir of projectDirs) order.push(join(dir, ".agents", "skills"));
+    if (projectTrust(agentDir, cwd) === "trusted") {
+      for (const dir of projectDirs) order.push(join(dir, ".agents", "skills"));
+    } else {
+      await this.warnUntrustedOnce(env, cwd, projectDirs, agentDir, context);
+    }
     if (userSkillsDir !== undefined && userSkillsDir !== "") order.push(userSkillsDir);
 
     const perDir: SkillMeta[][] = [];
@@ -210,6 +234,24 @@ class SkillCatalog {
       .map(([name, meta]) => ({ name, meta, display: slots.get(name)! }))
       .sort((a, b) => a.display - b.display)
       .map((item) => item.meta);
+  }
+
+  /** 未信任的 cwd 下存在项目级 skills 目录时提示一次（没有目录就不必打扰）。 */
+  private async warnUntrustedOnce(
+    env: ExecutionEnv,
+    cwd: string,
+    projectDirs: readonly string[],
+    agentDir: string,
+    context: Context,
+  ): Promise<void> {
+    if (this.warnedUntrusted.has(cwd)) return;
+    for (const dir of projectDirs) {
+      const info = await env.fileInfo(join(dir, ".agents", "skills"), context);
+      if (!info.ok) continue;
+      this.warnedUntrusted.add(cwd);
+      console.warn(`[piano-skills] ${cwd} 有项目级 .agents/skills 但未受信任，未装载（在 pi 里信任该项目，或在 ${agentDir}/trust.json 写 {"${cwd}": true}）`);
+      return;
+    }
   }
 }
 
@@ -233,7 +275,7 @@ export function createPianoSkillsExtension(options?: PianoSkillsExtensionOptions
       section("skills", async (input, context) => {
         const env = input.env;
         if (env === undefined) return undefined;
-        const skills = await catalog.collect(env, env.cwd, options?.userSkillsDir ?? defaultUserSkillsDir(), context);
+        const skills = await catalog.collect(env, env.cwd, options?.userSkillsDir ?? defaultUserSkillsDir(), context, options?.agentDir);
         if (skills.length === 0) return undefined;
         const lines = skills.map((skill) => {
           const description = skill.description.replace(/\s+/g, " ").trim();

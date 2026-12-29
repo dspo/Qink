@@ -378,6 +378,21 @@ PianoConversation *PianoLink::attach(const QString &key, const QString &workspac
                            QStringLiteral("会话键为空"));
         return nullptr;
     }
+    return attachSlot(key, workspaceRoot, conversationId, true);
+}
+
+PianoConversation *PianoLink::attachObserved(const QString &slotKey,
+                                             const QString &conversationId) {
+    if (slotKey.isEmpty() || conversationId.isEmpty()) {
+        emit commandFailed(QStringLiteral("attach"), QStringLiteral("Error"),
+                           QStringLiteral("只读附着需要槽位键与 conversationId"));
+        return nullptr;
+    }
+    return attachSlot(slotKey, {}, conversationId, false);
+}
+
+PianoConversation *PianoLink::attachSlot(const QString &key, const QString &workspaceRoot,
+                                         const QString &conversationId, const bool bindHostKey) {
     if (const auto it = m_slots.constFind(key); it != m_slots.constEnd()) {
         // 活会话原样返回（重开 sheet / 侧栏同一对象）；频道没开（进程重启中、
         // open 失败）就重发 open，开着的直接补 attach（attached 时是 no-op）。
@@ -393,7 +408,7 @@ PianoConversation *PianoLink::attach(const QString &key, const QString &workspac
     }
     ConversationSlot slot;
     slot.conversation = boundary::qt::createQt<PianoConversation>(this);
-    slot.conversation->setKey(key);
+    if (bindHostKey) slot.conversation->setKey(key);
     if (!workspaceRoot.isEmpty()) slot.conversation->setCwd(workspaceRoot);
     // fork 进新 sheet / 从列表重开历史：宿主键绑定到既有会话（契约 §5 attach 同给
     // key + conversationId）；活会话按键命中时忽略该参数

@@ -16,7 +16,8 @@ import type { AgentChange, Conversation, ConversationId, ConversationView, Conve
 import { InboxDoc } from "@earendil-works/pi-durable";
 import { imageLimits, type ImageProcessor } from "@earendil-works/pi-durable/tools";
 import { fitImage } from "@earendil-works/pi-durable/images/fit";
-import { conversationSummary, ConversationKeyIndex, readKey, writeKey, writeTitle } from "./meta";
+import { CHILD_SESSION_READ_ONLY, conversationSummary, ConversationKeyIndex, readKey, writeKey, writeTitle } from "./meta";
+import { PianoTodoDoc, todoItemsOf } from "../todo/doc";
 import type { UserDefaults } from "../pi-settings";
 import type { EventSink } from "./events";
 import { namedError, requireId } from "./process";
@@ -60,6 +61,8 @@ interface ChannelSession {
   queue: Promise<unknown>;
   /** 已 close：此后任何帧（在途请求的应答、提交的 settled、watch 推送）都不再发往该地址。 */
   closed: boolean;
+  /** 附着的是子会话（summary.child）：写操作一律 Forbidden（owner 不可变，attach 时判一次即可）。 */
+  child: boolean;
 }
 
 /** channel.close 等在途请求落定的上限：请求都是受理级（不等运行结束），卡住不拖死 close。 */
@@ -99,6 +102,9 @@ export function isRootReplacement(ops: readonly Op[]): boolean {
   return ops.length > 0 && ops[0] !== undefined && ops[0]![0] === "r";
 }
 
+/** 对子会话只读的 op（契约 §5）：宿主不能向子会话输入、中止或改配置。 */
+const CHILD_READ_ONLY_OPS = new Set(["submit", "submissionAbort", "abort", "configure", "compact", "reset", "fork", "setTitle"]);
+
 export class ChannelLayer {
   private readonly channels = new Map<string, ChannelSession>();
 
@@ -107,7 +113,7 @@ export class ChannelLayer {
   /** /host channel.open：登记频道（不附着；attach 才挂会话）。幂等。 */
   open(address: string): void {
     if (!this.channels.has(address)) {
-      this.channels.set(address, { address, queue: Promise.resolve(), closed: false });
+      this.channels.set(address, { address, queue: Promise.resolve(), closed: false, child: false });
     }
   }
 
@@ -184,6 +190,10 @@ export class ChannelLayer {
     if (conversation === undefined || watch === undefined) {
       throw new Error("频道尚未 attach：第一条请求必须是 attach");
     }
+    // 子会话只读（契约 §5）：宿主不能向子会话输入或改其状态；detach/entries/agent/inbox 照常
+    if (channel.child && CHILD_READ_ONLY_OPS.has(op)) {
+      throw namedError("Forbidden", CHILD_SESSION_READ_ONLY);
+    }
     switch (op) {
       case "detach":
         return await this.detach(channel);
@@ -220,6 +230,12 @@ export class ChannelLayer {
         return { ...(await conversation.agent(CONTEXT)) };
       case "inbox":
         return await this.inbox(conversation.id, body);
+      case "todo": {
+        // piano.todo 不是挂载视图文档（ConversationView.docs 只有 durable 五个内建），
+        // 宿主读清单走这里；清单为空（从未写过/分叉空白）返回空数组
+        const state = await this.deps.harness.snapshot(PianoTodoDoc, conversation.id, CONTEXT);
+        return { items: todoItemsOf(state) };
+      }
       case "setTitle": {
         const title = typeof body.title === "string" ? body.title : undefined;
         if (title === undefined) throw new Error("title 必须是字符串");
@@ -262,8 +278,10 @@ export class ChannelLayer {
     channel.watch = watch;
     const first = watch.value;
     // 摘要随应答（契约 §5）：piano.meta 不是挂载视图文档，标题/cwd/model 宿主
-    // 从视图流里读不到——attach 直接给全量 summary（与 conversations.list 一致）
+    // 从视图流里读不到——attach 直接给全量 summary（与 conversations.list 一致）；
+    // 子会话标记同取自此（owner 不可变，频道期缓存一次）
     const summary = await this.summaryOf(conversation.id);
+    channel.child = summary.child === true;
     // 之后每次提交 → view 事件（根替换发整值，其余发 ops；契约 §6）
     watch.start(async (call) => {
       if (call.kind !== "value") {

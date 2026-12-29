@@ -70,7 +70,7 @@ Item {
         text: root.code
         textFormat: TextEdit.PlainText
         wrapMode: TextEdit.NoWrap
-        font.family: Theme.monoFont
+        font.family: PianoTokens.mono
         font.pixelSize: Theme.uiBase
         color: root.foreground
     }

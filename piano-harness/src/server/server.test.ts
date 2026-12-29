@@ -15,8 +15,9 @@ import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import type { Provider } from "@earendil-works/pi-ai";
-import { fauxAssistantMessage, fauxProvider, fauxText } from "@earendil-works/pi-ai/providers/faux";
+import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { InboxDoc } from "@earendil-works/pi-durable";
+import { PianoTodoDoc } from "../todo/doc";
 import type { ImageProcessor } from "@earendil-works/pi-durable/tools";
 import { afterEach, describe, expect, test } from "bun:test";
 
@@ -586,7 +587,9 @@ describe("协议服务", () => {
       }),
       "utf8",
     );
-    const piano = await openPianoHarness({ stateRoot, agentDir, userSkillsDir: "" });
+    // modelEnv 空：内置 provider 兜底注册不读宿主环境（本机有 ANTHROPIC_API_KEY 时
+    // 目录会多出 anthropic，「空目录」断言就红）
+    const piano = await openPianoHarness({ stateRoot, agentDir, userSkillsDir: "", modelEnv: {} });
     const server = openPianoServer(piano, { selfcheck: async () => ({ ok: true }) });
     try {
       const reply = await call(server, "models.list");
@@ -758,7 +761,7 @@ describe("协议服务", () => {
     const frames: SinkMessage[] = [];
     const events = createEventSink();
     events.subscribe((message) => frames.push(message));
-    const piano = await openPianoHarness({ stateRoot, models, credentials, userSkillsDir: "" });
+    const piano = await openPianoHarness({ stateRoot, models, credentials, userSkillsDir: "", mcp: false });
     const server = openPianoServer(piano, { events, selfcheck: async () => ({ ok: true }) });
     const parsed = () => frames.map((message) => JSON.parse(message.payload) as Record<string, unknown>);
     try {
@@ -807,6 +810,7 @@ describe("协议服务", () => {
         return models;
       })(),
       userSkillsDir: "",
+      mcp: false,
       onReport: (report) => reportTo(events)(report),
     });
     try {
@@ -930,6 +934,46 @@ describe("协议服务", () => {
     }
   });
 
+  testWithTimeout("只读观察：attach 仅给 conversationId 不绑键——无键会话保持无键、多频道同附、事后绑键不 Conflict", async () => {
+    // 子代理只读页签的协议前提（宿主 PianoLink.attachObserved）：同一子会话被任意多个
+    // 只读页签按 id 附着、关闭重开再附着，服务端都不写 piano.meta.key、不占键位
+    const r = await rig();
+    try {
+      const workspace = await tempDir("piano-observe-");
+      r.server.openChannel("ch-ob-src");
+      await chan(r, "ch-ob-src", "attach", { key: "piano:observe-src", cwd: workspace, model: { provider: "faux", modelId: "faux-1" } });
+      r.faux.setResponses([fauxAssistantMessage("源回答")]);
+      await chan(r, "ch-ob-src", "submit", { submission: { type: "input", content: "源输入" } });
+      const entries = await chan(r, "ch-ob-src", "entries", { query: {}, limit: 10 });
+      const at = (entries.items as Array<{ id: number }>)[0]!.id;
+      // 子会话形态：fork 不带键 → 无键会话
+      const forked = (await chan(r, "ch-ob-src", "fork", { at, options: {} })).conversation as { id: number };
+      // 两个只读页签（各自频道）按 id 附着：都 ok，应答无键
+      for (const ch of ["ch-ob-1", "ch-ob-2"]) {
+        r.server.openChannel(ch);
+        const reply = await chan(r, ch, "attach", { conversationId: forked.id });
+        expect(reply.ok).toBe(true);
+        expect((reply.conversation as { id: number }).id).toBe(forked.id);
+        expect((reply.conversation as { key?: string }).key ?? "").toBe("");
+      }
+      // 未写键：目录里该会话仍无键
+      const list = (await call(r.server, "conversations.list")).conversations as Array<{ id: number; key?: string }>;
+      expect(list.find((c) => c.id === forked.id)?.key ?? "").toBe("");
+      // 因为没绑过，之后真正的宿主键仍能绑上（对照：带键附着异键会 Conflict）
+      r.server.openChannel("ch-ob-bind");
+      const bound = await chan(r, "ch-ob-bind", "attach", { key: "piano:observe-child", conversationId: forked.id });
+      expect(bound.ok).toBe(true);
+      expect((bound.conversation as { key?: string }).key).toBe("piano:observe-child");
+      // 已有键的会话按 id 只读附着同样 ok（应答回带既有键，不改写）
+      r.server.openChannel("ch-ob-3");
+      const keyed = await chan(r, "ch-ob-3", "attach", { conversationId: forked.id });
+      expect(keyed.ok).toBe(true);
+      expect((keyed.conversation as { key?: string }).key).toBe("piano:observe-child");
+    } finally {
+      await r.close();
+    }
+  });
+
   testWithTimeout("attach 应答带 summary（与 conversations.list 同形）", async () => {
     const r = await rig();
     try {
@@ -1031,6 +1075,142 @@ describe("协议服务", () => {
   });
 });
 
+// ── 子会话（subagent，契约 §11）────────────────────────────────────────────────
+
+describe("子会话", () => {
+  /** 父转录里 subagent 工具的结果消息（pi.tool-result 的 model[0]）。 */
+  async function subagentToolResult(r: Rig, conversationId: number): Promise<Record<string, unknown>> {
+    const conversation = await r.piano.harness.conversation(conversationId as never, context);
+    const page = await conversation!.entries({}, 200, undefined, context);
+    for (const entry of [...page.items].reverse()) {
+      if (entry.kind !== "pi.tool-result") continue;
+      const message = entry.model?.[0] as { toolName?: string } | undefined;
+      if (message?.toolName === "subagent") return message as Record<string, unknown>;
+    }
+    throw new Error("父转录里没有 subagent 工具结果");
+  }
+
+  testWithTimeout("subagent：建子会话并等其回答；record.owner、标题、list 过滤、summary.child、只读语义、details 形状", async () => {
+    const r = await rig();
+    try {
+      const parentId = await attachNew(r, "ch-sub");
+      // faux 队列按请求序消费：父 req1（发起工具调用）→ 子 req1（子回答）→ 父 req2（父总结）
+      r.faux.setResponses([
+        fauxAssistantMessage([fauxToolCall("subagent", { prompt: "总结一下这件事。", title: "子代理标题" }, { id: "s1" })], { stopReason: "toolUse" }),
+        fauxAssistantMessage("子会话的回答文本"),
+        fauxAssistantMessage("父会话拿到子回答后的总结"),
+      ]);
+      await chan(r, "ch-sub", "submit", { submission: { type: "input", content: "派个子代理去总结。" } });
+      await waitFor(() => parsedFrames(r, "ch-sub").some((f) => f.event === "settled" && f.status === "done") ? true : undefined, 20000);
+
+      // 子会话摘要：child + parentConversationId + 标题（参数 title 优先）
+      const child = await waitFor(async () => {
+        const list = (await call(r.server, "conversations.list", { includeChildren: true })).conversations as Array<{
+          id: number; title: string; child?: boolean; parentConversationId?: number; busy: boolean;
+        }>;
+        return list.find((c) => c.child === true);
+      });
+      expect(child.title).toBe("子代理标题");
+      expect(child.parentConversationId).toBe(parentId);
+      expect(child.busy).toBe(false);
+
+      // record.owner 落库：父会话 id + 持有的工具任务
+      const childRecord = await r.piano.harness.commit((tx) => tx.conversation(child.id as never), context);
+      expect(childRecord?.owner?.conversationId as number | undefined).toBe(parentId);
+      expect(typeof childRecord?.owner?.taskId).toBe("number");
+
+      // list 缺省排除子会话；父会话仍带 subagent 工具，子会话不带（一层隔离）
+      const plain = (await call(r.server, "conversations.list")).conversations as Array<{ id: number }>;
+      expect(plain.some((c) => c.id === child.id)).toBe(false);
+      const parentAgent = await chan(r, "ch-sub", "agent", {});
+      expect((parentAgent.tools as Array<{ name: string }>).some((t) => t.name === "subagent")).toBe(true);
+      r.server.openChannel("ch-sub-child");
+      await chan(r, "ch-sub-child", "attach", { conversationId: child.id });
+      const childAgent = await chan(r, "ch-sub-child", "agent", {});
+      expect((childAgent.tools as Array<{ name: string }>).some((t) => t.name === "subagent")).toBe(false);
+
+      // 只读语义：attach 回的 summary 带 child；写操作 Forbidden，读操作照常
+      r.server.openChannel("ch-sub-ro");
+      const attached = await chan(r, "ch-sub-ro", "attach", { conversationId: child.id });
+      expect((attached.summary as { child?: boolean }).child).toBe(true);
+      for (const [op, args] of [
+        ["submit", { submission: { type: "input", content: "x" } }],
+        ["abort", {}],
+        ["configure", { change: {} }],
+        ["compact", {}],
+        ["reset", {}],
+        ["setTitle", { title: "改名" }],
+      ] as const) {
+        const reply = await chan(r, "ch-sub-ro", op, { ...args });
+        expect(reply.ok).toBe(false);
+        expect((reply.error as { name: string }).name).toBe("Forbidden");
+        expect((reply.error as { message: string }).message).toBe("子会话只读");
+      }
+      expect((await chan(r, "ch-sub-ro", "entries", { query: {}, limit: 10 })).ok).toBe(true);
+      expect((await chan(r, "ch-sub-ro", "agent", {})).ok).toBe(true);
+      expect((await chan(r, "ch-sub-ro", "detach", {})).ok).toBe(true);
+      // 进程级 setTitle 同样 Forbidden
+      const processTitle = await call(r.server, "conversations.setTitle", { conversationId: child.id, title: "x" });
+      expect(processTitle.ok).toBe(false);
+      expect((processTitle.error as { name: string }).name).toBe("Forbidden");
+
+      // 工具结果：output 带子回答文本，details 四态形状（契约 §11）
+      const message = await subagentToolResult(r, parentId);
+      expect(message.isError).toBe(false);
+      const text = (message.content as Array<{ type: string; text: string }>).map((block) => block.text).join("");
+      expect(text).toContain("子会话的回答文本");
+      const details = message.details as {
+        kind: string; conversationId: number; title: string; status: string;
+        durationMs?: number; usage?: unknown;
+      };
+      expect(details.kind).toBe("subagent");
+      expect(details.conversationId).toBe(child.id);
+      expect(details.title).toBe("子代理标题");
+      expect(details.status).toBe("done");
+      expect(typeof details.durationMs).toBe("number");
+      expect(details.usage === undefined || typeof details.usage === "object").toBe(true);
+    } finally {
+      await r.close();
+    }
+  });
+
+  testWithTimeout("subagent：子会话里再调 subagent 得 isError（一层隔离，工具未提供）", async () => {
+    const r = await rig();
+    try {
+      const parentId = await attachNew(r, "ch-nest");
+      // 父 req1（派子）→ 子 req1（子模型又调 subagent）→ 子 req2（收到 isError 后正常回答）→ 父 req2（父总结）
+      r.faux.setResponses([
+        fauxAssistantMessage([fauxToolCall("subagent", { prompt: "第一层任务" }, { id: "n1" })], { stopReason: "toolUse" }),
+        fauxAssistantMessage([fauxToolCall("subagent", { prompt: "第二层任务" }, { id: "n2" })], { stopReason: "toolUse" }),
+        fauxAssistantMessage("子会话不再派生后的回答"),
+        fauxAssistantMessage("父会话总结"),
+      ]);
+      await chan(r, "ch-nest", "submit", { submission: { type: "input", content: "派个子代理。" } });
+      await waitFor(() => parsedFrames(r, "ch-nest").some((f) => f.event === "settled" && f.status === "done") ? true : undefined, 20000);
+      // 子转录里被拒的 subagent 调用 → isError 工具结果；且没有再派生出孙会话
+      const child = await waitFor(async () => {
+        const list = (await call(r.server, "conversations.list", { includeChildren: true })).conversations as Array<{
+          id: number; child?: boolean; parentConversationId?: number;
+        }>;
+        return list.find((c) => c.child === true && c.parentConversationId === parentId);
+      });
+      const conversation = await r.piano.harness.conversation(child.id as never, context);
+      const page = await conversation!.entries({}, 200, undefined, context);
+      const rejected = [...page.items].reverse().find((entry) => {
+        if (entry.kind !== "pi.tool-result") return false;
+        const message = entry.model?.[0] as { toolName?: string } | undefined;
+        return message?.toolName === "subagent";
+      });
+      expect(rejected).toBeDefined();
+      expect((rejected!.model?.[0] as { isError: boolean }).isError).toBe(true);
+      const list = (await call(r.server, "conversations.list", { includeChildren: true })).conversations as Array<{ child?: boolean }>;
+      expect(list.filter((c) => c.child === true).length).toBe(1);
+    } finally {
+      await r.close();
+    }
+  });
+});
+
 /** 已落汇的 report 事件。 */
 function parsedReports(frames: SinkMessage[]): Record<string, unknown>[] {
   return frames
@@ -1038,3 +1218,25 @@ function parsedReports(frames: SinkMessage[]): Record<string, unknown>[] {
     .map((message) => JSON.parse(message.payload) as Record<string, unknown>)
     .filter((parsed) => parsed.event === "report");
 }
+
+describe("todo 读面（channel op）", () => {
+  testWithTimeout("todo：piano.todo 不是挂载视图文档，宿主经 channel 读清单；未写过回空数组", async () => {
+    const r = await rig();
+    try {
+      const conversationId = await attachNew(r, "ch-todo");
+      // 从未写过：空清单（不是错误）
+      const empty = await chan(r, "ch-todo", "todo", {});
+      expect(empty.items).toEqual([]);
+      // 写入（todo_write 工具的同一条文档路径）后读回
+      await r.piano.harness.commit(async (tx) => {
+        const draft = await tx.doc(PianoTodoDoc, conversationId as never);
+        draft.items = [{ id: "a", content: "第一项", status: "completed" }, { id: "b", content: "第二项", status: "in_progress" }];
+      }, context);
+      const read = await chan(r, "ch-todo", "todo", {}) as { items: Array<{ id: string; content: string; status: string }> };
+      expect(read.items.map((item) => [item.id, item.status])).toEqual([["a", "completed"], ["b", "in_progress"]]);
+    } finally {
+      await r.server.close();
+      await r.piano.close(context);
+    }
+  });
+});

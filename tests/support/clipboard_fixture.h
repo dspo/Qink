@@ -31,6 +31,15 @@ public:
         if (!image.isNull()) mime->setImageData(image);
         QGuiApplication::clipboard()->setMimeData(mime);  // 剪贴板接管所有权
     }
+    // 选区拷贝读缝（tst_AnnotateSelection ⌘C / 菜单拷贝断言）：
+    // text() = text/plain 面；markdown() = text/markdown 面（无则空串）
+    Q_INVOKABLE QString text() const { return QGuiApplication::clipboard()->text(); }
+    Q_INVOKABLE QString markdown() const {
+        const QMimeData *mime = QGuiApplication::clipboard()->mimeData();
+        return mime != nullptr && mime->hasFormat(QStringLiteral("text/markdown"))
+                   ? QString::fromUtf8(mime->data(QStringLiteral("text/markdown")))
+                   : QString();
+    }
     Q_INVOKABLE void clear() { QGuiApplication::clipboard()->clear(); }
 };
 

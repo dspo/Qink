@@ -14,6 +14,7 @@ import { createModels } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, test } from "bun:test";
 import {
   FileCredentialStore,
+  MemoryCredentialStore,
   applyModelsConfig,
   loadModelsConfig,
   resolveConfiguredApiKey,
@@ -240,6 +241,25 @@ describe("loadModelsConfig + applyModelsConfig", () => {
     } finally {
       delete process.env.PIANO_TEST_KEY;
     }
+  });
+
+  // models.json 没提的内置 provider：有存储凭据或环境 key 也进目录（实跑：auth.json
+  // 里有 opencode-go 的 key，目录里却看不到）；models.json 提过的仍只注册一次
+  test("内置 provider 兜底：有存储凭据 / 环境 key 的进目录，都没有的不进", async () => {
+    const agentDir = await tempAgentDir();
+    const credentials = new MemoryCredentialStore();
+    await credentials.modify("opencode-go", async () => ({ type: "api_key", key: "k" }));
+    const models = createModels({ credentials });
+    await applyModelsConfig(models, await loadModelsConfig(agentDir), { credentials, env: { XAI_API_KEY: "x" } });
+    expect(models.getProvider("opencode-go")).toBeDefined();
+    expect(models.getModels("opencode-go").length).toBeGreaterThan(0);
+    expect(models.getProvider("xai")).toBeDefined();
+    expect(models.getProvider("anthropic")).toBeUndefined();
+    expect(models.getProviders().map((provider) => provider.id).sort()).toEqual(["opencode-go", "xai"]);
+    // 不给凭据存储：兜底不生效（旧行为），由调用方决定是否传入
+    const bare = createModels();
+    await applyModelsConfig(bare, await loadModelsConfig(agentDir), { env: {} });
+    expect(bare.getProviders()).toEqual([]);
   });
 
   test("auth.json 的存储凭据优先于 models.json 的 apiKey", async () => {

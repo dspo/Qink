@@ -2090,6 +2090,81 @@ QString ShellDeriveLogic::openSubsessionSheet(const QVariant &captainId, const Q
     return id;
 }
 
+QString ShellDeriveLogic::openPianoChildSheet(const QVariant &parentSheetId,
+                                              const QVariant &conversationId, const QVariant &title,
+                                              const QVariant &params, const QJSValue &sheetHandles,
+                                              const QJSValue &sheetContainer,
+                                              const QJSValue &newNid) const {
+    // 子会话 id 进页签 id（容器 + 子会话恒一个页签）：同镜像地址段的合法性纪律
+    if (!subsessionSegmentOk(conversationId)) return {};
+    const QString parent = normalized(parentSheetId).toString();
+    if (parent.isEmpty()) return {};
+    QObject *shell = engineSingleton("ShellStore");
+    if (!shell) return {};
+    const QString child = normalized(conversationId).toString();
+    const auto sheetContainerOf = [&sheetContainer](const QString &sid) -> QString {
+        if (!sheetContainer.isObject()) return {};
+        const QJSValue value = sheetContainer.property(sid);
+        if (value.isUndefined() || value.isNull()) return {};
+        return value.toString();
+    };
+    // 落点以父页签归属为准：查看器开在被查看者旁边才是语义（openSubsessionSheet 同款）
+    const QString cid = sheetContainerOf(parent);
+    if (cid.isEmpty()) return {};
+    const QString kind = QStringLiteral("piano");
+    // 非 const：两处 return id 走移动（与 openSubsessionSheet 同款）
+    QString id = kind + QLatin1Char(':') + cid + QStringLiteral("-child-") + child;
+    const QString caption =
+        title.isValid() && !title.isNull() ? normalized(title).toString() : QString();
+    const QJSValue existing = sheetHandles.isObject() ? sheetHandles.property(id) : QJSValue();
+    const bool hasExisting =
+        !existing.isUndefined() && !existing.isNull() && (existing.isObject() || existing.toBool());
+    if (hasExisting) {
+        // focus-or-create：已开只聚焦（跨容器开容器、切活页签、退出占屏）
+        const QString focused = focusSheetState(id, sheetHandles, sheetContainer);
+        if (focused.isEmpty()) return {};
+        // 占位 caption 只在句柄标题还空着时落：附着后 PianoSheet.mirrorTitle 已把
+        // 页签标题同步成子会话真实标题，再次直开只聚焦，不覆盖回通用「子会话」
+        const QJSValue currentTitle =
+            existing.isObject() ? existing.property(QStringLiteral("title")) : QJSValue();
+        const bool untitled = currentTitle.isUndefined() || currentTitle.isNull() ||
+                              currentTitle.toString().isEmpty();
+        if (!caption.isEmpty() && untitled)
+            QMetaObject::invokeMethod(shell, "setSheetTitle", Qt::DirectConnection,
+                                      Q_ARG(QVariant, QVariant(id)),
+                                      Q_ARG(QVariant, QVariant(caption)));
+        return id;
+    }
+    if (cid != shell->property("activeContainerId").toString())
+        QMetaObject::invokeMethod(shell, "openContainer", Qt::DirectConnection,
+                                  Q_ARG(QVariant, QVariant(cid)));
+    const QVariantMap currentLayout = mapOf(shell->property("layout"));
+    const QVariantMap parentTab = locateSheetTab(currentLayout, parent);
+    QString targetNid = truthy(parentTab.value(QStringLiteral("found")))
+                            ? parentTab.value(QStringLiteral("nid")).toString()
+                            : QString();
+    QVector<int> targetPath;
+    if (targetNid.isEmpty() || !findTreePath(currentLayout, targetNid, targetPath))
+        targetNid = shell->property("activeNodeNid").toString();
+    const QString initialTitle = caption.isEmpty() ? kindBase(kind, kind) : caption;
+    QMetaObject::invokeMethod(
+        shell, "ensureSheet", Qt::DirectConnection, Q_ARG(QVariant, QVariant(id)),
+        Q_ARG(QVariant, QVariant(kind)), Q_ARG(QVariant, QVariant(initialTitle)),
+        Q_ARG(QVariant, QVariant(kindGlyph(kind))), Q_ARG(QVariant, QVariant(cid)));
+    QMetaObject::invokeMethod(
+        shell, "addSheetDescriptor", Qt::DirectConnection, Q_ARG(QVariant, QVariant(cid)),
+        Q_ARG(QVariant, QVariant(id)), Q_ARG(QVariant, QVariant(kind)),
+        Q_ARG(QVariant, QVariant(initialTitle)), Q_ARG(QVariant, QVariant(mapOf(params))));
+    const QVariantMap placed = appendSheetOrRoot(shell->property("layout"), targetNid, id, newNid);
+    shell->setProperty("layout", placed.value(QStringLiteral("layout")));
+    QMetaObject::invokeMethod(shell, "setActive", Qt::DirectConnection,
+                              Q_ARG(QVariant, placed.value(QStringLiteral("nid"))),
+                              Q_ARG(QVariant, placed.value(QStringLiteral("index"))));
+    QMetaObject::invokeMethod(shell, "updateCounts", Qt::DirectConnection);
+    QMetaObject::invokeMethod(shell, "flushPersist", Qt::DirectConnection);
+    return id;
+}
+
 void ShellDeriveLogic::splitWithNewSheet(const QString &nid, const QString &side,
                                          const QString &kind, const QJSValue &sheetHandles,
                                          const QJSValue &sheetContainer,

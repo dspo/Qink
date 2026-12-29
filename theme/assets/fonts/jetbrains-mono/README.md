@@ -1,6 +1,9 @@
 # JetBrains Mono（全端等宽字体）
 
 全端等宽统一 JetBrains Mono（用户拍板，docs/design-language.md §5）。
+**例外（Piano 二期，用户裁决）**：Piano 对话面等宽改为 Maple Mono NF CN
+（`../maple-mono-nf-cn/`，`PianoTokens.mono` 单源）；本字体的消费面为
+QML 壳 / codespace / 原生终端，不含 Piano sheet。
 本目录是字体资产唯一存放点（`@steer/theme`），只放 JetBrains 官方发布的
 static TTF 四字面（不是从任何应用包内提取的资产）。消费面：
 

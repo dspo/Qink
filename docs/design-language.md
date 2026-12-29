@@ -83,6 +83,9 @@ codespace 文件型形状区分度由 braces/text/hash/markup/sliders/image 恢�
   字阶退役）；等宽统一 `Theme.monoFont`。两处豁免：无衬线保留 Geist（`ThinkTokens.sans`，
   woff2 随 pi-app dist 入 qrc），不随 QML 壳的系统默认字体；转录 / markdown 正文不进
   阅读语域，保持 `uiLg` 14。行高：界面文字取字体自然行高；正文 / 代码 / 思考 = 字号 × 1.6。
+  **等宽更裁（Piano 二期，用户裁决）**：Piano 对话面等宽改为 Maple Mono NF CN
+  （OFL-1.1 随包，`theme/assets/fonts/maple-mono-nf-cn/`，`PianoTokens.mono` 单源消费，
+  四字面由 `Steer/piano/PianoFonts.qml` 装载）；QML 壳其余部分维持 JetBrains Mono。
 - 焦点环全端 `2px primary + offset 2`（WCAG ≥3:1；浅色 ring 淡紫对比不足，退役为焦点色）。
   豁免口径：输入类控件（TextField/ComboBox/SpinBox 等）焦点指示 = 1px border 色交换（primary），
   外环会与原 border 叠双框，鼠标点击出焦点指示是惯例；按钮/菜单类 = 2px primary 外环 offset 2

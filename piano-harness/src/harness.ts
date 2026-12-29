@@ -12,7 +12,8 @@
  *     会话创建未显式给 model 时应用（src/pi-settings.ts）。
  *   - 工具与扩展：coding-tools（read/write/edit/bash + powershell）、
  *     codemode（QuickJS 沙箱，嵌入 wasm + worker entrypoint，与 spike 一致）、
- *     fit-images、piano-context（cwd/platform/date/agents_md）、piano-skills。
+ *     fit-images、piano-context（cwd/platform/date/agents_md）、piano-skills、
+ *     piano-todo、subagents、tool_search、mcp（pi 约定 mcp.json，按会话 cwd 惰性连接）。
  *   - 环境：每个会话 plain NodeExecutionEnv({ cwd })（cwd 缺省回落 stateRoot）。
  *
  * durable 的默认 settings 原样保留，只透传 options 里的显式覆盖
@@ -49,11 +50,15 @@ import { createPiImages } from "@earendil-works/pi-durable/images/pi-images";
 import { openNodeJsonlStorage } from "@earendil-works/pi-durable/storage/jsonl/node";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { createCodingTools, createPowerShellTool, type ImageProcessor } from "@earendil-works/pi-durable/tools";
+import { createToolSearchExtension } from "@earendil-works/pi-durable/tool-search";
 import { compileImages } from "@earendil-works/pi-images";
 import { applyModelsConfig, FileCredentialStore, loadModelsConfig, type LoadedModelsConfig } from "./credentials";
 import { MemoryCredentialStore } from "./credentials";
 import { createPianoContextExtension } from "./extensions/context";
+import { createMcpExtension, type McpExtension } from "./extensions/mcp";
 import { createPianoSkillsExtension } from "./extensions/skills";
+import { createSubagentsExtension } from "./extensions/subagents";
+import { createTodoExtension } from "./extensions/todo";
 import { buildCatalogReport, readPiSettings, resolveUserDefaults, type CatalogReport, type UserDefaults } from "./pi-settings";
 import { PianoMetaDoc } from "./server/meta";
 import { locateWasm } from "./wasm";
@@ -67,12 +72,20 @@ export interface PianoHarnessOptions {
   agentDir?: string;
   /** skills 用户级目录覆盖（缺省 ~/.agents/skills；空串禁用）。 */
   userSkillsDir?: string;
+  /** MCP 扩展开关；缺省开。测试/自检传 false，避免按真实 mcp.json 连外部服务器。 */
+  mcp?: boolean;
   /** 存储形态；缺省 sqlite（正式路径）。jsonl 仅调试/selfcheck 对照。 */
   storage?: "sqlite" | "jsonl";
   /** 覆盖模型集合（测试注入 faux）；缺省从 agentDir 构建。 */
   models?: Models;
   /** 凭据存储句柄；缺省 agentDir 的 auth.json（注入 Models 且未给时为进程内存储）。 */
   credentials?: CredentialStore;
+  /**
+   * 模型目录的环境 key 源（内置 provider 兜底注册只读它探测 env key，见
+   * registerUnconfiguredBuiltins）；缺省 process.env。测试注入空对象：开发者
+   * 机器上的 ANTHROPIC_API_KEY 之类不该让「空目录」用例变红。
+   */
+  modelEnv?: NodeJS.ProcessEnv;
   /** durable settings 覆盖；缺省只放进程默认（steeringMode/followUpMode = "all"）。 */
   settings?: HarnessSettings;
   /** Harness 时钟覆盖（测试注入）。 */
@@ -114,14 +127,18 @@ export function defaultAgentDir(): string {
   return join(homedir(), ".pi", "agent");
 }
 
-/** 从 agentDir 构建模型集合（auth.json 凭据 + models.json 自建 provider）。 */
+/**
+ * 从 agentDir 构建模型集合（auth.json 凭据 + models.json 自建 provider）。
+ * env 是内置 provider 兜底注册的环境 key 源（缺省 process.env）。
+ */
 async function buildModelsFromAgentDir(
   agentDir: string,
+  env?: NodeJS.ProcessEnv,
 ): Promise<{ models: Models; credentials: CredentialStore; report: LoadedModelsConfig }> {
   const report = await loadModelsConfig(agentDir);
   const credentials = new FileCredentialStore(FileCredentialStore.defaultPath(agentDir));
   const models = createModels({ credentials });
-  await applyModelsConfig(models, report);
+  await applyModelsConfig(models, report, { credentials, ...(env !== undefined ? { env } : {}) });
   return { models, credentials, report };
 }
 
@@ -188,6 +205,7 @@ export async function openPianoHarness(options: PianoHarnessOptions): Promise<Pi
   // 语义）；之前的步骤失败时由 catch 关——沙箱只在这里关。嵌入/测试里反复 open
   // 失败不留 sqlite 句柄与 worker
   let sandbox: CodemodeSandboxBase | undefined;
+  let mcpHandle: McpExtension | undefined;
   try {
     // 模型：注入优先，否则从 agentDir 构建（坏 models.json 报告不抛）
     const built =
@@ -197,7 +215,7 @@ export async function openPianoHarness(options: PianoHarnessOptions): Promise<Pi
             credentials: options.credentials ?? new MemoryCredentialStore(),
             report: undefined as LoadedModelsConfig | undefined,
           }
-        : await buildModelsFromAgentDir(agentDir);
+        : await buildModelsFromAgentDir(agentDir, options.modelEnv);
     const { models, credentials, report: modelsReport } = built;
 
     // 用户默认（pi settings）与目录实况诊断：坏 settings.json 报告不抛；
@@ -231,10 +249,23 @@ export async function openPianoHarness(options: PianoHarnessOptions): Promise<Pi
     registry.install(createFitImagesExtension(images));
     registry.install(createPianoContextExtension());
     registry.install(
-      createPianoSkillsExtension(
-        options.userSkillsDir === undefined ? undefined : { userSkillsDir: options.userSkillsDir },
-      ),
+      createPianoSkillsExtension({
+        ...(options.userSkillsDir !== undefined ? { userSkillsDir: options.userSkillsDir } : {}),
+        // 项目级 skills 只在 trust.json 受信任时装载（与项目级 mcp.json 同一道门）
+        agentDir,
+      }),
     );
+    // 二期扩展：todo、子代理、tool_search（MCP 工具按 durable 配方 deferred 发布，
+    // 模型经 tool_search 按需加载）；MCP 按会话 cwd 惰性连接，close 收尾
+    registry.install(createTodoExtension());
+    registry.install(createSubagentsExtension());
+    registry.install(createToolSearchExtension());
+    mcpHandle = createMcpExtension({
+      agentDir,
+      registry,
+      ...(options.mcp === false ? { disabled: true } : {}),
+    });
+    registry.install(mcpHandle.extension);
 
     // 环境：plain NodeExecutionEnv；cwd 缺省回落 stateRoot（会话未显式给 cwd 时）
     const env =
@@ -283,9 +314,11 @@ export async function openPianoHarness(options: PianoHarnessOptions): Promise<Pi
       close: async (context: Context) => {
         await harness.close(context);
         await codemode.close().catch(() => undefined);
+        await mcpHandle?.close().catch(() => undefined);
       },
     };
   } catch (error) {
+    await mcpHandle?.close().catch(() => undefined);
     await sandbox?.close().catch(() => undefined);
     await storage.close(BACKGROUND_CONTEXT).catch(() => undefined);
     throw error;

@@ -2,7 +2,9 @@
 // Phase 1（pi-durable 原词面）：会话级重试/回卷/编辑重发动作不存在；
 // 「继续」= conversation.continueRun()（仅末条 assistant 行且不在运行中）；
 // 分叉只上抛 forkRequested（sheet 侧 conversation.forkFrom → 开新 sheet，本件不调）。
-// hovered 由转录 delegate 注入（行 hover 态显隐操作行）；无按钮形态零占位。
+// hovered 由转录 delegate 注入（行 hover 态经 opacity 显隐按钮面）。
+// 高度恒定 24、不随 hover 变（hover 改高度会牵动转录内容高度 → 滚动
+// 位置跳动，Piano 二期 #6 回归）；未 hover 时经 enabled 关交互与焦点链。
 pragma ComponentBehavior: Bound
 import QtQuick
 import Steer
@@ -31,8 +33,12 @@ Item {
         && !root.conversation.busy
 
     implicitWidth: buttons.implicitWidth + 8
-    implicitHeight: buttons.visible ? 24 : 0
-    visible: root.hovered
+    implicitHeight: 24
+    opacity: root.hovered ? 1 : 0
+
+    Behavior on opacity {
+        NumberAnimation { duration: 120 }
+    }
 
     function copyRow(): void {
         if (root.text === "")
@@ -112,6 +118,9 @@ Item {
         x: 4
         height: 24
         spacing: 2
+        // 未 hover 时随父 opacity 隐没，交互与焦点链一并关闭（可见性
+        // 不回写高度——恒高约束是本件与转录布局的契约）
+        enabled: root.hovered
 
         ActionIconButton {
             objectName: "rowActionCopy"

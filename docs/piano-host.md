@@ -35,7 +35,10 @@ PianoWire / PianoDiff  Chord op 应用器（纯函数）/ id 身份差分
   会话；不存在且带了 `cwd` 则按该 key 创建；两者皆无 → `ok:false`，错误名
   `NotFound`。恢复描述符重放同一 key，会话续上。
 - **按 conversationId**：`conversationId`（十进制串）设好后发
-  `{op:"attach", id, conversationId, window?}`（测试/工具面）。
+  `{op:"attach", id, conversationId, window?}`（测试/工具面；子代理只读页签经
+  `PianoLink.attachObserved` 走这一形态——只观察、不绑宿主键，服务端不写
+  `piano.meta.key`、不占键位，同一子会话可被多个只读页签附着，关闭重开也不撞
+  「会话已有异键」的 `Conflict`）。
 
 attach 的 ok 应答以 `view` 初始化整棵视图树，`conversation` 的 `key`（若带）回存
 到属性、数值 `id` 回填 `conversationId`（诊断用），随后 `attached == true`。
@@ -140,6 +143,7 @@ AppRegistry 单例查 appId `piano` 的 sidecar 声明装配，manifest 未注�
 | 签名 | 语义 |
 | --- | --- |
 | `attach(key, workspaceRoot, conversationId = "") → PianoConversation*` | 取/建会话（§8）。`workspaceRoot` 空串 = 不带 `cwd` 附着——服务端对「无此 key 且无 cwd」应 `NotFound`，表现为会话的 `commandFailed("attach", "NotFound", …)`。`conversationId` 非空 = 把宿主键绑到既有会话（fork 进新 sheet / 从列表重开历史：`ShellStore.instantiate("piano", nid, { workspaceRoot, conversationId })` 后 SheetHost 把 `frame.seed.conversationId` 注入 sheet）；服务端对已有异键的会话应 `Conflict`。活会话按键命中时该参数忽略。会话对象立即返回，附着在 channel.open 应答之后异步完成 |
+| `attachObserved(slotKey, conversationId) → PianoConversation*` | 只读观察（子代理只读页签，二期 #2）：按 conversationId 附着既有会话，协议 attach 不带 key——不向子会话写 `piano.meta.key`。`slotKey` 只是宿主侧槽位身份（频道装配 / 活会话复用按它索引；PianoSheet 以页签 id 充当），与协议 attach 的 key 无关。任一参数为空 → `commandFailed("attach", "Error", …)` 返回 null |
 | `conversationForKey(key) → PianoConversation*` | 活会话查找（无则 null） |
 | `refreshConversations()` | 发 `conversations.list`，应答重建 `conversations` 模型 |
 | `refreshModels()` | 发 `models.list`，应答重建 `models` 模型 |

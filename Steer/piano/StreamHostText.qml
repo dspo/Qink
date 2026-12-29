@@ -104,6 +104,9 @@ Item {
             controller: root.selectionController
             rowId: root.rowId
             blockId: root.blockId
+            // 标题等格式化块才带 markdown 源（纯段落拷贝不产 markdown 面）
+            markdownSource: root.host !== null && root.headingLevel > 0
+                ? root.host.source : ""
             foreground: root.foreground
             fontFamily: root.fontFamily
             pixelSize: root.pixelSize
@@ -123,6 +126,8 @@ Item {
             controller: root.selectionController
             rowId: root.rowId
             blockId: root.blockId
+            markdownSource: root.host !== null && root.headingLevel > 0
+                ? root.host.source : ""
             foreground: root.foreground
             fontFamily: root.fontFamily
             pixelSize: root.pixelSize
@@ -142,6 +147,8 @@ Item {
             controller: root.selectionController
             rowId: root.rowId
             blockId: root.blockId
+            // 数学块（含内联公式）拷贝按块 markdown 源
+            markdownSource: root.host !== null ? root.host.source : ""
             foreground: root.foreground
             fontFamily: root.fontFamily
             pixelSize: root.pixelSize

@@ -504,7 +504,7 @@ Item {
                         anchors.centerIn: parent
                         text: root.userCode
                         color: Theme.foreground
-                        font.family: Theme.monoFont
+                        font.family: PianoTokens.mono
                         font.pixelSize: Theme.uiLg * 2
                         font.weight: Theme.weightSemibold
                         textFormat: Text.PlainText

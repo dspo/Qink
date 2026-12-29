@@ -71,7 +71,7 @@ Window {
                         text: (card.index < 9 ? "0" : "") + (card.index + 1)
                         color: Theme.faint
                         font.pixelSize: 11
-                        font.family: Theme.monoFont
+                        font.family: PianoTokens.mono
                     }
 
                     MathBlock {

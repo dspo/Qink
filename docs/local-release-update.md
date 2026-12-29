@@ -64,7 +64,11 @@ workflow（`release.yml`）两段：
 
 1. **bundle (macOS arm64)**：`script/bundle-mac --git-tag <tag>` 在临时 worktree 干净检出
    tag 构建 `Steer.dmg`（版本 = tag 本身），注入仓库 variable
-   `STEER_UPDATE_PUBLIC_KEY_B64` 作为可信更新公钥。
+   `STEER_UPDATE_PUBLIC_KEY_B64` 作为可信更新公钥。runner 只有 14 GB SSD：步骤设
+   `STEER_BUNDLE_RECLAIM=1`，管线在打包前回收构建树（除日志）/ node_modules / vcpkg
+   buildtrees 并打印剩余空间（v0.1.14 曾在 `hdiutil` 建镜像中途 exit 1 且输出为空；
+   错误行被 `-quiet` 吞掉，写满盘是按同签名的本地复现判定的——现已去掉 `-quiet`，再
+   发生会直接贴出原因）；失败时 `build-bundle/logs/` 作为工件上传。
 2. **publish**：GitHub 自动生成发布说明（自上一个严格 `vX.Y.Z` 起）→ `script/local-release
    publish` 以 secret `STEER_UPDATE_SIGNING_KEY` 签名写 `steer-update.json`（`notes` =
    发布说明，与 Release 页面同文）→ `gh release create --draft --verify-tag`（同 tag 已有
