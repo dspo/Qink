@@ -103,9 +103,12 @@ modules:
       - cp -a src/pi-harness/dist/zu /app/Helpers/zu
       - cp -a src/pi-harness/dist/photon_rs_bg.wasm /app/Helpers/
       - cp -a src/pi-harness/dist/skills /app/Helpers/skills
-      # piano sidecar 同形随包：二进制 + pi-natives 原生 addon 旁件目录
-      # （piano-harness 运行时按 dirname(execPath)/natives 找 addon）
+      # piano sidecar 同形随包：二进制 + wasm 旁件 + pi-natives 原生 addon 旁件目录
+      # （piano-harness 运行时按 dirname(execPath)/natives 找 addon，按同目录找 wasm）
       - cp -a src/piano-harness/dist/piano-harness /app/Helpers/piano-harness
+      - cp -a src/piano-harness/dist/piano-photon_rs_bg.wasm /app/Helpers/
+      - cp -a src/piano-harness/dist/pi-images.wasm /app/Helpers/
+      - cp -a src/piano-harness/dist/quickjs.wasm /app/Helpers/
       - cp -a src/piano-harness/dist/natives /app/Helpers/natives
       # 自动更新 helper（独立无 Qt，随 tar.zst 更新树安装到用户 home）
       - cp -a buildflat/SteerUpdater /app/Helpers/SteerUpdater

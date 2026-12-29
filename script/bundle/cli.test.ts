@@ -14,6 +14,8 @@ describe("parseArgs", () => {
       expect(r.config.verbose).toBe(false);
       expect(r.config.gitTag).toBeNull();
       expect(r.config.app).toBe("/repo/dist/Steer.app");
+      expect(r.config.helpers).toBe("/repo/dist/Steer.app/Contents/Helpers");
+      expect(r.config.resources).toBe("/repo/dist/Steer.app/Contents/Resources");
       expect(r.config.logDir).toBe("/repo/build-bundle/logs");
     }
   });

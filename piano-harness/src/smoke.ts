@@ -161,11 +161,16 @@ async function buildHarness(stateRoot: string, kind: StorageKind): Promise<Piano
 /** photon 处理器旁测（不进 registry，只记录能否初始化）。 */
 async function photonProbe(recorder: StepRecorder | null): Promise<void> {
   try {
-    const { createNodePhotonImages } = await import("@earendil-works/pi-durable/images/node");
-    await createNodePhotonImages({ worker: false });
-    recorder?.step("S2.2", "createNodePhotonImages({worker:false})（旁测）", true, "photon 处理器就绪");
+    // 单文件产物里 createNodePhotonImages（createRequire 解析安装包）不可用——
+    // pi-durable 文档给单文件二进制的做法是自带 wasm 字节调 createPhotonImages；
+    // 与 harness 的 pi-images 路径同理，经 locateWasm 读随包/嵌入的 photon wasm。
+    const located = await locateWasm("photon");
+    const bytes = await readFile(located.path);
+    const { createPhotonImages } = await import("@earendil-works/pi-durable/images");
+    await createPhotonImages(new Uint8Array(bytes));
+    recorder?.step("S2.2", "createPhotonImages(随包/嵌入 photon wasm)（旁测）", true, `photon 处理器就绪（${located.how}）`);
   } catch (error) {
-    recorder?.step("S2.2", "createNodePhotonImages({worker:false})（旁测）", false, error instanceof Error ? error.message : String(error));
+    recorder?.step("S2.2", "createPhotonImages(随包/嵌入 photon wasm)（旁测）", false, error instanceof Error ? error.message : String(error));
   }
 }
 

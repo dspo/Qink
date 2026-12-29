@@ -10,6 +10,7 @@ import { join } from "node:path";
 import {
   bundledSkillDir,
   composeExtensions,
+  resolveSkillsBase,
   skillsBase,
   ZU_EXTENSIONS,
   type ZuExtension,
@@ -109,6 +110,21 @@ describe("skillsBase", () => {
   test("源码布局解析到 pi-harness/skills", () => {
     expect(skillsBase()).toBe(join(import.meta.dir, "..", "skills"));
     expect(skillsBase().replaceAll("\\", "/").endsWith("/pi-harness/skills")).toBe(true);
+  });
+
+  test("可执行文件旁的 skills/ 优先（Flatpak / 编译产物布局）", () => {
+    const exists = (path: string) => path === join("/app/Helpers", "skills");
+    expect(resolveSkillsBase("/app/Helpers", "/src/pi-harness", exists)).toBe("/app/Helpers/skills");
+  });
+
+  test("macOS .app：Helpers 旁没有时回落 Contents/Resources/skills", () => {
+    const exists = (path: string) => path === "/app/Contents/Resources/skills";
+    expect(resolveSkillsBase("/app/Contents/Helpers", "/src/pi-harness", exists))
+      .toBe("/app/Contents/Resources/skills");
+  });
+
+  test("两种打包位都不存在 → 回落源码树 pi-harness/skills", () => {
+    expect(resolveSkillsBase("/app/Helpers", "/src/pi-harness", () => false)).toBe("/src/pi-harness/skills");
   });
 
   test("扩展拥有的技能是同一基座下的 skills/<name>", () => {

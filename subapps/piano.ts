@@ -41,12 +41,20 @@ export default {
     // 宿主监管（PianoLink 持有唯一 SidecarProcess）
     singleton: true,
     // framing 缺省 newline（换行分帧，协议 §2），不另声明；
-    // wasm 资产经 bun `import with { type: "file" }` 嵌进编译产物（piano-harness
-    // src/wasm.ts 定位序）。唯一的旁件是 @oh-my-pi/pi-natives 的原生 addon：
+    // wasm 资产经 bun `import with { type: "file" }` 动态导入（变量 specifier）：
+    // 编译产物不会真正内嵌，运行期仍按「cwd node_modules → 可执行文件同目录旁件」
+    // 解析——随包必须带上这 3 个 wasm（bundle.files → Helpers），其中 photon 改名
+    // piano-photon_rs_bg.wasm 以避免与 pi 的同名旁件冲突（src/wasm.ts 单源）。
+    // 唯一的整目录旁件是 @oh-my-pi/pi-natives 的原生 addon：
     // 其 loader 用 process.dlopen 按磁盘路径加载（不走 bun 的 .node 内嵌），
     // copy-natives 落 dist/natives/<version>/，运行时 PI_NATIVES_DIR 钉在
-    // dirname(execPath)/natives（src/natives.ts），整目录随包进 Helpers/
-    bundle: { dirs: ["natives"] },
+    // dirname(execPath)/natives（macOS .app 为 Contents/Resources/natives；
+    // src/natives.ts），整目录旁件随包进 Contents/Resources/natives（Helpers
+    // 下含点子目录会被 codesign 当嵌套 bundle，整包签不过）
+    bundle: {
+      files: ["piano-photon_rs_bg.wasm", "pi-images.wasm", "quickjs.wasm"],
+      dirs: ["natives"],
+    },
   },
   capabilities: [],
 } satisfies SubAppManifest;

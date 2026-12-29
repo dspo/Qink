@@ -6,7 +6,14 @@
 
 import { describe, expect, test } from "bun:test";
 import { dirname, join } from "node:path";
-import { PI_NATIVES_VERSION, loadNatives, nativesStatus, pinNativesDir, requireNatives } from "./natives";
+import {
+  PI_NATIVES_VERSION,
+  loadNatives,
+  nativesStatus,
+  pinNativesDir,
+  requireNatives,
+  resolveNativesDir,
+} from "./natives";
 import { FILE_TYPE, FS_FILE_TYPE, GREP_MODE } from "./tools/natives-enums";
 
 describe("pinNativesDir", () => {
@@ -23,6 +30,24 @@ describe("pinNativesDir", () => {
   test("空串视同未设置", () => {
     const env: NodeJS.ProcessEnv = { PI_NATIVES_DIR: "" };
     expect(pinNativesDir(env)).toBe(join(dirname(process.execPath), "natives"));
+  });
+});
+
+describe("resolveNativesDir", () => {
+  test("可执行文件旁 natives/<version> 优先（Flatpak / dist 自检布局）", () => {
+    const adjacent = join("/app/Helpers", "natives");
+    const exists = (path: string) => path === join(adjacent, PI_NATIVES_VERSION);
+    expect(resolveNativesDir("/app/Helpers", exists)).toBe(adjacent);
+  });
+
+  test("macOS .app：Helpers 旁没有时回落 Contents/Resources/natives/<version>", () => {
+    const resources = join("/app/Contents/Resources", "natives");
+    const exists = (path: string) => path === join(resources, PI_NATIVES_VERSION);
+    expect(resolveNativesDir("/app/Contents/Helpers", exists)).toBe(resources);
+  });
+
+  test("两处都没有 → 回落到可执行文件旁的 natives/（开发态空操作）", () => {
+    expect(resolveNativesDir("/app/Helpers", () => false)).toBe(join("/app/Helpers", "natives"));
   });
 });
 

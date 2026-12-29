@@ -159,8 +159,8 @@ const RuntimeDecl = Type.Union([
       Type.Literal("length-prefix")])),
     devOnly: Type.Optional(Type.Boolean()), // 仅开发态：打包跳过（缺省 false）
     bundle: Type.Optional(Type.Object({     // 随包旁件，相对 distDir，打包按声明拷贝（script/bundle/macho.ts）
-      files: Type.Optional(Type.Array(Type.String())),  // 如 photon_rs_bg.wasm
-      dirs: Type.Optional(Type.Array(Type.String())),   // 整目录，如 skills
+      files: Type.Optional(Type.Array(Type.String())),  // 如 photon_rs_bg.wasm（→ Contents/Helpers）
+      dirs: Type.Optional(Type.Array(Type.String())),   // 整目录，如 skills（macOS → Contents/Resources/<dir>；Helpers 下含点子目录会被 codesign 当嵌套 bundle）
     })),
   }),
   Type.Object({                             // 进程内 JS 引擎（quickjs-ng）

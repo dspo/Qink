@@ -264,14 +264,15 @@ export async function pipeline(ctx: Ctx): Promise<{ result: string; dmg: string 
     (out) => macho.fixWebengineHelper(paths, out),
   );
   // sidecar 排在 macdeployqt 之后：其内建签名会把 wasm 当嵌套代码报错；最后统一签名。
-  // 按 manifest 声明拷贝（Build 阶段已预检），返回的二进制名进 paths：后续审计枚举与
+  // 按 manifest 声明拷贝（Build 阶段已预检）：二进制与单文件旁件进 Contents/Helpers，
+  // 整目录旁件进 Contents/Resources（Helpers 下含点子目录会被 codesign 当嵌套 bundle）。
+  // 返回的绝对路径（二进制 + 旁件目录内 *.node）进 paths.sidecars：后续审计枚举与
   // 签名逐个处理
   await runner.runFn(
-    "sidecar: install into Contents/Helpers",
+    "sidecar: install binaries/files into Contents/Helpers, bundle dirs into Contents/Resources",
     "place_sidecar",
     async (out) => {
-      paths.sidecars = (await macho.placeSidecar(root, cfg.helpers, manifestText, out))
-        .map((binary) => `${cfg.helpers}/${binary}`);
+      paths.sidecars = await macho.placeSidecar(root, cfg.helpers, cfg.resources, manifestText, out);
       // 自动更新 helper 由 CMake POST_BUILD 放进构建 bundle 的 Contents/Helpers，
       // 随 ditto 进产物；登记进 sidecars 让审计枚举并逐个 ad-hoc 签名。
       if (existsSync(`${cfg.helpers}/SteerUpdater`)) {

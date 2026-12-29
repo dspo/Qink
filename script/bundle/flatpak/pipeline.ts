@@ -27,6 +27,10 @@ export interface Ctx {
 
 const PHASES = 6;
 
+/** piano-harness 随包 wasm 旁件（copy-wasm 落 dist/；动态导入不内嵌，必须随包）。
+ * 含改名后的 piano-photon_rs_bg.wasm，与 pi-harness 的 photon_rs_bg.wasm 区分。 */
+const PIANO_WASMS = ["piano-photon_rs_bg.wasm", "pi-images.wasm", "quickjs.wasm"];
+
 /** 随包许可清单（OFL-1.1 / Apache-2.0 / MIT 随附义务）：路径相对沙箱 /app。
  * 与根 CMakeLists 的 Unix install 段一一对应；缺一即拒包。 */
 const LICENSE_FILES = [
@@ -181,12 +185,16 @@ export async function pipeline(ctx: Ctx): Promise<{ result: string; bundle: stri
   await runner.run("bun build: pi-harness sidecar (compile, wasm, skills)", ["bun", "run", "build"], { cwd: `${root}/pi-harness` });
   const harnessBin = `${root}/pi-harness/dist/zu`;
   if (!existsSync(harnessBin)) throw new Error("pi-harness/dist/zu missing or not executable");
-  // piano-harness sidecar（bun compile）同法宿主构建；wasm 经 `type: "file"` 导入
-  // 嵌进产物（piano-harness/src/wasm.ts 定位序），无旁件要核
+  // piano-harness sidecar（bun compile）同法宿主构建；wasm 随包旁件见 PIANO_WASMS
   rmSync(`${root}/piano-harness/dist`, { recursive: true, force: true });
   await runner.run("bun build: piano-harness sidecar (compile, wasm)", ["bun", "run", "build"], { cwd: `${root}/piano-harness` });
   if (!existsSync(`${root}/piano-harness/dist/piano-harness`)) {
     throw new Error("piano-harness/dist/piano-harness missing or not executable");
+  }
+  for (const w of PIANO_WASMS) {
+    if (!existsSync(`${root}/piano-harness/dist/${w}`)) {
+      throw new Error(`piano-harness/dist/${w} missing; copy-wasm could not locate it (verify bun install completed)`);
+    }
   }
   // pi-natives 原生 addon 旁件（copy-natives 落 dist/natives/<version>/）：缺了 native
   // 工具（read/edit/bash/grep/glob/ast_*）全部不可用，与 harness 本体同为必需件
@@ -202,7 +210,7 @@ export async function pipeline(ctx: Ctx): Promise<{ result: string; bundle: stri
   }
   // 随包技能与 harness 同源：缺了它扩展会宣传一个不存在的技能
   if (!existsSync(`${root}/pi-harness/dist/skills/todos/SKILL.md`)) throw new Error("pi-harness/dist/skills missing; copy-skills did not run");
-  r.emit({ t: "detail", text: `sidecar ready: pi-harness/dist/{zu,skills,wasm}, piano-harness/dist/{piano-harness,natives/${nativesVersions.join(",")}}` });
+  r.emit({ t: "detail", text: `sidecar ready: pi-harness/dist/{zu,skills,wasm}, piano-harness/dist/{piano-harness,natives/${nativesVersions.join(",")},wasm}` });
 
   // ---- [3/6] Stage（Qt + bun + 版本事实 → 沙箱可读的 staging）------------
   r.emit({ t: "phase", index: 3, total: PHASES, title: "Stage" });
@@ -280,7 +288,8 @@ export async function pipeline(ctx: Ctx): Promise<{ result: string; bundle: stri
   // sidecar 与桌面集成核验
   for (const rel of [
     "Helpers/zu", `Helpers/${WASMS[0]}`, "Helpers/skills/todos/SKILL.md",
-    "Helpers/piano-harness", ...nativesAddons.map((addon) => `Helpers/natives/${addon.slice(nativesDir.length + 1)}`),
+    "Helpers/piano-harness", ...PIANO_WASMS.map((w) => `Helpers/${w}`),
+    ...nativesAddons.map((addon) => `Helpers/natives/${addon.slice(nativesDir.length + 1)}`),
     "share/applications/app.steer.desktop",
     "share/icons/hicolor/128x128/apps/app.steer.desktop.png",
     "share/icons/hicolor/256x256/apps/app.steer.desktop.png",
@@ -288,7 +297,7 @@ export async function pipeline(ctx: Ctx): Promise<{ result: string; bundle: stri
   ]) {
     if (!existsSync(`${appDir}/${rel}`)) throw new Error(`/app is incomplete: ${rel} missing`);
   }
-  r.emit({ t: "detail", text: "deployed: sidecar (Helpers/zu + skills + wasm), desktop file, hicolor icons, WebEngine helper" });
+  r.emit({ t: "detail", text: "deployed: sidecar (Helpers/zu + skills + wasm; piano-harness + wasm + natives), desktop file, hicolor icons, WebEngine helper" });
   // ELF 自包含审计：Steer 的 Qt 依赖必须全部落在随包 /app/lib，RUNPATH 无构建机泄漏
   const readelf = await runner.runFn(
     "elf audit: Qt deps resolvable in /app/lib, no build-machine runpaths",

@@ -2,7 +2,7 @@ import { describe, test, expect, afterEach } from "bun:test";
 import { accessSync, chmodSync, constants, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { bundledSidecars, placeExternalSidecar, placeSidecar, resolveRef, expandPath, parseDeps, verifySidecarArtifacts } from "./macho";
+import { bundledSidecars, placeExternalSidecar, placeSidecar, resolveRef, expandPath, parseDeps, signBundle, verifySidecarArtifacts } from "./macho";
 
 // 注入 exists：用一组「存在的路径」模拟文件系统，纯逻辑单测无需真 Mach-O。
 const exists = (set: string[]) => (p: string) => set.includes(p);
@@ -235,19 +235,21 @@ describe("verifySidecarArtifacts", () => {
 });
 
 describe("placeSidecar（按声明拷贝）", () => {
-  test("非 devOnly 被拷且旁件文件到位、devOnly 被跳过、返回已放置的二进制名、out 逐个报点", async () => {
+  test("非 devOnly 被拷且旁件文件到位、devOnly 被跳过、返回已放置的二进制绝对路径、out 逐个报点", async () => {
     const root = tmpRoot();
     const helpers = join(root, "out", "Helpers");
+    const resources = join(root, "out", "Resources");
     fakeDist(root, "pi-harness/dist", "zu", ["photon_rs_bg.wasm"], []);
     fakeDist(root, "demos/demo/dist", "demo", [], []);
     const lines: string[] = [];
     const placed = await placeSidecar(
       root,
       helpers,
+      resources,
       manifests([{ id: "pi", runtime: PI_RUNTIME_FILES_ONLY }, { id: "demo", runtime: DEV_ONLY_RUNTIME }]),
       (line) => lines.push(line),
     );
-    expect(placed).toEqual(["zu"]);
+    expect(placed).toEqual([join(helpers, "zu")]);
     expect(existsSync(join(helpers, "zu"))).toBe(true);
     expect(existsSync(join(helpers, "photon_rs_bg.wasm"))).toBe(true);
     expect(existsSync(join(helpers, "demo"))).toBe(false); // devOnly：不进包
@@ -259,35 +261,41 @@ describe("placeSidecar（按声明拷贝）", () => {
   test("旁件文件声明在子目录 → 目标子目录先建再拷", async () => {
     const root = tmpRoot();
     const helpers = join(root, "out", "Helpers");
+    const resources = join(root, "out", "Resources");
     fakeDist(root, "d/dist", "side", ["assets/x.wasm"], []);
     const placed = await placeSidecar(
       root,
       helpers,
+      resources,
       manifests([{ id: "a", runtime: { type: "sidecar", binary: "side", distDir: "d/dist", bundle: { files: ["assets/x.wasm"] } } }]),
     );
-    expect(placed).toEqual(["side"]);
+    expect(placed).toEqual([join(helpers, "side")]);
     expect(existsSync(join(helpers, "assets", "x.wasm"))).toBe(true);
   });
 
   test("没有任何随包声明 → 返回空，不拷任何东西", async () => {
     const root = tmpRoot();
     const helpers = join(root, "out", "Helpers");
+    const resources = join(root, "out", "Resources");
     fakeDist(root, "demos/demo/dist", "demo", [], []);
-    const placed = await placeSidecar(root, helpers, manifests([{ id: "demo", runtime: DEV_ONLY_RUNTIME }]));
+    const placed = await placeSidecar(root, helpers, resources, manifests([{ id: "demo", runtime: DEV_ONLY_RUNTIME }]));
     expect(placed).toEqual([]);
     expect(existsSync(helpers) && readdirSync(helpers).length === 0).toBe(true);
   });
 
   // 旁件目录走 ditto（macOS 工具，与 macdeployqt/codesign 同为 mac 管线专属）；Linux CI 只跑纯函数面
-  test.skipIf(process.platform !== "darwin")("旁件目录整目录 ditto 到 Helpers/<dir>", async () => {
+  test.skipIf(process.platform !== "darwin")("旁件目录整目录 ditto 到 Resources/<dir>，*.node 绝对路径进签名侧车列表", async () => {
     const root = tmpRoot();
     const helpers = join(root, "out", "Helpers");
+    const resources = join(root, "out", "Resources");
     fakeDist(root, "pi-harness/dist", "zu", ["photon_rs_bg.wasm"], ["skills"]);
-    const placed = await placeSidecar(root, helpers, manifests([{ id: "pi", runtime: PI_RUNTIME }]));
-    expect(placed).toEqual(["zu"]);
+    writeFileSync(join(root, "pi-harness/dist/skills/addon.node"), "fake node");
+    const placed = await placeSidecar(root, helpers, resources, manifests([{ id: "pi", runtime: PI_RUNTIME }]));
+    expect(placed).toEqual([join(helpers, "zu"), join(resources, "skills", "addon.node")]);
     expect(existsSync(join(helpers, "zu"))).toBe(true);
     expect(existsSync(join(helpers, "photon_rs_bg.wasm"))).toBe(true);
-    expect(existsSync(join(helpers, "skills", "SKILL.md"))).toBe(true);
+    expect(existsSync(join(resources, "skills", "SKILL.md"))).toBe(true);
+    expect(existsSync(join(helpers, "skills"))).toBe(false); // 整目录旁件不落 Helpers（含点子目录会让 codesign 失败）
   });
 });
 
@@ -366,5 +374,21 @@ describe("placeExternalSidecar（分发目录整体进包）", () => {
     const dist = fakeDistDir(root, ["LICENSE-APACHE"]);
     expect(() => place(dist, root)).not.toThrow();
     expect(readdirSync(join(dest(root), "licenses"))).toEqual(["LICENSE-APACHE"]);
+  });
+});
+
+// codesign 是 macOS 工具；Linux CI 只跑纯函数面
+describe("signBundle", () => {
+  test.skipIf(process.platform !== "darwin")("签名失败时把 codesign 的 stderr 原文并入异常（不再只剩 exit code）", async () => {
+    const root = tmpRoot();
+    const app = join(root, "Broken.app");
+    mkdirSync(app, { recursive: true });
+    const p = {
+      app,
+      macos: join(app, "Contents", "MacOS"),
+      helpers: join(app, "Contents", "Helpers"),
+      sidecars: [],
+    };
+    await expect(signBundle(p)).rejects.toThrow(/codesign --force --deep --sign - .* failed with exit code \d+:/);
   });
 });

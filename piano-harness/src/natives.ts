@@ -8,11 +8,13 @@
  *
  * 加载路径：stock loader 用 `process.dlopen` 按磁盘路径找 addon，候选序
  * `<PI_NATIVES_DIR>/<version>/` → `~/.local/bin` → 包内 native/ → 可执行文件目录。
- * 我们把 `PI_NATIVES_DIR` 钉在**可执行文件同目录的 `natives/`**（随包、只读、随包签名；
- * piano-harness/scripts/build.mjs 把平台 leaf 的 .node 拷到 `dist/natives/<version>/`），
- * 这样第一候选就是包内件，永不探用户 home 下的 `~/.omp/natives`（那是 oh-my-pi 自己
- * 的缓存目录，本机常有）与 `~/.local/bin`。开发直跑（非编译产物）时 loader 走
- * node_modules 的平台 leaf，这个目录只影响语法目录与过期清理（都是空操作）。
+ * 我们把 `PI_NATIVES_DIR` 钉在**可执行文件同目录的 `natives/`**（macOS .app 打包后是
+ * `Contents/Resources/natives/`：Contents/Helpers 下含点子目录会被 codesign 当嵌套
+ * bundle；随包、只读、随包签名；piano-harness/scripts/build.mjs 把平台 leaf 的 .node
+ * 拷到 `dist/natives/<version>/`），这样第一候选就是包内件，永不探用户 home 下的
+ * `~/.omp/natives`（那是 oh-my-pi 自己的缓存目录，本机常有）与 `~/.local/bin`。
+ * 开发直跑（非编译产物）时 loader 走 node_modules 的平台 leaf，这个目录只影响语法
+ * 目录与过期清理（都是空操作）。
  *
  * 语法目录单独改写：loader 缺省把按需下载的 tree-sitter 语法 wasm 放在
  * `<PI_NATIVES_DIR>/grammars`——在包内是只读的，所以装载成功后用
@@ -22,6 +24,7 @@
  * 否则视为不可用（stock loader 在编译产物模式下也会校验，这里是第二道）。
  */
 
+import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 /** 我们锁定的 pi-natives 发布版（与 package.json 的 exact pin 同步）。 */
@@ -43,13 +46,32 @@ let loading: Promise<Natives | undefined> | undefined;
 let grammarDir: string | undefined;
 
 /**
- * 钉住 loader 的搜索根：`<可执行文件目录>/natives`。已显式设置的
+ * 解析 natives 搜索根（PI_NATIVES_DIR）：
+ * - 可执行文件旁 `natives/<version>/`：Flatpak / dist 自检 / 开发直跑布局；
+ * - macOS .app：`Contents/Resources/natives/<version>/`（整目录旁件随包落 Resources——
+ *   Contents/Helpers 下含点子目录会被 codesign 当嵌套 bundle，整包签不过）；
+ * - 两处都没有时回落到可执行文件旁的 `natives/`（开发态空操作，loader 走 node_modules leaf）。
+ */
+export function resolveNativesDir(
+  execDir: string,
+  exists: (path: string) => boolean = existsSync,
+): string {
+  const adjacent = join(execDir, "natives");
+  if (exists(join(adjacent, PI_NATIVES_VERSION))) return adjacent;
+  const resources = join(execDir, "..", "Resources", "natives");
+  if (exists(join(resources, PI_NATIVES_VERSION))) return resources;
+  return adjacent;
+}
+
+/**
+ * 钉住 loader 的搜索根：`<可执行文件目录>/natives`（macOS .app 为
+ * `Contents/Resources/natives`，见 resolveNativesDir）。已显式设置的
  * `PI_NATIVES_DIR`（环境变量 / 测试注入）原样尊重。返回生效目录。
  */
 export function pinNativesDir(env: NodeJS.ProcessEnv = process.env): string {
   const existing = env.PI_NATIVES_DIR;
   if (existing !== undefined && existing !== "") return existing;
-  const dir = join(dirname(process.execPath), "natives");
+  const dir = resolveNativesDir(dirname(process.execPath));
   env.PI_NATIVES_DIR = dir;
   return dir;
 }

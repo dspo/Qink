@@ -4,9 +4,11 @@
  *
  * 布局：`dist/natives/<version>/pi_natives.<platform>-<arch>.node`（+ LICENSE、
  * THIRD-PARTY-NOTICES.txt）。运行时 src/natives.ts 把 `PI_NATIVES_DIR` 钉在
- * `<可执行文件目录>/natives`，stock loader 的第一候选就是 `<PI_NATIVES_DIR>/<version>/`
- * ——与这里的布局逐字对应，永不探 ~/.omp/natives、~/.local/bin。manifest 的
- * `runtime.bundle.dirs: ["natives"]` 让打包管线把整个 natives/ 目录带到 Helpers/。
+ * `<可执行文件目录>/natives`（macOS .app 回落 `Contents/Resources/natives`），stock
+ * loader 的第一候选就是 `<PI_NATIVES_DIR>/<version>/`——与这里的布局逐字对应，永不探
+ * ~/.omp/natives、~/.local/bin。manifest 的 `runtime.bundle.dirs: ["natives"]` 让打包
+ * 管线把整个 natives/ 目录带到 `Contents/Resources/natives/`（macOS；Flatpak 等仍为
+ * Helpers/natives）。
  *
  * 平台 leaf（@oh-my-pi/pi-natives-<platform>-<arch>）是 core 包的 optional dependency，
  * bun 的隔离安装把它与 core 放在同一个 store 目录的 node_modules/@oh-my-pi/ 下：从

@@ -81,15 +81,31 @@ export const ZU_EXTENSION_PREFIX = "zu:";
 export const ZU_EXTENSIONS: ZuExtension[] = [visualizeExtensionEntry()];
 
 /**
- * 随包技能所在的位置，兼容两种布局：
+ * 旁件目录基座解析（随包技能目录 `skills/`），兼容三种布局：
  *
- * - 编译后：可执行文件旁的 `skills/`（打包任务把同一棵树放在那里）；
+ * - 编译后（Flatpak 等）：可执行文件旁的 `skills/`；
+ * - macOS .app：`Contents/Resources/skills/`（打包管线把 bundle.dirs 整目录旁件放
+ *   Resources——Contents/Helpers 下含点子目录会被 codesign 当嵌套 bundle，整包签不过）；
  * - 源码运行：`pi-harness/src/registry.ts` → `pi-harness/skills`。
  */
+export function resolveSkillsBase(
+  execDir: string,
+  sourceDir: string,
+  exists: (path: string) => boolean = existsSync,
+): string {
+  const beside = join(execDir, "skills");
+  if (exists(beside)) return beside;
+  const resources = join(execDir, "..", "Resources", "skills");
+  if (exists(resources)) return resources;
+  return join(sourceDir, "skills");
+}
+
+/** 随包技能所在位置（解析规则见 resolveSkillsBase）。 */
 export function skillsBase(): string {
-  const beside = join(dirname(process.execPath), "skills");
-  if (existsSync(beside)) return beside;
-  return join(dirname(fileURLToPath(import.meta.url)), "..", "skills");
+  return resolveSkillsBase(
+    dirname(process.execPath),
+    join(dirname(fileURLToPath(import.meta.url)), ".."),
+  );
 }
 
 /** 扩展拥有的技能根：两种布局下都是 `skills/<name>`。 */

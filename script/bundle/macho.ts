@@ -15,8 +15,8 @@ export interface MachoPaths {
   helpers: string;
   /**
    * bundle 内独立可执行文件的绝对路径（Contents/Helpers 的 sidecar、Contents/Resources
-   * 的 QuickIdea 外部 sidecar、更新 helper）：Mach-O 枚举/审计与 ad-hoc 签名逐个处理，
-   * 不写死 zu。放置前为空（fixWebengineHelper 不看它）
+   * 的整目录旁件内 addon 与 QuickIdea 外部 sidecar、更新 helper）：Mach-O 枚举/审计与
+   * ad-hoc 签名逐个处理，不写死 zu。放置前为空（fixWebengineHelper 不看它）
    */
   sidecars: string[];
 }
@@ -322,18 +322,22 @@ export function verifySidecarArtifacts(root: string, decls: readonly SidecarDecl
 }
 
 /**
- * sidecar 进 Contents/Helpers（排在 macdeployqt 之后，统一签名前）。按 manifest 声明拷贝：
- * `${root}/${distDir}/${binary}` → `Helpers/<binary>`；旁件 files 同名落 Helpers（子目录先建），
- * 旁件 dirs 整目录 ditto（保留可执行位/符号链接等元数据）→ `Helpers/<dir>`，sidecar 运行时
- * 按 dirname(execPath)/<dir> 找（pi-harness registry.skillsBase 同款布局）。devOnly 的不进包。
- * 返回已放置的二进制名，以及旁件目录内的 Mach-O（`*.node`，相对 Helpers 的路径）——
- * 调用方拼成 Helpers 内绝对路径进 MachoPaths.sidecars，审计枚举与签名逐个处理。
+ * sidecar 与旁件进 app bundle（排在 macdeployqt 之后，统一签名前）。按 manifest 声明拷贝：
+ * `${root}/${distDir}/${binary}` → `Contents/Helpers/<binary>`；旁件 files 同名落 Helpers（子目录先建）；
+ * 整目录旁件 dirs 走 ditto（保留可执行位/符号链接等元数据）→ `Contents/Resources/<dir>`，
+ * sidecar 运行时按 dirname(execPath)/<dir> 或 macOS .app 的 ../Resources/<dir> 找。
+ * dirs 不落 Contents/Helpers：codesign 会把 Helpers 下任何名字含点的子目录（如 pi-natives 的
+ * 版本目录 19.8.15）当成嵌套 code bundle、要求 Info.plist 而整包签名失败；Resources 是
+ * 数据区，且同被外层签名封印。devOnly 的不进包。
+ * 返回所有已放置的二进制与旁件目录内 Mach-O（`*.node`）的绝对路径 —— 进
+ * MachoPaths.sidecars，审计枚举与签名逐个处理。
  * manifestText 可注入供单测；缺省走 gen 脚本临时生成（loadManifestText：不读 build 产物，
  * 与 check-surface-dispatch 同理，评审 th_W5G58D）。
  */
 export async function placeSidecar(
   root: string,
   helpers: string,
+  resources: string,
   manifestText: string = loadManifestText(root),
   out: (line: string) => void = () => {},
 ): Promise<string[]> {
@@ -341,20 +345,23 @@ export async function placeSidecar(
   const placed: string[] = [];
   for (const decl of bundledSidecars(manifestText)) {
     const dist = `${root}/${decl.distDir}`;
-    cpSync(`${dist}/${decl.binary}`, `${helpers}/${decl.binary}`);
-    placed.push(decl.binary);
+    const binary = `${helpers}/${decl.binary}`;
+    cpSync(`${dist}/${decl.binary}`, binary);
+    placed.push(binary);
     for (const file of decl.bundleFiles) {
       const target = `${helpers}/${file}`;
       mkdirSync(dirname(target), { recursive: true });
       cpSync(`${dist}/${file}`, target);
     }
     for (const dir of decl.bundleDirs) {
-      await $`ditto ${`${dist}/${dir}`} ${`${helpers}/${dir}`}`.quiet();
+      mkdirSync(resources, { recursive: true });
+      const target = `${resources}/${dir}`;
+      await $`ditto ${`${dist}/${dir}`} ${target}`.quiet();
       // 旁件目录里的 Mach-O（如 pi-natives 的 *.node addon）是可加载的原生代码：
       // 一并报出，让它进 MachoPaths.sidecars 的自包含审计与签名枚举——否则
       // --deep 不重签它，整包换签名身份时它仍是上游厂商的签名
-      for (const found of await findLines(["find", `${helpers}/${dir}`, "-name", "*.node"])) {
-        placed.push(found.slice(helpers.length + 1));
+      for (const found of await findLines(["find", target, "-name", "*.node"])) {
+        placed.push(found);
       }
     }
     out(`placed sidecar ${decl.binary} (app ${decl.appId}): ${decl.bundleFiles.length} bundle file(s), ${decl.bundleDirs.length} bundle dir(s)`);
@@ -449,11 +456,26 @@ export async function cleanupDeadModules(
   }
 }
 
-/** ad-hoc 签名：先逐个签已放置的独立可执行文件（sidecar / helper），再整包，最后校验。 */
+/**
+ * 执行一条 codesign 命令；非零退出把 stderr/stdout 原文并入异常——.quiet() 默认只留
+ * "Failed with exit code 1"，codesign 的具体失败原因会丢（v0.1.15 签名失败因此无从定位）。
+ */
+async function runCodesign(argv: string[]): Promise<void> {
+  const proc = await $`codesign ${argv}`.quiet().nothrow();
+  if (proc.exitCode === 0) return;
+  const output = [proc.stderr.toString().trim(), proc.stdout.toString().trim()]
+    .filter((line) => line.length > 0)
+    .join("\n");
+  throw new Error(
+    `codesign ${argv.join(" ")} failed with exit code ${proc.exitCode}` + (output ? `:\n${output}` : ""),
+  );
+}
+
+/** ad-hoc 签名：先逐个签已放置的独立可执行文件（sidecar / helper / 旁件 addon），再整包，最后校验。 */
 export async function signBundle(p: MachoPaths): Promise<void> {
   for (const binary of p.sidecars) {
-    await $`codesign --force --sign - ${binary}`.quiet();
+    await runCodesign(["--force", "--sign", "-", binary]);
   }
-  await $`codesign --force --deep --sign - ${p.app}`.quiet();
-  await $`codesign --verify --deep --strict ${p.app}`.quiet();
+  await runCodesign(["--force", "--deep", "--sign", "-", p.app]);
+  await runCodesign(["--verify", "--deep", "--strict", p.app]);
 }

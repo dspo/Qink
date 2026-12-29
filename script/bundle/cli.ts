@@ -15,6 +15,7 @@ export interface Config {
   app: string;
   dmg: string;
   helpers: string;
+  resources: string;
   macos: string;
   logDir: string;
   noColor: boolean;
@@ -95,6 +96,7 @@ export function parseArgs(
     install, open, verbose, gitTag, outDir, root, buildDir, app,
     dmg: `${outDir}/Steer.dmg`,
     helpers: `${app}/Contents/Helpers`,
+    resources: `${app}/Contents/Resources`,
     macos: `${app}/Contents/MacOS`,
     logDir: `${buildDir}/logs`,
     noColor: env.NO_COLOR !== undefined && env.NO_COLOR !== "",
