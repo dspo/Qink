@@ -360,6 +360,28 @@ QString renderInlineNode(cmark_node *node, bool *hasMath, const RenderOptions &o
     return internal::escapeText(QStringView(fromUtf8(cmark_node_get_literal(node))));
 }
 
+// QTextDocument::setHtml 会丢弃没有任何文本的列表项与空块（空 <li>、<li><pre></pre></li>
+// 等），导致整项消失、后续有序列表重新编号。空叶子块与空列表项补一个零宽空格保结构；
+// 宿主渲染/复制层（MathDoc、SelectionController）负责把占位从文档文本与选区中剥离。
+QString emptyPlaceholder() { return QStringLiteral("\u200B"); }
+
+// 渲染结果是否含 Qt 富文本会保留的内容：标签外字符，或图片/分隔线/换行/公式占位这类
+// 可见对象。空链接 <a href="..."></a>、空强调等只有标签，Qt 仍会整块丢弃。
+bool htmlHasVisibleContent(const QString &html) {
+    qsizetype i = 0;
+    while (i < html.size()) {
+        if (html.at(i) != QLatin1Char('<')) return true;
+        const qsizetype close = html.indexOf(QLatin1Char('>'), i + 1);
+        if (close < 0) return true;
+        const QString tag = html.mid(i + 1, close - i - 1);
+        if (tag.startsWith(QStringLiteral("img")) || tag.startsWith(QStringLiteral("hr")) ||
+            tag.startsWith(QStringLiteral("br")) || tag.contains(QStringLiteral("data-tex=")))
+            return true;
+        i = close + 1;
+    }
+    return false;
+}
+
 // listDepth：当前所在列表的嵌套深度（顶层列表 = 1）。Qt 的列表缩进宽度固定 40px/级
 //（CSS 改不了），所以把深度写进 class（sd-l1 / sd-l2…），宿主样式表按深度给缩进。
 QString renderBlockNode(cmark_node *node, bool *hasMath, const RenderOptions &options, bool tight,
@@ -414,19 +436,23 @@ QString renderBlockNode(cmark_node *node, bool *hasMath, const RenderOptions &op
     switch (type) {
         case CMARK_NODE_PARAGRAPH: {
             QString inner = renderInlineChildren(node, hasMath, options);
+            if (!htmlHasVisibleContent(inner)) inner = emptyPlaceholder();
             if (tight) return inner;
             return QStringLiteral("<p>") + inner + QStringLiteral("</p>");
         }
         case CMARK_NODE_HEADING: {
             const int level = std::clamp(cmark_node_get_heading_level(node), 1, 6);
             const QString tag = QStringLiteral("h") + QString::number(level);
-            return QStringLiteral("<") + tag + QStringLiteral(">") +
-                   renderInlineChildren(node, hasMath, options) + QStringLiteral("</") + tag +
-                   QStringLiteral(">");
+            QString inner = renderInlineChildren(node, hasMath, options);
+            if (!htmlHasVisibleContent(inner)) inner = emptyPlaceholder();
+            return QStringLiteral("<") + tag + QStringLiteral(">") + inner + QStringLiteral("</") +
+                   tag + QStringLiteral(">");
         }
-        case CMARK_NODE_BLOCK_QUOTE:
-            return QStringLiteral("<blockquote>") + renderBlocks(node, hasMath, options, false) +
-                   QStringLiteral("</blockquote>");
+        case CMARK_NODE_BLOCK_QUOTE: {
+            QString inner = renderBlocks(node, hasMath, options, false);
+            if (!htmlHasVisibleContent(inner)) inner = emptyPlaceholder();
+            return QStringLiteral("<blockquote>") + inner + QStringLiteral("</blockquote>");
+        }
         case CMARK_NODE_LIST: {
             const cmark_list_type listType = cmark_node_get_list_type(node);
             const bool ordered = listType == CMARK_ORDERED_LIST;
@@ -463,28 +489,36 @@ QString renderBlockNode(cmark_node *node, bool *hasMath, const RenderOptions &op
                            ? QStringLiteral("<span class=\"sd-task sd-task-checked\">☑</span> ")
                            : QStringLiteral("<span class=\"sd-task sd-task-unchecked\">☐</span> ");
             }
+            QString content;
             for (cmark_node *child = cmark_node_first_child(node); child != nullptr;
                  child = cmark_node_next(child)) {
                 if (cmark_node_get_type(child) != CMARK_NODE_PARAGRAPH) {
-                    out += renderBlockNode(child, hasMath, options, tight, listDepth);
+                    content += renderBlockNode(child, hasMath, options, tight, listDepth);
                     continue;
                 }
-                const QString inner = renderInlineChildren(child, hasMath, options);
+                QString inner = renderInlineChildren(child, hasMath, options);
+                if (!tasklist && !htmlHasVisibleContent(inner)) inner = emptyPlaceholder();
                 if (tight) {
-                    out += QStringLiteral("<span class=\"sd-li-text\">") + inner +
-                           QStringLiteral("</span>");
+                    content += QStringLiteral("<span class=\"sd-li-text\">") + inner +
+                               QStringLiteral("</span>");
                 } else {
-                    out += QStringLiteral("<p><span class=\"sd-li-text\">") + inner +
-                           QStringLiteral("</span></p>");
+                    content += QStringLiteral("<p><span class=\"sd-li-text\">") + inner +
+                               QStringLiteral("</span></p>");
                 }
             }
+            if (!tasklist && content.isEmpty()) {
+                content = QStringLiteral("<span class=\"sd-li-text\">") + emptyPlaceholder() +
+                          QStringLiteral("</span>");
+            }
+            out += content;
             out += QStringLiteral("</li>");
             return out;
         }
         case CMARK_NODE_CODE_BLOCK: {
             const QString literal = fromUtf8(cmark_node_get_literal(node));
-            return QStringLiteral("<pre>") + internal::escapeText(QStringView(literal)) +
-                   QStringLiteral("</pre>");
+            QString escaped = internal::escapeText(QStringView(literal));
+            if (!htmlHasVisibleContent(escaped)) escaped = emptyPlaceholder();
+            return QStringLiteral("<pre>") + escaped + QStringLiteral("</pre>");
         }
         case CMARK_NODE_HTML_BLOCK: {
             QString literal = fromUtf8(cmark_node_get_literal(node));
@@ -493,6 +527,7 @@ QString renderBlockNode(cmark_node *node, bool *hasMath, const RenderOptions &op
             // 插入的 <br/> 必须是标记而非字面文本。
             if (literal.endsWith(QLatin1Char('\n'))) literal.chop(1);
             QString escaped = internal::escapeText(QStringView(literal));
+            if (!htmlHasVisibleContent(escaped)) escaped = emptyPlaceholder();
             escaped.replace(QLatin1Char('\n'), QStringLiteral("<br/>"));
             return QStringLiteral("<p>") + escaped + QStringLiteral("</p>");
         }
@@ -901,14 +936,20 @@ cmark_node *parseCmark(const QString &text) {
 }
 
 bool plainInlineChildren(cmark_node *parent) {
+    if (parent == nullptr) return false;
+    bool hasText = false;
     for (cmark_node *child = cmark_node_first_child(parent); child != nullptr;
          child = cmark_node_next(child)) {
         const cmark_node_type type = cmark_node_get_type(child);
-        if (type == CMARK_NODE_TEXT || type == CMARK_NODE_SOFTBREAK || type == CMARK_NODE_LINEBREAK)
+        if (type == CMARK_NODE_TEXT) {
+            const char *literal = cmark_node_get_literal(child);
+            if (literal != nullptr && literal[0] != '\0') hasText = true;
             continue;
+        }
+        if (type == CMARK_NODE_SOFTBREAK || type == CMARK_NODE_LINEBREAK) continue;
         return false;
     }
-    return true;
+    return hasText;
 }
 
 bool plainBlockCandidate(cmark_node *node, int *headingLevel) {

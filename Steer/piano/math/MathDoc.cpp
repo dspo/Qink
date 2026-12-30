@@ -25,8 +25,37 @@
 #include "boundary/qt_ownership.h"
 
 namespace {
-constexpr qreal kPlaceholderBoxShrink = 0;  // 占位矩形不留内缩
+constexpr qreal kPlaceholderBoxShrink = 0;                // 占位矩形不留内缩
+constexpr char16_t kStreamDownEmptyPlaceholder = 0x200B;  // StreamDown 空块/空列表项占位
+
+QString filterEmptyPlaceholder(const QString &text) {
+    if (!text.contains(QChar(kStreamDownEmptyPlaceholder))) return text;
+    QString out;
+    out.reserve(text.size());
+    for (const QChar ch : text) {
+        if (ch.unicode() != kStreamDownEmptyPlaceholder) out += ch;
+    }
+    return out;
 }
+
+// setHtml 后删除「整块只有占位符」的块文本，保留空块与列表格式（QTextDocument
+// 由 QTextCursor 删空后不会丢块），避免占位符进入 toPlainText/选区/剪贴板。
+void stripEmptyPlaceholderBlocks(QTextDocument *doc) {
+    if (!doc) return;
+    QVector<int> starts;
+    for (QTextBlock block = doc->begin(); block.isValid(); block = block.next()) {
+        const QString text = block.text();
+        if (text.size() == 1 && text.at(0).unicode() == kStreamDownEmptyPlaceholder)
+            starts.append(block.position());
+    }
+    for (int i = static_cast<int>(starts.size()) - 1; i >= 0; --i) {
+        QTextCursor cursor(doc);
+        cursor.setPosition(starts.at(i));
+        cursor.setPosition(starts.at(i) + 1, QTextCursor::KeepAnchor);
+        cursor.removeSelectedText();
+    }
+}
+}  // namespace
 
 // ---- MathObjectHandler：只画 PNG，布局全权由 Qt 决定 ----
 
@@ -229,6 +258,7 @@ int MathDoc::setHtmlDoc(QTextDocument *doc, const QString &html, bool dark) {
     // 默认样式表须在 setHtml 之前生效（表格等结构类的表现由它给；见 styleSheet 属性）
     if (!m_styleSheet.isEmpty()) doc->setDefaultStyleSheet(m_styleSheet);
     doc->setHtml(processed);
+    stripEmptyPlaceholderBlocks(doc);
     return placeTokens(doc, spans);
 }
 
@@ -356,7 +386,7 @@ QString MathDoc::selectionMarkdownDoc(QTextDocument *doc, int start, int end) co
                     out += display ? QStringLiteral("$$") + tex + QStringLiteral("$$")
                                    : QStringLiteral("$") + tex + QStringLiteral("$");
             } else {
-                out += fragment.text().mid(s - fs, e - s);
+                out += filterEmptyPlaceholder(fragment.text().mid(s - fs, e - s));
             }
         }
         const QTextBlock next = block.next();

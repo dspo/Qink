@@ -74,6 +74,7 @@ private slots:
     void plainJoinAcrossBlocks();
     void markdownFaceForFormattedBlocks();
     void noSelectionLeavesClipboardAlone();
+    void zeroWidthPlaceholderFiltered();
 
 private:
     // 三块装配（纵向排布，阅读顺序 top 升序）：e1 纯段落（无 markdown 源）/
@@ -160,6 +161,42 @@ void SelectionCopyTest::noSelectionLeavesClipboardAlone() {
     const QVariantMap out = fx->controller.copyCurrent();
     QVERIFY(out.isEmpty());
     QCOMPARE(QGuiApplication::clipboard()->text(), QStringLiteral("sentinel"));
+}
+
+void SelectionCopyTest::zeroWidthPlaceholderFiltered() {
+    SelectionController controller;
+    QQuickItem content;
+    FakeList list{&content};
+    FakeEdit edit(QStringLiteral("\u200Bhello\u200B"));
+    edit.setParent(&content);
+    edit.setSize(QSizeF(200, 20));
+    controller.setListView(&list);
+    controller.setCoordinateRoot(&content);
+    controller.registerBlock(blockMeta("r", "b", &edit));
+    controller.refreshBlocks();
+    QVERIFY(controller.beginAtMeta("r", "b", 0));
+    QVERIFY(controller.updateAtMeta("r", "b", edit.length()));
+    controller.finishDrag();
+    const QVariantMap out = controller.copyCurrent();
+    QCOMPARE(out.value(QStringLiteral("text")).toString(), QStringLiteral("hello"));
+    QCOMPARE(QGuiApplication::clipboard()->text(), QStringLiteral("hello"));
+
+    // 只有占位符的选区不提交（cleanText 后为空）
+    SelectionController onlyController;
+    QQuickItem onlyContent;
+    FakeList onlyList{&onlyContent};
+    FakeEdit onlyEdit(QStringLiteral("\u200B"));
+    onlyEdit.setParent(&onlyContent);
+    onlyEdit.setSize(QSizeF(200, 20));
+    onlyController.setListView(&onlyList);
+    onlyController.setCoordinateRoot(&onlyContent);
+    onlyController.registerBlock(blockMeta("r", "b", &onlyEdit));
+    onlyController.refreshBlocks();
+    QSignalSpy committedSpy(&onlyController, &SelectionController::selectionCommitted);
+    QVERIFY(onlyController.beginAtMeta("r", "b", 0));
+    QVERIFY(onlyController.updateAtMeta("r", "b", onlyEdit.length()));
+    onlyController.finishDrag();
+    QCOMPARE(committedSpy.count(), 0);
 }
 
 QTEST_MAIN(SelectionCopyTest)

@@ -115,7 +115,9 @@ QString SelectionController::cleanText(const QString &text) {
         const char16_t code = ch.unicode();
         const bool privateUse = code >= 0xFDD0 && code <= 0xFDEF;
         const bool invalid = code == 0xFFFC || code == 0xFFFE || code == 0xFFFF;
-        if (!privateUse && !invalid) out.append(ch);
+        // StreamDown 空块/空列表项的零宽占位符不属于用户文本（宿主若未剥离也不外泄）
+        const bool emptyPlaceholder = code == 0x200B;
+        if (!privateUse && !invalid && !emptyPlaceholder) out.append(ch);
     }
     return out;
 }

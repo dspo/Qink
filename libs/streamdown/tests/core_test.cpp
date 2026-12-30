@@ -4,7 +4,9 @@
 #include <QGuiApplication>
 #include <QString>
 #include <QStringList>
+#include <QTextBlock>
 #include <QTextDocument>
+#include <QTextList>
 #include <QTextStream>
 #include <QThread>
 #include <algorithm>
@@ -160,6 +162,66 @@ void testRendererBasics() {
     const auto fenced =
         renderMarkdownToRichText(QStringLiteral("```python\nprint(1)\n```"), options);
     check(contains(fenced.html, QStringLiteral("<pre>print(1)")), "fenced code html");
+}
+
+void testEmptyListItemsSurviveQt() {
+    RenderOptions options;
+    options.breaks = true;
+
+    const auto checkListItems = [](QTextDocument &doc, int expected, const char *name) {
+        check(doc.blockCount() == expected, name);
+        int index = 0;
+        for (QTextBlock block = doc.begin(); block.isValid(); block = block.next(), ++index) {
+            QTextList *list = block.textList();
+            check(list != nullptr && list->itemNumber(block) == index, name);
+            if (list != nullptr) check(list->count() == expected, name);
+        }
+    };
+
+    // 报告场景：首条列表项以未闭合的 fenced code 开头。空代码块必须保住列表项：
+    // QTextDocument 会丢弃没有任何文本的 <li>，否则后续条目会被重新编号。
+    const auto emptyFence = renderMarkdownToRichText(
+        QStringLiteral(
+            "1. ```代码块内文本字体大小统一改为 12。注意是代码块，不是行内代码也不是其他的。\n"
+            "2. 代码块 1px 边框、8px 圆角、无底纹、增加行号gutter、最多显示 10 lines "
+            "查看更多行要上下滚动但不要滚动条、并把 implicitHeight 里多出的 +16 底部空白去掉\n"
+            "3. 我希望使用 github 代码主题，但不知道现有技术依赖是否可行"),
+        options);
+    QTextDocument fenceDoc;
+    fenceDoc.setHtml(emptyFence.html);
+    checkListItems(fenceDoc, 3, "empty fence ordered list items survive QTextDocument");
+    check(fenceDoc.toPlainText().contains(QStringLiteral("代码块 1px 边框")) &&
+              fenceDoc.toPlainText().contains(QStringLiteral("我希望使用 github 代码主题")),
+          "empty fence list sibling text preserved");
+    check(fenceDoc.toPlainText().contains(QStringLiteral("\u200B")),
+          "renderer placeholder present before host stripping");
+
+    const auto blankItem = renderMarkdownToRichText(QStringLiteral("1. \n2. b\n3. c"), options);
+    QTextDocument blankDoc;
+    blankDoc.setHtml(blankItem.html);
+    checkListItems(blankDoc, 3, "blank ordered list item survives QTextDocument");
+
+    const auto emptyQuote = renderMarkdownToRichText(QStringLiteral("1. >\n2. b\n3. c"), options);
+    QTextDocument quoteDoc;
+    quoteDoc.setHtml(emptyQuote.html);
+    checkListItems(quoteDoc, 3, "empty quote list item survives QTextDocument");
+
+    // 只有空内联标记（空链接）的项同样没有可见文本，必须补占位而不是看 HTML 字符串非空。
+    const auto emptyLink =
+        renderMarkdownToRichText(QStringLiteral("- [](https://example.com)\n- b\n- c"), options);
+    QTextDocument linkDoc;
+    linkDoc.setHtml(emptyLink.html);
+    checkListItems(linkDoc, 3, "empty link list item survives QTextDocument");
+
+    // 空标题不能走 plainTextOnly 空串快路径，否则默认 StreamBlockText 纯文本分支不可见。
+    IncrementalParser headingParser;
+    check(headingParser.reset(QStringLiteral("#")).has_value(), "empty heading reset");
+    if (!headingParser.blocks().empty()) {
+        const Block &heading = headingParser.blocks().front();
+        check(!heading.plainTextOnly, "empty heading stays on HTML path");
+        check(heading.html.contains(QStringLiteral("\u200B")),
+              "empty heading carries renderer placeholder");
+    }
 }
 
 void testRawHtmlEscaping() {
@@ -971,6 +1033,7 @@ void testReviewRegressions() {
 int main(int argc, char **argv) {
     QGuiApplication app(argc, argv);
     testRendererBasics();
+    testEmptyListItemsSurviveQt();
     testRawHtmlEscaping();
     testRawHtmlBridgeRegressions();
     testLongTableEmitsStructuralClasses();

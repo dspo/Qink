@@ -117,6 +117,32 @@ int main(int argc, char **argv) {
         "占位宽度>0");
     check(fmt.verticalAlignment() == QTextCharFormat::AlignBaseline, "竖排对齐 AlignBaseline");
 
+    // ---- StreamDown 空块占位符：setHtml 后剥离，保留空块/列表编号 ----
+    {
+        MathDoc placeholderDoc;
+        QTextDocument placeholderTd;
+        const QString placeholderHtml = QStringLiteral(
+            "<ol class=\"sd-l1\"><li class=\"sd-oli\"><pre>\u200B</pre></li>"
+            "<li class=\"sd-oli\"><span class=\"sd-li-text\">B</span></li></ol>"
+            "<h1>\u200B</h1><p>\u200B</p>");
+        placeholderDoc.setHtmlDoc(&placeholderTd, placeholderHtml, false);
+        check(!placeholderTd.toPlainText().contains(QChar(0x200B)),
+              "StreamDown 占位符已从 QTextDocument 文本剥离");
+        check(placeholderTd.blockCount() == 4, "占位符剥离保留空块与列表项");
+        int listItems = 0;
+        for (QTextBlock block = placeholderTd.begin(); block.isValid(); block = block.next()) {
+            if (block.textList() != nullptr) ++listItems;
+        }
+        check(listItems == 2, "列表项编号块保留");
+
+        QTextDocument rawPlaceholder;
+        QTextCursor rawCursor(&rawPlaceholder);
+        rawCursor.insertText(QStringLiteral("a\u200Bb"));
+        check(placeholderDoc.selectionMarkdownDoc(
+                  &rawPlaceholder, 0, rawPlaceholder.characterCount() - 1) == QStringLiteral("ab"),
+              "selectionMarkdownDoc 过滤 U+200B");
+    }
+
     // ---- 选区重建 $tex$ / $$tex$$ ----
     const int total = td.characterCount() - 1;
     const QString rebuilt = doc->selectionMarkdownDoc(&td, 0, total);
