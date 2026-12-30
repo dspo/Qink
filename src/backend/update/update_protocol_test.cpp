@@ -15,6 +15,7 @@ using steer::update::currentPlatform;
 using steer::update::defaultReleaseEndpoint;
 using steer::update::defaultUpdatePublicKeyBase64;
 using steer::update::expectedPackageKind;
+using steer::update::formatUpdateNotes;
 using steer::update::isNewerVersion;
 using steer::update::isStrictReleaseTag;
 using steer::update::isValidAssetName;
@@ -123,6 +124,24 @@ int main(int argc, char **argv) {
           QStringLiteral("安装版本带工作区后缀时高版本仍提示"));
     check(!isNewerVersion(QStringLiteral("v0.1.9-dirty"), QStringLiteral("v0.1.8")),
           QStringLiteral("脏候选 tag 不被接受"));
+
+    // ---- formatUpdateNotes ----
+    check(formatUpdateNotes(QString()) == QString(), QStringLiteral("空 notes 仍为空"));
+    check(formatUpdateNotes(QStringLiteral("v0.1.9 release")) == QStringLiteral("v0.1.9 release"),
+          QStringLiteral("纯文本 notes 原样保留"));
+    check(formatUpdateNotes(QStringLiteral("## What's Changed\n* item one by @a\n"
+                                           "**Full Changelog**: https://example.com/compare")) ==
+              QStringLiteral("What's Changed\n• item one by @a\n"
+                             "Full Changelog: https://example.com/compare"),
+          QStringLiteral("Markdown 轻标记收敛为纯文本"));
+    check(formatUpdateNotes(QStringLiteral("v0.2.0\n\nChanges since v0.1.15:\n\n"
+                                           "- (Piano) one\n- two `code` **bold**\n"),
+                            QStringLiteral("v0.2.0")) ==
+              QStringLiteral("• (Piano) one\n• two code bold"),
+          QStringLiteral("去掉 tag / Changes since 抬头并收敛列表"));
+    check(formatUpdateNotes(QStringLiteral("\n\n- a\r\n\r\n\r\n- b  \n\n")) ==
+              QStringLiteral("• a\n\n• b"),
+          QStringLiteral("CRLF 归一、空行折叠与尾空白收敛"));
 
     // ---- manifest ----
     auto parsed = parseUpdateManifest(bytesOf(validManifest()), &err);

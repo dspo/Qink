@@ -57,6 +57,11 @@ struct ReleaseEndpoint {
 [[nodiscard]] bool isValidPlatformKind(const QString &platform, const QString &kind);
 [[nodiscard]] bool isNewerVersion(const QString &candidateTag, const QString &installedVersion);
 
+// 更新说明展示归一化：把清单 notes（可能是 Markdown）收敛为更新卡片可直接显示的
+// 纯文本——剥强调/行内代码标记、标题前缀、列表符号转 •，并去掉与卡片标题重复的
+// 首行版本号与 “Changes since …” 抬头；幂等、确定性。
+[[nodiscard]] QString formatUpdateNotes(const QString &raw, const QString &tag = QString());
+
 [[nodiscard]] std::optional<UpdateManifest> parseUpdateManifest(const QByteArray &json,
                                                                 QString *error = nullptr);
 [[nodiscard]] std::optional<UpdatePackage> selectUpdatePackage(const UpdateManifest &manifest,

@@ -317,7 +317,7 @@ void UpdateController::onCheckFinished(QNetworkReply *reply) {
     m_package = selectedPackage;
     m_hasPackage = true;
     m_targetVersion = manifest.tag;
-    m_notes = manifest.notes;
+    m_notes = formatUpdateNotes(manifest.notes, manifest.tag);
     m_packagePath.clear();
     m_errorMessage.clear();
     m_progress = 0.0;
@@ -766,7 +766,7 @@ void UpdateController::loadPendingPackage() {
     m_package = restoredPackage;
     m_hasPackage = true;
     m_targetVersion = restoredManifest.tag;
-    m_notes = restoredManifest.notes;
+    m_notes = formatUpdateNotes(restoredManifest.notes, restoredManifest.tag);
     m_packagePath = packagePath;
     m_receivedBytes = restoredPackage.size;
     m_totalBytes = restoredPackage.size;

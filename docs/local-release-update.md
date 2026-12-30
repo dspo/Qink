@@ -69,9 +69,11 @@ workflow（`release.yml`）两段：
    buildtrees 并打印剩余空间（v0.1.14 曾在 `hdiutil` 建镜像中途 exit 1 且输出为空；
    错误行被 `-quiet` 吞掉，写满盘是按同签名的本地复现判定的——现已去掉 `-quiet`，再
    发生会直接贴出原因）；失败时 `build-bundle/logs/` 作为工件上传。
-2. **publish**：GitHub 自动生成发布说明（自上一个严格 `vX.Y.Z` 起）→ `script/local-release
-   publish` 以 secret `STEER_UPDATE_SIGNING_KEY` 签名写 `steer-update.json`（`notes` =
-   发布说明，与 Release 页面同文）→ `gh release create --draft --verify-tag`（同 tag 已有
+2. **publish**：解析发布说明——优先取 annotated tag 的注释（`git tag -a -F
+   <annotation>`，即发布时写入的策划版更新说明）；tag 无注释（轻量 tag / 空注释）时
+   回落 GitHub 自动生成（自上一个严格 `vX.Y.Z` 起）→ `script/local-release publish`
+   以 secret `STEER_UPDATE_SIGNING_KEY` 签名写 `steer-update.json`（`notes` = 发布说明，
+   与 Release 页面同文）→ `gh release create --draft --verify-tag`（同 tag 已有
    draft 则复用；已发布则拒绝重写）→ 上传 dmg + 清单（`--clobber`）→ `--draft=false
    --latest` → `script/local-release verify` 回读 `releases/latest/download/steer-update.json`：
    公钥验签 + `--expect-tag` 精确核对 latest 已切到本 tag + 资产字节数核对（带重试吸收
@@ -237,7 +239,9 @@ disabled / idle / checking / up-to-date / available / downloading / ready / inst
 ```
 
 - 启动后延迟一次自动检查；About 窗口“检查更新”可手动检查（手动检查会重新显示已跳过版本）。
-- `available`：展示 `notes` 与“下载更新/跳过此版本/稍后”；跳过版本持久化到
+- `available`：展示归一化后的 `notes`（`formatUpdateNotes`：剔 Markdown 轻标记、
+  列表符号收敛为 •、去掉版本号/「Changes since」抬头，限行省略）与
+  “下载更新/跳过此版本/稍后”；跳过版本持久化到
   `<stateRoot>/updates/state.json`，同版本后续自动检查不再提示。
 - `downloading`：流式写 `QSaveFile` 到 `<stateRoot>/updates/<tag>/<file>`，限制大小不超过
   清单声明、同步 SHA-256 与进度，可取消并清理暂存文件。

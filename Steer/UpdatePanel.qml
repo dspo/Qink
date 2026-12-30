@@ -63,7 +63,7 @@ Rectangle {
         Text {
             width: parent.width
             visible: UpdateController.phase === "available"
-            text: qsTr("当前版本 %1，准备下载 %2。")
+            text: qsTr("当前版本 %1，可更新至 %2。")
                 .arg(UpdateController.currentVersion)
                 .arg(UpdateController.targetVersion)
             font.pixelSize: Theme.uiSm
@@ -75,10 +75,23 @@ Rectangle {
             width: parent.width
             visible: UpdateController.notes !== "" &&
                 (UpdateController.phase === "available" || UpdateController.phase === "ready")
+            text: qsTr("更新说明")
+            font.pixelSize: Theme.uiSm
+            font.weight: Theme.weightSemibold
+            color: Theme.foreground
+            wrapMode: Text.WordWrap
+        }
+
+        Text {
+            width: parent.width
+            visible: UpdateController.notes !== "" &&
+                (UpdateController.phase === "available" || UpdateController.phase === "ready")
             text: UpdateController.notes
             font.pixelSize: Theme.uiSm
             color: Theme.mutedForeground
             wrapMode: Text.WordWrap
+            maximumLineCount: 12
+            elide: Text.ElideRight
         }
 
         Rectangle {

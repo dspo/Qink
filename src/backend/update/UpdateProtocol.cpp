@@ -150,6 +150,63 @@ bool isNewerVersion(const QString &candidateTag, const QString &installedVersion
     return QVersionNumber::compare(candidate, current) > 0;
 }
 
+QString formatUpdateNotes(const QString &raw, const QString &tag) {
+    QString text = raw;
+    text.replace(QLatin1String("\r\n"), QLatin1String("\n"));
+    text.replace(QLatin1Char('\r'), QLatin1Char('\n'));
+
+    static const QRegularExpression heading(QStringLiteral("^\\s{0,3}#{1,6}\\s+"));
+    static const QRegularExpression bullet(QStringLiteral("^(\\s*)[-*+]\\s+"));
+    static const QRegularExpression changesSince(QStringLiteral("^Changes since\\s+\\S+:$"),
+                                                 QRegularExpression::CaseInsensitiveOption);
+
+    const QStringList rawLines = text.split(QLatin1Char('\n'));
+    QStringList lines;
+    lines.reserve(rawLines.size());
+    for (QString line : rawLines) {
+        line.remove(heading);
+        line.replace(bullet, QStringLiteral("\\1• "));
+        line.remove(QLatin1String("**"));
+        line.remove(QLatin1Char('`'));
+        while (!line.isEmpty() &&
+               (line.endsWith(QLatin1Char(' ')) || line.endsWith(QLatin1Char('\t'))))
+            line.chop(1);
+        lines.append(line);
+    }
+
+    // 卡片标题已带版本号：去掉首行版本号及紧随其后的 “Changes since …:” 抬头行。
+    qsizetype first = 0;
+    const auto skipBlank = [&lines, &first]() {
+        while (first < lines.size() && lines.at(first).isEmpty()) ++first;
+    };
+    skipBlank();
+    if (first < lines.size() && !tag.isEmpty() && lines.at(first).trimmed() == tag) {
+        ++first;
+        skipBlank();
+    }
+    if (first < lines.size() && changesSince.match(lines.at(first).trimmed()).hasMatch()) {
+        ++first;
+        skipBlank();
+    }
+
+    // 压掉多余空行（连续空行只留一行），并去掉首尾空白行。
+    QStringList out;
+    bool pendingBlank = false;
+    for (qsizetype i = first; i < lines.size(); ++i) {
+        const QString &line = lines.at(i);
+        if (line.isEmpty()) {
+            if (!out.isEmpty()) pendingBlank = true;
+            continue;
+        }
+        if (pendingBlank) {
+            out.append(QString());
+            pendingBlank = false;
+        }
+        out.append(line);
+    }
+    return out.join(QLatin1Char('\n'));
+}
+
 std::optional<UpdateManifest> parseUpdateManifest(const QByteArray &json, QString *error) {
     QJsonParseError parseError{};
     const QJsonDocument doc = QJsonDocument::fromJson(json, &parseError);

@@ -281,24 +281,36 @@ jobs:
           printf '%s\n' "$STEER_UPDATE_SIGNING_KEY_PEM" > "$RUNNER_TEMP/signing-key.pem"
 
       - name: Generate release notes
-        # 发布说明双写同文：GitHub 自动生成（自上一个严格 vX.Y.Z tag 起）→ 作为
-        # Release 页面正文（下一步 --notes-file），同时喂给清单 notes 字段——
-        # 应用内「发现新版本」对话框读的是清单 notes，不是 Release 页面。
-        # 首个 release（无更早严格 tag）时 generate-notes 不传 previous_tag_name，
-        # 由 GitHub 自行决定起点。
+        # 发布说明双写同文：优先取 annotated tag 的注释（打 tag 时写入的人工审阅版
+        # 更新说明，`git tag -a -F <annotation>`）——它是发布者给的策划文本，也是
+        # 更新卡片实际显示的内容；tag 无注释（轻量 tag / 空注释）时回落到 GitHub
+        # 自动生成（自上一个严格 vX.Y.Z tag 起）。结果作为 Release 页面正文（下一步
+        # --notes-file），同时喂给清单 notes 字段——应用内「发现新版本」对话框读的
+        # 是清单 notes，不是 Release 页面。
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          # 前驱 tag 必须是严格三段（协议同一正则）：git 的 glob 与 on.tags 同源无锚定，
-          # 'v*.*.*' 会命中 v0.2.0-rc1 / v0.1.9-dirty 之类，必须再过一道正则。
-          start_tag="$(git tag --list 'v*' --merged "$TAG^" --sort=-v:refname \
-            | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)"
-          api_args=(-X POST "repos/${GITHUB_REPOSITORY}/releases/generate-notes" -f tag_name="$TAG")
-          [ -n "$start_tag" ] && api_args+=(-f previous_tag_name="$start_tag")
-          gh api "${api_args[@]}" --jq '.body' > "$RUNNER_TEMP/release-notes.md"
+          : > "$RUNNER_TEMP/release-notes.md"
+          if [ "$(git cat-file -t "refs/tags/$TAG")" = "tag" ]; then
+            git for-each-ref --format='%(contents)' "refs/tags/$TAG" \
+              > "$RUNNER_TEMP/release-notes.md"
+            # 只有空白的注释按无注释处理
+            grep -q '[^[:space:]]' "$RUNNER_TEMP/release-notes.md" || : > "$RUNNER_TEMP/release-notes.md"
+          fi
+          if [ ! -s "$RUNNER_TEMP/release-notes.md" ]; then
+            # 前驱 tag 必须是严格三段（协议同一正则）：git 的 glob 与 on.tags 同源无锚定，
+            # 'v*.*.*' 会命中 v0.2.0-rc1 / v0.1.9-dirty 之类，必须再过一道正则。
+            start_tag="$(git tag --list 'v*' --merged "$TAG^" --sort=-v:refname \
+              | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)"
+            api_args=(-X POST "repos/${GITHUB_REPOSITORY}/releases/generate-notes" -f tag_name="$TAG")
+            [ -n "$start_tag" ] && api_args+=(-f previous_tag_name="$start_tag")
+            gh api "${api_args[@]}" --jq '.body' > "$RUNNER_TEMP/release-notes.md"
+            echo "--- release notes ($TAG, generated since ${start_tag:-<first release>}) ---"
+          else
+            echo "--- release notes ($TAG, from annotated tag) ---"
+          fi
           test -s "$RUNNER_TEMP/release-notes.md"
-          echo "--- release notes ($TAG, since ${start_tag:-<first release>}) ---"
           cat "$RUNNER_TEMP/release-notes.md"
 
       - name: Publish to release root (sha256 + Ed25519 manifest)
