@@ -252,6 +252,7 @@ git 仓库内用 `git ls-files -co --exclude-standard`（tracked + untracked-not
 | 变量 | 语义 |
 | --- | --- |
 | `STEER_PIANO_HARNESS` | piano sidecar 程序路径覆盖键（manifest runtime.envOverride；绝对路径原样用）。未设时按 `<源码根>/piano-harness/dist/piano-harness` 候选（SidecarRuntime devPath，本机源码树不存在即无害）。测试夹具另有 `STEER_PIANO_FIXTURE`（piano_link_test 专用，不进生产 manifest） |
+| `STEER_PIANO_STATE_DIR` | piano 状态根覆盖（会话库 sessions.sqlite + daemon lock/socket 所在目录）。开发多实例 / 隔离验收用：指向临时目录即可与已安装版的 `~/.steer/piano` 隔离；未设时取 `<STEER_STATE_DIR>/piano`（宿主注入）或 `~/.local/share/steer/piano` |
 | `STEER_STATE_ROOT` | 宿主状态根（不设回落 `~/.steer`）。宿主经 `STEER_STATE_DIR` 注入给 sidecar |
 | `STEER_PI_NO_LOGIN_ENV` | 设 1 全局关登录 shell 环境叠加（测试快路径） |
 | `STEER_ECONOMIZER_MICROSKILLS` | TokenEconomizer micro-skills 模式：`off`（缺省）/ `envfacts` / `distiller` / `envfacts+distiller` |

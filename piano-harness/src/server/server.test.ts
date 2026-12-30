@@ -562,6 +562,28 @@ describe("协议服务", () => {
     }
   });
 
+  testWithTimeout("login.providers：登录入口清单（含未在模型目录里的内置 provider）", async () => {
+    const r = await rig();
+    try {
+      const providers = (await call(r.server, "login.providers")).providers as Array<{
+        id: string;
+        name: string;
+        auth: string[];
+        credential?: { type: string };
+      }>;
+      const faux = providers.find((provider) => provider.id === "faux")!;
+      expect(faux.auth).toContain("api_key");
+      // 未登录的内置 provider 也必须有登录入口（不在 models.list 的目录 providers 里）
+      const opencodeGo = providers.find((provider) => provider.id === "opencode-go")!;
+      expect(opencodeGo.auth).toContain("api_key");
+      expect(opencodeGo.credential).toBeUndefined();
+      const ids = providers.map((provider) => provider.id);
+      expect(new Set(ids).size).toBe(ids.length);
+    } finally {
+      await r.close();
+    }
+  });
+
   testWithTimeout("models.list report：agentDir 路径与实况（注入模式标 injected，与 piano.catalogReport 一致）", async () => {
     const r = await rig();
     try {

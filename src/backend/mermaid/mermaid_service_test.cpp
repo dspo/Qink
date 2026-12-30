@@ -64,6 +64,16 @@ const char *kGantt =
     "  section 开发\n"
     "  实现 :a2, after a1, 10d\n";
 
+// 非 ASCII 标签回归：带引号的 CJK 节点标签 + 中文边标签（`-- 是 -->`）。
+// 这类输入曾在解析器侧被截断为 `A[`（首个非 ASCII 字符处断开，报
+// `Expecting 'SQE', ... got '1'`）；源文本经 JS_NewStringUTF16 入引擎、
+// mermaid 12.3 预处理为纯字符串操作，任何一层按 Latin-1 处理都会复现该截断。
+const char *kCjkFlowchart =
+    "flowchart LR\n"
+    "  A[\"用户提问\"] --> B{\"需要工具?\"}\n"
+    "  B -- 是 --> C[\"并行调用工具\"]\n"
+    "  C --> D[\"生成答案\"]\n";
+
 struct RenderOutcome {
     QUrl svgPath;
     int width = 0;
@@ -173,6 +183,22 @@ int main(int argc, char **argv) {
     check(flowSvg.contains("<text"), "flow 服务 SVG 有 text");
     std::printf("PERF flow render=%.1fms flatten=%.2fms %dx%d\n", flow.renderMs, flow.flattenMs,
                 flow.width, flow.height);
+
+    // ---- 非 ASCII 标签回归（带引号 CJK 标签 + 中文边标签）----
+    const RenderOutcome cjk = runRender(service, QString::fromUtf8(kCjkFlowchart), true);
+    check(cjk.error.isEmpty(), "CJK flowchart 渲染无错误: " + cjk.error);
+    check(cjk.width > 0 && cjk.height > 0, "CJK flowchart 尺寸有效");
+    QFile cjkFile(cjk.svgPath.toLocalFile());
+    QString cjkSvg;
+    if (cjkFile.open(QIODevice::ReadOnly)) cjkSvg = QString::fromUtf8(cjkFile.readAll());
+    // 每个中文标签都必须完整出现在拍平后的 SVG 文本里（截断会让标签丢失或拆成乱码）
+    check(cjkSvg.contains(QStringLiteral("用户提问")), "CJK SVG 含节点标签「用户提问」");
+    check(cjkSvg.contains(QStringLiteral("需要工具?")), "CJK SVG 含判定标签「需要工具?」");
+    check(cjkSvg.contains(QStringLiteral("并行调用工具")), "CJK SVG 含节点标签「并行调用工具」");
+    check(cjkSvg.contains(QStringLiteral("生成答案")), "CJK SVG 含节点标签「生成答案」");
+    check(cjkSvg.contains(QStringLiteral(">是<")), "CJK SVG 含边标签「是」");
+    std::printf("PERF CJK flowchart render=%.1fms flatten=%.2fms bytes=%lld %dx%d\n", cjk.renderMs,
+                cjk.flattenMs, static_cast<long long>(cjkSvg.size()), cjk.width, cjk.height);
 
     // ---- 缓存命中 ----
     const RenderOutcome seq2 = runRender(service, QString::fromUtf8(kSequence), true);

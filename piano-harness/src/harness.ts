@@ -201,6 +201,41 @@ async function openCodemodeSandbox(): Promise<{ sandbox: CodemodeSandboxBase; mo
   return { sandbox: inline, mode: "inline(回落)" };
 }
 
+/** 模型侧图片的最小边长；常见 provider 拒绝任一边 ≤ 10 的图片。 */
+export const MIN_MODEL_IMAGE_SIDE = 11;
+
+/** 从编码的 PNG/JPEG 读像素尺寸，不修改字节。SOS 后是熵编码数据，不扫描伪段头。 */
+export function encodedImageDims(raw: Uint8Array, mimeType: string): { width: number; height: number } | undefined {
+  const view = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
+  if (mimeType === "image/png" && raw.length >= 24) {
+    return { width: view.getUint32(16), height: view.getUint32(20) };
+  }
+  if (mimeType === "image/jpeg" && raw.length >= 4) {
+    let i = 2;
+    while (i + 3 < raw.length) {
+      if (raw[i] !== 0xff) { i += 1; continue; }
+      const marker = raw[i + 1];
+      if (marker === 0xda || marker === 0xd9) break;
+      if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) { i += 2; continue; }
+      if (i + 9 >= raw.length) break;
+      if ([0xc0,0xc1,0xc2,0xc3,0xc5,0xc6,0xc7,0xc9,0xca,0xcb,0xcd,0xce,0xcf].includes(marker)) {
+        return { width: view.getUint16(i + 7), height: view.getUint16(i + 5) };
+      }
+      const length = view.getUint16(i + 2);
+      if (length < 2) break;
+      i += 2 + length;
+    }
+  }
+  return undefined;
+}
+
+/** 过小的图由调用方按预处理失败处理；不能悄悄送一个后续请求必然拒绝的附件。 */
+export function dropTinyPrepared<T extends { data: string; mimeType: string }>(image: T | undefined): T | undefined {
+  if (image === undefined) return image;
+  const dims = encodedImageDims(Buffer.from(image.data, "base64"), image.mimeType);
+  return dims !== undefined && (dims.width < MIN_MODEL_IMAGE_SIDE || dims.height < MIN_MODEL_IMAGE_SIDE) ? undefined : image;
+}
+
 /**
  * pi-images 图片处理器（coding-tools read 图片、fit-images、codemode 出图共用）。
  * 不走 pi-durable 的 installed 入口（createNodePiImages）：它用
@@ -213,7 +248,12 @@ async function openCodemodeSandbox(): Promise<{ sandbox: CodemodeSandboxBase; mo
 async function openPiImages(): Promise<ImageProcessor> {
   const located = await locateWasm("piImages");
   const bytes = await readFile(located.path);
-  return createPiImages(compileImages(new Uint8Array(bytes)));
+  const base = createPiImages(compileImages(new Uint8Array(bytes)));
+  return {
+    async prepare(input, mimeType, limits) {
+      return dropTinyPrepared(await base.prepare(input, mimeType, limits));
+    },
+  };
 }
 
 /**

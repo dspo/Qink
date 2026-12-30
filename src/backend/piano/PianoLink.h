@@ -61,6 +61,10 @@ class PianoLink : public QObject {
     // 此说出真实原因，而不是只报「没有可用模型」——前代 Thinking 死在授予 seam 静默
     // 返回空上，UI 却怪用户没配置
     Q_PROPERTY(QVariantMap modelsReport READ modelsReport NOTIFY modelsReportChanged)
+    // login.providers 应答（契约 §4）：可登录 provider 清单——目录已注册者 + pi-ai
+    // 内置目录（含未登录的内置 provider，如 opencode-go）。登录卡的 Provider 列表
+    // 用它，未登录的 provider 也才有登录入口
+    Q_PROPERTY(QVariantList loginProviders READ loginProviders NOTIFY loginProvidersChanged)
     // conversations.graph 应答（四期分叉 graph：{ nodes, edges }，信封键已剥）——
     // refreshGraph 请求后刷新，无请求前为空 map。
     Q_PROPERTY(QVariantMap forkGraph READ forkGraph NOTIFY forkGraphChanged)
@@ -91,6 +95,7 @@ public:
     [[nodiscard]] PianoModelModel *models();
     [[nodiscard]] QVariantMap helloReply() const;
     [[nodiscard]] QVariantMap modelsReport() const;
+    [[nodiscard]] QVariantList loginProviders() const;
     [[nodiscard]] QVariantMap forkGraph() const;
     [[nodiscard]] QVariantMap goUsage() const;
 
@@ -114,6 +119,8 @@ public:
     // 进程级目录刷新（conversations.list / models.list 应答重建模型）。
     Q_INVOKABLE void refreshConversations();
     Q_INVOKABLE void refreshModels();
+    // 应用启动预热：不等打开 Piano sheet 就拉起 sidecar 并刷新目录/会话列表
+    Q_INVOKABLE void warmUp();
     // 分叉 graph（四期）：conversations.graph { conversationId } 应答落 forkGraph
     //（{ nodes, edges }，沿 parent 边上溯到根再收全部后代）。
     Q_INVOKABLE void refreshGraph(const QString &conversationId);
@@ -153,6 +160,7 @@ signals:
     void statusErrorChanged();
     void helloReplyChanged();
     void modelsReportChanged();
+    void loginProvidersChanged();
     void forkGraphChanged();
     void goUsageChanged();
     // 进程级 op 的 ok:false（与 PianoConversation::commandFailed 区分：
@@ -190,6 +198,7 @@ private:
     void ensureStarting();
     int sendProcessRequest(const QString &op, const QVariantMap &body,
                            std::function<void(const QVariantMap &reply)> onOk);
+    void refreshLoginProviders();
     void onControlReceived(const QVariantMap &msg);
     void onProcessEvent(const QVariantMap &msg);
     void onReady(const QVariantMap &helloReply);
@@ -219,6 +228,7 @@ private:
     QString m_statusError;
     QVariantMap m_helloReply;
     QVariantMap m_modelsReport;
+    QVariantList m_loginProviders;
     QVariantMap m_forkGraph;
     QVariantMap m_goUsage;
 };

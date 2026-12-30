@@ -112,6 +112,11 @@ export interface SidecarHostOptions {
   onCleanup?: () => void | Promise<void>;
   /** 入站单行上限（缺省 32 MiB） */
   maxFrameBytes?: number;
+  /**
+   * 是否挂进程级信号 / uncaughtException 收尾（缺省 true）。多客户端 daemon 给
+   * socket 客户端 host 传 false：信号只归主 host，不能让每条连接都挂一遍。
+   */
+  signals?: boolean;
 }
 
 export interface SidecarHost {
@@ -159,6 +164,7 @@ class SidecarHostImpl implements SidecarHost {
   private readonly onCleanup?: () => void | Promise<void>;
   private readonly exit: (code: number) => void;
   private readonly maxFrameBytes: number;
+  private readonly signals: boolean;
   private readonly stdin?: AsyncIterable<Uint8Array>;
   private readonly writer: LineWriter;
   private appControlCb?: (payload: string) => void;
@@ -174,6 +180,7 @@ class SidecarHostImpl implements SidecarHost {
     this.onCleanup = options.onCleanup;
     this.exit = options.exit ?? ((code) => process.exit(code));
     this.maxFrameBytes = options.maxFrameBytes ?? MAX_FRAME_BYTES;
+    this.signals = options.signals !== false;
     this.stdin = options.stdin;
     this.writer = new LineWriter(options.stdout ?? process.stdout, this.log);
   }
@@ -191,6 +198,7 @@ class SidecarHostImpl implements SidecarHost {
         void this.shutdown(1);
       });
 
+    if (!this.signals) return;
     for (const signal of ["SIGINT", "SIGTERM"] as const) {
       process.on(signal, () => {
         void this.shutdown(0);

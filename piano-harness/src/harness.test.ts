@@ -5,22 +5,25 @@
  */
 
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels, type Models } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 import { DEFAULT_IMAGE_LIMITS } from "@earendil-works/pi-durable/tools";
 import { afterEach, describe, expect, test } from "bun:test";
-import { defaultAgentDir, openPianoHarness } from "./harness";
+import { defaultAgentDir, dropTinyPrepared, encodedImageDims, openPianoHarness } from "./harness";
+import { pianoStateRoot } from "./main";
 
 const context = BACKGROUND_CONTEXT;
 const dirs: string[] = [];
 /** 1×1 PNG（与 smoke 的图片处理器探针同一张） */
 const PIXEL_PNG_BASE64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+const VALID_PNG_BASE64 = "iVBORw0KGgoAAAANSUhEUgAAAAsAAAALCAIAAAAmzuBxAAAADUlEQVR4nGNgGAX0BwABdgABng9ZqQAAAABJRU5ErkJggg==";
+const TEN_PIXEL_PNG_BASE64 = "iVBORw0KGgoAAAANSUhEUgAAAAoAAAALCAIAAADJDItPAAAADUlEQVR4nGNgGAVUBwABVQAB469yfgAAAABJRU5ErkJggg==";
 function pixelPng(): Uint8Array {
-  return new Uint8Array(Buffer.from(PIXEL_PNG_BASE64, "base64"));
+  return new Uint8Array(Buffer.from(VALID_PNG_BASE64, "base64"));
 }
 
 async function tempDir(prefix: string): Promise<string> {
@@ -126,8 +129,36 @@ describe("openPianoHarness", () => {
     const agentDir = await tempDir("piano-harness-agent-img-");
     const harness = await openPianoHarness({ stateRoot, agentDir, models: fauxModels(), userSkillsDir: "" });
     const prepared = await harness.images.prepare(pixelPng(), "image/png", DEFAULT_IMAGE_LIMITS);
-    expect(prepared).toBeDefined();
     expect(prepared?.mimeType).toBe("image/png");
+    expect(encodedImageDims(new Uint8Array(Buffer.from(prepared!.data, "base64")), "image/png")).toEqual({ width: 11, height: 11 });
+    expect(await harness.images.prepare(new Uint8Array(Buffer.from(TEN_PIXEL_PNG_BASE64, "base64")), "image/png", DEFAULT_IMAGE_LIMITS)).toBeUndefined();
+    expect(await harness.images.prepare(new Uint8Array(Buffer.from(PIXEL_PNG_BASE64, "base64")), "image/png", DEFAULT_IMAGE_LIMITS)).toBeUndefined();
     await harness.close(context);
+  });
+});
+
+describe("图片尺寸", () => {
+  test("PNG 与 JPEG 尺寸、SOF3/9、SOS 终止和无数据", () => {
+    const jpeg = (marker: number, after: number[] = []) => {
+      const b = new Uint8Array([0xff, 0xd8, 0xff, marker, 0, 17, 8, 0, 11, 0, 10, 0, 0, ...after].map(n => n & 255));
+      return b;
+    };
+    expect(encodedImageDims(new Uint8Array(Buffer.from(pixelPng())), "image/png")).toEqual({ width: 11, height: 11 });
+    expect(encodedImageDims(new Uint8Array(Buffer.from(TEN_PIXEL_PNG_BASE64, "base64")), "image/png")).toEqual({ width: 10, height: 11 });
+    expect(encodedImageDims(jpeg(0xc0), "image/jpeg")).toEqual({ width: 10, height: 11 });
+    expect(encodedImageDims(jpeg(0xc3), "image/jpeg")).toEqual({ width: 10, height: 11 });
+    expect(encodedImageDims(jpeg(0xc9), "image/jpeg")).toEqual({ width: 10, height: 11 });
+    expect(encodedImageDims(jpeg(0xda, [0xff,0xc0,0,17,8,0,99,0,99,0,0,0,0]), "image/jpeg")).toBeUndefined();
+    expect(encodedImageDims(new Uint8Array(), "image/png")).toBeUndefined();
+  });
+  test("小图边界：10 丢弃、11 保留", () => {
+    expect(dropTinyPrepared({mimeType:"image/png", data: TEN_PIXEL_PNG_BASE64})).toBeUndefined();
+    expect(dropTinyPrepared({mimeType:"image/png", data: VALID_PNG_BASE64})?.mimeType).toBe("image/png");
+    expect(dropTinyPrepared(undefined)).toBeUndefined();
+  });
+  test("状态根优先级：专用覆盖 → STEER_STATE_DIR/piano → home 默认", () => {
+    expect(pianoStateRoot({ STEER_PIANO_STATE_DIR: "/p", STEER_STATE_DIR: "/s" })).toBe("/p");
+    expect(pianoStateRoot({ STEER_STATE_DIR: "/s" })).toBe("/s/piano");
+    expect(pianoStateRoot({})).toBe(join(homedir(), ".local/share/steer/piano"));
   });
 });

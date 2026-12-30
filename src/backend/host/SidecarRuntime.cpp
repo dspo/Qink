@@ -58,20 +58,34 @@ QString SidecarRuntime::resolveBackendPath() const {
     return QString();
 }
 
+// 找不到后端程序时的原因（人话 + 查过的候选）：env 覆盖键 / bundle 候选 /
+// 开发树路径（编译定义注入的绝对路径）。宿主把它当 statusError 展示，
+// 排障能直接看出缺的是哪一步（没构建 / 路径不对 / env 没设对）
+QString SidecarRuntime::missingBackendReason() const {
+    QStringList tried;
+    if (!m_spec.envOverride.isEmpty()) tried << QStringLiteral("$%1").arg(m_spec.envOverride);
+    const QString appDir = QCoreApplication::applicationDirPath();
+    for (const QString &c : m_spec.bundleCandidates) tried << QDir(appDir).filePath(c);
+    if (!m_spec.devPath.isEmpty()) tried << m_spec.devPath;
+    return QStringLiteral("找不到后端程序（候选：%1）").arg(tried.join(QStringLiteral("、")));
+}
+
 void SidecarRuntime::ensureProcess() {
     if (m_running || m_proc) return;  // 在跑或正在启动（等待 started 清队列），都不重复拉起
 
     const QString program = resolveBackendPath();
     if (program.isEmpty()) {
-        qWarning().noquote() << "SidecarRuntime: 找不到后端程序"
-                                "（env 覆盖 / bundle 候选 / 同目录 / 开发树路径）";
-        failStartup(QStringLiteral("backend program not found"));
+        // 失败原因带上「实际查过哪些候选」：排障时一眼看出是没构建还是路径错
+        // （宿主 UI 把 startFailed 原因当 statusError 展示，不再是笼统一句话）
+        const QString reason = missingBackendReason();
+        qWarning().noquote() << "SidecarRuntime:" << reason;
+        failStartup(reason);
         return;
     }
     // 握手失败过的程序：本次运行不再自动重启（每条命令一次重启没意义）；
     // 换了程序路径（env 指向别的后端）则允许再试
     if (program == m_handshakeFailedPath) {
-        failStartup(QStringLiteral("handshake-blacklisted program path"));
+        failStartup(QStringLiteral("握手失败（协议版本不匹配或后端异常）"));
         return;
     }
 

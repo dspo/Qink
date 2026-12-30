@@ -6,7 +6,7 @@
  *   S1 打开存储（sqlite = <stateRoot>/sessions.sqlite 单文件；jsonl = 目录旁路）；
  *   S2 openPianoHarness 全链打开（图片处理器 + codemode 沙箱 + 全部扩展；
  *      photon 处理器旁测）；旁测 wasm 定位见结果 wasmHow；
- *      S2.1 图片处理器真解码一张 1×1 PNG（单文件产物里 installed 入口失效的回归）；
+ *      S2.1 图片处理器真解码一张 11×11 PNG（单文件产物里 installed 入口失效的回归）；
  *      S2.3 OAuth 流装载（github-copilot toAuth，无网络）——单文件产物里 pi-ai 的
  *      变量 specifier 动态 import 落到 $bunfs 解析不到，靠 main.ts 静态注册；
  *   S3 开根会话 + watch()，逐修订摘要（entry kinds、pi.live 键）；
@@ -38,9 +38,9 @@ import { openPianoHarness, type PianoHarness } from "./harness";
 import { locateWasm } from "./wasm";
 
 const context = BACKGROUND_CONTEXT;
-/** 1×1 PNG（read 工具图片通道 / 图片处理器探针共用） */
+/** 11×11 PNG（provider 接受的最小边长；图片处理器探针用） */
 const PIXEL_PNG_BASE64 =
-  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+  "iVBORw0KGgoAAAANSUhEUgAAAAsAAAALCAIAAAAmzuBxAAAADUlEQVR4nGNgGAX0BwABdgABng9ZqQAAAABJRU5ErkJggg==";
 function pixelPng(): Uint8Array {
   return new Uint8Array(Buffer.from(PIXEL_PNG_BASE64, "base64"));
 }
@@ -213,7 +213,7 @@ export async function runSmoke(options: SmokeOptions): Promise<SmokeResult> {
     } catch (error) {
       preparedDetail = error instanceof Error ? error.message : String(error);
     }
-    recorder.step("S2.1", "images.prepare 1×1 PNG", preparedOk, preparedDetail);
+    recorder.step("S2.1", "images.prepare 11×11 PNG", preparedOk, preparedDetail);
 
     // S2.3：OAuth 流装载（只装载 + toAuth，不登录不刷新、无网络）：pi-ai 缺省经
     // 变量 specifier 动态 import 包内文件，单文件产物里落到 $bunfs 解析不到，

@@ -75,6 +75,22 @@ VS Code），所以写在 shell 配置里的 PATH、代理和模型凭据，从 
 bun test && bun run typecheck && bun run smoke:dist
 ```
 
+## 构建 Piano 会话后端
+
+「Piano」sheet 的后端是 `piano-harness/`（Bun 单文件 sidecar，随应用构建）。在仓库根：
+
+```sh
+bun install                    # 安装依赖（首次）
+bun run build:piano-harness    # 产出 piano-harness/dist/piano-harness（及 wasm / natives 旁件）
+```
+
+开发态应用从 `<源码根>/piano-harness/dist/piano-harness` 启动（CMake 注入）；环境变量
+`STEER_PIANO_HARNESS` 可换成别的程序。**没构建时** sidecar 起不来、模型目录
+（`models.list`）拿不到数据：模型选择器显示「没有可用模型」、登录卡显示「没有可登录
+的 Provider——模型目录尚未就位」，控制台反复出现 `SidecarRuntime: 找不到后端程序`
+——不是没登录，是后端没构建。模型凭据与 pi CLI / zu 共用 `~/.pi/agent`（`auth.json`
+里已有的 provider 直接复用）。测试：`cd piano-harness && bun test && bun run typecheck`。
+
 ### 打开「对话」的入口
 
 能新建页面的地方共三处，每处都和「Web 浏览器」并列：

@@ -28,9 +28,11 @@ ApplicationWindow {
     // exists (the native TerminalFont registration is lazy, terminal-scoped).
     FontLoader { source: "qrc:/steer/fonts/jetbrains-mono/JetBrainsMono-Regular.ttf" }
     FontLoader { source: "qrc:/steer/fonts/jetbrains-mono/JetBrainsMono-Bold.ttf" }
-    // Piano 对话面无衬线 Geist（PianoTokens.sans；用户裁决保留，woff2 随 pi-app dist
-    // 入 qrc）。等宽已统一到上面的 JetBrains Mono。
+    // Piano 对话面字体与 pi-app 一致：Geist（无衬线）+ Geist Mono（等宽，PianoTokens.mono），
+    // woff2 随 pi-app dist 入 qrc。QML 壳其余部分仍是 JetBrains Mono。
     FontLoader { source: "qrc:/steer/pi-app/geist-latin-wght-normal.woff2" }
+    // Piano 等宽 Geist Mono（与 pi-app 同款；PianoTokens.mono）
+    FontLoader { source: "qrc:/steer/pi-app/geist-mono-latin-wght-normal.woff2" }
 
     // 非 macOS 且托盘缺失（Linux 无 appindicator）时的兜底应用菜单栏：
     // File 菜单首项 About（manox 非 mac 菜单栏同形）。托盘在位时整行隐藏，
@@ -166,6 +168,9 @@ ApplicationWindow {
 
     Component.onCompleted: {
         UpdateController.startAutoCheck()
+        // Piano 预热：应用启动即拉起 piano sidecar 并刷新目录/会话列表（不等用户
+        // 打开 Piano sheet 才懒启动，避免恢复 attach 与懒启动抢跑）
+        PianoLink.warmUp()
         _probeT0 = Date.now()
         if (!prewarmBeforeShow) {
             console.log("PREWARM bypassed (baseline)")

@@ -106,6 +106,8 @@ async function dispatchProcessOp(deps: ProcessDeps, request: ProcessRequest): Pr
     }
     case "models.list":
       return { providers: await modelsList(deps), report: deps.catalogReport };
+    case "login.providers":
+      return { providers: await loginProviderCatalog(deps) };
     case "login.start":
       return loginStart(deps, body);
     case "login.answer":
@@ -276,6 +278,40 @@ async function modelsList(deps: ProcessDeps): Promise<unknown[]> {
       cost: { ...model.cost },
     })),
   }));
+}
+
+/**
+ * 可登录 provider 清单（契约 §4 login.providers）：登录入口的 provider 面。
+ * 与模型目录（models.list：只收可用的模型）不同——未登录的内置 provider
+ * （如 opencode-go）不在目录里，但也必须有登录入口，否则登录卡只能列目录
+ * 里已经存在的 provider（先有凭据才能登录，鸡生蛋）。
+ * 来源 = 目录已注册的 provider（models.json 自建 + 有凭据/env 的内置）
+ *      ∪ pi-ai 内置目录里的其余 provider。
+ */
+async function loginProviderCatalog(deps: ProcessDeps): Promise<unknown[]> {
+  const stored = new Map<string, "api_key" | "oauth">();
+  for (const info of await deps.credentials.list()) stored.set(info.providerId, info.type);
+  const out: Record<string, unknown>[] = [];
+  const seen = new Set<string>();
+  const add = (id: string, name: string, apiKey: boolean, oauth: boolean): void => {
+    if (id === "" || seen.has(id) || (!apiKey && !oauth)) return;
+    seen.add(id);
+    const credential = stored.get(id);
+    out.push({
+      id,
+      name,
+      auth: [...(apiKey ? ["api_key"] : []), ...(oauth ? ["oauth"] : [])],
+      ...(credential !== undefined ? { credential: { type: credential } } : {}),
+    });
+  };
+  for (const provider of deps.models.getProviders()) {
+    add(provider.id, provider.name, provider.auth.apiKey !== undefined, provider.auth.oauth !== undefined);
+  }
+  const { builtinProviders } = await import("@earendil-works/pi-ai/providers/all");
+  for (const builtin of builtinProviders()) {
+    add(builtin.id, builtin.name, builtin.auth.apiKey !== undefined, builtin.auth.oauth !== undefined);
+  }
+  return out;
 }
 
 function loginStart(deps: ProcessDeps, body: Record<string, unknown>): Record<string, unknown> {

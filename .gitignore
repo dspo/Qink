@@ -22,7 +22,7 @@ CMakeLists.txt.user.*
 crash-reports/
 
 # Bun / TypeScript 工作区
-node_modules/
+node_modules
 pi-harness/dist/
 pi-app/dist/
 

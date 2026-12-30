@@ -50,6 +50,7 @@
 | `conversations.setTitle` | `conversationId, title` | — |
 | `conversations.graph` | `conversationId` | `nodes: ConversationSummary[]`, `edges: GraphEdge[]`（§12） |
 | `models.list` | — | `providers: ProviderSummary[]`, `report: CatalogReport` |
+| `login.providers` | — | `providers: LoginProviderSummary[]` |
 | `login.start` | `provider, method: "oauth" \| "api_key"` | `loginId` |
 | `login.answer` | `loginId, promptId, value: string` | — |
 | `login.cancel` | `loginId` | — |
@@ -85,6 +86,17 @@
   models: [{ id, type, name, contextWindow, maxTokens, reasoning, input: string[],
              cost: { input, output, cacheRead, cacheWrite } }] }
 ```
+
+`LoginProviderSummary`（`login.providers`，登录入口用）：
+
+```
+{ id, name, auth: ("oauth" | "api_key")[], credential?: { type } }
+```
+
+与 `models.list` 的 ProviderSummary 区别：不带 `models`，并且**不限于模型目录里
+已注册的 provider**——还会列出 pi-ai 内置目录里的其余 provider（如未登录的
+`opencode-go`），保证每个可登录的 provider 都有登录入口（否则登录卡只能列
+目录里已有凭据的 provider）。顺序：目录已注册者在前，其余内置按内置目录顺序。
 
 `models[].type` 是模型面类型（"chat" 为缺省；分类器 "classifier" 不进这个
 清单，见 `report.classifiers`）——`PianoModelModel::resetFromProviders` 只收

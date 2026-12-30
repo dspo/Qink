@@ -166,6 +166,7 @@ private:
     void cancelPendingStart();
     QByteArray helloFrame() const;
     QString resolveBackendPath() const;
+    [[nodiscard]] QString missingBackendReason() const;
 
     SidecarSpec m_spec;
     QProcess *m_proc = nullptr;

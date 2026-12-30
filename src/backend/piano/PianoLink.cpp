@@ -100,7 +100,7 @@ PianoLink *PianoLink::create(QQmlEngine *qmlEngine, QJSEngine *jsEngine) {
             }
         }
     }
-    qWarning().noquote() << "PianoLink: manifest 未注册 piano sidecar，"
+    qWarning().noquote() << "PianoLink: manifest 未注册 piano harness，"
                             "以 failed 态创建（等待 subapp manifest 落地）";
     return boundary::qt::createQt<PianoLink>(UnregisteredTag{});
 }
@@ -119,7 +119,7 @@ PianoLink::PianoLink(UnregisteredTag, QObject *parent)
       m_modelModel(boundary::qt::createQt<PianoModelModel>(this)) {
     // 无声明：不建进程句柄，直接报 failed（attach / 进程级 op 一律 commandFailed）。
     m_status = QStringLiteral("failed");
-    m_statusError = QStringLiteral("piano sidecar 未注册（manifest 缺 runtime.type=sidecar 声明）");
+    m_statusError = QStringLiteral("未注册（manifest 缺 runtime 声明）");
 }
 
 bool PianoLink::ready() const { return m_ready; }
@@ -130,6 +130,7 @@ PianoModelModel *PianoLink::models() { return m_modelModel; }
 QVariantMap PianoLink::helloReply() const { return m_helloReply; }
 
 QVariantMap PianoLink::modelsReport() const { return m_modelsReport; }
+QVariantList PianoLink::loginProviders() const { return m_loginProviders; }
 
 QVariantMap PianoLink::forkGraph() const { return m_forkGraph; }
 
@@ -204,12 +205,12 @@ void PianoLink::onExited(int exitCode) {
     markAllDetached();
     if (exitCode == 0) {
         // 主动停（shutdown / app quit）：回到 idle，不算失败。
-        failPending(QStringLiteral("sidecar 已停止"));
+        failPending(QStringLiteral("已停止"));
         if (assignIfChanged(&m_status, QStringLiteral("idle"))) emit statusChanged();
         if (assignIfChanged(&m_statusError, QString())) emit statusErrorChanged();
         return;
     }
-    const QString reason = QStringLiteral("sidecar 进程退出（code %1）").arg(exitCode);
+    const QString reason = QStringLiteral("进程退出（code %1）").arg(exitCode);
     failPending(reason);
     if (assignIfChanged(&m_status, QStringLiteral("failed"))) emit statusChanged();
     if (assignIfChanged(&m_statusError, reason)) emit statusErrorChanged();
@@ -320,11 +321,29 @@ void PianoLink::refreshConversations() {
     });
 }
 
+void PianoLink::warmUp() {
+    if (!hasProcess()) return;
+    // 进程级请求会触发 SidecarRuntime 懒启动（排队 → hello 后 flush）；顺带把
+    // 模型目录（含 login.providers）与会话列表预热好，首个 sheet 打开即 ready
+    refreshModels();
+    refreshConversations();
+}
+
 void PianoLink::refreshModels() {
     sendProcessRequest(QStringLiteral("models.list"), {}, [this](const QVariantMap &reply) {
         m_modelModel->resetFromProviders(reply.value(QStringLiteral("providers")).toList());
         if (assignIfChanged(&m_modelsReport, reply.value(QStringLiteral("report")).toMap()))
             emit modelsReportChanged();
+    });
+    refreshLoginProviders();
+}
+
+// 登录入口清单（契约 §4 login.providers）：与模型目录分开取——目录只收可用模型，
+// 未登录的内置 provider（如 opencode-go）不在目录里，但登录卡必须列出它们的入口
+void PianoLink::refreshLoginProviders() {
+    sendProcessRequest(QStringLiteral("login.providers"), {}, [this](const QVariantMap &reply) {
+        if (assignIfChanged(&m_loginProviders, reply.value(QStringLiteral("providers")).toList()))
+            emit loginProvidersChanged();
     });
 }
 

@@ -3042,7 +3042,7 @@ qt_add_executable(mermaid_service_test
     src/backend/mermaid/mermaid_service_test.cpp
     src/backend/mermaid/MermaidService.cpp
 )
-qt_add_resources(mermaid_service_test "mermaid-host"
+qt_add_resources(mermaid_service_test "mermaid-service-test-host"
     PREFIX "/mermaid"
     BASE "${CMAKE_CURRENT_SOURCE_DIR}/src/backend/mermaid"
     FILES
@@ -3353,6 +3353,36 @@ target_include_directories(mathvisual_shots PRIVATE
     Steer/piano/hl
 )
 set_target_properties(mathvisual_shots PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+)
+
+# ---- mathjax_probe：MathJax-on-QuickJS 可行性探针（原型台架，非生产）。
+# 在进程内独立 quickjs-ng 运行时里装载 MathJax 3.2.2（tex-svg），验证可求值并能取到 MathJax 全局。
+# 运行：QT_QPA_PLATFORM=offscreen ./build/mathjax_probe
+qt_add_executable(mathjax_probe
+    src/backend/mathjax/mathjax_probe.cpp
+)
+qt_add_resources(mathjax_probe "mathjax-bundle"
+    PREFIX "/mathjax"
+    BASE "${CMAKE_CURRENT_SOURCE_DIR}/src/backend/mathjax/vendor"
+    FILES
+        src/backend/mathjax/vendor/tex-svg.js
+)
+# 资源名唯一（多个目标都叫 "mermaid-host" 会写到同一个 .qt/rcc/<name>.qrc，后声明者覆盖前者；
+# mathjax_probe 曾用同名但没列 mermaid.min.js，导致共享 qrc 丢文件、原型里 Mermaid 缺失）
+qt_add_resources(mathjax_probe "mathjax-probe-host"
+    PREFIX "/mermaid"
+    BASE "${CMAKE_CURRENT_SOURCE_DIR}/src/backend/mermaid"
+    FILES
+        src/backend/mermaid/host/host.js
+        src/backend/mermaid/vendor/happy.sandbox.js
+)
+target_link_libraries(mathjax_probe PRIVATE
+    Qt6::Core
+    Qt6::Gui
+    qjs
+)
+set_target_properties(mathjax_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
 )
 

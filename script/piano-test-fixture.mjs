@@ -135,6 +135,24 @@ function handleProcess(msg) {
       log("op=models.list");
       emit("/process", { op: msg.op, id: msg.id, ok: true, providers: cannedProviders });
       return;
+    case "login.providers":
+      log("op=login.providers");
+      emit("/process", {
+        op: msg.op,
+        id: msg.id,
+        ok: true,
+        providers: [
+          ...cannedProviders.map((p) => ({
+            id: p.id,
+            name: p.name,
+            auth: p.auth,
+            ...(p.credential ? { credential: p.credential } : {}),
+          })),
+          // 未登录的内置 provider：不在模型目录里，但登录卡要能列出入口
+          { id: "opencode-go", name: "OpenCode Go", auth: ["api_key"] },
+        ],
+      });
+      return;
     case "login.start": {
       const loginId = "login-1";
       log(`op=login.start provider=${msg.provider} method=${msg.method}`);

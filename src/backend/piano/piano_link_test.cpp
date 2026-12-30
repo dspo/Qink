@@ -15,6 +15,7 @@
 #include <QCoreApplication>
 #include <QEventLoop>
 #include <QTimer>
+#include <algorithm>
 #include <cstdio>
 #include <functional>
 
@@ -133,6 +134,34 @@ int main(int argc, char **argv) {
     const QModelIndex faux2 = rowOf(models, 1);
     check(faux2.data(static_cast<int>(MRole::ReasoningRole)).toBool(),
           QStringLiteral("models 行 1：reasoning=true"));
+
+    // ---- 2b. 登录入口清单（login.providers）：未登录的内置 provider 也有入口 ----
+    check(waitUntil([&] { return link.loginProviders().size() == 3; }),
+          QStringLiteral("login.providers 自动刷新：两个目录 provider + 一个未登录内置 provider"));
+    const auto hasAuth = [](const QVariant &authValue, const QString &method) {
+        const QVariantList methods = authValue.toList();
+        return std::any_of(methods.cbegin(), methods.cend(),
+                           [&method](const QVariant &entry) { return entry.toString() == method; });
+    };
+    bool loginFauxCredentialed = false;
+    bool loginOpenCodeGoListed = false;
+    for (const QVariant &value : link.loginProviders()) {
+        const QVariantMap provider = value.toMap();
+        const QString id = provider.value(QStringLiteral("id")).toString();
+        if (id == QLatin1String("faux")) {
+            loginFauxCredentialed = provider.value(QStringLiteral("credential"))
+                                        .toMap()
+                                        .value(QStringLiteral("type"))
+                                        .toString() == QLatin1String("api_key");
+        } else if (id == QLatin1String("opencode-go")) {
+            loginOpenCodeGoListed =
+                !provider.contains(QStringLiteral("credential")) &&
+                hasAuth(provider.value(QStringLiteral("auth")), QStringLiteral("api_key"));
+        }
+    }
+    check(loginFauxCredentialed && loginOpenCodeGoListed,
+          QStringLiteral(
+              "loginProviders：有凭据者带 credential 投影 + 未登录内置 provider 无凭据但列出"));
     const QModelIndex keyonly = rowOf(models, 2);
     check(keyonly.data(static_cast<int>(MRole::CredentialTypeRole)).toString().isEmpty() &&
               !keyonly.data(static_cast<int>(MRole::SupportsOauthRole)).toBool(),
