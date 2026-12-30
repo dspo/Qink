@@ -182,7 +182,7 @@ Rectangle {
                             text: qsTr("图片不可用")
                             color: Theme.faint
                             font.family: PianoTokens.sans
-                            font.pixelSize: Theme.uiXs
+                            font.pixelSize: Theme.uiLg
                         }
                     }
 

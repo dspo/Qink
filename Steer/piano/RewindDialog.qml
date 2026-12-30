@@ -126,7 +126,7 @@ Popup {
         Text {
             text: qsTr("回卷本轮改动的文件")
             font.family: PianoTokens.sans
-            font.pixelSize: Theme.uiSm
+            font.pixelSize: Theme.uiLg
             font.weight: Theme.weightSemibold
             color: Theme.foreground
         }
@@ -136,7 +136,7 @@ Popup {
             text: qsTr("把本轮 write / edit 改过的文件恢复到轮前内容。bash 命令改动的文件不在回卷范围。")
             wrapMode: Text.Wrap
             font.family: PianoTokens.sans
-            font.pixelSize: Theme.uiXs
+            font.pixelSize: Theme.uiLg
             color: Theme.mutedForeground
         }
 
@@ -206,7 +206,7 @@ Popup {
                         text: row.modelData.path
                         elide: Text.ElideMiddle
                         font.family: PianoTokens.mono
-                        font.pixelSize: Theme.uiXs
+                        font.pixelSize: Theme.uiLg
                         color: row.blocked ? Theme.faint : Theme.foreground
                     }
 
@@ -214,7 +214,7 @@ Popup {
                         visible: row.blocked || row.warning !== ""
                         text: row.blocked ? row.reason : row.warning
                         font.family: PianoTokens.sans
-                        font.pixelSize: Theme.ui2xs
+                        font.pixelSize: Theme.uiLg
                         color: row.blocked ? Theme.faint : Theme.warn
                     }
                 }
@@ -230,7 +230,7 @@ Popup {
                   + (root.skipped.length > 0 ? qsTr("，跳过 %1 个").arg(root.skipped.length) : "")
             wrapMode: Text.Wrap
             font.family: PianoTokens.sans
-            font.pixelSize: Theme.uiXs
+            font.pixelSize: Theme.uiLg
             color: Theme.up
         }
 
@@ -241,12 +241,16 @@ Popup {
             Button {
                 objectName: "rewindCancel"
                 text: qsTr("取消")
+                font.family: PianoTokens.sans
+                font.pixelSize: Theme.uiLg
                 onClicked: root.close()
             }
             Button {
                 id: confirmBtn
                 objectName: "rewindConfirm"
                 text: qsTr("回卷")
+                font.family: PianoTokens.sans
+                font.pixelSize: Theme.uiLg
                 enabled: !root.applying && root.selectedPaths().length > 0
                 onClicked: root.accept()
                 Accessible.role: Accessible.Button

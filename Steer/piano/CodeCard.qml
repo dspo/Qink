@@ -103,15 +103,21 @@ Rectangle {
         id: header
         x: 12
         y: 0
+        width: parent.width - 24
         height: 28
         spacing: 8
 
         Text {
+            // 语言标签让位给换行/复制两个 24px icon（含两侧 8px 间距共 64px），
+            // 超长语言名 elide，避免把 icon 挤出可点击区域。
+            width: Math.min(implicitWidth, Math.max(0, header.width - 64))
             text: root.lang
             color: Theme.mutedForeground
             font.family: PianoTokens.mono
-            font.pixelSize: Theme.uiXs
+            font.pixelSize: Theme.uiLg
             font.weight: Theme.weightRegular
+            elide: Text.ElideRight
+            maximumLineCount: 1
             anchors.verticalCenter: parent.verticalCenter
         }
         // 换行开关（icon）：开 = 上 chevron、收拢为一行；关 = 下 chevron、可展开
@@ -176,7 +182,7 @@ Rectangle {
                         text: seg.sHtml
                         textFormat: Text.RichText
                         font.family: PianoTokens.mono
-                        font.pixelSize: Theme.uiBase
+                        font.pixelSize: Theme.uiLg
                         font.weight: Theme.weightRegular
                         wrapMode: Text.NoWrap
                     }
@@ -190,9 +196,9 @@ Rectangle {
                         blockId: root.blockId + ":s" + seg.index
                         controller: root.controller
                         richHtml: seg.sHtml
-                        foreground: Theme.foreground
+                        foreground: Theme.mdCodeBlock
                         fontFamily: PianoTokens.mono
-                        pixelSize: Theme.uiBase
+                        pixelSize: Theme.uiLg
                         wrapMode: root.wrap ? TextEdit.WrapAnywhere : TextEdit.NoWrap
                     }
                 }

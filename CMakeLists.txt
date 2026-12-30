@@ -1427,7 +1427,12 @@ set(STEER_MATH_FONT_FILES
     ${STEER_MATH_FONT_DIR}/KaTeX_Size4-Regular.ttf
     ${STEER_MATH_FONT_DIR}/OFL.txt
 )
-qt_add_resources(Steer "math-fonts"
+# Resource name must be unique across targets in this CMake dir: qt_add_resources
+# writes build/.qt/rcc/<name>.qrc, and render2_shots/mathvisual_shots also add a
+# "math-fonts" with a different prefix (their bench QML layout keeps Steer/piano/…).
+# Reusing the name overwrote Steer's qrc prefix and made MathBlock FontLoader miss
+# every KaTeX TTF in the app bundle.
+qt_add_resources(Steer "steer-math-fonts"
     PREFIX "/qt/qml/Steer/Steer/piano/math/fonts"
     BASE "${STEER_MATH_FONT_DIR}"
     FILES ${STEER_MATH_FONT_FILES}

@@ -203,7 +203,7 @@ Item {
                         text: row.modelData ? row.modelData.icon : ""
                         color: root.cIcon
                         font.family: PianoTokens.sans
-                        font.pixelSize: Theme.uiSm
+                        font.pixelSize: Theme.uiLg
                         Accessible.ignored: true
                     }
                     Text {
@@ -215,7 +215,7 @@ Item {
                         textFormat: Text.StyledText
                         color: root.cText
                         font.family: PianoTokens.sans
-                        font.pixelSize: Theme.uiSm
+                        font.pixelSize: Theme.uiLg
                         elide: Text.ElideRight
                         Accessible.ignored: true
                     }
@@ -225,7 +225,7 @@ Item {
                         text: row.modelData ? row.modelData.detail : ""
                         color: root.cDetail
                         font.family: PianoTokens.mono
-                        font.pixelSize: Theme.uiXs
+                        font.pixelSize: Theme.uiLg
                         elide: Text.ElideMiddle
                         horizontalAlignment: Text.AlignRight
                         Accessible.ignored: true

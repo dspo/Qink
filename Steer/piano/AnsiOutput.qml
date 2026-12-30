@@ -76,10 +76,10 @@ Item {
         textFormat: Text.RichText
         color: Theme.foreground
         font.family: PianoTokens.mono
-        font.pixelSize: Theme.uiBase
+        font.pixelSize: Theme.uiLg
         font.weight: Theme.weightRegular
         lineHeightMode: Text.FixedHeight
-        lineHeight: Theme.uiBase * 1.6
+        lineHeight: Theme.uiLg * 1.6
         wrapMode: Text.Wrap
     }
 
@@ -94,7 +94,7 @@ Item {
             text: root.streaming ? qsTr("输出中…") : ""
             color: Theme.info
             font.family: PianoTokens.sans
-            font.pixelSize: Theme.uiXs
+            font.pixelSize: Theme.uiLg
             visible: root.streaming
         }
         Button {
@@ -102,7 +102,7 @@ Item {
             text: root.expanded ? qsTr("收起") : qsTr("展开全部 %1 行").arg(root.lineCount)
             flat: true
             font.family: PianoTokens.sans
-            font.pixelSize: Theme.uiXs
+            font.pixelSize: Theme.uiLg
             anchors.verticalCenter: parent.verticalCenter
             visible: root.lineCount > root.foldLines
             hoverEnabled: true

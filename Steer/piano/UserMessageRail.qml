@@ -298,7 +298,7 @@ Item {
                 }
                 color: Theme.foreground
                 font.family: PianoTokens.sans
-                font.pixelSize: Theme.uiSm
+                font.pixelSize: Theme.uiLg
                 font.weight: Theme.weightMedium
                 wrapMode: Text.Wrap
                 maximumLineCount: 2
@@ -323,7 +323,7 @@ Item {
                               Theme.foreground.b, 0.8)
                     : Theme.faint
                 font.family: PianoTokens.sans
-                font.pixelSize: Theme.uiSm
+                font.pixelSize: Theme.uiLg
                 font.weight: Theme.weightRegular
                 wrapMode: Text.Wrap
                 maximumLineCount: 3

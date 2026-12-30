@@ -97,7 +97,7 @@ Item {
 
         function test_layout_constants() {
             compare(ForkGraphLayout.cardWidth, 200, "卡片宽")
-            compare(ForkGraphLayout.cardHeight, 44, "卡片高")
+            compare(ForkGraphLayout.cardHeight, 52, "卡片高")
             compare(ForkGraphLayout.gapX, 16, "横向间距")
             compare(ForkGraphLayout.gapY, 40, "纵向层距")
             // 卡片几何直接读单例常量（QML 绘制与 C++ 布局同一份）

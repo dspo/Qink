@@ -137,7 +137,7 @@ Item {
     readonly property real searchHeight: 32
     // 行左右内衬
     readonly property real rowPaddingH: 10
-    // 清单行：双行面 name(uiSm) + spacing + meta(uiXs) 的自然行高 + 上下内衬 5×2
+    // 清单行：双行面 name + spacing + meta（均 uiLg 单字号）的自然行高 + 上下内衬 5×2
     readonly property real rowPadding: 5
     readonly property real rowHeight: nameLineHeight + metaLineHeight + Theme.space1 + rowPadding * 2
     // provider 分组标：上衬 6 + 标题行自然行高 + 下衬 2
@@ -148,8 +148,8 @@ Item {
     readonly property real listMaxHeight: rowHeight * 6
     // 过滤无匹配提示块高
     readonly property real noMatchHeight: 44
-    // 名称行右端为「当前」徽标让位（徽标 + 右衬 8）
-    readonly property real badgeReserve: 44
+    // 名称行右端为「当前」徽标让位（徽标 + 右衬 8；14px 下「当前」约 38 + 边距）
+    readonly property real badgeReserve: 50
 
     // 行高量具：字体族 / 字号与 delegate 同源（TextMetrics.height 是样本文本的排版
     // 行高，Text 单行高对它向上取整——量尺同口径，行高与文案内容无关）。名称行可能
@@ -161,7 +161,7 @@ Item {
     TextMetrics {
         id: cjkRuler
         font.family: PianoTokens.sans
-        font.pixelSize: Theme.uiSm
+        font.pixelSize: Theme.uiLg
         text: "一二三四五六七八九十壹贰叁肆伍"
     }
     readonly property real nameLineHeight: Math.ceil(nameRuler.height)
@@ -171,19 +171,19 @@ Item {
     TextMetrics {
         id: nameRuler
         font.family: PianoTokens.sans
-        font.pixelSize: Theme.uiSm
+        font.pixelSize: Theme.uiLg
         text: root.rulerSample
     }
     TextMetrics {
         id: metaRuler
         font.family: PianoTokens.sans
-        font.pixelSize: Theme.uiXs
+        font.pixelSize: Theme.uiLg
         text: root.latinSample
     }
     TextMetrics {
         id: headerRuler
         font.family: PianoTokens.sans
-        font.pixelSize: Theme.ui2xs
+        font.pixelSize: Theme.uiLg
         text: root.rulerSample
     }
 
@@ -212,7 +212,7 @@ Item {
     // 隐宽 = max(15 汉字实测宽, 15 em) + 行左右内衬：真 CJK 字体汉字宽恒为 1em，
     // 实测与下限同值；环境缺 CJK 字体时样本落 tofu（宽不足 1em），下限保证弹层不塌缩
     readonly property int cjkColumns: 15
-    implicitWidth: Math.max(Math.ceil(cjkRuler.advanceWidth), cjkColumns * Theme.uiSm)
+    implicitWidth: Math.max(Math.ceil(cjkRuler.advanceWidth), cjkColumns * Theme.uiLg)
         + rowPaddingH * 2
     implicitHeight: (root.listShown
         ? root.searchHeight + Math.min(root.listNaturalHeight, root.listMaxHeight)
@@ -224,7 +224,7 @@ Item {
     Column {
         anchors.fill: parent
 
-        // 搜索框（空目录态也显示——先登录先过滤都是入口；字号 uiSm 与行文字同档）
+        // 搜索框（空目录态也显示——先登录先过滤都是入口；uiLg 与行文字同档）
         TextField {
             id: search
             objectName: "modelPickerSearch"
@@ -233,7 +233,7 @@ Item {
             height: root.searchHeight
             placeholderText: qsTr("搜索模型")
             font.family: PianoTokens.sans
-            font.pixelSize: Theme.uiSm
+            font.pixelSize: Theme.uiLg
             font.weight: Theme.weightRegular
             Accessible.role: Accessible.EditableText
             Accessible.name: qsTr("搜索模型")
@@ -264,7 +264,7 @@ Item {
                 horizontalAlignment: Text.AlignHCenter
                 text: qsTr("没有可用模型")
                 font.family: PianoTokens.sans
-                font.pixelSize: Theme.uiBase
+                font.pixelSize: Theme.uiLg
                 font.weight: Theme.weightSemibold
                 color: Theme.foreground
             }
@@ -281,7 +281,7 @@ Item {
                 horizontalAlignment: Text.AlignHCenter
                 text: root.diagnosis
                 font.family: PianoTokens.sans
-                font.pixelSize: Theme.uiXs
+                font.pixelSize: Theme.uiLg
                 color: Theme.mutedForeground
                 wrapMode: Text.WordWrap
                 textFormat: Text.PlainText
@@ -297,7 +297,7 @@ Item {
                 horizontalAlignment: Text.AlignHCenter
                 text: qsTr("尚无已登录的模型 Provider。\n点下方「登录 Provider…」完成登录后，模型清单即刻就位。")
                 font.family: PianoTokens.sans
-                font.pixelSize: Theme.uiXs
+                font.pixelSize: Theme.uiLg
                 color: Theme.mutedForeground
                 wrapMode: Text.WordWrap
             }
@@ -344,7 +344,7 @@ Item {
                                 color: Theme.faint
                                 font {
                                     family: PianoTokens.sans
-                                    pixelSize: Theme.ui2xs
+                                    pixelSize: Theme.uiLg
                                     weight: Theme.weightSemibold
                                     letterSpacing: 0.4
                                 }
@@ -363,7 +363,7 @@ Item {
                                       ? Theme.warn : Theme.faint
                                 font {
                                     family: PianoTokens.sans
-                                    pixelSize: Theme.ui2xs
+                                    pixelSize: Theme.uiLg
                                 }
                             }
                             // 无凭据组：登录入口（loginRequested 上抛宿主开登录面）
@@ -376,7 +376,7 @@ Item {
                                 anchors.right: parent.right
                                 anchors.rightMargin: root.rowPaddingH
                                 width: loginLabel.implicitWidth + 8
-                                height: 16
+                                height: 20
                                 opacity: credLoginMouse.pressed ? 0.6 : 1
                                 activeFocusOnTab: true
                                 Accessible.role: Accessible.Button
@@ -392,7 +392,7 @@ Item {
                                     color: credLoginMouse.containsMouse
                                            ? Theme.foreground : Theme.primary
                                     font.family: PianoTokens.sans
-                                    font.pixelSize: Theme.ui2xs
+                                    font.pixelSize: Theme.uiLg
                                     textFormat: Text.PlainText
                                 }
                                 MouseArea {
@@ -440,7 +440,7 @@ Item {
                                         width: parent.width - (row.isCurrent ? root.badgeReserve : 0)
                                         text: row.modelData.name
                                         font.family: PianoTokens.sans
-                                        font.pixelSize: Theme.uiSm
+                                        font.pixelSize: Theme.uiLg
                                         font.weight: row.isCurrent ? Theme.weightSemibold
                                             : Theme.weightRegular
                                         color: row.isCurrent ? Theme.brand : Theme.foreground
@@ -452,7 +452,7 @@ Item {
                                         width: parent.width
                                         text: ModelPickerLogic.metaLine(row.modelData)
                                         font.family: PianoTokens.sans
-                                        font.pixelSize: Theme.uiXs
+                                        font.pixelSize: Theme.uiLg
                                         color: Theme.mutedForeground
                                         clip: true
                                     }
@@ -462,7 +462,7 @@ Item {
                                 Rectangle {
                                     visible: row.isCurrent
                                     width: badgeText.width + 10
-                                    height: 15
+                                    height: 20
                                     radius: Theme.radiusControl
                                     color: Theme.brandTint
                                     anchors {
@@ -480,7 +480,7 @@ Item {
                                         color: Theme.brand
                                         font {
                                             family: PianoTokens.sans
-                                            pixelSize: Theme.ui2xs
+                                            pixelSize: Theme.uiLg
                                             weight: Theme.weightSemibold
                                         }
                                     }
@@ -506,7 +506,7 @@ Item {
                     verticalAlignment: Text.AlignVCenter
                     text: qsTr("没有匹配的模型")
                     font.family: PianoTokens.sans
-                    font.pixelSize: Theme.uiSm
+                    font.pixelSize: Theme.uiLg
                     color: Theme.mutedForeground
                 }
             }
@@ -536,7 +536,7 @@ Item {
                     text: "＋"
                     color: Theme.primary
                     font.family: PianoTokens.sans
-                    font.pixelSize: Theme.uiSm
+                    font.pixelSize: Theme.uiLg
                     textFormat: Text.PlainText
                 }
                 Text {
@@ -544,7 +544,7 @@ Item {
                     text: qsTr("登录 Provider…")
                     color: anyLoginMouse.containsMouse ? Theme.foreground : Theme.mutedForeground
                     font.family: PianoTokens.sans
-                    font.pixelSize: Theme.uiXs
+                    font.pixelSize: Theme.uiLg
                     textFormat: Text.PlainText
                 }
             }

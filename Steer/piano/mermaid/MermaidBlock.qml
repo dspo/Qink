@@ -413,7 +413,7 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
                 text: qsTr("图表渲染中…")
                 color: root.mutedForegroundColor
-                font.pixelSize: Theme.uiSm
+                font.pixelSize: Theme.uiLg
             }
         }
     }
@@ -442,7 +442,7 @@ Item {
                 anchors.centerIn: parent
                 text: root.fallbackBadge
                 color: root.warnColor
-                font.pixelSize: Theme.uiXs
+                font.pixelSize: Theme.uiLg
                 font.weight: Theme.weightMedium
             }
         }
@@ -459,7 +459,7 @@ Item {
             visible: detailLine !== ""
             text: detailLine + diagnosticsSuffix
             color: root.mutedForegroundColor
-            font.pixelSize: Theme.uiSm
+            font.pixelSize: Theme.uiLg
             wrapMode: Text.Wrap
             textFormat: Text.PlainText
         }
@@ -479,7 +479,7 @@ Item {
                 text: root.source
                 color: root.codeColor
                 font.family: PianoTokens.mono
-                font.pixelSize: Theme.uiSm
+                font.pixelSize: Theme.uiLg
                 wrapMode: Text.WrapAnywhere
                 textFormat: Text.PlainText
             }

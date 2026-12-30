@@ -100,7 +100,7 @@ Rectangle {
                 required property var modelData
 
                 width: col.width
-                height: 20
+                height: 24
                 radius: Theme.radiusSmall
                 color: rowDel.modelData.type === "add" ? root.addBg
                     : rowDel.modelData.type === "del" ? root.delBg
@@ -117,7 +117,7 @@ Rectangle {
                         color: Theme.faint
                         font {
                             family: PianoTokens.mono
-                            pixelSize: Theme.uiXs
+                            pixelSize: Theme.uiLg
                             weight: Theme.weightRegular
                             preferShaping: false // I-207：纯数字 gutter 跳过整形
                         }
@@ -130,7 +130,7 @@ Rectangle {
                         color: Theme.faint
                         font {
                             family: PianoTokens.mono
-                            pixelSize: Theme.uiXs
+                            pixelSize: Theme.uiLg
                             weight: Theme.weightRegular
                             preferShaping: false
                         }
@@ -145,10 +145,10 @@ Rectangle {
                             : rowDel.modelData.type === "ctx" ? Theme.mutedForeground
                             : Theme.faint
                         font.family: PianoTokens.mono
-                        font.pixelSize: Theme.uiBase
+                        font.pixelSize: Theme.uiLg
                         font.weight: Theme.weightRegular
                         lineHeightMode: Text.FixedHeight
-                        lineHeight: Theme.uiBase * 1.6
+                        lineHeight: Theme.uiLg * 1.6
                         elide: Text.ElideRight
                         anchors.verticalCenter: parent.verticalCenter
                     }

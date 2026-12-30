@@ -19,6 +19,8 @@ MenuItem {
 
     // 尾随快捷键标注（动作菜单；空串不占位不渲染）
     property string shortcutText: ""
+    // 条目字号（缺省 uiSm 维持外壳菜单既有档位；Piano Composer 菜单传 uiLg 对齐单字号）
+    property int fontSize: Theme.uiSm
 
     // 读屏听当前档位（N-8）：非 checkable 菜单的 checked 只是视觉对钩，
     // Controls 缺省不把它带进 Accessible 状态——显式补上
@@ -62,13 +64,13 @@ MenuItem {
             }
             Text {
                 text: root.glyph
-                font.pixelSize: Theme.uiSm
+                font.pixelSize: root.fontSize
                 color: root.enabled ? Theme.mutedForeground : Theme.faint
                 visible: root.glyph !== "" && root.glyphName === ""
             }
             Text {
                 text: root.text
-                font.pixelSize: Theme.uiSm
+                font.pixelSize: root.fontSize
                 color: root.enabled ? Theme.foreground : Theme.mutedForeground
                 verticalAlignment: Text.AlignVCenter
                 elide: Text.ElideRight

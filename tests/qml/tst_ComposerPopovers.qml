@@ -122,7 +122,7 @@ Item {
     TextMetrics {
         id: cjkRulerProbe
         font.family: PianoTokens.sans
-        font.pixelSize: Theme.uiSm
+        font.pixelSize: Theme.uiLg
         text: "一二三四五六七八九十壹贰叁肆伍"
     }
 
@@ -208,7 +208,7 @@ Item {
             // 缺 CJK 字体的环境样本落 tofu（宽不足 1em），由下限兜底不塌缩
             const picker = findChild(comp, "modelPicker")
             compare(picker.implicitWidth,
-                Math.max(Math.ceil(cjkRulerProbe.advanceWidth), 15 * Theme.uiSm) + 20, "隐宽随量尺")
+                Math.max(Math.ceil(cjkRulerProbe.advanceWidth), 15 * Theme.uiLg) + 20, "隐宽随量尺")
             near(this, pop.width, picker.implicitWidth + 2 * pop.padding, "弹层宽随内容")
             near(this, pop.height, pop.implicitHeight, "高度随内容")
         }

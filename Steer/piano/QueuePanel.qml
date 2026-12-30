@@ -272,7 +272,7 @@ Item {
                 text: qsTr("暂存 · %1").arg(root.items.length)
                 color: Theme.mutedForeground
                 font.family: PianoTokens.mono
-                font.pixelSize: Theme.uiXs
+                font.pixelSize: Theme.uiLg
                 textFormat: Text.PlainText
                 anchors.verticalCenter: parent.verticalCenter
             }
@@ -282,7 +282,7 @@ Item {
                 objectName: "queuePausedBadge"
                 visible: root.paused
                 width: pausedLabel.implicitWidth + 12
-                height: 16
+                height: 20
                 radius: Theme.radiusFull
                 color: "transparent"
                 border.width: 1
@@ -295,7 +295,7 @@ Item {
                     text: qsTr("已暂停")
                     color: Theme.warn
                     font.family: PianoTokens.sans
-                    font.pixelSize: Theme.ui2xs
+                    font.pixelSize: Theme.uiLg
                     textFormat: Text.PlainText
                 }
                 HoverHandler { id: pausedHover }
@@ -313,7 +313,7 @@ Item {
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
             width: clearLabel.implicitWidth + 8
-            height: 18
+            height: 20
             opacity: clearMouse.pressed ? 0.6 : 1
             activeFocusOnTab: true
             Accessible.role: Accessible.Button
@@ -337,7 +337,7 @@ Item {
                 text: qsTr("清空")
                 color: clearMouse.containsMouse ? Theme.foreground : Theme.mutedForeground
                 font.family: PianoTokens.mono
-                font.pixelSize: Theme.uiXs
+                font.pixelSize: Theme.uiLg
                 textFormat: Text.PlainText
             }
             MouseArea {
@@ -515,7 +515,7 @@ Item {
                                 text: row.rowDisplayText.replace(/[\r\n]+/g, " ")
                                 color: Theme.foreground
                                 font.family: PianoTokens.mono
-                                font.pixelSize: Theme.uiSm
+                                font.pixelSize: Theme.uiLg
                                 textFormat: Text.PlainText
                                 elide: Text.ElideRight
                                 maximumLineCount: 1
@@ -543,7 +543,7 @@ Item {
                             Layout.alignment: Qt.AlignVCenter
                             color: Theme.mutedForeground
                             font.family: PianoTokens.mono
-                            font.pixelSize: Theme.uiXs
+                            font.pixelSize: Theme.uiLg
                             textFormat: Text.PlainText
                         }
 

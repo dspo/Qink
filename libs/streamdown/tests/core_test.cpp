@@ -96,6 +96,11 @@ void testRendererBasics() {
     const auto math = renderMarkdownToRichText(QStringLiteral("cost $E=mc^2$ end"), options);
     check(math.hasMath, "inline math flag");
     check(contains(math.html, QStringLiteral("data-tex=\"E=mc^2\"")), "inline math placeholder");
+    const auto parenMath =
+        renderMarkdownToRichText(QStringLiteral("cost \\(\\alpha_i + \\beta_i\\) end"), options);
+    check(parenMath.hasMath, "paren inline math flag");
+    check(contains(parenMath.html, QStringLiteral("data-tex=\"\\alpha_i + \\beta_i\"")),
+          "paren inline math placeholder");
 
     const auto badLink =
         renderMarkdownToRichText(QStringLiteral("[x](javascript:alert(1))"), options);
@@ -117,16 +122,28 @@ void testRendererBasics() {
 
     const auto list = renderMarkdownToRichText(QStringLiteral("- one\n- two"), options);
     check(contains(list.html, QStringLiteral("<ul class=\"sd-l1\">")), "bullet list html");
-    check(contains(list.html, QStringLiteral("<li>one</li>")), "bullet list item");
-    check(contains(list.html, QStringLiteral("<li>two</li>")), "bullet list second item");
+    check(
+        contains(list.html,
+                 QStringLiteral("<li class=\"sd-uli\"><span class=\"sd-li-text\">one</span></li>")),
+        "bullet list item");
+    check(
+        contains(list.html,
+                 QStringLiteral("<li class=\"sd-uli\"><span class=\"sd-li-text\">two</span></li>")),
+        "bullet list second item");
 
     const auto ordered = renderMarkdownToRichText(QStringLiteral("3. three\n4. four"), options);
     check(contains(ordered.html, QStringLiteral("<ol start=\"3\" class=\"sd-l1\">")),
           "ordered list start");
+    check(contains(
+              ordered.html,
+              QStringLiteral("<li class=\"sd-oli\"><span class=\"sd-li-text\">three</span></li>")),
+          "ordered list item");
 
     const auto task = renderMarkdownToRichText(QStringLiteral("- [x] done\n- [ ] todo"), options);
-    check(contains(task.html, QStringLiteral("☑")), "task checked marker");
-    check(contains(task.html, QStringLiteral("☐")), "task unchecked marker");
+    check(contains(task.html, QStringLiteral("<span class=\"sd-task sd-task-checked\">☑</span>")),
+          "task checked marker");
+    check(contains(task.html, QStringLiteral("<span class=\"sd-task sd-task-unchecked\">☐</span>")),
+          "task unchecked marker");
 
     const auto table =
         renderMarkdownToRichText(QStringLiteral("| A | B |\n| --- | ---: |\n| 1 | 2 |"), options);
@@ -406,6 +423,14 @@ void testParserStreaming() {
         check(block.tex == QStringLiteral("E=mc^2"), "math block tex");
         check(block.text == QStringLiteral("E=mc^2"), "math block text exposed");
     }
+    IncrementalParser bracketMathParser;
+    check(bracketMathParser.reset(QStringLiteral("\\[\nE=mc^2\n\\]")).has_value(),
+          "bracket math block reset");
+    if (!bracketMathParser.blocks().empty()) {
+        const Block &block = bracketMathParser.blocks().front();
+        check(block.kind == BlockKind::MathBlock, "bracket math block kind");
+        check(block.tex == QStringLiteral("E=mc^2"), "bracket math block tex");
+    }
     bool sawMath = false;
     for (const Block &block : full.blocks()) sawMath = sawMath || block.hasMath;
     check(sawMath, "inline math flagged in document");
@@ -536,6 +561,10 @@ void testInlineMathTokens() {
     }
     const auto escaped = renderMarkdownToRichText(QStringLiteral("cost \\$5 and $6"), {});
     check(!escaped.hasMath, "escaped dollar is not math");
+    const auto paren = renderMarkdownToRichText(QStringLiteral("a \\(x+y\\) b \\(z\\) c"), {});
+    check(paren.hasMath, "paren inline math tokens detected");
+    check(contains(paren.html, QStringLiteral("data-tex=\"x+y\"")), "first paren token");
+    check(contains(paren.html, QStringLiteral("data-tex=\"z\"")), "second paren token");
 }
 
 void testContainerFreezing() {

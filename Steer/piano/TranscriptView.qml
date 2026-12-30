@@ -499,7 +499,7 @@ Item {
                             text: (assistantGate.folded ? "+ " : "− ") + (assistantGate.workSeconds >= 0
                                 ? qsTr("已工作 %1 秒").arg(assistantGate.workSeconds) : qsTr("已工作"))
                             font.family: PianoTokens.mono
-                            font.pixelSize: Theme.uiBase
+                            font.pixelSize: Theme.uiLg
                             color: workHover.hovered ? Theme.foreground : Theme.mutedForeground
                             height: 28
                             width: parent.width
@@ -553,7 +553,7 @@ Item {
                             : qsTr("已停止")
                         color: assistantGate.errorStop ? Theme.destructive : Theme.faint
                         font.family: PianoTokens.sans
-                        font.pixelSize: Theme.uiXs
+                        font.pixelSize: Theme.uiLg
                         wrapMode: Text.Wrap
                         textFormat: Text.PlainText
                     }
@@ -602,7 +602,7 @@ Item {
                     readonly property int sectionCount: message !== undefined
                         && message !== null && message.sections !== undefined
                         ? Object.keys(message.sections).length : 0
-                    height: root.rowGap + 16
+                    height: root.rowGap + 20
 
                     Text {
                         x: 2
@@ -610,7 +610,7 @@ Item {
                         text: qsTr("上下文已更新 · %1 个 section").arg(systemGate.sectionCount)
                         color: Theme.mutedForeground
                         font.family: PianoTokens.mono
-                        font.pixelSize: Theme.uiXs
+                        font.pixelSize: Theme.uiLg
                         textFormat: Text.PlainText
                         elide: Text.ElideRight
                         width: parent.width - 2
@@ -645,7 +645,7 @@ Item {
                         x: 4
                         y: root.rowGap
                         width: parent.width - 8
-                        height: 20
+                        height: 22
 
                         Glyph {
                             name: compactionGate.open ? "caret-down" : "caret-right"
@@ -658,7 +658,7 @@ Item {
                             text: qsTr("上下文已压缩")
                             color: Theme.mutedForeground
                             font.family: PianoTokens.mono
-                            font.pixelSize: Theme.uiXs
+                            font.pixelSize: Theme.uiLg
                             textFormat: Text.PlainText
                             anchors.verticalCenter: parent.verticalCenter
                         }
@@ -681,7 +681,7 @@ Item {
                         text: compactionGate.text
                         color: Theme.mutedForeground
                         font.family: PianoTokens.sans
-                        font.pixelSize: Theme.uiBase
+                        font.pixelSize: Theme.uiLg
                         wrapMode: Text.Wrap
                         textFormat: Text.PlainText
                     }
@@ -708,7 +708,7 @@ Item {
                         x: 0
                         y: root.rowGap
                         width: parent.width
-                        height: 14
+                        height: 20
                         spacing: 8
 
                         Rectangle {
@@ -722,7 +722,7 @@ Item {
                             text: qsTr("新上下文")
                             color: Theme.mutedForeground
                             font.family: PianoTokens.mono
-                            font.pixelSize: Theme.uiXs
+                            font.pixelSize: Theme.uiLg
                             textFormat: Text.PlainText
                             anchors.verticalCenter: parent.verticalCenter
                         }
@@ -737,7 +737,7 @@ Item {
                         text: resetGate.text
                         color: Theme.mutedForeground
                         font.family: PianoTokens.sans
-                        font.pixelSize: Theme.uiXs
+                        font.pixelSize: Theme.uiLg
                         wrapMode: Text.Wrap
                         textFormat: Text.PlainText
                     }
@@ -762,7 +762,7 @@ Item {
         anchors.bottom: list.bottom
         text: qsTr("回到最新 ↓")
         font.family: PianoTokens.mono
-        font.pixelSize: Theme.uiSm
+        font.pixelSize: Theme.uiLg
         color: bottomMouse.containsMouse ? Theme.primary : Theme.mutedForeground
         visible: !root.follow && !root.nearBottom()
         padding: 5

@@ -3,7 +3,7 @@ import QtQuick
 import Steer
 
 // 工具行（原型定稿版 / Piano ToolCard 同形）：无外框、无卡片、无页脚。
-// 摘要条 = 行首图标 + 一行摘要（等宽 13，次要色，hover 提亮）。运行中行首换成
+// 摘要条 = 行首图标 + 一行摘要（等宽 uiLg，次要色，hover 提亮）。运行中行首换成
 // 旋转 spinner（Lucide loader-circle，Theme.info）；完成换回工具图标；失败
 // circle-x / 出错 circle-alert（图标形状 + 颜色双通道，不单靠颜色）。
 // 子代理泳道：行首 bot + 主题 + 右端「新 sheet 查看」chevron（整行点击直开只读页签）。
@@ -208,7 +208,7 @@ Rectangle {
             color: root.subagentLane ? Theme.foreground
                 : root.hovered ? Theme.foreground : Theme.mutedForeground
             font.family: root.subagentLane ? PianoTokens.sans : PianoTokens.mono
-            font.pixelSize: Theme.uiBase
+            font.pixelSize: Theme.uiLg
             elide: Text.ElideRight
             maximumLineCount: 1
             textFormat: Text.PlainText
@@ -228,7 +228,7 @@ Rectangle {
                 text: root.statusText
                 color: root.statusColor
                 font.family: PianoTokens.sans
-                font.pixelSize: Theme.uiXs
+                font.pixelSize: Theme.uiLg
                 textFormat: Text.PlainText
             }
             Glyph {
@@ -295,7 +295,7 @@ Rectangle {
             text: root.argsJson
             color: Theme.faint
             font.family: PianoTokens.mono
-            font.pixelSize: Theme.uiXs
+            font.pixelSize: Theme.uiLg
             wrapMode: Text.NoWrap
             elide: Text.ElideRight
             maximumLineCount: 3

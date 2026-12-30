@@ -20,7 +20,7 @@ Item {
     property string rowId: ""
     property string blockId: ""
     property QtObject selectionController: null
-    property color foregroundColor: Theme.foreground
+    property color foregroundColor: Theme.mdText
     property string fontFamily: PianoTokens.sans
     property real pixelSize: Theme.uiLg
     property real lineHeightFactor: 1.6
@@ -35,7 +35,7 @@ Item {
         text: qsTr("渲染中…")
         color: Theme.mutedForeground
         font.family: PianoTokens.sans
-        font.pixelSize: Theme.uiXs
+        font.pixelSize: Theme.uiLg
         textFormat: Text.PlainText
     }
 

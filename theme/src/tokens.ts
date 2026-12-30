@@ -287,6 +287,29 @@ export const sections: readonly Section[] = [
       { css: "diff-hunk-fg", light: "#0550ae", dark: "#6cb6ff" },
     ],
   },
+  {
+    title: "Domain: markdown",
+    tokens: [
+      {
+        css: "md-text",
+        light: "#1a1a1a",
+        dark: "#eeeeee",
+        qml: "mdText",
+        comment:
+          "opencode v2 markdown palette (packages/tui/src/theme/assets/v2/opencode.json, MIT); light 值沿用其 light 主题（对比度取舍为用户裁决，见 docs/design-language.md §5）。",
+      },
+      { css: "md-heading", light: "#d68c27", dark: "#9d7cd8", qml: "mdHeading" },
+      { css: "md-strong", light: "#d68c27", dark: "#f5a742", qml: "mdStrong" },
+      { css: "md-emphasis", light: "#b0851f", dark: "#e5c07b", qml: "mdEmphasis" },
+      { css: "md-code", light: "#3d9a57", dark: "#7fd88f", qml: "mdCode" },
+      { css: "md-link-text", light: "#318795", dark: "#56b6c2", qml: "mdLinkText" },
+      { css: "md-block-quote", light: "#b0851f", dark: "#e5c07b", qml: "mdBlockQuote" },
+      { css: "md-horizontal-rule", light: "#8a8a8a", dark: "#808080", qml: "mdHorizontalRule" },
+      { css: "md-list-item", light: "#3b7dd8", dark: "#fab283", qml: "mdListItem" },
+      { css: "md-list-enumeration", light: "#318795", dark: "#56b6c2", qml: "mdListEnumeration" },
+      { css: "md-code-block", light: "#1a1a1a", dark: "#eeeeee", qml: "mdCodeBlock" },
+    ],
+  },
 ];
 
 export const qmlExtras: readonly QmlExtra[] = [

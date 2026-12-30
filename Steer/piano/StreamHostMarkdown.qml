@@ -12,7 +12,7 @@ Item {
     property string rowId: ""
     property bool streaming: false
     property QtObject selectionController: null
-    property color foregroundColor: Theme.foreground
+    property color foregroundColor: Theme.mdText
     property string fontFamily: PianoTokens.sans
     property real pixelSize: Theme.uiLg
     property real lineHeightFactor: 1.6
@@ -49,6 +49,10 @@ Item {
         svgComponent: hostSvgComp
     }
 
+    // 行内数学按需渲染器：MathDoc cache miss 发 renderRequested，必须由场景内
+    // 的 MathCache 离屏栅格化并回注 PNG，否则占位灰盒永远不替换。
+    MathCache {}
+
     Text {
         id: truncatedNotice
         objectName: "truncatedNotice"
@@ -58,7 +62,7 @@ Item {
         text: qsTr("内容过长，已截断")
         color: Theme.mutedForeground
         font.family: PianoTokens.sans
-        font.pixelSize: Theme.uiXs
+        font.pixelSize: Theme.uiLg
         wrapMode: Text.Wrap
         textFormat: Text.PlainText
     }

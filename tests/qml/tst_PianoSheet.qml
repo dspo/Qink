@@ -44,6 +44,30 @@ Item {
     SignalSpy { id: doneSpy; target: benchLifecycle; signalName: "done" }
 
     TestCase {
+        name: "PianoFlatMarkdown"
+
+        function test_single_size_style_sheet() {
+            verify(PianoRichTextStyle.heading.indexOf("font-size") < 0,
+                "标题不设字号（承段落单字号，Qt h 标签放大被段落类绕过）")
+            verify(PianoRichTextStyle.heading.indexOf("p.sd-h1") >= 0,
+                "H1 走段落类而非 Qt 强制放大的 h1 标签")
+            verify(PianoRichTextStyle.heading.indexOf("text-decoration: underline") >= 0,
+                "H1 下划线")
+            verify(PianoRichTextStyle.heading.indexOf("color:") >= 0, "标题走 heading 色")
+            verify(PianoRichTextStyle.code.indexOf("font-size") < 0,
+                "行内代码不改字号")
+            verify(PianoRichTextStyle.code.indexOf("background") < 0,
+                "行内代码无底色")
+            verify(PianoRichTextStyle.emphasis.indexOf("font-weight: 700") >= 0
+                && PianoRichTextStyle.emphasis.indexOf("font-style: italic") >= 0,
+                "粗体/斜体靠字重和字形区分")
+            verify(PianoRichTextStyle.list.indexOf("ul.sd-l1, ol.sd-l1 { margin-left: 16px; }") >= 0
+                && PianoRichTextStyle.list.indexOf("ul.sd-l2, ol.sd-l2 { margin-left: 12px; }") >= 0,
+                "嵌套列表缩进按层级累加收敛")
+        }
+    }
+
+    TestCase {
         name: "PianoSheetWiring"
         when: windowShown
 
@@ -65,6 +89,10 @@ Item {
             // 转录行数 = 条目模型行数（录制里无 tool-result 孤行）
             compare(sheet.transcriptView.listView.count, sheet.conversation.entries.count,
                     "ListView 行数对齐条目")
+            compare(sheet.composerItem.width, sheet.transcriptView.listView.width,
+                    "Composer 与转录内容栏同宽（最大宽度受限）")
+            compare(sheet.composerItem.x, sheet.transcriptView.contentLeft,
+                    "Composer 左缘对齐转录内容栏")
             verify(!sheet.queuePanel.visible, "收尾 inbox 为空 → 队列面板不占位")
         }
 

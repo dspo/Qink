@@ -214,7 +214,7 @@ Item {
                 height: root.searchHeight
                 placeholderText: qsTr("搜索会话或目录")
                 font.family: PianoTokens.sans
-                font.pixelSize: Theme.uiSm
+                font.pixelSize: Theme.uiLg
                 Accessible.role: Accessible.EditableText
                 Accessible.name: qsTr("搜索会话或目录")
                 onTextChanged: root.filter = text
@@ -301,7 +301,7 @@ Item {
                                     ? busyBadge.width + Theme.space2 : 0)
                                 text: root.rowTitle(row.modelData.title)
                                 font.family: PianoTokens.sans
-                                font.pixelSize: Theme.uiSm
+                                font.pixelSize: Theme.uiLg
                                 font.weight: Theme.weightMedium
                                 color: Theme.foreground
                                 elide: Text.ElideRight
@@ -314,7 +314,7 @@ Item {
                                 anchors.right: parent.right
                                 anchors.verticalCenter: parent.verticalCenter
                                 width: busyText.implicitWidth + Theme.space3 * 2
-                                height: 16
+                                height: 20
                                 radius: Theme.radiusFull
                                 visible: row.modelData.busy
                                 color: Theme.brandTint
@@ -325,7 +325,7 @@ Item {
                                     anchors.centerIn: parent
                                     text: qsTr("运行中")
                                     font.family: PianoTokens.sans
-                                    font.pixelSize: Theme.ui2xs
+                                    font.pixelSize: Theme.uiLg
                                     color: Theme.primary
                                 }
                             }
@@ -336,7 +336,7 @@ Item {
                             text: root.abbreviateCwd(row.modelData.cwd)
                                 + root.modelMetaSuffix(row.modelData)
                             font.family: PianoTokens.sans
-                            font.pixelSize: Theme.uiXs
+                            font.pixelSize: Theme.uiLg
                             color: Theme.mutedForeground
                             elide: Text.ElideMiddle
                         }
@@ -355,7 +355,7 @@ Item {
                     text: root.rows.length === 0 ? qsTr("没有历史会话")
                         : qsTr("没有匹配的会话")
                     font.family: PianoTokens.sans
-                    font.pixelSize: Theme.uiXs
+                    font.pixelSize: Theme.uiLg
                     color: Theme.faint
                 }
             }

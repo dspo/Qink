@@ -339,7 +339,7 @@ Item {
                 text: qsTr("登录 Provider")
                 color: Theme.foreground
                 font.family: PianoTokens.sans
-                font.pixelSize: Theme.uiBase
+                font.pixelSize: Theme.uiLg
                 font.weight: Theme.weightSemibold
                 textFormat: Text.PlainText
             }
@@ -352,7 +352,7 @@ Item {
                 height: 32
                 placeholderText: qsTr("搜索 Provider")
                 font.family: PianoTokens.sans
-                font.pixelSize: Theme.uiSm
+                font.pixelSize: Theme.uiLg
                 font.weight: Theme.weightRegular
                 Accessible.role: Accessible.EditableText
                 Accessible.name: qsTr("搜索 Provider")
@@ -408,7 +408,7 @@ Item {
                                 text: String(provRow.modelData.label)
                                 color: Theme.foreground
                                 font.family: PianoTokens.sans
-                                font.pixelSize: Theme.uiSm
+                                font.pixelSize: Theme.uiLg
                                 font.weight: Theme.weightSemibold
                                 textFormat: Text.PlainText
                                 elide: Text.ElideRight
@@ -426,7 +426,7 @@ Item {
                                 color: provRow.modelData.credentialType === ""
                                       ? Theme.warn : Theme.up
                                 font.family: PianoTokens.sans
-                                font.pixelSize: Theme.uiXs
+                                font.pixelSize: Theme.uiLg
                                 textFormat: Text.PlainText
                             }
                             MouseArea {
@@ -450,7 +450,7 @@ Item {
                 text: qsTr("没有匹配的 Provider")
                 color: Theme.mutedForeground
                 font.family: PianoTokens.sans
-                font.pixelSize: Theme.uiSm
+                font.pixelSize: Theme.uiLg
                 textFormat: Text.PlainText
                 wrapMode: Text.WordWrap
             }
@@ -463,7 +463,7 @@ Item {
                       : qsTr("没有可登录的 Provider——模型目录尚未就位。")
                 color: Theme.mutedForeground
                 font.family: PianoTokens.sans
-                font.pixelSize: Theme.uiSm
+                font.pixelSize: Theme.uiLg
                 textFormat: Text.PlainText
                 wrapMode: Text.WordWrap
             }
@@ -481,7 +481,7 @@ Item {
                 text: qsTr("登录 %1").arg(root.providerLabelOf(root.selectedProvider))
                 color: Theme.foreground
                 font.family: PianoTokens.sans
-                font.pixelSize: Theme.uiBase
+                font.pixelSize: Theme.uiLg
                 font.weight: Theme.weightSemibold
                 textFormat: Text.PlainText
             }
@@ -512,7 +512,7 @@ Item {
                         text: String(methodRow.modelData.label)
                         color: Theme.foreground
                         font.family: PianoTokens.sans
-                        font.pixelSize: Theme.uiSm
+                        font.pixelSize: Theme.uiLg
                         textFormat: Text.PlainText
                         elide: Text.ElideRight
                     }
@@ -534,7 +534,7 @@ Item {
 
                 ActionButton {
                     labelFontFamily: PianoTokens.sans
-                    labelFontSize: Theme.uiSm
+                    labelFontSize: Theme.uiLg
                     labelFontWeight: Theme.weightMedium
                     objectName: "loginBackButton"
                     label: qsTr("返回")
@@ -555,7 +555,7 @@ Item {
                 text: qsTr("登录 %1").arg(root.providerLabelOf(root.selectedProvider))
                 color: Theme.foreground
                 font.family: PianoTokens.sans
-                font.pixelSize: Theme.uiBase
+                font.pixelSize: Theme.uiLg
                 font.weight: Theme.weightSemibold
                 textFormat: Text.PlainText
             }
@@ -573,13 +573,13 @@ Item {
                     text: String(root.authUrl)
                     color: Theme.info
                     font.family: PianoTokens.sans
-                    font.pixelSize: Theme.uiSm
+                    font.pixelSize: Theme.uiLg
                     textFormat: Text.PlainText
                     wrapMode: Text.WrapAnywhere
                 }
                 ActionButton {
                     labelFontFamily: PianoTokens.sans
-                    labelFontSize: Theme.uiSm
+                    labelFontSize: Theme.uiLg
                     labelFontWeight: Theme.weightMedium
                     objectName: "loginOpenUriButton"
                     label: qsTr("在浏览器中打开")
@@ -611,13 +611,13 @@ Item {
                         text: root.userCode
                         color: Theme.foreground
                         font.family: PianoTokens.mono
-                        font.pixelSize: Theme.uiLg * 2
+                        font.pixelSize: Theme.uiLg
                         font.weight: Theme.weightSemibold
                         textFormat: Text.PlainText
                     }
                     ActionButton {
                         labelFontFamily: PianoTokens.sans
-                        labelFontSize: Theme.uiSm
+                        labelFontSize: Theme.uiLg
                         labelFontWeight: Theme.weightMedium
                         objectName: "loginCopyCodeButton"
                         anchors {
@@ -639,13 +639,13 @@ Item {
                     text: String(root.verificationUri)
                     color: Theme.mutedForeground
                     font.family: PianoTokens.sans
-                    font.pixelSize: Theme.uiXs
+                    font.pixelSize: Theme.uiLg
                     textFormat: Text.PlainText
                     wrapMode: Text.WrapAnywhere
                 }
                 ActionButton {
                     labelFontFamily: PianoTokens.sans
-                    labelFontSize: Theme.uiSm
+                    labelFontSize: Theme.uiLg
                     labelFontWeight: Theme.weightMedium
                     objectName: "loginOpenDeviceUriButton"
                     visible: root.verificationUri !== ""
@@ -668,7 +668,7 @@ Item {
                     text: root.promptMessage !== "" ? root.promptMessage : qsTr("请输入以继续")
                     color: Theme.mutedForeground
                     font.family: PianoTokens.sans
-                    font.pixelSize: Theme.uiSm
+                    font.pixelSize: Theme.uiLg
                     textFormat: Text.PlainText
                     wrapMode: Text.WordWrap
                 }
@@ -684,7 +684,7 @@ Item {
                         placeholderText: root.promptType === "secret" ? qsTr("粘贴密钥")
                             : qsTr("输入")
                         font.family: PianoTokens.sans
-                        font.pixelSize: Theme.uiSm
+                        font.pixelSize: Theme.uiLg
                         echoMode: root.promptType === "secret" ? TextInput.Password : TextInput.Normal
                         Accessible.role: Accessible.EditableText
                         Accessible.name: root.promptMessage
@@ -699,7 +699,7 @@ Item {
                     ActionButton {
                         id: promptSubmit
                         labelFontFamily: PianoTokens.sans
-                        labelFontSize: Theme.uiSm
+                        labelFontSize: Theme.uiLg
                         labelFontWeight: Theme.weightMedium
                         objectName: "loginPromptSubmit"
                         anchors.verticalCenter: parent.verticalCenter
@@ -735,7 +735,7 @@ Item {
                             text: root.optionLabel(optionRow.modelData)
                             color: Theme.foreground
                             font.family: PianoTokens.sans
-                            font.pixelSize: Theme.uiSm
+                            font.pixelSize: Theme.uiLg
                             textFormat: Text.PlainText
                             elide: Text.ElideRight
                         }
@@ -764,7 +764,7 @@ Item {
                 text: root.statusLine
                 color: Theme.mutedForeground
                 font.family: PianoTokens.sans
-                font.pixelSize: Theme.uiSm
+                font.pixelSize: Theme.uiLg
                 textFormat: Text.PlainText
                 wrapMode: Text.WordWrap
             }
@@ -782,13 +782,13 @@ Item {
                     text: qsTr("等待 provider 授权中…")
                     color: Theme.mutedForeground
                     font.family: PianoTokens.sans
-                    font.pixelSize: Theme.uiSm
+                    font.pixelSize: Theme.uiLg
                     textFormat: Text.PlainText
                     anchors.verticalCenter: parent.verticalCenter
                 }
                 ActionButton {
                     labelFontFamily: PianoTokens.sans
-                    labelFontSize: Theme.uiSm
+                    labelFontSize: Theme.uiLg
                     labelFontWeight: Theme.weightMedium
                     objectName: "loginCancelButton"
                     label: qsTr("取消")
@@ -806,7 +806,7 @@ Item {
             text: root.errorLine
             color: Theme.destructive
             font.family: PianoTokens.sans
-            font.pixelSize: Theme.uiSm
+            font.pixelSize: Theme.uiLg
             textFormat: Text.PlainText
             wrapMode: Text.WordWrap
         }

@@ -164,7 +164,7 @@ Item {
                                 id: badge
                                 text: root.badgeLabel(card.modelData.badge)
                                 font.family: PianoTokens.sans
-                                font.pixelSize: Theme.ui2xs
+                                font.pixelSize: Theme.uiLg
                                 color: card.current ? Theme.primary : Theme.mutedForeground
                             }
                             Text {
@@ -172,7 +172,7 @@ Item {
                                 text: card.node !== null && card.node.title !== "" ? card.node.title : qsTr("无标题")
                                 elide: Text.ElideRight
                                 font.family: PianoTokens.sans
-                                font.pixelSize: Theme.uiXs
+                                font.pixelSize: Theme.uiLg
                                 color: card.current ? Theme.primary : Theme.foreground
                             }
                         }
@@ -194,7 +194,7 @@ Item {
         visible: root.empty
         text: qsTr("尚无分叉")
         font.family: PianoTokens.sans
-        font.pixelSize: Theme.uiXs
+        font.pixelSize: Theme.uiLg
         color: Theme.faint
     }
 }

@@ -130,14 +130,14 @@ Rectangle {
                 text: qsTr("引用批注")
                 color: Theme.foreground
                 font.family: PianoTokens.sans
-                font.pixelSize: Theme.uiSm
+                font.pixelSize: Theme.uiLg
                 font.weight: Theme.weightSemibold
             }
             Text {
                 text: root.count > 0 ? qsTr("%1 条").arg(root.count) : qsTr("无")
                 color: root.count > 0 ? Theme.primary : Theme.faint
                 font.family: PianoTokens.sans
-                font.pixelSize: Theme.uiXs
+                font.pixelSize: Theme.uiLg
             }
             Item { Layout.fillWidth: true }
             Button {
@@ -145,7 +145,7 @@ Rectangle {
                 text: qsTr("清空")
                 flat: true
                 font.family: PianoTokens.sans
-                font.pixelSize: Theme.uiXs
+                font.pixelSize: Theme.uiLg
                 enabled: root.count > 0
                 hoverEnabled: true
                 background: Rectangle {
@@ -234,6 +234,8 @@ Rectangle {
                 id: sendBtn
                 text: qsTr("发送")
                 Layout.preferredHeight: 42
+                font.family: PianoTokens.sans
+                font.pixelSize: Theme.uiLg
                 enabled: root.count > 0 || input.text.trim() !== ""
                 hoverEnabled: true
                 opacity: sendBtn.down ? 0.8 : (sendBtn.hovered ? 0.9 : 1)

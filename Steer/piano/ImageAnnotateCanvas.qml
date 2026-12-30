@@ -336,8 +336,8 @@ Item {
         signal picked()
 
         width: pillLabel.implicitWidth + 12
-        height: 20
-        radius: 10
+        height: 24
+        radius: 12
         color: pill.selected ? Theme.accent
             : (pillMouse.containsMouse ? Theme.hover : Theme.popover)
         border.width: 1
@@ -349,7 +349,7 @@ Item {
             text: pill.label
             color: Theme.mutedForeground
             font.family: PianoTokens.sans
-            font.pixelSize: Theme.ui2xs
+            font.pixelSize: Theme.uiLg
             textFormat: Text.PlainText
         }
         MouseArea {

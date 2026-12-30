@@ -37,7 +37,7 @@ Popup {
         Text {
             text: root.promptTitle
             font.family: PianoTokens.sans
-            font.pixelSize: Theme.uiSm
+            font.pixelSize: Theme.uiLg
             font.weight: Theme.weightSemibold
             color: Theme.foreground
         }
@@ -49,7 +49,7 @@ Popup {
             Layout.fillWidth: true
             placeholderText: qsTr("会话标题")
             font.family: PianoTokens.sans
-            font.pixelSize: Theme.uiSm
+            font.pixelSize: Theme.uiLg
             Accessible.role: Accessible.EditableText
             Accessible.name: qsTr("会话标题")
             // Enter 确认（accepted 即 Return/Enter；空标题拦下不关，键入后可发）
@@ -64,7 +64,7 @@ Popup {
         Text {
             text: qsTr("Enter 确认 · Esc 取消")
             font.family: PianoTokens.sans
-            font.pixelSize: Theme.uiXs
+            font.pixelSize: Theme.uiLg
             color: Theme.faint
         }
     }

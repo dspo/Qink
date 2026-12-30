@@ -33,7 +33,8 @@ public:
     Q_PROPERTY(qreal gapY READ gapY CONSTANT)
 
     [[nodiscard]] static qreal cardWidth() { return 200.0; }
-    [[nodiscard]] static qreal cardHeight() { return 44.0; }
+    // 两行 uiLg（14px）自然行高约 40px；52 − 2×4 内衬 = 44px 余量，避免文字贴边。
+    [[nodiscard]] static qreal cardHeight() { return 52.0; }
     [[nodiscard]] static qreal gapX() { return 16.0; }
     [[nodiscard]] static qreal gapY() { return 40.0; }
 

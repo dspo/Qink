@@ -102,7 +102,7 @@ Flow {
                         text: qsTr("处理中…")
                         color: Theme.faint
                         font.family: PianoTokens.sans
-                        font.pixelSize: Theme.uiXs
+                        font.pixelSize: Theme.uiLg
                         textFormat: Text.PlainText
                     }
                 }
@@ -124,7 +124,7 @@ Flow {
                     }
                     color: Theme.destructive
                     font.family: PianoTokens.sans
-                    font.pixelSize: Theme.uiXs
+                    font.pixelSize: Theme.uiLg
                     textFormat: Text.PlainText
                 }
             }
@@ -137,15 +137,15 @@ Flow {
                     top: parent.top
                     margins: 4
                 }
-                width: 18
-                height: 18
-                radius: 9
+                width: 20
+                height: 20
+                radius: 10
                 color: removeMouse.containsMouse ? Theme.hover : "transparent"
                 Text {
                     anchors.centerIn: parent
                     text: "×"
                     color: Theme.mutedForeground
-                    font.pixelSize: Theme.uiBase
+                    font.pixelSize: Theme.uiLg
                 }
                 MouseArea {
                     id: removeMouse

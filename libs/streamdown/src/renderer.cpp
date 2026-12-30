@@ -449,12 +449,35 @@ QString renderBlockNode(cmark_node *node, bool *hasMath, const RenderOptions &op
         }
         case CMARK_NODE_ITEM: {
             const bool tasklist = sameTypeString(node, "tasklist");
-            QString out = QStringLiteral("<li>");
+            // 列表标记色与正文色分离：标记色挂在 li.sd-uli / li.sd-oli（宿主样式表），
+            // 正文包在 span.sd-li-text 里取正文色；嵌套块（子列表/引用等）照常递归。
+            cmark_node *parent = cmark_node_parent(node);
+            const bool ordered = parent != nullptr &&
+                                 cmark_node_get_type(parent) == CMARK_NODE_LIST &&
+                                 cmark_node_get_list_type(parent) == CMARK_ORDERED_LIST;
+            QString out = ordered ? QStringLiteral("<li class=\"sd-oli\">")
+                                  : QStringLiteral("<li class=\"sd-uli\">");
             if (tasklist) {
                 const bool checked = cmark_gfm_extensions_get_tasklist_item_checked(node);
-                out += checked ? QStringLiteral("☑ ") : QStringLiteral("☐ ");
+                out += checked
+                           ? QStringLiteral("<span class=\"sd-task sd-task-checked\">☑</span> ")
+                           : QStringLiteral("<span class=\"sd-task sd-task-unchecked\">☐</span> ");
             }
-            out += renderBlocks(node, hasMath, options, tight, listDepth);
+            for (cmark_node *child = cmark_node_first_child(node); child != nullptr;
+                 child = cmark_node_next(child)) {
+                if (cmark_node_get_type(child) != CMARK_NODE_PARAGRAPH) {
+                    out += renderBlockNode(child, hasMath, options, tight, listDepth);
+                    continue;
+                }
+                const QString inner = renderInlineChildren(child, hasMath, options);
+                if (tight) {
+                    out += QStringLiteral("<span class=\"sd-li-text\">") + inner +
+                           QStringLiteral("</span>");
+                } else {
+                    out += QStringLiteral("<p><span class=\"sd-li-text\">") + inner +
+                           QStringLiteral("</span></p>");
+                }
+            }
             out += QStringLiteral("</li>");
             return out;
         }
@@ -583,7 +606,8 @@ std::vector<std::pair<qsizetype, qsizetype>> codeSkipRanges(const QString &sourc
 
 QVector<InlineMathToken> scanInlineMathTokensImpl(const QString &source) {
     QVector<InlineMathToken> tokens;
-    if (!source.contains(QLatin1Char('$'))) return tokens;
+    if (!source.contains(QLatin1Char('$')) && !source.contains(QStringLiteral("\\(")))
+        return tokens;
     const QStringView view(source);
     const qsizetype n = source.size();
     const std::vector<std::pair<qsizetype, qsizetype>> skipRanges = codeSkipRanges(source);
@@ -596,6 +620,34 @@ QVector<InlineMathToken> scanInlineMathTokensImpl(const QString &source) {
             continue;
         }
         const QChar ch = source.at(i);
+        if (ch == QLatin1Char('\\') && i + 1 < n && source.at(i + 1) == QLatin1Char('(')) {
+            // \( ... \) 行内数学：与 $...$ 同形，仅分隔符不同。
+            qsizetype close = -1;
+            for (qsizetype j = i + 2; j + 1 < n; ++j) {
+                if (source.at(j) == QLatin1Char('\\') && source.at(j + 1) == QLatin1Char(')') &&
+                    !isEscapedAt(view, j)) {
+                    close = j;
+                    break;
+                }
+                if (source.at(j) == QLatin1Char('\n') && j + 1 < n &&
+                    source.at(j + 1) == QLatin1Char('\n'))
+                    break;
+            }
+            if (close > i + 2) {
+                const QStringView tex = view.mid(i + 2, close - (i + 2)).trimmed();
+                if (!tex.isEmpty()) {
+                    InlineMathToken token;
+                    token.offset = static_cast<int>(i);
+                    token.length = static_cast<int>(close + 2 - i);
+                    token.texOffset = static_cast<int>(i + 2);
+                    token.texLength = static_cast<int>(close - (i + 2));
+                    token.display = false;
+                    tokens.append(token);
+                    i = close + 2;
+                    continue;
+                }
+            }
+        }
         if (ch == QLatin1Char('\\')) {
             i += 2;
             continue;

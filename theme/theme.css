@@ -127,6 +127,20 @@
   --diff-del-bg: #ffebe9;
   --diff-hunk-bg: #ddf4ff;
   --diff-hunk-fg: #0550ae;
+
+  /* Domain: markdown */
+  /* opencode v2 markdown palette (packages/tui/src/theme/assets/v2/opencode.json, MIT); light 值沿用其 light 主题（对比度取舍为用户裁决，见 docs/design-language.md §5）。 */
+  --md-text: #1a1a1a;
+  --md-heading: #d68c27;
+  --md-strong: #d68c27;
+  --md-emphasis: #b0851f;
+  --md-code: #3d9a57;
+  --md-link-text: #318795;
+  --md-block-quote: #b0851f;
+  --md-horizontal-rule: #8a8a8a;
+  --md-list-item: #3b7dd8;
+  --md-list-enumeration: #318795;
+  --md-code-block: #1a1a1a;
 }
 
 [data-theme="dark"] {
@@ -189,4 +203,15 @@
   --diff-del-bg: rgba(248, 81, 73, 0.15);
   --diff-hunk-bg: rgba(56, 139, 253, 0.15);
   --diff-hunk-fg: #6cb6ff;
+  --md-text: #eeeeee;
+  --md-heading: #9d7cd8;
+  --md-strong: #f5a742;
+  --md-emphasis: #e5c07b;
+  --md-code: #7fd88f;
+  --md-link-text: #56b6c2;
+  --md-block-quote: #e5c07b;
+  --md-horizontal-rule: #808080;
+  --md-list-item: #fab283;
+  --md-list-enumeration: #56b6c2;
+  --md-code-block: #eeeeee;
 }

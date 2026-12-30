@@ -97,11 +97,11 @@ Item {
             spacing: Theme.space2
 
             Text {
-                objectName: "usageBubbleTitle" // 字号探针（uiBase，与设置面标签同档）
+                objectName: "usageBubbleTitle" // 字号探针（Piano 面统一 uiLg）
                 text: qsTr("本会话用量")
                 color: Theme.foreground
                 font.family: PianoTokens.sans
-                font.pixelSize: Theme.uiBase
+                font.pixelSize: Theme.uiLg
                 font.weight: Theme.weightSemibold
                 textFormat: Text.PlainText
             }
@@ -123,7 +123,7 @@ Item {
                         text: usageRow.modelData.label
                         color: Theme.mutedForeground
                         font.family: PianoTokens.sans
-                        font.pixelSize: Theme.uiSm
+                        font.pixelSize: Theme.uiLg
                         textFormat: Text.PlainText
                         elide: Text.ElideRight
                     }
@@ -133,7 +133,7 @@ Item {
                         text: usageRow.modelData.value
                         color: root.hasUsage ? Theme.foreground : Theme.mutedForeground
                         font.family: PianoTokens.sans
-                        font.pixelSize: Theme.uiSm
+                        font.pixelSize: Theme.uiLg
                         font.weight: Theme.weightMedium
                         textFormat: Text.PlainText
                     }
@@ -147,7 +147,7 @@ Item {
                 text: qsTr("模型：%1").arg(root.modelLine)
                 color: Theme.mutedForeground
                 font.family: PianoTokens.sans
-                font.pixelSize: Theme.uiXs
+                font.pixelSize: Theme.uiLg
                 textFormat: Text.PlainText
                 elide: Text.ElideRight
             }
@@ -159,7 +159,7 @@ Item {
                 text: qsTr("尚无用量——首轮请求后即出数。")
                 color: Theme.mutedForeground
                 font.family: PianoTokens.sans
-                font.pixelSize: Theme.uiXs
+                font.pixelSize: Theme.uiLg
                 textFormat: Text.PlainText
                 wrapMode: Text.WordWrap
             }
@@ -192,7 +192,7 @@ Item {
                     text: goLine.modelData
                     color: Theme.mutedForeground
                     font.family: PianoTokens.sans
-                    font.pixelSize: Theme.uiXs
+                    font.pixelSize: Theme.uiLg
                     textFormat: Text.PlainText
                     elide: Text.ElideRight
                 }

@@ -44,6 +44,17 @@ const MAP = {
   code: "code",
   track: "track",
   brand: "brand",
+  mdText: "md-text",
+  mdHeading: "md-heading",
+  mdStrong: "md-strong",
+  mdEmphasis: "md-emphasis",
+  mdCode: "md-code",
+  mdLinkText: "md-link-text",
+  mdBlockQuote: "md-block-quote",
+  mdHorizontalRule: "md-horizontal-rule",
+  mdListItem: "md-list-item",
+  mdListEnumeration: "md-list-enumeration",
+  mdCodeBlock: "md-code-block",
 };
 // QML 独有：hoverOff/lineOff 是 QML 侧动画淡出端点；brandTint/scrim/shadow/
 // shadowStrong 在 CSS 侧以 rgba() 记法存在，不入直比表；sheetsQuad1..4 是

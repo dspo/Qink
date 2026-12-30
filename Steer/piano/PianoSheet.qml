@@ -555,16 +555,17 @@ Item {
         }
     }
 
-    // Composer：水平居中、宽度受 160 列宽帽约束（QML 里 left+right 锚与 width 互斥）。
-    // 只读子会话整面让位（可见性归零 + 高度收零，转录贴到页底不留空洞）
+    // Composer：宽度与转录区内容栏一致（随 sideInset 居中收窄，最大同
+    // presentation.columnWidth；含 rail 时与转录左缘对齐）。只读子会话整面让位
+    //（可见性归零 + 高度收零，转录贴到页底不留空洞）
     Composer {
         id: composer
         anchors {
-            horizontalCenter: parent.horizontalCenter
             bottom: parent.bottom
-            margins: Theme.space6
+            bottomMargin: Theme.space6
         }
-        width: Math.min(parent.width - Theme.space6 * 2, composer.composerMaxWidth)
+        width: Math.max(0, Math.min(root.width - Theme.space6 * 2, transcript.listView.width))
+        x: transcript.contentLeft + Math.max(0, (transcript.listView.width - width) / 2)
         visible: !root.readOnly
         height: root.readOnly ? 0 : composer.implicitHeight
         // Qt 6.12.1 lint 工具多文件模式的解析局限：本文件单独检查、或与 Composer
@@ -609,7 +610,7 @@ Item {
             text: root.bannerMessage()
             color: Theme.primaryForeground
             font.family: PianoTokens.sans
-            font.pixelSize: Theme.uiSm
+            font.pixelSize: Theme.uiLg
             textFormat: Text.PlainText
         }
     }
@@ -624,9 +625,9 @@ Item {
             margins: Theme.space3
         }
         width: readOnlyRow.implicitWidth + Theme.space3 * 2
-        height: 22
+        height: 24
         visible: root.readOnly
-        radius: 11
+        radius: 12
         color: Theme.inset
         border.width: 1
         border.color: Theme.line
@@ -646,7 +647,7 @@ Item {
                 text: qsTr("子会话 · 只读")
                 color: Theme.mutedForeground
                 font.family: PianoTokens.sans
-                font.pixelSize: Theme.uiXs
+                font.pixelSize: Theme.uiLg
                 textFormat: Text.PlainText
                 anchors.verticalCenter: parent.verticalCenter
             }
@@ -677,7 +678,7 @@ Item {
             anchors.centerIn: parent
             text: root.transientLine
             color: root.transientIsError ? Theme.primaryForeground : Theme.foreground
-            font.pixelSize: Theme.uiXs
+            font.pixelSize: Theme.uiLg
             textFormat: Text.PlainText
         }
     }
@@ -710,7 +711,7 @@ Item {
 
             Text {
                 text: qsTr("斜杠命令")
-                font.pixelSize: Theme.uiSm
+                font.pixelSize: Theme.uiLg
                 font.weight: Theme.weightSemibold
                 color: Theme.foreground
             }
@@ -720,7 +721,7 @@ Item {
                 Text {
                     required property var modelData
                     text: modelData
-                    font.pixelSize: Theme.uiXs
+                    font.pixelSize: Theme.uiLg
                     font.family: PianoTokens.mono
                     color: Theme.mutedForeground
                     textFormat: Text.PlainText

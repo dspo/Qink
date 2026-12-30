@@ -99,6 +99,20 @@ QtObject {
     // Qt has no cross-platform system reduce-motion API; the host exposes --reduce-motion as an explicit flag (pages use prefers-reduced-motion for the same semantics). Writable for tests and a future settings page.
     property bool reduceMotion: Qt.application.arguments.indexOf("--reduce-motion") >= 0
 
+    // ---- Domain: markdown ----
+    // opencode v2 markdown palette (packages/tui/src/theme/assets/v2/opencode.json, MIT); light 值沿用其 light 主题（对比度取舍为用户裁决，见 docs/design-language.md §5）。
+    readonly property color mdText: dark ? "#eeeeee" : "#1a1a1a"
+    readonly property color mdHeading: dark ? "#9d7cd8" : "#d68c27"
+    readonly property color mdStrong: dark ? "#f5a742" : "#d68c27"
+    readonly property color mdEmphasis: dark ? "#e5c07b" : "#b0851f"
+    readonly property color mdCode: dark ? "#7fd88f" : "#3d9a57"
+    readonly property color mdLinkText: dark ? "#56b6c2" : "#318795"
+    readonly property color mdBlockQuote: dark ? "#e5c07b" : "#b0851f"
+    readonly property color mdHorizontalRule: dark ? "#808080" : "#8a8a8a"
+    readonly property color mdListItem: dark ? "#fab283" : "#3b7dd8"
+    readonly property color mdListEnumeration: dark ? "#56b6c2" : "#318795"
+    readonly property color mdCodeBlock: dark ? "#eeeeee" : "#1a1a1a"
+
     // ---- Tab switcher ----
     readonly property int swHeight: 34
     readonly property int swPill: 26

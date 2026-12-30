@@ -32,7 +32,7 @@ Item {
     readonly property string fontFamily: root.detailed ? PianoTokens.mono : PianoTokens.sans
     width: parent ? parent.width : 0
     implicitWidth: width
-    implicitHeight: root.expanded ? Math.max(22, bodyLoader.implicitHeight) : 24
+    implicitHeight: root.expanded ? Math.max(24, bodyLoader.implicitHeight) : 24
     height: implicitHeight
     activeFocusOnTab: true
     Accessible.role: Accessible.Button
@@ -102,7 +102,7 @@ Item {
         text: root.previewLine
         textFormat: Text.PlainText
         font.family: root.fontFamily
-        font.pixelSize: Theme.uiBase
+        font.pixelSize: Theme.uiLg
         color: collapsedMouse.containsMouse ? Theme.foreground : Theme.mutedForeground
         wrapMode: Text.NoWrap
         elide: root.live ? Text.ElideLeft : Text.ElideRight
@@ -131,7 +131,7 @@ Item {
             controller: root.controller
             foreground: Theme.mutedForeground
             fontFamily: root.fontFamily
-            pixelSize: Theme.uiBase
+            pixelSize: Theme.uiLg
             onClicked: root.toggle()
         }
     }

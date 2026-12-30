@@ -236,14 +236,7 @@ Rectangle {
     // Phase 1 门控恒放行（PianoModelModel 无 input 模态角色）；写点保留在 handlePasteKey
     readonly property bool modelAcceptsImages: true
 
-    // ---- 160 列宽帽（composer 最大宽度容纳 160 字符列）----
-    readonly property int contentColumns: 160
-    // 等宽列宽：以输入体字体（EditorInput 引擎真源）量 "0"；下限 0.6 em 兜底字体缺失环境
-    readonly property real columnWidth: Math.max(columnMetrics.advanceWidth,
-        columnMetrics.font.pixelSize * 0.6)
-    // 卡宽帽：160 列文本 + 输入体内衬×2 + 卡内边距（colLayout margins）×2 + 边框×2
-    readonly property real composerMaxWidth: Math.ceil(root.contentColumns * root.columnWidth)
-        + input.hPad * 2 + Theme.space4 * 2 + root.border.width * 2
+    // 宽度由宿主（PianoSheet）按转录区栏宽对齐限制，不再自行按 160 字符列放宽。
 
     // 验收面（bench/截图驱动用）：输入框与 suggest 弹层句柄；
     // 菜单探针（Popup 非 Item 不入 item children 树，bench 经别名直取）
@@ -283,13 +276,6 @@ Rectangle {
     // I-206 极窄地板的 clip 已下沉工具条行（评审三轮：根卡 clip 会裁掉
     // z=49/60 越界浮层——suggest drop-up 悬于卡顶之上）
 
-    // 等宽列宽量尺（160 列宽帽用）：字体读输入体引擎真源，随字体/字号变化重量
-    TextMetrics {
-        id: columnMetrics
-        font.family: input.editor.fontFamily
-        font.pixelSize: input.editor.fontSize
-        text: "0"
-    }
     ColumnLayout {
         id: colLayout
         anchors.fill: parent
@@ -330,7 +316,7 @@ Rectangle {
             text: root._gateHintText
             color: Theme.faint
             font.family: PianoTokens.sans
-            font.pixelSize: Theme.uiXs
+            font.pixelSize: Theme.uiLg
             textFormat: Text.PlainText
             // 淡出遵守 Theme.reduceMotion：关动效时直接显隐
             opacity: 1
@@ -379,7 +365,7 @@ Rectangle {
                         text: chip.label
                         color: Theme.mutedForeground
                         font.family: PianoTokens.sans
-                        font.pixelSize: Theme.uiSm
+                        font.pixelSize: Theme.uiLg
                         textFormat: Text.PlainText // I-109：纯文本 chip 不富文本解析
                         elide: Text.ElideRight
                     }
@@ -453,7 +439,7 @@ Rectangle {
             Layout.topMargin: Theme.space1 // 原型 .toolbar padding-top:2px
 
             // 左簇读数（原型底部读数行）：完全访问 · provider · model · 思考档。
-            // 全为无壳等宽 uiXs 纯文本（同字体同基线、无 hover 态、无按钮底）
+            // 全为无壳等宽 uiLg 纯文本（同字体同基线、无 hover 态、无按钮底）
             Row {
                 id: factsLeft
                 spacing: 8
@@ -470,7 +456,7 @@ Rectangle {
                     text: qsTr("完全访问")
                     color: Theme.mutedForeground
                     font.family: PianoTokens.mono
-                    font.pixelSize: Theme.uiXs
+                    font.pixelSize: Theme.uiLg
                     textFormat: Text.PlainText
                     anchors.verticalCenter: parent.verticalCenter
                 }
@@ -500,7 +486,7 @@ Rectangle {
                             text: root.modelProviderLabel
                             color: Theme.info
                             font.family: PianoTokens.mono
-                            font.pixelSize: Theme.uiXs
+                            font.pixelSize: Theme.uiLg
                             textFormat: Text.PlainText
                         }
                         Text {
@@ -511,7 +497,7 @@ Rectangle {
                                 : root.modelNameLabel ? "· " + root.modelNameLabel : ""
                             color: root.needsModel ? Theme.warn : Theme.foreground
                             font.family: PianoTokens.mono
-                            font.pixelSize: Theme.uiXs
+                            font.pixelSize: Theme.uiLg
                             textFormat: Text.PlainText
                             elide: Text.ElideRight
                         }
@@ -545,7 +531,7 @@ Rectangle {
                         text: root.thinkingLevel
                         color: Theme.warn
                         font.family: PianoTokens.mono
-                        font.pixelSize: Theme.uiXs
+                        font.pixelSize: Theme.uiLg
                         textFormat: Text.PlainText
                     }
                     MouseArea {
@@ -579,7 +565,7 @@ Rectangle {
                     visible: stopArm.running || (text !== "" && colLayout.width > implicitWidth + 190)
                     color: stopArm.running ? Theme.warn : Theme.mutedForeground
                     font.family: PianoTokens.mono
-                    font.pixelSize: Theme.uiXs
+                    font.pixelSize: Theme.uiLg
                     textFormat: Text.PlainText
                 }
                 MouseArea {
@@ -606,30 +592,35 @@ Rectangle {
         StyledMenuItem {
             readonly property string level: "off"
             text: level
+            fontSize: Theme.uiLg
             checked: root.thinkingLevel === level
             onTriggered: root.setThinking(level)
         }
         StyledMenuItem {
             readonly property string level: "low"
             text: level
+            fontSize: Theme.uiLg
             checked: root.thinkingLevel === level
             onTriggered: root.setThinking(level)
         }
         StyledMenuItem {
             readonly property string level: "medium"
             text: level
+            fontSize: Theme.uiLg
             checked: root.thinkingLevel === level
             onTriggered: root.setThinking(level)
         }
         StyledMenuItem {
             readonly property string level: "high"
             text: level
+            fontSize: Theme.uiLg
             checked: root.thinkingLevel === level
             onTriggered: root.setThinking(level)
         }
         StyledMenuItem {
             readonly property string level: "max"
             text: level
+            fontSize: Theme.uiLg
             checked: root.thinkingLevel === level
             onTriggered: root.setThinking(level)
         }

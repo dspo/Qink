@@ -29,23 +29,38 @@ Item {
     width: host ? host.width : 0
     // StreamDown 表格块：QML TextEdit 富文本不排版 <table>，改走 QML 列布局宿主
     readonly property bool isTable: root.html.indexOf("<table") === 0
+    // 顶层引用块（cmark 输出以 <blockquote> 开头）：QTextDocument 块级格式没有
+    // border，左竖线由本宿主 QML 画，跨整个块高度。
+    readonly property bool quoteBlock: root.html.lastIndexOf("<blockquote", 0) === 0
+    // Qt 富文本对 h1..h6 强制内置放大（默认样式表 CSS font-size 覆盖无效）；
+    // 改写成带层级 class 的段落，由 PianoRichTextStyle 以单字号 + 颜色/粗体/
+    // 下划线/段距表现标题。
+    readonly property string displayHtml: root.html.replace(/<h([1-6])>([\s\S]*?)<\/h\1>/g,
+        "<p class=\"sd-h$1\">$2</p>")
 
-    readonly property real headingScale: root.headingLevel === 1 ? 1.6
-        : root.headingLevel === 2 ? 1.4 : root.headingLevel === 3 ? 1.2 : 1.0
-
-    readonly property bool editMode: root.hasMath || root.selectable
-        || root.selectionController !== null
     readonly property Item activeEdit: loader.item as Item
 
     implicitWidth: width
     implicitHeight: root.activeEdit ? root.activeEdit.implicitHeight : 0
 
+    Rectangle {
+        objectName: "mdQuoteRule"
+        visible: root.quoteBlock
+        x: PianoTokens.quoteRuleX
+        y: 0
+        width: PianoTokens.quoteRuleWidth
+        height: root.implicitHeight
+        radius: PianoTokens.quoteRuleWidth / 2
+        color: Theme.mdBlockQuote
+        opacity: 0.72
+    }
+
     Loader {
         id: loader
         width: root.width
-        sourceComponent: root.isTable
-            ? tableComp
-            : (root.editMode ? editComp : (root.streaming ? streamTextComp : textComp))
+        // 非表格块统一走 StreamSelectableTextEdit（MathDoc.setHtml 应用样式表），
+        // 不再保留无样式表的 QML Text 回退——否则标题/强调/链接失去单字号配色。
+        sourceComponent: root.isTable ? tableComp : editComp
     }
 
     function activateLink(link) {
@@ -56,48 +71,10 @@ Item {
     }
 
     Component {
-        id: streamTextComp
-
-        Text {
-            width: root.width
-            text: root.text
-            textFormat: Text.PlainText
-            color: root.foreground
-            wrapMode: Text.Wrap
-            font.family: root.fontFamily
-            font.pixelSize: root.pixelSize
-            lineHeightMode: Text.FixedHeight
-            lineHeight: root.pixelSize * root.lineHeightFactor
-        }
-    }
-
-    Component {
-        id: textComp
-
-        Text {
-            width: root.width
-            text: root.plainTextOnly ? root.text : root.html
-            textFormat: root.plainTextOnly ? Text.PlainText : Text.RichText
-            color: root.foreground
-            wrapMode: Text.Wrap
-            font.family: root.fontFamily
-            font.pixelSize: Math.round(root.pixelSize
-                * (root.plainTextOnly ? root.headingScale : 1))
-            font.weight: root.plainTextOnly && root.headingLevel > 0
-                ? Font.Bold : Font.Normal
-            lineHeightMode: Text.FixedHeight
-            lineHeight: root.pixelSize * (root.plainTextOnly && root.headingLevel > 0
-                ? 1.35 : root.lineHeightFactor)
-            linkColor: Theme.primary
-            onLinkActivated: (link) => root.activateLink(link)
-        }
-    }
-
-    Component {
         id: editComp
 
         StreamSelectableTextEdit {
-            richHtml: root.html
+            richHtml: root.displayHtml
             plainText: root.text
             streaming: root.streaming
             mathMode: root.hasMath

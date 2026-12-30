@@ -841,13 +841,19 @@ void IncrementalParser::applyParsed(const std::vector<Block> &parsed, bool strea
 
 bool isDisplayMathParagraph(const QString &source, bool streaming) {
     const QString trimmed = source.trimmed();
-    if (!trimmed.startsWith(QStringLiteral("$$"))) return false;
-    const qsizetype close = trimmed.indexOf(QStringLiteral("$$"), 2);
-    if (close >= 0) {
-        // 只有整体为 $$…$$ 的段落才是块级数学；闭合后还有尾文则降级 Markdown。
-        return close == trimmed.size() - 2;
+    QString close;
+    if (trimmed.startsWith(QStringLiteral("$$")))
+        close = QStringLiteral("$$");
+    else if (trimmed.startsWith(QStringLiteral("\\[")))
+        close = QStringLiteral("\\]");
+    else
+        return false;
+    const qsizetype closePos = trimmed.indexOf(close, 2);
+    if (closePos >= 0) {
+        // 只有整体为 $$…$$ / \[…\] 的段落才是块级数学；闭合后还有尾文则降级 Markdown。
+        return closePos == trimmed.size() - close.size();
     }
-    // 仅流式未闭合的 $$ 段落先按 Incomplete MathBlock 展示原文。
+    // 仅流式未闭合的数学段落先按 Incomplete MathBlock 展示原文。
     return streaming;
 }
 
@@ -982,8 +988,10 @@ std::expected<std::vector<Block>, ParseError> IncrementalParser::parseBlocks(
                    isDisplayMathParagraph(block.source, streaming)) {
             const QString trimmed = block.source.trimmed();
             block.kind = BlockKind::MathBlock;
-            const bool closed = trimmed.size() >= 4 && trimmed.endsWith(QStringLiteral("$$")) &&
-                                trimmed.indexOf(QStringLiteral("$$"), 2) == trimmed.size() - 2;
+            const QString close = trimmed.startsWith(QStringLiteral("\\[")) ? QStringLiteral("\\]")
+                                                                            : QStringLiteral("$$");
+            const bool closed = trimmed.size() >= 4 && trimmed.endsWith(close) &&
+                                trimmed.indexOf(close, 2) == trimmed.size() - close.size();
             if (closed) {
                 block.tex = trimmed.mid(2, trimmed.size() - 4).trimmed();
             } else {

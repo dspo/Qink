@@ -275,7 +275,7 @@ Item {
             text: qsTr("图片不可用")
             color: Theme.faint
             font.family: PianoTokens.sans
-            font.pixelSize: Theme.uiSm
+            font.pixelSize: Theme.uiLg
             textFormat: Text.PlainText
         }
 
@@ -364,7 +364,7 @@ Item {
                 text: Math.round(root.zoom * 100) + "%"
                 color: Theme.mutedForeground
                 font.family: PianoTokens.sans
-                font.pixelSize: Theme.ui2xs
+                font.pixelSize: Theme.uiLg
                 textFormat: Text.PlainText
             }
         }
@@ -388,7 +388,7 @@ Item {
                 anchors.centerIn: parent
                 text: "✕"
                 color: Theme.mutedForeground
-                font.pixelSize: Theme.uiBase
+                font.pixelSize: Theme.uiLg
             }
             MouseArea {
                 id: closeMouse
@@ -420,7 +420,7 @@ Item {
                 anchors.centerIn: parent
                 text: "◀"
                 color: Theme.mutedForeground
-                font.pixelSize: Theme.uiBase
+                font.pixelSize: Theme.uiLg
             }
             MouseArea {
                 anchors.fill: parent
@@ -447,7 +447,7 @@ Item {
                 anchors.centerIn: parent
                 text: "▶"
                 color: Theme.mutedForeground
-                font.pixelSize: Theme.uiBase
+                font.pixelSize: Theme.uiLg
             }
             MouseArea {
                 anchors.fill: parent
@@ -469,7 +469,7 @@ Item {
                     ? annotateCanvas.toolbarFootprint + Theme.space2 : Theme.space3
             }
             width: statusText.implicitWidth + Theme.space5
-            height: root.statusText !== "" ? 22 : 0
+            height: root.statusText !== "" ? 24 : 0
             visible: height > 0
             radius: Theme.radiusControl
             color: root.statusIsError ? Theme.destructive : Theme.popover
@@ -481,7 +481,7 @@ Item {
                 text: root.statusText
                 color: root.statusIsError ? Theme.primaryForeground : Theme.foreground
                 font.family: PianoTokens.sans
-                font.pixelSize: Theme.ui2xs
+                font.pixelSize: Theme.uiLg
                 textFormat: Text.PlainText
             }
         }

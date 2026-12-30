@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import Steer
 
 // 按需渲染队列（机制 B 后端）：MathDoc 在 cache miss 时发 renderRequested，
 // 本组件离屏渲染 MathRenderItem 并 grab 回注 registerRendered。

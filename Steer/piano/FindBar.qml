@@ -89,7 +89,7 @@ Rectangle {
                 placeholderTextColor: Theme.faint
                 color: Theme.foreground
                 font.family: PianoTokens.mono
-                font.pixelSize: Theme.uiXs
+                font.pixelSize: Theme.uiLg
                 selectByMouse: true
                 background: null
                 activeFocusOnTab: true
@@ -121,7 +121,7 @@ Rectangle {
                 : (root.query === "" ? "" : qsTr("无命中"))
             color: root.total > 0 ? Theme.foreground : Theme.faint
             font.family: PianoTokens.mono
-            font.pixelSize: Theme.uiXs
+            font.pixelSize: Theme.uiLg
             textFormat: Text.PlainText
             elide: Text.ElideRight
             anchors.verticalCenter: parent.verticalCenter
