@@ -6,38 +6,38 @@ import QtQuick
 import TsShots
 
 // 高亮对照视图：左列 tree-sitter（TsHighlighter）、右列词法器（Highlight
-// 词法器回退路径），同码深/浅对照。调色板为 Theme 语义 token 的镜像值
-//（色相单一事实源在 Theme.qml；台架脱离 shell 独跑故取镜像），两引擎共用
-// 同一 tokens，保证对照只差解析器。
+// 词法器回退路径），同码深/浅对照。调色板为 Theme.code*（GitHub Light/Dark）
+// 语义 token 的镜像值（色相单一事实源在 Theme.qml；台架脱离 shell 独跑故取镜像），
+// 两引擎共用同一 tokens，保证对照只差解析器。
 Rectangle {
     id: root
 
     property bool light: false
 
     readonly property var tokens: root.light ? ({
-        keyword: "#6d5ae0", string: "#1a8f5f", comment: "#8b8b91",
-        function: "#3d63d1", number: "#b26a00", type: "#b35a00",
-        operator: "#0077aa", property: "#c2410c", constant: "#b45309",
-        variable: "#202024", punctuation: "#66666b", escape: "#a0522d",
-        preproc: "#b91c1c", key: "#0369a1", builtin: "#b26a00",
-        regex: "#0f766e", label: "#3d63d1"
+        keyword: "#d73a49", string: "#032f62", comment: "#6a737d",
+        function: "#6f42c1", number: "#005cc5", type: "#6f42c1",
+        operator: "#d73a49", property: "#1a1a1a", constant: "#005cc5",
+        variable: "#1a1a1a", punctuation: "#1a1a1a", escape: "#005cc5",
+        preproc: "#d73a49", key: "#005cc5", builtin: "#005cc5",
+        regex: "#032f62", label: "#6f42c1"
     }) : ({
-        keyword: "#8b7cf6", string: "#45d49a", comment: "#6f6f78",
-        function: "#7ea8ff", number: "#ffb547", type: "#e0af68",
-        operator: "#89ddff", property: "#f78c6c", constant: "#ff9e64",
-        variable: "#cfcfd4", punctuation: "#9a9aa1", escape: "#ffd580",
-        preproc: "#ff7b72", key: "#7ecbff", builtin: "#ffb547",
-        regex: "#95e6cb", label: "#7ea8ff"
+        keyword: "#f97583", string: "#9ecbff", comment: "#8b949e",
+        function: "#b392f0", number: "#79b8ff", type: "#b392f0",
+        operator: "#f97583", property: "#eeeeee", constant: "#79b8ff",
+        variable: "#eeeeee", punctuation: "#eeeeee", escape: "#79b8ff",
+        preproc: "#f97583", key: "#79b8ff", builtin: "#79b8ff",
+        regex: "#dbedff", label: "#b392f0"
     })
     readonly property var lexPalette: ({
-        keyword: root.light ? "#6d5ae0" : "#8b7cf6",
-        string: root.light ? "#1a8f5f" : "#45d49a",
-        number: root.light ? "#b26a00" : "#ffb547",
-        comment: root.light ? "#8b8b91" : "#6f6f78",
-        func: root.light ? "#3d63d1" : "#7ea8ff"
+        keyword: root.light ? "#d73a49" : "#f97583",
+        string: root.light ? "#032f62" : "#9ecbff",
+        number: root.light ? "#005cc5" : "#79b8ff",
+        comment: root.light ? "#6a737d" : "#8b949e",
+        func: root.light ? "#6f42c1" : "#b392f0"
     })
-    readonly property string codeBg: root.light ? "#f7f7f9" : "#101013"
-    readonly property string codeFg: root.light ? "#41424a" : "#d9dde3"
+    readonly property string codeBg: root.light ? "#ffffff" : "#131316"
+    readonly property string codeFg: root.light ? "#1a1a1a" : "#eeeeee"
 
     readonly property string jsSample: [
         "// 你好，tree-sitter：谓词求值与中文注释偏移映射",

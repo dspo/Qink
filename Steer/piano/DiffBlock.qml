@@ -98,10 +98,11 @@ Rectangle {
             Rectangle {
                 id: rowDel
                 required property var modelData
+                objectName: "diffRow"
 
                 width: col.width
                 height: 24
-                radius: Theme.radiusSmall
+                radius: 0
                 color: rowDel.modelData.type === "add" ? root.addBg
                     : rowDel.modelData.type === "del" ? root.delBg
                     : "transparent"

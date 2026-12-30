@@ -231,6 +231,15 @@ QString lex(const QString &code, const LangConfig &cfg, const QVariantMap &palet
     return out;
 }
 
+QString paletteKey(const QVariantMap &palette) {
+    QStringList parts;
+    parts.reserve(palette.size());
+    for (auto it = palette.cbegin(); it != palette.cend(); ++it)
+        parts.append(it.key() + QLatin1Char('=') + it.value().toString());
+    parts.sort();
+    return parts.join(QLatin1Char(';'));
+}
+
 }  // namespace
 
 QObject *Highlight::create(QQmlEngine *qmlEngine, QJSEngine *jsEngine) {
@@ -243,7 +252,8 @@ Highlight::Highlight(QObject *parent) : QObject(parent) {}
 
 QString Highlight::highlight(const QString &code, const QString &lang, const QVariantMap &palette,
                              const QString &themeKey) {
-    const QString key = hashOf(code) + QLatin1Char('|') + lang + QLatin1Char('|') + themeKey;
+    const QString key = hashOf(code) + QLatin1Char('|') + lang + QLatin1Char('|') + themeKey +
+                        QLatin1Char('|') + paletteKey(palette);
     const auto it = m_cache.constFind(key);
     if (it != m_cache.constEnd()) return it.value();
     const QHash<QString, LangConfig> &configs = langConfigs();

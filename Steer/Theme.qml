@@ -113,6 +113,16 @@ QtObject {
     readonly property color mdListEnumeration: dark ? "#56b6c2" : "#318795"
     readonly property color mdCodeBlock: dark ? "#eeeeee" : "#1a1a1a"
 
+    // ---- Domain: code highlight ----
+    // GitHub Light / GitHub Dark syntax palette (Shiki themes github-light/github-dark, MIT; Copyright (c) 2021 Pine Wu, (c) 2023 Anthony Fu, https://github.com/shikijs/shiki). Hex values only; Piano CodeCard maps tree-sitter slots onto these hues. keyword / operator / preproc share this token.
+    readonly property color codeKeyword: dark ? "#f97583" : "#d73a49"
+    readonly property color codeString: dark ? "#9ecbff" : "#032f62"
+    // Dark comment uses GitHub's current #8b949e (vs classic #6a737d) for WCAG AA contrast on dark surfaces (3.85:1 -> 6.03:1).
+    readonly property color codeComment: dark ? "#8b949e" : "#6a737d"
+    readonly property color codeEntity: dark ? "#b392f0" : "#6f42c1"
+    readonly property color codeConstant: dark ? "#79b8ff" : "#005cc5"
+    readonly property color codeRegex: dark ? "#dbedff" : "#032f62"
+
     // ---- Tab switcher ----
     readonly property int swHeight: 34
     readonly property int swPill: 26

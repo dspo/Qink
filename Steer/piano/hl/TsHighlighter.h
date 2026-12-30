@@ -20,9 +20,9 @@ struct TSQuery;
 //
 // 着色 HTML 按 (code hash, lang, theme) 缓存，键语义与 U1 词法器（Highlight.js）
 // 同构：流式尾块反复 set 文本只重着色内容真变的块，其余命中缓存直接返回。
-// 深浅色值不内嵌任何第三方主题（KS 数据面已按红线排除）：槽位色由 QML 侧
-// Theme token 注入（tokens[slot]），C++ 只固定「槽位 + 粗斜体」的排版语义，
-// 色相单一事实源在 Theme.qml。
+// 槽位色由 QML 侧 Theme.code* token 注入（tokens[slot]；GitHub Light/Dark 色板
+// 登记在 theme/src/tokens.ts，Shiki MIT）；C++ 只固定 capture→槽位映射与常规字重
+// 语义（GitHub 主题无粗斜体；KS 数据面已按红线排除），色相单一事实源在 Theme.qml。
 //
 // 语法库白名单（10 语言，逐仓 tag LICENSE 实证 MIT）：
 // javascript / typescript / tsx / python / cpp / c / bash / json / rust / go /

@@ -4,6 +4,7 @@
 #include <QtQuickTest/quicktest.h>
 
 #include "AnsiHighlighter.h"
+#include "TsHighlighter.h"
 #include "boundary/qt_ownership.h"
 #include "clipboard_fixture.h"
 #include "piano_qml_runner_types.h"
@@ -16,6 +17,10 @@ int main(int argc, char *argv[]) {
     qmlRegisterSingletonType<AnsiHighlighter>(
         "Steer", 1, 0, "AnsiHighlighter", [](QQmlEngine *, QJSEngine *) -> QObject * {
             return steer::boundary::qt::createQt<AnsiHighlighter>();
+        });
+    qmlRegisterSingletonType<TsHighlighter>(
+        "Steer", 1, 0, "TsHighlighter", [](QQmlEngine *, QJSEngine *) -> QObject * {
+            return steer::boundary::qt::createQt<TsHighlighter>();
         });
     steer::test::registerQuickIdeaQmlMockTypes();
     // 剪贴板夹具（图文混贴门控回归）：仅 qmltest runner 注册，不进生产/台架 runner

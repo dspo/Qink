@@ -114,6 +114,17 @@ int main(int argc, char *argv[]) {
     const QString darkAgain = ts.highlight(jsSample, QStringLiteral("js"), true, tokens);
     check(darkAgain == html, "dark re-highlight identical");
     check(ts.cacheHits() == hitsBefore + 2, "second cache hit counted");
+    // 缓存键含全部槽位色：同 dark 换非 keyword 槽也必须重新着色
+    QVariantMap altTokens = tokens;
+    altTokens.insert(QStringLiteral("string"), QStringLiteral("#131313"));
+    const qint64 altHitsBefore = ts.cacheHits();
+    const QString altHtml = ts.highlight(jsSample, QStringLiteral("js"), true, altTokens);
+    check(altHtml != html, "non-keyword token change busts TsHighlighter cache");
+    check(contains(altHtml, QStringLiteral("#131313")), "alt token color present");
+    check(ts.cacheHits() == altHitsBefore, "alt token variant is a cache miss");
+    const QString altAgain = ts.highlight(jsSample, QStringLiteral("js"), true, altTokens);
+    check(altAgain == altHtml, "alt token variant cached identical");
+    check(ts.cacheHits() == altHitsBefore + 1, "alt token variant cache hit counted");
 
     // ---- 分段一致性：整块 == 各段顺序拼接；段数按行切 ----
     QStringList lines;
@@ -222,6 +233,12 @@ int main(int argc, char *argv[]) {
         lexer.highlight(lexCode, QStringLiteral("js"), lightPalette, QStringLiteral("light"));
     check(contains(lightLex, QStringLiteral("color:#aaaaaa\">const<")),
           "Highlight theme key distinguishes cache entry");
+    QVariantMap altPalette = lexPalette;
+    altPalette.insert(QStringLiteral("string"), QStringLiteral("#bbbbbb"));
+    const QString altLex =
+        lexer.highlight(lexCode, QStringLiteral("js"), altPalette, QStringLiteral("dark"));
+    check(altLex != lexHtml, "non-keyword palette change busts Highlight cache");
+    check(contains(altLex, QStringLiteral("color:#bbbbbb")), "alt palette color present");
 
     if (g_failures == 0) {
         std::printf("hl_test: ALL PASS\n");

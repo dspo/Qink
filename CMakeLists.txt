@@ -3472,6 +3472,8 @@ if(TARGET Qt6::QuickTest)
     qt_add_executable(steer_qmltest_runner
         Steer/piano/hl/AnsiHighlighter.cpp
         Steer/piano/hl/AnsiHighlighter.h
+        Steer/piano/hl/TsHighlighter.cpp
+        Steer/piano/hl/TsHighlighter.h
         tests/support/steer_qmltest_runner_main.cpp
         tests/support/steer_qml_runner_types.h
         # Piano qmltest 注册（独立头，进程链依赖见 piano_link_test；CLI 台架
@@ -3590,7 +3592,12 @@ if(TARGET Qt6::QuickTest)
         # LoginShellEnv 对象库（SidecarRuntime 依赖，sidecar 测试不拖入 ghostty/Quick）
         steer-login-shell-env
         StreamDown::Quick
+        ${TS_GRAMMAR_LIBS}
 )
+    qt_add_resources(steer_qmltest_runner "ts-queries"
+        PREFIX "/ts-queries"
+        FILES ${TS_QUERY_ALIAS_FILES}
+    )
     set_target_properties(steer_qmltest_runner PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
     )

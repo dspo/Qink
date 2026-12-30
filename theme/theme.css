@@ -141,6 +141,16 @@
   --md-list-item: #3b7dd8;
   --md-list-enumeration: #318795;
   --md-code-block: #1a1a1a;
+
+  /* Domain: code highlight */
+  /* GitHub Light / GitHub Dark syntax palette (Shiki themes github-light/github-dark, MIT; Copyright (c) 2021 Pine Wu, (c) 2023 Anthony Fu, https://github.com/shikijs/shiki). Hex values only; Piano CodeCard maps tree-sitter slots onto these hues. keyword / operator / preproc share this token. */
+  --code-keyword: #d73a49;
+  --code-string: #032f62;
+  /* Dark comment uses GitHub's current #8b949e (vs classic #6a737d) for WCAG AA contrast on dark surfaces (3.85:1 -> 6.03:1). */
+  --code-comment: #6a737d;
+  --code-entity: #6f42c1;
+  --code-constant: #005cc5;
+  --code-regex: #032f62;
 }
 
 [data-theme="dark"] {
@@ -214,4 +224,10 @@
   --md-list-item: #fab283;
   --md-list-enumeration: #56b6c2;
   --md-code-block: #eeeeee;
+  --code-keyword: #f97583;
+  --code-string: #9ecbff;
+  --code-comment: #8b949e;
+  --code-entity: #b392f0;
+  --code-constant: #79b8ff;
+  --code-regex: #dbedff;
 }

@@ -40,6 +40,16 @@ web 端 `@font-face` 以包 url 引用（Vite 解析，固定名进 dist）。
 doc/steer/licenses）里互不撞名；CMake 把三份 OFL 收进 bundle/qrc/install，
 web dist 只携带字体本体。
 
+## 配色来源
+
+- `md-*`：opencode v2 markdown palette（MIT，`packages/tui/src/theme/assets/v2/opencode.json`），
+  消费面为 Piano markdown 正文。
+- `code-*`：GitHub Light / Dark 语法配色，取自 Shiki 的 `github-light` / `github-dark`
+  主题（MIT，Copyright (c) 2021 Pine Wu、(c) 2023 Anthony Fu，
+  https://github.com/shikijs/shiki；只采用十六进制色值；深色 comment 取 GitHub 现行
+  `#8b949e` 以满足 WCAG AA）。消费面为 Piano CodeCard，tree-sitter 槽位映射见
+  `Steer/piano/CodeCard.qml`。
+
 ## 维度
 
 颜色（语义/状态/meerkat 吉祥物/git-diff 领域色）、几何（radius 族）、
@@ -49,8 +59,8 @@ web dist 只携带字体本体。
 
 ## 成员依赖台账（许可审计事实面）
 
-无运行时依赖；token 值为自绘设计决策。devDependencies 仅工具链
-（typescript MIT、@types/bun MIT）。
+无运行时依赖；token 值除「配色来源」列出的第三方配色外为自绘设计决策。devDependencies
+仅工具链（typescript MIT、@types/bun MIT）。
 
 随包字体资产（均 SIL OFL 1.1，许可文本在 `assets/fonts/*/`）：
 

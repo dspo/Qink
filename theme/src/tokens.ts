@@ -310,6 +310,31 @@ export const sections: readonly Section[] = [
       { css: "md-code-block", light: "#1a1a1a", dark: "#eeeeee", qml: "mdCodeBlock" },
     ],
   },
+  {
+    title: "Domain: code highlight",
+    tokens: [
+      {
+        css: "code-keyword",
+        light: "#d73a49",
+        dark: "#f97583",
+        qml: "codeKeyword",
+        comment:
+          "GitHub Light / GitHub Dark syntax palette (Shiki themes github-light/github-dark, MIT; Copyright (c) 2021 Pine Wu, (c) 2023 Anthony Fu, https://github.com/shikijs/shiki). Hex values only; Piano CodeCard maps tree-sitter slots onto these hues. keyword / operator / preproc share this token.",
+      },
+      { css: "code-string", light: "#032f62", dark: "#9ecbff", qml: "codeString" },
+      {
+        css: "code-comment",
+        light: "#6a737d",
+        dark: "#8b949e",
+        qml: "codeComment",
+        comment:
+          "Dark comment uses GitHub's current #8b949e (vs classic #6a737d) for WCAG AA contrast on dark surfaces (3.85:1 -> 6.03:1).",
+      },
+      { css: "code-entity", light: "#6f42c1", dark: "#b392f0", qml: "codeEntity" },
+      { css: "code-constant", light: "#005cc5", dark: "#79b8ff", qml: "codeConstant" },
+      { css: "code-regex", light: "#032f62", dark: "#dbedff", qml: "codeRegex" },
+    ],
+  },
 ];
 
 export const qmlExtras: readonly QmlExtra[] = [

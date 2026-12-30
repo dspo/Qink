@@ -20,7 +20,8 @@ token 与图标的**唯一声明点**是
    层级靠海拔与字重，不靠边框堆叠。
 3. **一套字阶、两种语域**——UI chrome 紧凑档（10/11/12/13/14）；阅读内容（对话转录、
    markdown 散文）15/400 起。每屏最多 3–4 个字号出场。例外：Piano 对话面（sheet +
-   Composer）整面单字号 `uiLg` 14（用户裁决，见 §5）。
+   Composer）整面单字号 `uiLg` 14（用户裁决，见 §5；CodeCard 代码块/行号/语言标签
+   统一 `uiSm` 12 为后续例外）。
 4. **状态双通道**——颜色 + 图标/文字，不许纯色表意。
 5. **动效有预算**——小件 120ms、面板 180ms、滑动 260ms；enter 减速 / exit 加速；
    尊重 reduceMotion（QML `--reduce-motion` 旗标 / web `prefers-reduced-motion`）。
@@ -30,13 +31,18 @@ token 与图标的**唯一声明点**是
 ```
 primitives（tokens.ts 内原始值，唯一允许 hex 处）
   → semantic（surface/ink/interactive/feedback/border/geometry/type/space/motion/elevation）
-  → domain（git-*/diff-*、meerkat-*、sheetsQuad*、graph-lane*、file-icon 品牌色、agent 色相、md-* markdown 配色）
+  → domain（git-*/diff-*、meerkat-*、sheetsQuad*、graph-lane*、file-icon 品牌色、agent 色相、md-* markdown 配色、code-* 代码块语法高亮）
 ```
 
 - domain `md-*`：markdown 语义色（text/heading/strong/emphasis/code/link-text/
   block-quote/horizontal-rule/list-item/list-enumeration/code-block），取自
   opencode v2 markdown palette（`packages/tui/src/theme/assets/v2/opencode.json`，
   MIT）；消费面只引 `Theme.md*`。
+- domain `code-*`：代码块语法高亮色（keyword/string/comment/entity/constant/regex），
+  取自 GitHub Light / GitHub Dark 语法配色（Shiki themes `github-light` / `github-dark`，
+  MIT，Copyright (c) 2021 Pine Wu、(c) 2023 Anthony Fu；只采用十六进制色值；深色
+  `code-comment` 取 GitHub 现行 `#8b949e` 以满足 WCAG AA，classic `#6a737d` 在深底仅
+  3.85:1）；消费面只引 `Theme.code*`（Piano `CodeCard`）。
 - 字阶：`ui-2xs 10 / ui-xs 11 / ui-sm 12 / ui-base 13 / ui-lg 14 / reading-base 15 / reading-lg 16`；
   字重 `regular 400 / medium 500 / semibold 600`（KaTeX 粗体 700 是排版参数，例外保留）。
   字阶映射规则：同值直取，其余最近档、tie 取小；9/10 → ui-2xs；chrome 标题 15/16 → ui-lg。
@@ -88,11 +94,15 @@ codespace 文件型形状区分度由 braces/text/hash/markup/sliders/image 恢�
   与几何单源（不再自带字阶与行高）；等宽统一 `PianoTokens.mono = Geist Mono`。两处豁免：
   无衬线保留 Geist（`PianoTokens.sans`，woff2 随 pi-app dist 入 qrc），不随 QML 壳的系统
   默认字体；转录 / markdown 正文不进阅读语域，保持 `uiLg` 14。行高：界面文字取字体自然
-  行高；正文 / 代码 / 思考 = 字号 × 1.6。
+  行高；正文 / 思考 = 字号 × 1.6；CodeCard 代码块取 Geist Mono 自然行盒（12px → 16）。
   **Piano 单字号与 markdown 扁平视觉（用户裁决，2026-12-30）**：Piano 面（sheet 内容 +
-  Composer，含 chrome、弹层与代码块/表格）统一 `uiLg` 14 单一字号，不再区分主/辅字号；
+  Composer，含 chrome、弹层与表格）统一 `uiLg` 14 单一字号，不再区分主/辅字号；
   层级只靠 `Theme.md*` 颜色、字重、斜体、H1 下划线、QML 左引用竖线与段距表达。豁免：数学
-  公式内部比例（分数/上下标/根号）与 Mermaid/SVG 图形内文字，不强行拉平。配色对标
+  公式内部比例（分数/上下标/根号）、Mermaid/SVG 图形内文字，以及代码块 `CodeCard`——
+  代码正文 / 行号 / 语言标签统一 `uiSm` 12，卡片 1px `Theme.line` 边框 + `radiusControl`
+  8 圆角、无底纹、行号 gutter 不进选区、最多显示 10 行（超出上下滚动、不挂滚动条），
+  语法高亮改用 GitHub Light/Dark `Theme.code*` 配色（见 §2），其余 markdown 仍走
+  opencode palette。配色对标
   opencode v2 markdown palette（MIT，出处见上）；浅色模式部分 token 在 `#ffffff` 上对比度
   低于 WCAG AA（`mdHeading/mdStrong #d68c27`、`mdEmphasis/mdBlockQuote #b0851f`、
   `mdCode #3d9a57`、`mdLinkText #318795`）是继承自 opencode light 的已知取舍，用户裁决

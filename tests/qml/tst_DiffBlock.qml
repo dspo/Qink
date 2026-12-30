@@ -131,5 +131,15 @@ Item {
             compare(lines[3].newNo, "1", "标记行不占行号")
             block.destroy()
         }
+
+        function test_row_background_is_square() {
+            const corpus = ["@@ -1,2 +1,2 @@", " ctx", "-old", "+new"].join("\n")
+            const block = diffComp.createObject(root, { diffText: corpus })
+            verify(block !== null, "Component exists")
+            const row = findChild(block, "diffRow")
+            verify(row !== null, "行背景已实例化")
+            compare(row.radius, 0, "diff 行着色直角")
+            block.destroy()
+        }
     }
 }

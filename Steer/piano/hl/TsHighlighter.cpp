@@ -32,9 +32,9 @@ constexpr int kCacheLimit = 256;
 constexpr int kDefaultSegmentLines = 120;
 
 // ---- 高亮槽位与排版语义 ----------------------------------------------------
-// capture 名映射到槽位（styleForCaptureName）；槽位色相由 QML 侧 Theme token
-// 注入（tokens[slot]，形如 "#8b7cf6"），缺槽回退内置实验调色板；粗斜体是
-// 槽位固定排版语义，不属于主题轴。
+// capture 名映射到槽位（styleForCaptureName）；槽位色相由 QML 侧 Theme.code* token
+// 注入（tokens[slot]）；缺槽回退 GitHub Light/Dark 兜底色板；当前主题无粗斜体
+// 语义（全部 regular），排版语义不属于主题轴。
 enum class Style : int {
     Default = 0,
     Keyword,
@@ -68,28 +68,31 @@ struct StyleDef {
     const char *fallbackLight;
 };
 
+// GitHub Light / GitHub Dark 语法色兜底（Shiki MIT，见 theme/src/tokens.ts
+// Domain: code highlight）；槽位色由 QML Theme.code* 注入，这里只兜底缺槽；
+// GitHub 主题无粗斜体语义，全部 regular。
 constexpr std::array<StyleDef, kStyleCount> kStyleDefs = {{
-    {"default", false, false, "e8e8ea", "202024"},
-    {"keyword", true, false, "8b7cf6", "6d5ae0"},
-    {"string", false, false, "45d49a", "1a8f5f"},
-    {"comment", false, true, "6f6f78", "8b8b91"},
-    {"function", false, false, "7ea8ff", "3d63d1"},
-    {"number", false, false, "ffb547", "b26a00"},
-    {"type", false, false, "e0af68", "b35a00"},
-    {"operator", false, false, "89ddff", "0077aa"},
-    {"property", false, false, "f78c6c", "c2410c"},
-    {"constant", false, false, "ff9e64", "b45309"},
-    {"variable", false, false, "cfcfd4", "202024"},
-    {"punctuation", false, false, "9a9aa1", "66666b"},
-    {"escape", false, false, "ffd580", "a0522d"},
-    {"preproc", false, false, "ff7b72", "b91c1c"},
-    {"key", false, false, "7ecbff", "0369a1"},
-    {"builtin", false, false, "ffb547", "b26a00"},
-    {"regex", false, false, "95e6cb", "0f766e"},
-    {"label", false, false, "7ea8ff", "3d63d1"},
+    {"default", false, false, "e1e4e8", "24292e"},
+    {"keyword", false, false, "f97583", "d73a49"},
+    {"string", false, false, "9ecbff", "032f62"},
+    {"comment", false, false, "8b949e", "6a737d"},
+    {"function", false, false, "b392f0", "6f42c1"},
+    {"number", false, false, "79b8ff", "005cc5"},
+    {"type", false, false, "b392f0", "6f42c1"},
+    {"operator", false, false, "f97583", "d73a49"},
+    {"property", false, false, "e1e4e8", "24292e"},
+    {"constant", false, false, "79b8ff", "005cc5"},
+    {"variable", false, false, "e1e4e8", "24292e"},
+    {"punctuation", false, false, "e1e4e8", "24292e"},
+    {"escape", false, false, "79b8ff", "005cc5"},
+    {"preproc", false, false, "f97583", "d73a49"},
+    {"key", false, false, "79b8ff", "005cc5"},
+    {"builtin", false, false, "79b8ff", "005cc5"},
+    {"regex", false, false, "dbedff", "032f62"},
+    {"label", false, false, "b392f0", "6f42c1"},
 }};
 
-// token 缺槽时的回退色（深/浅两套，沿用 P1 实验调色板观感）
+// token 缺槽时的回退色（GitHub 深浅两套兜底）
 std::array<QString, kStyleCount> makeStyles(bool dark, const QVariantMap &tokens) {
     std::array<QString, kStyleCount> styles;
     for (int i = 0; i < kStyleCount; ++i) {
@@ -126,6 +129,7 @@ Style styleForCaptureName(const QString &name) {
         name == QLatin1String("constructor")) {
         return Style::Function;
     }
+    if (name == QLatin1String("type.builtin")) return Style::Builtin;
     if (name.startsWith(QLatin1String("type")) || name == QLatin1String("class") ||
         name == QLatin1String("struct") || name == QLatin1String("enum") ||
         name == QLatin1String("interface") || name.startsWith(QLatin1String("namespace")) ||
@@ -135,6 +139,7 @@ Style styleForCaptureName(const QString &name) {
     if (name.startsWith(QLatin1String("operator"))) return Style::Operator;
     if (name.startsWith(QLatin1String("property")) || name == QLatin1String("field"))
         return Style::Property;
+    if (name == QLatin1String("variable.builtin")) return Style::Builtin;
     if (name.startsWith(QLatin1String("variable")) || name == QLatin1String("parameter"))
         return Style::Variable;
     if (name.startsWith(QLatin1String("punctuation")) || name == QLatin1String("delimiter") ||
@@ -369,6 +374,15 @@ QString emitRange(const QString &code, const std::vector<uint8_t> &styleAt,
     return html;
 }
 
+QString tokensKey(const QVariantMap &tokens) {
+    QStringList parts;
+    parts.reserve(tokens.size());
+    for (auto it = tokens.cbegin(); it != tokens.cend(); ++it)
+        parts.append(it.key() + QLatin1Char('=') + it.value().toString());
+    parts.sort();
+    return parts.join(QLatin1Char(';'));
+}
+
 }  // namespace
 
 struct TsHighlighter::LanguageEntry {
@@ -575,14 +589,14 @@ QStringList TsHighlighter::highlightSegments(const QString &code, const QString 
     if (!entry || !entry->parser || !entry->query) return {};
 
     const int segLines = segmentLines <= 0 ? kDefaultSegmentLines : segmentLines;
-    // (hash, lang, theme) 缓存，U1 词法器键语义同构；theme 轴锚定 keyword 槽位
-    // 色（tokens 全部由 Theme 派生，同主题恒同值）。上限 256 条、超限整体清空。
+    // (hash, lang, theme) 缓存，U1 词法器键语义同构；theme 轴取全部槽位色，
+    // 深浅切换/局部调色板变化都不串缓存。上限 256 条、超限整体清空。
     const QString key = QStringLiteral("%1|%2|%3|%4|%5")
                             .arg(qHash(code))
                             .arg(canonicalKey(lang))
                             .arg(dark ? 1 : 0)
                             .arg(segLines)
-                            .arg(tokens.value(QLatin1String("keyword")).toString());
+                            .arg(tokensKey(tokens));
 
     const auto hit = m_cache.constFind(key);
     if (hit != m_cache.constEnd()) {
