@@ -176,6 +176,31 @@ Item {
             compare(modeSpy.signalArguments[1][1], "steer", "followUp 行开关 → steer")
         }
 
+        function test_mode_toggle_updates_bound_rows_after_view() {
+            const t2 = findChild(panel, "queueSteerToggle_2")
+            verify(t2 !== null && !t2.active)
+            mouseClick(t2, 11, 11)
+            compare(modeSpy.signalArguments[0][1], "steer")
+            root.conversation.handleFrame({ event: "view", ops: [
+                ["s", ["docs", "pi.inbox", "items", 2, "mode"], "steer"]
+            ] })
+            tryVerify(function() { return String(panel.items[2].mode) === "steer" })
+            const updated = findChild(panel, "queueSteerToggle_2")
+            tryVerify(function() { return updated !== null && updated.active })
+            verify(updated.active, "点击后服务端模式回流更新绑定行与高亮")
+        }
+
+        function test_row_return_confirms_send() {
+            panel.focusHead("12")
+            tryVerify(function() { return findChild(panel, "queueRow_0").activeFocus })
+            sendNowSpy.clear()
+            modeSpy.clear()
+            keyClick(Qt.Key_Return)
+            compare(sendNowSpy.count, 1, "行焦点 Enter 保留确认发送/引导语义")
+            compare(sendNowSpy.signalArguments[0][0], "12")
+            compare(modeSpy.count, 0, "行焦点 Enter 不改模式开关")
+        }
+
         function test_row_actions_emit_signals() {
             const editBtn = findChild(panel, "queueEditBtn")
             verify(editBtn !== null)

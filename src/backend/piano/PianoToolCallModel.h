@@ -80,6 +80,9 @@ signals:
 
 private:
     QList<Row> m_rows;
+    QVariantList m_entries;
+    QVariantList m_liveCalls;
+    QVariantList m_slots;
 };
 
 // 工具调用的类型化引用：按 callId 指进 PianoToolCallModel 的一行，随模型任何变化

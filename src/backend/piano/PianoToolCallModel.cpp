@@ -100,6 +100,21 @@ QHash<int, QByteArray> PianoToolCallModel::roleNames() const {
 }
 
 void PianoToolCallModel::rebuild(const QVariantList &entries, const QVariantMap &live) {
+    const auto tail =
+        live.value(QStringLiteral("generation")).toMap().value(QStringLiteral("message")).toMap();
+    QVariantList calls;
+    if (tail.value(QStringLiteral("role")).toString() == QLatin1String("assistant")) {
+        const auto content = tail.value(QStringLiteral("content")).toList();
+        for (const auto &block : content) {
+            if (block.toMap().value(QStringLiteral("type")).toString() == QLatin1String("toolCall"))
+                calls.append(block);
+        }
+    }
+    const auto toolSlots = live.value(QStringLiteral("tools")).toList();
+    if (entries == m_entries && calls == m_liveCalls && m_slots == toolSlots) return;
+    m_entries = entries;
+    m_liveCalls = calls;
+    m_slots = toolSlots;
     QList<Row> newRows;
     // 行下标表（QList 追加会重分配，不能存 Row 指针）；callId 以首见为准。
     QHash<QString, int> rowAtByCallId;
@@ -146,27 +161,19 @@ void PianoToolCallModel::rebuild(const QVariantList &entries, const QVariantMap 
     // 流式半成品（pi.live.generation.message）里尚未提交的 toolCall 块：造行，entryId
     // 留空表示流式中。assistant 条目提交、live 清空在同一提交里，callId 相同的行
     // 被 diff 原位匹配，不闪。
-    const QVariantMap generation = live.value(QStringLiteral("generation")).toMap();
-    const QVariantMap liveMessage = generation.value(QStringLiteral("message")).toMap();
-    if (liveMessage.value(QStringLiteral("role")).toString() == QLatin1String("assistant")) {
-        const QVariantList blocks = liveMessage.value(QStringLiteral("content")).toList();
-        for (const QVariant &blockValue : blocks) {
-            const QVariantMap block = blockValue.toMap();
-            if (block.value(QStringLiteral("type")).toString() != QLatin1String("toolCall"))
-                continue;
-            Row row;
-            row.callId = block.value(QStringLiteral("id")).toString();
-            row.name = block.value(QStringLiteral("name")).toString();
-            row.arguments = block.value(QStringLiteral("arguments")).toMap();
-            row.status = QStringLiteral("pending");
-            if (!rowAtByCallId.contains(row.callId))
-                rowAtByCallId.insert(row.callId, static_cast<int>(newRows.size()));
-            newRows.append(std::move(row));
-        }
+    for (const QVariant &blockValue : std::as_const(calls)) {
+        const QVariantMap block = blockValue.toMap();
+        Row row;
+        row.callId = block.value(QStringLiteral("id")).toString();
+        row.name = block.value(QStringLiteral("name")).toString();
+        row.arguments = block.value(QStringLiteral("arguments")).toMap();
+        row.status = QStringLiteral("pending");
+        if (!rowAtByCallId.contains(row.callId))
+            rowAtByCallId.insert(row.callId, static_cast<int>(newRows.size()));
+        newRows.append(std::move(row));
     }
 
     // pi.live.tools：当前轮槽位（status / 保留输出 / details 兜底）。
-    const QVariantList toolSlots = live.value(QStringLiteral("tools")).toList();
     for (const QVariant &slotValue : toolSlots) {
         const QVariantMap slot = slotValue.toMap();
         const int rowIndex =
@@ -199,14 +206,12 @@ void PianoToolCallModel::rebuild(const QVariantList &entries, const QVariantMap 
         removed += last - first + 1;
     }
 
-    int inserted = 0;
     for (const PianoRange &range : pianoGroupRanges(plan.insertedNew)) {
-        const int first = range.first - inserted;
-        const int last = range.last - inserted;
+        const int first = range.first;
+        const int last = range.last;
         beginInsertRows(QModelIndex(), first, last);
         for (int r = first; r <= last; ++r) m_rows.insert(r, newRows.at(r));
         endInsertRows();
-        inserted += last - first + 1;
     }
 
     for (const auto &pair : plan.matched) {

@@ -2,14 +2,16 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import Steer
 
-// 工具行（pi-app v2 Trace 形态，durable 数据面）：无外框、无 chevron；摘要条是
-// 等宽 13 的图标 + 输入摘要首行（静默次要色，hover 提亮）；工具种类专属 icon
-//（lucide），结果状态（对钩/失败/运行中）只在页脚出现。数据经 PianoToolCallRef
-// 按 callId 指进 conversation.toolCalls（status/output/结果文本/图片/details 随
-// 模型任何变化重读）——审批/会话端点已随 Phase 1（全权限、无审批）退役。
-// 展开体沿 1px 竖线缩进进 inset 面：输入参数 CodeCard(json)、运行中输出
-// AnsiOutput / 结果文本 CodeCard + 结果图片缩略行；details 带文本 diff 时走
-// DiffBlock（edit 结果）。
+// 工具行（原型定稿版 / Piano ToolCard 同形）：无外框、无卡片、无页脚。
+// 摘要条 = 行首图标 + 一行摘要（等宽 13，次要色，hover 提亮）。运行中行首换成
+// 旋转 spinner（Lucide loader-circle，Theme.info）；完成换回工具图标；失败
+// circle-x / 出错 circle-alert（图标形状 + 颜色双通道，不单靠颜色）。
+// 子代理泳道：行首 bot + 主题 + 右端「新 sheet 查看」chevron（整行点击直开只读页签）。
+// 点击摘要行展开详情：参数原样 mono 文本、文本 diff（DiffBlock）、运行中 ANSI 输出
+// （AnsiOutput）、结果代码（CodeCard，带换行/拷贝图标控件）、结果图片缩略行——
+// 统一排在 24px 缩进的展开列里（原型「无框 + 细竖线」语言，不套卡片外框）。
+// 数据经 PianoToolCallRef 按 callId 指进 conversation.toolCalls（模型任一变化
+// 重读并字段级 NOTIFY）。
 Rectangle {
     id: root
 
@@ -20,29 +22,11 @@ Rectangle {
     property bool hovered: false
     // 展开态自持（组件内自由态）；跨复用池的复位由宿主经 resetForReuse 兜底
     property bool expanded: false
+    property bool compact: false
 
-    // 子代理会话卡（二期 #2）：details.kind === "subagent"（无 details 时按工具名
-    // 兜底）走紧凑摘要行泳道——「子代理 · 标题 · 状态」，整行是动作入口（点击 /
-    // Enter / Space 直开子会话只读页签，隔离决策 subagent-session-side-tabs：父级
-    // 不展开行内详情，prompt 不整段铺开），由 sheet 经宿主机制开新 sheet
+    // 子代理会话卡：details.kind === "subagent"（无 details 时按工具名兜底）走紧凑
+    // 摘要行泳道——整行是动作入口（点击 / Enter / Space 直开子会话只读页签）
     signal subagentOpenRequested(string conversationId)
-
-    readonly property bool subagentLane: ref.name === "subagent"
-        || String(ref.details["kind"] || "") === "subagent"
-    readonly property string subagentTitle: String(ref.details["title"] || "")
-    readonly property string subagentDetailsStatus: String(ref.details["status"] || "")
-    readonly property string subagentConversationId: _idString(ref.details["conversationId"])
-    // 状态合成：details.status 终态优先，ref.status（槽位/结果行态）补运行中/缺省
-    readonly property string subagentStatusLabel:
-        subagentDetailsStatus === "running" || status === "running" ? qsTr("运行中")
-        : subagentDetailsStatus === "done" ? qsTr("完成")
-        : subagentDetailsStatus === "error" || ref.isError ? qsTr("失败")
-        : (subagentDetailsStatus === "aborted" || subagentDetailsStatus === "unanswered")
-            ? qsTr("中止")
-        : status === "done" ? qsTr("完成") : qsTr("等待")
-    readonly property string subagentSummary: subagentTitle !== ""
-        ? qsTr("子代理 · %1 · %2").arg(subagentTitle).arg(subagentStatusLabel)
-        : qsTr("子代理 · %1").arg(subagentStatusLabel)
 
     // 按主键指进工具调用模型行：随模型插入/删除/dataChanged 重读，字段级 NOTIFY
     readonly property PianoToolCallRef ref: PianoToolCallRef {
@@ -51,35 +35,64 @@ Rectangle {
         callId: root.callId
     }
 
-    readonly property string status: ref.status
-    readonly property color statusColor: ref.isError ? Theme.destructive
-        : status === "running" ? Theme.info
-        : status === "done" ? Theme.up : Theme.faint
-    readonly property string statusLabel: ref.isError ? qsTr("失败")
-        : status === "running" ? qsTr("运行中")
-        : status === "done" ? qsTr("完成") : qsTr("等待")
-    readonly property string statusGlyph: ref.isError ? "alert"
-        : (status === "running" || status === "pending") ? "circle-half" : "check"
-    // 种类专属 icon（lucide；按工具名归类，不复用结果对钩）
-    readonly property string kindIcon: _kindIcon(ref.name)
-    readonly property string summaryText: ref.name !== ""
-        ? _summary(ref.name, ref.arguments) : qsTr("工具调用")
-    // edit 结果带文本 diff 时走 DiffBlock 泳道（Phase 1 契约未携带即不渲染）
-    readonly property bool diffLane: String(ref.details["diffText"] || "") !== ""
-    readonly property real bodyExtra: expanded && !root.subagentLane
-        ? 8 + bodyArea.height : 0
-    readonly property bool showStatusText: statusLabel !== qsTr("完成")
+    readonly property bool subagentLane: String(root.ref.details["kind"] || "") === "subagent"
+        || root.ref.name === "subagent"
+    readonly property string subagentTitle: String(root.ref.details["title"] || "")
+    readonly property string subagentDetailsStatus: String(root.ref.details["status"] || "")
+    readonly property string subagentStatusLabel:
+        root.subagentDetailsStatus === "running" || root.ref.status === "running" ? qsTr("运行中")
+        : root.subagentDetailsStatus === "done" ? qsTr("完成")
+        : root.subagentDetailsStatus === "error" || root.ref.isError ? qsTr("失败")
+        : (root.subagentDetailsStatus === "aborted" || root.subagentDetailsStatus === "unanswered")
+            ? qsTr("中止")
+        : root.ref.status === "done" ? qsTr("完成") : qsTr("等待")
+    readonly property string subagentSummary: root.subagentTitle !== ""
+        ? qsTr("子代理 · %1 · %2").arg(root.subagentTitle).arg(root.subagentStatusLabel)
+        : qsTr("子代理 · %1").arg(root.subagentStatusLabel)
+    readonly property string kindIcon: root._icon(root.ref.name)
+    readonly property string subagentConversationId: root._idString(root.ref.details["conversationId"])
+    // 终态三分：running（槽位 pending/running，无结果） / done / error（isError 或
+    // details.status 为失败）——原型同形
+    readonly property bool running: !root.ref.hasResult
+        && (root.ref.status === "running" || root.ref.status === "pending")
+    readonly property bool failed: String(root.ref.details["status"] || "") === "failed"
+    readonly property bool errored: root.ref.isError || root.failed
+    readonly property color statusColor: root.running ? Theme.info
+        : root.failed ? Theme.destructive
+        : root.errored ? Theme.warn
+        : Theme.up
+    // 终态图标：失败 circle-x / 出错 circle-alert / 完成 circle-check-big；
+    // 运行中由 spinner 位接管
+    readonly property string icon: root.failed ? "circle-x"
+        : root.errored ? "circle-alert"
+        : root.subagentLane ? "bot" : "circle-check-big"
+    readonly property string statusText: root.running ? ""
+        : root.failed ? qsTr("失败") : root.errored ? qsTr("出错") : ""
+    readonly property string summary: root.subagentLane
+        ? root.subagentSummary
+        : root._summary(root.ref.name, root.ref.arguments)
+    // 兼容旧探针/外部断言名（= summary）
+    readonly property string summaryText: root.summary
 
-    // 复用池复位（评审 D-703 语义）：输出泳道展开态是 AnsiOutput 内的自由可变态，
-    // 换行重挂时由宿主（TranscriptView onReused）显式归零
+    // 详情区内容（原型展开列里的四种形态）
+    readonly property string argsJson: expanded && Object.keys(root.ref.arguments).length > 0
+        ? JSON.stringify(root.ref.arguments, null, 2) : ""
+    readonly property bool diffLane: String(root.ref.details["diffText"] || "") !== ""
+    readonly property bool hasLiveOutput: !root.ref.hasResult
+        && (root.ref.output !== "" || root.running)
+    readonly property bool hasResultText: root.ref.hasResult && root.ref.resultText !== ""
+    readonly property string resultLang: String(root.ref.details["lang"] || "")
+
+    implicitWidth: 400
+    implicitHeight: root.subagentLane ? 24
+        : head.height + (root.expanded ? detail.height + 6 : 0) + 4
+    color: "transparent"
+    border.width: 0
+
+    // 复用池复位（评审 D-703 语义）：展开态与 AnsiOutput 内部展开态归零
     function resetForReuse() {
         root.expanded = false
-        // qmllint disable missing-property
-        // Loader.item 未实例化时是 undefined 而非 null，两者都挡
-        const item = bodyLoader.item
-        if (item !== null && item !== undefined && item.expanded !== undefined)
-            item.expanded = false
-        // qmllint enable missing-property
+        root.hovered = false
     }
 
     // 摘要行激活（整行动作入口）：子代理泳道直开只读页签，其余展开/收起详情
@@ -99,262 +112,261 @@ Rectangle {
         return String(value)
     }
 
-    function _kindIcon(name) {
-        if (name === "subagent") return "bot"
-        if (name === "bash" || name === "execute") return "terminal"
-        if (name === "read") return "file-text"
-        if (name === "edit" || name === "ast_edit") return "file-diff"
-        if (name === "write") return "file-pen"
-        if (name === "search" || name === "grep" || name === "glob" || name === "ast_grep") return "search"
-        if (name === "wait") return "pulse"
+    function _icon(n) {
+        if (n === "subagent") return "bot"
+        if (n === "bash" || n === "execute" || n === "codemode") return "terminal"
+        if (n === "read") return "file-text"
+        if (n === "edit" || n === "ast_edit") return "file-diff"
+        if (n === "write") return "file-pen"
+        return root._iconSearch(n)
+    }
+    function _iconSearch(n) {
+        if (n === "glob" || n === "grep" || n === "ast_grep" || n === "tool_search") return "search"
+        if (n.indexOf("web_search") >= 0 || n.indexOf("web_reader") >= 0) return "search"
+        if (n === "wait" || n === "pulse") return "pulse"
+        if (n === "todo_write" || n === "todo_read") return "check"
         return "wrench"
     }
 
-    // 摘要首行：bash 取命令首行，读写取路径，其余取工具名。折叠摘要行只排
-    // 一行——Text 的 NoWrap 不压显式换行，整段多行命令会以 24px 摘要行为中心
-    // 上下各外溢一半、压到相邻行上，故此处截首行（余行以「…」示有），Text 侧
-    // maximumLineCount 再兜一层
-    function _summary(name, args) {
-        if (name === "bash" && String(args.command || "") !== "")
-            return _firstLine(String(args.command))
-        if (String(args.path || "") !== "")
-            return name + " " + _firstLine(String(args.path))
-        return name
+    // 摘要首行：bash 取命令首行；读写有 path 显示路径；否则工具名（原型同款）
+    function _summary(n, obj) {
+        const a = obj !== undefined && obj !== null ? obj : {}
+        const hit = root._summaryArg(n, a)
+        return hit !== "" ? hit : (n !== "" ? n : qsTr("工具调用"))
     }
-
+    function _summaryArg(n, a) {
+        if (a.command !== undefined && n === "bash") return root._firstLine(String(a.command))
+        if (a.path !== undefined && String(a.path) !== "") return n + " " + String(a.path)
+        if (a.pattern !== undefined && String(a.pattern) !== "") return n + " " + String(a.pattern)
+        if (a.query !== undefined && String(a.query) !== "") return n + " " + String(a.query)
+        if (a.url !== undefined && String(a.url) !== "") return n + " " + String(a.url)
+        return root._summaryMore(n, a)
+    }
+    function _summaryMore(n, a) {
+        if (n.indexOf("web_search") >= 0 && a.search_query !== undefined)
+            return n + " " + String(a.search_query)
+        if (n === "subagent" && a.title !== undefined)
+            return qsTr("子代理 · %1").arg(String(a.title))
+        return ""
+    }
     function _firstLine(text) {
-        const lines = text.split("\n")
-        return lines.length > 1 ? lines[0] + " …" : lines[0]
-    }
-
-    implicitWidth: 400
-    // 子代理泳道只有摘要行（状态在行内，无页脚无展开体）
-    implicitHeight: root.subagentLane ? summary.height
-        : summary.height + root.bodyExtra + 6 + footer.height
-    radius: 0
-    color: "transparent"
-    border.width: 0
-    opacity: summaryMouse.pressed ? 0.85 : 1
-
-    Row {
-        id: summary
-        x: 4
-        y: 0
-        height: 24
-        width: parent.width - 8
-        spacing: 4
-
-        Item {
-            width: 16
-            height: 20
-            anchors.verticalCenter: parent.verticalCenter
-
-            Glyph {
-                anchors.centerIn: parent
-                name: root.kindIcon
-                size: 14
-                tint: root.ref.isError ? root.statusColor
-                    : root.hovered ? Theme.foreground : Theme.mutedForeground
-            }
-        }
-        Text {
-            width: parent.width - 20
-            anchors.verticalCenter: parent.verticalCenter
-            objectName: "toolCardSummary"
-            text: root.subagentLane ? root.subagentSummary : root.summaryText
-            color: root.ref.isError ? Theme.destructive
-                : root.hovered ? Theme.foreground : Theme.mutedForeground
-            font.family: PianoTokens.mono
-            font.pixelSize: Theme.uiBase
-            font.weight: Theme.weightRegular
-            elide: Text.ElideRight
-            wrapMode: Text.NoWrap
-            maximumLineCount: 1
-            textFormat: Text.PlainText
-        }
-    }
-
-    MouseArea {
-        id: summaryMouse
-        anchors.fill: summary
-        hoverEnabled: true
-        cursorShape: Qt.PointingHandCursor
-        onEntered: root.hovered = true
-        onExited: root.hovered = false
-        onClicked: root._activate()
-        // 子代理泳道整行是动作入口（点击 / Enter / Space 同义，键道与读屏同权）
-        activeFocusOnTab: root.subagentLane
-        Keys.onPressed: (event) => {
-            if (!root.subagentLane) return
-            if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter
-                    || event.key === Qt.Key_Space) {
-                root._activate()
-                event.accepted = true
-            }
-        }
+        const lines = String(text).split("\n")
+        if (lines.length > 1) return lines[0] + " …"
+        return lines[0].length > 96 ? lines[0].slice(0, 96) + "…" : lines[0]
     }
 
     Item {
-        id: bodyArea
-        visible: root.expanded && !root.subagentLane
-        x: 7
-        y: summary.height + 8
+        id: head
+        x: 0
+        y: 0
         width: parent.width
-        height: root.expanded ? bodySurface.height : 0
+        height: root.compact ? 22 : 28
 
-        Rectangle {
-            x: 0
-            y: 0
-            width: 1
-            height: bodyArea.height
-            color: Theme.line
-        }
+        // 行首：运行中 = 旋转 spinner；否则工具 / 子代理 / 失败图标
+        Item {
+            id: iconSlot
+            x: 2
+            width: 16
+            height: 16
+            anchors.verticalCenter: parent.verticalCenter
 
-        Rectangle {
-            id: bodySurface
-            x: 10
-            width: parent.width - 17
-            height: bodyLoader.height + 20
-            radius: Theme.radiusControl
-            color: Theme.inset
-
-            Loader {
-                id: bodyLoader
-                objectName: "toolCardBody"
-                x: 12
-                y: 10
-                width: parent.width - 24
-                active: root.expanded
-                // 高度不写绑定：Loader 未显式设高时自动取 item 的 implicitHeight
-                sourceComponent: bodyComp
-            }
-        }
-    }
-
-    Component {
-        id: bodyComp
-
-        Column {
-            id: bodyCol
-            spacing: 8
-
-            // 输入参数 JSON（有参数才渲染）
-            readonly property string argsJson: Object.keys(root.ref.arguments).length > 0
-                ? JSON.stringify(root.ref.arguments, null, 2) : ""
-            // 结果文本语言：details.lang 优先（Phase 1 无则空串走回退词法器）
-            readonly property string resultLang: String(root.ref.details["lang"] || "")
-            readonly property bool hasResultText: root.ref.hasResult
-                && root.ref.resultText !== ""
-            // 运行中槽位输出（结果未到才有）
-            readonly property bool hasLiveOutput: !root.ref.hasResult
-                && (root.ref.output !== "" || root.status === "running")
-
-            CodeCard {
-                visible: bodyCol.argsJson !== ""
-                width: bodyLoader.width
-                code: bodyCol.argsJson
-                lang: "json"
+            Glyph {
+                id: glyph
+                anchors.centerIn: parent
+                visible: !root.running
+                name: root.icon
+                size: 14
+                tint: root.errored ? root.statusColor
+                    : root.hovered ? Theme.foreground : Theme.mutedForeground
             }
 
-            DiffBlock {
-                visible: root.diffLane
-                width: bodyLoader.width
-                diffText: String(root.ref.details["diffText"] || "")
-            }
-
-            AnsiOutput {
-                visible: bodyCol.hasLiveOutput
-                width: bodyLoader.width
-                output: root.ref.output
-                streaming: root.status === "running"
-            }
-
-            CodeCard {
-                visible: bodyCol.hasResultText
-                width: bodyLoader.width
-                code: root.ref.resultText
-                lang: bodyCol.resultLang
-            }
-
-            // 结果图片缩略行（read 等工具回图；只展示，不接看图器）
-            Flow {
-                visible: root.ref.resultImages.length > 0
-                width: bodyLoader.width
-                spacing: Theme.space2
-
-                Repeater {
-                    model: root.ref.resultImages
-
-                    Item {
-                        id: resultThumb
-                        required property var modelData
-                        required property int index
-                        readonly property string sourceUrl: "data:"
-                            + String(modelData.mimeType || "image/png") + ";base64,"
-                            + String(modelData.data || "")
-                        width: 96
-                        height: 96
-
-                        Rectangle {
-                            anchors.fill: parent
-                            radius: Theme.radiusControl
-                            color: Theme.raised
-                            border.width: 1
-                            border.color: Theme.line
-                            clip: true
-
-                            Image {
-                                anchors.fill: parent
-                                source: resultThumb.sourceUrl
-                                sourceSize.width: 96
-                                sourceSize.height: 96
-                                fillMode: Image.PreserveAspectFit
-                                asynchronous: true
-                            }
-                        }
-
-                        Accessible.role: Accessible.ListItem
-                        Accessible.name: qsTr("工具结果图片 %1").arg(resultThumb.index + 1)
-                    }
+            // 运行中 spinner：项目统一加载指示器（pi-app Spinner 同款，Lucide
+            // loader-circle），持续旋转只表达「在进行」，不做进度
+            Glyph {
+                id: spinner
+                anchors.centerIn: parent
+                visible: root.running
+                name: "loader-circle"
+                size: 14
+                tint: Theme.info
+                RotationAnimation on rotation {
+                    running: root.running
+                    loops: Animation.Infinite
+                    from: 0
+                    to: 360
+                    duration: 1000
                 }
             }
         }
-    }
 
-    // 页脚：执行结果状态（对钩/失败/运行中）+ 非完成态的状态文字（子代理泳道
-    // 状态已在摘要行内，页脚让位）
-    Item {
-        id: footer
-        visible: !root.subagentLane
-        x: 4
-        y: summary.height + root.bodyExtra + 6
-        width: parent.width - 8
-        height: 16
+        Text {
+            objectName: "toolCardSummary"
+            x: 24
+            anchors.verticalCenter: parent.verticalCenter
+            width: parent.width - 24 - statusRow.width - 12
+            text: root.summary
+            color: root.subagentLane ? Theme.foreground
+                : root.hovered ? Theme.foreground : Theme.mutedForeground
+            font.family: root.subagentLane ? PianoTokens.sans : PianoTokens.mono
+            font.pixelSize: Theme.uiBase
+            elide: Text.ElideRight
+            maximumLineCount: 1
+            textFormat: Text.PlainText
+        }
 
         Row {
-            spacing: 4
+            id: statusRow
+            anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
+            spacing: 6
 
-            Glyph {
-                name: root.statusGlyph
-                size: 12
-                tint: root.statusColor
-                anchors.verticalCenter: parent.verticalCenter
-            }
+            // 失败 / 出错：文字 + 图标双通道（颜色只是辅助）
+            visible: root.statusText !== "" || root.subagentLane
             Text {
-                visible: root.showStatusText
-                text: root.statusLabel
-                color: root.ref.isError ? root.statusColor : Theme.faint
-                font.family: PianoTokens.mono
-                font.pixelSize: Theme.uiXs
-                font.weight: Theme.weightRegular
                 anchors.verticalCenter: parent.verticalCenter
+                visible: root.statusText !== ""
+                text: root.statusText
+                color: root.statusColor
+                font.family: PianoTokens.sans
+                font.pixelSize: Theme.uiXs
+                textFormat: Text.PlainText
             }
+            Glyph {
+                anchors.verticalCenter: parent.verticalCenter
+                visible: root.statusText !== ""
+                name: root.icon
+                size: 13
+                tint: root.statusColor
+            }
+
+            // 子代理：「新 sheet 中查看」入口（chevron）
+            Item {
+                visible: root.subagentLane
+                width: 20
+                height: 20
+                anchors.verticalCenter: parent.verticalCenter
+
+                Glyph {
+                    anchors.centerIn: parent
+                    name: "chevron-right"
+                    size: 12
+                    tint: summaryMouse.containsMouse ? Theme.foreground : Theme.mutedForeground
+                }
+            }
+        }
+
+        MouseArea {
+            id: summaryMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onEntered: root.hovered = true
+            onExited: root.hovered = false
+            onClicked: root._activate()
+            activeFocusOnTab: true
+            Keys.onPressed: (event) => {
+                if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter
+                        || event.key === Qt.Key_Space) {
+                    root._activate()
+                    event.accepted = true
+                }
+            }
+            Accessible.role: Accessible.Button
+            Accessible.name: root.summary + (root.statusText !== "" ? " · " + root.statusText : "")
+            Accessible.onPressAction: root._activate()
         }
     }
 
-    Accessible.role: Accessible.Button
-    Accessible.name: root.subagentLane
-        ? root.subagentSummary : root.summaryText + " · " + root.statusLabel
-    Accessible.onPressAction: root._activate()
+    // 展开详情：24px 缩进列（与思考块正文同缩进；无卡片外框，贴合原型设计语言）
+    Loader {
+        id: detail
+        objectName: "toolCardBody"
+        active: root.expanded && !root.subagentLane
+        x: 24
+        y: head.height + 2
+        width: parent.width - 24
+        sourceComponent: Column {
+        spacing: 8
+
+        // 输入参数：原型同款 mono 小字、最多 3 行
+        Text {
+            width: parent.width
+            visible: root.argsJson !== ""
+            text: root.argsJson
+            color: Theme.faint
+            font.family: PianoTokens.mono
+            font.pixelSize: Theme.uiXs
+            wrapMode: Text.NoWrap
+            elide: Text.ElideRight
+            maximumLineCount: 3
+            textFormat: Text.PlainText
+        }
+
+        // 文本 diff（edit 结果带 diffText 时）
+        DiffBlock {
+            visible: root.diffLane
+            width: parent.width
+            diffText: String(root.ref.details["diffText"] || "")
+        }
+
+        // 运行中输出（ANSI 着色）
+        AnsiOutput {
+            visible: root.hasLiveOutput
+            width: parent.width
+            output: root.ref.output
+            streaming: root.running
+        }
+
+        // 结果文本（CodeCard：自带高亮 + 换行/拷贝图标控件）
+        CodeCard {
+            visible: root.hasResultText
+            width: parent.width
+            code: root.ref.resultText
+            lang: root.resultLang
+        }
+
+        // 结果图片缩略行（read 等工具回图）
+        Flow {
+            visible: root.ref.resultImages.length > 0
+            width: parent.width
+            spacing: Theme.space2
+
+            Repeater {
+                model: root.ref.resultImages
+
+                Item {
+                    id: resultThumb
+                    required property var modelData
+                    required property int index
+                    readonly property string sourceUrl: "data:"
+                        + String(modelData.mimeType || "image/png") + ";base64,"
+                        + String(modelData.data || "")
+                    width: 96
+                    height: 96
+
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: Theme.radiusControl
+                        color: Theme.raised
+                        border.width: 1
+                        border.color: Theme.line
+                        clip: true
+
+                        Image {
+                            anchors.fill: parent
+                            source: resultThumb.sourceUrl
+                            sourceSize.width: 96
+                            sourceSize.height: 96
+                            fillMode: Image.PreserveAspectFit
+                            asynchronous: true
+                        }
+                    }
+
+                    Accessible.role: Accessible.ListItem
+                    Accessible.name: qsTr("工具结果图片 %1").arg(resultThumb.index + 1)
+                }
+            }
+        }
+        }
+    }
 }

@@ -75,6 +75,7 @@ public:
     Q_INVOKABLE void clearSelection();
     Q_INVOKABLE QVariant describeCurrent() const;
     Q_INVOKABLE QVariantMap copyCurrent();
+    Q_INVOKABLE QString linkAt(QObject *textEdit, qreal x, qreal y) const;
 
 signals:
     void listViewChanged();

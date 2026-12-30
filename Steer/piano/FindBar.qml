@@ -35,10 +35,9 @@ Rectangle {
     implicitHeight: 36
     width: Math.min(parent !== null ? parent.width - 16 : implicitWidth,
         Math.max(implicitWidth, fixedParts + countText.implicitWidth))
-    radius: Theme.radiusControl
-    color: Theme.popover
-    border.width: 1
-    border.color: Theme.borderColor
+    radius: Theme.radiusSmall
+    color: Theme.inset
+    border.width: 0
 
     function focusInput() {
         input.forceActiveFocus()
@@ -75,8 +74,7 @@ Rectangle {
             height: 24
             radius: Theme.radiusSmall
             color: Theme.background
-            border.width: 1
-            border.color: input.activeFocus ? Theme.primary : Theme.borderColor
+            border.width: 0
             anchors.verticalCenter: parent.verticalCenter
 
             TextArea {
@@ -90,8 +88,8 @@ Rectangle {
                 placeholderText: qsTr("在会话内查找…")
                 placeholderTextColor: Theme.faint
                 color: Theme.foreground
-                font.family: PianoTokens.sans
-                font.pixelSize: Theme.uiSm
+                font.family: PianoTokens.mono
+                font.pixelSize: Theme.uiXs
                 selectByMouse: true
                 background: null
                 activeFocusOnTab: true
@@ -122,7 +120,7 @@ Rectangle {
                 ? qsTr("%1 / %2").arg(root.current + 1).arg(root.total)
                 : (root.query === "" ? "" : qsTr("无命中"))
             color: root.total > 0 ? Theme.foreground : Theme.faint
-            font.family: PianoTokens.sans
+            font.family: PianoTokens.mono
             font.pixelSize: Theme.uiXs
             textFormat: Text.PlainText
             elide: Text.ElideRight

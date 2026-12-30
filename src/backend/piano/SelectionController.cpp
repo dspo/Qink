@@ -1,5 +1,6 @@
 #include "SelectionController.h"
 
+#include <QAbstractTextDocumentLayout>
 #include <QClipboard>
 #include <QGuiApplication>
 #include <QJSEngine>
@@ -7,7 +8,10 @@
 #include <QMimeData>
 #include <QQmlEngine>
 #include <QQuickItem>
+#include <QQuickTextDocument>
 #include <QStringList>
+#include <QTextCursor>
+#include <QTextDocument>
 #include <cmath>
 #include <limits>
 
@@ -117,6 +121,24 @@ QString SelectionController::cleanText(const QString &text) {
 }
 
 int SelectionController::jsRound(qreal value) { return static_cast<int>(std::floor(value + 0.5)); }
+
+QString SelectionController::linkAt(QObject *textEdit, qreal x, qreal y) const {
+    if (!textEdit) return {};
+    auto *quickDoc =
+        qobject_cast<QQuickTextDocument *>(textEdit->property("textDocument").value<QObject *>());
+    QTextDocument *doc = quickDoc ? quickDoc->textDocument() : nullptr;
+    if (!doc) return {};
+    // TextEdit handles layout offsets (padding, margins) in positionAt; inspect
+    // the format on that character rather than duplicating layout geometry.
+    const int pos = positionAt(textEdit, x, y);
+    const int length = doc->characterCount() - 1;
+    for (int offset : {1, 0}) {
+        QTextCursor cursor(doc);
+        cursor.setPosition(std::clamp(pos + offset, 0, length));
+        if (cursor.charFormat().isAnchor()) return cursor.charFormat().anchorHref();
+    }
+    return {};
+}
 
 int SelectionController::positionAt(QObject *te, qreal x, qreal y) const {
     if (!te) return 0;

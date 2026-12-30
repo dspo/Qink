@@ -56,6 +56,5 @@ runshot fixc-composer-busy-384.png ',"kind":"contain","width":384,"busy":true'
 runshot fixc-composer-busy-480.png ',"kind":"contain","width":480,"busy":true'
 runshot fixc-composer-idle-320.png ',"kind":"contain","width":320'
 runshot fixc-menu-effort.png ',"kind":"effortmenu","width":480'
-runshot fixc-menu-lane.png ',"kind":"lanemenu","width":480,"busy":true,"text":"草稿"'
 
 ls -la "$FIXC_DIR"

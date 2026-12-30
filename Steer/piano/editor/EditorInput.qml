@@ -12,7 +12,7 @@ import QuickMirror.Editor
  * 视觉纪律（照 Composer 原型）：placeholder 为输入框背景 Text（空文本且无
  * preedit 时可见），margins 单一源（hPad/vPad readonly 属性，placeholder 与
  * 编辑器同源取值）；caret 即焦点指示，无焦点描边；等宽 PianoTokens.mono、
- * 字号 14、行高 1.5（21px 目标行框，经 lineHeightPx 反解 factor）；主题浅深
+ * 目标行框 24px（经 lineHeightPx 反解 factor）；主题浅深
  * 全量重发（applyThemeColors，Theme.dark 监听）。
  *
  * 键道（EditorView.keyHandler，C++ keyPressEvent 内置键位之前调用）：
@@ -42,7 +42,7 @@ FocusScope {
     property string placeholder: qsTr("给会话发消息…（/ 命令）")
     // 单一 margins 源（原型 padding 6px 8px：编辑器与 placeholder 同取）
     readonly property int hPad: 8
-    readonly property int vPad: 6
+    readonly property int vPad: 0
     // 空态判定（placeholder 与键位提示共用）
     readonly property bool empty: ed.text === "" && !ed.composing
     // IME 组合态（EditorView 真源；inputMethodComposing 为 QQuickTextEdit 同口径别名）
@@ -63,7 +63,7 @@ FocusScope {
     // Q_INVOKABLE，字体/字号/行高变化均能触发高度链重算
     readonly property real rowPitchPx: ed.lineHeightPx
     // 行框撑高（多行自适应 + 高度帽）：行框取引擎实测 lineHeightPx（目标
-    // 21px = 字号 14 × 行高 1.5 反解 factor），行数取 displayLineCount（软换行
+    // 24px 反解 factor），行数取 displayLineCount（软换行
     // 视觉行数）——物理 lineCount 只计硬换行，长段中文软换行只露一行（B-3）
     readonly property int editorRowHeight: {
         const lh = rowPitchPx
@@ -105,13 +105,8 @@ FocusScope {
         }
     }
 
-    // 底卡：沿用 Theme.card 自铺（与 Composer 卡面同色）；独立台架/offscreen
-    // 软件渲染后端也能看到正确底色（EditorView 场景图背景节点在金属/GL 后端
-    // 同样绘制，双保险同色）。
-    Rectangle {
-        anchors.fill: parent
-        color: Theme.card
-    }
+    // 原型定稿：输入区不铺独立底色（整块 Composer 底纹即 Theme.inset），
+    // EditorView 的文本背景色同用 inset（applyThemeNow），视觉上无白盒。
 
     EditorView {
         id: ed
@@ -122,7 +117,7 @@ FocusScope {
         width: root.width
         height: Math.max(0, root.height - root.vPad * 2)
         fontFamily: PianoTokens.mono
-        fontSize: 14
+        fontSize: Theme.uiLg
         lineHeight: 1.5
         gutterVisible: false
         syntaxHighlightingEnabled: false
@@ -175,17 +170,17 @@ FocusScope {
         visible: root.empty
     }
 
-    // 行框目标 21px（14 × 1.5）：QuickMirror rowPitch = 字体度量行高 × factor，
-    // 以当前实测反解 factor 使行框落 21px，保持 Composer 高度链与目视行距。
+    // 行框目标 24px（原型正文行高）：QuickMirror rowPitch = 字体度量行高 × factor，
+    // 以当前实测反解 factor 使行框落 24px，保持 Composer 高度链与目视行距。
     function syncLineHeight() {
         const base = ed.lineHeightPx
         if (base > 0)
-            ed.lineHeight = 21.0 * 1.5 / base
+            ed.lineHeight = 24.0 * 1.5 / base
     }
 
     // 主题映射（Theme.dark 切换全量重发；取色照原 Composer/Theme token）
     function applyThemeNow() {
-        ed.applyThemeColors(Theme.card, Theme.foreground, Theme.accent, Theme.foreground)
+        ed.applyThemeColors(Theme.inset, Theme.foreground, Theme.accent, Theme.foreground)
     }
 
     // ---- 宿主消费句柄（对齐 TextArea 契约；text/cursorPosition 为上属性）----

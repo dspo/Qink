@@ -231,8 +231,8 @@ Item {
             const display = b.te.getText(0, b.te.length)
             const idx = display.indexOf("Qt 官网")
             verify(idx >= 0)
-            const r = b.te.positionToRectangle(idx + 1)
-            mouseClick(b.te, r.x + r.width / 2, r.y + r.height / 2, Qt.LeftButton)
+            const r = b.te.positionToRectangle(idx + 2)
+            mouseClick(b.te, r.x, r.y + r.height / 2, Qt.LeftButton)
             tryVerify(function() { return b.te.lastActivatedLink === "https://example.org/qt" })
             verify(selector.current === null)
             verify(!menu.visible)
@@ -289,7 +289,7 @@ Item {
             compare(composer.count, 0, "没有批注入口，chips 不进")
             menu.commentEnabled = true
             compare(commentBtn.visible, true, "切回即复原")
-            compare(menu.accessibleName, "引用并批注 / 拷贝")
+            compare(menu.accessibleName, "批注 / 拷贝")
         }
 
         function test_copy_shortcut_contract_parked() {

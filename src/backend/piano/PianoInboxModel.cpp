@@ -160,15 +160,31 @@ void PianoInboxModel::sync(const QVariantList &items) {
     QList<Row> newRows;
     newRows.reserve(items.size());
     for (const QVariant &item : items) newRows.append(rowFromItem(item.toMap()));
-
-    const bool sameMultiset =
-        m_rows.size() == newRows.size() && sortedIds(m_rows) == sortedIds(newRows);
-    if (sameMultiset) {
-        if (m_rows == newRows) return;  // 顺序与内容都未变：无信号
-        applyReorder(newRows);
+    if (m_rows == newRows) return;
+    bool sameOrder = m_rows.size() == newRows.size();
+    for (int i = 0; sameOrder && i < m_rows.size(); ++i)
+        sameOrder = m_rows.at(i).submissionId == newRows.at(i).submissionId;
+    if (sameOrder) {
+        for (int i = 0; i < m_rows.size(); ++i) {
+            if (m_rows.at(i) == newRows.at(i)) continue;
+            m_rows[i] = newRows.at(i);
+            emit dataChanged(index(i), index(i));
+        }
         return;
     }
-    applyDiff(newRows);
+    const bool sameMultiset =
+        m_rows.size() == newRows.size() && sortedIds(m_rows) == sortedIds(newRows);
+    if (!sameMultiset) {
+        applyDiff(newRows);
+        return;
+    }
+    QHash<QString, Row> oldById;
+    for (const Row &row : std::as_const(m_rows)) oldById.insert(row.submissionId, row);
+    applyReorder(newRows);
+    for (int i = 0; i < m_rows.size(); ++i) {
+        if (oldById.value(m_rows.at(i).submissionId) == m_rows.at(i)) continue;
+        emit dataChanged(index(i), index(i));
+    }
 }
 
 // 同一多重集的顺序变化：优先识别「单段连续块移动」发 rowsMoved（durable 的

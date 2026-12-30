@@ -279,6 +279,27 @@ export const registry = {
   // In-progress state cue: circle outline with the left half filled (sweep 0
   // arcs through the left side), matching the retired ◐ character's semantics.
   "circle-half": { box: 20, stroke: [circlePath(10, 10, 6.5)], fill: ["M10 3.5 A6.5 6.5 0 0 0 10 16.5 Z"] },
+  // 加载指示器（pi-app Spinner 同款）：Lucide "loader-circle"（ISC），24 盒原路径。
+  // 用法：持续旋转；不要用其它图形临时充当 spinner。
+  "loader-circle": { box: 24, stroke: ["M21 12a9 9 0 1 1-6.219-8.56"], fill: [] },
+  // 待办三态（pi-app 计划节同款，Lucide ISC）：未执行 Circle / 进行中 CircleChevronsRight /
+  // 已完成 CircleCheckBig；另备 CircleChevronRight / CircleX / CircleAlert / CirclePause。
+  "circle-chevron-right": { box: 24, stroke: [circlePath(12, 12, 10), "M10 8 L14 12 L10 16"], fill: [] },
+  // 待办「进行中」pi-app 同款：CircleChevronsRight（双 chevron，不是单 chevron）
+  "circle-chevrons-right": { box: 24, stroke: [circlePath(12, 12, 10), "M14 15 L17 12 L14 9", "M8 15 L11 12 L8 9"], fill: [] },
+  // 提问卡头部图标（pi-app MessageCircleQuestion 同款）
+  "message-circle-question": { box: 24, stroke: [
+  "M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092 10 10 0 1 0-4.777-4.719",
+  "M9 9.5a3 2.5 0 0 1 6 0c0 2-2 2-3 3.5",
+  "M12 17h.01"], fill: [] },
+  // 选区工具条「批注」pi-app 同款：MessageSquarePlus
+  "message-square-plus": { box: 24, stroke: [
+  "M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z",
+  "M12 8v6", "M9 11h6"], fill: [] },
+  "circle-check-big": { box: 24, stroke: ["M21.801 10 A10 10 0 1 1 17 3.335", "M9 11 L12 14 L22 4"], fill: [] },
+  "circle-x": { box: 24, stroke: [circlePath(12, 12, 10), "M15 9 L9 15", "M9 9 L15 15"], fill: [] },
+  "circle-alert": { box: 24, stroke: [circlePath(12, 12, 10), "M12 8 L12 12", "M12 16 L12.01 16"], fill: [] },
+  "circle-pause": { box: 24, stroke: [circlePath(12, 12, 10), "M10 9 L10 15", "M14 9 L14 15"], fill: [] },
   "arrow-up": { box: 20, stroke: ["M10 15 L10 5.5 M6.5 9 L10 5.5 L13.5 9"], fill: [] },
   // arrow-up mirrored across y = 10
   "arrow-down": { box: 20, stroke: ["M10 5 L10 14.5 M6.5 11 L10 14.5 L13.5 11"], fill: [] },

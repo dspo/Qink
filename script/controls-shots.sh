@@ -83,6 +83,5 @@ run controls-busy-split-384-dark.png ',"kind":"contain","width":384,"busy":true,
 run controls-menu-access-dark.png ',"kind":"accessmenu","width":480'
 runlight controls-menu-effort-light.png ',"kind":"effortmenu","width":664'
 # ③' 发送道动作菜单（split caret 锚定、右缘对齐、上翻）：busy+草稿态弹出断言
-run controls-menu-lane-dark.png ',"kind":"lanemenu","width":480,"busy":true,"text":"草稿"'
 
 ls -la "$SHOTS_DIR"

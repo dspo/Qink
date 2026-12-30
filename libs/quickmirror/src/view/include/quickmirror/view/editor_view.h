@@ -15,7 +15,8 @@
 // QSGTextNode 视口虚拟化方案，本仓库自有代码）：
 // - 每个文档行一个惰性创建的 QTextLayout（缓存），只把可见视觉行经
 //   QSGTextNode::addTextLayout 提交；
-// - 光标用 QSGGeometryNode + QSGFlatColorMaterial 绘制；
+// - 光标用 QSGGeometryNode + QSGFlatColorMaterial 绘制，高度取所在视觉行的
+//   QTextLine 行高（字体行框），不随 lineHeight factor 拉伸；
 // - 行高 rowPitch = QFontMetricsF(font).height() * lineHeight；
 // - 文档行 ↔ 视觉行的双坐标来自 DisplayMap，行内「列 ↔ 视觉行」由与测量
 //   同源同参的 QTextLayout 决定（保证 point↔position 往返一致）。

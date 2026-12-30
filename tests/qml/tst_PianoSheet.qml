@@ -338,7 +338,8 @@ Item {
 
         // 规则 1：report 空（未装载 / link 未就绪）→ ""（不诊断）
         function test_empty_report_is_silent() {
-            compare(sheet.catalogDiagnosis({}, 0), "", "空 report → 空诊断")
+            const expectedEmpty = PianoLink.status === "failed" ? sheet.serviceDownLine() : ""
+            compare(sheet.catalogDiagnosis({}, 0), expectedEmpty, "空 report 不伪造凭据缺失诊断")
         }
 
         // 规则 2：凭据文件缺失 → 指路 + 登录引导

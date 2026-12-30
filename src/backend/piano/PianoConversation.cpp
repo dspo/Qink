@@ -4,6 +4,7 @@
 #include <QDebug>
 #include <QFile>
 #include <QJsonDocument>
+#include <QSet>
 #include <QStringList>
 #include <QUuid>
 #include <QVariant>
@@ -100,6 +101,7 @@ int countImageBlocks(const QVariant &content) {
 PianoConversation::PianoConversation(QObject *parent)
     : QObject(parent),
       m_entries(boundary::qt::createQt<PianoEntryModel>(this)),
+      m_timeline(boundary::qt::createQt<PianoTimeline>(this)),
       m_toolCalls(boundary::qt::createQt<PianoToolCallModel>(this)),
       m_inbox(boundary::qt::createQt<PianoInboxModel>(this)) {}
 
@@ -203,13 +205,15 @@ void PianoConversation::handleFrame(const QVariantMap &msg) {
     m_pending.erase(it);
     const QString op = msg.value(QStringLiteral("op")).toString();
     if (!msg.value(QStringLiteral("ok")).toBool()) {
+        if (op == QLatin1String("entries")) m_fetchingEarlier = false;
         const QVariantMap error = msg.value(QStringLiteral("error")).toMap();
         QString errorName = error.value(QStringLiteral("name")).toString();
         if (errorName.isEmpty()) errorName = QStringLiteral("Error");
         const QString message = error.value(QStringLiteral("message")).toString();
-        if (op == QLatin1String("attach")) m_attaching = false;  // 失败后允许重试 attach
+        if (op == QLatin1String("attach")) m_attaching = false;
         setLastError(message);
         emit commandFailed(op, errorName, message);
+        if (op == QLatin1String("attach")) rejectPreAttachQueue(message);
         return;
     }
     if (onOk) onOk(msg);
@@ -220,6 +224,13 @@ void PianoConversation::handleFrame(const QVariantMap &msg) {
 
 int PianoConversation::sendRequest(const QString &op, const QVariantMap &body,
                                    ReplyContinuation onOk) {
+    if (!m_replayMode && op != QLatin1String("attach") && !m_attached) {
+        // 契约 §5：频道第一条请求必须是 attach。attach 尚未完成（启动/重连间隙、
+        // 用户点模型/思考档等）时先排队，attach 成功应答后按序补发——不能直接
+        // 发出去吃「频道尚未 attach：第一条请求必须是 attach」的失败
+        m_preAttachQueue.append(QueuedRequest{op, body, std::move(onOk)});
+        return 0;
+    }
     const int id = m_nextRequestId++;
     QVariantMap frame = body;
     frame.insert(QStringLiteral("op"), op);
@@ -252,6 +263,7 @@ void PianoConversation::submitInput(const QString &text, const QVariantList &ima
 // ── 生命周期 ────────────────────────────────────────────────────────────
 
 void PianoConversation::resetForAttach() {
+    m_timeline->clearMemory();
     m_pending.clear();
     m_earlierPages.clear();
     m_entries->setEarlier({});
@@ -293,10 +305,25 @@ void PianoConversation::attach(const QVariantMap &window) {
         emit attachedChanged();
         applySummary(reply.value(QStringLiteral("summary")).toMap());
         refreshAfterBatch(true);
+        flushPreAttachQueue();
     });
 }
 
+void PianoConversation::flushPreAttachQueue() {
+    QList<QueuedRequest> queue = std::exchange(m_preAttachQueue, {});
+    for (QueuedRequest &request : queue)
+        sendRequest(request.op, request.body, std::move(request.onOk));
+}
+
+void PianoConversation::rejectPreAttachQueue(const QString &reason) {
+    const auto queued = std::exchange(m_preAttachQueue, {});
+    for (const auto &request : queued)
+        emit commandFailed(request.op, QStringLiteral("NotAttached"), reason);
+}
+
 void PianoConversation::markDetached() {
+    rejectPreAttachQueue(QStringLiteral("会话已断开"));
+    m_fetchingEarlier = false;
     m_pending.clear();
     m_attaching = false;  // 在途 attach 的应答不会再到
     if (assignIfChanged(&m_attached, false)) emit attachedChanged();
@@ -511,7 +538,7 @@ void PianoConversation::queueMove(const QString &id, const QString &beforeId) {
 }
 
 void PianoConversation::loadEarlier() {
-    if (!m_canLoadEarlier) return;
+    if (!m_canLoadEarlier || m_fetchingEarlier || m_replayMode) return;
     const QVariantList window = m_view.toMap().value(QStringLiteral("entries")).toList();
     qlonglong oldest = 0;
     if (!m_earlierPages.isEmpty()) {
@@ -528,26 +555,36 @@ void PianoConversation::loadEarlier() {
                 QVariantMap{{QStringLiteral("maxEntryId"), oldest - 1},
                             {QStringLiteral("order"), QStringLiteral("descending")}});
     body.insert(QStringLiteral("limit"), 50);
-    sendRequest(QStringLiteral("entries"), body, [this](const QVariantMap &reply) {
-        const QVariantList items = reply.value(QStringLiteral("items")).toList();
-        QVariantList page;  // 降序页 → 升序前置
-        page.reserve(items.size());
-        for (qsizetype i = items.size(); i > 0; --i) page.append(items.at(i - 1));
-        QVariantList earlier = page;
-        for (const QVariant &entry : m_earlierPages) earlier.append(entry);
-        m_earlierPages = earlier;
-        m_entries->setEarlier(earlier);
-        const bool hasMore = reply.contains(QStringLiteral("next"));
-        if (assignIfChanged(&m_canLoadEarlier, hasMore)) emit canLoadEarlierChanged();
-    });
+    m_fetchingEarlier = true;
+    sendRequest(QStringLiteral("entries"), body,
+                [this, epoch = m_pageEpoch](const QVariantMap &reply) {
+                    if (epoch != m_pageEpoch) return;
+                    m_fetchingEarlier = false;
+                    const QVariantList items = reply.value(QStringLiteral("items")).toList();
+                    QVariantList page;  // 降序页 → 升序前置
+                    page.reserve(items.size());
+                    for (qsizetype i = items.size(); i > 0; --i) page.append(items.at(i - 1));
+                    QVariantList earlier = page;
+                    for (const QVariant &entry : m_earlierPages) earlier.append(entry);
+                    m_earlierPages = earlier;
+                    refreshAfterBatch(false);
+                    const bool hasMore = !items.isEmpty() && reply.contains(QStringLiteral("next"));
+                    if (assignIfChanged(&m_canLoadEarlier, hasMore)) emit canLoadEarlierChanged();
+                });
 }
 
 // ── 录制回放 ────────────────────────────────────────────────────────────
 
 bool PianoConversation::loadRecording(const QUrl &file) {
-    QFile recordingFile(file.toLocalFile());
+    // 本地文件用原生路径；测试 qrc 资源转
+    // ":/…"——QFile 不认 qrc URL 的 toLocalFile()（空串）
+    const QString path = file.isLocalFile() ? file.toLocalFile()
+                                            : (file.scheme() == QLatin1String("qrc")
+                                                   ? QStringLiteral(":") + file.path()
+                                                   : file.toString());
+    QFile recordingFile(path);
     if (!recordingFile.open(QIODevice::ReadOnly)) {
-        setLastError(QStringLiteral("录制文件打不开：%1").arg(file.toLocalFile()));
+        setLastError(QStringLiteral("录制文件打不开：%1").arg(path));
         return false;
     }
     const auto parsed = parseJsonPayload(recordingFile.readAll());
@@ -661,18 +698,42 @@ QString PianoConversation::exportMarkdown() const {
 void PianoConversation::refreshAfterBatch(bool rootReplaced) {
     const QVariantMap view = m_view.toMap();
     const QVariantList window = view.value(QStringLiteral("entries")).toList();
+    const QVariantList previousWindow = m_entries->window();
     if (rootReplaced) {
+        ++m_pageEpoch;
+        m_fetchingEarlier = false;
+        m_toolWindow.clear();
         // 整树替换（attach / 窗口重置）：历史可能被改写，丢弃翻页前置页，
         // 翻页位按新视图的 before 重置。
         m_earlierPages.clear();
-        m_entries->setEarlier({});
         if (assignIfChanged(&m_canLoadEarlier, view.contains(QStringLiteral("before"))))
             emit canLoadEarlierChanged();
+    } else if (!previousWindow.isEmpty() && !window.isEmpty()) {
+        // 实时追加使窗口前沿滑动时，把离开窗口的旧条目留作本地前置页，
+        // 不从转录里丢失；后续翻页仍从 m_earlierPages 的最老 id 向前接续。
+        QSet<QString> newIds;
+        for (const QVariant &entry : window)
+            newIds.insert(pianoIdToString(entry.toMap().value(QStringLiteral("id")).toDouble()));
+        const double firstNew = window.first().toMap().value(QStringLiteral("id")).toDouble();
+        for (const QVariant &entry : previousWindow) {
+            const double id = entry.toMap().value(QStringLiteral("id")).toDouble();
+            if (id < firstNew && !newIds.contains(pianoIdToString(id)))
+                m_earlierPages.append(entry);
+        }
     }
-    m_entries->sync(window);
+    m_entries->sync(window, m_earlierPages);
     const QVariantMap docs = view.value(QStringLiteral("docs")).toMap();
     const QVariantMap live = docs.value(QStringLiteral("pi.live")).toMap();
-    m_toolCalls->rebuild(window, live);
+    if (m_earlierPages.isEmpty()) {
+        m_toolCalls->rebuild(window, live);
+    } else {
+        if (m_toolRevision != m_entries->revision()) {
+            m_toolWindow = m_earlierPages + window;
+            m_toolRevision = m_entries->revision();
+        }
+        m_toolCalls->rebuild(m_toolWindow, live);
+    }
+    m_timeline->sync(*m_entries, live);
     m_inbox->sync(
         docs.value(QStringLiteral("pi.inbox")).toMap().value(QStringLiteral("items")).toList());
     refreshDerived();

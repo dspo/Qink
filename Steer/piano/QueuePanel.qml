@@ -144,6 +144,12 @@ Item {
     signal modeChangeRequested(string id, string mode)
     signal reorderRequested(string id, string beforeId)
     signal sendNowRequested(string id)
+    signal returnToInput()
+    function focusHead(id: string) {
+        const head = queueRows.itemAt(0)
+        if (head && root.items.length && String(root.items[0].id) === id)
+            head.forceActiveFocus(Qt.OtherFocusReason)
+    }
     signal clearRequested()
 
     implicitWidth: 400
@@ -264,9 +270,9 @@ Item {
 
             Text {
                 text: qsTr("暂存 · %1").arg(root.items.length)
-                color: Theme.faint
-                font.family: PianoTokens.sans
-                font.pixelSize: Theme.ui2xs
+                color: Theme.mutedForeground
+                font.family: PianoTokens.mono
+                font.pixelSize: Theme.uiXs
                 textFormat: Text.PlainText
                 anchors.verticalCenter: parent.verticalCenter
             }
@@ -329,9 +335,9 @@ Item {
                 id: clearLabel
                 anchors.centerIn: parent
                 text: qsTr("清空")
-                color: clearMouse.containsMouse ? Theme.foreground : Theme.faint
-                font.family: PianoTokens.sans
-                font.pixelSize: Theme.ui2xs
+                color: clearMouse.containsMouse ? Theme.foreground : Theme.mutedForeground
+                font.family: PianoTokens.mono
+                font.pixelSize: Theme.uiXs
                 textFormat: Text.PlainText
             }
             MouseArea {
@@ -361,6 +367,7 @@ Item {
             spacing: root.rowSpacing
 
             Repeater {
+                id: queueRows
                 model: root.items
 
                 Rectangle {
@@ -385,8 +392,20 @@ Item {
                     objectName: "queueRow_" + index
                     width: parent.width
                     height: root.rowHeight
-                    radius: Theme.radiusControl
-                    color: row.activeDrag ? Theme.raised
+                    radius: 0
+                    Keys.onEscapePressed: root.returnToInput()
+                    Keys.onReturnPressed: row.confirm()
+                    Keys.onEnterPressed: row.confirm()
+                    function confirm() {
+                        if (!row.rowWrite && !row.rowHasImages)
+                            root.sendNowRequested(row.rowId)
+                    }
+                    Accessible.role: Accessible.ListItem
+                    Accessible.name: row.rowWrite ? row.rowDisplayText
+                        : qsTr("暂存消息：%1").arg(row.rowText)
+                    border.width: activeFocus ? 1 : 0
+                    border.color: Theme.primary
+                    color: row.activeDrag || activeFocus ? Theme.raised
                         : (rowHover.hovered ? Theme.hover : "transparent")
                     opacity: row.activeDrag ? 0.5 : 1
 
@@ -495,7 +514,7 @@ Item {
                                 width: parent.width
                                 text: row.rowDisplayText.replace(/[\r\n]+/g, " ")
                                 color: Theme.foreground
-                                font.family: PianoTokens.sans
+                                font.family: PianoTokens.mono
                                 font.pixelSize: Theme.uiSm
                                 textFormat: Text.PlainText
                                 elide: Text.ElideRight
@@ -523,8 +542,8 @@ Item {
                             text: qsTr("图")
                             Layout.alignment: Qt.AlignVCenter
                             color: Theme.mutedForeground
-                            font.family: PianoTokens.sans
-                            font.pixelSize: Theme.ui2xs
+                            font.family: PianoTokens.mono
+                            font.pixelSize: Theme.uiXs
                             textFormat: Text.PlainText
                         }
 

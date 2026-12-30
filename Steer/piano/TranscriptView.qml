@@ -2,15 +2,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import Steer
 
-// 转录视图（durable 原生数据面）：一个 ListView 直接吃 conversation.entries，
-// 行按 kind 分派（pi.user / pi.assistant / pi.system / pi.compaction / pi.reset；
-// pi.tool-result 不自成行——数据经 PianoToolCallRef 并入 ToolCard，孤立结果不渲染）。
-// 流式尾巴挂在 ListView.footer，键在 conversation 的派生属性与 toolCalls 行角色
-// 上（streaming / compacting / busy + entryId 空的在飞行），assistant 条目提交时
-// 尾巴与条目行同帧换位——全绑定驱动，无定时器。
-//
-// 滚动权：48px 吸底 epsilon；仅真实用户输入（滚轮/拖拽/键盘）夺权，程序化贴底
-// 与测高补偿不夺权；离底超 48px 浮「回到底部」圆钮，点击归还跟随权。
+// The viewport owns geometry. No history scan, footer handoff or scroll timer.
 Item {
     id: root
 
@@ -45,24 +37,22 @@ Item {
     // conversationId, readOnly: true } 为 seed 经宿主机制开只读页签）
     signal subagentOpenRequested(string conversationId)
 
-    // ---- 左侧 user message rail 快照（条目归约：user 行 + 其后首条 assistant
-    // 文本 + busy 尾随标志；内部实现件，非装配面）----
-    // BND-1 豁免：railItems 是条目模型归约出的 JSON 快照数组（UserMessageRail.items
-    // 消费面），QML 类型化属性无法表达元素形状
-    property var railItems: []
+    property PianoPresentation presentation: PianoPresentation {}
+    readonly property PianoTimeline timeline: conversation ? conversation.timeline : null
+    Binding {
+        target: root.timeline
+        property: "foldWork"
+        value: root.presentation.foldWork
+        when: root.timeline !== null
+        restoreMode: Binding.RestoreNone
+    }
+    readonly property list<var> railItems: timeline ? timeline.navigation : []
     property int activeIndex: -1
-    readonly property bool railEnabled: railItems.length > 0
-
-    // ---- 行间呼吸空隙（pi-app v2：行间 8、轮起 16 = rowGap + turnStartPad）----
-    // spacing 0、空隙折进各 delegate 根高。
     readonly property real rowGap: 8
-    readonly property real turnStartPad: 8
-    // 内容列：最宽 944 居中，两侧 padding 16/24/32；rail 启用时左侧多让 12px。
-    readonly property real basePad: width >= 672 ? 32 : width >= 512 ? 24 : 16
-    readonly property real columnWidth: Math.min(width, 944)
-    readonly property real sideInset: Math.max(0, (width - columnWidth) / 2)
-    readonly property real contentLeft: sideInset + basePad + (railEnabled ? 12 : 0)
-    readonly property real contentRight: sideInset + basePad
+    readonly property real turnStartPad: 12
+    readonly property real sideInset: Math.max(width < 600 ? 12 : 24, (width - presentation.columnWidth) / 2)
+    readonly property real contentLeft: sideInset + (railItems.length ? 12 : 0)
+    readonly property real contentRight: sideInset
 
     // ---- 会话内查找（条目扫描 + 虚拟定位跳转）----
     // BND-1 豁免：命中表 {row, seq} 对象数组（runFind 产物）
@@ -73,49 +63,12 @@ Item {
         ? _hits[_hitCursor].row : -1
     // 命中行内染色面（warn 同色低透明度铺底，与命中环同语义）
     readonly property color hitTint: Qt.alpha(Theme.warn, 0.12)
-    // 视口顶覆盖判定残差（行高小数 vs contentY 取整，见旧版 I-401 注记）
-    readonly property real _topEdgeSlack: 0.99
-
-    // 最后一条 assistant 行（RowActions.isLast 消费；rebuildRail 随行刷新）
-    property int lastAssistantRow: -1
-
-    // 更早页翻回：点「加载更早的消息」记录旧内容高，前置页落位后补偿 contentY
-    property bool _restoreEarlier: false
-    property real _preLoadHeight: 0
-
     // 选区控制器（本视图自持：listView + coordinateRoot 都在此装配；
     // 引用/批注经 quoteRequested 上抛，QuoteComposer 契约不变）
     SelectionController {
         id: selectionCtl
         listView: list
         coordinateRoot: root
-    }
-
-    // ---- 条目扫描器（查找索引 + rail 归约 + 末条 assistant 行）----
-    // 零尺寸隐形 Repeater：QAbstractListModel 的行角色在 QML 侧只能经 delegate 读，
-    // 这里用轻量 delegate 全量承载（一个 Item + required 角色，无渲染面）
-    Item {
-        id: findScanner
-        visible: false
-        width: 0
-        height: 0
-
-        Repeater {
-            id: scanRep
-
-            model: root.conversation !== null ? root.conversation.entries : null
-
-            delegate: Item {
-                required property int index
-                required property string kind
-                required property string entryId
-                required property string text
-                required property string reasoning
-                required property string toolName
-                width: 0
-                height: 0
-            }
-        }
     }
 
     // message.content 的块数组视图（模型侧 QVariant 列表包装不是 JS Array；
@@ -128,96 +81,56 @@ Item {
             && content.length !== undefined ? content : []
     }
 
-    // ---- 条目归约：rail 快照 + 末条 assistant 行 ----
-    function rebuildRail() {
-        _recomputeLastAssistant()
-        const items = []
-        const lastUser = _lastUserRow()
-        for (let j = 0; j < scanRep.count; j++) {
-            const row = _railRow(j, lastUser)
-            if (row !== null) items.push(row)
+    PianoViewport {
+        id: viewport
+        source: root.timeline
+        onAlign: top => list.alignTo(top)
+        onCountChanged: Qt.callLater(root.prefetch)
+    }
+
+    function nearBottom(): bool { return list.contentY >= list.maximumY - 1 }
+    // 历史只做后台分块懒加载，不设用户可见分页门槛；每页落地后继续取下一页，
+    // 视口只挂载当前范围，滚动不再等待页边界。
+    function prefetch() {
+        if (streamActive && conversation && conversation.canLoadEarlier)
+            conversation.loadEarlier()
+    }
+    function scrollTop() { list.seek(0, false) }
+    function scrollToBottom() { list.seek(list.maximumY, true) }
+    function jumpToRow(i: int) {
+        if (!timeline) return
+        root.follow = false
+        timeline.reveal(i)
+        list.seek(viewport.position(i), false)
+    }
+    function updateActive() {
+        const top = viewport.rowAt(list.contentY + 0.5)
+        let lo = 0, hi = railItems.length
+        while (lo < hi) {
+            const mid = (lo + hi) >> 1
+            if (railItems[mid].rowIndex <= top) lo = mid + 1
+            else hi = mid
         }
-        railItems = items
+        activeIndex = lo - 1
     }
 
-    function _recomputeLastAssistant() {
-        let found = -1
-        for (let i = scanRep.count - 1; i >= 0; i--) {
-            // qmllint disable missing-property
-            const it = scanRep.itemAt(i)
-            if (it !== null && it.kind === "pi.assistant") { found = i; break }
-            // qmllint enable missing-property
-        }
-        lastAssistantRow = found
+    onFollowChanged: {
+        if (timeline) timeline.reading = !follow
+        list.forceLayout()
     }
-
-    function _lastUserRow() {
-        let found = -1
-        for (let j = scanRep.count - 1; j >= 0; j--) {
-            // qmllint disable missing-property
-            const it = scanRep.itemAt(j)
-            if (it !== null && it.kind === "pi.user") { found = j; break }
-            // qmllint enable missing-property
-        }
-        return found
+    onStreamActiveChanged: if (streamActive) { list.forceLayout(); root.prefetch() }
+    onTimelineChanged: {
+        follow = !timeline || !timeline.reading
+        Qt.callLater(list.forceLayout)
     }
-
-    // 一枚 rail 快照（无 user 行返回 null；running = busy 且是最后一条提问）
-    function _railRow(j, lastUser) {
-        // qmllint disable missing-property
-        const it = scanRep.itemAt(j)
-        if (it === null || it.kind !== "pi.user") return null
-        return { rowIndex: j, rowId: it.entryId, userText: it.text,
-            assistantText: _assistantTextAfter(j + 1),
-            running: root.conversation !== null && root.conversation.busy && j === lastUser }
-        // qmllint enable missing-property
-    }
-
-    function _assistantTextAfter(start) {
-        for (let j = start; j < scanRep.count; j++) {
-            // qmllint disable missing-property
-            const it = scanRep.itemAt(j)
-            if (it === null) continue
-            if (it.kind === "pi.user") break
-            if (it.kind === "pi.assistant" && it.text !== "") return it.text
-        } // qmllint enable missing-property
-        return ""
-    }
-
-    Connections {
-        target: root.conversation !== null ? root.conversation.entries : null
-
-        function onCountChanged() {
-            root.rebuildRail()
-            if (root._restoreEarlier)
-                Qt.callLater(root._restoreEarlierViewport)
-        }
-        function onDataChanged() {
-            root.rebuildRail()
-        }
-    }
-
+    onRailItemsChanged: Qt.callLater(root.updateActive)
     Connections {
         target: root.conversation
-
-        function onBusyChanged() {
-            root.rebuildRail()
-        }
+        function onCanLoadEarlierChanged() { Qt.callLater(root.prefetch) }
     }
-
-    // 迟装配：会话在视图之后就位（生产 attach 异步）/视图先于回放创建时，
-    // 归约一次当前态（条目模型行差分另有 Connections 覆盖）
-    onConversationChanged: rebuildRail()
-    Component.onCompleted: rebuildRail()
-
-    // ---- 滚动权与贴底 ----
-    function nearBottom() {
-        return list.contentY + list.height >= list.contentHeight - 48
-    }
-
-    function recheckFollow() {
-        if (nearBottom())
-            follow = true
+    Connections {
+        target: root.timeline
+        function onMemoryCleared() { root.follow = true; list.forceLayout() }
     }
 
     function _findKey(event) {
@@ -234,100 +147,6 @@ Item {
         return true
     }
 
-    function _stealScrollKey(event) {
-        const steal = event.key === Qt.Key_Up || event.key === Qt.Key_Down
-            || event.key === Qt.Key_PageUp || event.key === Qt.Key_PageDown
-            || event.key === Qt.Key_Home || event.key === Qt.Key_End
-        if (!steal) return false
-        root.follow = false
-        Qt.callLater(root.recheckFollow)
-        event.accepted = false
-        return true
-    }
-
-    // 程序化贴底：唯一合法调用点都伴随跟随权在手或归还
-    function stickBottom() {
-        // positionViewAtEnd 在流式增量（markdown 异步排版）下会失位——直接钳到
-        // 内容底（nearBottom 的 48px 吸底语义不依赖逐像素精确）
-        list.forceLayout()
-        const max = Math.max(0, list.contentHeight - list.height + list.bottomMargin)
-        if (max > 0)
-            list.contentY = max
-    }
-
-    // 验收用：回顶（夺权语义同真实用户输入）
-    function scrollTop() {
-        follow = false
-        list.positionViewAtBeginning()
-    }
-
-    function scrollToBottom() {
-        follow = true
-        stickBottom()
-    }
-
-    function jumpToRow(i) {
-        follow = false
-        const row = Math.max(0, Math.min(scanRep.count - 1, i))
-        if (row >= 0)
-            list.positionViewAtIndex(row, ListView.Beginning)
-        Qt.callLater(root._updateActive)
-    }
-
-    function _updateActive() {
-        if (railItems.length === 0) {
-            activeIndex = -1
-            return
-        }
-        const top = list.contentY + root._topEdgeSlack
-        const overlap = _overlappingRail(top)
-        activeIndex = overlap >= 0 ? overlap : _nearestRailAbove(top)
-    }
-
-    function _overlappingRail(top) {
-        for (let i = 0; i < railItems.length; i++) {
-            const item = list.itemAtIndex(railItems[i].rowIndex)
-            if (item !== null && item.height > 0
-                    && item.y <= top && item.y + item.height > top) return i
-        }
-        return -1
-    }
-
-    function _nearestRailAbove(top) {
-        let best = -1
-        for (let i = 0; i < railItems.length; i++) {
-            const item = list.itemAtIndex(railItems[i].rowIndex)
-            if (item !== null && item.y <= top) best = i
-        }
-        return best
-    }
-
-    // ---- 更早页：前置页落位后保持视口位置 ----
-    function loadEarlier() {
-        if (root.conversation === null || !root.conversation.canLoadEarlier)
-            return
-        _preLoadHeight = list.contentHeight
-        _restoreEarlier = true
-        root.conversation.loadEarlier()
-    }
-
-    function _restoreEarlierViewport() {
-        if (!_restoreEarlier)
-            return
-        _restoreEarlier = false
-        const delta = list.contentHeight - _preLoadHeight
-        if (delta > 0)
-            list.contentY += delta
-    }
-
-    // ---- 流式正文增量：streamActive 在手才推进（冻结窗口不追帧）----
-    function _syncStreamText(doc) {
-        if (root.conversation === null || !root.streamActive)
-            return
-        doc.setMarkdown(root.conversation.streamingText)
-    }
-
-    // ---- 查找 ----
     function openFind(query) {
         findOpen = true
         if (query !== undefined && query !== null && String(query) !== "") {
@@ -342,35 +161,14 @@ Item {
         _clearHits()
     }
 
-    function _collectHits(needle) {
-        const seqs = []
-        if (needle === "") return seqs
-        for (let i = 0; i < scanRep.count; i++) {
-            if (_rowMatches(scanRep.itemAt(i), needle))
-                seqs.push({ row: i, seq: seqs.length })
-        }
-        return seqs
-    }
-
     function runFind(q) {
         _clearHits()
-        const seqs = _collectHits(String(q).toLowerCase())
+        const seqs = timeline ? timeline.search(String(q)) : []
         _hits = seqs
         findBar.total = seqs.length
         findBar.current = 0
         _hitCursor = seqs.length > 0 ? 0 : -1
         if (seqs.length > 0) _gotoHit(0)
-    }
-
-    function _rowMatches(row, needle) {
-        // qmllint disable missing-property
-        if (row === null) return false
-        const fields = [row.text, row.reasoning, row.toolName]
-        for (let i = 0; i < fields.length; i++) {
-            if (String(fields[i] || "").toLowerCase().indexOf(needle) >= 0) return true
-        }
-        return false
-        // qmllint enable missing-property
     }
 
     function findNext() {
@@ -443,82 +241,136 @@ Item {
         color: Theme.background
     }
 
-    ListView {
-        id: list
-        anchors {
-            fill: parent
-            leftMargin: root.contentLeft
-            rightMargin: root.contentRight
-            topMargin: 16
-            // I-402：queue 面板浮在下缘时宿主抬 bottomInset，末行让出面板高度
-            bottomMargin: 16 + root.bottomInset
+    component TimelineRow: Item {
+        required property int sourceRow
+        required property real rowY
+        required property string stableKey
+        y: rowY
+        width: list.width
+        property bool ready: false
+        function report() {
+            if (ready) viewport.measure(sourceRow, stableKey, height)
         }
-        model: root.conversation !== null ? root.conversation.entries : null
-        spacing: 0
-        reuseItems: true
-        cacheBuffer: 1200
+        Component.onCompleted: { ready = true; report() }
+        onHeightChanged: report()
+        onSourceRowChanged: report()
+    }
+
+    Flickable {
+        id: list
+        anchors.fill: parent
+        anchors.leftMargin: root.contentLeft
+        anchors.rightMargin: root.contentRight
+        anchors.topMargin: 10
+        anchors.bottomMargin: 8 + root.bottomInset
+        contentHeight: viewport.extent
+        contentWidth: width
+        readonly property real maximumY: Math.max(0, contentHeight - height)
+        readonly property int count: viewport.count
+        readonly property int mountedCount: rows.count
+        property bool aligning: false
+        property bool upward: false
+        maximumFlickVelocity: 240000
         boundsBehavior: Flickable.StopAtBounds
+        flickableDirection: Flickable.VerticalFlick
         clip: true
         activeFocusOnTab: true
         Accessible.role: Accessible.List
         Accessible.name: qsTr("会话转录")
 
-        header: earlierComp
-        footer: tailComp
-
-        // ---- 夺权：仅真实用户输入 ----
-        WheelHandler {
-            blocking: false
-            acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
-            onWheel: (ev) => {
-                root.follow = false
-                // 离散滚动落点若仍在吸底 epsilon 内，跟随权即刻归还
-                Qt.callLater(root.recheckFollow)
-            }
+        function itemAtIndex(row: int): Item {
+            const i = viewport.localRow(row)
+            return i < 0 ? null : rows.itemAt(i)
         }
-        onMovementStarted: root.follow = false
-        onMovementEnded: root.recheckFollow()
-        Keys.onPressed: (event) => {
+        function forceLayout() {
+            if (!aligning) viewport.view(contentY, height, root.follow)
+        }
+        function alignTo(top: real) {
+            if (Math.abs(contentY - top) <= 0.01) return
+            aligning = true
+            contentY = top
+            aligning = false
+            root.updateActive()
+        }
+        function seek(top: real, pinned: bool) {
+            wheelTravel = 0
+            cancelFlick()
+            root.follow = pinned
+            alignTo(Math.max(0, Math.min(maximumY, top)))
+            forceLayout()
+            root.prefetch()
+        }
+        function scrollKey(key: int): bool {
+            if (key === Qt.Key_Home) { root.scrollTop(); return true }
+            if (key === Qt.Key_End) { root.scrollToBottom(); return true }
+            const delta = key === Qt.Key_Up ? -32 : key === Qt.Key_Down ? 32
+                : key === Qt.Key_PageUp ? -height * 0.9 : key === Qt.Key_PageDown ? height * 0.9 : 0
+            if (delta === 0) return false
+            seek(contentY + delta, delta > 0 && contentY + delta >= maximumY)
+            return true
+        }
+        Keys.onPressed: event => {
             if (root._findKey(event) || root._escapeKey(event)) return
             if (event.key === Qt.Key_Escape && selectionCtl.current !== null) {
                 selectionCtl.clearSelection()
                 event.accepted = true
-                return
+            } else event.accepted = list.scrollKey(event.key)
+        }
+        // Preserve every notch, including high-resolution deltas. A free-spinning
+        // wheel can deliver many packets per frame; mount only the final range.
+        property real wheelTravel: 0
+        FrameAnimation {
+            running: list.wheelTravel !== 0
+            onTriggered: {
+                const target = list.contentY + list.wheelTravel
+                list.seek(target, list.wheelTravel > 0 && target >= list.maximumY - 1)
             }
-            root._stealScrollKey(event)
         }
-
-        // 内容生长 → 跟随权在手才贴底（测高补偿不夺权）
-        onContentHeightChanged: {
-            if (root.follow)
-                Qt.callLater(root.stickBottom)
-            Qt.callLater(root._updateActive)
+        WheelHandler {
+            target: null
+            acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+            onWheel: ev => {
+                const dy = ev.pixelDelta.y || ev.angleDelta.y * 0.6
+                if (dy === 0) { ev.accepted = false; return }
+                list.upward = dy > 0
+                if (list.upward && list.maximumY > 0) root.follow = false
+                else if (!list.upward && root.nearBottom()) root.follow = true
+                list.wheelTravel -= dy
+                ev.accepted = true
+            }
         }
-
-        // 滚动位移：已提交选区与菜单作废（chips 固化语义不受影响）
+        onDraggingChanged: if (dragging) root.follow = false
+        onMovementStarted: if (maximumY > 0 && (dragging || flicking)) root.follow = false
+        onMovementEnded: if (root.nearBottom() && wheelTravel === 0) root.follow = true
+        onHeightChanged: forceLayout()
         onContentYChanged: {
-            if (!selectionCtl.dragging && selectionCtl.current !== null)
-                selectionCtl.clearSelection()
-            root._updateActive()
+            if (aligning) return
+            if (!root.follow && !upward && moving && root.nearBottom()) root.follow = true
+            forceLayout()
+            root.updateActive()
+            if (!selectionCtl.dragging && selectionCtl.current !== null) selectionCtl.clearSelection()
+        }
+        Component.onCompleted: {
+            forceLayout()
+            root.prefetch()
         }
 
-        delegate: DelegateChooser {
-            role: "kind"
-
-            // ---- pi.user：UserBubble（streamdown 正文 + image 块缩略行 + 就地看图器）----
+        Repeater {
+            id: rows
+            model: viewport
+            delegate: DelegateChooser {
+                role: "kind"
             DelegateChoice {
                 roleValue: "pi.user"
 
-                Item {
+                TimelineRow {
                     id: userGate
-
-                    required property int index
                     required property string entryId
                     required property string text
                     // BND-1: message 是 pi-ai 线上 JSON（content 块数组为动态契约）
                     required property var message
 
-                    readonly property bool hitActive: root.hitCursorRow === userGate.index
+                    readonly property bool hitActive: root.hitCursorRow === userGate.sourceRow
                     // 查看器开合位在 ImageViewerState（C++，按 entryId）；行回收重挂按 state 恢复，
                     // 依赖 revision（NOTIFY）：indexFor 是方法调用，无 NOTIFY 不会在开合后重算
                     readonly property int viewerIndex: ImageViewerState.revision >= 0
@@ -526,12 +378,10 @@ Item {
                     readonly property bool viewerOpen: viewerIndex >= 0
                     // 只在用户主动点缩略图时 +1：行重挂不抢焦点
                     property int viewerFocusRequest: 0
-                    width: ListView.view ? ListView.view.width : 0
                     height: root.turnStartPad + userBubble.height
                         + (viewerLoader.active ? viewerLoader.height + Theme.space2 : 0)
                         + root.rowGap
 
-                    ListView.onReused: userGate.viewerFocusRequest = 0
 
                     // image 块 → 缩略图引用（data URL 在 UserBubble 合成）
                     function _imageBlockOf(block) {
@@ -613,254 +463,82 @@ Item {
             DelegateChoice {
                 roleValue: "pi.assistant"
 
-                Item {
+                TimelineRow {
                     id: assistantGate
-
-                    required property int index
                     required property string entryId
                     required property string text
                     required property string stopReason
-                    // BND-1: message 是 pi-ai 线上 JSON（content 块数组为动态契约）
-                    required property var message
-
-                    readonly property bool hitActive: root.hitCursorRow === assistantGate.index
+                    required property list<var> blocks
+                    required property string errorMessage
+                    required property bool live
+                    required property bool turnEnd
+                    required property bool lastAnswer
+                    required property bool workHeader
+                    required property int workSeconds
+                    required property bool folded
+                    required property int foldMode
+                    required property string turnKey
                     readonly property bool errorStop: stopReason === "error"
                     readonly property bool abortedStop: stopReason === "aborted"
-                    // required 角色注入前 message 未定义，绑定守卫空串
-                    readonly property string errorMessage: message !== undefined
-                        && message !== null ? String(message.errorMessage || "") : ""
-                    property bool rowHovered: false
-                    readonly property real noteY: root.turnStartPad + blocksCol.height + 4
-                    readonly property real actionsY: noteText.visible
-                        ? noteY + noteText.height + 4 : noteY
-                    width: ListView.view ? ListView.view.width : 0
-                    height: actionsY + actionsLoader.height + root.rowGap
-
-                    // 行 hover 态（RowActions 显隐注入面；NoButton 不截点击）
-                    MouseArea {
-                        anchors.fill: parent
-                        acceptedButtons: Qt.NoButton
-                        hoverEnabled: true
-                        onEntered: assistantGate.rowHovered = true
-                        onExited: assistantGate.rowHovered = false
-                    }
-
-                    // 复用池复位：hover 态 / 思考折叠态 / 输出泳道展开态（评审 D-703 语义）。
-                    // Loader.item 未实例化时是 undefined 而非 null，两者都要挡
-                    ListView.onReused: {
-                        assistantGate.rowHovered = false
-                        for (let i = 0; i < blocksCol.children.length; i++) {
-                            // qmllint disable missing-property
-                            const item = blocksCol.children[i].item
-                            if (item !== null && item !== undefined && item.resetForReuse !== undefined)
-                                item.resetForReuse()
-                            // qmllint enable missing-property
-                        }
-                    }
+                    readonly property real noteY: body.height
+                    readonly property real actionsY: noteText.visible ? noteY + noteText.height + 4 : noteY
+                    height: actionsY + (actionsLoader.active ? actionsLoader.height : 0)
 
                     Rectangle {
-                        anchors.fill: parent
-                        anchors.topMargin: root.turnStartPad
-                        anchors.bottomMargin: root.rowGap
                         z: -1
-                        visible: assistantGate.hitActive
+                        anchors.fill: parent
                         color: root.hitTint
+                        visible: root.hitCursorRow === assistantGate.sourceRow
                     }
-
                     Column {
-                        id: blocksCol
-                        x: 0
-                        y: root.turnStartPad
+                        id: body
                         width: parent.width
-                        spacing: 4
-
-                        Repeater {
-                            model: assistantGate._contentBlocks()
-
-                            // 块宿主：块面件（含 face 组件）声明在 Loader 体内，
-                            // 行/块身份经宿主属性注入（内嵌组件闭包只看得到
-                            // 直接外围对象与文件根 id）
-                            delegate: Loader {
-                                id: blockHost
-
-                                required property var modelData
-
-                                readonly property string blockType: modelData !== undefined
-                                    && modelData !== null ? String(modelData.type || "") : ""
-                                readonly property string blockText: modelData !== undefined
-                                    && modelData !== null ? String(modelData.text || "") : ""
-                                readonly property string blockThinking: modelData !== undefined
-                                    && modelData !== null ? String(modelData.thinking || "") : ""
-                                readonly property string callId: modelData !== undefined
-                                    && modelData !== null ? String(modelData.id || "") : ""
-                                readonly property string rowId: assistantGate.entryId
-                                width: blocksCol.width
-                                sourceComponent: blockType === "thinking" ? thoughtComp
-                                    : blockType === "toolCall" ? toolComp
-                                    : (blockText === "" ? emptyComp : textComp)
-
-                                Component {
-                                    id: emptyComp
-
-                                    Item {
-                                        width: blockHost.width
-                                        height: 0
-                                    }
-                                }
-
-                                // 思考块：sparkles 头行可折叠；长思考默认收起，
-                                // 正文沿竖线缩进（头行 Item 承载 hover/click 面）
-                                Component {
-                                    id: thoughtComp
-
-                                    Column {
-                                        id: thoughtBlock
-
-                                        readonly property bool longThoughts:
-                                            blockHost.blockThinking.length > 120
-                                        property bool open: !longThoughts
-                                        width: blockHost.width
-                                        spacing: 4
-
-                                        function resetForReuse() {
-                                            thoughtBlock.open = !thoughtBlock.longThoughts
-                                        }
-
-                                        Item {
-                                            id: thoughtHead
-                                            x: 4
-                                            width: parent.width - 4
-                                            height: 20
-                                            opacity: thoughtMouse.pressed ? 0.7 : 1
-
-                                            Item {
-                                                width: 16
-                                                height: 20
-
-                                                Glyph {
-                                                    anchors.centerIn: parent
-                                                    name: "sparkles"
-                                                    size: 14
-                                                    tint: thoughtMouse.containsMouse
-                                                        ? Theme.foreground : Theme.mutedForeground
-                                                }
-                                            }
-
-                                            Text {
-                                                x: 20
-                                                width: parent.width - 20
-                                                anchors.verticalCenter: parent.verticalCenter
-                                                text: thoughtBlock.open
-                                                    ? qsTr("思考过程") : qsTr("思考")
-                                                color: thoughtMouse.containsMouse
-                                                    ? Theme.foreground : Theme.mutedForeground
-                                                font.family: PianoTokens.sans
-                                                font.pixelSize: Theme.uiBase
-                                                font.weight: Theme.weightRegular
-                                                elide: Text.ElideRight
-                                                textFormat: Text.PlainText
-                                            }
-
-                                            MouseArea {
-                                                id: thoughtMouse
-                                                anchors.fill: parent
-                                                hoverEnabled: true
-                                                cursorShape: Qt.PointingHandCursor
-                                                onClicked: thoughtBlock.open = !thoughtBlock.open
-                                            }
-                                        }
-
-                                        Rectangle {
-                                            visible: thoughtBlock.open
-                                            x: PianoTokens.thoughtRuleX
-                                            width: 1
-                                            height: visible ? thoughtBody.height : 0
-                                            color: Theme.line
-                                        }
-
-                                        Text {
-                                            id: thoughtBody
-                                            visible: thoughtBlock.open
-                                            x: PianoTokens.thoughtIndent
-                                            width: parent.width - PianoTokens.thoughtIndent
-                                            text: blockHost.blockThinking
-                                            color: Theme.mutedForeground
-                                            font.family: PianoTokens.sans
-                                            font.pixelSize: Theme.uiBase
-                                            lineHeightMode: Text.FixedHeight
-                                            lineHeight: Theme.uiBase * 1.6
-                                            wrapMode: Text.Wrap
-                                            textFormat: Text.PlainText
-                                        }
-
-                                        Accessible.role: Accessible.Button
-                                        Accessible.name: qsTr("思考：%1").arg(blockHost.blockThinking)
-                                        Accessible.expanded: thoughtBlock.open
-                                        Accessible.onPressAction:
-                                            thoughtBlock.open = !thoughtBlock.open
-                                    }
-                                }
-
-                                // text 块：StreamDocument + StreamHostMarkdown（选区/引用可挂）
-                                Component {
-                                    id: textComp
-
-                                    Item {
-                                        id: textBlock
-
-                                        width: blockHost.width
-                                        implicitHeight: mdHost.implicitHeight
-
-                                        StreamDocument {
-                                            id: textDoc
-                                            breaks: true
-                                        }
-
-                                        StreamHostMarkdown {
-                                            id: mdHost
-                                            width: parent.width
-                                            rowId: blockHost.rowId
-                                            document: textDoc
-                                            selectionController: selectionCtl
-                                        }
-
-                                        Component.onCompleted:
-                                            textDoc.setMarkdown(blockHost.blockText)
-                                    }
-                                }
-
-                                // toolCall 块：ToolCard 经 PianoToolCallRef 按 callId 绑模型行
-                                Component {
-                                    id: toolComp
-
-                                    ToolCard {
-                                        width: blockHost.width
-                                        callId: blockHost.callId
-                                        toolModel: root.conversation !== null
-                                            ? root.conversation.toolCalls : null
-                                        onSubagentOpenRequested: (cid) =>
-                                            root.subagentOpenRequested(cid)
-                                    }
-                                }
+                        Text {
+                            objectName: "workHeader"
+                            visible: assistantGate.workHeader
+                            text: (assistantGate.folded ? "+ " : "− ") + (assistantGate.workSeconds >= 0
+                                ? qsTr("已工作 %1 秒").arg(assistantGate.workSeconds) : qsTr("已工作"))
+                            font.family: PianoTokens.mono
+                            font.pixelSize: Theme.uiBase
+                            color: workHover.hovered ? Theme.foreground : Theme.mutedForeground
+                            height: 28
+                            width: parent.width
+                            verticalAlignment: Text.AlignVCenter
+                            activeFocusOnTab: true
+                            function toggle() {
+                                root.follow = false
+                                root.timeline.toggle(assistantGate.sourceRow)
                             }
+                            Keys.onReturnPressed: toggle()
+                            Keys.onSpacePressed: toggle()
+                            HoverHandler { id: workHover; cursorShape: Qt.PointingHandCursor }
+                            TapHandler { onTapped: parent.toggle() }
+                            Accessible.role: Accessible.Button
+                            Accessible.name: text
+                            Accessible.expanded: !assistantGate.folded
+                            Accessible.onPressAction: toggle()
+                        }
+                        PianoMessageBlocks {
+                            width: parent.width
+                            viewportTop: list.contentY - assistantGate.y - y
+                            viewportHeight: Math.max(1, list.height)
+                            onCompensate: delta => {
+                                if (!root.follow) viewport.view(list.contentY + delta, list.height, false)
+                            }
+                            blocks: assistantGate.blocks
+                            messageKey: assistantGate.stableKey
+                            turn: assistantGate.turnKey
+                            live: assistantGate.live
+                            foldMode: assistantGate.foldMode
+                            presenting: root.streamActive
+                            conversation: root.conversation
+                            presentation: root.presentation
+                            controller: selectionCtl
+                            onOpenAgent: cid => root.subagentOpenRequested(cid)
+                            onInspect: root.follow = false
                         }
                     }
 
-                    // content 块数组（pi-ai 线上 JSON；字符串 content 视为单 text 块；
-                    // required 角色注入前 message 未定义，守卫空返回。模型侧
-                    // QVariant 列表包装不是 JS Array——slice 拷成真数组交 Repeater）
-                    function _contentBlocks() {
-                        const msg = assistantGate.message
-                        if (msg === undefined || msg === null)
-                            return []
-                        const content = msg.content
-                        if (typeof content === "string")
-                            return content === "" ? [] : [{ type: "text", text: content }]
-                        return content !== null && content.length !== undefined
-                            ? Array.prototype.slice.call(content) : []
-                    }
-
-                    // 尾注：error（errorMessage）/ aborted
                     Text {
                         id: noteText
                         objectName: "assistantStopNote"
@@ -890,7 +568,7 @@ Item {
                         x: 0
                         y: assistantGate.actionsY
                         width: parent.width
-                        active: !root.readOnly
+                        active: !root.readOnly && assistantGate.turnEnd
                         sourceComponent: assistantActionsComp
                     }
 
@@ -901,8 +579,8 @@ Item {
                             conversation: root.conversation
                             entryId: assistantGate.entryId
                             text: assistantGate.text
-                            isLast: assistantGate.index === root.lastAssistantRow
-                            hovered: assistantGate.rowHovered
+                            isLast: assistantGate.lastAnswer
+                            hovered: true
                             onForkRequested: (entryId) => root.forkRequested(entryId)
                             onRenameRequested: root.renameRequested()
                             onRetryRequested: (entryId) => root.retryRequested(entryId)
@@ -914,38 +592,25 @@ Item {
 
             // ---- pi.tool-result：不自成行（数据并入 ToolCard；孤立结果不渲染）----
             DelegateChoice {
-                roleValue: "pi.tool-result"
-
-                Item {
-                    width: ListView.view ? ListView.view.width : 0
-                    height: 0
-                }
-            }
-
-            // ---- pi.system：紧凑一行（上下文已更新 · N 个 section）----
-            DelegateChoice {
                 roleValue: "pi.system"
 
-                Item {
+                TimelineRow {
                     id: systemGate
-
-                    required property int index
                     // BND-1: message.sections 是 pi.system 线上 JSON（动态契约）
                     required property var message
 
                     readonly property int sectionCount: message !== undefined
                         && message !== null && message.sections !== undefined
                         ? Object.keys(message.sections).length : 0
-                    width: ListView.view ? ListView.view.width : 0
                     height: root.rowGap + 16
 
                     Text {
                         x: 2
                         y: root.rowGap
                         text: qsTr("上下文已更新 · %1 个 section").arg(systemGate.sectionCount)
-                        color: Theme.faint
-                        font.family: PianoTokens.sans
-                        font.pixelSize: Theme.ui2xs
+                        color: Theme.mutedForeground
+                        font.family: PianoTokens.mono
+                        font.pixelSize: Theme.uiXs
                         textFormat: Text.PlainText
                         elide: Text.ElideRight
                         width: parent.width - 2
@@ -958,18 +623,14 @@ Item {
             DelegateChoice {
                 roleValue: "pi.compaction"
 
-                Item {
+                TimelineRow {
                     id: compactionGate
-
-                    required property int index
                     required property string text
                     property bool open: false
-                    readonly property bool hitActive: root.hitCursorRow === compactionGate.index
-                    width: ListView.view ? ListView.view.width : 0
+                    readonly property bool hitActive: root.hitCursorRow === compactionGate.sourceRow
                     height: root.rowGap + headRow.height
                         + (open ? summaryText.height + 8 : 0)
 
-                    ListView.onReused: compactionGate.open = false
 
                     Rectangle {
                         anchors.fill: parent
@@ -996,8 +657,8 @@ Item {
                             x: 16
                             text: qsTr("上下文已压缩")
                             color: Theme.mutedForeground
-                            font.family: PianoTokens.sans
-                            font.pixelSize: Theme.uiSm
+                            font.family: PianoTokens.mono
+                            font.pixelSize: Theme.uiXs
                             textFormat: Text.PlainText
                             anchors.verticalCenter: parent.verticalCenter
                         }
@@ -1036,12 +697,9 @@ Item {
             DelegateChoice {
                 roleValue: "pi.reset"
 
-                Item {
+                TimelineRow {
                     id: resetGate
-
-                    required property int index
                     required property string text
-                    width: ListView.view ? ListView.view.width : 0
                     height: root.rowGap + dividerRow.height
                         + (text !== "" ? handoffText.height + 6 : 0)
 
@@ -1062,9 +720,9 @@ Item {
                         Text {
                             id: resetLabel
                             text: qsTr("新上下文")
-                            color: Theme.faint
-                            font.family: PianoTokens.sans
-                            font.pixelSize: Theme.ui2xs
+                            color: Theme.mutedForeground
+                            font.family: PianoTokens.mono
+                            font.pixelSize: Theme.uiXs
                             textFormat: Text.PlainText
                             anchors.verticalCenter: parent.verticalCenter
                         }
@@ -1086,234 +744,7 @@ Item {
                 }
             }
 
-            // 兜底：未知条目种类不渲染（防御性零高）
-            DelegateChoice {
-                Item {
-                    width: ListView.view ? ListView.view.width : 0
-                    height: 0
-                }
-            }
-        }
-    }
-
-    // ---- 头部：加载更早的消息（canLoadEarlier 时在场）----
-    Component {
-        id: earlierComp
-
-        Item {
-            id: earlier
-
-            width: list.width
-            height: visible ? 36 + root.rowGap : 0
-            visible: root.conversation !== null && root.conversation.canLoadEarlier
-
-            Rectangle {
-                id: earlierBtn
-                objectName: "loadEarlierButton"
-
-                x: (parent.width - width) / 2
-                y: 0
-                width: earlierLabel.implicitWidth + 32
-                height: 30
-                radius: Theme.radiusControl
-                color: earlierMouse.containsMouse ? Theme.hover : Theme.card
-                border.width: 1
-                border.color: Theme.line
-
-                Text {
-                    id: earlierLabel
-                    anchors.centerIn: parent
-                    text: qsTr("加载更早的消息")
-                    color: earlierMouse.containsMouse ? Theme.foreground : Theme.mutedForeground
-                    font.family: PianoTokens.sans
-                    font.pixelSize: Theme.uiSm
-                    textFormat: Text.PlainText
-                }
-
-                MouseArea {
-                    id: earlierMouse
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: root.loadEarlier()
-                }
-
-                Accessible.role: Accessible.Button
-                Accessible.name: qsTr("加载更早的消息")
-                Accessible.onPressAction: root.loadEarlier()
-            }
-        }
-    }
-
-    // ---- 尾部：流式尾巴（生成状态 + 流式思考/正文 + 在飞工具卡）----
-    Component {
-        id: tailComp
-
-        Item {
-            id: tail
-
-            width: list.width
-            height: visible ? tailCol.height + 12 : 0
-            visible: root.conversation !== null
-                && (root.conversation.streaming || root.conversation.compacting
-                    || root.conversation.busy)
-
-            objectName: "streamTail"
-
-            Column {
-                id: tailCol
-                x: 0
-                y: 0
-                width: parent.width
-                spacing: 8
-
-                // 状态行：生成中 / 第 N 次尝试 / 正在压缩上下文…
-                Text {
-                    text: root.conversation !== null && root.conversation.compacting
-                        ? qsTr("正在压缩上下文…")
-                        : (root.conversation !== null && root.conversation.generationAttempt > 1
-                            ? qsTr("生成中 · 第 %1 次尝试").arg(root.conversation.generationAttempt)
-                            : qsTr("生成中"))
-                    color: Theme.mutedForeground
-                    font.family: PianoTokens.sans
-                    font.pixelSize: Theme.uiXs
-                    textFormat: Text.PlainText
-                }
-
-                // 流式思考（可折叠；默认收起）
-                Column {
-                    id: tailThoughts
-                    visible: root.conversation !== null && root.conversation.streaming
-                        && root.conversation.streamingReasoning !== ""
-                    width: parent.width
-                    spacing: 4
-                    property bool open: false
-
-                    Item {
-                        id: tailThoughtHead
-                        x: 4
-                        width: parent.width - 4
-                        height: 20
-
-                        Item {
-                            width: 16
-                            height: 20
-
-                            Glyph {
-                                anchors.centerIn: parent
-                                name: "sparkles"
-                                size: 14
-                                tint: tailThoughtMouse.containsMouse
-                                    ? Theme.foreground : Theme.mutedForeground
-                            }
-                        }
-
-                        Text {
-                            x: 20
-                            width: parent.width - 20
-                            text: root.conversation !== null && root.conversation.streaming
-                                ? qsTr("思考中…") : qsTr("思考过程")
-                            color: tailThoughtMouse.containsMouse
-                                ? Theme.foreground : Theme.mutedForeground
-                            font.family: PianoTokens.sans
-                            font.pixelSize: Theme.uiBase
-                            anchors.verticalCenter: parent.verticalCenter
-                            textFormat: Text.PlainText
-                        }
-
-                        MouseArea {
-                            id: tailThoughtMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: tailThoughts.open = !tailThoughts.open
-                        }
-                    }
-
-                    Text {
-                        visible: tailThoughts.open
-                        x: PianoTokens.thoughtIndent
-                        width: parent.width - PianoTokens.thoughtIndent
-                        text: root.conversation !== null
-                            ? root.conversation.streamingReasoning : ""
-                        color: Theme.mutedForeground
-                        font.family: PianoTokens.sans
-                        font.pixelSize: Theme.uiBase
-                        lineHeightMode: Text.FixedHeight
-                        lineHeight: Theme.uiBase * 1.6
-                        wrapMode: Text.Wrap
-                        textFormat: Text.PlainText
-                    }
-
-                    Accessible.role: Accessible.Button
-                    Accessible.name: qsTr("思考中")
-                    Accessible.expanded: tailThoughts.open
-                    Accessible.onPressAction: tailThoughts.open = !tailThoughts.open
-                }
-
-                // 流式正文（StreamHostMarkdown streaming 模式；streamActive 冻结增量）
-                Item {
-                    visible: root.conversation !== null && root.conversation.streaming
-                        && root.conversation.streamingText !== ""
-                    width: parent.width
-                    height: visible ? tailMd.implicitHeight : 0
-
-                    StreamDocument {
-                        id: tailDoc
-                        breaks: true
-                    }
-
-                    StreamHostMarkdown {
-                        id: tailMd
-                        width: parent.width
-                        document: tailDoc
-                        streaming: true
-                    }
-
-                    Component.onCompleted: root._syncStreamText(tailDoc)
-
-                    Connections {
-                        target: root.conversation
-                        function onStreamingTextChanged() {
-                            root._syncStreamText(tailDoc)
-                        }
-                    }
-                    Connections {
-                        target: root
-                        function onStreamActiveChanged() {
-                            root._syncStreamText(tailDoc)
-                        }
-                    }
-                }
-
-                // 本轮在飞工具卡（entryId 空的行 = 流式半成品；提交即同帧换位）
-                Repeater {
-                    model: root.conversation !== null ? root.conversation.toolCalls : null
-
-                    delegate: Loader {
-                        id: liveHost
-
-                        required property string callId
-                        required property string entryId
-                        readonly property bool live: entryId === ""
-                        width: tailCol.width
-                        active: live
-                        sourceComponent: liveToolComp
-
-                        Component {
-                            id: liveToolComp
-
-                            ToolCard {
-                                width: liveHost.width
-                                callId: liveHost.callId
-                                toolModel: root.conversation !== null
-                                    ? root.conversation.toolCalls : null
-                                onSubagentOpenRequested: (cid) =>
-                                    root.subagentOpenRequested(cid)
-                            }
-                        }
-                    }
-                }
+            DelegateChoice { TimelineRow { height: 0 } }
             }
         }
     }
@@ -1324,43 +755,30 @@ Item {
         ImageViewer {}
     }
 
-    // 回到底部圆钮：pi-app 底缘居中，离底 > 48px 且跟随权不在手才浮现
-    Rectangle {
+    Text {
         id: backToBottom
         objectName: "backToBottom"
-
-        anchors {
-            horizontalCenter: parent.horizontalCenter
-            bottom: parent.bottom
-            bottomMargin: 12
-        }
-        width: 28
-        height: 28
-        radius: 14
-        visible: !root.follow && (list.contentHeight - list.contentY - list.height > 48)
-        color: bottomMouse.containsMouse ? Theme.hover : Theme.popover
-        opacity: bottomMouse.pressed ? 0.7 : 1
-        border.width: 1
-        border.color: Theme.line
-
-        Glyph {
-            anchors.centerIn: parent
-            name: "arrow-down"
-            size: 14
-            tint: Theme.mutedForeground
-        }
+        anchors.right: list.right
+        anchors.bottom: list.bottom
+        text: qsTr("回到最新 ↓")
+        font.family: PianoTokens.mono
+        font.pixelSize: Theme.uiSm
+        color: bottomMouse.containsMouse ? Theme.primary : Theme.mutedForeground
+        visible: !root.follow && !root.nearBottom()
+        padding: 5
+        activeFocusOnTab: true
+        Keys.onReturnPressed: root.scrollToBottom()
+        Rectangle { z: -1; anchors.fill: parent; color: Theme.background }
         MouseArea {
             id: bottomMouse
             anchors.fill: parent
             hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
-            onClicked: {
-                root.follow = true
-                root.stickBottom()
-            }
+            onClicked: root.scrollToBottom()
         }
         Accessible.role: Accessible.Button
         Accessible.name: qsTr("回到底部")
+        Accessible.onPressAction: root.scrollToBottom()
     }
 
     // 左侧 user message rail：一人一枚刻度，悬停两段摘要，点击跳转，scroll-spy 高亮。
@@ -1428,7 +846,10 @@ Item {
             if (selectionCtl.current !== null)
                 root.quoteRequested(selectionCtl.current)
         }
-        onCopyRequested: selectionCtl.copyCurrent()
+        onCopyRequested: {
+            selectionCtl.copyCurrent()
+            selectionMenu.flashCopied()
+        }
     }
 
     // 选区拷贝快捷键（Piano 二期 #7）：存在已提交选区时响应 ⌘C/X 平台键；
@@ -1467,6 +888,7 @@ Item {
         target: selectionCtl
 
         function onSelectionUpdated() {
+            if (selectionCtl.selectedItems.length > 0) root.follow = false
             selectionMenu.visible = false
         }
         function onSelectionCommitted(info) {

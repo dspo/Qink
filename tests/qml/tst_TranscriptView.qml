@@ -1,13 +1,13 @@
 // TranscriptView（durable 原生数据面）行为回归：录制回放（PianoReplay.load →
-// replayAll/replayStep）驱动 conversation.entries/toolCalls + 流式尾巴——
+// replayAll/replayStep）驱动 conversation.timeline/toolCalls——
 //   1. chat.json 到底：行数按 kind、user 气泡文本、assistant markdown、system 紧凑行、
-//      busy/streaming 落 false、流式尾巴隐藏；
-//   2. chat.json 中途回放：streaming true 且尾巴显示非空正文，到底后同帧换位成行；
+//      busy/streaming 落 false；
+//   2. chat.json 中途回放：流式正文原位提交，文档实例保持；
 //   3. tools.json：ToolCard 数 == toolCalls.count，Ref 状态/结果文本接线，流式在飞
-//      卡与提交行的同帧换位；
+//      卡原位提交；
 //   4. failure.json：stopReason error 的行内错误尾注（errorMessage）；
 //   5. images.json：user 气泡缩略图（image 块 data URL）；
-//   6. canLoadEarlier 头部按钮（handleFrame 手工 view 事件带 before）；
+//   6. 历史游标不显示手动翻页按钮；
 //   7. follow/贴底与「回到底部」夺权归还；
 //   8. 查找（runFind 命中/导航 + openFind 防抖检索 + Ctrl+F 呼出）；
 //   9. rail 快照归约（user 行 + 其后首条 assistant 文本）。
@@ -34,6 +34,18 @@ Item {
         TranscriptView {
             width: 760
             height: 620
+        }
+    }
+
+    Component {
+        id: thoughtProbeComp
+
+        PianoThought {
+            width: 400
+            rowId: "probe"
+            text: "第一行 **原样**\n第二行"
+            controller: null
+            presenting: true
         }
     }
 
@@ -179,10 +191,9 @@ Item {
                 "assistant 行挂 RowActions")
         }
 
-        function test_footer_hidden_after_settle() {
-            const footer = view.listView.footerItem
-            verify(footer !== null)
-            compare(footer.visible, false, "收尾后流式尾巴隐藏")
+        function test_single_answer_after_settle() {
+            compare(view.listView.count, conv.entries.count)
+            verify(!view.listView.itemAtIndex(2).live)
         }
 
         function test_find_hits_and_navigation() {
@@ -246,7 +257,7 @@ Item {
             conv = null
         }
 
-        function test_mid_replay_shows_streaming_footer() {
+        function test_mid_replay_promotes_same_document() {
             conv = root.loadMock("chat")
             view = root.makeView(conv)
             view.listView.forceLayout()
@@ -262,15 +273,116 @@ Item {
                 guard++
             }
             verify(conv.streamingText !== "", "流式正文非空")
-            const footer = view.listView.footerItem
-            tryVerify(function() { return footer.visible }, 2000)
-            verify(footer.height > 0, "尾巴占位")
-            // 到底：尾巴隐藏、条目行同帧就位
+            const row = view.listView.itemAtIndex(2)
+            verify(row !== null && row.live)
+            const md = findChild(row, "answerMarkdown")
+            verify(md !== null)
+            tryVerify(function() { return md.document.source().length > 0 }, 2000)
+            const doc = md.document
             conv.replayAll()
             compare(conv.streaming, false)
-            compare(footer.visible, false)
+            compare(view.listView.itemAtIndex(2), row)
+            compare(findChild(row, "answerMarkdown").document, doc)
+            tryCompare(md, "pending", false)
+            tryVerify(function() { return doc.source() === row.text })
             compare(conv.entries.count, 3)
             tryVerify(function() { return view.listView.count === 3 })
+        }
+
+        function test_completed_work_and_detail_memory() {
+            conv = root.loadMock("chat")
+            conv.replayAll()
+            view = root.makeView(conv)
+            const gate = view.listView.itemAtIndex(2)
+            verify(gate !== null && gate.folded, "正常完成默认收起中间工作")
+            tryVerify(() => gate.folded)
+            const header = findChild(gate, "workHeader")
+            verify(header.visible)
+            verify(header.text.indexOf("已工作") >= 0)
+            const answer = findChild(gate, "answerMarkdown")
+            verify(answer !== null && answer.visible, "结论保持可见")
+            compare(findChild(gate, "thoughtRow"), null, "折叠时不创建思考正文")
+            header.toggle()
+            tryCompare(gate, "folded", false)
+            tryVerify(() => findChild(gate, "thoughtRow") !== null)
+            findChild(gate, "thoughtRow").expanded = true
+            conv.timeline.toggle(2)
+            tryCompare(gate, "folded", true)
+            conv.timeline.toggle(2)
+            tryCompare(gate, "folded", false)
+            const thought = findChild(gate, "thoughtRow")
+            verify(thought !== null && thought.expanded, "手工展开详情在收起/展开后保留")
+            view.jumpToRow(2)
+            compare(findChild(gate, "thoughtRow").expanded, true)
+        }
+
+        function test_live_selection_survives_delta_and_commit() {
+            conv = root.loadMock("chat")
+            view = root.makeView(conv)
+            let guard = 0
+            while (conv.streamingText.length < 12 && guard < 40) { conv.replayStep(); guard++ }
+            wait(100)
+            const row = view.listView.itemAtIndex(2)
+            verify(row !== null && row.live)
+            let edit = null
+            tryVerify(() => {
+                const md = findChild(row, "answerMarkdown")
+                edit = md !== null ? findChild(md, "mdEdit") : null
+                return edit !== null && edit.length >= 4
+            }, 3000)
+            edit.select(0, 2)
+            const selected = edit.selectedText
+            compare(selected.length, 2)
+            conv.replayAll()
+            wait(150)
+            compare(view.listView.itemAtIndex(2), row)
+            verify(conv.streaming === false)
+            const answerMd = findChild(row, "answerMarkdown")
+            verify(answerMd !== null && findChild(answerMd, "mdEdit") === edit,
+                   "提交后保留同一可编辑块")
+            compare(edit.selectedText, selected, "流式增量与提交不丢选区")
+            verify(edit.selectionStart === 0 && edit.selectionEnd === 2)
+        }
+
+        function test_thought_plain_text_and_auto_collapse() {
+            const probe = thoughtProbeComp.createObject(root, { live: true })
+            verify(probe !== null)
+            verify(!probe.expanded, "播放时仍保持单行")
+            compare(probe.height, 24)
+            tryVerify(function() { return probe.revealCount === probe.text.length }, 2000)
+            verify(probe.previewLine.indexOf("正在思考") < 0 && probe.previewLine !== "")
+            compare(probe.previewLine, "第二行", "播放单行直接显示当前思考文本")
+            probe.toggle()
+            verify(probe.expanded)
+            tryVerify(function() { return findChild(probe, "mdEdit") !== null })
+            const edit = findChild(probe, "mdEdit")
+            verify(String(edit.text).indexOf("第一行 **原样**\n第二行") >= 0,
+                   "展开思考只按纯文本保留换行，不渲染 Markdown")
+            probe.live = false
+            verify(!probe.expanded, "输出完毕后自动折叠")
+            compare(probe.height, 24)
+            compare(probe.previewLine, "第一行 **原样**", "完成后折叠显示行首")
+            probe.toggle()
+            verify(probe.expanded, "点击/回车仍能展开")
+            probe.destroy()
+        }
+
+        function test_aborted_work_stays_expanded() {
+            conv = root.loadMock("chat")
+            conv.handleFrame({event: "view", value: {conversation: {}, docs: {}, entries: [
+                {id: 1, kind: "pi.user", model: [{role: "user", content: "执行", timestamp: 1000}]},
+                {id: 2, kind: "pi.assistant", model: [{role: "assistant", stopReason: "aborted",
+                    timestamp: 3000, content: [{type: "thinking", thinking: "检查"},
+                        {type: "text", text: "未完成"}]}]}
+            ]}})
+            view = root.makeView(conv)
+            wait(100)
+            wait(100)
+            tryVerify(() => view.listView.itemAtIndex(1) !== null)
+            const gate = view.listView.itemAtIndex(1)
+            verify(!gate.live && !gate.folded)
+            verify(!findChild(gate, "workHeader").visible)
+            verify(findChild(gate, "thoughtRow") !== null, "中止步骤不折叠")
         }
 
         function test_live_tool_card_swaps_into_row() {
@@ -284,24 +396,23 @@ Item {
                 guard++
             }
             compare(conv.toolCalls.count, 1, "流式半成品造行")
-            const footer = view.listView.footerItem
-            tryVerify(function() { return footer.visible }, 2000)
-            // 在飞卡（entryId 空）挂在尾巴上（delegate 角色注入后有异步激活）
+            const row = view.listView.itemAtIndex(2)
+            verify(row !== null && row.live)
             let liveRef = null
             tryVerify(function() {
-                const card = findChild(footer, "toolCard")
+                const card = findChild(row, "toolCard")
                 liveRef = card !== null ? card.ref : null
                 return liveRef !== null && liveRef.found
             }, 3000, "在飞工具卡在场")
             verify(!liveRef.hasResult, "在飞行尚无结果（entryId 空语义）")
-            // assistant 条目提交（同一帧内）→ 在飞卡消失、行卡就位
+            // 提交后保持原卡和引用。
             while (conv.entries.count < 3 && guard < 30) {
                 conv.replayStep()
                 guard++
             }
             compare(conv.entries.count, 3)
-            tryVerify(function() { return findChild(footer, "toolCard") === null },
-                3000, "提交后在飞卡同帧消失")
+            compare(view.listView.itemAtIndex(2), row)
+            compare(findChild(row, "toolCard").ref, liveRef)
             let rowRef = null
             tryVerify(function() {
                 const card = findChild(view.listView, "toolCard")
@@ -318,7 +429,8 @@ Item {
             // 到底：最终 assistant 行就位、尾巴隐藏
             conv.replayAll()
             compare(conv.streaming, false)
-            compare(footer.visible, false)
+            tryCompare(row, "folded", true)
+            verify(findChild(row, "workHeader").visible)
             compare(conv.entries.count, 5)
         }
     }
@@ -362,6 +474,9 @@ Item {
             // 转录里恰一张 ToolCard（tool-result 不自成行）
             const gate = view.listView.itemAtIndex(2)
             verify(gate !== null, "assistant 行已实例化")
+            verify(gate.folded)
+            verify(findChild(gate, "toolCard") === null)
+            conv.timeline.toggle(2)
             const card = findChild(gate, "toolCard")
             verify(card !== null)
             const ref = card.ref
@@ -379,17 +494,20 @@ Item {
         }
 
         function test_row_actions_contract_on_assistant_rows() {
-            // 末条 assistant 行（index 4）：isLast true → RowActions 继续钮在场语义
+            // 新契约（原型定稿）：行级动作只挂在轮末已结束的 assistant 行、恒显示。
+            // 中间 assistant 行（index 2）不出 RowActions；轮末行（index 4）出、恒显
             const midGate = view.listView.itemAtIndex(2)
             verify(midGate !== null)
-            const midActions = findChild(midGate, "assistantActionsHost").item
-            verify(midActions !== null, "RowActions 已实例化")
-            compare(midActions.isLast, false)
+            const midHost = findChild(midGate, "assistantActionsHost")
+            verify(midHost !== null)
+            verify(midHost.item === null || midHost.item === undefined,
+                "中间 assistant 行不挂 RowActions（轮末才挂）")
             const lastGate = view.listView.itemAtIndex(4)
             verify(lastGate !== null)
             const lastActions = findChild(lastGate, "assistantActionsHost").item
-            verify(lastActions !== null)
-            compare(lastActions.isLast, true, "末条 assistant 行 isLast")
+            verify(lastActions !== null, "轮末 assistant 行 RowActions 已实例化")
+            compare(lastActions.isLast, true, "轮末 assistant 行 isLast")
+            compare(lastActions.opacity, 1, "RowActions 恒显示（不随 hover 显隐）")
         }
 
         function test_fork_signal_bubbles_from_row_actions() {
@@ -414,10 +532,10 @@ Item {
             const before = gate.height
             const p = gate.mapToItem(root, gate.width / 2, gate.height / 2)
             mouseMove(root, p.x, p.y)
-            tryVerify(function() { return gate.rowHovered === true }, 2000, "行 hover 进入")
+            waitForRendering(gate, 100)
             const during = gate.height
             mouseMove(root, 2, root.height - 2)
-            tryVerify(function() { return gate.rowHovered === false }, 2000, "行 hover 离开")
+            waitForRendering(gate, 100)
             const after = gate.height
             compare(during, before, "hover 进入行高不变")
             compare(after, before, "hover 离开行高不变")
@@ -559,8 +677,9 @@ Item {
             const top = face.mapToItem(cards[0], 0, 0).y
             verify(top >= 0 && top + face.height <= 24,
                 "摘要文字落在 24px 摘要行内（不上下外溢）")
-            // 折叠卡高 = 摘要 24 + 间隙 6 + 页脚 16，不随命令行数增长
-            compare(cards[0].height, 46)
+            compare(cards[0].height, 26)
+            view.presentation.compactTools = false
+            compare(cards[0].height, 32)
             // 行高上界含恒高操作行 24（Piano 二期 #6：RowActions 恒高不随 hover）
             verify(gate.height < 184, "assistant 行高不随命令行数增长")
         }
@@ -596,8 +715,8 @@ Item {
             verify(note !== null, "错误尾注在场")
             verify(String(note.text).indexOf("模拟的 provider 故障") >= 0,
                 "尾注携带 errorMessage")
-            compare(findChild(view.listView, "streamTail").visible, false,
-                "失败收尾后尾巴隐藏")
+            verify(!gate.live && !gate.folded)
+            verify(!findChild(gate, "workHeader").visible)
         }
     }
 
@@ -651,7 +770,7 @@ Item {
             conv = null
         }
 
-        function test_header_button_follows_can_load_earlier() {
+        function test_history_has_no_manual_paging_control() {
             conv = root.loadMock("chat")
             verify(conv !== null)
             conv.replayAll()
@@ -659,8 +778,6 @@ Item {
             view.listView.forceLayout()
             wait(100)
             compare(conv.canLoadEarlier, false, "录制不带 before")
-            compare(view.listView.headerItem.visible, false)
-            // 手工 view 整值事件带 before → 头部按钮在场
             conv.handleFrame({ event: "view", value: {
                 conversation: {}, docs: {}, before: 5,
                 entries: [
@@ -669,13 +786,7 @@ Item {
                         content: [{ type: "text", text: "第一答" }], stopReason: "stop" }] }
                 ] } })
             compare(conv.canLoadEarlier, true)
-            const header = view.listView.headerItem
-            tryCompare(header, "visible", true)
-            const btn = findChild(header, "loadEarlierButton")
-            verify(btn !== null)
-            // 回放模式传输为无操作汇：点击受理不产帧、头部保持
-            mouseClick(btn, btn.width / 2, btn.height / 2)
-            compare(conv.canLoadEarlier, true)
+            verify(findChild(view, "loadEarlierButton") === null)
             compare(conv.entries.count, 2, "无应答页，条目不动")
         }
     }
@@ -719,6 +830,101 @@ Item {
             compare(view.follow, true)
             tryVerify(function() { return view.nearBottom() }, 5000)
             compare(back.visible, false)
+        }
+
+        function test_free_spin_history() {
+            conv = root.loadMock("chat")
+            const entries = []
+            for (let i = 0; i < 4000; ++i) {
+                entries.push({id: i * 2 + 1, kind: "pi.user",
+                    model: [{role: "user", content: "question " + i}]})
+                entries.push({id: i * 2 + 2, kind: "pi.assistant",
+                    model: [{role: "assistant", stopReason: "stop",
+                        content: [{type: "text", text: "answer " + i}]}]})
+            }
+            conv.handleFrame({ event: "view", value: {conversation: {}, docs: {}, entries} })
+            view = root.makeView(conv)
+            const list = view.listView
+            tryVerify(() => view.nearBottom() && list.count === 8000)
+            waitForPolish(list, 1000)
+            waitForRendering(list, 1000)
+            const start = list.contentY
+            verify(list.mountedCount < 80)
+            mouseWheel(list, 300, 200, 0, 2)
+            compare(view.follow, false)
+            tryVerify(() => list.contentY < start)
+            const begin = Date.now()
+            for (let i = 0; i < 100; ++i)
+                mouseWheel(list, 300, 200, 0, 2400, Qt.NoButton, Qt.NoModifier, 0)
+            tryVerify(() => start - list.contentY > 140000)
+            verify(list.mountedCount < 80)
+            verify(view.activeIndex > 0 && view.activeIndex < 3000)
+            console.info("history wheel burst ms", Date.now() - begin, "mounted", list.mountedCount,
+                         "distance", start - list.contentY)
+            mouseWheel(list, 300, 200, 0, -300000)
+            tryVerify(() => view.follow && view.nearBottom())
+            mouseWheel(list, 300, 200, 0, 10000000)
+            tryVerify(() => Math.abs(list.contentY) < 1)
+            tryVerify(() => list.itemAtIndex(0) !== null && root.textIn(list, "question 0"))
+            view.scrollToBottom()
+            tryVerify(() => view.nearBottom())
+            view.jumpToRow(2450)
+            tryVerify(() => list.itemAtIndex(2450) !== null)
+            tryVerify(() => Math.abs(list.itemAtIndex(2450).y - list.contentY) < 1)
+        }
+
+        function test_resize_preserves_reading_anchor() {
+            conv = root.loadMock("chat")
+            const entries = []
+            for (let i = 0; i < 100; ++i) {
+                entries.push({id: i * 2 + 1, kind: "pi.user",
+                    model: [{role: "user", content: "问题 " + i}]})
+                entries.push({id: i * 2 + 2, kind: "pi.assistant",
+                    model: [{role: "assistant", stopReason: "stop",
+                        content: [{type: "text", text: "这是用于验证重排锚定的较长回答 ".repeat(18) + i}]}]})
+            }
+            conv.handleFrame({event: "view", value: {conversation: {}, docs: {}, entries}})
+            view = root.makeView(conv)
+            view.jumpToRow(64)
+            tryVerify(() => view.listView.itemAtIndex(64) !== null)
+            wait(50)
+            const before = view.listView.itemAtIndex(64).y - view.listView.contentY
+            const topBefore = view.listView.contentY
+            view.width = 420
+            view.height = 360
+            wait(500)
+            const item = view.listView.itemAtIndex(64)
+            verify(item !== null, "重排后锚点行仍在挂载窗口")
+            verify(Math.abs(item.y - view.listView.contentY - before) < 2,
+                   "重排后锚点行相对视口位置保持")
+            verify(view.listView.contentY !== topBefore || item.height === item.implicitHeight)
+        }
+
+        function test_free_spin_single_answer() {
+            conv = root.loadMock("chat")
+            let text = ""
+            for (let i = 0; i < 6000; ++i) text += "Paragraph **" + i + "**\n\n"
+            conv.handleFrame({event: "view", value: {conversation: {}, docs: {}, entries: [
+                {id: 1, kind: "pi.assistant", model: [{role: "assistant", stopReason: "stop",
+                    content: [{type: "text", text}]}]}
+            ]}})
+            view = root.makeView(conv)
+            const list = view.listView
+            tryVerify(() => list.contentHeight > 100000 && view.nearBottom())
+            tryVerify(() => root.textIn(list, "5999"))
+            const start = list.contentY
+            const begin = Date.now()
+            mouseWheel(list, 300, 200, 0, 150000)
+            tryVerify(() => start - list.contentY > 85000)
+            tryVerify(() => !root.textIn(list, "5999"))
+            const edits = root.findAll(list, o => o.objectName === "mdEdit")
+            verify(edits.length > 0 && edits.length < 100, "mounted paragraphs: " + edits.length)
+            console.info("single answer wheel ms", Date.now() - begin, "mounted", edits.length,
+                         "distance", start - list.contentY)
+            view.scrollTop()
+            tryVerify(() => root.textIn(list, "Paragraph"))
+            view.scrollToBottom()
+            tryVerify(() => root.textIn(list, "5999"))
         }
 
      }

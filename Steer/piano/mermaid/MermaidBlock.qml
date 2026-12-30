@@ -16,7 +16,6 @@ Item {
     property real maxLayoutWidth: 0
 
     readonly property int padding: 16
-    readonly property color backgroundColor: Theme.card
     readonly property color insetColor: Theme.inset
     readonly property color nodeColor: Theme.raised
     readonly property color nodeBorderColor: Theme.borderColor
@@ -198,13 +197,13 @@ Item {
         return points
     }
 
+    // 卡片外框：原型/pi-app 都不需要（pi-app 的图直接落在正文上）。
+    // 保留一层无边框的透明底，避免改布局。
     Rectangle {
         id: card
         anchors.fill: parent
-        radius: Theme.radiusCard
-        color: root.backgroundColor
-        border.width: 1
-        border.color: root.borderColor
+        color: "transparent"
+        border.width: 0
     }
 
     Item {

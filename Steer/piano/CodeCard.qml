@@ -1,6 +1,5 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Controls.Basic
 import Steer
 
 // 代码块卡（P2 tree-sitter 主路线，方案 §3.2）：语言标签 + 复制 + 换行切换 +
@@ -14,6 +13,10 @@ Rectangle {
 
     required property string code
     required property string lang
+    property string rowId: ""
+    property string blockId: ""
+    property SelectionController controller: null
+    property bool streaming: false
 
     // 单段行数（方案 §3.1 之四：>120 行代码块分块 delegate）
     readonly property int segmentLines: 120
@@ -53,6 +56,8 @@ Rectangle {
     readonly property var segments: {
         if (root.code === "")
             return []
+        if (root.streaming)
+            return ["<pre>" + root.code.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;") + "</pre>"]
         const ts = typeof TsHighlighter !== "undefined"
             ? TsHighlighter.highlightSegments(root.code, root.lang, Theme.dark,
                                               root.hlTokens, root.segmentLines)
@@ -88,9 +93,9 @@ Rectangle {
 
     implicitWidth: 400
     implicitHeight: header.height + bodyFlick.height + 16
-    radius: Theme.radiusControl
+    radius: 0
     color: Theme.inset
-    border.width: 1
+    border.width: 0
     border.color: Theme.line
     clip: true
 
@@ -109,37 +114,23 @@ Rectangle {
             font.weight: Theme.weightRegular
             anchors.verticalCenter: parent.verticalCenter
         }
-        Button {
-            id: wrapBtn
-            text: root.wrap ? qsTr("不换行") : qsTr("换行")
-            flat: true
-            font.family: PianoTokens.sans
-            font.pixelSize: Theme.uiXs
+        // 换行开关（icon）：开 = 上 chevron、收拢为一行；关 = 下 chevron、可展开
+        //（无障碍名称仍是「换行 / 不换行」，只是不再显示文字标签——原型定稿）
+        IconButton {
+            objectName: "codeWrapIcon"
+            name: root.wrap ? "chevrons-up" : "chevrons-down"
             anchors.verticalCenter: parent.verticalCenter
-            hoverEnabled: true
-            background: Rectangle {
-                radius: Theme.radiusSmall
-                color: wrapBtn.down ? Theme.muted : wrapBtn.hovered ? Theme.hover : "transparent"
-                border.width: wrapBtn.visualFocus ? 2 : 0
-                border.color: Theme.ring
-            }
-            onClicked: root.wrap = !root.wrap
+            Accessible.role: Accessible.Button
+            Accessible.name: root.wrap ? qsTr("不换行") : qsTr("换行")
+            onActivated: root.wrap = !root.wrap
         }
-        Button {
-            id: copyBtn
-            text: qsTr("复制")
-            flat: true
-            font.family: PianoTokens.sans
-            font.pixelSize: Theme.uiXs
+        IconButton {
+            objectName: "codeCopyIcon"
+            name: "copy"
             anchors.verticalCenter: parent.verticalCenter
-            hoverEnabled: true
-            background: Rectangle {
-                radius: Theme.radiusSmall
-                color: copyBtn.down ? Theme.muted : copyBtn.hovered ? Theme.hover : "transparent"
-                border.width: copyBtn.visualFocus ? 2 : 0
-                border.color: Theme.ring
-            }
-            onClicked: {
+            Accessible.role: Accessible.Button
+            Accessible.name: qsTr("复制")
+            onActivated: {
                 clipEdit.text = root.code
                 clipEdit.selectAll()
                 clipEdit.copy()
@@ -155,7 +146,8 @@ Rectangle {
         height: Math.min(bodyCol.implicitHeight + 12, 480)
         contentWidth: root.wrap ? width : bodyCol.implicitWidth
         contentHeight: bodyCol.implicitHeight
-        interactive: !root.wrap
+        interactive: contentHeight > height || contentWidth > width
+        clip: true
         boundsBehavior: Flickable.StopAtBounds
 
         // 段宽沿用 P1 单 Text 同款自引用（implicitWidth），不在 Column 上写
@@ -169,19 +161,40 @@ Rectangle {
             Repeater {
                 model: segmentModel
 
-                Text {
+                Item {
+                    id: seg
+                    required property int index
                     required property string sHtml
 
-                    width: root.wrap ? bodyFlick.width : implicitWidth
-                    text: sHtml
-                    textFormat: Text.RichText
-                    color: Theme.foreground
-                    font.family: PianoTokens.mono
-                    font.pixelSize: Theme.uiBase
-                    font.weight: Theme.weightRegular
-                    lineHeightMode: Text.FixedHeight
-                    lineHeight: Theme.uiBase * 1.6
-                    wrapMode: root.wrap ? Text.WrapAnywhere : Text.NoWrap
+                    width: root.wrap ? bodyFlick.width : Math.ceil(measure.implicitWidth)
+                    height: edit.implicitHeight
+
+                    // 量宽（不可见）：与代码体同字体同 HTML，仅用来量 NoWrap 宽度
+                    Text {
+                        id: measure
+                        visible: false
+                        text: seg.sHtml
+                        textFormat: Text.RichText
+                        font.family: PianoTokens.mono
+                        font.pixelSize: Theme.uiBase
+                        font.weight: Theme.weightRegular
+                        wrapMode: Text.NoWrap
+                    }
+
+                    // 代码体：只读可选（鼠标拖选 + ⌘C 拷贝走 TextEdit 原生键道）；
+                    // 着色 HTML 分段渲染（与 Text 同源 ts/html 段）
+                    StreamSelectableTextEdit {
+                        id: edit
+                        width: seg.width
+                        rowId: root.rowId
+                        blockId: root.blockId + ":s" + seg.index
+                        controller: root.controller
+                        richHtml: seg.sHtml
+                        foreground: Theme.foreground
+                        fontFamily: PianoTokens.mono
+                        pixelSize: Theme.uiBase
+                        wrapMode: root.wrap ? TextEdit.WrapAnywhere : TextEdit.NoWrap
+                    }
                 }
             }
         }

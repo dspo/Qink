@@ -104,7 +104,7 @@ Item {
     function _updatePopoverY() {
         if (_openIndex < 0 || _openIndex >= items.length)
             return
-        const tick = ticksRepeater.itemAt(_openIndex)
+        const tick = railFlick.itemAtIndex(_openIndex)
         if (tick === null)
             return
         const top = tick.mapToItem(root, 0, 0).y
@@ -143,7 +143,7 @@ Item {
         onTriggered: root._openIndex = -1
     }
 
-    Flickable {
+    ListView {
         id: railFlick
         objectName: "railFlick"
         x: 0
@@ -151,7 +151,9 @@ Item {
         width: root.width
         height: Math.min(root.height, root.items.length * root._tickStep)
         contentWidth: width
-        contentHeight: ticksCol.height
+        model: root.items
+        currentIndex: -1
+        cacheBuffer: 400
         boundsBehavior: Flickable.StopAtBounds
         clip: true
         interactive: contentHeight > height
@@ -162,18 +164,7 @@ Item {
         }
         onContentHeightChanged: Qt.callLater(root._ensureActiveVisible)
 
-        Column {
-            id: ticksCol
-            x: 0
-            y: 0
-            width: railFlick.width
-            spacing: 0
-
-            Repeater {
-                id: ticksRepeater
-                model: root.items
-
-                Item {
+        delegate: Item {
                     id: tick
                     objectName: "railTick"
                     required property var modelData
@@ -264,8 +255,6 @@ Item {
 
                     Accessible.role: Accessible.Button
                     Accessible.name: qsTr("跳转到第 %1 条提问").arg(tick.index + 1)
-                }
-            }
         }
     }
 

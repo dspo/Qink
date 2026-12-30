@@ -359,7 +359,8 @@ set_source_files_properties(Steer/Theme.qml Steer/ShellStore.qml Steer/WebAppPro
     Steer/PixelGrid.qml Steer/HostNotifier.qml
     # 弹层锚定算术单例（StyledMenu.popupAttachedTo / Popover 共用的选边规则）
     Steer/PopupAnchor.qml
-    Steer/piano/PianoTokens.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE
+    Steer/piano/PianoTokens.qml Steer/piano/PianoRichTextStyle.qml
+    PROPERTIES QT_QML_SINGLETON_TYPE TRUE
 )
 
 # NativeFolderPicker 的 macOS 分册是 Obj-C++（NSOpenPanel）：.cpp 以
@@ -664,6 +665,10 @@ qt_add_qml_module(Steer
         src/backend/piano/PianoDiff.cpp
         src/backend/piano/PianoEntryModel.h
         src/backend/piano/PianoEntryModel.cpp
+        src/backend/piano/PianoTimeline.h
+        src/backend/piano/PianoTimeline.cpp
+        src/backend/piano/PianoViewport.h
+        src/backend/piano/PianoViewport.cpp
         src/backend/piano/PianoToolCallModel.h
         src/backend/piano/PianoToolCallModel.cpp
         src/backend/piano/PianoInboxModel.h
@@ -1010,6 +1015,13 @@ qt_add_qml_module(Steer
         Steer/piano/StreamHostCode.qml
         Steer/piano/StreamHostMath.qml
         Steer/piano/StreamHostMermaid.qml
+        Steer/piano/StreamHostSvg.qml
+        Steer/piano/StreamHostTable.qml
+        Steer/piano/PianoRichTextStyle.qml
+        Steer/piano/PianoMarkdown.qml
+        Steer/piano/PianoMessageBlocks.qml
+        Steer/piano/PianoThought.qml
+        Steer/piano/PianoPresentation.qml
         Steer/piano/UserBubble.qml
         Steer/piano/Composer.qml
         # 四期：历史会话重开弹层（C1）+ 重命名内联弹层（C6，RowActions 铅笔入口）
@@ -2454,6 +2466,8 @@ qt_add_executable(piano_models_test
     src/backend/piano/PianoDiff.cpp
     src/backend/piano/PianoEntryModel.h
     src/backend/piano/PianoEntryModel.cpp
+    src/backend/piano/PianoTimeline.h
+    src/backend/piano/PianoTimeline.cpp
     src/backend/piano/PianoToolCallModel.h
     src/backend/piano/PianoToolCallModel.cpp
     src/backend/piano/PianoInboxModel.h
@@ -2487,6 +2501,8 @@ qt_add_executable(piano_conversation_test
     src/backend/piano/PianoDiff.cpp
     src/backend/piano/PianoEntryModel.h
     src/backend/piano/PianoEntryModel.cpp
+    src/backend/piano/PianoTimeline.h
+    src/backend/piano/PianoTimeline.cpp
     src/backend/piano/PianoToolCallModel.h
     src/backend/piano/PianoToolCallModel.cpp
     src/backend/piano/PianoInboxModel.h
@@ -2545,6 +2561,8 @@ qt_add_executable(piano_link_test
     src/backend/piano/PianoDiff.cpp
     src/backend/piano/PianoEntryModel.h
     src/backend/piano/PianoEntryModel.cpp
+    src/backend/piano/PianoTimeline.h
+    src/backend/piano/PianoTimeline.cpp
     src/backend/piano/PianoToolCallModel.h
     src/backend/piano/PianoToolCallModel.cpp
     src/backend/piano/PianoInboxModel.h
@@ -2676,6 +2694,10 @@ qt_add_executable(steer_qml_runner
     src/backend/piano/PianoDiff.cpp
     src/backend/piano/PianoEntryModel.h
     src/backend/piano/PianoEntryModel.cpp
+    src/backend/piano/PianoTimeline.h
+    src/backend/piano/PianoTimeline.cpp
+    src/backend/piano/PianoViewport.h
+    src/backend/piano/PianoViewport.cpp
     src/backend/piano/PianoToolCallModel.h
     src/backend/piano/PianoToolCallModel.cpp
     src/backend/piano/PianoInboxModel.h
@@ -2732,6 +2754,8 @@ qt_add_executable(steer_qml_runner
     src/backend/host/ShellDeriveLogic.cpp
     src/backend/host/GlyphTable.h
     src/backend/host/GlyphTable.cpp
+    Steer/piano/math/MathDoc.h
+    Steer/piano/math/MathDoc.cpp
     Steer/piano/math/MathMetrics.h
     Steer/piano/math/MathMetrics.cpp
     Steer/piano/math/MathMl.h
@@ -3254,6 +3278,8 @@ qt_add_qml_module(mathvisual_shots
         Steer/piano/StreamHostCode.qml
         Steer/piano/StreamHostMath.qml
         Steer/piano/StreamHostMermaid.qml
+        Steer/piano/StreamHostSvg.qml
+        Steer/piano/StreamHostTable.qml
         Steer/piano/StreamSelectableTextEdit.qml
         # StreamDown 真路径依赖面：块分派 + math/mermaid 子树
         Steer/piano/CodeCard.qml
@@ -3466,6 +3492,8 @@ endif()
 # tests/support/quickidea_qml_mocks.h（MarkdownDocument 用真解析器）。
 if(TARGET Qt6::QuickTest)
     qt_add_executable(steer_qmltest_runner
+        Steer/piano/hl/AnsiHighlighter.cpp
+        Steer/piano/hl/AnsiHighlighter.h
         tests/support/steer_qmltest_runner_main.cpp
         tests/support/steer_qml_runner_types.h
         # Piano qmltest 注册（独立头，进程链依赖见 piano_link_test；CLI 台架
@@ -3527,6 +3555,8 @@ if(TARGET Qt6::QuickTest)
         Steer/piano/math/MathMl.cpp
         Steer/piano/math/QuickTex.h
         Steer/piano/math/QuickTex.cpp
+        Steer/piano/math/MathDoc.h
+        Steer/piano/math/MathDoc.cpp
         src/backend/mermaid/MermaidParse.h
         src/backend/mermaid/MermaidParse.cpp
         src/backend/mermaid/MermaidLayout.h
@@ -3539,6 +3569,10 @@ if(TARGET Qt6::QuickTest)
         src/backend/piano/PianoDiff.cpp
         src/backend/piano/PianoEntryModel.h
         src/backend/piano/PianoEntryModel.cpp
+        src/backend/piano/PianoTimeline.h
+        src/backend/piano/PianoTimeline.cpp
+        src/backend/piano/PianoViewport.h
+        src/backend/piano/PianoViewport.cpp
         src/backend/piano/PianoToolCallModel.h
         src/backend/piano/PianoToolCallModel.cpp
         src/backend/piano/PianoInboxModel.h
@@ -3569,6 +3603,7 @@ if(TARGET Qt6::QuickTest)
         Steer/piano Steer/piano/math Steer/piano/annotate
         Steer/piano/hl Steer/piano/suggest tests/support)
     target_link_libraries(steer_qmltest_runner PRIVATE
+        ghostty-vt::ghostty-vt
         Qt6::QuickTest
         Qt6::Quick
         Qt6::Qml
@@ -3644,6 +3679,8 @@ if(TARGET Qt6::QuickTest)
         src/backend/host/ShellDeriveLogic.cpp
         src/backend/host/GlyphTable.h
         src/backend/host/GlyphTable.cpp
+        Steer/piano/math/MathDoc.h
+        Steer/piano/math/MathDoc.cpp
         Steer/piano/math/MathMetrics.h
         Steer/piano/math/MathMetrics.cpp
         Steer/piano/math/MathMl.h
@@ -3828,6 +3865,8 @@ qt_add_qml_module(integrate_shots
         src/backend/piano/PianoDiff.cpp
         src/backend/piano/PianoEntryModel.h
         src/backend/piano/PianoEntryModel.cpp
+        src/backend/piano/PianoTimeline.h
+        src/backend/piano/PianoTimeline.cpp
         src/backend/piano/PianoToolCallModel.h
         src/backend/piano/PianoToolCallModel.cpp
         src/backend/piano/PianoInboxModel.h

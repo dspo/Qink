@@ -123,17 +123,23 @@ PianoEntryModel::Row PianoEntryModel::rowFromEntry(const QVariantMap &entry) {
     return row;
 }
 
-void PianoEntryModel::sync(const QVariantList &window) {
+void PianoEntryModel::sync(const QVariantList &window) { sync(window, m_earlier); }
+
+void PianoEntryModel::sync(const QVariantList &window, const QVariantList &earlier) {
+    if (m_window == window && m_earlier == earlier) return;
     m_window = window;
+    m_earlier = earlier;
     resync();
 }
 
 void PianoEntryModel::setEarlier(const QVariantList &earlier) {
+    if (m_earlier == earlier) return;
     m_earlier = earlier;
     resync();
 }
 
 void PianoEntryModel::resync() {
+    ++m_revision;
     QList<Row> newRows;
     newRows.reserve(m_earlier.size() + m_window.size());
     for (const QVariant &entry : m_earlier) newRows.append(rowFromEntry(entry.toMap()));
@@ -159,14 +165,12 @@ void PianoEntryModel::resync() {
         removed += last - first + 1;
     }
 
-    int inserted = 0;
     for (const PianoRange &range : pianoGroupRanges(plan.insertedNew)) {
-        const int first = range.first - inserted;
-        const int last = range.last - inserted;
+        const int first = range.first;
+        const int last = range.last;
         beginInsertRows(QModelIndex(), first, last);
         for (int r = first; r <= last; ++r) m_rows.insert(r, newRows.at(r));
         endInsertRows();
-        inserted += last - first + 1;
     }
 
     for (const auto &pair : plan.matched) {

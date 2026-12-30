@@ -11,6 +11,7 @@
 #include "ImageAttachment.h"
 #include "ImageViewerState.h"
 #include "LayoutLogic.h"
+#include "MathDoc.h"
 #include "MathMetrics.h"
 #include "MathMl.h"
 #include "MermaidLayout.h"
@@ -25,6 +26,7 @@
 #include "SidebarLogic.h"
 #include "SuggestSources.h"
 #include "WorkspaceFileIndex.h"
+#include "boundary/qt_ownership.h"
 #include "streamdown/document.h"
 #include "streamdown/renderer_singleton.h"
 
@@ -42,6 +44,7 @@ inline void registerSteerQmlRunnerTypes() {
             return steer::piano::ImageViewerState::create(e, j);
         });
     qmlRegisterType<streamdown::StreamDocument>("StreamDown", 1, 0, "StreamDocument");
+    qmlRegisterType<streamdown::StreamBlockWindow>("StreamDown", 1, 0, "StreamBlockWindow");
     qmlRegisterSingletonType<streamdown::StreamRenderer>(
         "StreamDown", 1, 0, "StreamRenderer",
         [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {
@@ -71,6 +74,10 @@ inline void registerSteerQmlRunnerTypes() {
                                           [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {
                                               return MathMetrics::create(engine, jsEngine);
                                           });
+    qmlRegisterSingletonType<MathDoc>("Steer", 1, 0, "MathDoc",
+                                      [](QQmlEngine *, QJSEngine *) -> QObject * {
+                                          return steer::boundary::qt::createQt<MathDoc>();
+                                      });
     qmlRegisterSingletonType<QuickTex>("Steer", 1, 0, "QuickTex",
                                        [](QQmlEngine *engine, QJSEngine *jsEngine) -> QObject * {
                                            return QuickTex::create(engine, jsEngine);

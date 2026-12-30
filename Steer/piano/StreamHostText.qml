@@ -25,7 +25,10 @@ Item {
     property bool handleLinksExternally: true
     property bool plainTextOnly: host ? host.plainTextOnly : false
     property int headingLevel: host ? host.headingLevel : 0
+    property string richTextStyle: host ? host.richTextStyle : ""
     width: host ? host.width : 0
+    // StreamDown 表格块：QML TextEdit 富文本不排版 <table>，改走 QML 列布局宿主
+    readonly property bool isTable: root.html.indexOf("<table") === 0
 
     readonly property real headingScale: root.headingLevel === 1 ? 1.6
         : root.headingLevel === 2 ? 1.4 : root.headingLevel === 3 ? 1.2 : 1.0
@@ -40,10 +43,9 @@ Item {
     Loader {
         id: loader
         width: root.width
-        sourceComponent: root.hasMath
-            ? mathComp
-            : (root.editMode ? editComp
-                : (root.streaming ? streamTextComp : textComp))
+        sourceComponent: root.isTable
+            ? tableComp
+            : (root.editMode ? editComp : (root.streaming ? streamTextComp : textComp))
     }
 
     function activateLink(link) {
@@ -98,60 +100,34 @@ Item {
             richHtml: root.html
             plainText: root.text
             streaming: root.streaming
-            mathMode: false
+            mathMode: root.hasMath
             dark: root.dark
             handleLinksExternally: root.handleLinksExternally
             controller: root.selectionController
             rowId: root.rowId
             blockId: root.blockId
             // 标题等格式化块才带 markdown 源（纯段落拷贝不产 markdown 面）
-            markdownSource: root.host !== null && root.headingLevel > 0
+            markdownSource: root.host !== null && (root.headingLevel > 0 || root.hasMath)
                 ? root.host.source : ""
             foreground: root.foreground
             fontFamily: root.fontFamily
             pixelSize: root.pixelSize
+            styleSheet: root.richTextStyle
         }
     }
 
     Component {
-        id: streamEditComp
+        id: tableComp
 
-        StreamSelectableTextEdit {
-            richHtml: root.html
-            plainText: root.text
-            streaming: true
-            mathMode: false
-            dark: root.dark
-            handleLinksExternally: root.handleLinksExternally
-            controller: root.selectionController
-            rowId: root.rowId
-            blockId: root.blockId
-            markdownSource: root.host !== null && root.headingLevel > 0
-                ? root.host.source : ""
+        StreamHostTable {
+            width: root.width
+            html: root.html
             foreground: root.foreground
             fontFamily: root.fontFamily
             pixelSize: root.pixelSize
+            lineHeightFactor: root.lineHeightFactor
         }
     }
 
-    Component {
-        id: mathComp
 
-        StreamSelectableTextEdit {
-            richHtml: root.html
-            plainText: root.text
-            streaming: root.streaming
-            mathMode: true
-            dark: root.dark
-            handleLinksExternally: root.handleLinksExternally
-            controller: root.selectionController
-            rowId: root.rowId
-            blockId: root.blockId
-            // 数学块（含内联公式）拷贝按块 markdown 源
-            markdownSource: root.host !== null ? root.host.source : ""
-            foreground: root.foreground
-            fontFamily: root.fontFamily
-            pixelSize: root.pixelSize
-        }
-    }
 }

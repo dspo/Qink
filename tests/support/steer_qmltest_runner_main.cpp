@@ -3,6 +3,7 @@
 // 注册 C++ 类型，run-qml-tests.sh 优先使用本 runner。
 #include <QtQuickTest/quicktest.h>
 
+#include "AnsiHighlighter.h"
 #include "boundary/qt_ownership.h"
 #include "clipboard_fixture.h"
 #include "piano_qml_runner_types.h"
@@ -12,6 +13,10 @@
 int main(int argc, char *argv[]) {
     registerSteerQmlRunnerTypes();
     registerPianoQmlTestTypes();
+    qmlRegisterSingletonType<AnsiHighlighter>(
+        "Steer", 1, 0, "AnsiHighlighter", [](QQmlEngine *, QJSEngine *) -> QObject * {
+            return steer::boundary::qt::createQt<AnsiHighlighter>();
+        });
     steer::test::registerQuickIdeaQmlMockTypes();
     // 剪贴板夹具（图文混贴门控回归）：仅 qmltest runner 注册，不进生产/台架 runner
     qmlRegisterSingletonType<steer::test::ClipboardFixture>(

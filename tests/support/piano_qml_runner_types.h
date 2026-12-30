@@ -9,6 +9,7 @@
 #include "piano/PianoLink.h"
 #include "piano/PianoReplay.h"
 #include "piano/PianoToolCallModel.h"
+#include "piano/PianoViewport.h"
 
 // Piano qmltest 注册（独立于 steer_qml_runner_types.h： PianoLink 进程链依赖
 // plugins/shell + SidecarRuntime 一整串源码，只为 qmltest 的 PianoSheet 用例
@@ -17,11 +18,14 @@
 // 会话数据面（轻量：模型 + 控制器 + 回放装配口，无进程链）——CLI 台架 runner
 //（IntegrateShots 的 Composer 需要一个回放会话）与 qmltest runner 都注册。
 inline void registerPianoConversationQmlTypes() {
+    qmlRegisterType<steer::piano::PianoViewport>("Steer", 1, 0, "PianoViewport");
     // PianoSheet 的数据面类型面；回放装配口 §12
     qmlRegisterUncreatableType<steer::piano::PianoConversation>(
         "Steer", 1, 0, "PianoConversation",
         "PianoConversation 只能经 PianoLink.attach / PianoReplay.load 获取");
     // 模型与引用类型：与生产模块同语义（模型不可创建，随控制器持有；引用可创建）
+    qmlRegisterUncreatableType<steer::piano::PianoTimeline>(
+        "Steer", 1, 0, "PianoTimeline", "PianoTimeline 由 PianoConversation 持有");
     qmlRegisterUncreatableType<steer::piano::PianoEntryModel>(
         "Steer", 1, 0, "PianoEntryModel", "PianoEntryModel 由 PianoConversation 持有");
     qmlRegisterUncreatableType<steer::piano::PianoToolCallModel>(

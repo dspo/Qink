@@ -88,9 +88,7 @@ Item {
     }
 
     function test_height_invariant_regardless_of_hover() {
-        // Piano 二期 #6：操作行恒高 24——hover 翻转只动 opacity，不改
-        // implicitHeight/height（曾随 hover 在 0/24 间跳变，牵动 assistant
-        // 行高 → 转录滚动位置上下闪烁）
+        // 轮末操作行恒高 24、恒显示；hover 不改变布局或交互可用性。
         actions.hovered = true
         compare(actions.implicitHeight, 24, "hover 态恒高")
         compare(actions.height, 24, "hover 态布局高恒定")
@@ -98,10 +96,10 @@ Item {
         actions.hovered = false
         compare(actions.implicitHeight, 24, "非 hover 态恒高")
         compare(actions.height, 24, "非 hover 态布局高恒定")
-        tryCompare(actions, "opacity", 0, 2000, "非 hover 态隐没（120ms 渐隐）")
+        compare(actions.opacity, 1, "非 hover 态仍显示")
         const buttonsRow = findChild(actions, "rowActionsButtons")
         verify(buttonsRow !== null, "按钮行在场")
-        compare(buttonsRow.enabled, false, "非 hover 态按钮交互关")
+        compare(buttonsRow.enabled, true, "非 hover 态仍可交互")
     }
 
         function test_copy_sets_copied_flag() {

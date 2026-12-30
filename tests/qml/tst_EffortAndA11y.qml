@@ -6,8 +6,8 @@
 //   2) suggest drop-up 不被裁：根卡 clip 恒关（clip 下沉工具条行），弹层
 //      越卡顶可见；I-206 极窄地板工具条 clip 收容溢出；
 //   3) 键盘三车道（durable 原词）：Enter=followUp、⌘/Ctrl+Enter=steer、
-//      ⇧⌘/Ctrl+Shift+Enter=interrupt、Shift+Enter 换行；fast-track（busy + 空草稿
-//      + Enter → sendNowRequested(队首)）；
+//      ⇧⌘/Ctrl+Shift+Enter=interrupt、Shift+Enter 换行；队首定位（busy + 空草稿
+//      + Enter → focusQueueRequested(队首)）；
 //   4) IME 组合态守卫：composing 与 inputMethodComposing 同源；组合中按键不进
 //      suggest、不发送。
 // busy / 收件箱来自 piano-harness/mock 录制回放（PianoReplay.load + replayStep）。
@@ -43,7 +43,7 @@ Item {
     }
 
     SignalSpy { id: composeSpy; target: comp; signalName: "compose" }
-    SignalSpy { id: sendNowSpy; target: comp; signalName: "sendNowRequested" }
+    SignalSpy { id: focusQueueSpy; target: comp; signalName: "focusQueueRequested" }
 
     // busy 会话（chat 事件 0：pi.live.run 在场）；busy + 收件箱 4 行（queue 事件 0–4）
     function busyConversation() {
@@ -188,7 +188,7 @@ Item {
             comp.conversation = null
             comp.inputArea.clear()
             composeSpy.clear()
-            sendNowSpy.clear()
+            focusQueueSpy.clear()
             wait(20)
         }
 
@@ -246,7 +246,7 @@ Item {
             sug.close()
         }
 
-        function test_fast_track_empty_draft_sends_queue_head() {
+        function test_empty_draft_focuses_queue_head() {
             const ed = comp.inputArea.editor
             const conv = queuedConversation()
             verify(conv.busy, "回放中 busy 在场")
@@ -254,11 +254,11 @@ Item {
             comp.conversation = conv
             comp.inputArea.clear()
             ed.forceActiveFocus()
-            sendNowSpy.clear()
+            focusQueueSpy.clear()
             keyClick(Qt.Key_Return)
-            compare(sendNowSpy.count, 1, "空草稿 Enter → fast-track 立即发送队首")
-            compare(sendNowSpy.signalArguments[0][0], "12", "队首 = inbox 首行 submissionId")
-            compare(composeSpy.count, 0, "fast-track 不走 compose")
+            compare(focusQueueSpy.count, 1, "空草稿 Enter → 队首定位 聚焦队首")
+            compare(focusQueueSpy.signalArguments[0][0], "12", "队首 = inbox 首行 submissionId")
+            compare(composeSpy.count, 0, "队首定位 不走 compose")
         }
     }
 

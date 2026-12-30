@@ -57,8 +57,19 @@ Item {
     // 变化的缓存序号（等行数 reset / dataChanged 不触发 count 之外依赖，投影靠它
     // 重算；Instantiator 先建连，delegate 已更新再投影）
     property int revision: 0
+    // 可登录 Provider 清单（宿主注入：PianoLink.loginProviders，契约 §4
+    // login.providers 应答）。非空时优先于从模型目录投影的 providers——未登录的
+    // 内置 provider（如 opencode-go）不在模型目录里，但必须有登录入口
+    property list<var> loginProviders: []
+    // 空态诊断（宿主注入：目录为空 / 服务未就绪的原因一句话；空串 = 不显示）
+    property string diagnosis: ""
+    // provider 列表搜索词（列表长时出现搜索框）
+    property string providerFilter: ""
+    readonly property int providerListMax: 300
 
-    readonly property list<var> providers: root.revision >= 0 ? root.collectProviders() : []
+    readonly property list<var> providers: root.loginProviders.length > 0
+        ? root.hostProviderRows()
+        : (root.revision >= 0 ? root.collectProviders() : [])
 
     onModelsChanged: root.revision++
 
@@ -104,6 +115,49 @@ Item {
         return out
     }
     // qmllint enable missing-property
+
+    // 宿主 login.providers 原始行（{id, name, auth[], credential?}）→ 卡内行
+    function authListOf(p) {
+        return p.auth !== undefined && p.auth !== null ? p.auth : []
+    }
+    function hasOauth(auth) {
+        for (let i = 0; i < auth.length; i++)
+            if (String(auth[i]) === "oauth") return true
+        return false
+    }
+    function credOf(p) {
+        return p.credential !== undefined && p.credential !== null ? p.credential : {}
+    }
+    function hostRowOf(p) {
+        const cred = root.credOf(p)
+        return {
+            id: String(p.id),
+            label: String(p.name !== undefined && p.name !== "" ? p.name : p.id),
+            credentialType: String(cred.type !== undefined ? cred.type : ""),
+            supportsOauth: root.hasOauth(root.authListOf(p))
+        }
+    }
+    function hostProviderRows() {
+        const out = []
+        const list = root.loginProviders
+        for (let i = 0; i < list.length; i++)
+            out.push(root.hostRowOf(list[i]))
+        return out
+    }
+    // 搜索过滤（空串 = 全量；大小写不敏感命中 id 或显示名）
+    function matchesProvider(row, needle) {
+        return row.id.toLowerCase().indexOf(needle) >= 0
+            || row.label.toLowerCase().indexOf(needle) >= 0
+    }
+    function filteredProviders() {
+        const all = root.providers
+        const needle = root.providerFilter.trim().toLowerCase()
+        if (needle === "") return all
+        const out = []
+        for (let i = 0; i < all.length; i++)
+            if (root.matchesProvider(all[i], needle)) out.push(all[i])
+        return out
+    }
 
     function providerLabelOf(id) {
         const list = root.providers
@@ -273,7 +327,7 @@ Item {
         width: parent.width
         spacing: Theme.space3
 
-        // ---- choose：provider 列表（凭据徽标；无凭据即可发起登录）----
+        // ---- choose：provider 列表（可搜索/滚动；凭据徽标，无凭据即可发起登录）----
         Column {
             id: formBlock
             objectName: "loginFormBlock"
@@ -290,71 +344,123 @@ Item {
                 textFormat: Text.PlainText
             }
 
-            Repeater {
-                model: root.providers
-
-                Rectangle {
-                    id: provRow
-                    required property var modelData
-
-                    objectName: "loginProvider_" + String(provRow.modelData.id)
-                    width: parent.width
-                    height: 36
+            TextField {
+                id: provSearch
+                objectName: "loginProviderSearch"
+                visible: root.providers.length > 6
+                width: parent.width
+                height: 32
+                placeholderText: qsTr("搜索 Provider")
+                font.family: PianoTokens.sans
+                font.pixelSize: Theme.uiSm
+                font.weight: Theme.weightRegular
+                Accessible.role: Accessible.EditableText
+                Accessible.name: qsTr("搜索 Provider")
+                onTextChanged: root.providerFilter = text
+                background: Rectangle {
+                    color: Theme.inset
                     radius: Theme.radiusControl
-                    color: provMouse.containsMouse ? Theme.hover : Theme.hoverOff
-                    border.width: 1
-                    border.color: Theme.borderColor
-
-                    Text {
-                        id: provLabel
-                        anchors {
-                            left: parent.left
-                            leftMargin: 12
-                            right: provStatus.left
-                            rightMargin: 8
-                            verticalCenter: parent.verticalCenter
-                        }
-                        text: String(provRow.modelData.label)
-                        color: Theme.foreground
-                        font.family: PianoTokens.sans
-                        font.pixelSize: Theme.uiSm
-                        font.weight: Theme.weightSemibold
-                        textFormat: Text.PlainText
-                        elide: Text.ElideRight
-                    }
-                    Text {
-                        id: provStatus
-                        objectName: "loginProviderStatus_" + String(provRow.modelData.id)
-                        anchors {
-                            right: parent.right
-                            rightMargin: 12
-                            verticalCenter: parent.verticalCenter
-                        }
-                        text: provRow.modelData.credentialType === ""
-                              ? qsTr("未登录") : provRow.modelData.credentialType
-                        color: provRow.modelData.credentialType === ""
-                              ? Theme.warn : Theme.up
-                        font.family: PianoTokens.sans
-                        font.pixelSize: Theme.uiXs
-                        textFormat: Text.PlainText
-                    }
-                    MouseArea {
-                        id: provMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: root.chooseProvider(String(provRow.modelData.id))
-                    }
-                    Accessible.role: Accessible.Button
-                    Accessible.name: provLabel.text + " " + provStatus.text
-                    Accessible.onPressAction: root.chooseProvider(String(provRow.modelData.id))
+                    border.color: provSearch.activeFocus ? Theme.primary : Theme.borderColor
                 }
+            }
+
+            ScrollView {
+                id: provScroll
+                objectName: "loginProviderScroll"
+                visible: root.providers.length > 0
+                width: parent.width
+                height: Math.min(provList.implicitHeight, root.providerListMax)
+                contentWidth: availableWidth
+                clip: true
+                ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                ScrollBar.vertical.policy: provList.implicitHeight > root.providerListMax
+                    ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff
+
+                Column {
+                    id: provList
+                    width: provScroll.availableWidth
+                    spacing: Theme.space2
+
+                    Repeater {
+                        model: root.filteredProviders()
+
+                        Rectangle {
+                            id: provRow
+                            required property var modelData
+
+                            objectName: "loginProvider_" + String(provRow.modelData.id)
+                            width: parent.width
+                            height: 36
+                            radius: Theme.radiusControl
+                            color: provMouse.containsMouse ? Theme.hover : Theme.hoverOff
+                            border.width: 1
+                            border.color: Theme.borderColor
+
+                            Text {
+                                id: provLabel
+                                anchors {
+                                    left: parent.left
+                                    leftMargin: 12
+                                    right: provStatus.left
+                                    rightMargin: 8
+                                    verticalCenter: parent.verticalCenter
+                                }
+                                text: String(provRow.modelData.label)
+                                color: Theme.foreground
+                                font.family: PianoTokens.sans
+                                font.pixelSize: Theme.uiSm
+                                font.weight: Theme.weightSemibold
+                                textFormat: Text.PlainText
+                                elide: Text.ElideRight
+                            }
+                            Text {
+                                id: provStatus
+                                objectName: "loginProviderStatus_" + String(provRow.modelData.id)
+                                anchors {
+                                    right: parent.right
+                                    rightMargin: 12
+                                    verticalCenter: parent.verticalCenter
+                                }
+                                text: provRow.modelData.credentialType === ""
+                                      ? qsTr("未登录") : provRow.modelData.credentialType
+                                color: provRow.modelData.credentialType === ""
+                                      ? Theme.warn : Theme.up
+                                font.family: PianoTokens.sans
+                                font.pixelSize: Theme.uiXs
+                                textFormat: Text.PlainText
+                            }
+                            MouseArea {
+                                id: provMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: root.chooseProvider(String(provRow.modelData.id))
+                            }
+                            Accessible.role: Accessible.Button
+                            Accessible.name: provLabel.text + " " + provStatus.text
+                            Accessible.onPressAction: root.chooseProvider(String(provRow.modelData.id))
+                        }
+                    }
+                }
+            }
+
+            Text {
+                visible: root.providers.length > 0 && root.filteredProviders().length === 0
+                width: parent.width
+                text: qsTr("没有匹配的 Provider")
+                color: Theme.mutedForeground
+                font.family: PianoTokens.sans
+                font.pixelSize: Theme.uiSm
+                textFormat: Text.PlainText
+                wrapMode: Text.WordWrap
             }
 
             Text {
                 visible: root.providers.length === 0
                 width: parent.width
-                text: qsTr("没有可登录的 Provider——模型目录尚未就位。")
+                text: root.diagnosis !== ""
+                      ? root.diagnosis
+                      : qsTr("没有可登录的 Provider——模型目录尚未就位。")
                 color: Theme.mutedForeground
                 font.family: PianoTokens.sans
                 font.pixelSize: Theme.uiSm

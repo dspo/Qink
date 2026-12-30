@@ -2,124 +2,143 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import Steer
 
-// 选区浮动动作菜单：贴选区包围盒上方（放不下翻下方），[引用并批注 | 拷贝]
-// 两动作并排（文案仿 pi-app）。定位由宿主（TranscriptView）按
-// SelectionController 的 info.rect 给出；拷贝经 copyRequested 上抛宿主
-// 直调控制器 copyCurrent（写系统剪贴板，text/plain 必有、含格式化块时
-// 附 text/markdown）；Esc/滚动/流式重排会经控制器 clearSelection 让菜单作废。
-// commentEnabled=false（只读页签：没有可落的 QuoteComposer）时「引用并批注」
-// 与其后的分隔线整组不出现，菜单只剩拷贝。
-Rectangle {
+// 选区浮动工具条（pi-app SelectionToolbar 同款；原型定稿版）：
+// [批注 | 拷贝] 并列，圆角 popover 浮条、1px 细分隔线、按钮内边距 12px、字号 14。
+// 拷贝后图标短暂变对钩（Theme.up，900ms 回落），文案保持「拷贝」。
+// 定位由宿主（TranscriptView）按 SelectionController 的 info.rect 给出；
+// 拷贝经 copyRequested 上抛宿主直调控制器 copyCurrent（写系统剪贴板）。
+// commentEnabled=false（只读页签：没有可落的 QuoteComposer）时「批注」与其后的
+// 分隔线整组不出现，菜单只剩拷贝。
+Item {
     id: root
 
     property var info: null
     property bool commentEnabled: true
+    property bool copied: false
 
     signal commentRequested()
     signal copyRequested()
 
     readonly property string accessibleName:
-        commentEnabled ? qsTr("引用并批注 / 拷贝") : qsTr("拷贝")
+        commentEnabled ? qsTr("批注 / 拷贝") : qsTr("拷贝")
 
-    width: menuRow.implicitWidth + 24
-    height: 34
-    radius: Theme.radiusControl
-    color: menuRow.childHovered ? Theme.hover : Theme.popover
-    opacity: menuRow.childPressed ? 0.8 : 1
-    border.width: 1
-    border.color: Theme.borderColor
+    implicitWidth: row.implicitWidth
+    implicitHeight: 32
+    width: implicitWidth
+    height: implicitHeight
 
-    Row {
-        id: menuRow
-        anchors.centerIn: parent
-        spacing: Theme.space4
-
-        property bool childHovered: commentAction.hovered || copyAction.hovered
-        property bool childPressed: commentAction.pressed || copyAction.pressed
-
-        MenuAction {
-            id: commentAction
-            objectName: "selectionMenuComment" // qmltest 探针
-            visible: root.commentEnabled
-            glyph: "❝"
-            label: qsTr("引用并批注")
-            glyphTint: Theme.primary
-            onActivated: root.commentRequested()
-        }
-        Rectangle {
-            visible: root.commentEnabled
-            width: 1
-            height: 14
-            color: Theme.borderColor
-            anchors.verticalCenter: parent.verticalCenter
-        }
-        MenuAction {
-            id: copyAction
-            objectName: "selectionMenuCopy" // qmltest 探针
-            label: qsTr("拷贝")
-            onActivated: root.copyRequested()
-        }
-        Rectangle {
-            width: 1
-            height: 14
-            color: Theme.borderColor
-            anchors.verticalCenter: parent.verticalCenter
-        }
-        Text {
-            text: root.info ? qsTr("%1 块 · %2 字").arg(root.info.blockCount).arg(root.info.text.length) : ""
-            color: Theme.faint
-            font.family: PianoTokens.sans
-            font.pixelSize: Theme.uiXs
-            anchors.verticalCenter: parent.verticalCenter
-        }
+    // 拷贝成功：图标短暂变对钩（pi-app 同款 900ms 回落）
+    function flashCopied() {
+        root.copied = true
+        copyReset.restart()
     }
 
-    component MenuAction: Item {
-        id: action
+    Timer {
+        id: copyReset
+        interval: 900
+        onTriggered: root.copied = false
+    }
 
-        property string label: ""
-        property string glyph: ""
-        property color glyphTint: Theme.foreground
-        property bool hovered: actionMouse.containsMouse
-        property bool pressed: actionMouse.pressed
-        signal activated()
+    Rectangle {
+        anchors.fill: parent
+        radius: Theme.radiusControl
+        color: Theme.popover
+        border.width: 1
+        border.color: Qt.rgba(Theme.foreground.r, Theme.foreground.g, Theme.foreground.b, 0.1)
+    }
 
-        width: actionRow.implicitWidth
-        height: 20
-        anchors.verticalCenter: parent.verticalCenter
+    Row {
+        id: row
+        anchors.fill: parent
 
-        Row {
-            id: actionRow
-            anchors.verticalCenter: parent.verticalCenter
-            spacing: 4
+        // 批注
+        Item {
+            id: annotateButton
+            objectName: "selectionMenuComment" // qmltest 探针
+            visible: root.commentEnabled
+            width: annotateRow.implicitWidth + 24
+            height: row.height
 
-            Text {
-                visible: action.glyph !== ""
-                text: action.glyph
-                color: action.glyphTint
-                font.family: PianoTokens.sans
-                font.pixelSize: Theme.uiSm
-                anchors.verticalCenter: parent.verticalCenter
+            Rectangle {
+                anchors.fill: parent
+                color: annotateMouse.containsMouse ? Theme.accent : "transparent"
             }
-            Text {
-                text: action.label
-                color: action.hovered ? Theme.foreground : Theme.mutedForeground
-                font.family: PianoTokens.sans
-                font.pixelSize: Theme.uiSm
-                anchors.verticalCenter: parent.verticalCenter
+            Row {
+                id: annotateRow
+                anchors.centerIn: parent
+                spacing: 6
+                Glyph {
+                    anchors.verticalCenter: parent.verticalCenter
+                    name: "message-square-plus"
+                    size: 12
+                    tint: Theme.mutedForeground
+                }
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: qsTr("批注")
+                    color: Theme.foreground
+                    font.family: PianoTokens.sans
+                    font.pixelSize: Theme.uiLg
+                }
+            }
+            MouseArea {
+                id: annotateMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.commentRequested()
+                Accessible.role: Accessible.Button
+                Accessible.name: qsTr("批注")
             }
         }
 
-        MouseArea {
-            id: actionMouse
-            anchors.fill: parent
-            cursorShape: Qt.PointingHandCursor
-            hoverEnabled: true
-            onClicked: action.activated()
+        // 细分隔线（仅批注按钮在时）
+        Rectangle {
+            visible: root.commentEnabled
+            width: 1
+            height: row.height
+            color: Theme.borderColor
         }
 
-        Accessible.role: Accessible.Button
-        Accessible.name: action.label
+        // 拷贝
+        Item {
+            id: copyButton
+            objectName: "selectionMenuCopy" // qmltest 探针
+            width: copyRow.implicitWidth + 24
+            height: row.height
+
+            Rectangle {
+                anchors.fill: parent
+                color: copyMouse.containsMouse ? Theme.accent : "transparent"
+            }
+            Row {
+                id: copyRow
+                anchors.centerIn: parent
+                spacing: 6
+                Glyph {
+                    anchors.verticalCenter: parent.verticalCenter
+                    name: root.copied ? "check" : "copy"
+                    size: 12
+                    tint: root.copied ? Theme.up : Theme.mutedForeground
+                }
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: qsTr("拷贝")
+                    color: Theme.foreground
+                    font.family: PianoTokens.sans
+                    font.pixelSize: Theme.uiLg
+                }
+            }
+            MouseArea {
+                id: copyMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.copyRequested()
+                Accessible.role: Accessible.Button
+                Accessible.name: root.copied ? qsTr("已复制") : qsTr("拷贝")
+            }
+        }
     }
 
     Accessible.role: Accessible.Button

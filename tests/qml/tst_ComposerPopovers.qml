@@ -52,7 +52,7 @@ Item {
 
     SignalSpy { id: composeSpy; target: comp; signalName: "compose" }
     SignalSpy { id: stopSpy; target: comp; signalName: "stopRequested" }
-    SignalSpy { id: sendNowSpy; target: comp; signalName: "sendNowRequested" }
+    SignalSpy { id: focusQueueSpy; target: comp; signalName: "focusQueueRequested" }
 
     // 录制回放会话：chat 前一步 = busy 在场；queue 前五步 = busy + 收件箱 4 行
     readonly property url chatRecording: Qt.resolvedUrl("../../piano-harness/mock/chat.json")
@@ -90,7 +90,6 @@ Item {
         c.closeModelPicker()
         c.closeUsageBubble()
         c.benchEffortMenu.close()
-        c.benchLaneMenu.close()
         c.benchLoginPopover.close()
     }
     function clickItem(tc, it) {
@@ -186,17 +185,7 @@ Item {
             tryVerify(function() { return !comp.benchEffortMenu.visible }, 500, "Esc 收起")
         }
 
-        function test_lane_menu_above_split_caret_when_busy_with_draft() {
-            // 发送道菜单仅 busy+草稿（split caret 触发）可见/可开，右缘对齐、上翻
-            const conv = busyConversation()
-            comp.conversation = conv
-            verify(comp.busy, "回放会话 busy 在场")
-            comp.inputArea.text = "草稿"
-            wait(50)
-            assertMenuAbove(this, comp.toggleLaneMenu, comp.benchLaneMenu, "sendSplitCaret", true)
-            // 五档思考菜单打开时发送道菜单照常锚定（互不干扰由 Popup 各自收起）
-            comp.benchLaneMenu.close()
-        }
+
     }
 
     TestCase {
@@ -213,7 +202,8 @@ Item {
             assertAboveTrigger(this, pop, btn, root)
             const pr = popupSceneRect(pop)
             const br = sceneRect(btn)
-            near(this, pr.x + pr.width, br.x + br.width, "右缘对齐模型钮")
+            verify(pr.x <= br.x + br.width && pr.x + pr.width >= br.x,
+                "弹层与模型钮水平重叠（贴钮上方）")
             // 隐宽 = max(15 汉字实测宽, 15 em) + 行左右内衬：真 CJK 字体下两者同值；
             // 缺 CJK 字体的环境样本落 tofu（宽不足 1em），由下限兜底不塌缩
             const picker = findChild(comp, "modelPicker")
@@ -336,7 +326,7 @@ Item {
             comp.inputArea.clear()
             comp.catalogDiagnosis = ""
             composeSpy.clear()
-            sendNowSpy.clear()
+            focusQueueSpy.clear()
             commandSpy.clear()
         }
 
@@ -377,7 +367,7 @@ Item {
             verify(comp.modelPickerOpen, "Enter 拦下开选择器")
         }
 
-        // fast-track（busy + 空草稿 + 无修饰 Enter）同拦：不 sendNow、开选择器
+        // 队首定位（busy + 空草稿 + 无修饰 Enter）同拦：不 sendNow、开选择器
         function test_fast_track_blocked_without_model() {
             const conv = queuedConversation()
             conv.handleFrame({ event: "view", ops: [["d", ["docs", "pi.agent", "model"]]] })
@@ -386,11 +376,11 @@ Item {
             comp.focusInput()
             tryVerify(function() { return comp.inputArea.activeFocus }, 500)
             compare(comp.queueHeadId, "12", "队首在场")
-            sendNowSpy.clear()
+            focusQueueSpy.clear()
             keyClick(Qt.Key_Return)
-            compare(sendNowSpy.count, 0, "fast-track 无模型不上抛 sendNow")
+            compare(focusQueueSpy.count, 0, "队首定位 无模型不上抛 sendNow")
             compare(composeSpy.count, 0)
-            verify(comp.modelPickerOpen, "fast-track 拦下同样开选择器")
+            verify(comp.modelPickerOpen, "队首定位 拦下同样开选择器")
         }
 
         // 斜杠命令不依赖模型，不受拦（compose 仍为 0）
@@ -509,92 +499,57 @@ Item {
             comp.inputArea.clear()
             composeSpy.clear()
             stopSpy.clear()
-            sendNowSpy.clear()
+            focusQueueSpy.clear()
         }
 
-        // 右簇次序：上下文用量（icon）/ 思考档位 / 模型 / 发送（左侧全为 spacer）
-        function test_trailing_cluster_order() {
-            const names = ["contextUsageButton", "thinkingLevelButton",
-                           "modelPickerButton", "sendButton"]
-            const items = names.map(function(n) { return findChild(comp, n) })
-            for (let i = 0; i < items.length; i++)
-                verify(items[i] !== null && items[i].visible, names[i] + " 在场")
-            const xs = items.map(function(it) { return sceneRect(it).x })
-            verify(xs[0] < xs[1] && xs[1] < xs[2] && xs[2] < xs[3],
-                "右簇次序：上下文用量 / 档位 / 模型 / 发送")
-            verify(xs[0] > comp.width / 2, "右簇整体贴工具条尾缘")
-        }
-
-        // busy 态三态：空草稿=停止钮；有草稿=56×32 split（主体排队 + caret）；右簇次序不变
-        function test_busy_split_and_stop_states() {
+        function test_keyboard_only_toolbar() {
             comp.conversation = busyConversation()
-            verify(comp.busy)
-            comp.inputArea.clear()
-            wait(50)
-            const stop = findChild(comp, "stopButton")
-            const split = findChild(comp, "sendSplitButton")
-            const idleSend = findChild(comp, "sendButton")
-            verify(stop !== null && stop.visible, "busy 无草稿 → 停止钮可见")
-            verify(split !== null && !split.visible, "busy 无草稿 → split 收起")
-            verify(!idleSend.visible, "空闲发送钮隐藏")
-            verify(findChild(comp, "sendSplitMain") !== null)
-            verify(findChild(comp, "sendSplitCaret") !== null)
-
-            comp.insertText("草稿")
-            wait(50)
-            verify(split.visible, "busy+草稿 → split 可见")
-            verify(!stop.visible, "有草稿不再显示停止钮")
-            near(this, split.width, 56, "split 槽宽 56（32+24）")
-            const usageX = sceneRect(findChild(comp, "contextUsageButton")).x
-            const effortX = sceneRect(findChild(comp, "thinkingLevelButton")).x
-            const modelX = sceneRect(findChild(comp, "modelPickerButton")).x
-            const sendX = sceneRect(split).x
-            verify(usageX < effortX && effortX < modelX && modelX < sendX,
-                "busy 态右簇：上下文用量 / 档位 / 模型 / 发送区")
+            comp.inputArea.text = "草稿"
+            verify(findChild(comp, "sendButton") === null)
+            verify(findChild(comp, "sendSplitButton") === null)
+            verify(findChild(comp, "stopButton") === null)
+            const model = findChild(comp, "modelPickerButton")
+            const effort = findChild(comp, "thinkingLevelButton")
+            verify(!!model)
+            verify(!!effort)
+            tryVerify(() => sceneRect(model).x < sceneRect(effort).x)
         }
 
-        function test_split_click_and_lane_menu_actions() {
+        function test_stop_needs_two_ctrl_c() {
             comp.conversation = busyConversation()
-            comp.insertText("消息一")
-            wait(50)
-            composeSpy.clear()
-            mouseClick(findChild(comp, "sendSplitMain"), 16, 16)
-            compare(composeSpy.count, 1, "split 主体 = 排队发送")
-            compare(composeSpy.signalArguments[0][0], "消息一")
-            compare(composeSpy.signalArguments[0][2], "followUp", "排队道 = followUp 原词")
-            compare(comp.inputArea.text, "", "发送清框")
-
-            comp.insertText("消息二")
-            wait(50)
-            composeSpy.clear()
-            comp.benchLaneMenu.itemAt(1).trigger()
-            compare(composeSpy.count, 1)
-            compare(composeSpy.signalArguments[0][2], "steer", "菜单第二项 = 引导")
-
-            comp.insertText("消息三")
-            wait(50)
-            composeSpy.clear()
-            comp.benchLaneMenu.itemAt(2).trigger()
-            compare(composeSpy.count, 1)
-            compare(composeSpy.signalArguments[0][2], "interrupt", "菜单第三项 = 打断")
-
-            const keys = comp.benchLaneMenu
-            verify(keys.itemAt(0).shortcutText !== "", "菜单项带快捷键尾标")
-            verify(keys.itemAt(1).shortcutText !== "")
-            verify(keys.itemAt(2).shortcutText !== "")
+            comp.inputArea.text = "草稿"
+            comp.focusInput()
+            tryCompare(comp.inputArea, "activeFocus", true)
+            const ctrl = Qt.platform.os === "osx" ? Qt.MetaModifier : Qt.ControlModifier
+            keyClick(Qt.Key_C, ctrl)
+            compare(stopSpy.count, 0)
+            keyClick(Qt.Key_C, ctrl)
+            tryCompare(stopSpy, "count", 1)
+            compare(comp.inputArea.text, "草稿")
         }
 
-        function test_stop_button_emits_stop_requested() {
+        function test_selection_copies_without_arming_stop() {
             comp.conversation = busyConversation()
-            comp.inputArea.clear()
-            wait(50)
+            comp.inputArea.text = "选中这段"
+            comp.focusInput()
+            tryCompare(comp.inputArea, "activeFocus", true)
+            comp.inputArea.selectAll()
             stopSpy.clear()
-            mouseClick(findChild(comp, "stopButton"), 16, 16)
-            compare(stopSpy.count, 1, "停止钮 → stopRequested")
+            const ctrl = Qt.platform.os === "osx" ? Qt.MetaModifier : Qt.ControlModifier
+            keyClick(Qt.Key_C, ctrl)
+            compare(stopSpy.count, 0, "有选区时 ⌘/Ctrl+C 让位原生复制")
+            comp.inputArea.clear()
+            keyClick(Qt.Key_C, ctrl)
+            compare(stopSpy.count, 0, "第一次无选区仅进入确认态")
+            const hint = findChild(comp, "stopHint")
+            verify(hint !== null && hint.visible)
+            verify(hint.text.indexOf(Qt.platform.os === "osx" ? "⌘C" : "Ctrl+C") >= 0,
+                   "确认提示使用平台快捷键")
+            keyClick(Qt.Key_C, ctrl)
+            compare(stopSpy.count, 1)
         }
 
-        // fast-track：busy + 空草稿 + 无修饰 Enter → 立即发送收件箱队首
-        function test_fast_track_sends_queue_head() {
+        function test_empty_input_focuses_queue_head() {
             const conv = queuedConversation()
             verify(conv.busy, "回放中 busy 在场")
             compare(conv.inbox.count, 4, "收件箱 4 行在场")
@@ -603,11 +558,11 @@ Item {
             comp.focusInput()
             tryVerify(function() { return comp.inputArea.activeFocus }, 500)
             compare(comp.queueHeadId, "12", "队首 id = inbox 首行 submissionId")
-            sendNowSpy.clear()
+            focusQueueSpy.clear()
             keyClick(Qt.Key_Return)
-            compare(sendNowSpy.count, 1, "fast-track 上抛 sendNowRequested")
-            compare(sendNowSpy.signalArguments[0][0], "12")
-            compare(composeSpy.count, 0, "fast-track 不走 compose")
+            compare(focusQueueSpy.count, 1, "队首定位 上抛 focusQueueRequested")
+            compare(focusQueueSpy.signalArguments[0][0], "12")
+            compare(composeSpy.count, 0, "队首定位 不走 compose")
         }
     }
 
@@ -623,7 +578,7 @@ Item {
             wait(50)
             const label = findChild(comp, "modelPickerButtonLabel")
             verify(label.visible)
-            compare(label.text, "模型", "无目录无会话 → 兜底文案")
+            compare(label.text, "", "无目录无会话 → 模型段为空")
             verify(!label.truncated && label.width >= label.implicitWidth, "当前模型标签不省略")
         }
 
@@ -632,9 +587,11 @@ Item {
             comp.conversation = PianoReplay.load(root.chatRecording, root)
             comp.conversation.replayAll()
             wait(50)
+            const provider = findChild(comp, "modelPickerButtonProvider")
             const label = findChild(comp, "modelPickerButtonLabel")
-            // chat 录制 pi.agent.model = faux/faux-1；目录缺席 → 路由键兜底
-            compare(label.text, "faux \u00b7 faux-1", "标签 = provider · modelId（目录缺席兜底）")
+            // 原型读数行拆两段：provider（info 色）+ 「· model」
+            compare(provider.text, "faux", "provider 段")
+            compare(label.text, "\u00b7 faux-1", "model 段 = · modelId（目录缺席兜底）")
             comp.conversation = null
         }
     }

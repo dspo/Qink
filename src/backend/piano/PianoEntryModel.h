@@ -63,10 +63,14 @@ public:
     [[nodiscard]] QHash<int, QByteArray> roleNames() const override;
 
     [[nodiscard]] int count() const;
+    [[nodiscard]] const QList<Row> &rows() const { return m_rows; }
+    [[nodiscard]] quint64 revision() const { return m_revision; }
+    [[nodiscard]] const QVariantList &window() const { return m_window; }
 
     // 窗口差分同步：以当前 earlier + window 重排全序列，按 id 差分发信号。
     // 窗口推进（头部剔除最老 + 尾部追加）即发保守的 rowsRemoved/rowsInserted。
     void sync(const QVariantList &window);
+    void sync(const QVariantList &window, const QVariantList &earlier);
 
     // 控制器翻页：整体替换前置页（此前已取到的旧页由调用方拼好一并传入），
     // 与当前 window 拼接后重差分。earlier 页不得与 window 重叠（含重复 id）。
@@ -80,6 +84,7 @@ private:
     void resync();  // m_earlier + m_window → 差分应用
 
     QList<Row> m_rows;
+    quint64 m_revision = 1;
     QVariantList m_earlier;
     QVariantList m_window;
 };

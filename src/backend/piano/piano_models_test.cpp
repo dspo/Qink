@@ -477,6 +477,24 @@ int main(int argc, char **argv) {
         check(model.data(model.index(0, 0), textRole).toString() == QLatin1String("first"),
               "inbox: string content surfaces as text");
 
+        // 同序内容/模式变更：dataChanged 驱动绑定行刷新（不能只发 layoutChanged）。
+        signals_.reset();
+        QVariantList modeChanged;
+        modeChanged.append(QVariantMap{{QStringLiteral("id"), 1.0},
+                                       {QStringLiteral("mode"), QStringLiteral("steer")},
+                                       {QStringLiteral("content"), QStringLiteral("first")}});
+        modeChanged.append(item(2, QStringLiteral("second")));
+        modeChanged.append(item(3, QStringLiteral("third")));
+        model.sync(modeChanged);
+        check(signals_.changed == 1 && signals_.layout == 0 &&
+                  model.modeOf(QStringLiteral("1")) == QLatin1String("steer"),
+              "inbox: same-order mode update emits dataChanged");
+        signals_.reset();
+        model.sync(items);
+        check(
+            signals_.changed == 1 && model.modeOf(QStringLiteral("1")) == QLatin1String("followUp"),
+            "inbox: mode reset restores dataChanged");
+
         // 重排（move 第三项到最前）：rowsMoved。
         signals_.reset();
         QVariantList reordered;

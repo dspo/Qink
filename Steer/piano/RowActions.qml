@@ -5,7 +5,7 @@
 // 分叉只上抛 forkRequested（sheet 侧 conversation.forkFrom → 开新 sheet，本件不调）；
 // 重命名只上抛 renameRequested（rename = 会话标题，锚定 assistant 行只是入口——
 // 弹层与 setTitle 归 sheet，本件不持有标题）。
-// hovered 由转录 delegate 注入（行 hover 态经 opacity 显隐按钮面）。
+// 轮末操作行常显；hovered 保留为兼容注入属性，不控制可见性。
 // 高度恒定 24、不随 hover 变（hover 改高度会牵动转录内容高度 → 滚动
 // 位置跳动，Piano 二期 #6 回归）；未 hover 时经 enabled 关交互与焦点链。
 pragma ComponentBehavior: Bound
@@ -43,11 +43,8 @@ Item {
 
     implicitWidth: buttons.implicitWidth + 8
     implicitHeight: 24
-    opacity: root.hovered ? 1 : 0
-
-    Behavior on opacity {
-        NumberAnimation { duration: 120 }
-    }
+    // 轮末操作行恒显示（轮末 assistant 行下方；不再随 hover 显隐）
+    opacity: 1
 
     function copyRow(): void {
         if (root.text === "")
@@ -141,9 +138,8 @@ Item {
         x: 4
         height: 24
         spacing: 2
-        // 未 hover 时随父 opacity 隐没，交互与焦点链一并关闭（可见性
-        // 不回写高度——恒高约束是本件与转录布局的契约）
-        enabled: root.hovered
+        // 恒显示 → 恒可交互（高度恒定 24，不随 hover 变）
+        enabled: true
 
         ActionIconButton {
             objectName: "rowActionCopy"

@@ -333,8 +333,8 @@ EditorInput {
                       "EditorInput：双向同步稳定（无绑定环）");
 
                 const qreal lh = qmlEditor->property("lineHeightPx").toReal();
-                check(lh >= 20.5 && lh <= 21.5,
-                      "EditorInput：syncLineHeight 使 lineHeightPx 属性落 21px");
+                check(lh >= 23.5 && lh <= 24.5,
+                      "EditorInput：syncLineHeight 使 lineHeightPx 属性落 24px（原型行高）");
 
                 inputObj->setProperty("width", 200);
                 QCoreApplication::processEvents();

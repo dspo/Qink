@@ -322,6 +322,36 @@ int main(int argc, char **argv) {
               "attach: run 在场即 busy，条目入窗");
     }
 
+    // ── attach 前队列：失败必须明确回复，且不能跨断线陈旧补发 ──
+    {
+        steer::piano::PianoConversation conversation;
+        FrameSink sink;
+        conversation.setTransport(&sink);
+        FailedSpy failedSpy;
+        failedSpy.connect(conversation);
+        conversation.setConversationId(QStringLiteral("9"));
+        conversation.send(QStringLiteral("早期草稿"), {});
+        check(sink.frames.isEmpty(), "未 attach 的提交先排队");
+        conversation.attach();
+        const QVariantMap attach = lastFrame(sink);
+        deliverError(conversation, attach, QStringLiteral("Forbidden"), QStringLiteral("不能附着"));
+        check(failedSpy.count == 2 && failedSpy.op == QLatin1String("submit") &&
+                  failedSpy.errorName == QLatin1String("NotAttached"),
+              "attach 失败对排队提交回报错");
+        const qsizetype framesBefore = sink.frames.size();
+        conversation.attach();
+        deliverOk(
+            conversation, lastFrame(sink),
+            QVariantMap{
+                {QStringLiteral("conversation"), QVariantMap{{QStringLiteral("id"), 9}}},
+                {QStringLiteral("view"), QVariantMap{{QStringLiteral("conversation"),
+                                                      QVariantMap{{QStringLiteral("id"), 9}}},
+                                                     {QStringLiteral("entries"), QVariantList{}},
+                                                     {QStringLiteral("docs"), QVariantMap{}}}}});
+        check(conversation.attached() && sink.frames.size() == framesBefore + 1,
+              "重连后只完成 attach，不补发陈旧草稿");
+    }
+
     // ── attach（按 key + cwd）：形状、NotFound 错误面、成功后 key 回存 ──
     {
         steer::piano::PianoConversation conversation;
@@ -648,6 +678,7 @@ int main(int argc, char **argv) {
         steer::piano::PianoConversation conversation;
         FrameSink sink;
         conversation.setTransport(&sink);
+        attachFixture(conversation, sink, QStringLiteral("重试会话"));
         ForkSpy forkSpy;
         forkSpy.connect(conversation);
 
@@ -728,6 +759,7 @@ int main(int argc, char **argv) {
         steer::piano::PianoConversation conversation;
         FrameSink sink;
         conversation.setTransport(&sink);
+        attachFixture(conversation, sink, QStringLiteral("回卷会话"));
         FailedSpy failedSpy;
         failedSpy.connect(conversation);
         RewindListSpy listSpy;
@@ -909,6 +941,43 @@ int main(int argc, char **argv) {
         check(conversation.lastError() == QLatin1String("busy"), "ok:false → lastError 记录");
         conversation.handleFrame(failureReply);
         check(failedSpy.count == 1, "重复应答不重放（在途表已清）");
+    }
+
+    // ── 实时窗口滑动：离开窗口的条目留在本地历史，翻页游标连续 ──
+    {
+        steer::piano::PianoConversation conversation;
+        FrameSink sink;
+        conversation.setTransport(&sink);
+        conversation.setConversationId(QStringLiteral("8"));
+        conversation.attach();
+        deliverOk(
+            conversation, lastFrame(sink),
+            QVariantMap{{QStringLiteral("conversation"), QVariantMap{{QStringLiteral("id"), 8}}},
+                        {QStringLiteral("view"),
+                         QVariantMap{{QStringLiteral("conversation"),
+                                      QVariantMap{{QStringLiteral("id"), 8}}},
+                                     {QStringLiteral("entries"),
+                                      QVariantList{userEntry(10, QStringLiteral("十")),
+                                                   userEntry(11, QStringLiteral("十一")),
+                                                   userEntry(12, QStringLiteral("十二"))}},
+                                     {QStringLiteral("before"), 9},
+                                     {QStringLiteral("docs"), QVariantMap{}}}}});
+        conversation.handleFrame(QVariantMap{
+            {QStringLiteral("event"), QStringLiteral("view")},
+            {QStringLiteral("ops"),
+             QVariantList{QVariantList{QStringLiteral("p"), QVariantList{QStringLiteral("entries")},
+                                       0, 1, QVariantList{}}}}});
+        auto *entries = conversation.entries();
+        check(entries->count() == 3 &&
+                  entries->index(0, 0)
+                          .data(static_cast<int>(steer::piano::PianoEntryModel::Role::EntryIdRole))
+                          .toString() == QLatin1String("10"),
+              "窗口滑动：被移出的旧条目保留在本地历史");
+        conversation.loadEarlier();
+        const QVariantMap query = lastFrame(sink).value(QStringLiteral("query")).toMap();
+        check(lastFrame(sink).value(QStringLiteral("op")).toString() == QLatin1String("entries") &&
+                  query.value(QStringLiteral("maxEntryId")).toDouble() == 9.0,
+              "窗口滑动：翻页上界接着本地保留的最老条目");
     }
 
     // ── loadEarlier：entries 翻页前置 + canLoadEarlier 翻转 + 根替换重置 ──

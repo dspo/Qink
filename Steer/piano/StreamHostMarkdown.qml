@@ -17,6 +17,11 @@ Item {
     property real pixelSize: Theme.uiLg
     property real lineHeightFactor: 1.6
     property int startIndex: 0
+    property alias viewportTop: stream.viewportTop
+    property alias viewportHeight: stream.viewportHeight
+    signal compensate(real delta)
+    // 富文本默认样式表（宿主注入，如 PianoRichTextStyle.styleSheet）
+    property string richTextStyle: ""
 
     implicitWidth: width
     implicitHeight: stream.implicitHeight
@@ -24,10 +29,12 @@ Item {
 
     StreamMarkdown {
         id: stream
+        onCompensate: delta => root.compensate(delta)
         width: root.width
         document: root.document
         rowId: root.rowId
         selectionController: root.selectionController
+        richTextStyle: root.richTextStyle
         selectable: root.selectionController !== null
         foreground: root.foregroundColor
         fontFamily: root.fontFamily
@@ -39,6 +46,7 @@ Item {
         codeComponent: hostCodeComp
         mathComponent: hostMathComp
         mermaidComponent: hostMermaidComp
+        svgComponent: hostSvgComp
     }
 
     Text {
@@ -73,5 +81,10 @@ Item {
     Component {
         id: hostMermaidComp
         StreamHostMermaid {}
+    }
+
+    Component {
+        id: hostSvgComp
+        StreamHostSvg {}
     }
 }

@@ -22,7 +22,7 @@ Item {
 
     // 8×8 真实 PNG（真字节，可解码）
     readonly property string pngB64:
-        "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAAFklEQVR4nGP4z8DwHwyBNAMDAwMABksD/7t3cAAAAABJRU5ErkJggg=="
+        "iVBORw0KGgoAAAANSUhEUgAAAAsAAAALCAIAAAAmzuBxAAAADUlEQVR4nGNgGAX0BwABdgABng9ZqQAAAABJRU5ErkJggg=="
 
     // 手工会话：user 条目 content = 可选文本 + n 张 image 块
     function pushUserImages(conv, entryId, text, images) {

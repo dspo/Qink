@@ -27,51 +27,19 @@ Item {
     property real lineHeightFactor: host ? host.lineHeightFactor : 1.6
     width: host ? host.width : 0
 
-    readonly property Item loadedCode: codeLoader.item as Item
+    readonly property Item loadedCode: card
 
     implicitWidth: width
-    implicitHeight: root.completed
-        ? (root.loadedCode ? root.loadedCode.implicitHeight : 0)
-        : plainBody.implicitHeight + 20
+    implicitHeight: card.implicitHeight
 
-    Loader {
-        id: codeLoader
+    CodeCard {
+        id: card
         width: root.width
-        active: root.completed
-        sourceComponent: codeCardComp
-    }
-
-    Component {
-        id: codeCardComp
-
-        CodeCard {
-            width: root.width
-            code: root.code
-            lang: root.language
-        }
-    }
-
-    Rectangle {
-        visible: !root.completed
-        anchors.fill: parent
-        radius: Theme.radiusControl
-        color: Theme.inset
-        border.width: 1
-        border.color: Theme.line
-    }
-
-    TextEdit {
-        id: plainBody
-        visible: !root.completed
-        x: 10
-        y: 10
-        width: Math.max(0, root.width - 20)
-        readOnly: true
-        text: root.code
-        textFormat: TextEdit.PlainText
-        wrapMode: TextEdit.NoWrap
-        font.family: PianoTokens.mono
-        font.pixelSize: Theme.uiBase
-        color: root.foreground
+        code: root.code
+        lang: root.language
+        streaming: !root.completed
+        controller: root.selectionController as SelectionController
+        rowId: root.rowId
+        blockId: root.blockId
     }
 }

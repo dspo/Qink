@@ -13,6 +13,7 @@
 
 #include "PianoEntryModel.h"
 #include "PianoInboxModel.h"
+#include "PianoTimeline.h"
 #include "PianoToolCallModel.h"
 
 // Piano 频道控制器（docs/piano-protocol.md §5–§6）：一条频道上一个会话的
@@ -57,6 +58,7 @@ class PianoConversation : public QObject {
     Q_PROPERTY(QString lastError READ lastError NOTIFY lastErrorChanged)
 
     Q_PROPERTY(steer::piano::PianoEntryModel *entries READ entries CONSTANT)
+    Q_PROPERTY(steer::piano::PianoTimeline *timeline READ timeline CONSTANT)
     Q_PROPERTY(steer::piano::PianoToolCallModel *toolCalls READ toolCalls CONSTANT)
     Q_PROPERTY(steer::piano::PianoInboxModel *inbox READ inbox CONSTANT)
 
@@ -106,6 +108,7 @@ public:
     void setCwd(const QString &cwd);
     [[nodiscard]] QString lastError() const;
     [[nodiscard]] PianoEntryModel *entries();
+    [[nodiscard]] PianoTimeline *timeline() const { return m_timeline; }
     [[nodiscard]] PianoToolCallModel *toolCalls();
     [[nodiscard]] PianoInboxModel *inbox();
     [[nodiscard]] bool busy() const;
@@ -242,6 +245,15 @@ private:
     using ReplyContinuation = std::function<void(const QVariantMap &reply)>;
 
     int sendRequest(const QString &op, const QVariantMap &body, ReplyContinuation onOk);
+    // attach 完成前到达的命令（契约 §5：频道首条请求必须是 attach）：先排队，
+    // attach 成功应答后按序补发（启动/重连间隙里用户点模型/思考档等不报错）
+    struct QueuedRequest {
+        QString op;
+        QVariantMap body;
+        ReplyContinuation onOk;
+    };
+    void flushPreAttachQueue();
+    void rejectPreAttachQueue(const QString &reason);
     void submitInput(const QString &text, const QVariantList &images, const QString &whenBusy);
     // fork 共面（forkFrom / retryFrom / editFrom 三入口同走；options 缺省无键，
     // 服务端 reason 缺省 "fork"）。应答续体共用 forked 投影。
@@ -257,15 +269,21 @@ private:
 
     PianoChannelTransport *m_transport = nullptr;
     PianoEntryModel *const m_entries;
+    PianoTimeline *const m_timeline;
+    quint64 m_toolRevision = 0;
+    QVariantList m_toolWindow;
     PianoToolCallModel *const m_toolCalls;
     PianoInboxModel *const m_inbox;
 
     QVariant m_view;  // ConversationView：conversation / entries / before? / docs（map 形）
     QHash<int, ReplyContinuation> m_pending;
+    QList<QueuedRequest> m_preAttachQueue;
     int m_nextRequestId = 1;
 
     // 翻页状态：前置页（升序）+ 是否可能还有更早（视图 before / 页 next）。
     QVariantList m_earlierPages;
+    bool m_fetchingEarlier = false;
+    quint64 m_pageEpoch = 0;
     bool m_canLoadEarlier = false;
 
     // 回放状态。

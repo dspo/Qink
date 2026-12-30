@@ -224,8 +224,8 @@ Item {
                         width: Math.min(implicitWidth, parent.width * 0.45)
                         text: row.modelData ? row.modelData.detail : ""
                         color: root.cDetail
-                        font.family: PianoTokens.sans
-                        font.pixelSize: Theme.uiSm
+                        font.family: PianoTokens.mono
+                        font.pixelSize: Theme.uiXs
                         elide: Text.ElideMiddle
                         horizontalAlignment: Text.AlignRight
                         Accessible.ignored: true

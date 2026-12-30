@@ -13,6 +13,8 @@ Item {
     property string plainText: ""
     property bool streaming: false
     property bool mathMode: false
+    // 富文本默认样式表：宿主注入（如 PianoRichTextStyle）；未注入时用 p4 的表格样式
+    property string styleSheet: ""
     property bool dark: false
     property bool handleLinksExternally: true
     property SelectionController controller: null
@@ -35,6 +37,8 @@ Item {
     // qmllint enable missing-property
 
     readonly property Item activeEdit: edit
+    signal clicked()
+    property alias wrapMode: edit.wrapMode
     readonly property alias textDocument: edit.textDocument
     readonly property alias selectionStart: edit.selectionStart
     readonly property alias selectionEnd: edit.selectionEnd
@@ -68,11 +72,32 @@ Item {
         + " padding: 6px 10px; }"
         + "table.sd-table td.sd-td { border-top: 1px solid " + Theme.line
         + "; border-left: none; border-right: none; border-bottom: none; padding: 6px 10px; }"
+    // 所有富文本块都经 MathDoc.setHtml：默认样式表（段落 / 引用 / 列表 / 表格的
+    // 表现）只有走这条入口才生效。非数学块的 HTML 没有 data-tex 占位，setHtmlDoc
+    // 原样通过。流式尾块仍走 text 纯文本。
     function applyDoc() {
-        if (!root.mathMode) return
+        // 流式期间也走富文本（pi-app 一致的边输出边渲染：表格等块级结构随输出成形）。
+        // 只要 html 就位就用它；没有 html 时才退回纯文本（见 syncText）。
+        if (root.richHtml.length === 0) return
+        edit.textFormat = TextEdit.RichText
         MathDoc.fontPixels = root.pixelSize
-        MathDoc.styleSheet = root.tableCss
+        MathDoc.styleSheet = root.styleSheet.length > 0 ? root.styleSheet : root.tableCss
         MathDoc.setHtml(edit.textDocument, root.richHtml, root.dark)
+    }
+
+    // 文档内容的唯一写入口：有 html 就渲染富文本（含流式中）；
+    // 只有 html 还没就位时才退回流式纯文本。
+    function syncPlain() {
+        edit.textFormat = TextEdit.PlainText
+        edit.text = root.plainText
+    }
+    function syncText() {
+        const begin = edit.selectionStart
+        const end = edit.selectionEnd
+        if (root.richHtml.length > 0) root.applyDoc()
+        else root.syncPlain()
+        if (begin < end && end <= edit.length)
+            edit.select(begin, end)
     }
 
     function activateLink(link) {
@@ -142,7 +167,11 @@ Item {
     function cancelAndMaybeLink(mouse) {
         const ctl = root.controller
         if (ctl !== null && typeof ctl.cancelDrag === "function") ctl.cancelDrag()
-        if (typeof edit.linkAt === "function") root.activateLink(edit.linkAt(mouse.x, mouse.y))
+        const link = ctl !== null && typeof ctl.linkAt === "function"
+            ? ctl.linkAt(edit, mouse.x, mouse.y) : ""
+        if (link === "") return false
+        root.activateLink(link)
+        return true
     }
 
     function finishSelection(mouse) {
@@ -151,7 +180,7 @@ Item {
             if (typeof ctl.finishDrag === "function") ctl.finishDrag()
             return
         }
-        root.cancelAndMaybeLink(mouse)
+        if (!root.cancelAndMaybeLink(mouse)) root.clicked()
     }
 
     TextEdit {
@@ -172,8 +201,9 @@ Item {
         persistentSelection: true
         cursorVisible: false
         selectionColor: Qt.alpha(Theme.primary, 0.45)
-        textFormat: root.mathMode || !root.streaming ? TextEdit.RichText : TextEdit.PlainText
-        text: root.mathMode ? "" : (root.streaming ? root.plainText : root.richHtml)
+        // textFormat/content 由 syncText 显式切换，避免 PlainText 状态清掉后续锚点。
+        // 注意：text 不能写绑定。流式结束时绑定若把 text 置空，会把文档清掉，
+        // 与 applyDoc 的 setHtml 互相覆盖（实测导致内容消失）。改为由 syncText 显式管理。
         color: root.foreground
         font.family: root.fontFamily
         font.pixelSize: root.pixelSize
@@ -182,14 +212,15 @@ Item {
         Keys.onPressed: (event) => root.handleKey(event)
     }
 
-    onRichHtmlChanged: root.applyDoc()
-    onDarkChanged: root.applyDoc()
-    onPixelSizeChanged: root.applyDoc()
-    onMathModeChanged: {
-        if (root.mathMode) root.applyDoc()
-    }
+    onRichHtmlChanged: root.syncText()
+    onDarkChanged: root.syncText()
+    onPixelSizeChanged: root.syncText()
+    onMathModeChanged: root.syncText()
+    onStyleSheetChanged: root.syncText()
+    onStreamingChanged: if (root.richHtml.length === 0) root.syncText()
+    onPlainTextChanged: if (root.richHtml.length === 0) root.syncText()
     Component.onCompleted: {
-        root.applyDoc()
+        root.syncText()
         root.syncRegistration()
     }
     Component.onDestruction: {

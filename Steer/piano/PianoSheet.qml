@@ -14,10 +14,6 @@ import "annotate"
 Item {
     id: root
 
-    // Piano 对话面等宽字面装载（Maple Mono NF CN 四字面；家族名经 PianoTokens.mono
-    // 单源在 piano 子树生效）
-    PianoFonts { id: pianoFonts }
-
     // SheetHost 注入
     required property string sheetId
     property bool shown: true
@@ -106,6 +102,7 @@ Item {
         const body = withQuotes(text, quotes)
         const imageList = images !== null && images !== undefined ? images : []
         if (body.trim() === "" && imageList.length === 0) return
+        if (!root.conversation.busy || sendMode === "interrupt") transcript.scrollToBottom()
         const lane = sendMode === undefined || sendMode === null || sendMode === "" ? "followUp" : String(sendMode)
         if (root.conversation.busy) root.sendOnLane(body, lane, imageList)
         else root.conversation.send(body, imageList)
@@ -203,11 +200,44 @@ Item {
             : root.hasCredentialsNoModelsLine(report, providers)
     }
 
+    // 模型服务未就绪（sidecar 起不来/还在启动）：report 永远回不来，空态不能
+    // 只说「尚无已登录的 Provider」——显示 PianoLink 的失败原因（如找不到后端
+    // 程序 + 查过的候选路径），否则用户会以为是没登录
+    function serviceDownLine() {
+        if (PianoLink.status === "failed" && PianoLink.statusError !== "")
+            return PianoLink.statusError
+        if (PianoLink.status !== "ready")
+            return qsTr("模型服务尚未就绪（Piano harness 未启动）")
+        return ""
+    }
+
+    // 顶部横幅文案：对用户不出现 sidecar 术语；只有确实在启动/重启时才说「重启中」，
+    // 否则直接报出 Piano harness 的错误（或单纯「会话未连接」）
+    function _bannerLinkDownText() {
+        return PianoLink.statusError !== ""
+            ? qsTr("Piano harness 发生错误：%1").arg(PianoLink.statusError)
+            : qsTr("Piano harness 未就绪")
+    }
+    function _bannerDetachedText() {
+        if (PianoLink.status === "starting") return qsTr("Piano harness 重启中…")
+        if (PianoLink.status === "failed") return root._bannerLinkDownText()
+        return qsTr("会话未连接")
+    }
+    function bannerMessage() {
+        const state = banner.bannerState
+        if (state === "link") return root._bannerLinkDownText()
+        if (state === "detached") return root._bannerDetachedText()
+        if (state === "failed")
+            return qsTr("上一轮以错误结束（%1）——可重发消息重试").arg(root.conversation.runFailureReason)
+        return ""
+    }
+
     // 诊断主入口（纯函数，只读入参）：sheet 级绑定单点
     function catalogDiagnosis(report, count) {
-        if (report === null || report === undefined || count > 0
-                || Object.keys(report).length === 0)
+        if (count > 0)
             return ""
+        if (report === null || report === undefined || Object.keys(report).length === 0)
+            return root.serviceDownLine()
         const access = root.authAccessProblem(report)
         return access !== "" ? access : root.catalogGap(report)
     }
@@ -506,7 +536,11 @@ Item {
         onRemoveRequested: (id) => root.conversation.queueRemove(id)
         onModeChangeRequested: (id, mode) => root.conversation.queueSetMode(id, mode)
         onReorderRequested: (id, beforeId) => root.conversation.queueMove(id, beforeId)
-        onSendNowRequested: (id) => root.sendNow(id)
+        onSendNowRequested: (id) => {
+            root.sendNow(id)
+            composer.focusInput()
+        }
+        onReturnToInput: composer.focusInput()
         onClearRequested: root.clearQueue()
     }
 
@@ -540,13 +574,14 @@ Item {
         // qmllint disable missing-type
         conversation: root.conversation
         models: PianoLink.models
+        loginProviders: PianoLink.loginProviders
         catalogDiagnosis: root.catalogDiagnosis(PianoLink.modelsReport, PianoLink.models.count)
         // qmllint enable missing-type
         onCompose: (text, quotes, sendMode, images) => root.routeSend(text, quotes, sendMode, images)
         onStopRequested: {
             if (root.conversation !== null) root.conversation.abort()
         }
-        onSendNowRequested: (id) => root.sendNow(id)
+        onFocusQueueRequested: (id) => queueStrip.focusHead(id)
         onCommandRequested: (name, args) => root.runCommand(name, args)
         onSubagentOpenRequested: (cid) => root.openSubagentSheet(cid)
     }
@@ -571,10 +606,7 @@ Item {
         Text {
             id: bannerText
             anchors.centerIn: parent
-            text: banner.bannerState === "link" ? qsTr("Piano sidecar 未就绪：%1").arg(PianoLink.statusError)
-                  : banner.bannerState === "detached" ? qsTr("会话未连接——sidecar 重启中")
-                  : banner.bannerState === "failed" ? qsTr("上一轮以错误结束（%1）——可重发消息重试").arg(root.conversation.runFailureReason)
-                  : ""
+            text: root.bannerMessage()
             color: Theme.primaryForeground
             font.family: PianoTokens.sans
             font.pixelSize: Theme.uiSm

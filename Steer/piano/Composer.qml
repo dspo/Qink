@@ -7,89 +7,7 @@ import Steer
 import "suggest"
 import "editor"
 
-// 输入区（编辑器级重写）：EditorInput（QuickMirror EditorView 包装），
-// 键道/placeholder/行高语义同前（Enter 发送、Shift+Enter 换行、Ctrl+Z /
-// Ctrl+Shift+Z / Ctrl+Y 撤销重做）+ 引用 chips 槽 + 编辑器级 suggest 弹层
-//（/ 斜杠命令静态表——Phase 1 pi-durable 自有能力，无 @ 文件）。
-//
-// 视觉纪律：纯色 surface（磨砂禁用）；聚焦不改边框、无焦点描边——caret 即
-// 焦点指示；placeholder 为输入框背景 Text（文本为空且无 preedit 时可见）。
-//
-// 结构（根卡容纳面）：根卡内**单一 ColumnLayout**（引用槽位/chips 行条件
-// 显隐 + 输入区 + 工具条行），根 implicitHeight = layout.implicitHeight +
-// 上下 margin；工具条宽绑卡内宽（Layout.fillWidth）——任何子件不越卡界，
-// 多行增高时 layout implicit 随动、卡片整卡长高。
-//
-// 工具条（RowLayout 语义）：
-//   middle   弹性 spacer（Layout.fillWidth；工具条收缩缺额全由它吃）
-//   trailing 历史会话触发钮（icon-only；弹层与宿主 focus/instantiate 归 sheet，
-//            本件只上抛 historyRequested）|
-//            上下文用量触发钮（icon-only ◔；用量气泡入口）|
-//            思考档位触发钮（pi 档位值 off/low/medium/high/max + ▾，五档菜单，
-//            select → conversation.setThinkingLevel 直调）| 模型触发钮（标签
-//            provider · model，定宽；ModelPicker 自持，select →
-//            conversation.setModel 直调）| 发送区三态（空闲=圆形发送钮；busy+草稿=
-//            56×32 split 钮：左=排队(followUp)、右 caret 拉出排队/引导/打断；
-//            busy 无草稿=停止钮）
-//
-// 模型钮定宽：钮宽 = clamp(当前模型标签实测宽 + 钮内 chrome（icon + ▾ + 间距 +
-//   内衬），56, 200)；清单宽幅不参与（Phase 1 目录来自 PianoModelModel，定宽只随
-//   当前标签变即可避免选中跳动）；超帽由钮内 elide 兜底。
-//
-// 折叠优先级（窄宽自右向左收）：spacer 吃缺额 → 模型钮 icon-only（levelMicro，
-//   I-206 极窄地板）→ 仍不够工具条 clip 兜底 → 发送区永不截断。历史/用量钮
-//   icon-only 恒定宽，不参与收拢。
-//
-// 宽帽：composerMaxWidth = 160 × 输入体等宽列宽（contentColumns）+ 输入体内衬 +
-//   卡内边距 + 边框；宿主（PianoSheet）据它居中限宽。
-//
-// suggest：SuggestWidget 锚定 input.editor.cursorRectangle（只出现在光标上方，高度帽
-// 不翻面）；键盘经 Keys.BeforeItem 优先喂 defaultKeymap——suggest 开启时
-// Up/Down/PageUp/PageDown/Esc/Enter/Tab 全归弹层，Enter 优先接受补全不发送；
-// 关闭时键道原样（Enter 发送、Shift+Enter 换行不变）。焦点始终留在输入框。
-// IME 双守卫（composing 与 inputMethodComposing 两独立源）：包装键道组合态
-// 守卫前移（组合中按键先落引擎，不进 suggest）+ suggest handleKey 自持守卫。
-//
-// 斜杠命令（静态八条）：键入 "/" 弹候选（model/thinking/compact/rename/reset/
-// new/history/help），Enter 接受插入 "/cmd "；发送时 trimmed 文本以 "/" 起首且首段命中
-// 命令表 → commandRequested(name, args)（args = 余部去前导空白）替代 compose；
-// 未知的 "/x" 按纯文本发送。帮助文案归 sheet（本件只上抛）。
-//
-// 引用（quotes）双通道：
-//   内建 quotes 属性 + chips（P1 通路，槽位为 null 时沿用）；
-//   冻结槽位 quoteComposer（Component）：PianoSheet 注入 QuoteComposer，
-//   非 null 时替换 chips 区渲染；compose(text, quotes, sendMode) 的 quotes 透传
-//   槽位组件的 quotes 属性（组件暴露 clear() 则发送后调用清钩）。
-//
-// 发送三车道（durable 原词）：sendMode ∈ "followUp" | "steer" | "interrupt"
-//（空闲态 sheet 忽略 mode 直接 send）。键盘：Enter=排队（followUp）、⌘/Ctrl+Enter=
-// 引导（steer）、⇧⌘/Ctrl+Shift+Enter=打断（interrupt）；split caret 菜单显式三选。
-// 「边界一次全放」是 sidecar 的 steeringMode/followUpMode 职责，本件只管选道。
-// busy + 空草稿 + 无修饰 Enter = fast-track 立即发送收件箱队首（sendNowRequested）。
-//
-// 无模型门控：会话在场且未选模型（modelId === ""）时，全部发送入口（发送钮 /
-// split 主体 / 发送道菜单三车道 / 键盘 Enter 三道 / fast-track Enter）拦下——开
-// 模型选择器 + 内联提示「先选择模型」，草稿保留；斜杠命令不拦（不依赖模型）。
-// 模型钮换「选择模型」+ 工具条注意色（Theme.warn）警示装。目录为空时的成因
-// 一句话由 sheet 的 catalogDiagnosis 生成、透传 ModelPicker 空态展示。
-//
-// 浮层（档位/发送模式菜单、模型清单、用量气泡、登录卡）：全部是锚定触发钮的
-// Popup（Controls 语义承担越窗重定位、外点/Esc 收起、焦点）。Composer 恒在
-// sheet 底部、下方没有空间，而 Popup 自带的重定位只平移不换边——选边由
-// PopupAnchor 判定（StyledMenu.popupAttachedTo / Popover.popupAttachedTo）。
-// 触发钮 closePolicy 为 CloseOnPressOutsideParent，再点触发钮即收起。
-// suggest 弹层是光标锚定的 inline Item（焦点须留在输入框），外点收起仍走 outsideClose。
-//
-// 图片粘贴附件：⌘V 粘贴仲裁（ImageAttachment.arbitratePaste，C++ 静态判定）→
-// 归一化（ImageAttachment.prepare，QtConcurrent 离 UI 线程）→ 附件条 ImageStrip
-//（thumb 缩略、三态、移除/重试）→ 发送随 compose(images) 上抛。compose 携带的
-// images 是协议形（ImageInput）：base64 条目 → {dataBase64, mimeType}（文件路径
-// 条目经 addFromPath 读入同一归一化管线）。拖拽落图：sheet 持 DropArea（图片
-// URL 判定与悬停遮罩归 sheet），落点上抛 addDroppedImages(urls) 逐个进管线。
-// 能力门控恒放行：
-// PianoModelModel 目录无 input 模态角色（「input 可用才拦，缺省放行」）。表格文本
-// 优先按文本（不误判为图）。发送拦截：附件有 preparing / failed 条目时不发送
-//（内联提示），不静默部分发送。
+// 键盘优先；模型、思考档和用量读数保留鼠标与键盘入口。
 Rectangle {
     id: root
 
@@ -105,6 +23,9 @@ Rectangle {
     // 目录诊断（PianoSheet 生成注入）：目录为空时的成因一句话，透传 ModelPicker
     // 空态展示；"" = 目录健康或 report 未就绪
     property string catalogDiagnosis: ""
+    // 可登录 Provider 清单（PianoLink.loginProviders）：登录卡的 Provider 面——
+    // 含未登录的内置 provider（目录里没有模型 ≠ 没有登录入口）
+    property list<var> loginProviders: []
 
     // ---- 弹层开态（Popup.visible 别名：close() 即时为假）----
     readonly property alias usageBubbleOpen: usagePopover.visible
@@ -121,8 +42,8 @@ Rectangle {
     signal compose(string text, var quotes, string sendMode, var images)
     // 停止钮：中止当前轮（不发送新消息）
     signal stopRequested()
-    // fast-track / 行尾 Zap：立即发送收件箱队首/指定条目（sheet：queueRemove + send）
-    signal sendNowRequested(string submissionId)
+    // 空输入时将焦点转交给队首
+    signal focusQueueRequested(string submissionId)
     // 斜杠命令：name 不带 "/"，args = 余部去前导空白；未知 "/x" 不上抛（按纯文本发）
     signal commandRequested(string name, string args)
     // 历史会话弹层开关请求（工具条「历史」钮 / sheet 的 /history 命令同一路径）：
@@ -145,7 +66,7 @@ Rectangle {
     readonly property string thinkingLevel: root.conversation !== null
         && root.conversation.thinkingLevel !== "" ? root.conversation.thinkingLevel : "off"
     readonly property list<string> thinkingLevels: ["off", "low", "medium", "high", "max"]
-    // 收件箱队首 id（""=无；fast-track 用；write 行不计入面板但计入队首语义——
+    // 收件箱队首 id（""=无；定位用；write 行不计入面板但计入队首语义——
     // 队首即 inbox 首行原序；inboxRevision 使队首随行集变化重读）
     // qmllint disable missing-property
     readonly property string queueHeadId: root.inboxRevision >= 0 && inboxRows.count > 0
@@ -202,6 +123,38 @@ Rectangle {
     readonly property int currentContextWindow: {
         const r = root.findModelRow()
         return r !== null ? r.contextWindow : 0
+    }
+
+    // 原型底部读数行的拆件：provider（info）与 model 名分开着色
+    readonly property string modelProviderLabel: {
+        const r = root.findModelRow()
+        return r !== null && r.providerName !== "" ? r.providerName : root.currentModelProvider
+    }
+    readonly property string modelNameLabel: {
+        const r = root.findModelRow()
+        const name = r !== null && r.modelName !== "" ? r.modelName : root.currentModelModelId
+        return name
+    }
+    // 用量读数（原型同款）：used/limit pct% · cache% cache（无用量时为空）
+    // 上下文占用：读 pi.live.contextTokens（当前上下文占用），不是 pi.usage 的
+    // 累计用量（累计 input+cacheRead 会超过窗口 → 1.1M/1M 那种假数据）；协议未
+    // 携带（0）或模型无窗口时不显示。缓存率取累计 cacheRead/(input+cacheRead)
+    readonly property string usageReadout: {
+        const conv = root.conversation
+        if (conv === null) return ""
+        const used = conv.contextTokens || 0
+        const limit = root.currentContextWindow
+        if (used <= 0 || limit <= 0) return ""
+        const total = (conv.inputTokens || 0) + (conv.cacheReadTokens || 0)
+        const cacheRate = total > 0 ? Math.round(conv.cacheReadTokens * 100 / total) : 0
+        return root._compact(used) + "/" + root._compact(limit) + " "
+            + Math.min(100, Math.round(used * 100 / limit)) + "% · " + cacheRate + "% cache"
+    }
+    // 79.8K / 1M 这样的紧凑写法（原型同款）
+    function _compact(n) {
+        if (n >= 1000000) return (n / 1000000).toFixed(n % 1000000 === 0 ? 0 : 1).replace(/\.0$/, "") + "M"
+        if (n >= 1000) return (n / 1000).toFixed(n % 1000 === 0 ? 0 : 1).replace(/\.0$/, "") + "K"
+        return String(n)
     }
 
     Instantiator {
@@ -292,75 +245,41 @@ Rectangle {
     readonly property real composerMaxWidth: Math.ceil(root.contentColumns * root.columnWidth)
         + input.hPad * 2 + Theme.space4 * 2 + root.border.width * 2
 
-    // ---- 工具条折叠（收拢级；常量阈值：TextMetrics / C++ 实测，无按钮隐宽反馈）----
-    // 级判输入一律读布局外层 colLayout.width（读 toolbar.width 已实证成环）。
-    // 收拢顺序（窄→宽恢复）：spacer 吃缺额 → 模型钮 icon-only（levelMicro）→
-    // 仍不够则工具条 clip 兜底（I-206 地板）。
-    // 上下文用量钮（icon-only 单态）：icon + 内衬 16
-    readonly property real usageIconNat: usageIconMetrics.advanceWidth + 16
-    // 历史会话钮（icon-only 单态）：Glyph 14 + 内衬 16（fixed，不走量宽）
-    readonly property real historyIconNat: 30
-    // 思考档位钮（单态：值 + ▾）：值 + 缝 4 + ▾ + 内衬 16
-    readonly property real effortNat: effortValueMetrics.advanceWidth + Theme.space2
-        + root.caretBox + 16
-    // 发送区三态：空闲=32 圆形发送钮；busy+草稿=56×32 split；busy 无草稿=32 停止钮
-    readonly property bool sendSplit: root.busy && root.hasDraft
-    readonly property bool sendStop: root.busy && !root.hasDraft
-    readonly property real splitMainW: 32
-    readonly property real splitCaretW: 24
-    readonly property real splitSendNat: root.splitMainW + root.splitCaretW // 56
-    readonly property bool _isMac: Qt.platform.os === "osx"
-    readonly property string keyQueue: "Enter"
-    readonly property string keySteer: root._isMac ? "⌘ Enter" : "Ctrl Enter"
-    readonly property string keyInterrupt: root._isMac ? "⇧ ⌘ Enter" : "Shift Ctrl Enter"
-    // 模型钮 chrome：icon + ▾ + 间距×2 + 内衬 16（即 icon-only 态自然宽）
-    readonly property real modelIconOnlyNat: modelIconMetrics.advanceWidth
-        + root.caretBox + 26 // 内衬 16 + 缝×2
-    // 模型钮下限 / 上限：icon + ▾ + 内衬 + 省略号余量；帽照原型 .tool-btn max-width:200px
-    readonly property real modelMinNat: 56
-    readonly property real modelMaxNat: 200
-    // 当前模型标签实测宽（定宽只随当前标签变）
-    readonly property real modelLabelMaxNat: Math.max(modelLabelMetrics.advanceWidth,
-        modelIconMetrics.advanceWidth)
-    // 模型钮定宽
-    readonly property real modelBtnWidth: Math.max(root.modelMinNat,
-        Math.min(Math.ceil(root.modelLabelMaxNat) + root.modelIconOnlyNat, root.modelMaxNat))
-    readonly property real sendNat: 32 // 空闲发送 / 停止钮宽度，永不截断（常量无隐宽回环）
-    readonly property real sendSlotNat: root.sendSplit ? root.splitSendNat : root.sendNat
-    // 缝隙常量：恒 6 项（含 spacer）5 缝 × spacing 4 + spacer min 4
-    readonly property real toolbarGaps: 24
-    // I-206 极窄：模型钮转 icon-only；低于 micro 阈值的自然宽再切工具条 clip 兜底
-    //（溢出收容在行内；浮层越卡顶可见，不受裁）
-    readonly property bool levelMicro:
-        colLayout.width < historyIconNat + usageIconNat + effortNat + modelBtnWidth
-            + sendSlotNat + toolbarGaps + 8
-    readonly property real microFloor: historyIconNat + usageIconNat + effortNat
-        + modelIconOnlyNat + sendSlotNat + toolbarGaps
-
-    // caret-down Glyph box width (fixed by icon size, not font metrics)
-    readonly property real caretBox: 10
-
     // 验收面（bench/截图驱动用）：输入框与 suggest 弹层句柄；
     // 菜单探针（Popup 非 Item 不入 item children 树，bench 经别名直取）
     readonly property alias inputArea: input
     readonly property alias suggestWidget: suggest
     readonly property alias benchEffortMenu: effortMenu
-    readonly property alias benchLaneMenu: laneMenu
     readonly property alias benchModelPopover: modelPopover
     readonly property alias benchUsagePopover: usagePopover
     readonly property alias benchLoginPopover: loginPopover
     readonly property alias benchToolbar: toolbar // clip 下沉验收探针（qmltest）
     // 历史钮（sheet 侧弹层锚定件）
-    readonly property alias historyButton: historyBtn
 
     implicitWidth: 400
     // 根卡容纳面：全部子件在单一 ColumnLayout 内，卡片随内容整卡长高
-    implicitHeight: colLayout.implicitHeight + 16
-    // 原型 .composer：r-card 16px（rounded-2xl）
-    radius: Theme.radiusCanvas
-    color: Theme.card
-    border.width: 1
-    border.color: Theme.borderColor
+    implicitHeight: colLayout.implicitHeight + 24
+    // 原型定稿窗格：平底 inset、无圆角、无边框（原型 Composer）
+    radius: 0
+    color: Theme.inset
+    border.width: 0
+    Timer {
+        id: stopArm
+        interval: 1000
+    }
+    onBusyChanged: stopArm.stop()
+    onConversationChanged: stopArm.stop()
+    readonly property string stopShortcut: Qt.platform.os === "osx" ? "⌘C" : "Ctrl+C"
+    function handleStop(event): bool {
+        const ctrl = Qt.platform.os === "osx" ? Qt.MetaModifier : Qt.ControlModifier
+        if (!root.busy || !input.activeFocus || event.key !== Qt.Key_C || event.modifiers !== ctrl)
+            return false
+        if (input.editor.selectionStart !== input.editor.selectionEnd) return false
+        if (event.isAutoRepeat) return true
+        if (stopArm.running) { stopArm.stop(); root.stopRequested() }
+        else stopArm.start()
+        return true
+    }
     // I-206 极窄地板的 clip 已下沉工具条行（评审三轮：根卡 clip 会裁掉
     // z=49/60 越界浮层——suggest drop-up 悬于卡顶之上）
 
@@ -371,38 +290,15 @@ Rectangle {
         font.pixelSize: input.editor.fontSize
         text: "0"
     }
-    // 档位钮级判宽测（12px 字号与工具条钮字同阶）
-    TextMetrics {
-        id: effortValueMetrics
-        font.family: PianoTokens.sans
-        font.pixelSize: Theme.uiSm
-        text: root.thinkingLevel
-    }
-    TextMetrics {
-        id: modelLabelMetrics
-        font.family: PianoTokens.sans
-        font.pixelSize: Theme.uiSm
-        text: root.currentModelLabel
-    }
-    TextMetrics {
-        id: modelIconMetrics
-        font.family: PianoTokens.sans
-        font.pixelSize: Theme.uiSm
-        text: "◈"
-    }
-    TextMetrics {
-        id: usageIconMetrics
-        font.family: PianoTokens.sans
-        font.pixelSize: Theme.uiSm
-        text: "◔"
-    }
-
-    // ---- 根卡容纳结构：单一 ColumnLayout（chips 行条件显隐 + 输入区 + 工具条）----
     ColumnLayout {
         id: colLayout
         anchors.fill: parent
-        anchors.margins: Theme.space4 // 原型 .composer padding:8px
-        spacing: Theme.space3         // 原型 .composer gap:6px
+        // 原型定稿 Composer 内距：左右 6 + 输入体自带 8 = 14；上下 12；块距 10
+        anchors.leftMargin: 6
+        anchors.rightMargin: 6
+        anchors.topMargin: 12
+        anchors.bottomMargin: 12
+        spacing: 10
 
         // 引用冻结槽位区：quoteComposer 非 null 时渲染于此（chips 区）。
         // 条件显隐（原型 quote-row hidden）：无批注不占位不显示
@@ -469,23 +365,21 @@ Rectangle {
                         const comment = String(modelData.comment || "").trim()
                         return comment ? "❝ " + head + " · " + comment : "❝ " + head
                     }
-                    width: Math.min(chipText.implicitWidth + 34, chips.width)
-                    height: 26
-                    radius: Theme.radiusFull
-                    color: Theme.brandTint
-                    opacity: removeMouse.pressed ? 0.6 : (removeMouse.containsMouse ? 0.85 : 1)
-                    border.width: 1
-                    border.color: Theme.primary
+                    width: Math.min(chipText.implicitWidth + 30, chips.width)
+                    height: 24
+                    radius: Theme.radiusSmall
+                    color: Theme.muted
+                    opacity: removeMouse.pressed ? 0.6 : 1
 
                     Text {
                         id: chipText
-                        x: 12
+                        x: 10
                         width: parent.width - 30
                         anchors.verticalCenter: parent.verticalCenter
                         text: chip.label
-                        color: Theme.primary
+                        color: Theme.mutedForeground
                         font.family: PianoTokens.sans
-                        font.pixelSize: Theme.uiXs
+                        font.pixelSize: Theme.uiSm
                         textFormat: Text.PlainText // I-109：纯文本 chip 不富文本解析
                         elide: Text.ElideRight
                     }
@@ -528,19 +422,19 @@ Rectangle {
                 // 文本优先按文本放行；1) suggest 开态优先喂 handleKey；2) Enter 分派
                 // 见包装（⌘/Ctrl+Enter 先于 suggest 分派）
                 keyHandler: (event) => {
-                    if (root.handlePasteKey(event))
+                    if (root.handleStop(event) || root.handlePasteKey(event))
                         return true
+                    if (event.key !== Qt.Key_Control && event.key !== Qt.Key_Meta)
+                        stopArm.stop()
                     return suggest.handleKey(event)
                 }
+                onActiveFocusChanged: if (!activeFocus) stopArm.stop()
                 Accessible.role: Accessible.Grouping // 外壳降普通 role（真接口在 EditorView 真件）
                 Accessible.name: qsTr("消息输入区")
                 onSendRequested: (modifiers) => root.handleEditorSend(modifiers)
             }
         }
 
-        // 工具条（原型 .toolbar：gap 4px、padding-top 2px、tool-btn 高 28、钮字
-        // uiSm 与菜单项同档）：弹性 spacer | 上下文用量（icon）| 思考档位 |
-        // 模型触发钮 | 发送区（空闲发送 / busy+草稿 split / busy 无稿停止）
         RowLayout {
             id: toolbar
             objectName: "composerToolbar" // 验收探针（contain 断言明细）
@@ -551,386 +445,153 @@ Rectangle {
             // suggest 等越卡顶浮层（它是根卡子件，不在本行内；菜单/弹层是
             // Popup，挂窗口 overlay，天然不受裁）；
             // 正常宽不进渲染裁剪通路
-            clip: colLayout.width < root.microFloor
+            clip: colLayout.width < 200
             // 布局收缩前提：Qt Layouts 缺省 minimumWidth = implicitWidth（不可缩），
             // 不显式放行则 ColumnLayout 以隐宽为目标排布、整行溢出卡界。
             // 行内收缩缺额由 spacer（fillWidth，min 4）吃尽；各钮定宽不缩。
             Layout.minimumWidth: 0
             Layout.topMargin: Theme.space1 // 原型 .toolbar padding-top:2px
 
-            // 弹性 spacer：中段吃余量，右簇贴工具条尾缘（原型 .sp flex:1）
-            Item {
-                implicitHeight: 1
+            // 左簇读数（原型底部读数行）：完全访问 · provider · model · 思考档。
+            // 全为无壳等宽 uiXs 纯文本（同字体同基线、无 hover 态、无按钮底）
+            Row {
+                id: factsLeft
+                spacing: 8
+                Layout.leftMargin: 8
+                Layout.alignment: Qt.AlignVCenter
+                // 可收缩：空间不足时裁切左簇，不把右簇（用量/发送）挤出 Composer
                 Layout.fillWidth: true
-                Layout.minimumWidth: 4
-            }
+                Layout.minimumWidth: 0
+                clip: true
 
-            // 历史会话触发钮（重开历史会话入口；弹层归 sheet——需要宿主
-            // focusSheet / instantiate，本件只上抛）：icon-only 单态（读屏名补语义）
-            Button {
-                id: historyBtn
-                objectName: "historyButton"
-                opacity: historyBtn.down ? 0.7 : 1
-                implicitHeight: 28
-                implicitWidth: root.historyIconNat
-                leftPadding: 8
-                rightPadding: 8
-                hoverEnabled: true
-                background: Rectangle {
-                    radius: Theme.radiusControl
-                    color: historyBtn.hovered ? Theme.hover : Theme.hoverOff
-                    border.width: 0
-                }
-                contentItem: Item {
-                    Glyph {
-                        anchors.centerIn: parent
-                        name: "archive"
-                        size: 14
-                        tint: Theme.mutedForeground
-                    }
-                }
-                Accessible.role: Accessible.Button
-                Accessible.name: qsTr("历史会话")
-                Accessible.onPressAction: root.toggleHistory()
-                onClicked: root.toggleHistory()
-            }
-
-            // 上下文用量触发钮（用量气泡入口）：icon-only 单态（读屏名补语义）
-            Button {
-                id: usageBtn
-                objectName: "contextUsageButton"
-                opacity: usageBtn.down ? 0.7 : 1
-                implicitHeight: 28
-                implicitWidth: root.usageIconNat
-                leftPadding: 8
-                rightPadding: 8
-                hoverEnabled: true
-                background: Rectangle {
-                    radius: Theme.radiusControl
-                    color: usageBtn.hovered || root.usageBubbleOpen ? Theme.hover : Theme.hoverOff
-                    border.width: root.usageBubbleOpen ? 1 : 0
-                    border.color: Theme.borderColor
-                }
-                contentItem: Text {
-                    id: usageGlyph
-                    text: "◔"
-                    font.family: PianoTokens.sans
-                    font.pixelSize: Theme.uiSm
+                Text {
+                    id: accessLabel
+                    visible: factsLeft.width > 260 && !stopArm.running
+                    text: qsTr("完全访问")
                     color: Theme.mutedForeground
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
+                    font.family: PianoTokens.mono
+                    font.pixelSize: Theme.uiXs
+                    textFormat: Text.PlainText
+                    anchors.verticalCenter: parent.verticalCenter
+                }
+
+                // provider · model 读数（点击打开模型选择器；无 hover 视觉）
+                Item {
+                    id: modelBtn
+                    objectName: "modelPickerButton"
+                    width: Math.max(0, Math.min(providerLabel.implicitWidth + modelLabel.implicitWidth + 14,
+                        factsLeft.width - (accessLabel.visible ? accessLabel.width + 8 : 0) - effortBtn.width - 8))
+                    activeFocusOnTab: true
+                    Keys.onReturnPressed: root.toggleModelPicker()
+                    Keys.onSpacePressed: root.toggleModelPicker()
+                    height: 22
+                    anchors.verticalCenter: parent.verticalCenter
+
+                    Row {
+                        id: modelRow
+                        anchors.centerIn: parent
+                        width: Math.max(0, parent.width - 8)
+                        spacing: 6
+
+                        Text {
+                            id: providerLabel
+                            objectName: "modelPickerButtonProvider"
+                            visible: !root.needsModel && modelRow.width > implicitWidth + 70
+                            text: root.modelProviderLabel
+                            color: Theme.info
+                            font.family: PianoTokens.mono
+                            font.pixelSize: Theme.uiXs
+                            textFormat: Text.PlainText
+                        }
+                        Text {
+                            id: modelLabel
+                            width: Math.max(0, modelRow.width - (providerLabel.visible ? providerLabel.width + 6 : 0))
+                            objectName: "modelPickerButtonLabel"
+                            text: root.needsModel ? qsTr("选择模型")
+                                : root.modelNameLabel ? "· " + root.modelNameLabel : ""
+                            color: root.needsModel ? Theme.warn : Theme.foreground
+                            font.family: PianoTokens.mono
+                            font.pixelSize: Theme.uiXs
+                            textFormat: Text.PlainText
+                            elide: Text.ElideRight
+                        }
+                    }
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: root.toggleModelPicker()
+                    }
+                    Accessible.role: Accessible.Button
+                    Accessible.name: root.needsModel
+                        ? qsTr("模型选择：未选模型，点按打开选择器")
+                        : qsTr("模型选择：当前 %1").arg(root.currentModelLabel)
+                    Accessible.onPressAction: root.toggleModelPicker()
+                }
+
+                // 思考档位读数（点击打开五档菜单；无 hover 视觉）
+                Item {
+                    id: effortBtn
+                    activeFocusOnTab: true
+                    Keys.onReturnPressed: root.toggleThinkingPicker()
+                    Keys.onSpacePressed: root.toggleThinkingPicker()
+                    objectName: "thinkingLevelButton"
+                    width: effortText.implicitWidth + 8
+                    height: 22
+                    anchors.verticalCenter: parent.verticalCenter
+
+                    Text {
+                        id: effortText
+                        anchors.centerIn: parent
+                        text: root.thinkingLevel
+                        color: Theme.warn
+                        font.family: PianoTokens.mono
+                        font.pixelSize: Theme.uiXs
+                        textFormat: Text.PlainText
+                    }
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: root.toggleThinkingPicker()
+                    }
+                    Accessible.role: Accessible.Button
+                    Accessible.name: qsTr("思考档位：当前 %1").arg(root.thinkingLevel)
+                    Accessible.onPressAction: root.toggleThinkingPicker()
+                }
+            }
+
+            // 用量读数（原型底部右侧；纯文本无壳、无 hover、无圆环）
+            Item {
+                id: usageBtn
+                activeFocusOnTab: !stopArm.running
+                Keys.onReturnPressed: root.toggleUsageBubble()
+                Keys.onSpacePressed: root.toggleUsageBubble()
+                objectName: "contextUsageButton"
+                implicitWidth: usageText.visible ? usageText.implicitWidth + 8 : 0
+                implicitHeight: 22
+                Layout.rightMargin: 8
+                Layout.alignment: Qt.AlignVCenter
+
+                Text {
+                    id: usageText
+                    objectName: "stopHint"
+                    anchors.centerIn: parent
+                    text: stopArm.running ? qsTr("再按 %1 停止").arg(root.stopShortcut) : root.usageReadout
+                    visible: stopArm.running || (text !== "" && colLayout.width > implicitWidth + 190)
+                    color: stopArm.running ? Theme.warn : Theme.mutedForeground
+                    font.family: PianoTokens.mono
+                    font.pixelSize: Theme.uiXs
+                    textFormat: Text.PlainText
+                }
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: root.toggleUsageBubble()
                 }
                 Accessible.role: Accessible.Button
                 Accessible.name: qsTr("本会话用量")
                 Accessible.onPressAction: root.toggleUsageBubble()
-                onClicked: root.toggleUsageBubble()
             }
 
-            // 思考档位触发钮（pi 档位原词，模型钮左邻）：仅英文档位值 + ▾，点开
-            // 五档菜单（off/low/medium/high/max）；无前缀文本、无 icon；读屏名
-            // 保留「思考档位」语义；select → conversation.setThinkingLevel 直调
-            Button {
-                id: effortBtn
-                objectName: "thinkingLevelButton" // 验收探针（触发钮开关 / 菜单锚定断言）
-                opacity: effortBtn.down ? 0.7 : 1
-                implicitHeight: 28 // 原型 .tool-btn height:28px
-                // 自然宽（内容驱动：值 + 缝 + ▾ + 内衬），与级判常量 effortNat 同式
-                implicitWidth: effortValue.implicitWidth + Theme.space2 + rowCaret.implicitWidth + 16
-                leftPadding: 8
-                rightPadding: 8
-                hoverEnabled: true
-                background: Rectangle {
-                    radius: Theme.radiusControl
-                    color: effortBtn.hovered ? Theme.hover : Theme.hoverOff
-                    border.width: 0 // 原型 .tool-btn 无边框纯字色（像素对齐收口）
-                }
-                contentItem: Row {
-                    spacing: Theme.space2
-
-                    Text {
-                        id: effortValue
-                        text: root.thinkingLevel
-                        font.family: PianoTokens.sans
-                        font.pixelSize: Theme.uiSm
-                        textFormat: Text.PlainText
-                        color: Theme.mutedForeground
-                        anchors.verticalCenter: parent.verticalCenter
-                    }
-                    Glyph {
-                        id: rowCaret
-                        name: "caret-down"
-                        size: root.caretBox
-                        tint: Theme.faint
-                        anchors.verticalCenter: parent.verticalCenter
-                    }
-                }
-                Accessible.role: Accessible.Button
-                Accessible.name: qsTr("思考档位：当前 %1").arg(root.thinkingLevel)
-                // 再点触发钮收起；键盘同一路径
-                Accessible.onPressAction: root.toggleThinkingPicker()
-                onClicked: root.toggleThinkingPicker()
-            }
-
-            // 模型触发钮（ModelPicker 入工具条，右置发送钮左邻）：标签 provider · model。
-            // 定宽（头注「模型钮定宽」）：min = max = implicit = modelBtnWidth，不参与
-            // 收缩；超帽由钮内 elide 兜底；micro 档标签整收（icon-only）
-            Button {
-                id: modelBtn
-                objectName: "modelPickerButton" // 验收探针（弹层锚定 / 标签宽度断言）
-                opacity: modelBtn.down ? 0.7 : 1
-                implicitHeight: 28
-                readonly property real pinnedWidth: root.levelMicro ? root.modelIconOnlyNat : root.modelBtnWidth
-                implicitWidth: pinnedWidth
-                Layout.minimumWidth: pinnedWidth
-                Layout.maximumWidth: pinnedWidth
-                leftPadding: 8
-                rightPadding: 8
-                hoverEnabled: true
-                text: root.currentModelLabel
-                background: Rectangle {
-                    radius: Theme.radiusControl
-                    color: modelBtn.hovered ? Theme.hover : Theme.hoverOff
-                    border.width: 1
-                    border.color: Theme.borderColor
-                }
-                contentItem: Item {
-                    implicitHeight: 20
-
-                    Row {
-                        anchors.verticalCenter: parent.verticalCenter
-                        spacing: Theme.space2
-
-                        Text {
-                            id: modelIcon
-                            text: "◈"
-                            font.family: PianoTokens.sans
-                            font.pixelSize: Theme.uiSm
-                            // 无模型警示装：工具条已有的注意色（Theme.warn，同凭据徽标）
-                            color: root.needsModel ? Theme.warn : Theme.mutedForeground
-                            anchors.verticalCenter: parent.verticalCenter
-                        }
-                        Text {
-                            id: modelLabel
-                            objectName: "modelPickerButtonLabel"
-                            visible: !root.levelMicro
-                            // 填满钮内可用宽（已扣 icon/▾/间距）：定宽下短名左对齐留白，
-                            // 超帽钮内省略。不回读自身 implicitWidth——width 赋值触发
-                            // 布局重算、隐宽同步通知，回读即 Binding loop（实证）
-                            width: visible
-                                ? Math.max(0, modelBtn.availableWidth - modelIcon.width
-                                  - modelCaret.width - 10) : 0
-                            text: modelBtn.text
-                            font.family: PianoTokens.sans
-                            font.pixelSize: Theme.uiSm
-                            color: root.needsModel ? Theme.warn : Theme.mutedForeground
-                            textFormat: Text.PlainText
-                            elide: Text.ElideRight
-                            anchors.verticalCenter: parent.verticalCenter
-                        }
-                        Glyph {
-                            id: modelCaret
-                            name: "caret-down"
-                            size: root.caretBox
-                            tint: Theme.faint
-                            anchors.verticalCenter: parent.verticalCenter
-                        }
-                    }
-                }
-                Accessible.role: Accessible.Button
-                Accessible.name: root.needsModel
-                    ? qsTr("模型选择：未选模型，点按打开选择器")
-                    : qsTr("模型选择：当前 %1").arg(modelBtn.text)
-                // 再点触发钮收起（Popover 的 closePolicy 同为 CloseOnPressOutsideParent）
-                Accessible.onPressAction: root.toggleModelPicker()
-                onClicked: root.toggleModelPicker()
-            }
-
-            // 发送区（三态；永不截断）：空闲=32 圆形发送钮；busy+草稿=
-            // 56×32 split（左 32 上箭头=排队，右 24 caret 拉出排队/引导/打断）；
-            // busy 无草稿=32 停止钮。槽宽随三态（sendSlotNat），布局常量级判无环。
-            Item {
-                id: sendSlot
-                objectName: "sendSlot"
-                implicitWidth: root.sendSlotNat
-                implicitHeight: 32
-                Layout.minimumWidth: root.sendSlotNat
-                Layout.maximumWidth: root.sendSlotNat
-                Layout.alignment: Qt.AlignVCenter
-
-                Button {
-                    id: sendBtn
-                    objectName: "sendButton" // 空闲态探针（工具条次序断言）
-                    visible: !root.busy
-                    anchors.fill: parent
-                    opacity: sendBtn.down ? 0.8 : 1
-                    enabled: root.hasDraft
-                    hoverEnabled: true
-                    leftPadding: 0
-                    rightPadding: 0
-                    topPadding: 0
-                    bottomPadding: 0
-                    background: Rectangle {
-                        radius: Theme.radiusFull
-                        color: sendBtn.enabled ? (sendBtn.hovered ? Qt.darker(Theme.brand, 1.08)
-                                                                  : Theme.brand)
-                                               : Theme.inset
-                        border.width: sendBtn.enabled ? 0 : 1
-                        border.color: Theme.borderColor
-                    }
-                    contentItem: Item {
-                        Glyph {
-                            anchors.centerIn: parent
-                            name: "arrow-up"
-                            size: 16
-                            tint: sendBtn.enabled ? Theme.primaryForeground : Theme.faint
-                        }
-                    }
-                    Accessible.role: Accessible.Button
-                    Accessible.name: qsTr("发送（%1）").arg(root.keyQueue)
-                    Accessible.onPressAction: root.fire("followUp")
-                    onClicked: root.fire("followUp")
-                }
-
-                Rectangle {
-                    id: splitSend
-                    objectName: "sendSplitButton"
-                    visible: root.sendSplit
-                    anchors.fill: parent
-                    radius: Theme.radiusControl
-                    color: Theme.brand
-                    clip: true
-
-                    Row {
-                        anchors.fill: parent
-                        spacing: 0
-
-                        Button {
-                            id: splitMainBtn
-                            objectName: "sendSplitMain"
-                            width: root.splitMainW
-                            height: 32
-                            opacity: splitMainBtn.down ? 0.8 : 1
-                            hoverEnabled: true
-                            leftPadding: 0
-                            rightPadding: 0
-                            topPadding: 0
-                            bottomPadding: 0
-                            background: Rectangle {
-                                color: splitMainBtn.hovered ? Qt.darker(Theme.brand, 1.08)
-                                                            : "transparent"
-                                border.width: 0
-                            }
-                            contentItem: Item {
-                                Glyph {
-                                    anchors.centerIn: parent
-                                    name: "arrow-up"
-                                    size: 16
-                                    tint: Theme.primaryForeground
-                                }
-                            }
-                            Accessible.role: Accessible.Button
-                            Accessible.name: qsTr("发送 · 排队（%1）").arg(root.keyQueue)
-                            Accessible.onPressAction: root.fire("followUp")
-                            onClicked: root.fire("followUp")
-                        }
-                        Button {
-                            id: splitCaretBtn
-                            objectName: "sendSplitCaret"
-                            width: root.splitCaretW
-                            height: 32
-                            opacity: splitCaretBtn.down ? 0.8 : 1
-                            hoverEnabled: true
-                            leftPadding: 0
-                            rightPadding: 0
-                            topPadding: 0
-                            bottomPadding: 0
-                            background: Rectangle {
-                                color: splitCaretBtn.hovered ? Qt.darker(Theme.brand, 1.08)
-                                                             : "transparent"
-                                border.width: 0
-                            }
-                            contentItem: Item {
-                                Glyph {
-                                    anchors.centerIn: parent
-                                    name: "caret-down"
-                                    size: 12
-                                    tint: Theme.primaryForeground
-                                }
-                            }
-                            Accessible.role: Accessible.Button
-                            Accessible.name: qsTr("更多消息操作")
-                            Accessible.onPressAction: root.toggleLaneMenu()
-                            onClicked: root.toggleLaneMenu()
-                        }
-                    }
-                    Rectangle {
-                        x: root.splitMainW - 0.5
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: 1
-                        height: 16
-                        color: Qt.alpha(Theme.primaryForeground, 0.25)
-                    }
-                }
-
-                Button {
-                    id: stopBtn
-                    objectName: "stopButton"
-                    visible: root.sendStop
-                    anchors.fill: parent
-                    opacity: stopBtn.down ? 0.8 : 1
-                    hoverEnabled: true
-                    leftPadding: 0
-                    rightPadding: 0
-                    topPadding: 0
-                    bottomPadding: 0
-                    background: Rectangle {
-                        radius: Theme.radiusFull
-                        color: stopBtn.hovered ? Theme.hover : Theme.inset
-                        border.width: 1
-                        border.color: Theme.borderColor
-                    }
-                    contentItem: Item {
-                        Glyph {
-                            anchors.centerIn: parent
-                            name: "stop"
-                            size: 14
-                            tint: Theme.foreground
-                        }
-                    }
-                    Accessible.role: Accessible.Button
-                    Accessible.name: qsTr("停止")
-                    Accessible.onPressAction: root.stopRequested()
-                    onClicked: root.stopRequested()
-                }
-            }
-        }
-    }
-
-    // 发送道动作菜单（split caret 锚定、右缘对齐、上翻）：点选立即以该道发送当前
-    // 草稿。三车道 durable 原词：排队=followUp（边界后投递）、引导=steer、打断=interrupt
-    StyledMenu {
-        id: laneMenu
-        objectName: "sendLaneMenu"
-        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
-        onAboutToHide: root.releasePopoverFocus()
-
-        StyledMenuItem {
-            readonly property string lane: "followUp"
-            text: qsTr("排队")
-            shortcutText: root.keyQueue
-            onTriggered: root.fire(lane)
-        }
-        StyledMenuItem {
-            readonly property string lane: "steer"
-            text: qsTr("引导")
-            shortcutText: root.keySteer
-            onTriggered: root.fire(lane)
-        }
-        StyledMenuItem {
-            readonly property string lane: "interrupt"
-            text: qsTr("打断")
-            shortcutText: root.keyInterrupt
-            onTriggered: root.fire(lane)
         }
     }
 
@@ -1099,6 +760,8 @@ Rectangle {
             objectName: "loginCard"
             anchors.fill: parent
             models: root.models
+            loginProviders: root.loginProviders
+            diagnosis: root.catalogDiagnosis
             onCloseRequested: loginPopover.close()
             onFinished: (ok, message) => {
                 if (ok)
@@ -1335,13 +998,13 @@ Rectangle {
         return (modifiers & Qt.ShiftModifier) !== 0 ? "interrupt" : "steer"
     }
 
-    // busy + 空草稿 + 无修饰 Enter = fast-track：立即发送收件箱队首（无模型同拦）
+    // 空草稿只定位队首，第二次 Enter 由该行确认。
     function handleEditorSend(modifiers) {
         const plain = (modifiers & (Qt.ControlModifier | Qt.ShiftModifier)) === 0
-        if (plain && root.busy && !root.hasDraft && root.queueHeadId !== "") {
-            if (root.blockedByMissingModel())
-                return
-            root.sendNowRequested(root.queueHeadId)
+        stopArm.stop()
+        if (plain && !root.hasDraft && root.queueHeadId !== "") {
+            if (root.blockedByMissingModel()) return
+            root.focusQueueRequested(root.queueHeadId)
             return
         }
         root.fire(root.laneForModifiers(modifiers))
@@ -1384,14 +1047,6 @@ Rectangle {
             popup.close()
         else
             popup.popupAttachedTo(anchor, root.popoverGap)
-    }
-
-    // 发送道菜单（split caret 锚定、右缘对齐；开则收，否则上翻弹出）
-    function toggleLaneMenu() {
-        if (laneMenu.visible)
-            laneMenu.close()
-        else
-            laneMenu.popupAttachedTo(splitCaretBtn, root.popoverGap, true)
     }
 
     // 思考档位菜单：触发钮与 Accessible 同一路径；openThinkingPicker 为显式入口
@@ -1474,7 +1129,7 @@ Rectangle {
 
     // 历史会话弹层（触发钮 / /history）：HistoryPopup.reset 自带清过滤词 + 拉会话清单
     function toggleHistory() {
-        root.toggleExclusive(historyPopover, historyBtn)
+        root.toggleExclusive(historyPopover, root.inputArea)
     }
 
     // 分叉 graph（/graph）：锚输入区上方；onAboutToShow 刷新当前会话的 graph

@@ -11,7 +11,7 @@ import Steer
 // 思考档位经 handleFrame 注入视图 op（pi.live.run / pi.agent.thinkingLevel，
 // durable 原词面），模型目录缺席（PianoModelModel 由 link 持有）→ 模型弹层空态。
 // config: { "shot": "落盘路径", "light": true|false,
-//           "kind": "empty|suggest|ime|mono|toolbar|outside|contain|effortmenu|lanemenu",
+//           "kind": "empty|suggest|ime|mono|toolbar|outside|contain|effortmenu",
 //           "text": "种子文本", "width": composer 卡宽（contain/menu 用）,
 //           "busy": true|false, "text": 草稿（busy+草稿=split / 无草稿=停止钮）,
 //           "lines": N（多行增高种子）, "clickAt": [x,y]（outside 真鼠标投递，main 消费） }
@@ -239,7 +239,7 @@ ApplicationWindow {
         }
     }
 
-    // 菜单帧（effortmenu=思考档位选择器 / lanemenu=发送道菜单）：开态 + 窗口内定位
+    // 菜单帧（effortmenu=思考档位选择器）：开态 + 窗口内定位
     // 断言（选边由 popupAttachedTo 判定：Composer 贴 sheet 底部 → 菜单翻到触发钮
     // 上方，坐标恒在窗口界内），抓窗口层（Popup 挂 overlay 不在 sheet 树）。
     // accessmenu 随访问模式面退役（Phase 1 无审批/沙箱档）。
@@ -258,7 +258,7 @@ ApplicationWindow {
     }
     function assertAndShootMenu(menuName) {
         // Popup 非 Item（不入 composer item children 树），经 bench 别名直取
-        const menu = menuName === "laneMenu" ? composer.benchLaneMenu : composer.benchEffortMenu
+        const menu = composer.benchEffortMenu
         if (menu === undefined || menu === null) {
             root.assertLine("menu_found_" + menuName, false, "别名未找到")
             Qt.exit(1)
@@ -288,9 +288,6 @@ ApplicationWindow {
         if (root.kind === "contain") {
             // 容纳面（mandate）：colLayout 子树全部可见子件不出根卡 + 多行增高
             // 链路（lineCount → implicitHeight 帽 280）
-            console.log("DBG:", "sendSplit=" + composer.sendSplit,
-                "sendStop=" + composer.sendStop,
-                "sendSlotNat=" + Math.round(composer.sendSlotNat))
             const issues = []
             collectOverflow(composer, issues)
             // 溢出时附工具条各行宽明细（implicit/assigned 对，级判回归定位用）
@@ -311,12 +308,7 @@ ApplicationWindow {
                     }
                 }
                 detail += " toolbar[i/w] " + names.join(" ")
-                detail += " flags lmicro=" + composer.levelMicro
-                    + " mW=" + Math.round(composer.modelBtnWidth)
-                    + " sSlot=" + Math.round(composer.sendSlotNat)
-                    + " split=" + composer.sendSplit + " stop=" + composer.sendStop
-                    + " g=" + composer.toolbarGaps
-                    + " col=" + Math.round(composer.children[0].width)
+
             }
             root.assertLine("contain_children", issues.length === 0,
                 detail + " [composer " + Math.round(composer.width) + "x"
@@ -341,12 +333,9 @@ ApplicationWindow {
             root.shoot()
             return
         }
-        if (root.kind === "effortmenu" || root.kind === "lanemenu") {
-            if (root.kind === "effortmenu")
-                composer.toggleThinkingPicker()
-            else
-                composer.toggleLaneMenu()
-            assertAndShootMenu(root.kind === "effortmenu" ? "effortMenu" : "laneMenu")
+        if (root.kind === "effortmenu") {
+            composer.toggleThinkingPicker()
+            assertAndShootMenu("effortMenu")
             return
         }
         if (root.kind === "empty") {
@@ -385,13 +374,7 @@ ApplicationWindow {
             root.assertLine("mono_line_height", Math.abs(ed.lineHeightPx - 21) <= 1,
                 "lineHeightPx=" + ed.lineHeightPx)
         } else if (root.kind === "toolbar") {
-            // ⑥ 工具条 G2 面：busy 发送区三态（split/stop）+ 思考档位/当前模型读会话
-            //（thinkingLevel 视图注入 high；模型目录缺席 → 标签回落路由键段）
-            root.assertLine("toolbar_busy_row",
-                composer.busy && (composer.sendSplit || composer.sendStop)
-                    && composer.sendSlotNat === (composer.sendSplit ? 56 : 32),
-                "busy=" + composer.busy + " split=" + composer.sendSplit
-                    + " stop=" + composer.sendStop + " slot=" + composer.sendSlotNat)
+            root.assertLine("toolbar_busy_row", composer.busy, "busy=" + composer.busy)
             root.assertLine("toolbar_effort_model",
                 composer.thinkingLevel === "high" && composer.currentModelProvider !== ""
                     && composer.currentModelLabel.indexOf("faux") >= 0,

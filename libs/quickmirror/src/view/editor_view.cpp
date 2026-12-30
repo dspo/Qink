@@ -846,12 +846,19 @@ QRectF EditorView::rectForPosition(int pos) const
     const QTextLayout* layout = layoutForLine(info.docLine);
     const qreal originX = textOriginX();
     qreal x = originX;
-    if (layout && info.localLine < layout->lineCount()) {
+    // 光标高度取光标所在视觉行的文本行高（QTextLayout 单行行框 = 字体
+    // ascent+descent），而非行距 rowPitch（含 lineHeight factor，可远大于
+    // 字体行高）。y 与文本行顶对齐（updatePaintNode 按 visual*rowPitch 画行），
+    // 软换行时每视觉行各自取行高，光标只覆盖所在视觉行的文本行框。
+    qreal height = QFontMetricsF(m_font).height();
+    if (layout && info.localLine >= 0 && info.localLine < layout->lineCount()) {
+        const QTextLine textLine = layout->lineAt(info.localLine);
         int cursorColumn = layoutColumnFor(info.docLine, info.column); // 相对布局文本的绝对位置
-        x = originX + layout->lineAt(info.localLine).cursorToX(&cursorColumn);
+        x = originX + textLine.cursorToX(&cursorColumn);
+        height = textLine.height();
     }
     const qreal y = static_cast<qreal>(info.visualLine) * rowPitch() - m_contentY;
-    return QRectF(x, y, 1.0, rowPitch());
+    return QRectF(x, y, 1.0, height);
 }
 
 QRectF EditorView::lineRect(int docLine) const
@@ -4351,6 +4358,7 @@ bool EditorView::invokeQmlKeyHandler(QKeyEvent* event)
     }
     QJSValue jsEvent = engine->newObject();
     jsEvent.setProperty(QStringLiteral("key"), event->key());
+    jsEvent.setProperty(QStringLiteral("isAutoRepeat"), event->isAutoRepeat());
     jsEvent.setProperty(QStringLiteral("modifiers"), event->modifiers().toInt());
     jsEvent.setProperty(QStringLiteral("text"), event->text());
     jsEvent.setProperty(QStringLiteral("accepted"), false);
