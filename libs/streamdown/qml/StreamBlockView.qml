@@ -23,6 +23,8 @@ Item {
     property real pixelSize: 15
     property real lineHeightFactor: 1.6
     property bool dark: false
+    // 富文本默认样式表（宿主注入；经 StreamMarkdown 逐块透传）
+    property string richTextStyle: ""
     property string rowId: ""
     property string blockId: ""
     property QtObject selectionController: null
@@ -35,6 +37,9 @@ Item {
     // own slot rather than a language-keyed map (a map would turn a misspelled
     // language into a silent fallback to the code card).
     property Component mermaidComponent: null
+    // ```svg fences render with this component when set (same contract as
+    // mermaidComponent: host sets `source` on it via the `host` item).
+    property Component svgComponent: null
 
     readonly property bool incomplete: status === StreamDocument.Incomplete
     readonly property bool completed: !streaming && !incomplete
@@ -51,6 +56,8 @@ Item {
             if (root.kind === StreamDocument.CodeBlock) {
                 if (root.language === "mermaid" && root.mermaidComponent !== null)
                     return root.mermaidComponent
+                if (root.language === "svg" && root.svgComponent !== null)
+                    return root.svgComponent
                 return root.codeComponent !== null ? root.codeComponent : defaultCodeComp
             }
             if (root.kind === StreamDocument.MathBlock)

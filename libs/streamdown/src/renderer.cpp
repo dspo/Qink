@@ -360,13 +360,17 @@ QString renderInlineNode(cmark_node *node, bool *hasMath, const RenderOptions &o
     return internal::escapeText(QStringView(fromUtf8(cmark_node_get_literal(node))));
 }
 
-QString renderBlockNode(cmark_node *node, bool *hasMath, const RenderOptions &options, bool tight);
+// listDepth：当前所在列表的嵌套深度（顶层列表 = 1）。Qt 的列表缩进宽度固定 40px/级
+//（CSS 改不了），所以把深度写进 class（sd-l1 / sd-l2…），宿主样式表按深度给缩进。
+QString renderBlockNode(cmark_node *node, bool *hasMath, const RenderOptions &options, bool tight,
+                        int listDepth = 0);
 
-QString renderBlocks(cmark_node *parent, bool *hasMath, const RenderOptions &options, bool tight) {
+QString renderBlocks(cmark_node *parent, bool *hasMath, const RenderOptions &options, bool tight,
+                     int listDepth = 0) {
     QString out;
     for (cmark_node *child = cmark_node_first_child(parent); child != nullptr;
          child = cmark_node_next(child)) {
-        out += renderBlockNode(child, hasMath, options, tight);
+        out += renderBlockNode(child, hasMath, options, tight, listDepth);
     }
     return out;
 }
@@ -404,7 +408,8 @@ QString renderTable(cmark_node *node, bool *hasMath, const RenderOptions &option
     return out;
 }
 
-QString renderBlockNode(cmark_node *node, bool *hasMath, const RenderOptions &options, bool tight) {
+QString renderBlockNode(cmark_node *node, bool *hasMath, const RenderOptions &options, bool tight,
+                        int listDepth) {
     const cmark_node_type type = cmark_node_get_type(node);
     switch (type) {
         case CMARK_NODE_PARAGRAPH: {
@@ -427,13 +432,17 @@ QString renderBlockNode(cmark_node *node, bool *hasMath, const RenderOptions &op
             const bool ordered = listType == CMARK_ORDERED_LIST;
             const int start = ordered ? cmark_node_get_list_start(node) : 1;
             const bool listTight = cmark_node_get_list_tight(node) != 0;
-            QString out = ordered ? (start != 1 ? QStringLiteral("<ol start=\"") +
-                                                      QString::number(start) + QStringLiteral("\">")
-                                                : QStringLiteral("<ol>"))
-                                  : QStringLiteral("<ul>");
+            // 深度进 class：顶层 sd-l1、嵌套 sd-l2…（Qt 缩进关掉后由样式表给缩进）
+            const QString depthClass = QStringLiteral(" class=\"sd-l") +
+                                       QString::number(listDepth + 1) + QStringLiteral("\"");
+            QString out =
+                ordered ? (start != 1 ? QStringLiteral("<ol start=\"") + QString::number(start) +
+                                            QStringLiteral("\"") + depthClass + QStringLiteral(">")
+                                      : QStringLiteral("<ol") + depthClass + QStringLiteral(">"))
+                        : QStringLiteral("<ul") + depthClass + QStringLiteral(">");
             for (cmark_node *item = cmark_node_first_child(node); item != nullptr;
                  item = cmark_node_next(item)) {
-                out += renderBlockNode(item, hasMath, options, listTight);
+                out += renderBlockNode(item, hasMath, options, listTight, listDepth + 1);
             }
             out += ordered ? QStringLiteral("</ol>") : QStringLiteral("</ul>");
             return out;
@@ -445,7 +454,7 @@ QString renderBlockNode(cmark_node *node, bool *hasMath, const RenderOptions &op
                 const bool checked = cmark_gfm_extensions_get_tasklist_item_checked(node);
                 out += checked ? QStringLiteral("☑ ") : QStringLiteral("☐ ");
             }
-            out += renderBlocks(node, hasMath, options, tight);
+            out += renderBlocks(node, hasMath, options, tight, listDepth);
             out += QStringLiteral("</li>");
             return out;
         }

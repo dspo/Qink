@@ -116,12 +116,13 @@ void testRendererBasics() {
     check(contains(remoteImgAllowed.html, QStringLiteral("<img src=")), "remote image allowed");
 
     const auto list = renderMarkdownToRichText(QStringLiteral("- one\n- two"), options);
-    check(contains(list.html, QStringLiteral("<ul>")), "bullet list html");
+    check(contains(list.html, QStringLiteral("<ul class=\"sd-l1\">")), "bullet list html");
     check(contains(list.html, QStringLiteral("<li>one</li>")), "bullet list item");
     check(contains(list.html, QStringLiteral("<li>two</li>")), "bullet list second item");
 
     const auto ordered = renderMarkdownToRichText(QStringLiteral("3. three\n4. four"), options);
-    check(contains(ordered.html, QStringLiteral("<ol start=\"3\">")), "ordered list start");
+    check(contains(ordered.html, QStringLiteral("<ol start=\"3\" class=\"sd-l1\">")),
+          "ordered list start");
 
     const auto task = renderMarkdownToRichText(QStringLiteral("- [x] done\n- [ ] todo"), options);
     check(contains(task.html, QStringLiteral("☑")), "task checked marker");

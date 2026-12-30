@@ -5,6 +5,8 @@
 #include <QModelIndex>
 #include <QPointer>
 #include <QRunnable>
+#include <QScopedValueRollback>
+#include <QTextBoundaryFinder>
 #include <QThreadPool>
 #include <QVector>
 #include <algorithm>
@@ -63,6 +65,8 @@ QVariant StreamDocument::data(const QModelIndex &index, int role) const {
         return {};
     const Block &block = m_blocks[static_cast<size_t>(index.row())];
     switch (role) {
+        case static_cast<int>(Roles::BlockRowRole):
+            return index.row();
         case static_cast<int>(Roles::BlockIdRole):
             return QString::number(block.id);
         case static_cast<int>(Roles::KindRole):
@@ -106,6 +110,7 @@ QHash<int, QByteArray> StreamDocument::roleNames() const {
         {static_cast<int>(Roles::StreamingRole), QByteArrayLiteral("streaming")},
         {static_cast<int>(Roles::PlainTextOnlyRole), QByteArrayLiteral("plainTextOnly")},
         {static_cast<int>(Roles::HeadingLevelRole), QByteArrayLiteral("headingLevel")},
+        {static_cast<int>(Roles::BlockRowRole), QByteArrayLiteral("blockRow")},
     };
 }
 
@@ -196,6 +201,9 @@ const std::vector<Block> &StreamDocument::blocks() const { return m_blocks; }
 
 void StreamDocument::setMarkdown(const QString &markdown) {
     cancelAsyncParse();
+    m_revealTarget.clear();
+    m_revealed = 0;
+    m_credit = 0;
     cancelDeferredRender();
     if (!m_active) {
         m_pendingReset = markdown;
@@ -243,6 +251,46 @@ void StreamDocument::append(const QString &delta) {
     applyUpdate(update->fullReset, update->firstChangedRow);
 }
 
+bool StreamDocument::advanceTo(const QString &target, double seconds, bool finishing) {
+    if (!m_active) return false;
+    if (m_revealed > target.size() ||
+        !QStringView(target).startsWith(QStringView(m_revealTarget).left(m_revealed)))
+        clear();
+    m_revealTarget = target;
+    const auto remaining = target.size() - m_revealed;
+    if (remaining > 0) {
+        // Accumulate fractional glyphs for high-refresh displays. A proportional
+        // catch-up term limits latency on bursts without a final full reset.
+        const double speed = 70.0 + static_cast<double>(remaining) * (finishing ? 32.0 : 7.0);
+        m_credit += std::clamp(seconds, 0.0, 0.05) * speed;
+        auto step = std::min(remaining, static_cast<qsizetype>(m_credit));
+        if (step == 0) return false;
+        if (step < remaining) {
+            const QStringView tail = QStringView(target).sliced(m_revealed);
+            auto length = std::min(tail.size(), step + 16);
+            // Never split a surrogate pair, combining sequence or emoji cluster.
+            while (true) {
+                QTextBoundaryFinder finder(QTextBoundaryFinder::Grapheme, tail.left(length));
+                finder.setPosition(step);
+                const auto end = finder.isAtBoundary() ? step : finder.toNextBoundary();
+                if ((end > 0 && end < length) || length == tail.size()) {
+                    step = end > 0 ? end : length;
+                    break;
+                }
+                length = std::min(tail.size(), length * 2);
+            }
+        }
+        m_credit = std::max(0.0, m_credit - static_cast<double>(step));
+        const auto offset = m_revealed;
+        m_revealed += step;
+        append(target.mid(offset, step));
+    }
+    if (m_revealed != target.size()) return false;
+    m_credit = 0;
+    if (finishing && streaming()) finishStreaming();
+    return true;
+}
+
 void StreamDocument::finishStreaming() {
     cancelDeferredRender();
     if (!m_active) {
@@ -261,6 +309,9 @@ void StreamDocument::finishStreaming() {
 }
 
 void StreamDocument::clear() {
+    m_revealTarget.clear();
+    m_revealed = 0;
+    m_credit = 0;
     cancelAsyncParse();
     cancelDeferredRender();
     m_pendingDelta.clear();
@@ -599,4 +650,142 @@ void StreamDocument::clearError() {
     }
 }
 
+StreamBlockWindow::StreamBlockWindow(QObject *parent) : QAbstractListModel(parent) {}
+StreamDocument *StreamBlockWindow::document() const { return m_doc.data(); }
+
+void StreamBlockWindow::setDocument(StreamDocument *doc) {
+    if (doc == m_doc) return;
+    if (m_doc) disconnect(m_doc, nullptr, this, nullptr);
+    m_doc = doc;
+    if (doc) {
+        connect(doc, &QObject::destroyed, this, &StreamBlockWindow::reset);
+        connect(doc, &QAbstractItemModel::modelReset, this, &StreamBlockWindow::reset);
+        connect(doc, &StreamDocument::countChanged, this, &StreamBlockWindow::resize);
+        connect(doc, &QAbstractItemModel::dataChanged, this,
+                [this](const QModelIndex &from, const QModelIndex &to, const QList<int> &roles) {
+                    const int first = std::max(from.row(), m_first);
+                    const int end = std::min(to.row() + 1, m_end);
+                    if (first < end)
+                        emit dataChanged(index(first - m_first), index(end - 1 - m_first), roles);
+                });
+    }
+    reset();
+    emit documentChanged();
+}
+
+int StreamBlockWindow::rowCount(const QModelIndex &parent) const {
+    return parent.isValid() ? 0 : m_end - m_first;
+}
+
+QHash<int, QByteArray> StreamBlockWindow::roleNames() const {
+    return m_doc ? m_doc->roleNames() : QHash<int, QByteArray>{};
+}
+
+QVariant StreamBlockWindow::data(const QModelIndex &idx, int role) const {
+    if (!m_doc || !idx.isValid() || idx.row() >= rowCount()) return {};
+    const int row = m_first + idx.row();
+    return m_doc->data(m_doc->index(row), role);
+}
+
+qreal StreamBlockWindow::extent() const { return std::max(0.0, m_y.last() - m_spacing); }
+qreal StreamBlockWindow::offset() const { return m_y.value(m_first); }
+
+void StreamBlockWindow::reset() {
+    beginResetModel();
+    m_first = 0;
+    m_end = 0;
+    m_y = {0};
+    endResetModel();
+    resize();
+}
+
+void StreamBlockWindow::resize() {
+    const int size = m_doc ? m_doc->count() : 0;
+    if (m_y.size() > size + 1) m_y.resize(size + 1);
+    while (m_y.size() <= size) {
+        const auto &block = m_doc->blocks().at(static_cast<size_t>(m_y.size() - 1));
+        const auto lines =
+            std::max<qsizetype>(1, block.source.trimmed().count(QLatin1Char('\n')) + 1);
+        m_y.append(m_y.last() + static_cast<qreal>(lines) * m_line + m_spacing);
+    }
+    layout();
+}
+
+int StreamBlockWindow::at(qreal y) const {
+    const auto pos = std::upper_bound(m_y.cbegin(), m_y.cend(), y);
+    return std::max(0, static_cast<int>(pos - m_y.cbegin()) - 1);
+}
+
+void StreamBlockWindow::view(qreal top, qreal height, qreal spacing, qreal line) {
+    m_top = top;
+    m_height = height;
+    m_line = line;
+    if (m_spacing != spacing) {
+        for (int i = 1; i < m_y.size(); ++i) m_y[i] += i * (spacing - m_spacing);
+        m_spacing = spacing;
+    }
+    layout();
+}
+
+void StreamBlockWindow::measure(int row, qreal height) {
+    if (height <= 0 || row < 0 || row + 1 >= m_y.size()) return;
+    const qreal delta = height + m_spacing - (m_y.at(row + 1) - m_y.at(row));
+    if (qFuzzyIsNull(delta)) return;
+    if (m_y.at(row + 1) <= m_top && m_top < m_y.last()) {
+        m_shift += delta;
+        m_top += delta;
+    }
+    for (int i = row + 1; i < m_y.size(); ++i) m_y[i] += delta;
+    layout();
+}
+
+void StreamBlockWindow::layout() {
+    m_dirty = true;
+    if (m_busy) return;
+    QScopedValueRollback<bool> guard(m_busy, true);
+    while (std::exchange(m_dirty, false)) {
+        const int size = static_cast<int>(m_y.size()) - 1;
+        const qreal top = std::clamp(m_top, 0.0, std::max(0.0, extent() - m_height));
+        const qreal pad = std::max(160.0, m_height * 0.5);
+        const int first = at(top - pad);
+        const int end = std::min(size, at(top + m_height + pad) + 1);
+        changeRange(first, end);
+    }
+    emit geometryChanged();
+    if (m_shift != 0) emit compensate(std::exchange(m_shift, 0.0));
+}
+
+void StreamBlockWindow::changeRange(int first, int end) {
+    // Drop disjoint ranges in one operation. In overlapping ranges retain the
+    // exact same delegates and text documents for the intersection.
+    if (first >= m_end || end <= m_first) {
+        if (rowCount() > 0) {
+            beginRemoveRows({}, 0, rowCount() - 1);
+            m_first = m_end;
+            endRemoveRows();
+        }
+        m_first = first;
+        m_end = first;
+    }
+    if (m_end > end) {
+        beginRemoveRows({}, end - m_first, rowCount() - 1);
+        m_end = end;
+        endRemoveRows();
+    }
+    if (m_first < first) {
+        beginRemoveRows({}, 0, first - m_first - 1);
+        m_first = first;
+        endRemoveRows();
+    }
+    if (first < m_first) {
+        beginInsertRows({}, 0, m_first - first - 1);
+        m_first = first;
+        endInsertRows();
+    }
+    if (end > m_end) {
+        beginInsertRows({}, rowCount(), end - m_first - 1);
+        m_end = end;
+        endInsertRows();
+    }
+}
 }  // namespace streamdown

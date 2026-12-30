@@ -337,14 +337,16 @@ bool makeListItemBlock(const LinePart &line, const SimpleItemLine &item, bool or
         if (first == nullptr || cmark_node_get_type(first) != CMARK_NODE_LIST) return false;
     }
     internal::RenderResult rendered = internal::renderMarkdownBlockWithMath(snippet, options);
-    if (!rendered.html.startsWith(QStringLiteral("<ul>")) ||
-        !rendered.html.endsWith(QStringLiteral("</ul>")))
+    // 单条「- x」片段恒为顶层列表：开标签与 renderer 的深度 class 同形（<ul class="sd-l1">）
+    const QString ulOpen = QStringLiteral("<ul class=\"sd-l1\">");
+    if (!rendered.html.startsWith(ulOpen) || !rendered.html.endsWith(QStringLiteral("</ul>")))
         return false;
     QString html = std::move(rendered.html);
     if (ordered) {
-        const QString open = ordinal == 1 ? QStringLiteral("<ol>")
-                                          : QStringLiteral("<ol start=\"%1\">").arg(ordinal);
-        html.replace(0, 4, open);
+        const QString open = ordinal == 1
+                                 ? QStringLiteral("<ol class=\"sd-l1\">")
+                                 : QStringLiteral("<ol start=\"%1\" class=\"sd-l1\">").arg(ordinal);
+        html.replace(0, ulOpen.size(), open);
         html.replace(html.size() - 5, 5, QStringLiteral("</ol>"));
     }
     QString inner = std::move(rendered.plainText);
