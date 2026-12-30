@@ -36,7 +36,6 @@ const PIANO_WASMS = ["piano-photon_rs_bg.wasm", "pi-images.wasm", "quickjs.wasm"
 const LICENSE_FILES = [
   "share/doc/steer/licenses/JetBrainsMono-OFL.txt",
   "share/doc/steer/licenses/Geist-OFL.txt",
-  "share/doc/steer/licenses/MapleMono-NF-CN-OFL.txt",
   "share/doc/steer/licenses/OFL.txt",
   "share/doc/steer/licenses/quickmirror-LICENSE",
   "share/doc/steer/licenses/quickmirror-NOTICE",
