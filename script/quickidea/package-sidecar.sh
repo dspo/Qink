@@ -45,13 +45,22 @@ DEST="$DEST_DIR/openidea-server$EXT"
 REL="$OS-$ARCH/openidea-server$EXT"
 CHECKSUMS="$REPO_ROOT/third_party/openidea-server/CHECKSUMS"
 
+# sha256 取哈希：coreutils 的 sha256sum 优先，回落 shasum -a 256（同 build-sidecar.sh）。
+sha256_file() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" | awk '{print $1}'
+    else
+        shasum -a 256 "$1" | awk '{print $1}'
+    fi
+}
+
 if [[ "$VERIFY_ONLY" -eq 1 ]]; then
     if [[ ! -f "$DEST" ]]; then
         echo "error: 找不到 sidecar 制品：$DEST" >&2
         exit 1
     fi
     expected=$(awk -v rel="$REL" '$2 == rel { print $1 }' "$CHECKSUMS" 2>/dev/null || true)
-    actual=$(shasum -a 256 "$DEST" | awk '{print $1}')
+    actual=$(sha256_file "$DEST")
     if [[ -z "$expected" || "$expected" != "$actual" ]]; then
         echo "error: sidecar 校验失败：${DEST}（期望 ${expected:-<无条目>}，实际 ${actual}）" >&2
         exit 1
@@ -65,7 +74,7 @@ if [[ ! -f "$BIN" ]]; then
     echo "error: 找不到 sidecar 二进制：$BIN" >&2
     exit 1
 fi
-HASH=$(shasum -a 256 "$BIN" | awk '{print $1}')
+HASH=$(sha256_file "$BIN")
 if [[ "$DRY_RUN" -eq 1 ]]; then
     if [[ "$UPDATE_CHECKSUMS" -eq 0 ]]; then
         expected=$(awk -v rel="$REL" '$2 == rel { print $1 }' "$CHECKSUMS" 2>/dev/null || true)

@@ -61,7 +61,7 @@ if(NOT DEFINED VCPKG_TOOLCHAIN)
         "未检测到 vcpkg 工具链（VCPKG_TOOLCHAIN 未定义）。请按序执行：\n"
         "  sh script/setup-vcpkg.sh   # 引导 vcpkg 到主仓根平级 <主仓名>.vcpkg 并钉 baseline\n"
         "                            # （configure 自动解析该位置，无需 export）\n"
-        "  sh script/setup-qt.sh      # Qt 官方二进制 6.12.1\n"
+        "  sh script/setup-qt.sh      # Qt 官方二进制 6.12.0\n"
         "  export QT_ROOT_DIR=...     # 取上一条脚本末尾打印的值\n"
         "然后以 cmake --preset macos|linux|windows configure。\n"
         "自定义 vcpkg 安装可改用 export VCPKG_ROOT=<你的 checkout>。\n"
@@ -77,7 +77,7 @@ elseif(STEER_PRESET_CONFIGURE AND NOT DEFINED ENV{QT_ROOT_DIR})
     # 且 macOS 上允许回落 CMake 默认搜索的 Homebrew Qt），不受本守卫约束。
     message(FATAL_ERROR
         "QT_ROOT_DIR 未设置（preset 用它给 CMAKE_PREFIX_PATH）。先执行：\n"
-        "  sh script/setup-qt.sh     # 安装 Qt 官方二进制 6.12.1\n"
+        "  sh script/setup-qt.sh     # 安装 Qt 官方二进制 6.12.0\n"
         "  export QT_ROOT_DIR=...    # 取脚本末尾打印的值（含 lib/cmake/Qt6 的目录）\n"
         "否则 CMake 会在 find_package(Qt6) 处报含糊错误。"
         "政策见 docs/dependency-management.md。")

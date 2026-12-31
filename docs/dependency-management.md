@@ -43,6 +43,20 @@ config 等），混居有误删与版本演进风险。
 （漂移即指路重跑 setup-vcpkg.sh，把 install 深处的密码式报错提前成人话）。
 用户侧零配置：configure 前无需 export 任何变量。
 
+#### 系统前置：源码构建端口的宿主依赖（Fedora 的 Perl 拆包）
+
+清单里的 OpenSSL 端口从源码构建，其 `Configure` 与 `util/dofile.pl` 依赖一批
+**Perl 核心模块**（`IPC::Cmd`、`Text::Template`、`Digest::SHA`、`File::Copy`、
+`FindBin`…）。Ubuntu 的 `perl` 包整包自带，CI 腿零感知；Fedora 把核心模块拆成
+独立子包、默认只装最小 `perl-interpreter`，表现为 vcpkg install 时
+`Perl cannot find IPC::Cmd` / `Can't locate File/Copy.pm`。二进制缓存命中时不会
+触发（不重编），clean 掉 `build/vcpkg_installed` 或 baseline 前进后首次重编才
+需要。两种修法见 `docs/linux-dev-env.md`「Fedora 的 Perl 拆包」。
+
+同类宿主前置（各发行版名称不同，按 CI 的 apt 包名对照）：
+`make`、`pkg-config`、编译器；WebEngine(Chromium) 的运行时：NSS/NSPR、ALSA、
+X11 扩展（xcomposite/xdamage/xrandr/xtst/xkbcommon）、GBM。
+
 ### 二进制缓存（CI 的慢包提速）
 
 vcpkg 清单 install 的大头是 OpenSSL 的首次源码构建（15–30 分钟）。两腿
