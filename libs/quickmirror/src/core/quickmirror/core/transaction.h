@@ -33,18 +33,23 @@ class Transaction;
 
 // 单个事务规格（CM6 TransactionSpec；changes / selection / effects / 注解 /
 // userEvent / scrollIntoView / sequential）。坐标口径见各字段注释。
+//
+// 全部字段带默认成员初始化器：调用方多以指定初始化器只给出少数字段
+// （`TransactionSpec{.changes = …}`），缺省值在类型处显式声明；gcc 的
+// -Wmissing-field-initializers 对指定初始化器省略的字段也告警（clang 不报），
+// 无 NSDMI 的字段会让 gcc 严格警告门禁下整条调用面编译失败。
 struct TransactionSpec
 {
     // 变更（可嵌套数组 / 内嵌 ChangeSet；nullopt = 无变更）。
-    std::optional<ChangeSpec> changes;
+    std::optional<ChangeSpec> changes = std::nullopt;
     // 本事务显式设置的选区；坐标基于「本 spec 自身变更之后」的文档。
-    std::optional<EditorSelection> selection;
+    std::optional<EditorSelection> selection = std::nullopt;
     // 与事务变更并行的状态效应。
-    std::vector<StateEffect> effects;
+    std::vector<StateEffect> effects = {};
     // 事务元数据注解（time 缺省自动补）。
-    std::vector<Annotation> annotations;
+    std::vector<Annotation> annotations = {};
     // 用户事件标记（点分格式，如 "input.type"）；等价追加一条 userEvent 注解。
-    std::optional<QString> userEvent;
+    std::optional<QString> userEvent = std::nullopt;
     // 事务派发后是否应把选区滚动到可视区。
     bool scrollIntoView = false;
     // true 时本 spec 的 changes 基于前序 spec 产出的文档（否则全部基于原始

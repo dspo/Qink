@@ -141,8 +141,9 @@ struct EditorStateConfig
     // monostate = 空文档；QString 按配置的 lineSeparator facet 拆行，未配置
     // 则按缺省分隔符（\r\n?|\n）规范化拆行。
     std::variant<std::monostate, Text, QString> doc;
-    // 缺省 EditorSelection::single(0)。
-    std::optional<EditorSelection> selection;
+    // 缺省 EditorSelection::single(0)（NSDMI：gcc 的 -Wmissing-field-initializers
+    // 对指定初始化器省略的字段也告警，见 TransactionSpec 的同类说明）。
+    std::optional<EditorSelection> selection = std::nullopt;
     Extension extensions;
 };
 
