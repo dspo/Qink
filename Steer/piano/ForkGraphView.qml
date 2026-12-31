@@ -67,9 +67,15 @@ Item {
         const d = root.decision(n)
         if (d === "subagent") root.subagentOpenRequested(n.conversationId)
         else if (d === "focus") ShellStore.focusSheet(n.key)
+        else root.openNode(n)
+        root.closeRequested()
+    }
+    function openNode(n) {
+        if (String(n.key) !== "") ShellStore.instantiateWithId("piano",
+            ShellStore.activeNodeNid, String(n.key),
+            { workspaceRoot: n.cwd, conversationId: n.conversationId })
         else ShellStore.instantiate("piano", ShellStore.activeNodeNid,
             { workspaceRoot: n.cwd, conversationId: n.conversationId })
-        root.closeRequested()
     }
 
     // 空态：graph 尚未到达或家族只有当前会话

@@ -215,8 +215,17 @@ export class ChannelLayer {
       case "submissionAbort":
         // 参数名 submissionId（契约 §5 已订正）：`id` 与请求相关 id 在同一对象上撞名
         return { result: await this.deps.harness.abortSubmission(requireId(body.submissionId, "submissionId") as unknown as SubmissionId, CONTEXT, conversation.id) };
-      case "abort":
-        return { ...(await conversation.abort(CONTEXT)) };
+      case "abort": {
+        // 透传 durable 的 ConversationAbortOptions.background：缺省/Stop=false
+        // （只停普通任务，后台作业存活）；`/quit` 传 true（跨 background 边界级联
+        // 子会话/后台作业，并等所有 reached task 的 abort handler 收尾）。
+        const background = body.background === true;
+        return {
+          ...(background
+            ? await conversation.abort(CONTEXT, { background: true })
+            : await conversation.abort(CONTEXT)),
+        };
+      }
       case "configure": {
         if (!isRecord(body.change)) throw new Error("change 必须是 AgentChange 对象");
         await conversation.configure(body.change as AgentChange, CONTEXT);

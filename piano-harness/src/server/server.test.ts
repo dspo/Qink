@@ -20,6 +20,7 @@ import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from "@ear
 import { InboxDoc } from "@earendil-works/pi-durable";
 import { PianoTodoDoc } from "../todo/doc";
 import { PianoAskDoc } from "../ask/doc";
+import { PianoShellDoc } from "../tools/shell-session-task";
 import { ASK_CANCELLED_TEXT, ASK_SUPERSEDED_TEXT } from "../ask/types";
 import type { ImageProcessor } from "@earendil-works/pi-durable/tools";
 import { afterEach, describe, expect, test } from "bun:test";
@@ -156,6 +157,12 @@ async function attachNew(rig: Rig, address: string, args: Record<string, unknown
   const reply = await chan(rig, address, "attach", { conversationId: conversation.id });
   expect((reply.conversation as { id: number }).id).toBe(conversation.id);
   return conversation.id;
+}
+
+/** 后台 Python 进程：装好 SIG_IGN 后写 pid 文件再睡 30s（测 TERM→KILL 兜底）。 */
+function backgroundPythonCommand(pidFile: string): string {
+  const script = `import os,pathlib,signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); pathlib.Path(${JSON.stringify(pidFile)}).write_text(str(os.getpid())); time.sleep(30)`;
+  return `python3 -c ${JSON.stringify(script)} &`;
 }
 
 /** 闸门：hold 住 faux 应答，测试里再放行（busy 窗口）。 */
@@ -445,6 +452,159 @@ describe("协议服务", () => {
         (f) => f.event === "settled" && f.submissionId === k1,
       ) as { status: string } | undefined, 15000);
       expect(k1Settled.status).toBe("done");
+    } finally {
+      await r.close();
+    }
+  });
+
+  testWithTimeout("abort background：缺省 Stop 不碰后台作业；background:true 级联停 shell 会话及后台作业，重开再 bash 建新一代任务", async () => {
+    const r = await rig();
+    try {
+      if (r.piano.toolState === undefined) return; // natives 未装载：会话 shell 能力不适用
+      const cwd = await tempDir("piano-abort-bg-");
+      const id = await attachNew(r, "ch-abort-bg", { cwd });
+      r.faux.setResponses([
+        // 子进程装好 SIG_IGN 后再写 pid 文件：cancelJob 走 TERM→1s→KILL 兜底，
+        // ack 的有限等待应覆盖到 pid 真正退出。
+        fauxAssistantMessage([fauxToolCall("bash", { command: "python3 -c 'import os,pathlib,signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); pathlib.Path(\"bg.pid\").write_text(str(os.getpid())); time.sleep(30)' &" }, { id: "b1" })], { stopReason: "toolUse" }),
+        fauxAssistantMessage("done"),
+      ]);
+      await chan(r, "ch-abort-bg", "submit", { submission: { type: "input", content: "开后台" } });
+      await waitFor(() => parsedFrames(r, "ch-abort-bg").find((f) => f.event === "settled" && f.status === "done") ? true : undefined, 20_000);
+      const pidText = await waitFor(async () => readFile(join(cwd, "bg.pid"), "utf8").catch(() => undefined), 5000);
+      const pid = Number(pidText.trim());
+      expect(pid).toBeGreaterThan(0);
+      expect(() => process.kill(pid, 0)).not.toThrow();
+
+      const doc1 = await r.piano.harness.snapshot(PianoShellDoc, id as never, context);
+      expect(doc1?.generation).toBe(1);
+      expect(typeof doc1?.sessionTaskId).toBe("number");
+
+      // 同一会话再次 bash 复用 doc 里的 live ShellSessionTask（不建新任务）。
+      r.faux.appendResponses([
+        fauxAssistantMessage([fauxToolCall("bash", { command: "echo reuse-shell" }, { id: "b1b" })], { stopReason: "toolUse" }),
+        fauxAssistantMessage("reused"),
+      ]);
+      await chan(r, "ch-abort-bg", "submit", { submission: { type: "input", content: "再跑一次" } });
+      await waitFor(() => parsedFrames(r, "ch-abort-bg").filter((f) => f.event === "settled" && f.status === "done").length >= 2 ? true : undefined, 20_000);
+      const docReuse = await r.piano.harness.snapshot(PianoShellDoc, id as never, context);
+      expect(docReuse?.generation).toBe(1);
+      expect(docReuse?.sessionTaskId).toBe(doc1?.sessionTaskId);
+
+      // 缺省 Stop（+0 +0）：只停普通任务，不跨越 background 边界 → 后台作业与 shell 仍在。
+      const stop = await chan(r, "ch-abort-bg", "abort", {});
+      expect(stop.ok).toBe(true);
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      expect(() => process.kill(pid, 0)).not.toThrow();
+
+      // /quit：durable abort({background:true}) 跨 background 边界 → shell session task 的 abort
+      // handler 关会话 shell（cancelJob 整树 + shell.abort + 清状态），等它收尾后才应答。
+      const quit = await chan(r, "ch-abort-bg", "abort", { background: true });
+      expect(quit.ok).toBe(true);
+      // 忽略 TERM 的进程靠 KILL 兜底；ack 返回时 abort handler 的有界等待已结束，pid 应已退出。
+      await waitFor(() => {
+        try {
+          process.kill(pid, 0);
+          return undefined;
+        } catch {
+          return true;
+        }
+      }, 2500);
+      expect(r.piano.toolState!.lookup(id)).toBeUndefined();
+      const doc2 = await r.piano.harness.snapshot(PianoShellDoc, id as never, context);
+      const oldTaskId = doc2?.sessionTaskId;
+      expect(oldTaskId).toBe(doc1?.sessionTaskId);
+
+      // 退出后会话历史保留；再 bash 仍可用，建新 generation 的 ShellSessionTask。
+      r.faux.setResponses([
+        fauxAssistantMessage([fauxToolCall("bash", { command: "echo fresh-shell" }, { id: "b2" })], { stopReason: "toolUse" }),
+        fauxAssistantMessage("ok"),
+      ]);
+      await chan(r, "ch-abort-bg", "submit", { submission: { type: "input", content: "再来" } });
+      await waitFor(() => parsedFrames(r, "ch-abort-bg").filter((f) => f.event === "settled" && f.status === "done").length >= 3 ? true : undefined, 20_000);
+      const doc3 = await r.piano.harness.snapshot(PianoShellDoc, id as never, context);
+      expect(doc3?.generation).toBe(2);
+      expect(doc3?.sessionTaskId).not.toBe(oldTaskId);
+      const task = await r.piano.harness.snapshot(PianoShellDoc, id as never, context);
+      expect(task?.generation).toBe(2);
+    } finally {
+      await r.close();
+    }
+  });
+
+  testWithTimeout("abort background：级联 subagent 子会话 shell 作业；fork 会话不被父 /quit 触碰", async () => {
+    const r = await rig();
+    try {
+      if (r.piano.toolState === undefined) return;
+      const cwd = await tempDir("piano-abort-tree-");
+      const childPidFile = join(cwd, "child.pid");
+      const forkPidFile = join(cwd, "fork.pid");
+      const parentId = await attachNew(r, "ch-tree-parent", { cwd });
+      r.faux.setResponses([
+        fauxAssistantMessage([fauxToolCall("subagent", { prompt: "child bg", title: "子代理" }, { id: "s1" })], { stopReason: "toolUse" }),
+        fauxAssistantMessage([fauxToolCall("bash", { command: backgroundPythonCommand(childPidFile) }, { id: "cb1" })], { stopReason: "toolUse" }),
+        fauxAssistantMessage("child done"),
+        fauxAssistantMessage("parent done"),
+      ]);
+      await chan(r, "ch-tree-parent", "submit", { submission: { type: "input", content: "派个子代理" } });
+      await waitFor(() => parsedFrames(r, "ch-tree-parent").find((f) => f.event === "settled" && f.status === "done") ? true : undefined, 30_000);
+      const childPid = Number((await waitFor(async () => readFile(childPidFile, "utf8").catch(() => undefined), 5000)).trim());
+      expect(() => process.kill(childPid, 0)).not.toThrow();
+      const parentShellDoc = await r.piano.harness.snapshot(PianoShellDoc, parentId as never, context);
+
+      const children = (await call(r.server, "conversations.list", { includeChildren: true })).conversations as Array<{ id: number; child?: boolean }>;
+      const child = children.find((c) => c.child === true);
+      expect(child).toBeDefined();
+
+      // 父会话 fork 出新会话并启动自己的后台作业；fork 的 parent 只是历史来源边，不属于父的 ownership 树。
+      const entries = await chan(r, "ch-tree-parent", "entries", { query: { order: "ascending" }, limit: 20 });
+      const at = (entries.items as Array<{ id: number }>)[0]!.id;
+      const forked = await chan(r, "ch-tree-parent", "fork", { at, options: { cwd } });
+      const forkId = (forked.conversation as { id: number }).id;
+      r.server.openChannel("ch-tree-fork");
+      await chan(r, "ch-tree-fork", "attach", { conversationId: forkId });
+      r.faux.setResponses([
+        fauxAssistantMessage([fauxToolCall("bash", { command: backgroundPythonCommand(forkPidFile) }, { id: "fb1" })], { stopReason: "toolUse" }),
+        fauxAssistantMessage("fork done"),
+      ]);
+      await chan(r, "ch-tree-fork", "submit", { submission: { type: "input", content: "fork 开后台" } });
+      await waitFor(() => parsedFrames(r, "ch-tree-fork").find((f) => f.event === "settled" && f.status === "done") ? true : undefined, 20_000);
+      const forkPid = Number((await waitFor(async () => readFile(forkPidFile, "utf8").catch(() => undefined), 5000)).trim());
+      expect(() => process.kill(forkPid, 0)).not.toThrow();
+      // fork 的 shell doc 按 fork:"initial" 从零开始，不继承父的 ShellSessionTask。
+      const forkShellDoc = await r.piano.harness.snapshot(PianoShellDoc, forkId as never, context);
+      expect(forkShellDoc?.generation).toBe(1);
+      expect(forkShellDoc?.sessionTaskId).not.toBe(parentShellDoc?.sessionTaskId);
+
+      const quit = await chan(r, "ch-tree-parent", "abort", { background: true });
+      expect(quit.ok).toBe(true);
+      await waitFor(() => {
+        try {
+          process.kill(childPid, 0);
+          return undefined;
+        } catch {
+          return true;
+        }
+      }, 3000);
+      // fork 的 shell 作业不被父 /quit 级联触碰。
+      expect(() => process.kill(forkPid, 0)).not.toThrow();
+      // 父历史保留可读；子会话 idle。
+      const after = await chan(r, "ch-tree-parent", "entries", { query: {}, limit: 50 });
+      expect(after.ok).toBe(true);
+      const freshChildren = (await call(r.server, "conversations.list", { includeChildren: true })).conversations as Array<{ id: number; busy: boolean }>;
+      expect(freshChildren.find((c) => c.id === child!.id)?.busy).toBe(false);
+      expect(parentId).toBeGreaterThan(0);
+
+      // 清理 fork 的后台作业。
+      await chan(r, "ch-tree-fork", "abort", { background: true });
+      await waitFor(() => {
+        try {
+          process.kill(forkPid, 0);
+          return undefined;
+        } catch {
+          return true;
+        }
+      }, 3000);
     } finally {
       await r.close();
     }

@@ -8,6 +8,7 @@
 #include <QJsonDocument>
 #include <QQmlEngine>
 #include <QSaveFile>
+#include <QTimer>
 #include <utility>
 
 #include "PianoDiff.h"
@@ -27,6 +28,8 @@ namespace steer::piano {
 
 constexpr char kPianoAppId[] = "piano";
 constexpr char kProcessRoute[] = "/process";
+// /quit 等待 abort ack / channel.close ack 的上限；超时只清理本地槽，不删 durable 历史。
+constexpr int kQuitTimeoutMs = 5000;
 
 namespace {
 
@@ -189,8 +192,25 @@ void PianoLink::onReady(const QVariantMap &helloReply) {
 void PianoLink::markAllDetached() {
     // 视图数据保留（QML 画「已断开」），恢复附着时整树替换。open 在途标记一并
     // 复位：重启后的 ready 对全部槽位重发 channel.open。
-    for (const ConversationSlot &slot : m_slots) slot.conversation->markDetached();
-    for (ConversationSlot &slot : m_slots) slot.openSent = false;
+    for (ConversationSlot &slot : m_slots) {
+        slot.conversation->markDetached();
+        slot.openSent = false;
+    }
+    // 终止中的槽也脱离（markDetached 会触发 pending quit 的 quitFinished，进而
+    // finalizeSlot）；按 id 快照遍历，收尾会从 m_terminatingSlots 移除条目。
+    const QList<quint64> terminatingIds = m_terminatingSlots.keys();
+    for (quint64 slotId : terminatingIds) {
+        if (ConversationSlot *slot = slotById(slotId)) {
+            if (slot->conversation != nullptr) slot->conversation->markDetached();
+        }
+    }
+    for (quint64 slotId : terminatingIds) {
+        if (ConversationSlot *slot = slotById(slotId)) {
+            if (!slot->terminating) continue;
+            slot->channelCloseRequested = false;
+            finalizeSlot(slotId);
+        }
+    }
 }
 
 void PianoLink::failPending(const QString &reason) {
@@ -310,14 +330,21 @@ void PianoLink::refreshConversations() {
         const QVariantList summaries = reply.value(QStringLiteral("conversations")).toList();
         m_conversationListModel->resetFromSummaries(summaries);
         // 列表是标题（piano.meta）的事实源：首条输入落定后的缺省标题只在摘要里，
-        // 推给同键的活会话，sheet 的 title 随之更新
+        // 推给同键的活会话，sheet 的 title 随之更新（终止中槽已移出 m_slots，
+        // 不再回写）。同时记录全部已有会话键，供宿主铸新 sheet id 避让。
+        QSet<QString> knownKeys;
         for (const QVariant &item : summaries) {
             const QVariantMap summary = item.toMap();
             const QString key = summary.value(QStringLiteral("key")).toString();
             if (key.isEmpty()) continue;
-            if (PianoConversation *conversation = m_slots.value(key).conversation)
-                conversation->applySummary(summary);
+            knownKeys.insert(key);
+            if (const auto slotIt = m_slots.constFind(key); slotIt != m_slots.constEnd() &&
+                                                            slotIt->conversation != nullptr &&
+                                                            !slotIt->terminating) {
+                slotIt->conversation->applySummary(summary);
+            }
         }
+        m_knownConversationKeys = knownKeys;
     });
 }
 
@@ -472,57 +499,132 @@ PianoConversation *PianoLink::conversationForKey(const QString &key) const {
     return it == m_slots.constEnd() ? nullptr : it->conversation;
 }
 
+QStringList PianoLink::conversationKeys() const {
+    QStringList keys;
+    QSet<QString> seen;
+    const auto add = [&keys, &seen](const QString &key) {
+        if (key.isEmpty() || seen.contains(key)) return;
+        seen.insert(key);
+        keys.append(key);
+    };
+    for (const QString &key : m_knownConversationKeys) add(key);
+    for (auto it = m_slots.constBegin(); it != m_slots.constEnd(); ++it) add(it.key());
+    for (auto it = m_terminatingSlots.constBegin(); it != m_terminatingSlots.constEnd(); ++it) {
+        add(it->key);
+        if (it->conversation != nullptr) add(it->conversation->key());
+    }
+    return keys;
+}
+
+PianoLink::ConversationSlot *PianoLink::slotById(const quint64 slotId) {
+    for (auto it = m_slots.begin(); it != m_slots.end(); ++it) {
+        if (it->slotId == slotId) return &it.value();
+    }
+    const auto terminating = m_terminatingSlots.find(slotId);
+    return terminating == m_terminatingSlots.end() ? nullptr : &terminating.value();
+}
+
 void PianoLink::connectSlot(const QString &key) {
-    // 建槽时接好两根线：channel.open 应答 → attach（重放窗口）；入站频道帧 →
-    // handleFrame。lambda 按键找槽（槽对象不在途移动，键是稳定身份）。
+    // 建槽时接好全部线（含 closed）：SidecarChannel::close() 在未登记/进程不在
+    // 时可能同步发 closed()，必须建槽即连接而不是 close 前才连。全部 lambda 用
+    // 稳定 slotId 找槽（槽会在 m_slots / m_terminatingSlots 间移动，同 key 也
+    // 可能很快被重开的新槽复用）。
     const auto it = m_slots.constFind(key);
     if (it == m_slots.constEnd()) return;
-    connect(it->channel, &plugin::SidecarChannel::opened, this, [this, key] {
-        const auto slotIt = m_slots.constFind(key);
-        if (slotIt == m_slots.constEnd()) return;
-        slotIt->conversation->attach(slotIt->window);
+    const quint64 slotId = it->slotId;
+    plugin::SidecarChannel *channel = it->channel.data();
+    if (channel != nullptr) {
+        connect(channel, &plugin::SidecarChannel::opened, this, [this, slotId] {
+            ConversationSlot *slot = slotById(slotId);
+            if (slot == nullptr || slot->terminating || slot->waitingForSlotId != 0) return;
+            slot->conversation->attach(slot->window);
+        });
+        connect(channel, &plugin::SidecarChannel::openFailed, this,
+                [this, slotId](const QString &reason) {
+                    ConversationSlot *slot = slotById(slotId);
+                    if (slot == nullptr || slot->terminating) return;
+                    slot->openSent = false;
+                    emit commandFailed(QStringLiteral("channel.open"), QStringLiteral("Error"),
+                                       reason);
+                });
+        connect(channel, &plugin::SidecarChannel::bytesReceived, this,
+                [this, slotId](const QByteArray &payload) {
+                    ConversationSlot *slot = slotById(slotId);
+                    if (slot == nullptr) return;
+                    const auto parsed = parseJsonPayload(payload);
+                    if (!parsed.has_value()) {
+                        qWarning().noquote()
+                            << "PianoLink: 频道帧解析失败，丢弃：key =" << slot->key;
+                        return;
+                    }
+                    slot->conversation->handleFrame(parsed->toMap());
+                });
+        connect(channel, &plugin::SidecarChannel::closed, this, [this, slotId] {
+            ConversationSlot *slot = slotById(slotId);
+            if (slot == nullptr) return;
+            slot->channel = nullptr;
+            if (slot->terminating) completeFinalizeSlot(slotId);
+        });
+    }
+    PianoConversation *conversation = it->conversation;
+    // 活会话 → 列表行刷新（settled / 改标题 / 派生属性变化）；终止中槽不再回写。
+    connect(conversation, &PianoConversation::busyChanged, this, [this, slotId] {
+        ConversationSlot *slot = slotById(slotId);
+        if (slot != nullptr && !slot->terminating)
+            m_conversationListModel->applyConversation(*slot->conversation);
     });
-    connect(it->channel, &plugin::SidecarChannel::openFailed, this, [this](const QString &reason) {
-        emit commandFailed(QStringLiteral("channel.open"), QStringLiteral("Error"), reason);
+    connect(conversation, &PianoConversation::settled, this, [this, slotId] {
+        ConversationSlot *slot = slotById(slotId);
+        if (slot != nullptr && !slot->terminating)
+            m_conversationListModel->applyConversation(*slot->conversation);
     });
-    connect(it->channel, &plugin::SidecarChannel::bytesReceived, this,
-            [this, key](const QByteArray &payload) {
-                const auto slotIt = m_slots.constFind(key);
-                if (slotIt == m_slots.constEnd()) return;
-                const auto parsed = parseJsonPayload(payload);
-                if (!parsed.has_value()) {
-                    qWarning().noquote() << "PianoLink: 频道帧解析失败，丢弃：key =" << key;
-                    return;
-                }
-                slotIt->conversation->handleFrame(parsed->toMap());
-            });
-    // 活会话 → 列表行刷新（settled / 改标题 / 派生属性变化）。
-    connect(it->conversation, &PianoConversation::busyChanged, this, [this, key] {
-        if (const auto slotIt = m_slots.constFind(key); slotIt != m_slots.constEnd())
-            m_conversationListModel->applyConversation(*slotIt->conversation);
-    });
-    connect(it->conversation, &PianoConversation::settled, this, [this, key] {
-        if (const auto slotIt = m_slots.constFind(key); slotIt != m_slots.constEnd())
-            m_conversationListModel->applyConversation(*slotIt->conversation);
-    });
-    connect(it->conversation, &PianoConversation::commandFinished, this,
-            [this, key](const QString &op) {
+    connect(conversation, &PianoConversation::commandFinished, this,
+            [this, slotId](const QString &op) {
                 if (op != QLatin1String("setTitle")) return;
-                if (const auto slotIt = m_slots.constFind(key); slotIt != m_slots.constEnd())
-                    m_conversationListModel->applyConversation(*slotIt->conversation);
+                ConversationSlot *slot = slotById(slotId);
+                if (slot != nullptr && !slot->terminating)
+                    m_conversationListModel->applyConversation(*slot->conversation);
             });
+    connect(conversation, &PianoConversation::commandFailed, this,
+            [this, slotId](const QString &op, const QString &errorName, const QString &message) {
+                if (op != QLatin1String("abort")) return;
+                ConversationSlot *slot = slotById(slotId);
+                if (slot == nullptr || !slot->terminating) return;
+                qWarning().noquote()
+                    << "PianoLink: /quit abort 失败，仍收尾：" << errorName << message;
+                finalizeSlot(slotId);
+            });
+    connect(conversation, &PianoConversation::quitFinished, this,
+            [this, slotId](bool ok, const QString &errorName, const QString &message) {
+                ConversationSlot *slot = slotById(slotId);
+                if (slot == nullptr || !slot->terminating) return;
+                if (!ok) {
+                    qWarning().noquote()
+                        << "PianoLink: /quit abort 未成功，仍收尾：" << errorName << message;
+                }
+                finalizeSlot(slotId);
+            });
+    // attach 应答回填 conversationId 后补登记终止索引（quit 时尚未 attached 的槽）。
+    connect(conversation, &PianoConversation::conversationIdChanged, this, [this, slotId] {
+        ConversationSlot *slot = slotById(slotId);
+        if (slot == nullptr || !slot->terminating || slot->conversation == nullptr) return;
+        const QString conversationId = slot->conversation->conversationId();
+        if (!conversationId.isEmpty()) m_terminatingByConversation.insert(conversationId, slotId);
+    });
 }
 
 void PianoLink::openSlotChannel(const QString &key) {
     if (!hasProcess()) return;
     auto it = m_slots.find(key);
     if (it == m_slots.end() || it->channel == nullptr) return;
+    // 终止中/等待旧槽 finalize 的新槽都不开频道（旧槽的 quit/频道清理先落地）。
+    if (it->terminating || it->waitingForSlotId != 0) return;
     // established：频道开着；openSent：open 已发、应答在途（排队/启动中同款）。
     // 两者都挡重复 open——懒启动排队的 open 与 ready 后的重发是同一条在途。
     if (it->channel->established() || it->openSent) return;
     ensureStarting();
     // 幂等 open 的重发面：地址已写（首建时 mint）则 openChannel 不再铸新地址。
-    m_process->openChannel(it->channel, {});
+    m_process->openChannel(it->channel.data(), {});
     it->openSent = true;
 }
 
@@ -546,6 +648,137 @@ PianoConversation *PianoLink::attachObserved(const QString &slotKey,
     return attachSlot(slotKey, {}, conversationId, false);
 }
 
+quint64 PianoLink::terminatingSlotFor(const QString &key, const QString &conversationId) const {
+    if (!conversationId.isEmpty()) {
+        const auto byConversation = m_terminatingByConversation.constFind(conversationId);
+        if (byConversation != m_terminatingByConversation.constEnd() &&
+            m_terminatingSlots.contains(byConversation.value())) {
+            return byConversation.value();
+        }
+    }
+    // attach 应答前 conversationId 可能尚未知；同宿主键的终止槽也视为等待对象。
+    for (auto it = m_terminatingSlots.constBegin(); it != m_terminatingSlots.constEnd(); ++it) {
+        if (it->key == key) return it.key();
+    }
+    return 0;
+}
+
+void PianoLink::quitConversation(const QString &key) {
+    auto it = m_slots.find(key);
+    if (it == m_slots.end()) return;  // 未知 / 已在终止中：幂等 no-op
+    ConversationSlot slot = it.value();
+    m_slots.erase(it);
+    slot.terminating = true;
+    slot.finalized = false;
+    slot.channelCloseRequested = false;
+    const quint64 slotId = slot.slotId;
+    if (slot.conversation != nullptr && !slot.conversation->conversationId().isEmpty())
+        m_terminatingByConversation.insert(slot.conversation->conversationId(), slotId);
+    QTimer *timer = boundary::qt::createQt<QTimer>(this);
+    timer->setSingleShot(true);
+    connect(timer, &QTimer::timeout, this, [this, slotId] { onQuitTimeout(slotId); });
+    slot.quitTimer = timer;
+    m_terminatingSlots.insert(slotId, slot);
+    timer->start(kQuitTimeoutMs);
+
+    // 没实际打开过频道（等待旧槽 finalize 或进程未跑）或进程不在：无内存 shell
+    // 可停，直接本地收尾（不发 abort；channel 若从未 open 仅本地 deleteLater）。
+    const bool openAttempted =
+        slot.openSent && slot.waitingForSlotId == 0 && slot.conversation != nullptr;
+    if (!openAttempted || !hasProcess() || !m_process->running()) {
+        finalizeSlot(slotId);
+        return;
+    }
+    // attached 或 attaching 中（quit 请求会进 pre-attach queue，attach 成功后补发
+    // abort {background:true}）；应答按独立请求 id 回 quitFinished。
+    slot.conversation->quit();
+}
+
+void PianoLink::finalizeSlot(const quint64 slotId) {
+    ConversationSlot *slot = slotById(slotId);
+    if (slot == nullptr || slot->finalized || slot->channelCloseRequested) return;
+    slot->channelCloseRequested = true;
+    plugin::SidecarChannel *channel = slot->channel.data();
+    slot->channel = nullptr;
+    if (channel == nullptr) {
+        completeFinalizeSlot(slotId);
+        return;
+    }
+    if (!slot->openSent) {
+        // 频道从未 open：不向 sidecar 发 channel.close，直接本地销毁（析构会注销）。
+        channel->deleteLater();
+        completeFinalizeSlot(slotId);
+        return;
+    }
+    // close() 可能同步发出 closed()（进程不在/未登记），closed 槽会走
+    // completeFinalizeSlot；异步 ack 则等它，超时由 quitTimer 兜底。
+    channel->close();
+}
+
+void PianoLink::completeFinalizeSlot(const quint64 slotId) {
+    ConversationSlot *slot = slotById(slotId);
+    if (slot == nullptr || slot->finalized) return;
+    slot->finalized = true;
+    const QString key = slot->key;
+    PianoConversation *conversation = slot->conversation;
+    QTimer *timer = slot->quitTimer;
+    slot->quitTimer = nullptr;
+    slot->channel = nullptr;
+    if (timer != nullptr) {
+        timer->stop();
+        timer->deleteLater();
+    }
+    const auto active = m_slots.find(key);
+    if (active != m_slots.end() && active->slotId == slotId) m_slots.erase(active);
+    m_terminatingSlots.remove(slotId);
+    for (auto term = m_terminatingByConversation.begin();
+         term != m_terminatingByConversation.end();) {
+        if (term.value() == slotId)
+            term = m_terminatingByConversation.erase(term);
+        else
+            ++term;
+    }
+    wakeWaiters(slotId);
+    if (conversation != nullptr) {
+        conversation->markDetached();
+        conversation->deleteLater();
+    }
+    // 仅在有活进程时刷新列表（避免收尾动作触发侧车重启）。
+    if (m_ready) refreshConversations();
+}
+
+void PianoLink::wakeWaiters(const quint64 slotId) {
+    QStringList keysToOpen;
+    for (auto it = m_slots.begin(); it != m_slots.end(); ++it) {
+        if (it->waitingForSlotId != slotId) continue;
+        it->waitingForSlotId = 0;
+        keysToOpen.append(it.key());
+    }
+    for (const QString &key : keysToOpen) openSlotChannel(key);
+}
+
+void PianoLink::onQuitTimeout(const quint64 slotId) {
+    ConversationSlot *slot = slotById(slotId);
+    if (slot == nullptr || !slot->terminating || slot->finalized) return;
+    qWarning().noquote() << "PianoLink: /quit 超时（5s），强制收尾槽位：" << slot->key;
+    const bool openSent = slot->openSent;
+    const bool closeRequested = slot->channelCloseRequested;
+    plugin::SidecarChannel *channel = slot->channel.data();
+    if (!closeRequested) {
+        slot->channelCloseRequested = true;
+        slot->channel = nullptr;
+        if (channel != nullptr) {
+            if (openSent)
+                channel->close();
+            else
+                channel->deleteLater();
+        }
+    }
+    // 超时不等待 channel.close ack；本地槽/会话/频道引用先摘除（channel 稍后自行
+    // deleteLater；closed 回调找不到槽位即忽略）。
+    completeFinalizeSlot(slotId);
+}
+
 PianoConversation *PianoLink::attachSlot(const QString &key, const QString &workspaceRoot,
                                          const QString &conversationId, const bool bindHostKey) {
     if (const auto it = m_slots.constFind(key); it != m_slots.constEnd()) {
@@ -562,6 +795,8 @@ PianoConversation *PianoLink::attachSlot(const QString &key, const QString &work
         return nullptr;
     }
     ConversationSlot slot;
+    slot.slotId = m_nextSlotId++;
+    slot.key = key;
     slot.conversation = boundary::qt::createQt<PianoConversation>(this);
     if (bindHostKey) slot.conversation->setKey(key);
     if (!workspaceRoot.isEmpty()) slot.conversation->setCwd(workspaceRoot);
@@ -579,10 +814,14 @@ PianoConversation *PianoLink::attachSlot(const QString &key, const QString &work
     // 传输 parent 到会话上：会话析构时传输随之消失，链上无悬挂。
     slot.conversation->setTransport(
         boundary::qt::createQt<PianoSidecarTransport>(m_process, address, slot.conversation));
+    // 同 conversationId（或同 key）的旧槽仍在 /quit 终止中：新槽先挂起，等旧槽
+    // finalize 后再 open/attach（避免与旧槽的频道/键冲突；新会话对象可先返回给 QML）。
+    slot.waitingForSlotId = terminatingSlotFor(key, conversationId);
+    PianoConversation *created = slot.conversation;
     m_slots.insert(key, slot);
     connectSlot(key);
-    openSlotChannel(key);
-    return slot.conversation;
+    if (slot.waitingForSlotId == 0) openSlotChannel(key);
+    return created;
 }
 
 }  // namespace steer::piano

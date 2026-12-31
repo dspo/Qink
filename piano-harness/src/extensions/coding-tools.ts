@@ -26,6 +26,7 @@ import { createReadTool } from "../tools/read";
 import { createWaitTool } from "../tools/wait";
 import { createWriteTool } from "../tools/write";
 import { registerShellJobTasks, ShellJobTask } from "../tools/shell-job-task";
+import { createShellSessionTask } from "../tools/shell-session-task";
 import type { PianoToolState } from "../tools/state";
 
 export interface PianoCodingToolsOptions {
@@ -40,6 +41,7 @@ export interface PianoCodingToolsOptions {
 
 export function createPianoCodingTools(options: PianoCodingToolsOptions): Extension {
   const common = { toolState: options.toolState, ...(options.natives === undefined ? {} : { natives: options.natives }) };
+  const shellSessionTask = createShellSessionTask(options.toolState);
   registerShellJobTasks(options.toolState);
   return defineExtension({
     name: "coding-tools",
@@ -47,13 +49,13 @@ export function createPianoCodingTools(options: PianoCodingToolsOptions): Extens
       createReadTool({ ...common, ...(options.images === undefined ? {} : { images: options.images }) }),
       createWriteTool(common),
       createEditTool(common),
-      createBashTool({ ...common, ...(options.bashDefaultTimeoutSeconds === undefined ? {} : { defaultTimeoutSeconds: options.bashDefaultTimeoutSeconds }) }),
+      createBashTool({ ...common, shellSessionTask, ...(options.bashDefaultTimeoutSeconds === undefined ? {} : { defaultTimeoutSeconds: options.bashDefaultTimeoutSeconds }) }),
       createWaitTool(common),
       createGrepTool(common),
       createGlobTool(common),
       createAstGrepTool(common),
       createAstEditTool(common),
     ],
-    tasks: [ShellJobTask],
+    tasks: [ShellJobTask, shellSessionTask],
   });
 }

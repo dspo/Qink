@@ -56,7 +56,7 @@ runlight() {
 
 # 1) 空态：placeholder 可见且 caret 与其同基线（聚焦，caret 即焦点指示）
 run editor-empty.png ',"assert":"baseline","focus":true'
-# 2) 等宽 + 行距（14px × 1.5 = 21px 行框；两行种子）
+# 2) 等宽 + 行距（14px 单字号 24px 目标行框；两行种子）
 run editor-mono.png ',"assert":"mono","focus":true,"text":"修复 Composer 的 undo 栈\nCtrl+Z 撤销后光标回到插入点"'
 # 3) 中文 IME 组合态：preedit 在光标处 + 组合中 Enter 不发送
 run editor-ime.png ',"assert":"ime","focus":true,"seed":[{"op":"preedit","s":"你好世界"}]'

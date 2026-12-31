@@ -169,12 +169,12 @@ ApplicationWindow {
             root.shoot()
             return
         } else if (kind === "mono") {
-            // ②等宽+行距：行框 21px（14 × 1.5），第二行 y 差 = 行框
+            // ②等宽+行距：行框 24px（14px 单字号目标行框），第二行 y 差 = 行框
             const p0l1 = ed.pointFromPosition(0)
             const secondLinePos = ed.text.indexOf("\n") + 1
             const p0l2 = ed.pointFromPosition(secondLinePos)
             root.assertLine("mono_line_height",
-                Math.abs((p0l2.y - p0l1.y) - 21) <= 1,
+                Math.abs((p0l2.y - p0l1.y) - 24) <= 1,
                 "lineDelta=" + (p0l2.y - p0l1.y))
         } else if (kind === "ime") {
             // ③组合态：composing 置位 + preedit 画布（QuickMirror preedit 暂态
@@ -209,13 +209,13 @@ ApplicationWindow {
         } else if (kind === "wrap") {
             // ⑦软换行增高（评审 B-3/I-4）：宽 200 + 100+ 汉字单行 → 物理
             // 行数恒 1、displayLineCount（软换行视觉行数）≥ 7、高度链
-            // 随折行增高至 ≥ 7*21+12 且 ≤ 280 帽
+            // 随折行增高至 ≥ 7*24 且 ≤ 280 帽
             root.assertLine("wrap_physical_lines", ed.lineCount === 1,
                 "physical=" + ed.lineCount)
             root.assertLine("wrap_display_lines", input.editorLineCount >= 7,
                 "display=" + input.editorLineCount)
             root.assertLine("wrap_height_band",
-                input.height >= 7 * 21 + 12 - 1 && input.height <= 280,
+                input.height >= 7 * 24 - 1 && input.height <= 280,
                 "h=" + input.height + " display=" + input.editorLineCount)
         }
         root.shoot()

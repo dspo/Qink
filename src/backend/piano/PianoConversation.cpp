@@ -254,7 +254,7 @@ void PianoConversation::handleFrame(const QVariantMap &msg) {
     if (!idValue.isValid()) return;
     auto it = m_pending.find(idValue.toInt());
     if (it == m_pending.end()) return;
-    const ReplyContinuation onOk = std::move(it.value());
+    PendingReply pending = std::move(it.value());
     m_pending.erase(it);
     const QString op = msg.value(QStringLiteral("op")).toString();
     if (!msg.value(QStringLiteral("ok")).toBool()) {
@@ -271,21 +271,22 @@ void PianoConversation::handleFrame(const QVariantMap &msg) {
         setLastError(message);
         emit commandFailed(op, errorName, message);
         if (op == QLatin1String("attach")) rejectPreAttachQueue(message);
+        if (pending.onError) pending.onError(msg);
         return;
     }
-    if (onOk) onOk(msg);
+    if (pending.onOk) pending.onOk(msg);
     emit commandFinished(op);
 }
 
 // ── 请求发送 ────────────────────────────────────────────────────────────
 
 int PianoConversation::sendRequest(const QString &op, const QVariantMap &body,
-                                   ReplyContinuation onOk) {
+                                   ReplyContinuation onOk, ReplyContinuation onError) {
     if (!m_replayMode && op != QLatin1String("attach") && !m_attached) {
         // 契约 §5：频道第一条请求必须是 attach。attach 尚未完成（启动/重连间隙、
         // 用户点模型/思考档等）时先排队，attach 成功应答后按序补发——不能直接
         // 发出去吃「频道尚未 attach：第一条请求必须是 attach」的失败
-        m_preAttachQueue.append(QueuedRequest{op, body, std::move(onOk)});
+        m_preAttachQueue.append(QueuedRequest{op, body, std::move(onOk), std::move(onError)});
         return 0;
     }
     const int id = m_nextRequestId++;
@@ -298,7 +299,7 @@ int PianoConversation::sendRequest(const QString &op, const QVariantMap &body,
             QJsonDocument::fromVariant(frame).toJson(QJsonDocument::Compact));
     // 在途登记无条件进行：ok:false 的失败面（commandFailed）与重复应答消音
     // 都依赖它，续体可为空。
-    m_pending.insert(id, std::move(onOk));
+    m_pending.insert(id, PendingReply{std::move(onOk), std::move(onError)});
     return id;
 }
 
@@ -389,28 +390,50 @@ void PianoConversation::attach(const QVariantMap &window) {
 void PianoConversation::flushPreAttachQueue() {
     QList<QueuedRequest> queue = std::exchange(m_preAttachQueue, {});
     for (QueuedRequest &request : queue)
-        sendRequest(request.op, request.body, std::move(request.onOk));
+        sendRequest(request.op, request.body, std::move(request.onOk), std::move(request.onError));
 }
 
 void PianoConversation::rejectPreAttachQueue(const QString &reason) {
     const auto queued = std::exchange(m_preAttachQueue, {});
+    const QVariantMap synthetic{
+        {QStringLiteral("ok"), false},
+        {QStringLiteral("error"),
+         QVariantMap{{QStringLiteral("name"), QStringLiteral("NotAttached")},
+                     {QStringLiteral("message"), reason}}}};
     for (const auto &request : queued) {
         if (request.op == QLatin1String("ask.answer")) {
             m_answeringAskCallId.clear();
             m_ask->setSubmitting(false);
         }
         emit commandFailed(request.op, QStringLiteral("NotAttached"), reason);
+        if (request.onError) request.onError(synthetic);
     }
 }
 
 void PianoConversation::markDetached() {
     rejectPreAttachQueue(QStringLiteral("会话已断开"));
     m_fetchingEarlier = false;
-    m_pending.clear();
+    const QHash<int, PendingReply> pending = std::exchange(m_pending, {});
     m_answeringAskCallId.clear();
     m_ask->setSubmitting(false);
     m_attaching = false;  // 在途 attach 的应答不会再到
     if (assignIfChanged(&m_attached, false)) emit attachedChanged();
+    if (pending.isEmpty()) return;
+    const QVariantMap synthetic{
+        {QStringLiteral("ok"), false},
+        {QStringLiteral("error"),
+         QVariantMap{{QStringLiteral("name"), QStringLiteral("Detached")},
+                     {QStringLiteral("message"), QStringLiteral("会话已断开")}}}};
+    for (const PendingReply &entry : pending) {
+        if (entry.onError) entry.onError(synthetic);
+    }
+}
+
+void PianoConversation::resolveQuit(const bool ok, const QString &errorName,
+                                    const QString &message) {
+    if (!m_quitPending) return;
+    m_quitPending = false;
+    emit quitFinished(ok, errorName, message);
 }
 
 void PianoConversation::applySummary(const QVariantMap &summary) {
@@ -460,6 +483,22 @@ void PianoConversation::continueRun() {
 // ── 其余命令 ────────────────────────────────────────────────────────────
 
 void PianoConversation::abort() { sendRequest(QStringLiteral("abort"), {}, {}); }
+
+void PianoConversation::quit() {
+    if (m_quitPending) return;
+    m_quitPending = true;
+    QVariantMap body;
+    body.insert(QStringLiteral("background"), true);
+    sendRequest(
+        QStringLiteral("abort"), body,
+        [this](const QVariantMap &) { resolveQuit(true, QString(), QString()); },
+        [this](const QVariantMap &reply) {
+            const QVariantMap error = reply.value(QStringLiteral("error")).toMap();
+            QString errorName = error.value(QStringLiteral("name")).toString();
+            if (errorName.isEmpty()) errorName = QStringLiteral("Error");
+            resolveQuit(false, errorName, error.value(QStringLiteral("message")).toString());
+        });
+}
 
 void PianoConversation::compact(const QString &instructions) {
     QVariantMap body;
@@ -584,6 +623,15 @@ void PianoConversation::setThinkingLevel(const QString &level) {
     QVariantMap body;
     body.insert(QStringLiteral("change"), QVariantMap{{QStringLiteral("thinkingLevel"), level}});
     sendRequest(QStringLiteral("configure"), body, {});
+}
+
+void PianoConversation::setModelAndThinking(const QString &provider, const QString &modelId,
+                                            const QString &thinkingLevel) {
+    QVariantMap change{
+        {QStringLiteral("model"), QVariantMap{{QStringLiteral("provider"), provider},
+                                              {QStringLiteral("modelId"), modelId}}}};
+    if (!thinkingLevel.isEmpty()) change.insert(QStringLiteral("thinkingLevel"), thinkingLevel);
+    sendRequest(QStringLiteral("configure"), QVariantMap{{QStringLiteral("change"), change}}, {});
 }
 
 void PianoConversation::setTitle(const QString &title) {

@@ -16,9 +16,12 @@ Popup {
     // 触发钮（popupAttachedTo 写入；即 Popup.parent，x/y 相对它）
     property Item anchor: null
     property real gap: Theme.space2
-    // 开态几何快照（popupAttachedTo 写入）：触发钮场景顶边与窗口高。窗口尺寸取
-    // 开弹瞬间——开态中窗口缩放致越界的余量由 Popup 边界重定位兜底
+    // 开态几何快照（popupAttachedTo / anchor 几何变化时刷新）：触发钮场景顶边、
+    // 场景左右坐标与窗口高。窗口尺寸取开弹瞬间——开态中窗口缩放致越界的余量由
+    // Popup 边界重定位兜底。
     property real anchorTop: 0
+    property real anchorSceneX: 0
+    property real anchorSceneY: 0
     property real windowHeight: 0
     // 无障碍名：内容宿主承 Dialog 语义壳（Popup 自身不是 Item，Accessible 只能挂
     // 内容侧），读屏开弹即报「对话框 + 名」；内层内容件自持 List / Grouping 等语义
@@ -43,12 +46,16 @@ Popup {
     focus: true
 
     parent: anchor
-    // 右缘对齐触发钮（越窗侧移由 Popup 边界重定位兜底）
-    x: anchor ? anchor.width - width : 0
+    // 右缘对齐触发钮（越窗侧移由 Popup 边界重定位兜底）。按最终场景坐标取整：
+    // 只 round 相对 x 在 trigger 场景坐标为分数时仍会落在分数像素。
+    x: anchor ? Math.round(anchorSceneX + anchor.width - width) - anchorSceneX : 0
     // 上翻时底缘钉在触发钮顶缘：高度变化向上生长，不盖触发钮
-    y: anchor ? (opensAbove ? -gap - height : anchor.height + gap) : 0
-    // 高度随内容，按选定侧净空封顶
-    height: Math.min(implicitHeight, sideRoom)
+    y: anchor ? (opensAbove
+        ? Math.round(anchorSceneY - gap - height) - anchorSceneY
+        : Math.round(anchorSceneY + anchor.height + gap) - anchorSceneY) : 0
+    // 宽度/高度也取整到逻辑像素（内容隐尺寸可能是 TextMetrics 小数）
+    width: Math.max(0, Math.round(implicitWidth))
+    height: Math.max(0, Math.round(Math.min(implicitHeight, sideRoom)))
 
     enter: Transition {
         NumberAnimation {
@@ -75,12 +82,28 @@ Popup {
         Accessible.name: root.accessibleName
     }
 
+    function refreshAnchorScene() {
+        if (!anchor) return
+        const scene = anchor.mapToItem(null, 0, 0)
+        root.anchorTop = scene.y
+        root.anchorSceneX = scene.x
+        root.anchorSceneY = scene.y
+        root.windowHeight = anchor.Window.height
+    }
+
+    Connections {
+        target: root.anchor
+        function onXChanged() { root.refreshAnchorScene() }
+        function onYChanged() { root.refreshAnchorScene() }
+        function onWidthChanged() { root.refreshAnchorScene() }
+        function onHeightChanged() { root.refreshAnchorScene() }
+    }
+
     // 触发钮锚定弹出：快照开态几何 → 以触发钮为 parent 打开（x/y/height 由绑定落位）
     function popupAttachedTo(anchorItem: Item, gapPx: real) {
         root.anchor = anchorItem
         root.gap = gapPx
-        root.anchorTop = anchorItem.mapToItem(null, 0, 0).y
-        root.windowHeight = anchorItem.Window.height
+        root.refreshAnchorScene()
         open()
     }
 }

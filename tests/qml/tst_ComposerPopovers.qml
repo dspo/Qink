@@ -520,10 +520,10 @@ Item {
             comp.inputArea.text = "草稿"
             comp.focusInput()
             tryCompare(comp.inputArea, "activeFocus", true)
-            const ctrl = Qt.platform.os === "osx" ? Qt.MetaModifier : Qt.ControlModifier
-            keyClick(Qt.Key_C, ctrl)
+            const primary = Qt.ControlModifier // mac 物理 ⌘ / 其它平台 Ctrl
+            keyClick(Qt.Key_C, primary)
             compare(stopSpy.count, 0)
-            keyClick(Qt.Key_C, ctrl)
+            keyClick(Qt.Key_C, primary)
             tryCompare(stopSpy, "count", 1)
             compare(comp.inputArea.text, "草稿")
         }
@@ -535,18 +535,84 @@ Item {
             tryCompare(comp.inputArea, "activeFocus", true)
             comp.inputArea.selectAll()
             stopSpy.clear()
-            const ctrl = Qt.platform.os === "osx" ? Qt.MetaModifier : Qt.ControlModifier
-            keyClick(Qt.Key_C, ctrl)
+            const primary = Qt.ControlModifier // mac 物理 ⌘ / 其它平台 Ctrl
+            keyClick(Qt.Key_C, primary)
             compare(stopSpy.count, 0, "有选区时 ⌘/Ctrl+C 让位原生复制")
             comp.inputArea.clear()
-            keyClick(Qt.Key_C, ctrl)
+            keyClick(Qt.Key_C, primary)
             compare(stopSpy.count, 0, "第一次无选区仅进入确认态")
             const hint = findChild(comp, "stopHint")
             verify(hint !== null && hint.visible)
             verify(hint.text.indexOf(Qt.platform.os === "osx" ? "⌘C" : "Ctrl+C") >= 0,
                    "确认提示使用平台快捷键")
-            keyClick(Qt.Key_C, ctrl)
+            keyClick(Qt.Key_C, primary)
             compare(stopSpy.count, 1)
+        }
+
+        function test_suggest_open_click_editor_closes_and_keeps_toolbar_usable() {
+            comp.conversation = null
+            closeAll(comp)
+            comp.inputArea.clear()
+            comp.focusInput()
+            tryVerify(function() { return comp.inputArea.activeFocus }, 500)
+            const ed = comp.inputArea.editor
+            const sug = comp.suggestWidget
+            // 两行文本：点击第二行（非斜杠命令行）既移光标又不再触发补全
+            ed.text = "/model\nhello"
+            ed.cursorPosition = 1
+            tryVerify(function() { return sug.open }, 500, "suggest 开")
+            // 一次点击编辑器：先关弹层，再由编辑器落光标（outsideClose 不再吞）
+            mouseClick(comp.inputArea, comp.inputArea.width - 8, comp.inputArea.height - 6)
+            tryVerify(function() { return !sug.open }, 500, "点编辑器关闭 suggest")
+            tryVerify(function() { return ed.cursorPosition > 1 }, 500,
+                       "同一次点击落光标（不被外点层吞）")
+            // 工具栏按钮不被外点层吞：suggest 开态点档位钮仍可开菜单
+            comp.inputArea.clear()
+            comp.focusInput()
+            tryVerify(function() { return comp.inputArea.activeFocus }, 500)
+            ed.text = "/"
+            ed.cursorPosition = 1
+            tryVerify(function() { return sug.open }, 500)
+            const effortBtn = findChild(comp, "thinkingLevelButton")
+            clickItem(this, effortBtn)
+            tryVerify(function() { return comp.benchEffortMenu.visible }, 500,
+                       "工具栏按钮仍可用")
+            closeAll(comp)
+            comp.inputArea.clear()
+        }
+
+        function test_history_popup_closes_when_window_deactivates() {
+            comp.conversation = null
+            closeAll(comp)
+            comp.toggleHistory()
+            tryVerify(function() { return comp.benchHistoryPopover.visible }, 500, "历史弹层打开")
+            // 窗口失活（切应用 / 切别的窗口）：弹层自动收起
+            comp.hostDeactivated() // 窗口失活 / 应用退后台的共用收口
+            tryVerify(function() { return !comp.benchHistoryPopover.visible }, 500,
+                       "窗口失活后历史弹层收起")
+            // 回焦后重新打开仍正常；Esc 照常收起
+            comp.toggleHistory()
+            tryVerify(function() { return comp.benchHistoryPopover.visible }, 500)
+            keyClick(Qt.Key_Escape)
+            tryVerify(function() { return !comp.benchHistoryPopover.visible }, 500, "Esc 收起")
+        }
+
+        function test_history_popup_closes_when_clicking_editor() {
+            comp.conversation = null
+            closeAll(comp)
+            comp.inputArea.text = "hello world hello world"
+            comp.inputArea.cursorPosition = 0
+            comp.focusInput()
+            tryVerify(function() { return comp.inputArea.activeFocus }, 500)
+            comp.toggleHistory()
+            tryVerify(function() { return comp.benchHistoryPopover.visible }, 500, "历史弹层打开")
+            // 点编辑器：history/graph 弹层锚的是整个输入区（Popup.parent），
+            // CloseOnPressOutsideParent 不会收它——必须由编辑器按下路径收起
+            mouseClick(comp.inputArea, comp.inputArea.width - 8, comp.inputArea.height / 2)
+            tryVerify(function() { return !comp.benchHistoryPopover.visible }, 500,
+                       "点输入框收起历史弹层")
+            tryVerify(function() { return comp.inputArea.editor.cursorPosition > 0 }, 500,
+                       "同一次点击仍落到编辑器（光标移位，不被吞）")
         }
 
         function test_empty_input_focuses_queue_head() {

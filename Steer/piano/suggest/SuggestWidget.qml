@@ -45,7 +45,14 @@ Item {
 
     property int maxHeightCap: 280 // 参考实现高度帽上限
     property int minSpaceFloor: 80 // 参考实现下限：空间再小也保 80 可用
-    property int rowHeight: 28
+    // 行高由 TextMetrics + 上下内衬推导（14px 单字号）；height 帽与 delegate 同源
+    TextMetrics {
+        id: rowRuler
+        font.family: PianoTokens.sans
+        font.pixelSize: Theme.uiLg
+        text: "Ag\u5019\u9009"
+    }
+    readonly property real rowHeight: Math.max(28, Math.ceil(rowRuler.height) + 8)
     property int popupGap: 2 // 弹层底边与光标顶边的缝
 
     readonly property bool open: tokenStart >= 0 && items.length > 0
@@ -55,6 +62,7 @@ Item {
     property int hoverIndex: -1 // 鼠标通道高亮（不夺键盘选择；驱动亦可注入）
     property int tokenStart: -1
     property int replaceFrom: -1 // 接受替换起点（参数领地在参数词首，保留 "/cmd "）
+    property int replaceTo: -1 // 当前 token 结束（含光标在 token 中间时由 acceptAt 向后扩边界）
     property string query: ""
     property var activeTrigger: null
     property int gen: 0 // 代际号：过期应答丢弃（防串话/防闪空）
@@ -102,9 +110,12 @@ Item {
     // 且引擎侧 cursorPositionChanged 已真值门控——矩形通道才是位置真源
     Connections {
         target: root.editor
+        // qmltest/旧宿主可能仍是裸 TextEdit（无 liveText 面）：textChanged 已覆盖
+        ignoreUnknownSignals: true
         function onCursorRectangleChanged() { root.syncAnchor() }
         function onCursorPositionChanged() { root.evaluate() }
         function onTextChanged() { root.syncAnchor(); root.evaluate() }
+        function onLiveTextChanged() { root.syncAnchor(); root.evaluate() }
         function onWidthChanged() { root.syncAnchor() }
         function onHeightChanged() { root.syncAnchor() }
         function onActiveFocusChanged() {
@@ -249,9 +260,15 @@ Item {
         spaceAbove = Math.max(0, scene.y - popupGap - 8)
     }
 
+    function editorText() {
+        if (!editor) return ""
+        if (editor.liveText !== undefined && editor.liveText !== null)
+            return String(editor.liveText)
+        return String(editor.text !== undefined && editor.text !== null ? editor.text : "")
+    }
+
     function close() {
-        tokenStart = -1
-        replaceFrom = -1
+        tokenStart = -1; replaceFrom = -1; replaceTo = -1
         items = []
         query = ""
         activeTrigger = null
@@ -264,8 +281,8 @@ Item {
         if (pendingClose !== null) return
         pendingClose = () => {
             pendingClose = null
-            if (!editor || editor.composing || editor.inputMethodComposing) return
-            const before = editor.text.slice(0, editor.cursorPosition)
+            // 组合态允许延迟关闭：liveText 已含 preedit，失配时不再永远保留旧弹层
+            const before = root.editorText().slice(0, editor.cursorPosition)
             for (let i = 0; i < triggers.length; i++) {
                 if (triggers[i].match(before) != null) return // 已复活，别关（null/undefined 同为失配）
             }
@@ -274,29 +291,33 @@ Item {
         Qt.callLater(pendingClose)
     }
 
-    /** 逐键评估：形状分支 → 同 token 同 query 则跳过 → 发源查询 */
+    /** 逐键评估：形状分支 → 同 token 同 query 则只更新替换区间 → 发源查询 */
     function evaluate() {
         if (!editor) return
         if (!editor.activeFocus) { close(); return }
-        // IME 组合态（双源）：不触发、不动旧状态
-        if (editor.composing || editor.inputMethodComposing) return
-        const before = editor.text.slice(0, editor.cursorPosition)
+        // 组合态用 liveText 评估候选（可过滤/可关闭）；接受仍被 handleKey/acceptAt 禁止
+        const before = root.editorText().slice(0, editor.cursorPosition)
         let hit = null
         for (let i = 0; i < triggers.length; i++) {
             const m = triggers[i].match(before)
-            // replaceFrom 随命中携带（评审 D-1）：分领地替换起点由源给出，
-            // 构造漏带则参数领地（"/cmd " 后）接受时回落 tokenStart 吞前缀
+            // replaceFrom/replaceTo 随命中携带：参数领地按当前 token 整段替换
             if (m) { hit = { entry: triggers[i], tokenStart: m.tokenStart,
-                query: m.query, replaceFrom: m.replaceFrom }; break }
+                query: m.query, replaceFrom: m.replaceFrom,
+                replaceTo: m.replaceTo }; break }
         }
         if (!hit) { scheduleClose(); return }
         pendingClose = null // 命中即取消延迟关闭
+        const from = hit.replaceFrom !== undefined ? hit.replaceFrom : hit.tokenStart
+        const to = hit.replaceTo !== undefined ? hit.replaceTo : editor.cursorPosition
         if (activeTrigger !== null && hit.tokenStart === tokenStart && hit.query === query
-                && hit.entry.trigger === activeTrigger.trigger) return // 同 token：无操作
+                && hit.entry.trigger === activeTrigger.trigger) {
+            replaceFrom = from
+            replaceTo = to
+            return // 同 token：无操作
+        }
         tokenStart = hit.tokenStart
-        // replaceFrom 随命中携带（评审 D-1）：参数领地（"/cmd " 后）从参数词首
-        // 替换、保留命令前缀——漏带则接受时回落 tokenStart，"/cmd " 被吞
-        replaceFrom = hit.replaceFrom !== undefined ? hit.replaceFrom : hit.tokenStart
+        replaceFrom = from
+        replaceTo = to
         query = hit.query
         activeTrigger = hit.entry
         hoverIndex = -1
@@ -333,16 +354,33 @@ Item {
 
     function acceptAt(i) {
         if (i < 0 || i >= items.length || !editor) return
+        // 组合态守卫（鼠标/键盘/程序路径统一）：组合中按键归引擎/候选窗
+        if (editor.composing || editor.inputMethodComposing) return
         const entry = items[i]
         const inserted = entry.applyText !== undefined
             ? entry.applyText
             : (entry.apply ? entry.apply(entry.label) : entry.label)
         const from = replaceFrom >= 0 ? replaceFrom : tokenStart
-        const after = editor.cursorPosition
-        editor.text = editor.text.slice(0, from) + inserted + editor.text.slice(after)
-        editor.cursorPosition = from + inserted.length
+        const text = root.editorText()
+        let to = replaceTo >= 0 ? replaceTo : editor.cursorPosition
+        if (to < editor.cursorPosition) to = editor.cursorPosition
+        // 光标在 token 中间（/mod|el）时向后扩到 token 边界，整段替换不留后缀
+        if (to === editor.cursorPosition) {
+            while (to < text.length) {
+                const ch = text.charAt(to)
+                if (ch === " " || ch === "\t" || ch === "\n") break
+                to++
+            }
+        }
+        if (to > text.length) to = text.length
+        if (typeof editor.replaceRange === "function") {
+            editor.replaceRange(from, to, inserted)
+        } else {
+            editor.text = text.slice(0, from) + inserted + text.slice(to)
+            editor.cursorPosition = from + inserted.length
+        }
         accepted(entry)
-        // text/cursor 变化驱动 evaluate：命令领地自然过渡到参数领地
+        // 事务替换已发 text/liveText 变化信号驱动 evaluate：命令领地自然过渡到参数领地
     }
 
     function acceptCurrent() { acceptAt(currentIndex) }

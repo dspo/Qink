@@ -49,10 +49,28 @@ int main(int argc, char *argv[]) {
 
     // ---- 命令表与命令补全 ----
     const QVariantList table = src.commands();
-    check(table.size() == 9, "commands table has 9 entries");
+    check(table.size() == 11, "commands table has 11 entries");
     check(table.value(0).toMap().value(QStringLiteral("local")).toBool() &&
               !table.value(5).toMap().value(QStringLiteral("label")).toString().isEmpty(),
           "commands table local flags and labels");
+    check(labelsOf(table).contains(QStringLiteral("quit")) &&
+              labelsOf(table).contains(QStringLiteral("export")) && labelsOf(table).size() == 11,
+          "commands table includes quit/export (single source)");
+    check(table.value(0).toMap().value(QStringLiteral("args")).toList().size() == 2,
+          "model command carries two-segment arg spec");
+    check(
+        labelsOf(table).first() == QLatin1String("model") &&
+            table.last().toMap().value(QStringLiteral("label")).toString() == QLatin1String("quit"),
+        "commands table order is stable");
+    check(src.thinkingLevels() == QStringList{QStringLiteral("off"), QStringLiteral("minimal"),
+                                              QStringLiteral("low"), QStringLiteral("medium"),
+                                              QStringLiteral("high"), QStringLiteral("xhigh"),
+                                              QStringLiteral("max")},
+          "thinkingLevels exposes seven-level ladder in order");
+    const QStringList help = src.helpLines();
+    check(help.size() == 11 && help.join(QLatin1Char('|')).contains(QStringLiteral("/quit")) &&
+              help.join(QLatin1Char('|')).contains(QStringLiteral("xhigh")),
+          "helpLines generated from command table");
 
     const QVariantList modelItems = src.commandItems(QStringLiteral("mod"));
     check(!modelItems.isEmpty() &&
@@ -76,7 +94,7 @@ int main(int argc, char *argv[]) {
 
     // 同分 tie-break 保序：空 query 全部命中 score 0 + 长度修正? 空 query score 0
     const QVariantList allCommands = src.commandItems(QString());
-    check(allCommands.size() == 9, "empty query matches all commands");
+    check(allCommands.size() == 11, "empty query matches all commands");
     check(labelsOf(allCommands).first() == QLatin1String("model"),
           "empty query preserves table order tie-break");
 
@@ -150,6 +168,26 @@ int main(int argc, char *argv[]) {
     const QVariantMap slashTab = src.matchSlash(QStringLiteral("x\n/thinking\thi")).toMap();
     check(slashTab.value(QStringLiteral("replaceFrom")).toInt() == 12,
           "matchSlash tab separator still advances one char");
+    const QVariantMap slashTrail = src.matchSlash(QStringLiteral("/model ")).toMap();
+    check(slashTrail.value(QStringLiteral("command")).toString() == QLatin1String("model") &&
+              slashTrail.value(QStringLiteral("segmentIndex")).toInt() == 0 &&
+              slashTrail.value(QStringLiteral("segmentQuery")).toString().isEmpty() &&
+              slashTrail.value(QStringLiteral("replaceFrom")).toInt() == 7 &&
+              slashTrail.value(QStringLiteral("replaceTo")).toInt() == 7,
+          "matchSlash trailing space is empty first argument token");
+    const QString three = QStringLiteral("/model deepseek/deepseek-v4.1-pro high");
+    const QVariantMap slashThree = src.matchSlash(three).toMap();
+    check(
+        slashThree.value(QStringLiteral("command")).toString() == QLatin1String("model") &&
+            slashThree.value(QStringLiteral("segmentIndex")).toInt() == 1 &&
+            slashThree.value(QStringLiteral("segmentQuery")).toString() == QLatin1String("high") &&
+            slashThree.value(QStringLiteral("replaceFrom")).toInt() == three.size() - 4 &&
+            slashThree.value(QStringLiteral("replaceTo")).toInt() == three.size(),
+        "matchSlash third segment replaces only current token");
+    const QVariantMap slashMid = src.matchSlash(QStringLiteral("/mod")).toMap();
+    check(slashMid.value(QStringLiteral("replaceFrom")).toInt() == 0 &&
+              slashMid.value(QStringLiteral("replaceTo")).toInt() == 4,
+          "matchSlash command token replace range covers slash+command");
     check(!src.matchSlash(QStringLiteral("hello /model")).isValid(),
           "matchSlash rejects slash not at line start");
     check(!src.matchSlash(QStringLiteral("/model\n")).isValid(),
@@ -234,6 +272,107 @@ int main(int argc, char *argv[]) {
               openCode.value(QStringLiteral("detail")).toString() ==
                   QStringLiteral("OpenCode \u00b7 glm"),
           "modelItemsFrom empty name falls back to id in detail");
+
+    // ---- 三段补全（slashItems）与本地校验（validateSlashCommand）----
+    const QVariantList slashModels = src.slashItems(QStringLiteral("model "), modelRows);
+    check(slashModels.size() == 5 &&
+              labelsOf(slashModels).first() == QLatin1String("anthropic/claude-opus-4-6") &&
+              slashModels.value(0).toMap().value(QStringLiteral("applyText")).toString() ==
+                  QLatin1String("anthropic/claude-opus-4-6 "),
+          "slashItems: /model  + empty route lists all models and appends trailing space");
+    check(src.slashItems(QStringLiteral("model deepseek/deepseek-v4.1-pro"), modelRows).isEmpty(),
+          "slashItems: exact model route settles empty");
+    check(src.slashItems(QStringLiteral("model deepseek/deepseek-v4.1-pro "), modelRows).isEmpty(),
+          "slashItems: optional empty effort segment settles empty");
+    const QVariantList slashEfforts =
+        src.slashItems(QStringLiteral("model deepseek/deepseek-v4.1-pro h"), modelRows);
+    check(labelsOf(slashEfforts) == QStringList{QStringLiteral("high"), QStringLiteral("xhigh")} &&
+              slashEfforts.value(0).toMap().value(QStringLiteral("applyText")).toString() ==
+                  QLatin1String("high"),
+          "slashItems: /model route h filters 7-level effort segment");
+    check(src.slashItems(QStringLiteral("model deepseek/deepseek-v4.1-pro high"), modelRows)
+                  .isEmpty() &&
+              src.slashItems(QStringLiteral("model deepseek/deepseek-v4.1-pro HIGH"), modelRows)
+                  .isEmpty(),
+          "slashItems: exact effort settles (lowercase canonical, case-insensitive settle)");
+    const QVariantList slashThinkAll = src.slashItems(QStringLiteral("thinking "), modelRows);
+    check(labelsOf(slashThinkAll) == src.thinkingLevels() &&
+              slashThinkAll.value(0).toMap().value(QStringLiteral("applyText")).toString() ==
+                  QLatin1String("off"),
+          "slashItems: /thinking  lists all seven levels");
+    check(src.slashItems(QStringLiteral("thinking high"), modelRows).isEmpty() &&
+              src.slashItems(QStringLiteral("thinking HIGH"), modelRows).isEmpty(),
+          "slashItems: thinking exact match settles (canonical lowercase)");
+    check(src.slashItems(QStringLiteral("model a b c"), modelRows).isEmpty() &&
+              src.slashItems(QStringLiteral("help "), modelRows).isEmpty(),
+          "slashItems: out-of-range segments settle empty");
+
+    const QVariantMap vModelEmpty =
+        src.validateSlashCommand(QStringLiteral("model"), QString(), modelRows);
+    check(vModelEmpty.value(QStringLiteral("ok")).toBool() &&
+              vModelEmpty.value(QStringLiteral("openPicker")).toBool(),
+          "validate: /model without args opens picker");
+    const QVariantMap vModelRoute = src.validateSlashCommand(
+        QStringLiteral("model"), QStringLiteral("deepseek/deepseek-v4.1-pro"), modelRows);
+    check(
+        vModelRoute.value(QStringLiteral("ok")).toBool() &&
+            vModelRoute.value(QStringLiteral("provider")).toString() == QLatin1String("deepseek") &&
+            vModelRoute.value(QStringLiteral("modelId")).toString() ==
+                QLatin1String("deepseek-v4.1-pro") &&
+            vModelRoute.value(QStringLiteral("thinkingLevel")).toString().isEmpty(),
+        "validate: /model route resolves provider/id exactly");
+    const QVariantMap vModelEffort = src.validateSlashCommand(
+        QStringLiteral("model"), QStringLiteral("deepseek/deepseek-v4.1-pro HIGH"), modelRows);
+    check(vModelEffort.value(QStringLiteral("ok")).toBool() &&
+              vModelEffort.value(QStringLiteral("thinkingLevel")).toString() ==
+                  QLatin1String("high") &&
+              vModelEffort.value(QStringLiteral("normalizedArgs")).toString() ==
+                  QLatin1String("deepseek/deepseek-v4.1-pro high"),
+          "validate: /model effort canonicalizes lowercase");
+    check(
+        !src.validateSlashCommand(QStringLiteral("model"),
+                                  QStringLiteral("deepseek/deepseek-v4.1-pro ultra"), modelRows)
+                .value(QStringLiteral("ok"))
+                .toBool() &&
+            !src.validateSlashCommand(QStringLiteral("model"), QStringLiteral("nope/x"), modelRows)
+                 .value(QStringLiteral("ok"))
+                 .toBool() &&
+            !src.validateSlashCommand(QStringLiteral("model"), QStringLiteral("a b c"), modelRows)
+                 .value(QStringLiteral("ok"))
+                 .toBool(),
+        "validate: invalid effort / unknown model / extra args rejected");
+    check(!src.validateSlashCommand(QStringLiteral("model"),
+                                    QStringLiteral("deepseek/deepseek-v4.1-pro"), QVariantList{})
+               .value(QStringLiteral("ok"))
+               .toBool(),
+          "validate: empty catalog rejects non-empty /model route");
+    check(src.validateSlashCommand(QStringLiteral("thinking"), QStringLiteral("HIGH"), modelRows)
+                      .value(QStringLiteral("normalizedArgs"))
+                      .toString() == QLatin1String("high") &&
+              !src.validateSlashCommand(QStringLiteral("thinking"), QStringLiteral("ultra"),
+                                        modelRows)
+                   .value(QStringLiteral("ok"))
+                   .toBool(),
+          "validate: /thinking canonical level and reject invalid");
+    check(!src.validateSlashCommand(QStringLiteral("rename"), QStringLiteral("  "), modelRows)
+                  .value(QStringLiteral("ok"))
+                  .toBool() &&
+              src.validateSlashCommand(QStringLiteral("rename"),
+                                       QStringLiteral("  \u65b0\u540d\u5b57 "), modelRows)
+                      .value(QStringLiteral("normalizedArgs"))
+                      .toString() == QStringLiteral("\u65b0\u540d\u5b57"),
+          "validate: /rename needs non-empty title");
+    check(src.validateSlashCommand(QStringLiteral("quit"), QString(), modelRows)
+                  .value(QStringLiteral("ok"))
+                  .toBool() &&
+              !src.validateSlashCommand(QStringLiteral("quit"), QStringLiteral("now"), modelRows)
+                   .value(QStringLiteral("ok"))
+                   .toBool() &&
+              src.validateSlashCommand(QStringLiteral("export"), QStringLiteral(" /tmp/a.md "),
+                                       modelRows)
+                      .value(QStringLiteral("normalizedArgs"))
+                      .toString() == QLatin1String("/tmp/a.md"),
+          "validate: no-arg commands reject args; free-text commands trim");
 
     // ---- thinking 档位：thinkingItems(query)，与 mock argumentItems 同一代码路径 ----
     check(labelsOf(src.thinkingItems(QStringLiteral("hi"))) ==

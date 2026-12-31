@@ -41,6 +41,7 @@ import type { Shell, ShellAccess, ShellRunResult } from "@oh-my-pi/pi-natives";
 import { requireNatives, type Natives } from "../natives";
 import { isLocalEnv, shellFilesystemFor } from "./fs-bridge";
 import { startShellJobTask } from "./shell-job-task";
+import { ensureShellSessionTask, type ShellSessionTaskDefinition } from "./shell-session-task";
 import { ConversationTools, DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, PianoToolState, requireEnv, type BackgroundJob } from "./state";
 
 const DEFAULT_TIMEOUT_SECONDS = 600;
@@ -91,6 +92,8 @@ export interface BashToolOptions {
   readonly natives?: Natives;
   /** 缺省 deadline（秒）；缺省 600。 */
   readonly defaultTimeoutSeconds?: number;
+  /** 会话 shell 的 durable 所有者任务（coding-tools 扩展注入；单测可省）。 */
+  readonly shellSessionTask?: ShellSessionTaskDefinition;
 }
 
 /** 参数（schema 校验后仍按运行时形状校验一次：open schema 放行任意额外键）。 */
@@ -136,6 +139,9 @@ export function createBashTool(options: BashToolOptions): ToolRegistration<typeo
         return runFallbackCommand(validated, timeoutSeconds, defaultTimeoutSeconds, env, api, context);
       }
       const state = options.toolState.for(api.conversationId, env.cwd);
+      if (options.shellSessionTask !== undefined) {
+        await ensureShellSessionTask(options.shellSessionTask, api, state, context);
+      }
       const shell = state.shellFor(env);
       if (shell === undefined) throw new Error("The persistent shell is unavailable in this environment");
       return runInShell({
@@ -194,13 +200,13 @@ async function runInShell(args: {
       api.output(chunk);
     },
   );
-  const jobs = await recordShellJobs(state, api, result, context);
+  const jobs = await recordShellJobs(state, api, result, context, shell);
   return toShellResult({ result, jobs, chunks, bytes, newlines, env, api, context, access, timeoutSeconds: effective });
 }
 
 /** 登记本次运行留下的后台作业并逐个建 durable 任务（失败只记诊断）。 */
-async function recordShellJobs(state: ConversationTools, api: ToolExecutionApi, result: ShellRunResult, context: Context): Promise<BackgroundJob[]> {
-  const jobs = state.recordJobs(result.jobs);
+async function recordShellJobs(state: ConversationTools, api: ToolExecutionApi, result: ShellRunResult, context: Context, shell?: Shell): Promise<BackgroundJob[]> {
+  const jobs = state.recordJobs(result.jobs, shell);
   for (const job of jobs) {
     await startShellJobTask(api, job, context);
   }

@@ -14,16 +14,25 @@
 //     录制的 events；其余 op 记 stderr（[piano-fixture] op=…，宿主经 stderrTail
 //     断言命令到达）并回 ok:true。attach 记 key（宿主重启后按 key 重附着的判据）。
 //   - stderr 记启动与进程级 op（[piano-fixture] op=…）；stdin 结束退出码 0。
-import { readFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 const failOps = new Set((process.env.FIXTURE_FAIL_OPS ?? "").split(",").filter((s) => s !== ""));
+const dropOps = new Set((process.env.FIXTURE_DROP_OPS ?? "").split(",").filter((s) => s !== ""));
 
 let buf = Buffer.alloc(0);
 let recording = null;
 
 function log(...parts) {
-  process.stderr.write("[piano-fixture] " + parts.join(" ") + "\n");
+  const line = "[piano-fixture] " + parts.join(" ") + "\n";
+  process.stderr.write(line);
+  if (process.env.FIXTURE_LOG_FILE) {
+    try {
+      appendFileSync(process.env.FIXTURE_LOG_FILE, line);
+    } catch {
+      // 测试日志写失败不影响协议夹具
+    }
+  }
 }
 
 function emit(address, payload) {
@@ -221,7 +230,24 @@ function handleChannel(address, paper) {
     });
     return;
   }
-  log(`op=${msg.op} address=${address}`);
+  if (msg.op === "abort") log(`op=abort address=${address} background=${msg.background === true}`);
+  else log(`op=${msg.op} address=${address}`);
+  if (failOps.has(msg.op)) {
+    emit(address, {
+      op: msg.op,
+      id: msg.id,
+      ok: false,
+      error: { name: "FixtureError", message: `fixture: ${msg.op} 失败` },
+    });
+    return;
+  }
+  if (dropOps.has(msg.op)) return;
+  if (msg.op === "abort") {
+    const delay = Number(process.env.FIXTURE_ABORT_DELAY_MS ?? "0");
+    if (delay > 0) setTimeout(() => emit(address, { op: msg.op, id: msg.id, ok: true }), delay);
+    else emit(address, { op: msg.op, id: msg.id, ok: true });
+    return;
+  }
   emit(address, { op: msg.op ?? "", id: msg.id, ok: true });
 }
 

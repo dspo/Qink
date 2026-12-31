@@ -316,10 +316,10 @@ ApplicationWindow {
                 + Math.round(composer.children[0] ? composer.children[0].width : -1) + "]")
             if (root.cfg.lines !== undefined) {
                 // 行框取引擎实测 lineHeightPx()（评审三轮 D 泳道：生产高度链
-                // 已去硬编码 21px 改 SCI_TEXTHEIGHT 实测）——台架期望随活面
-                // 同源，判据语义不变：帽 280 / 底 34 / 行框×行数 + 2×vPad(6)
+                // 已去硬编码行高改引擎实测）——台架期望随活面
+                // 同源，判据语义不变：帽 280 / 底 34 / 行框×行数 + 2×vPad(0)
                 const want = Math.min(280, Math.max(34,
-                    ed.lineHeightPx * root.cfg.lines + 12))
+                    ed.lineHeightPx * root.cfg.lines + 2 * input.vPad))
                 root.assertLine("multiline_height", input.implicitHeight === want,
                     "implicitHeight=" + input.implicitHeight + " want=" + want
                     + " lh=" + ed.lineHeightPx)
@@ -369,9 +369,9 @@ ApplicationWindow {
             root.assertLine("ime_ph_hidden", !root.placeholderOf(input).visible,
                 "phVisible=" + root.placeholderOf(input).visible)
         } else if (root.kind === "mono") {
-            // ⑤ 行高落地：行框 21px ±1（14 × 1.5；EditorView lineHeightPx
-            // 实测，editor 台架同口径）
-            root.assertLine("mono_line_height", Math.abs(ed.lineHeightPx - 21) <= 1,
+            // ⑤ 行高落地：行框 24px ±1（14px 单字号目标行框；EditorView
+            // lineHeightPx 实测，editor 台架同口径）
+            root.assertLine("mono_line_height", Math.abs(ed.lineHeightPx - 24) <= 1,
                 "lineHeightPx=" + ed.lineHeightPx)
         } else if (root.kind === "toolbar") {
             root.assertLine("toolbar_busy_row", composer.busy, "busy=" + composer.busy)

@@ -52,7 +52,7 @@ runlight() {
 
 # ① 空态：caret 与 placeholder 同基线（聚焦，caret 即焦点指示）
 run integrate-empty.png ',"kind":"empty","focus":true'
-# ② 等宽行距 + 行高 21px 断言
+# ② 等宽行距 + 行高 24px 断言
 run integrate-mono-dark.png ',"kind":"mono","text":"深色主题：等宽编辑器行距对照\n第二行同行距","focus":true'
 # ③ 输入中 suggest 锚定："/" 触发命令弹层（drop-up 悬于光标顶边）
 run integrate-suggest.png ',"kind":"suggest","focus":true'
@@ -60,7 +60,7 @@ run integrate-suggest.png ',"kind":"suggest","focus":true'
 run integrate-ime.png ',"kind":"ime","focus":true'
 # ⑤ 浅深双套（浅色对照；深色见 ②）
 runlight integrate-mono-light.png ',"kind":"mono","text":"浅色主题：等宽编辑器行距对照\n第二行同行距","focus":true'
-# ⑥ 工具条 G2 面保持：访问二档 + effort 五档 + 模型钮 + busy 发送模式行
+# ⑥ 工具条 G2 面保持：访问二档 + effort 七档 + 模型钮 + busy 发送模式行
 run integrate-toolbar.png ',"kind":"toolbar","focus":true'
 # ⑦ 外点收起：模型面板开 → main 投递面板外真鼠标事件（clickAt 窗口坐标）→ 面板收起
 run integrate-outside.png ',"kind":"outside","focus":true,"clickAt":[30,20]'

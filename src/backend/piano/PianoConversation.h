@@ -166,6 +166,9 @@ public:
     Q_INVOKABLE void continueRun();
 
     Q_INVOKABLE void abort();
+    // /quit：发 abort {background:true}，用独立请求 id + quitFinished 回报结果
+    // （不能复用 Stop 的 commandFinished("abort")；Stop/interruptAndSend 也发 abort）。
+    Q_INVOKABLE void quit();
     Q_INVOKABLE void compact(const QString &instructions = {});
     Q_INVOKABLE void reset(const QString &handoff = {});
     Q_INVOKABLE void forkFrom(const QString &entryId);
@@ -183,6 +186,9 @@ public:
     // configure op（AgentChange 原词）。
     Q_INVOKABLE void setModel(const QString &provider, const QString &modelId);
     Q_INVOKABLE void setThinkingLevel(const QString &level);
+    // 单次 configure 同时写 model 与 thinkingLevel（/model <route> [effort] 用）。
+    Q_INVOKABLE void setModelAndThinking(const QString &provider, const QString &modelId,
+                                         const QString &thinkingLevel);
     Q_INVOKABLE void setTitle(const QString &title);
     // inbox op（InboxEdit 一次一编辑）；id 为收箱行 submissionId 的十进制串。
     Q_INVOKABLE void queueRemove(const QString &id);
@@ -245,6 +251,8 @@ signals:
     // ok:false 应答：op 名 + durable 错误类名（宿主按名字分支，不解析 message）。
     void commandFailed(const QString &op, const QString &errorName, const QString &message);
     void commandFinished(const QString &op);
+    // quit() 专用 ack（按它发出的 abort 请求 id 匹配；attach 前排队失败/断线也回报）。
+    void quitFinished(bool ok, const QString &errorName, const QString &message);
     // fork 应答：新会话的数值 id（十进制串）与标题——宿主据此开新 sheet 并以
     // attach { key, conversationId } 绑定
     void forked(const QString &conversationId, const QString &title);
@@ -255,17 +263,25 @@ signals:
     void rewindApplied(const QString &at, const QVariantMap &result);
 
 private:
-    // 在途请求登记：id → ok 应答续体（可为空；handleFrame 同步调用）。
+    // 在途请求登记：id → ok/error 应答续体（可为空；handleFrame 同步调用）。
     using ReplyContinuation = std::function<void(const QVariantMap &reply)>;
+    struct PendingReply {
+        ReplyContinuation onOk;
+        ReplyContinuation onError;
+    };
 
-    int sendRequest(const QString &op, const QVariantMap &body, ReplyContinuation onOk);
+    int sendRequest(const QString &op, const QVariantMap &body, ReplyContinuation onOk,
+                    ReplyContinuation onError = {});
     // attach 完成前到达的命令（契约 §5：频道首条请求必须是 attach）：先排队，
     // attach 成功应答后按序补发（启动/重连间隙里用户点模型/思考档等不报错）
     struct QueuedRequest {
         QString op;
         QVariantMap body;
         ReplyContinuation onOk;
+        ReplyContinuation onError;
     };
+    void resolveQuit(bool ok, const QString &errorName, const QString &message);
+    bool m_quitPending = false;
     void flushPreAttachQueue();
     void rejectPreAttachQueue(const QString &reason);
     void submitInput(const QString &text, const QVariantList &images, const QString &whenBusy);
@@ -292,7 +308,7 @@ private:
     PianoAskController *const m_ask;
 
     QVariant m_view;  // ConversationView：conversation / entries / before? / docs（map 形）
-    QHash<int, ReplyContinuation> m_pending;
+    QHash<int, PendingReply> m_pending;
     QList<QueuedRequest> m_preAttachQueue;
     int m_nextRequestId = 1;
 

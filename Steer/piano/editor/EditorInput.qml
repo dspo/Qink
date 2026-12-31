@@ -38,13 +38,16 @@ FocusScope {
     // 外部键道过滤器（suggest 开态优先）：(event)=>true 为已消化
     // BND-1 豁免：函数值注入面，QML 无函数类型化属性
     property var keyHandler: null
+    // 鼠标按下过滤器（suggest 开态点输入区先关弹层再落光标）：(event)=>bool
+    // 同 EditorView.mouseHandler；BND-1 豁免：函数值注入面
+    property var mouseHandler: null
     // placeholder 文案（busy/引用态由宿主换装，同 Composer 原语义；Phase 1 仅 / 命令）
     property string placeholder: qsTr("给会话发消息…（/ 命令）")
     // 单一 margins 源（原型 padding 6px 8px：编辑器与 placeholder 同取）
     readonly property int hPad: 8
     readonly property int vPad: 0
-    // 空态判定（placeholder 与键位提示共用）
-    readonly property bool empty: ed.text === "" && !ed.composing
+    // 空态判定（placeholder 与键位提示共用）：liveText 含 preedit，组合中不显 placeholder
+    readonly property bool empty: root.liveText === "" && !ed.composing
     // IME 组合态（EditorView 真源；inputMethodComposing 为 QQuickTextEdit 同口径别名）
     readonly property bool composing: ed.composing
     readonly property bool inputMethodComposing: ed.inputMethodComposing
@@ -58,6 +61,9 @@ FocusScope {
 
     // ---- TextEdit 同口径读写属性（宿主 hasDraft/fire 与 SuggestWidget 契约）----
     property string text: ""
+    // live 文本（含 IME preedit）：Composer 发送/草稿/命令解析与补全评估读它；
+    // text 保留兼容（剔除 preedit，读屏/旧消费者）
+    readonly property string liveText: ed.liveText
     property int cursorPosition: 0
     // 行框属性绑定源（Q_PROPERTY NOTIFY lineHeightPxChanged）：热路径不调
     // Q_INVOKABLE，字体/字号/行高变化均能触发高度链重算
@@ -122,6 +128,9 @@ FocusScope {
         gutterVisible: false
         syntaxHighlightingEnabled: false
         autoCloseEnabled: false
+        mouseHandler: root.mouseHandler
+        // 光标闪烁随系统 cursorFlashTime；关动效（Theme.reduceMotion）时恒亮
+        cursorBlinkEnabled: !Theme.reduceMotion
         focus: true // FocusScope 焦点转发：宿主对本面 forceActiveFocus 落引擎
         activeFocusOnTab: true
         keyHandler: (event) => {
@@ -182,6 +191,10 @@ FocusScope {
     function applyThemeNow() {
         ed.applyThemeColors(Theme.inset, Theme.foreground, Theme.accent, Theme.foreground)
     }
+
+    // 焦点面自身防御裁剪（EditorView 另有 QSGClipNode 硬裁剪；suggest 是 Composer
+    // 根下的兄弟节点，不在本件内，不被此 clip 影响上探）
+    clip: true
 
     // ---- 宿主消费句柄（对齐 TextArea 契约；text/cursorPosition 为上属性）----
     function clear() { ed.clear() }

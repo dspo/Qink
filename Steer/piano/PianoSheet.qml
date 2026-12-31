@@ -261,33 +261,71 @@ Item {
         return access !== "" ? access : root.catalogGap(report)
     }
 
-    // 斜杠命令收口：查表分发（命令名 → 处理函数名），命令表与 Composer.parseSlash
-    // 的静态八条同源。需参数的（thinking / rename / compact / reset / export）取 args
+    // 斜杠命令收口：单一命令表（C++ SuggestSources）+ 同一校验器；/quit 是本地
+    // 命令，不依赖模型（conversation 为空也必须能关页签）。校验失败保留草稿、
+    // 显示瞬态错误行，不执行。
     function runCommand(name, args) {
+        const argText = args === undefined || args === null ? "" : String(args)
+        const check = composer.validateCommand(name, argText)
+        if (name === "quit") { root.commandQuit(check); return }
         if (root.conversation === null) return
+        if (!check.ok) { root.showErrorLine(String(check.error)); return }
+        root.dispatchCommand(name, argText, check)
+    }
+    function commandQuit(check) {
+        if (!check.ok) { root.showErrorLine(String(check.error)); return }
+        root.quitCommand()
+    }
+    function dispatchCommand(name, argText, check) {
+        const normalized = check.normalizedArgs !== undefined ? String(check.normalizedArgs) : argText
         const handlers = { model: root.modelCommand, history: root.historyCommand,
-                           new: root.openNewSheet, thinking: root.thinkingCommand,
-                           rename: root.rename, compact: root.compactCommand,
-                           reset: root.resetCommand, export: root.exportCommand }
+            new: root.openNewSheet, thinking: root.thinkingCommand,
+            rename: root.rename, compact: root.compactCommand,
+            reset: root.resetCommand, export: root.exportCommand }
         if (name === "help") { root.helpOpen = true; return }
         if (name === "graph") { composer.toggleGraph(); return }
-        if (handlers[name] !== undefined) handlers[name](args)
+        if (handlers[name] !== undefined) handlers[name](normalized, check)
     }
 
-    function modelCommand() {
-        composer.openModelPicker()
+    // /model <provider/id> [effort]：无参开选择器；带参经同一校验器解析 provider/
+    // modelId/effort，一次 configure（setModelAndThinking）；无 effort 仅设 model。
+    function modelCommand(args, check) {
+        const argText = args === undefined || args === null ? "" : String(args).trim()
+        if (argText === "") { composer.openModelPicker(); return }
+        const v = check !== undefined && check !== null ? check : composer.validateCommand("model", argText)
+        if (!v.ok) { root.showErrorLine(String(v.error)); return }
+        root.applyModelCommand(v)
+    }
+    function applyModelCommand(v) {
+        if (root.conversation === null) return
+        if (v.thinkingLevel !== undefined && String(v.thinkingLevel) !== "")
+            root.conversation.setModelAndThinking(String(v.provider), String(v.modelId), String(v.thinkingLevel))
+        else
+            root.conversation.setModel(String(v.provider), String(v.modelId))
+    }
+
+    // /quit：先发 abort {background:true} 并摘槽，再立即关闭页签（历史保留）；录制/
+    // 回放模式没有 sidecar，只关页签。重复调用/未知 sheet 幂等。
+    function quitCommand() {
+        if (root.recordingUrl.toString() === "") PianoLink.quitConversation(root.sheetId)
+        ShellStore.forceCloseSheetById(root.sheetId)
     }
 
     function historyCommand() {
         composer.toggleHistory()
     }
 
-    // /thinking <级别>：合法级别直接设，缺省/非法则开选择器
-    function thinkingCommand(args) {
-        if (args !== "" && composer.thinkingLevels.indexOf(args) >= 0)
-            root.conversation.setThinkingLevel(args)
-        else
-            composer.openThinkingPicker()
+    // /thinking <级别>：无参开选择器；合法档位直接设；非法参数报错（校验器同源统一 7 档）
+    function thinkingCommand(args, check) {
+        const argText = args === undefined || args === null ? "" : String(args).trim()
+        if (argText === "") { composer.openThinkingPicker(); return }
+        const v = check !== undefined && check !== null ? check : composer.validateCommand("thinking", argText)
+        if (!v.ok) { root.showErrorLine(String(v.error)); return }
+        root.applyThinkingCommand(v)
+    }
+    function applyThinkingCommand(v) {
+        if (v.openPicker === true) { composer.openThinkingPicker(); return }
+        if (root.conversation !== null) root.conversation.setThinkingLevel(String(v.level))
     }
 
     // /compact [备注] / /reset [交接]：原样透传给会话（空参由 sidecar 走缺省语义）
@@ -652,6 +690,7 @@ Item {
         }
         onFocusQueueRequested: (id) => queueStrip.focusHead(id)
         onCommandRequested: (name, args) => root.runCommand(name, args)
+        onCommandRejected: (message) => root.showErrorLine(String(message))
         onSubagentOpenRequested: (cid) => root.openSubagentSheet(cid)
     }
 
@@ -858,16 +897,6 @@ Item {
         }
     }
 
-    readonly property list<string> helpCommands: [
-        "/model            选择模型",
-        "/thinking <级别>  off | low | medium | high | max",
-        "/compact [说明]   压缩上下文",
-        "/rename <标题>    重命名会话",
-        "/reset [交接]     重置上下文（同会话清空历史）",
-        "/new              新建会话",
-        "/history          重开历史会话",
-        "/graph            查看会话分叉图",
-        "/export [路径|clipboard]  导出会话为 Markdown",
-        "/help             本帮助"
-    ]
+    // 帮助文案与命令表同源（C++ SuggestSources.helpLines：11 条 + 统一 7 档）
+    readonly property list<string> helpCommands: SuggestSources.helpLines()
 }

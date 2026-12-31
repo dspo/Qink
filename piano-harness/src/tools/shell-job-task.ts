@@ -214,6 +214,9 @@ export const ShellJobTask: Task<ShellJobTaskInput, ShellJobTaskState, ShellJobRe
     },
   },
   abort: async (task, runtime, context) => {
+    // 该任务自己的副作用自己收尾：cancelJob 发 TERM→1s→KILL 整棵作业树，
+    // 幂等；shell 已关闭/不存在（重启后）时 no-op，仍按 lost 提交终态。
+    registeredState?.lookup(task.input.conversationId)?.cancelJob(task.input.token);
     await runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted", result: lostShellJobResult(task.input.token, "") } }), context);
   },
 });

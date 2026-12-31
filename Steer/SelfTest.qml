@@ -282,6 +282,11 @@ Item {
     function openPianoChildSheet(parentSheetId, conversationId, title, params) {
         return ShellStore.openPianoChildSheet(parentSheetId, conversationId, title, params)
     }
+    // 历史重开同款入口（显式 sheetId == piano.meta.key）：/quit 后重开验证用
+    function openPianoWithId(sheetId, conversationId, workspaceRoot) {
+        return ShellStore.instantiateWithId("piano", ShellStore.activeNodeNid, sheetId,
+            { workspaceRoot: workspaceRoot, conversationId: conversationId })
+    }
 
     // 改页签标题（经宿主同一写点；PIANO 组用来验证重复直开不覆盖真实标题）
     function setSheetTitle(sheetId, title) { ShellStore.setSheetTitle(sheetId, title) }

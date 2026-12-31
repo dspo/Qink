@@ -31,6 +31,14 @@ Popup {
     signal rewindRequested(string at, var paths, bool force)
 
     implicitWidth: 460
+    // 行高由 TextMetrics 推导（14px 单字号 + 上下内衬）；列表视口与 delegate 同源
+    TextMetrics {
+        id: rowLineRuler
+        font.family: PianoTokens.sans
+        font.pixelSize: Theme.uiLg
+        text: "Ag\u56de\u5377"
+    }
+    readonly property real rowHeight: Math.max(28, Math.ceil(rowLineRuler.height) + 8)
     padding: Theme.space4
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
     modal: false
@@ -145,7 +153,7 @@ Popup {
             id: fileList
             objectName: "rewindFileList"
             Layout.fillWidth: true
-            Layout.preferredHeight: Math.min(root.files.length, 8) * 28
+            Layout.preferredHeight: Math.min(root.files.length, 8) * root.rowHeight
             clip: true
             interactive: true
             model: root.files
@@ -158,7 +166,7 @@ Popup {
                 required property int index
 
                 width: fileList.width
-                height: 28
+                height: root.rowHeight
                 readonly property string reason: root.blockedReason(row.modelData)
                 readonly property bool blocked: row.reason !== ""
                 // 风险行（轮后又改）：可勾选，警示色；勾选即 force 回卷

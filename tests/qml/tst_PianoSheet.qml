@@ -106,13 +106,37 @@ Item {
         function test_slash_commands_route() {
             sheet.runCommand("help", "")
             verify(sheet.helpOpen, "/help 开帮助浮层")
+            verify(sheet.helpCommands.length === 11, "帮助同源 11 条命令")
+            verify(sheet.helpCommands.join("|").indexOf("/quit") >= 0, "帮助含 /quit")
+            verify(sheet.helpCommands.join("|").indexOf("/export") >= 0, "帮助含 /export")
+            verify(sheet.helpCommands.join("|").indexOf("xhigh") >= 0, "帮助含七档 xhigh")
             sheet.helpOpen = false
             sheet.runCommand("model", "")
             verify(sheet.composerItem.modelPickerOpen, "/model 开模型选择器")
+            sheet.composerItem.benchModelPopover.close()
             sheet.runCommand("thinking", "")
             verify(sheet.composerItem.benchEffortMenu.visible, "/thinking（无参）开档位选择器")
+            sheet.composerItem.benchEffortMenu.close()
             sheet.runCommand("rename", "新名字")
             compare(benchHandle.title, "新名字", "/rename 改句柄标题")
+        }
+
+        function test_invalid_command_shows_error_line() {
+            sheet.transientLine = ""
+            sheet.runCommand("thinking", "ultra")
+            verify(sheet.transientLine.indexOf("thinking") >= 0, "非法档位报错")
+            verify(sheet.transientIsError, "错误瞬态行")
+            sheet.transientLine = ""
+            sheet.runCommand("model", "faux/faux-1") // 回放无模型目录 → 校验拒绝
+            verify(sheet.transientLine !== "", "空模型目录报错")
+            verify(!sheet.composerItem.modelPickerOpen, "非法 /model 不误开选择器")
+            sheet.transientLine = ""
+            sheet.runCommand("rename", "")
+            verify(sheet.transientLine !== "", "空标题报错")
+            sheet.transientLine = ""
+            // /quit 路由即使在 conversation === null 守卫前也要可达（无 sheet 登记时幂等 no-op）
+            sheet.runCommand("quit", "")
+            compare(sheet.transientLine, "", "/quit 本地命令不报错")
         }
 
         function test_immediate_close_finishes_without_abort() {

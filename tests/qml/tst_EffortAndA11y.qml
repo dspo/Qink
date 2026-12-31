@@ -1,5 +1,5 @@
 // 思考档位选择器 + 编辑器核心回归（qmltestrunner）：
-//   1) thinking 档位公开面：五档菜单（pi 档位原词 off/low/medium/high/max）、
+//   1) thinking 档位公开面：七档菜单（pi 档位原词 off/minimal/low/medium/high/xhigh/max）、
 //      checked 反映 conversation.thinkingLevel、菜单条目激活路径（select →
 //      setThinkingLevel 直调；回放模式命令受理不产帧——档位真源回流由真机
 //      / 台架验收，非法档严格不动（白名单单一源 thinkingLevels）；
@@ -70,13 +70,14 @@ Item {
             comp.conversation = null
         }
 
-        function test_menu_has_five_pi_levels() {
+        function test_menu_has_seven_pi_levels() {
             comp.conversation = PianoReplay.load(root.chatRecording, root)
             comp.conversation.replayAll()
             const menu = comp.benchEffortMenu
             verify(menu !== null, "档位菜单探针可达")
-            compare(menu.count, 5, "五档菜单（off/low/medium/high/max）")
-            const levels = ["off", "low", "medium", "high", "max"]
+            compare(menu.count, 7, "七档菜单（off/minimal/low/medium/high/xhigh/max）")
+            compare(comp.thinkingLevels.length, 7, "thinkingLevels 单一源七档")
+            const levels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"]
             for (let i = 0; i < menu.count; i++) {
                 const item = menu.itemAt(i)
                 verify(item !== null, "菜单条目 " + i + " 可达")
@@ -96,7 +97,7 @@ Item {
             comp.conversation = PianoReplay.load(root.chatRecording, root)
             comp.conversation.replayAll()
             const menu = comp.benchEffortMenu
-            const item = menu.itemAt(3) // high
+            const item = menu.itemAt(4) // high
             verify(item !== null)
             const triggerSpy = spyOn(item, "triggered")
             comp.openThinkingPicker()
@@ -280,20 +281,29 @@ Item {
             verify(area.composing, "composePreedit 置位 composing")
             verify(area.inputMethodComposing, "inputMethodComposing 与 composing 同源")
             verify(ed.text === "", "preedit 暂态不进对外 text")
+            compare(area.liveText, "nihao", "liveText 含 preedit")
+            verify(comp.hasDraft, "组合态 hasDraft 即时可见")
             ed.commitPreedit("")
             verify(!area.composing, "取消复位 composing")
             verify(!area.inputMethodComposing, "取消复位 inputMethodComposing")
+            compare(area.liveText, "", "取消组合后 liveText 恢复")
+            verify(!comp.hasDraft, "取消后草稿判定回落")
         }
 
         function test_composing_keys_bypass_suggest_and_send() {
             const ed = comp.inputArea.editor
             const sug = comp.suggestWidget
-            ed.forceActiveFocus()
+            const area = comp.inputArea
+            comp.focusInput()
+            tryVerify(function() { return area.activeFocus })
             ed.text = "/"
             ed.cursorPosition = ed.text.length
             tryVerify(function() { return sug.open })
             ed.composePreedit("nihao")
-            verify(comp.inputArea.composing)
+            verify(area.composing)
+            compare(area.liveText, "/nihao", "liveText = / + preedit")
+            // 组合态允许 liveText 评估：无匹配命令候选 → 允许关闭/过滤
+            tryVerify(function() { return !sug.open }, 500, "无候选时组合态可关闭旧弹层")
             // handleKey 组合态守卫：Enter/Tab/方向键全不截
             verify(!sug.handleKey({ key: Qt.Key_Return, modifiers: Qt.NoModifier }),
                 "组合态 Enter 不进 suggest")
@@ -305,7 +315,7 @@ Item {
             compare(sug.currentIndex, idx, "组合态 Down 不移候选")
             keyClick(Qt.Key_Return) // 键道守卫前移：组合中不发送
             compare(root.sendCount, 0, "组合态 Enter 不发送")
-            verify(sug.open, "组合态 suggest 旧状态保留")
+            compare(area.text, "/", "组合态 Enter 不落入编辑器换行")
             ed.commitPreedit("")
             ed.clear()
             sug.close()

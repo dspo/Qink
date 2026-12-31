@@ -20,6 +20,9 @@ Rectangle {
     property PianoConversation conversation: null
     // 模型目录（PianoLink.models）：模型清单 + 登录入口
     property PianoModelModel models: null
+    // 测试/台架目录行注入（qmltest 无 PianoModelModel 创建面；生产为空，读 models 投影）
+    // qml-var-exempt（BND-1）：宿主→测试的注入契约，行形状与 catalogRows() 同构
+    property list<var> catalogRowsOverride: []
     // 目录诊断（PianoSheet 生成注入）：目录为空时的成因一句话，透传 ModelPicker
     // 空态展示；"" = 目录健康或 report 未就绪
     property string catalogDiagnosis: ""
@@ -44,8 +47,11 @@ Rectangle {
     signal stopRequested()
     // 空输入时将焦点转交给队首
     signal focusQueueRequested(string submissionId)
-    // 斜杠命令：name 不带 "/"，args = 余部去前导空白；未知 "/x" 不上抛（按纯文本发）
+    // 斜杠命令：name 不带 "/"，args = 余部去前导空白（已按命令内核规范化 canonical）；
+    // 未知 "/x" 不上抛（按纯文本发）
     signal commandRequested(string name, string args)
+    // 本地命令校验失败（保留草稿；PianoSheet 接 commandRejected 显示瞬态错误行）
+    signal commandRejected(string message)
     // 历史会话弹层开关请求（工具条「历史」钮 / sheet 的 /history 命令同一路径）：
     // 弹层自持在本件（Popover 基座，与 ModelPicker / UsageBubble 同级互斥）
     signal historyRequested()
@@ -62,10 +68,11 @@ Rectangle {
     //（开模型选择器 + 内联提示，草稿保留），模型钮换「选择模型」警示装
     readonly property bool needsModel: root.conversation !== null
         && root.currentModelModelId === ""
-    // 思考档位（pi 档位 off/low/medium/high/max；durable Agent 解析缺省 off）
+    // 思考档位（单源 SuggestSources.thinkingLevels：off/minimal/low/medium/high/xhigh/max；
+    // durable Agent 解析缺省 off）
     readonly property string thinkingLevel: root.conversation !== null
         && root.conversation.thinkingLevel !== "" ? root.conversation.thinkingLevel : "off"
-    readonly property list<string> thinkingLevels: ["off", "low", "medium", "high", "max"]
+    readonly property list<string> thinkingLevels: SuggestSources.thinkingLevels()
     // 收件箱队首 id（""=无；定位用；write 行不计入面板但计入队首语义——
     // 队首即 inbox 首行原序；inboxRevision 使队首随行集变化重读）
     // qmllint disable missing-property
@@ -92,13 +99,23 @@ Rectangle {
         return null
     }
     // /model 参数领地候选行（modelItemsFrom 的输入行：provider/providerName/id/name；
-    // label/detail/routeKey 由内核投影）：每次现读，无本地镜像
+    // label/detail/routeKey 由内核投影）：每次现读，无本地镜像。
     function catalogRows() {
+        if (root.catalogRowsOverride.length > 0) return root.overrideRows()
         const out = []
         for (let i = 0; i < modelRows.count; i++) {
             const r = modelRows.objectAt(i)
             out.push({ provider: r.provider, providerName: r.providerName,
                 id: r.modelId, name: r.modelName })
+        }
+        return out
+    }
+    function overrideRows() {
+        const out = []
+        for (let i = 0; i < root.catalogRowsOverride.length; i++) {
+            const r = root.catalogRowsOverride[i]
+            out.push({ provider: String(r.provider || ""), providerName: String(r.providerName || ""),
+                id: String(r.id || ""), name: String(r.name || "") })
         }
         return out
     }
@@ -212,8 +229,8 @@ Rectangle {
     // 发送时的有效引用：槽位组件的 quotes 优先，回退内建 quotes
     readonly property var activeQuotes: slotItem !== null && slotItem.quotes !== undefined
         ? slotItem.quotes : quotes
-    // 可发送（hasDraft：文本非空或带批注）；有附件亦可发（纯图无文本）
-    readonly property bool hasDraft: input.text.trim() !== "" || activeQuotes.length > 0
+    // 可发送（hasDraft：live 文本非空或带批注）；有附件亦可发（纯图无文本）
+    readonly property bool hasDraft: input.liveText.trim() !== "" || activeQuotes.length > 0
         || images.length > 0
 
     // ---- 图片附件 ----
@@ -237,6 +254,7 @@ Rectangle {
     readonly property alias benchModelPopover: modelPopover
     readonly property alias benchUsagePopover: usagePopover
     readonly property alias benchLoginPopover: loginPopover
+    readonly property alias benchHistoryPopover: historyPopover
     readonly property alias benchToolbar: toolbar // clip 下沉验收探针（qmltest）
     // 历史钮（sheet 侧弹层锚定件）
 
@@ -255,8 +273,11 @@ Rectangle {
     onConversationChanged: stopArm.stop()
     readonly property string stopShortcut: Qt.platform.os === "osx" ? "⌘C" : "Ctrl+C"
     function handleStop(event): bool {
-        const ctrl = Qt.platform.os === "osx" ? Qt.MetaModifier : Qt.ControlModifier
-        if (!root.busy || !input.activeFocus || event.key !== Qt.Key_C || event.modifiers !== ctrl)
+        // Qt 平台主修饰键：mac 物理 ⌘ = ControlModifier、⌃ = MetaModifier；仅容忍 Keypad。
+        // Shift/Alt/Meta 组合不误吞（Shift+⌘C 等仍归编辑器复制）。
+        const mods = event.modifiers & (Qt.ControlModifier | Qt.ShiftModifier
+                                        | Qt.AltModifier | Qt.MetaModifier)
+        if (!root.busy || !input.activeFocus || event.key !== Qt.Key_C || mods !== Qt.ControlModifier)
             return false
         if (input.editor.selectionStart !== input.editor.selectionEnd) return false
         if (event.isAutoRepeat) return true
@@ -385,6 +406,7 @@ Rectangle {
             id: inputWrap
             implicitHeight: input.implicitHeight
             Layout.fillWidth: true
+            clip: true // 输入区自身防御裁剪（suggest 是根卡下 z=60 兄弟节点，不受影响）
 
             EditorInput {
                 id: input
@@ -404,6 +426,17 @@ Rectangle {
                     if (event.key !== Qt.Key_Control && event.key !== Qt.Key_Meta)
                         stopArm.stop()
                     return suggest.handleKey(event)
+                }
+                // 鼠标点输入区：suggest 开态先关弹层，再放行本次 press 落光标/拖选。
+                // history / graph 弹层以整个输入区为 anchor（即 Popup.parent），
+                // CloseOnPressOutsideParent 把编辑器上的按下当「parent 内」不收，
+                // 这里同样按一下即收——点输入框的意图是继续输入，不是操作弹层
+                mouseHandler: (event) => {
+                    if (event.button === Qt.LeftButton) {
+                        if (suggest.open) suggest.close()
+                        root.closeHistoryAndGraph()
+                    }
+                    return false
                 }
                 onActiveFocusChanged: if (!activeFocus) stopArm.stop()
                 Accessible.role: Accessible.Grouping // 外壳降普通 role（真接口在 EditorView 真件）
@@ -505,7 +538,7 @@ Rectangle {
                     Accessible.onPressAction: root.toggleModelPicker()
                 }
 
-                // 思考档位读数（点击打开五档菜单；无 hover 视觉）
+                // 思考档位读数（点击打开七档菜单；无 hover 视觉）
                 Item {
                     id: effortBtn
                     activeFocusOnTab: true
@@ -572,9 +605,9 @@ Rectangle {
         }
     }
 
-    // 思考档位五档菜单（off/low/medium/high/max，pi 档位原词；条目文本即英文档位
-    // 字面量，不入 i18n）；当前档对钩；切换 → conversation.setThinkingLevel 直调。
-    // 条目显式声明（StyledMenu 宽度自适应依赖它）
+    // 思考档位七档菜单（off/minimal/low/medium/high/xhigh/max，单源
+    // SuggestSources.thinkingLevels；条目文本即英文档位字面量，不入 i18n）；当前档对钩；
+    // 切换 → conversation.setThinkingLevel 直调。条目显式声明（StyledMenu 宽度自适应依赖它）
     StyledMenu {
         id: effortMenu
         objectName: "thinkingMenu" // bench 断言探针（开态/窗口内定位）
@@ -582,6 +615,13 @@ Rectangle {
 
         StyledMenuItem {
             readonly property string level: "off"
+            text: level
+            fontSize: Theme.uiLg
+            checked: root.thinkingLevel === level
+            onTriggered: root.setThinking(level)
+        }
+        StyledMenuItem {
+            readonly property string level: "minimal"
             text: level
             fontSize: Theme.uiLg
             checked: root.thinkingLevel === level
@@ -609,6 +649,13 @@ Rectangle {
             onTriggered: root.setThinking(level)
         }
         StyledMenuItem {
+            readonly property string level: "xhigh"
+            text: level
+            fontSize: Theme.uiLg
+            checked: root.thinkingLevel === level
+            onTriggered: root.setThinking(level)
+        }
+        StyledMenuItem {
             readonly property string level: "max"
             text: level
             fontSize: Theme.uiLg
@@ -617,11 +664,10 @@ Rectangle {
         }
     }
 
-    // 外点收起事件面（suggest 专用——菜单/弹层都是 Popup，外点收起
-    // 由各自 closePolicy 承担）：suggest 开态铺满宿主可视域（负向偏移
-    // 上探转录区；父链无 clip，越界仍命中）。点击即收——焦点不夺（MouseArea 不进
-    // 焦点链，输入框 caret 不动）；Esc 键道由 suggest 自持。
-    // z 介于内容与弹层之间：suggest 60 之上的点击不受影响
+    // 外点收起事件面（suggest 专用——菜单/弹层都是 Popup，外点收起由各自
+    // closePolicy 承担）：只覆盖 Composer 卡之外（上方转录区 + 左右两侧 + 下方底边距），
+    // 不再吞 Composer 内部编辑器/工具栏/候选行点击；编辑器内点击由
+    // EditorInput.mouseHandler 先关弹层再放行落光标/拖选。z 介于内容与弹层之间。
     MouseArea {
         id: outsideClose
         enabled: suggest.open
@@ -630,7 +676,38 @@ Rectangle {
         x: root.parent ? -root.x : 0
         y: root.parent ? -root.y : 0
         width: root.parent ? root.parent.width : root.width
-        height: root.parent ? root.parent.height : root.height
+        height: root.parent ? Math.max(0, root.y) : 0
+        onClicked: suggest.close()
+    }
+    MouseArea {
+        enabled: suggest.open
+        visible: enabled
+        z: 49
+        x: root.parent ? -root.x : 0
+        y: 0
+        width: root.parent ? Math.max(0, root.x) : 0
+        height: root.height
+        onClicked: suggest.close()
+    }
+    MouseArea {
+        enabled: suggest.open
+        visible: enabled
+        z: 49
+        x: root.width
+        y: 0
+        width: root.parent ? Math.max(0, root.parent.width - root.x - root.width) : 0
+        height: root.height
+        onClicked: suggest.close()
+    }
+    // 下方底边距条带（PianoSheet 的 bottomMargin）：同样属于卡外
+    MouseArea {
+        enabled: suggest.open
+        visible: enabled
+        z: 49
+        x: root.parent ? -root.x : 0
+        y: root.height
+        width: root.parent ? root.parent.width : root.width
+        height: root.parent ? Math.max(0, root.parent.height - root.y - root.height) : 0
         onClicked: suggest.close()
     }
 
@@ -824,6 +901,7 @@ Rectangle {
     readonly property string gateHintPreparing: qsTr("图片处理中，稍候再发送")
     readonly property string gateHintFailed: qsTr("有图片处理失败，请移除或重试")
     readonly property string gateHintNoModel: qsTr("先选择模型")
+    readonly property string gateHintComposing: qsTr("请先完成输入法输入")
     function showGateHint(message) {
         root._gateHintText = message === undefined ? root.gateHintPreparing : message
         root._gateHintVisible = true
@@ -915,11 +993,11 @@ Rectangle {
     // 绑定——attacher 的 blockingState()/readyWireImages() 是 Q_INVOKABLE，绑定
     // 感知不到附件就绪。
     function hasSendPayload() {
-        return input.text.trim() !== "" || activeQuotes.length > 0
+        return input.liveText.trim() !== "" || activeQuotes.length > 0
             || attacher.readyWireImages().length > 0
     }
 
-    // 斜杠命令解析：trimmed 文本以 "/" 起首且首段命中静态命令表 → {name, args}
+    // 斜杠命令解析：trimmed 文本以 "/" 起首且首段命中单一命令表 → {name, args}
     //（args = 余部去前导空白；无余部为 ""）；未知 "/x" → null（按纯文本发送）
     function parseSlash(text) {
         if (text.indexOf("/") !== 0)
@@ -932,6 +1010,12 @@ Rectangle {
                     args: sep < 0 ? "" : text.substring(sep).replace(/^[ \t]+/, "") }
         }
         return null
+    }
+
+    // 本地命令校验（与 /model /thinking 参数补全同一 C++ 内核；失败保留草稿）
+    function validateCommand(name, args) {
+        return SuggestSources.validateSlashCommand(String(name),
+            args === undefined || args === null ? "" : String(args), root.catalogRows())
     }
 
     // 协议形图片（ImageInput）：readyWireImages 的展示形条目剥成 {dataBase64,
@@ -947,14 +1031,34 @@ Rectangle {
     }
 
     // 发送（三车道）：先斜杠命令后 compose；附件未就绪/空载荷静默不动；无模型
-    // 拦下（开选择器 + 提示，草稿不清，斜杠命令不受拦）
+    // 拦下（开选择器 + 提示，草稿不清，斜杠命令不受拦）；IME 组合态不静默——
+    // 给可见提示（Enter 仍归 IME 选字/提交，鼠标点发送也不发送）；本地命令校验
+    // 失败保留草稿并 commandRejected。
     function fire(lane) {
-        if (root.blockedByAttachments() || !root.hasSendPayload())
+        if (root.blockedByAttachments() || !root.hasSendPayload()) return
+        if (root.composingGuard()) return
+        const cmd = root.parseSlash(input.liveText.trim())
+        if (cmd === null) root.sendPlain(lane)
+        else root.sendCommand(cmd, lane)
+    }
+    function composingGuard() {
+        if (!(input.composing || input.inputMethodComposing)) return false
+        root.showGateHint(root.gateHintComposing)
+        return true
+    }
+    function sendPlain(lane) {
+        if (root.blockedByMissingModel()) return
+        root.dispatchSend(null, lane)
+    }
+    function sendCommand(cmd, lane) {
+        const check = root.validateCommand(cmd.name, cmd.args)
+        if (!check.ok) {
+            root.commandRejected(String(check.error !== undefined ? check.error : qsTr("命令无效")))
             return
-        const cmd = root.parseSlash(input.text.trim())
-        if (cmd === null && root.blockedByMissingModel())
-            return
-        root.dispatchSend(cmd, lane)
+        }
+        const normalized = check.normalizedArgs !== undefined
+            ? String(check.normalizedArgs) : cmd.args
+        root.dispatchSend({ name: cmd.name, args: normalized }, lane)
     }
 
     function dispatchSend(cmd, lane) {
@@ -970,7 +1074,7 @@ Rectangle {
     }
 
     function fireCompose(lane) {
-        root.compose(input.text.trim(), root.activeQuotes, root.sendModeFor(lane),
+        root.compose(input.liveText.trim(), root.activeQuotes, root.sendModeFor(lane),
             root.protocolImages())
     }
 
@@ -1106,6 +1210,12 @@ Rectangle {
         target.popupAttachedTo(anchorItem, root.popoverGap)
     }
 
+    // history / graph 两弹层锚整个输入区，编辑器按下时由此收起（见 mouseHandler）
+    function closeHistoryAndGraph() {
+        if (historyPopover.visible) historyPopover.close()
+        if (graphPopover.visible) graphPopover.close()
+    }
+
     // 四弹层互斥：开任一前收齐其余
     function closeAllPopovers() {
         modelPopover.close()
@@ -1113,6 +1223,31 @@ Rectangle {
         loginPopover.close()
         historyPopover.close()
         graphPopover.close()
+    }
+
+    // 窗口失活 / 应用退到后台 / sheet 不再显示：弹层随之收起。Popup 的
+    // closePolicy 只覆盖外点与 Esc，窗口整体失焦（切应用、切别的窗口）没有
+    // 按压事件可收；焦点链里弹层持焦，宿主窗口失活是它唯一可靠的收起信号。
+    // 宿主失活收口（窗口失活 / 应用退后台共用；qmltest 可直接调用）
+    function hostDeactivated() {
+        root.closeAllPopovers()
+    }
+    property Connections hostFocusLink: Connections {
+        target: root.Window.window
+        function onActiveChanged() {
+            if (!root.Window.window.active)
+                root.hostDeactivated()
+        }
+    }
+    Connections {
+        target: Qt.application
+        function onStateChanged() {
+            // 6.12 的 qmllint 对 QQmlApplication.state 无类型信息（运行时属性，局部豁免）
+            // qmllint disable missing-property
+            if (Qt.application.state !== Qt.ApplicationActive)
+                root.hostDeactivated()
+            // qmllint enable missing-property
+        }
     }
 
     // 历史会话弹层（触发钮 / /history）：HistoryPopup.reset 自带清过滤词 + 拉会话清单

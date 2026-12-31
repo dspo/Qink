@@ -126,8 +126,15 @@ Item {
     property string flashIdsJson: "[]"
     property bool _flashReady: false
 
-    // ---- 尺寸常量 ----
-    readonly property real rowHeight: 32
+    // ---- 尺寸常量（行高由 TextMetrics + padding 推导）----
+    TextMetrics {
+        id: rowLineRuler
+        font.family: PianoTokens.sans
+        font.pixelSize: Theme.uiLg
+        text: "Ag\u6682\u5b58"
+    }
+    readonly property real headerHeight: 24
+    readonly property real rowHeight: Math.max(32, Math.ceil(rowLineRuler.height) + 12)
     readonly property int rowSpacing: Theme.space1
     readonly property real rowStride: root.rowHeight + root.rowSpacing
     readonly property real rowsHeight: root.items.length > 0

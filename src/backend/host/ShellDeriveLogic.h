@@ -4,6 +4,7 @@
 
 #include <QJSValue>
 #include <QObject>
+#include <QSet>
 #include <QString>
 #include <QVariant>
 #include <QVariantList>
@@ -215,6 +216,13 @@ public:
                                          const QVariant &extraParams, const QJSValue &sheetHandles,
                                          const QJSValue &sheetContainer,
                                          const QJSValue &newNid) const;
+    // 显式 sheetId 的 focus-or-create（历史重开不变量 sheetId == piano.meta.key）：
+    // 同 id 页签已在场则聚焦，否则以该 id 在当前活动容器实例化。
+    Q_INVOKABLE QString instantiateSheetWithId(const QString &kind, const QString &nodeNid,
+                                               const QString &sheetId, const QVariant &extraParams,
+                                               const QJSValue &sheetHandles,
+                                               const QJSValue &sheetContainer,
+                                               const QJSValue &newNid) const;
 
     Q_INVOKABLE QString openSubsessionSheet(const QVariant &captainId, const QVariant &runId,
                                             const QVariant &title, const QJSValue &sheetHandles,
@@ -313,4 +321,6 @@ private:
                         const QVariantMap &activeLayout, const QVariant &layouts) const;
 
     QJSEngine *m_engine = nullptr;
+    // 本引擎生命周期内已发放的 sheet id（永不复用；关闭后 handle 摘除仍记住）。
+    mutable QSet<QString> m_issuedSheetIds;
 };

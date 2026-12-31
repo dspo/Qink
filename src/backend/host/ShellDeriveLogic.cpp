@@ -1444,18 +1444,37 @@ QString ShellDeriveLogic::nextSheetId(const QJSValue &sheetHandles, const QStrin
             if (handleKind == kind && it.name().indexOf(prefix) > 0) ++count;
         }
     }
+    // 永不复用已发放/已持久化的 sheet id：除活 handle 与本引擎发过的 id 外，
+    // piano 还必须避开 sidecar 侧所有会话键（piano:<container>-<n> 即
+    // piano.meta.key；关闭后仍存在历史里，复用会让 /new 打开旧会话）。键集来自
+    // conversations.list 应答——sidecar 冷启动应答回来前为空，此时铸出的键若与
+    // 历史同键，服务端按既有会话附着（恢复语义，不报错）；该边界在 docs/piano-host.md 注明。
+    QSet<QString> reserved = m_issuedSheetIds;
+    if (kind == QLatin1String("piano")) {
+        if (QObject *link = engineSingleton("PianoLink")) {
+            QStringList keys;
+            if (QMetaObject::invokeMethod(link, "conversationKeys", Qt::DirectConnection,
+                                          Q_RETURN_ARG(QStringList, keys))) {
+                for (const QString &key : keys) reserved.insert(key);
+            }
+        }
+    }
     const auto candidate = [&kind, &cid](int n) {
         return kind + QLatin1Char(':') + cid + QLatin1Char('-') + QString::number(n);
     };
-    QString id = candidate(count + 1);
-    while (sheetHandles.isObject()) {
+    const auto isFree = [&sheetHandles, &reserved](const QString &id) {
+        if (reserved.contains(id)) return false;
+        if (!sheetHandles.isObject()) return true;
         const QJSValue existing = sheetHandles.property(id);
-        if (existing.isUndefined() || existing.isNull() ||
-            (!existing.isObject() && !existing.toBool()))
-            break;
+        return existing.isUndefined() || existing.isNull() ||
+               (!existing.isObject() && !existing.toBool());
+    };
+    QString id = candidate(count + 1);
+    while (!isFree(id)) {
         ++count;
         id = candidate(count + 1);
     }
+    m_issuedSheetIds.insert(id);
     return id;
 }
 
@@ -2008,6 +2027,51 @@ QString ShellDeriveLogic::instantiateSheet(const QString &kind, const QString &n
     QMetaObject::invokeMethod(shell, "updateCounts", Qt::DirectConnection);
     QMetaObject::invokeMethod(shell, "flushPersist", Qt::DirectConnection);
     return id;
+}
+
+QString ShellDeriveLogic::instantiateSheetWithId(const QString &kind, const QString &nodeNid,
+                                                 const QString &sheetId,
+                                                 const QVariant &extraParams,
+                                                 const QJSValue &sheetHandles,
+                                                 const QJSValue &sheetContainer,
+                                                 const QJSValue &newNid) const {
+    if (sheetId.isEmpty()) return {};
+    QObject *shell = engineSingleton("ShellStore");
+    if (!shell) return {};
+    m_issuedSheetIds.insert(sheetId);
+    const QJSValue existing = sheetHandles.isObject() ? sheetHandles.property(sheetId) : QJSValue();
+    const bool hasExisting =
+        !existing.isUndefined() && !existing.isNull() && (existing.isObject() || existing.toBool());
+    if (hasExisting) {
+        const QString focused = focusSheetState(sheetId, sheetHandles, sheetContainer);
+        return focused.isEmpty() ? QString() : sheetId;
+    }
+    const QString cid = shell->property("activeContainerId").toString();
+    if (cid.isEmpty()) return {};
+    const int count = countSheetsInContainer(sheetHandles, sheetContainer, kind, cid);
+    const QString base = kindBase(kind, kind);
+    const QString glyph = kindGlyph(kind);
+    const QString title =
+        QCoreApplication::translate("ShellStore", "%1 %2").arg(base, QString::number(count + 1));
+    QMetaObject::invokeMethod(shell, "ensureSheet", Qt::DirectConnection,
+                              Q_ARG(QVariant, QVariant(sheetId)), Q_ARG(QVariant, QVariant(kind)),
+                              Q_ARG(QVariant, QVariant(title)), Q_ARG(QVariant, QVariant(glyph)),
+                              Q_ARG(QVariant, QVariant(cid)));
+    const QVariantMap params =
+        extraParams.isValid() && !extraParams.isNull() ? mapOf(extraParams) : QVariantMap{};
+    QMetaObject::invokeMethod(shell, "addSheetDescriptor", Qt::DirectConnection,
+                              Q_ARG(QVariant, QVariant(cid)), Q_ARG(QVariant, QVariant(sheetId)),
+                              Q_ARG(QVariant, QVariant(kind)), Q_ARG(QVariant, QVariant(title)),
+                              Q_ARG(QVariant, QVariant(params)));
+    const QVariantMap placed =
+        appendSheetOrRoot(shell->property("layout"), nodeNid, sheetId, newNid);
+    shell->setProperty("layout", placed.value(QStringLiteral("layout")));
+    QMetaObject::invokeMethod(shell, "setActive", Qt::DirectConnection,
+                              Q_ARG(QVariant, placed.value(QStringLiteral("nid"))),
+                              Q_ARG(QVariant, placed.value(QStringLiteral("index"))));
+    QMetaObject::invokeMethod(shell, "updateCounts", Qt::DirectConnection);
+    QMetaObject::invokeMethod(shell, "flushPersist", Qt::DirectConnection);
+    return sheetId;
 }
 
 QString ShellDeriveLogic::openSubsessionSheet(const QVariant &captainId, const QVariant &runId,

@@ -414,6 +414,18 @@ int runPiano(QQuickWindow *window, QQuickItem *selfTest) {
               "重启环：会话身份不变（conversationId / key 与重启前一致）");
     }
 
+    // 让容器在父页签关闭后保持活动（历史重开要在活动容器里实例化）；同时验证
+    // 只读子会话页签在父 /quit 后仍可保留（下块）。
+    const QString childConversationId = conversation->property("conversationId").toString();
+    const QVariantMap holdSeed{{QStringLiteral("workspaceRoot"), projectDir},
+                               {QStringLiteral("conversationId"), childConversationId},
+                               {QStringLiteral("readOnly"), true}};
+    const QString holdSheetId = call4(selfTest, "openPianoChildSheet", sheetId, childConversationId,
+                                      QStringLiteral("占位"), QVariant(holdSeed))
+                                    .toString();
+    check(holdSheetId.startsWith(QLatin1String("piano:")) && holdSheetId != sheetId,
+          "历史重开夹具：占位只读页签就位（保持容器活动）");
+
     // ---- 关闭：immediate 终止（termination immediate，graceMs 0）----
     QStringList drainPhases;
     call(selfTest, "closeSheet", sheetId, {}, 1);
@@ -432,6 +444,117 @@ int runPiano(QQuickWindow *window, QQuickItem *selfTest) {
           "终止：sheet 摘除且 drain 收尾（idle）");
     check(conversation != nullptr && conversation->property("attached").toBool(),
           "终止：会话对象仍由 PianoLink 持有且保持附着（关闭 = 脱离视图，运行继续）");
+
+    // ---- /quit：立即关闭页签、停止会话、保留历史，并从同键重开 ----
+    // 先以同一 key 重开（普通关闭后旧槽仍在 → attach 复用同一会话对象）；
+    // 再执行 /quit（abort {background:true} + 立即摘页签），等 slot 收尾后确认
+    // 历史仍在，最后按 sheetId == piano.meta.key 重开新槽并附着。
+    {
+        const QString conversationId = conversation->property("conversationId").toString();
+        const bool oldBodyGone = waitUntil([&] { return body.isNull(); }, 5000);
+        check(oldBodyGone, "/quit 前置：普通关闭后旧 body 已销毁");
+        const QString reopenedId =
+            call3(selfTest, "openPianoWithId", sheetId, conversationId, projectDir).toString();
+        check(reopenedId == sheetId && openSheetIds(selfTest).contains(sheetId),
+              "/quit 前置：普通关闭后按同键重开（页签 id 仍为原 sheetId）");
+        QPointer<QQuickItem> reopenedBody;
+        const bool reopenedOk = waitUntil(
+            [&] {
+                reopenedBody = findSheetBody(window, QStringLiteral("pianoBody"), sheetId);
+                if (!reopenedBody) return false;
+                QObject *reopened = reopenedBody->property("conversation").value<QObject *>();
+                return reopened != nullptr && reopened->property("attached").toBool();
+            },
+            20000);
+        check(reopenedOk, "/quit 前置：同键重开附着就位");
+
+        // 本地 /quit 命令：发 abort {background:true}，页签立即关闭（不吃 drain busy）
+        if (reopenedBody) {
+            call(reopenedBody, QStringLiteral("runCommand"), QStringLiteral("quit"), QString(), 2);
+        }
+        const bool closedImmediately = waitUntil(
+            [&] {
+                return !openSheetIds(selfTest).contains(sheetId) &&
+                       call(selfTest, "drainPhase").toString() == QLatin1String("idle");
+            },
+            3000);
+        check(closedImmediately, "/quit：页签立即消失且 drain 保持 idle（无残留）");
+        check(waitUntil([&] { return reopenedBody.isNull(); }, 5000),
+              "/quit：旧 sheet body 随页签销毁");
+        // 等 PianoLink 完成 abort ack / 关频道 / 摘槽（历史 durable 记录保留）
+        steer::piano::PianoConversation *linked = nullptr;
+        const auto slotGone = waitUntil(
+            [&] {
+                linked = nullptr;
+                QMetaObject::invokeMethod(link, "conversationForKey", Qt::DirectConnection,
+                                          Q_RETURN_ARG(steer::piano::PianoConversation *, linked),
+                                          Q_ARG(QString, sheetId));
+                return linked == nullptr;
+            },
+            15000);
+        check(slotGone, "/quit：PianoLink 终止槽收尾（conversationForKey 已移除）");
+
+        // 历史保留：conversations.list 仍有该键行；按同键重开新槽并附着成功
+        bool historyRow = false;
+        if (conversations) {
+            QMetaObject::invokeMethod(link, "refreshConversations");
+            waitUntil(
+                [&] {
+                    historyRow = false;
+                    for (int i = 0; i < conversations->count(); ++i) {
+                        if (conversations
+                                ->data(conversations->index(i, 0),
+                                       static_cast<int>(steer::piano::PianoConversationListModel::
+                                                            Role::ConversationKeyRole))
+                                .toString() == sheetId) {
+                            historyRow = true;
+                            return true;
+                        }
+                    }
+                    return false;
+                },
+                10000);
+        }
+        check(historyRow, "/quit：历史保留（conversations.list 仍有原 sheetId 键行）");
+        const QString rehistoryId =
+            call3(selfTest, "openPianoWithId", sheetId, conversationId, projectDir).toString();
+        check(rehistoryId == sheetId, "/quit 后重开：沿用 sheetId == piano.meta.key 作新页签 id");
+        QPointer<QQuickItem> historyBody;
+        QObject *rehistory = nullptr;
+        const bool reattached = waitUntil(
+            [&] {
+                historyBody = findSheetBody(window, QStringLiteral("pianoBody"), sheetId);
+                if (!historyBody) return false;
+                rehistory = historyBody->property("conversation").value<QObject *>();
+                return rehistory != nullptr && rehistory->property("attached").toBool();
+            },
+            20000);
+        check(reattached && rehistory != nullptr &&
+                  rehistory->property("key").toString() == sheetId &&
+                  rehistory->property("conversationId").toString() == conversationId &&
+                  rehistory->property("lastError").toString().isEmpty(),
+              "/quit 后重开：新槽附着成功（无 Conflict、身份不变）");
+        // 收尾：走普通 immediate 关闭该页签，不留页签给后续 shutdown
+        call(selfTest, "closeSheet", sheetId, {}, 1);
+        check(waitUntil(
+                  [&] {
+                      return !openSheetIds(selfTest).contains(sheetId) &&
+                             call(selfTest, "drainPhase").toString() == QLatin1String("idle");
+                  },
+                  5000),
+              "/quit 后重开：普通关闭收尾正常");
+        // 占位只读页签（同一子会话）在父 /quit 后仍保留；此处收尾关闭。
+        check(openSheetIds(selfTest).contains(holdSheetId),
+              "/quit：已打开的只读子会话页签保持打开");
+        call(selfTest, "closeSheet", holdSheetId, {}, 1);
+        check(waitUntil(
+                  [&] {
+                      return !openSheetIds(selfTest).contains(holdSheetId) &&
+                             call(selfTest, "drainPhase").toString() == QLatin1String("idle");
+                  },
+                  5000),
+              "/quit：只读子页签收尾关闭正常");
+    }
 
     // ---- 收尾：停 sidecar（干净退出回 idle），清理临时项目 ----
     QMetaObject::invokeMethod(link, "shutdown");

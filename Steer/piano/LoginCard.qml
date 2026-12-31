@@ -305,6 +305,18 @@ Item {
 
     implicitWidth: 320
     implicitHeight: content.implicitHeight
+    // 行高/输入框高由 TextMetrics 推导（14px 单字号 + padding；delegate 与固定行同源）
+    TextMetrics {
+        id: lineRuler
+        font.family: PianoTokens.sans
+        font.pixelSize: Theme.uiLg
+        text: "Ag\u767b\u5f55"
+    }
+    readonly property real lineHeight: Math.ceil(lineRuler.height)
+    readonly property real searchFieldHeight: Math.max(32, lineHeight + 12)
+    readonly property real providerRowHeight: Math.max(36, lineHeight + 16)
+    readonly property real methodRowHeight: Math.max(32, lineHeight + 12)
+    readonly property real optionRowHeight: Math.max(30, lineHeight + 10)
 
     Accessible.role: Accessible.Grouping
     Accessible.name: qsTr("登录 Provider")
@@ -349,7 +361,7 @@ Item {
                 objectName: "loginProviderSearch"
                 visible: root.providers.length > 6
                 width: parent.width
-                height: 32
+                height: root.searchFieldHeight
                 placeholderText: qsTr("搜索 Provider")
                 font.family: PianoTokens.sans
                 font.pixelSize: Theme.uiLg
@@ -390,7 +402,7 @@ Item {
 
                             objectName: "loginProvider_" + String(provRow.modelData.id)
                             width: parent.width
-                            height: 36
+                            height: root.providerRowHeight
                             radius: Theme.radiusControl
                             color: provMouse.containsMouse ? Theme.hover : Theme.hoverOff
                             border.width: 1
@@ -495,7 +507,7 @@ Item {
 
                     objectName: "loginMethod_" + String(methodRow.modelData.id)
                     width: parent.width
-                    height: 32
+                    height: root.methodRowHeight
                     radius: Theme.radiusControl
                     color: methodMouse.containsMouse ? Theme.hover : Theme.hoverOff
                     border.width: 1
@@ -718,7 +730,7 @@ Item {
 
                         objectName: "loginPromptOption_" + index
                         width: promptBlock.width
-                        height: 30
+                        height: root.optionRowHeight
                         radius: Theme.radiusControl
                         color: optionMouse.containsMouse ? Theme.hover : Theme.hoverOff
                         border.width: 1

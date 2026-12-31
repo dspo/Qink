@@ -38,9 +38,16 @@ MenuItem {
         root.triggered()
     }
 
+    // 行高由 TextMetrics 实测字号行高 + 上下内衬推导（默认 uiSm 保持 26；Piano 菜单
+    // 传 uiLg 时随 14px 字号增高，不裁字）
+    TextMetrics {
+        id: labelRuler
+        font.pixelSize: root.fontSize
+        text: "Ag"
+    }
     implicitWidth: Math.max(implicitBackgroundWidth + leftInset + rightInset,
                             implicitContentWidth + leftPadding + rightPadding)
-    implicitHeight: 26
+    implicitHeight: Math.max(26, Math.ceil(labelRuler.height) + 8)
     leftPadding: 10
     rightPadding: 10
 

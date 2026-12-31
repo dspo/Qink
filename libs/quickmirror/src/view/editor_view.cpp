@@ -11,6 +11,7 @@
 #include <QAccessible>
 #include <QAccessibleEvent>
 #include <QClipboard>
+#include <QFocusEvent>
 #include <QFontDatabase>
 #include <QFontMetricsF>
 #include <QGuiApplication>
@@ -22,6 +23,8 @@
 #include <QQuickWindow>
 #include <QQmlEngine>
 #include <QRegularExpression>
+#include <QStyleHints>
+#include <QSGClipNode>
 #include <QSGFlatColorMaterial>
 #include <QSGGeometry>
 #include <QSGGeometryNode>
@@ -264,6 +267,31 @@ EditorView::EditorView(QQuickItem* parent)
     m_syntaxTimer.setSingleShot(true);
     m_syntaxTimer.setInterval(16);
     connect(&m_syntaxTimer, &QTimer::timeout, this, &EditorView::flushSyntax);
+    // 光标闪烁：单次定时器，到点翻相并按半周期重启（QQuickTextInput 同口径）
+    m_cursorBlinkTimer.setSingleShot(true);
+    connect(&m_cursorBlinkTimer, &QTimer::timeout, this, [this]() {
+        setCursorOn(!m_cursorOn);
+        const int flashTime = QGuiApplication::styleHints()->cursorFlashTime();
+        if (m_cursorBlinkEnabled && hasActiveFocus() && flashTime > 0)
+            m_cursorBlinkTimer.start(std::max(1, flashTime / 2));
+    });
+    // 拖选出视口的自动滚动（CM6 编辑器惯例）：50ms 步进一行，扩选跟随指针位置。
+    m_autoScrollTimer.setInterval(50);
+    connect(&m_autoScrollTimer, &QTimer::timeout, this, [this]() {
+        if (!m_mouseSelecting || m_autoScrollDirection == 0) {
+            stopDragAutoScroll();
+            return;
+        }
+        const qreal pitch = rowPitch();
+        if (pitch <= 0.0) {
+            return;
+        }
+        const qreal before = m_contentY;
+        setContentY(m_contentY + static_cast<qreal>(m_autoScrollDirection) * pitch);
+        if (!qFuzzyCompare(before, m_contentY)) {
+            moveCursor(positionFromPoint(m_dragPoint), true);
+        }
+    });
     // 初次语法树已就绪：折叠锚点缓存（gutter 标记）随之建立。
     refreshFoldAnchors();
 }
@@ -496,6 +524,8 @@ QString EditorView::text() const
     }
     return result;
 }
+
+QString EditorView::liveText() const { return m_state.doc().toString(); }
 
 int EditorView::documentLength() const { return m_state.doc().length(); }
 
@@ -1529,7 +1559,8 @@ void EditorView::ensureCursorVisible()
         } else if (top + pitch > target + viewport) {
             target = top + pitch - viewport;
         }
-        target = std::clamp(target, 0.0, std::max<qreal>(0.0, contentHeightRaw() - viewport));
+        const qreal maxY = std::max<qreal>(0.0, contentHeightRaw() - viewport);
+        target = std::clamp(std::round(target), 0.0, maxY);
         if (qFuzzyCompare(target, m_contentY)) {
             break;
         }
@@ -2511,7 +2542,10 @@ std::vector<ColoredRect> EditorView::collectDecorationRects() const
 {
     std::vector<ColoredRect> out;
     const auto& cursorRanges = m_state.selection().ranges();
-    if (m_decorations.isEmpty() && cursorRanges.size() <= 1) {
+    const bool hasSelection = std::ranges::any_of(cursorRanges, [](const SelectionRange& r) {
+        return !r.empty();
+    });
+    if (m_decorations.isEmpty() && cursorRanges.size() <= 1 && !hasSelection) {
         return out;
     }
     ensureVisibleMeasured();
@@ -2577,6 +2611,25 @@ std::vector<ColoredRect> EditorView::collectDecorationRects() const
         });
     for (const DecorationHit& hit : collectDecorationHits()) {
         out.push_back(ColoredRect {hit.rect, hit.color, hit.kind});
+    }
+    // 选区底纹（主选区与额外 range 同路）：按视觉行裁剪 + cursorToX 定矩形，
+    // 与 mark-background 同款几何，折行续行也能正确覆盖。
+    for (const SelectionRange& range : cursorRanges) {
+        if (range.empty()) {
+            continue;
+        }
+        MarkDecoration selectionMark;
+        selectionMark.from = range.from();
+        selectionMark.to = range.to();
+        selectionMark.color = m_selectionBackground;
+        selectionMark.style = MarkStyle::Background;
+        std::vector<ColoredRect> selectionRects;
+        appendMarkRects(selectionMark, selectionRects, firstDocLine, lastDocLine);
+        for (ColoredRect& rect : selectionRects) {
+            rect.kind = QStringLiteral("selection");
+        }
+        out.insert(out.end(), std::make_move_iterator(selectionRects.begin()),
+                   std::make_move_iterator(selectionRects.end()));
     }
     // 多光标：额外光标以装饰矩形绘制（主光标仍由场景图光标节点绘制）。
     const int mainIndex = m_state.selection().mainIndex();
@@ -2777,7 +2830,7 @@ void EditorView::adoptTransaction(const Transaction& tr, bool emitTextSignal,
         const bool oldHasSelection = oldSelectionStart != oldSelectionEnd;
         const bool newHasSelection = newSelectionStart != newSelectionEnd;
         if (oldHasSelection || newHasSelection) {
-            m_paintDirty |= kPaintText;
+            m_paintDirty |= kPaintDecoration;
         }
         if (oldSelectionRangeCount > 1 || newSelectionRangeCount > 1) {
             m_paintDirty |= kPaintDecoration;
@@ -2788,6 +2841,9 @@ void EditorView::adoptTransaction(const Transaction& tr, bool emitTextSignal,
     }
     if (docChanged && emitTextSignal) {
         emit textChanged();
+    }
+    if (docChanged) {
+        emit liveTextChanged();
     }
     // 本地变更上报（QM-002）：preedit 暂态同样发出（emitTextSignal=false），
     // 外部 applyChanges 不发（emitChangesSignal=false）。
@@ -2818,6 +2874,9 @@ void EditorView::adoptTransaction(const Transaction& tr, bool emitTextSignal,
     }
     if (cursorRectChanged) {
         emit cursorRectangleChanged();
+        if (cursorChanged) {
+            restartCursorBlink(); // 光标移动/键入：相位回到亮并重新计时
+        }
     }
     if (contentYDidChange) {
         emit contentYChanged();
@@ -2844,6 +2903,9 @@ void EditorView::adoptTransaction(const Transaction& tr, bool emitTextSignal,
                 QAccessible::updateAccessibility(&event);
             }
         }
+    }
+    if (docChanged || cursorChanged || selectionDidChange) {
+        updateInputMethodState();
     }
     update();
 }
@@ -2901,7 +2963,9 @@ void EditorView::setText(const QString& text)
     // 发出信号（QML 高度链才能随 setText 折行增高，而不是等渲染静默改写缓存）。
     ensureVisibleMeasured();
     m_contentY = std::clamp(m_contentY, 0.0, std::max<qreal>(0.0, contentHeightRaw() - height()));
+    ensureCursorVisible();
     emit textChanged();
+    emit liveTextChanged();
     emit cursorPositionChanged();
     emit selectionChanged();
     publishMetricChanges(oldLineCount, oldDisplayLineCount);
@@ -2928,6 +2992,7 @@ void EditorView::setText(const QString& text)
             ChangeSpec(SingleChangeSpec {0, oldDocLength, Text::fromString(text)}), oldDocLength);
         emit sharedDocumentChanged(replacement, false);
     }
+    updateInputMethodState();
     update();
 }
 
@@ -2945,7 +3010,8 @@ void EditorView::setContentY(qreal y)
 {
     const int oldLineCount = lineCount();
     const int oldDisplayLineCount = displayLineCount();
-    y = std::clamp(y, 0.0, std::max<qreal>(0.0, contentHeight() - height()));
+    const qreal maxY = std::max<qreal>(0.0, contentHeight() - height());
+    y = std::clamp(std::round(y), 0.0, maxY);
     if (qFuzzyCompare(y, m_contentY)) {
         return;
     }
@@ -4128,6 +4194,11 @@ void EditorView::insertAt(int pos, const QString& text)
     });
 }
 
+void EditorView::replaceRange(int from, int to, const QString& text)
+{
+    replaceTextRange(from, to, text);
+}
+
 void EditorView::undo()
 {
     clearPreedit();
@@ -4146,6 +4217,9 @@ void EditorView::redo()
 
 void EditorView::copy()
 {
+    if (m_preeditLength > 0) {
+        return;
+    }
     const int from = selectionStart();
     const int to = selectionEnd();
     if (to > from) {
@@ -4155,7 +4229,7 @@ void EditorView::copy()
 
 void EditorView::cut()
 {
-    if (m_readOnly) {
+    if (m_readOnly || m_preeditLength > 0) {
         return;
     }
     const int from = selectionStart();
@@ -4329,15 +4403,21 @@ QVariant EditorView::inputMethodQuery(Qt::InputMethodQuery query) const
     case Qt::ImEnabled:
         return !m_readOnly;
     case Qt::ImCursorRectangle:
-    case Qt::ImAnchorRectangle:
         return cursorRectangle();
+    case Qt::ImAnchorRectangle: {
+        const SelectionRange& main = m_state.selection().main();
+        return rectForPosition(main.anchor());
+    }
     case Qt::ImCursorPosition:
     case Qt::ImAbsolutePosition:
         return cursorPosition();
+    case Qt::ImAnchorPosition:
+        return m_state.selection().main().anchor();
     case Qt::ImSurroundingText:
-        return text(); // 剔除 preedit
+        // 与 ImCursorPosition/ImAnchorPosition 同口径：live 文档 + 文档偏移（含 preedit）。
+        return m_state.doc().toString();
     case Qt::ImCurrentSelection:
-        return text().mid(selectionStart(), selectionEnd() - selectionStart());
+        return m_state.doc().sliceString(selectionStart(), selectionEnd());
     case Qt::ImFont:
         return m_font;
     case Qt::ImHints:
@@ -4447,6 +4527,10 @@ void EditorView::keyPressEvent(QKeyEvent* event)
         return;
     }
     if (event->matches(QKeySequence::Copy)) {
+        if (m_preeditLength > 0) {
+            event->accept();
+            return;
+        }
         const auto& ranges = m_state.selection().ranges();
         if (ranges.size() > 1) {
             QStringList parts;
@@ -4462,12 +4546,16 @@ void EditorView::keyPressEvent(QKeyEvent* event)
             }
         } else if (selectionEnd() > selectionStart()) {
             QGuiApplication::clipboard()->setText(
-                text().mid(selectionStart(), selectionEnd() - selectionStart()));
+                m_state.doc().sliceString(selectionStart(), selectionEnd()));
         }
         event->accept();
         return;
     }
     if (event->matches(QKeySequence::Cut)) {
+        if (m_preeditLength > 0) {
+            event->accept();
+            return;
+        }
         if (!m_readOnly) {
             clearPreedit();
             const auto& ranges = m_state.selection().ranges();
@@ -4680,15 +4768,67 @@ void EditorView::keyPressEvent(QKeyEvent* event)
     QQuickItem::keyPressEvent(event);
 }
 
+void EditorView::stopDragAutoScroll()
+{
+    m_autoScrollTimer.stop();
+    m_autoScrollDirection = 0;
+}
+
+void EditorView::selectWordAt(int pos)
+{
+    const Text& doc = m_state.doc();
+    pos = std::clamp(pos, 0, doc.length());
+    const Line line = doc.lineAt(pos);
+    const QString lineText = line.text;
+    const int lineLength = static_cast<int>(lineText.size());
+    const int col = std::clamp(pos - line.from, 0, lineLength);
+    const auto isWordAt = [&lineText](int index) {
+        return index >= 0 && index < static_cast<int>(lineText.size())
+               && isWordChar(lineText.at(index));
+    };
+    int anchorCol = col;
+    if (!isWordAt(anchorCol) && anchorCol > 0 && isWordAt(anchorCol - 1)) {
+        --anchorCol;
+    }
+    if (!isWordAt(anchorCol)) {
+        return;
+    }
+    int from = anchorCol;
+    int to = anchorCol + 1;
+    while (from > 0 && isWordAt(from - 1)) {
+        --from;
+    }
+    while (to < lineLength && isWordAt(to)) {
+        ++to;
+    }
+    dispatch(TransactionSpec {
+        .selection = EditorSelection::single(line.from + from, line.from + to),
+    });
+}
+
+void EditorView::selectLineAt(int pos)
+{
+    const Text& doc = m_state.doc();
+    pos = std::clamp(pos, 0, doc.length());
+    const Line line = doc.lineAt(pos);
+    dispatch(TransactionSpec {
+        .selection = EditorSelection::single(line.from, line.from + static_cast<int>(line.text.size())),
+    });
+}
+
 void EditorView::wheelEvent(QWheelEvent* event)
 {
     const QPoint angle = event->angleDelta();
-    if (angle.isNull() || rowPitch() <= 0.0) {
+    const QPoint pixel = event->pixelDelta();
+    if ((angle.isNull() && pixel.isNull()) || rowPitch() <= 0.0) {
         event->ignore();
         return;
     }
-    // 3 行/格；setContentY 夹取到 [0, contentHeight - height] 并同步重发信号。
-    const qreal pixels = static_cast<qreal>(angle.y()) / 120.0 * rowPitch() * 3.0;
+    // 触控板优先 pixelDelta（精确滚动）；鼠标 3 行/格。setContentY 取整并夹取，
+    // 避免文本落在分数像素上发虚。
+    const qreal pixels = !pixel.isNull()
+                             ? static_cast<qreal>(pixel.y())
+                             : static_cast<qreal>(angle.y()) / 120.0 * rowPitch() * 3.0;
     setContentY(m_contentY - pixels);
     event->accept();
 }
@@ -4698,12 +4838,14 @@ void EditorView::mousePressEvent(QMouseEvent* event)
     // 鼠标过滤器先于一切内置鼠标处理（可拦截/覆盖内置行为），与 keyHandler 同口径。
     if ((m_mouseHandler && m_mouseHandler(event)) || invokeQmlMouseHandler(event)) {
         m_mouseSelecting = false;
+        stopDragAutoScroll();
         event->accept();
         return;
     }
     forceActiveFocus(Qt::MouseFocusReason);
     if (event->button() == Qt::LeftButton && tryHandleDecorationClick(event->position())) {
         m_mouseSelecting = false;
+        stopDragAutoScroll();
         event->accept();
         return;
     }
@@ -4724,22 +4866,97 @@ void EditorView::mousePressEvent(QMouseEvent* event)
                 if (localLine == 0 && (isFoldable(docLine) || isFolded(docLine))) {
                     toggleFold(docLine);
                     m_mouseSelecting = false;
+                    stopDragAutoScroll();
                     event->accept();
                     return;
                 }
             }
         }
     }
+    const quint64 now = event->timestamp();
+    const bool sameSpot = (event->position() - m_lastClickPoint).manhattanLength() <= 4.0;
+    const bool withinInterval = now >= m_lastClickTimestamp
+                                && (now == m_lastClickTimestamp
+                                    || now - m_lastClickTimestamp <= 500);
     const int pos = positionFromPoint(event->position());
+    // 三击若以 press 送达（而非 DblClick），在此选整行。
+    if (event->button() == Qt::LeftButton && withinInterval && sameSpot && m_clickCount >= 2) {
+        m_clickCount = 3;
+        m_lastClickTimestamp = now;
+        m_lastClickPoint = event->position();
+        m_mouseSelecting = false;
+        stopDragAutoScroll();
+        selectLineAt(pos);
+        event->accept();
+        return;
+    }
+    if (event->button() == Qt::LeftButton) {
+        m_clickCount = 1;
+        m_lastClickTimestamp = now;
+        m_lastClickPoint = event->position();
+        stopDragAutoScroll();
+    }
     moveCursor(pos, event->modifiers().testFlag(Qt::ShiftModifier));
-    m_mouseSelecting = true;
+    m_mouseSelecting = event->button() == Qt::LeftButton;
+    if (m_mouseSelecting) {
+        m_dragPoint = event->position();
+    }
+    event->accept();
+}
+
+void EditorView::mouseDoubleClickEvent(QMouseEvent* event)
+{
+    if ((m_mouseHandler && m_mouseHandler(event)) || invokeQmlMouseHandler(event)) {
+        event->accept();
+        return;
+    }
+    if (event->button() != Qt::LeftButton) {
+        event->ignore();
+        return;
+    }
+    forceActiveFocus(Qt::MouseFocusReason);
+    const int pos = positionFromPoint(event->position());
+    const quint64 now = event->timestamp();
+    const bool sameSpot = (event->position() - m_lastClickPoint).manhattanLength() <= 4.0;
+    const bool withinInterval = now >= m_lastClickTimestamp
+                                && (now == m_lastClickTimestamp
+                                    || now - m_lastClickTimestamp <= 500);
+    if (withinInterval && sameSpot && m_clickCount >= 2) {
+        m_clickCount = 3;
+    } else {
+        m_clickCount = 2;
+    }
+    m_lastClickTimestamp = now;
+    m_lastClickPoint = event->position();
+    m_mouseSelecting = false;
+    stopDragAutoScroll();
+    if (m_clickCount >= 3) {
+        selectLineAt(pos);
+    } else {
+        selectWordAt(pos);
+    }
     event->accept();
 }
 
 void EditorView::mouseMoveEvent(QMouseEvent* event)
 {
     if (m_mouseSelecting) {
-        moveCursor(positionFromPoint(event->position()), true);
+        m_dragPoint = event->position();
+        int direction = 0;
+        if (m_dragPoint.y() < 0.0) {
+            direction = -1;
+        } else if (m_dragPoint.y() > height()) {
+            direction = 1;
+        }
+        m_autoScrollDirection = direction;
+        if (direction != 0) {
+            if (!m_autoScrollTimer.isActive()) {
+                m_autoScrollTimer.start();
+            }
+        } else {
+            m_autoScrollTimer.stop();
+        }
+        moveCursor(positionFromPoint(m_dragPoint), true);
         event->accept();
     }
 }
@@ -4747,11 +4964,87 @@ void EditorView::mouseMoveEvent(QMouseEvent* event)
 void EditorView::mouseReleaseEvent(QMouseEvent* event)
 {
     m_mouseSelecting = false;
+    stopDragAutoScroll();
     event->accept();
+}
+
+void EditorView::mouseUngrabEvent()
+{
+    m_mouseSelecting = false;
+    stopDragAutoScroll();
+    QQuickItem::mouseUngrabEvent();
+}
+
+void EditorView::setCursorBlinkEnabled(const bool enabled)
+{
+    if (m_cursorBlinkEnabled == enabled) {
+        return;
+    }
+    m_cursorBlinkEnabled = enabled;
+    emit cursorBlinkEnabledChanged();
+    restartCursorBlink();
+}
+
+void EditorView::setCursorOn(const bool on)
+{
+    if (m_cursorOn == on) {
+        return;
+    }
+    m_cursorOn = on;
+    // 光标矩形由 updatePaintNode 按 m_cursorOn 置空/落位；只翻光标几何，不重建文本
+    m_paintedCursorValid = false;
+    update();
+}
+
+void EditorView::restartCursorBlink()
+{
+    m_cursorBlinkTimer.stop();
+    setCursorOn(true);
+    if (!m_cursorBlinkEnabled || !hasActiveFocus()) {
+        return;
+    }
+    const int flashTime = QGuiApplication::styleHints()->cursorFlashTime();
+    if (flashTime <= 0) {
+        return; // 系统关闭了光标闪烁
+    }
+    m_cursorBlinkTimer.start(std::max(1, flashTime / 2));
+}
+
+void EditorView::focusInEvent(QFocusEvent* event)
+{
+    QQuickItem::focusInEvent(event);
+    updateInputMethodState();
+    restartCursorBlink();
+}
+
+void EditorView::focusOutEvent(QFocusEvent* event)
+{
+    QQuickItem::focusOutEvent(event);
+    m_mouseSelecting = false;
+    stopDragAutoScroll();
+    updateInputMethodState();
+    // 失焦：停止闪烁、光标保持可见（Qt 填充控件惯例）
+    m_cursorBlinkTimer.stop();
+    setCursorOn(true);
+}
+
+void EditorView::updateInputMethodState()
+{
+    if (hasActiveFocus()) {
+        updateInputMethod(Qt::ImQueryInput);
+    }
 }
 
 void EditorView::geometryChange(const QRectF& newGeometry, const QRectF& oldGeometry)
 {
+    const qreal beforePitch = rowPitch();
+    const qreal cursorTopBefore = beforePitch > 0.0
+                                      ? static_cast<qreal>(positionInfo(cursorPosition()).visualLine)
+                                                * beforePitch
+                                            - m_contentY
+                                      : 0.0;
+    const bool cursorWasVisible = beforePitch > 0.0 && cursorTopBefore + beforePitch > 0.0
+                                  && cursorTopBefore < oldGeometry.height();
     QQuickItem::geometryChange(newGeometry, oldGeometry);
     const bool widthChanged = !qFuzzyCompare(newGeometry.width(), oldGeometry.width());
     const bool heightChanged = !qFuzzyCompare(newGeometry.height(), oldGeometry.height());
@@ -4768,6 +5061,11 @@ void EditorView::geometryChange(const QRectF& newGeometry, const QRectF& oldGeom
         syncContentWidth();
     }
     ensureVisibleMeasured();
+    // 折行（宽度变化）或视口缩高导致光标可能掉出视口时保持光标可见；
+    // 用户主动滚走阅读且未聚焦时缩窗不强行拉回光标。
+    if (widthChanged || (heightChanged && (hasActiveFocus() || cursorWasVisible))) {
+        ensureCursorVisible();
+    }
     if (widthChanged) {
         publishMetricChanges(oldLineCount, oldDisplayLineCount);
         emit contentHeightChanged();
@@ -4777,6 +5075,7 @@ void EditorView::geometryChange(const QRectF& newGeometry, const QRectF& oldGeom
         emit contentYChanged();
         emit cursorRectangleChanged();
     }
+    updateInputMethodState();
     update();
 }
 
@@ -4787,6 +5086,7 @@ void EditorView::invalidateSceneGraph()
     m_cursorNode = nullptr;
     m_backgroundNode = nullptr;
     m_decorationNode = nullptr;
+    m_clipNode = nullptr;
     m_paintDirty = kPaintText | kPaintDecoration | kPaintBackground;
     m_paintedCursorValid = false;
 }
@@ -4804,6 +5104,7 @@ QSGNode* EditorView::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*)
         m_cursorNode = nullptr;
         m_backgroundNode = nullptr;
         m_decorationNode = nullptr;
+        m_clipNode = nullptr;
         m_paintDirty = kPaintText | kPaintDecoration | kPaintBackground;
         m_paintedCursorValid = false;
     }
@@ -4832,6 +5133,25 @@ QSGNode* EditorView::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*)
         }
         m_paintDirty &= ~kPaintBackground;
     }
+    // 自绘内容裁剪：decoration/text/gutter/cursor 统一挂到 clip node（裁到 item 边界，
+    // 避免长内容滚动时光标/部分可见行画穿工具栏与 Composer 外）。背景留在 root 下。
+    if (!m_clipNode) {
+        m_clipNode = new QSGClipNode;
+        auto* clipGeometry = new QSGGeometry(QSGGeometry::defaultAttributes_Point2D(), 4);
+        clipGeometry->setDrawingMode(QSGGeometry::DrawTriangleStrip);
+        m_clipNode->setGeometry(clipGeometry);
+        m_clipNode->setFlag(QSGNode::OwnsGeometry, true);
+        m_clipNode->setIsRectangular(true);
+        root->appendChildNode(m_clipNode);
+        m_paintDirty |= kPaintText | kPaintDecoration;
+        m_paintedCursorValid = false;
+    }
+    const QRectF clipRect(0.0, 0.0, width(), height());
+    if (m_clipNode->clipRect() != clipRect) {
+        QSGGeometry::updateRectGeometry(m_clipNode->geometry(), clipRect);
+        m_clipNode->setClipRect(clipRect);
+        m_clipNode->markDirty(QSGNode::DirtyGeometry);
+    }
     // 装饰几何节点（背景之后、文字之前）：行背景 / mark / gutter 标记。
     if (!m_decorationNode) {
         m_decorationNode = new QSGGeometryNode;
@@ -4842,11 +5162,7 @@ QSGNode* EditorView::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*)
         m_decorationNode->setMaterial(new QSGVertexColorMaterial);
         m_decorationNode->setFlag(QSGNode::OwnsGeometry, true);
         m_decorationNode->setFlag(QSGNode::OwnsMaterial, true);
-        if (m_backgroundNode) {
-            root->insertChildNodeAfter(m_decorationNode, m_backgroundNode);
-        } else {
-            root->prependChildNode(m_decorationNode);
-        }
+        m_clipNode->appendChildNode(m_decorationNode);
         m_paintDirty |= kPaintDecoration;
     }
     if (m_paintDirty & kPaintDecoration) {
@@ -4885,10 +5201,11 @@ QSGNode* EditorView::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*)
             m_cursorNode = nullptr; // 若 root 是旧帧的树，一并随 root 析构
             m_backgroundNode = nullptr;
             m_decorationNode = nullptr;
+            m_clipNode = nullptr;
             delete root;
             return nullptr;
         }
-        root->appendChildNode(m_textNode);
+        m_clipNode->appendChildNode(m_textNode);
         textNodeCreated = true;
     }
     if (!m_gutterNode) {
@@ -4899,9 +5216,10 @@ QSGNode* EditorView::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*)
             m_cursorNode = nullptr;
             m_backgroundNode = nullptr;
             m_decorationNode = nullptr;
+            m_clipNode = nullptr;
             return nullptr;
         }
-        root->appendChildNode(m_gutterNode);
+        m_clipNode->appendChildNode(m_gutterNode);
         textNodeCreated = true;
     }
     if (textNodeCreated) {
@@ -4911,8 +5229,7 @@ QSGNode* EditorView::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*)
         ++m_debugTextNodeRebuilds;
         m_textNode->clear();
         m_textNode->setColor(m_foreground);
-        m_textNode->setSelectionColor(m_selectionBackground);
-        m_textNode->setSelectionTextColor(m_theme.selectionForeground);
+        // 选区底纹由装饰几何自绘（见 collectDecorationRects），文本节点不再接收选区参数
         m_gutterNode->clear();
         m_gutterNode->setColor(m_theme.gutterForeground);
 
@@ -4924,8 +5241,6 @@ QSGNode* EditorView::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*)
             const int firstVisual = std::max(0, static_cast<int>(std::floor(m_contentY / pitch)));
             const int lastVisual = std::min(
                 totalVisual - 1, static_cast<int>(std::floor((m_contentY + height()) / pitch)));
-            const int selStart = selectionStart();
-            const int selEnd = selectionEnd();
             const qreal gutterRight = gutterWidth() - kGutterPaddingRight;
             for (int visual = firstVisual; visual <= lastVisual; ++visual) {
                 const int docLine = m_displayMap.docLineForVisualLine(visual);
@@ -4957,17 +5272,9 @@ QSGNode* EditorView::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*)
                     }
                 }
                 const Line line = m_state.doc().line(docLine + 1);
-                int selectionStartInLine = -1;
-                int selectionLength = -1;
-                if (selEnd > selStart) {
-                    const int overlapStart = std::max(selStart, line.from);
-                    const int overlapEnd = std::min(selEnd, line.to);
-                    if (overlapEnd > overlapStart) {
-                        selectionStartInLine = layoutColumnFor(docLine, overlapStart - line.from);
-                        selectionLength =
-                            layoutColumnFor(docLine, overlapEnd - line.from) - selectionStartInLine;
-                    }
-                }
+                // 选区底纹由 collectDecorationRects 的 selection 几何绘制（Qt
+                // QSGTextNode::addTextLayout 在 lineStart>0 的折行续行上不画选区，
+                // 相对/绝对两种 selectionStart 口径均实测为空），文本节点只画文字。
                 // 格式（语法前景色 + 搜索背景 + 括号配对背景）在提交布局前合并。
                 // 折行同一文档行只应用一次即可（布局是复用的）。
                 if (localLine == 0 || visual == firstVisual) {
@@ -4977,8 +5284,7 @@ QSGNode* EditorView::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*)
                 // 减去它，让每个视觉行精确落在 visual*pitch，折行行不与下一文档行
                 // 粘连（与 spike 同口径）。
                 m_textNode->addTextLayout(QPointF(originX, y - layout->lineAt(localLine).y()),
-                                          layout, selectionStartInLine, selectionLength, localLine,
-                                          1);
+                                          layout, -1, -1, localLine, 1);
             }
             // widget 文字（覆盖层，背景由装饰几何节点绘制）。
             for (const WidgetDecoration& widget : m_cachedWidgets) {
@@ -5002,7 +5308,13 @@ QSGNode* EditorView::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*)
     }
 
     // 光标节点独立更新：光标移动/闪烁/主题换色只更新本节点，不牵动文本/装饰。
-    const QRectF cursorRect = cursorRectangle();
+    // 滚轮把光标滚出视口后不再绘制（并受 clip node 兜底裁剪）。
+    QRectF cursorRect = m_cursorOn ? cursorRectangle() : QRectF();
+    if (!cursorRect.isEmpty()
+        && (cursorRect.right() <= 0.0 || cursorRect.left() >= width()
+            || cursorRect.bottom() <= 0.0 || cursorRect.top() >= height())) {
+        cursorRect = QRectF();
+    }
     if (!m_cursorNode) {
         m_cursorNode = new QSGGeometryNode;
         auto* geometry = new QSGGeometry(QSGGeometry::defaultAttributes_Point2D(), 4);
@@ -5013,7 +5325,7 @@ QSGNode* EditorView::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*)
         m_cursorNode->setMaterial(material);
         m_cursorNode->setFlag(QSGNode::OwnsGeometry, true);
         m_cursorNode->setFlag(QSGNode::OwnsMaterial, true);
-        root->appendChildNode(m_cursorNode);
+        m_clipNode->appendChildNode(m_cursorNode);
         m_paintedCursorValid = false;
     }
     auto* cursorMaterial = static_cast<QSGFlatColorMaterial*>(m_cursorNode->material());

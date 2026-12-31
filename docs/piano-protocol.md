@@ -184,7 +184,7 @@ settings.json；`models.list` 的 `report.settings` 给原值与解析失败原�
 | `detach` | — | — |
 | `submit` | `submission: SubmissionDraft & { images?: ImageInput[] }, requestId?` | `submission: { id }` |
 | `submissionAbort` | `submissionId` | `result` |
-| `abort` | — | `ConversationAbortResult` |
+| `abort` | `background?: boolean` | `ConversationAbortResult`（`withdrawn` 等） |
 | `configure` | `change: AgentChange` | — |
 | `compact` | `instructions?` | `taskId` |
 | `reset` | `handoff?` | — |
@@ -198,6 +198,13 @@ settings.json；`models.list` 的 `report.settings` 给原值与解析失败原�
 | `economizer` | — | `{ notice: LoopGuardNotice \| null, judge: JudgeVerdict \| null }`——对话级 loop guard 状态（二次卡死提示 / 最近 judge verdict）；repo 级状态与 restore/forget 走 `/process` `economizer.*` |
 | `setTitle` | `title` | `summary: ConversationSummary` |
 | `ask.answer` | `callId, response: AskResponse` | `{ delivered: boolean }`——向待答提问投递用户应答／忽略；无匹配待答项幂等回 `false`（§13） |
+
+`abort` 的 `background?: boolean` 透传 durable 的 `ConversationAbortOptions`：缺省 /
+`false` 是 Stop 语义（只停当前轮普通任务，后台作业与持久 shell 存活）；`true` 跨
+background 边界级联中止子会话与后台任务，并等待 reached task 的 abort handler 收尾
+（对话拉起的持久 shell 的 conversation-owned `piano.shellSession` task 会 cancelJob /
+shell.abort 清理整棵进程树）。`/quit` 使用 `{background:true}`；会话历史、转录与
+durable 记录保留（不删除），共享 MCP / codemode 资源不随单对话退出拆除。
 
 `attach` 的寻址（会话身份归宿主）：给 `conversationId`（数值，诊断/工具路径）
 按 id 附着；给 `key` 则按 piano.meta.key 寻址——键已存在就附着既有会话（恢复
@@ -330,7 +337,12 @@ fork 来源标注的唯一存放处；`key` 在创建提交写入（`fork: "init
 
 ## 9. 语义备忘
 
-- 关闭 sheet = 脱离（`detach` 或直接关频道），运行继续；显式停止才 `abort`。
+- 关闭 sheet = 脱离（`detach` 或直接关频道），运行继续；显式 Stop 才 `abort`
+  （缺省 `background:false`，后台作业按既有设计存活）。
+- `/quit` = 显式退出当前对话：频道发 `abort {background:true}`（停当前轮、后台工具、
+  子会话与对话拉起的持久 shell/后台作业），宿主随后关闭页签；**保留会话历史**，
+  之后可从历史列表重新附着继续。`abort {background:true}` 的应答返回时 reached task
+  已终态（abort handler 已执行）。
 - `submit` 在忙碌时默认 follow-up；`whenBusy: "steer"` 为引导；`onAbort: "keep"`
   的条目在 `abort` 后保留，并与下一条输入同批放置。
 - 进程设置 `steeringMode: "all"`、`followUpMode: "all"`：边界到达时一次放置全部
@@ -361,7 +373,8 @@ busy/streaming 落点），不硬编码事件数或文本分块。
   工具调用任务），`ConversationRecord.owner` 在场 ⇒ 子会话；`owner.conversationId`
   是父会话。子 agent 继承父会话的 model（可被参数覆盖）/thinkingLevel/extensions/
   cwd/maxTurns；tools 去掉 `subagent`（一层隔离，子会话不可再派生）。父会话
-  abort 的级联会一并中止子会话。
+  `abort {background:true}`（`/quit`）的 ownership 级联会一并中止子会话及其 shell /
+  后台作业；普通 Stop（缺省 `abort {}`）不跨越 background 边界。
 - **列表过滤**：`conversations.list` 缺省排除子会话，`{ includeChildren: true }`
   才包含；子会话不进宿主主列表。
 - **summary 字段**：仅子会话带 `child: true` 与 `parentConversationId`（父会话 id）；

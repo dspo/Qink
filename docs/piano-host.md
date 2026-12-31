@@ -54,7 +54,8 @@ attach 的 ok 应答以 `view` 初始化整棵视图树，`conversation` 的 `ke
 | `steer / followUp` | `submit` | 显式 `whenBusy` |
 | `interruptAndSend(text)` | `abort` → `submit` | abort 的应答回来才 submit（链上不乱序） |
 | `continueRun()` | `submit` | `type:"continue"` |
-| `abort()` | `abort` | |
+| `abort()` | `abort` | Stop：`abort {}`（只停当前轮普通任务，后台作业与持久 shell 存活） |
+| `quit()` | `abort {background:true}` | `/quit` 专用：独立请求 id → `quitFinished(bool ok, errorName, message)` ack/error（attach 前排队/断线也回报，不会与 Stop 的 `commandFinished("abort")` 混淆） |
 | `compact(instructions)` | `compact` | |
 | `reset(handoff)` | `reset` | |
 | `forkFrom(entryId)` | `fork` | `at` 为数值条目 id；无 options（reason 服务端缺省 `fork`） |
@@ -63,6 +64,7 @@ attach 的 ok 应答以 `view` 初始化整棵视图树，`conversation` 的 `ke
 | `rewindList(at)` | `rewind.list` | 四期：应答 `rewindListReply(at, files)`，`files = [{path, hasPreImage, currentChanged, skipped?}]` |
 | `rewindFiles(at, paths, force)` | `rewind.apply` | 四期：应答 `rewindApplied(at, {restored, skipped})`；`force` 覆盖轮后又改的文件 |
 | `setModel / setThinkingLevel` | `configure` | `AgentChange` 原词 |
+| `setModelAndThinking(provider, modelId, level)` | `configure` | 单次 `configure` 同写 `model` + `thinkingLevel`（`/model <route> [effort]`） |
 | `setTitle(title)` | `setTitle` | |
 | `queueRemove / queueSetMode / queueMove` | `inbox` | 一次提交一编辑（数值 id） |
 | `sendNow(id)` | `inbox` → `submit`（忙碌 `abort` → `submit`） | 暂存行「立即发送」：先撤回该条；忙碌立即打断当前轮（abort 应答后 submit），空闲直发；文本与图片一并重发；write / 空内容忽略 |
@@ -78,6 +80,58 @@ op，归一化（fitImages）在 sidecar。请求 `id` 是会话内计数器。
 宿主按名字分支，不解析 message）；事件 `view` 应用 ops 或整值替换，`settled`
 转发为 `settled(submissionId, status, reason)` 信号。id 不在途的应答按协议外帧
 忽略。
+
+### 3.1 斜杠命令与输入面（单一事实源）
+
+- 命令表由 C++ `SuggestSources.commands()` 单一提供（11 条：`model / thinking /
+  compact / rename / reset / new / history / graph / export / help / quit`，含
+  `usage` / `args` 规格）；`SuggestTriggers`、`Composer.parseSlash`、`PianoSheet
+  .runCommand` 与 `/help` 文案全部同源；`slashItems()` 做三段 token 级补全，
+  `validateSlashCommand()` 做发送前/路由共用的本地校验。
+- `/model <provider/id> [effort]`：无参开 ModelPicker；route 必须精确命中当前
+  模型目录某行 `provider/id`（空目录不猜拆分，报错）；可选 effort 为统一 7 档
+  `off/minimal/low/medium/high/xhigh/max`（大小写归一为小写 canonical）；模型
+  候选接受回填 `route + 空格` 进入可选 effort 段，精确匹配 / 可选空段 settle 为
+  空让弹层关闭；一次 `configure` 经 `setModelAndThinking`。
+- `/thinking <级别>`：无参开档位选择器；合法档位写 `setThinkingLevel`；显式非法
+  档报错。Composer `thinkingLevels` 与 `effortMenu` 同源 7 档。
+- 本地校验先于清稿：`Composer.fire` 先校验，失败发 `commandRejected(message)`
+  并保留草稿；`PianoSheet` 接错误行。组合态（`input.composing`）不发送/不静默
+  （给可见提示）；`EditorInput.liveText`（含 IME preedit）贯穿 `hasDraft` /
+  `hasSendPayload` / `parseSlash` / `fire` / `SuggestWidget`，`text` 保留剔除
+  preedit 的兼容口径；补全接受走 `EditorView.replaceRange(from,to,text)` 事务，
+  不再整篇 `setText`。
+- 交互细节：suggest 开态外点层只盖 Composer 卡外，编辑器内点按经
+  `EditorInput.mouseHandler` 先关弹层再落光标/拖选；`handleStop` 用 Qt 平台主
+  修饰键（macOS 物理 ⌘ = `ControlModifier`）且只容忍 Keypad。
+
+### 3.2 `/quit` 终止状态机与历史重开不变量
+
+- **`PianoLink.quitConversation(key)`**：槽从活表移入 terminating 表（重复/未知
+  key 幂等）；同 conversationId 旧槽未 finalize 时，新 `attach` 建新槽并挂起
+  （`waitingForSlotId`，返回新 conversation 对象）待旧槽 finalize 后再 open/attach。
+  进程不在或槽从未 open → 直接本地 finalize；否则 `conversation->quit()`，由
+  `quitFinished` / `commandFailed("abort")` / `markDetached` / 进程 exited /
+  startFailed / 5s 超时统一幂等 finalize：`channel->close()` → `closed()` 后摘槽、
+  删除旧会话对象、清理 terminating 索引并唤醒等待者。频道 `closed` 在建槽即连接
+  （`SidecarChannel::close()` 可能同步发 `closed()`）；所有跨槽 lambda 用稳定
+  `slotId`（槽会在活表/终止表间移动、同 key 可被新槽复用）。
+- **`PianoSheet` `/quit` 路由**：本地命令，`runCommand` 在 `conversation === null`
+  守卫之前先处理；`PianoLink.quitConversation(sheetId)` 后立即
+  `ShellStore.forceCloseSheetById(sheetId)`（绕过 drain busy 的确定关闭，直接摘
+  页签 + 持久化）；录制/回放模式没有 sidecar，只关页签。历史保留在 durable，
+  不删除会话/转录。
+- **历史重开不变量 `sheetId == piano.meta.key`**：`HistoryPopup.targetForRow` 对
+  已有 `conversationKey` 返回 `{action:"open", sheetId: key}`，`openRow` 走
+  `ShellStore.instantiateWithId("piano", nid, key, {workspaceRoot, conversationId})`
+  （同 id 页签在场则聚焦；否则用该 key 作新 sheet id）。无 key 老会话/fork 才铸
+  新 id 并在 attach 时绑新键。`ShellStore.castSheetId` 经
+  `ShellDeriveLogic.nextSheetId` 避开已发放 id（本引擎 issued 集合）与
+  `PianoLink.conversationKeys()`（conversations.list 已有键 + 活槽/终止槽键），
+  关闭后 `/new` 不会复用历史会话键而打开旧会话。避让的已知边界：sidecar 冷启动
+  `conversations.list` 应答回来之前键集为空，此刻铸出的 `piano:<cid>-<n>` 若与历史
+  同键，服务端 `attach {key}` 会按既有会话附着（恢复语义，不报错）；关闭后 `/new`、
+  同容器多 sheet、极速重开均由 `PianoLink` terminating 队列与 `piano_link_test` 覆盖。
 
 ## 4. 状态投影
 
@@ -176,9 +230,11 @@ AppRegistry 单例查 appId `piano` 的 sidecar 声明装配，manifest 未注�
 
 | 签名 | 语义 |
 | --- | --- |
-| `attach(key, workspaceRoot, conversationId = "") → PianoConversation*` | 取/建会话（§8）。`workspaceRoot` 空串 = 不带 `cwd` 附着——服务端对「无此 key 且无 cwd」应 `NotFound`，表现为会话的 `commandFailed("attach", "NotFound", …)`。`conversationId` 非空 = 把宿主键绑到既有会话（fork 进新 sheet / 从列表重开历史：`ShellStore.instantiate("piano", nid, { workspaceRoot, conversationId })` 后 SheetHost 把 `frame.seed.conversationId` 注入 sheet）；服务端对已有异键的会话应 `Conflict`。活会话按键命中时该参数忽略。会话对象立即返回，附着在 channel.open 应答之后异步完成 |
+| `attach(key, workspaceRoot, conversationId = "") → PianoConversation*` | 取/建会话（§8）。`workspaceRoot` 空串 = 不带 `cwd` 附着——服务端对「无此 key 且无 cwd」应 `NotFound`，表现为会话的 `commandFailed("attach", "NotFound", …)`。`conversationId` 非空 = 把宿主键绑到既有会话（fork 进新 sheet / 从列表重开历史：`ShellStore.instantiateWithId("piano", nid, key, { workspaceRoot, conversationId })` 后用该 key 作 sheetId，SheetHost 把 `frame.seed.conversationId` 注入 sheet）；服务端对已有异键的会话应 `Conflict`。活会话按键命中时该参数忽略。会话对象立即返回，附着在 channel.open 应答之后异步完成 |
 | `attachObserved(slotKey, conversationId) → PianoConversation*` | 只读观察（子代理只读页签，二期 #2）：按 conversationId 附着既有会话，协议 attach 不带 key——不向子会话写 `piano.meta.key`。`slotKey` 只是宿主侧槽位身份（频道装配 / 活会话复用按它索引；PianoSheet 以页签 id 充当），与协议 attach 的 key 无关。任一参数为空 → `commandFailed("attach", "Error", …)` 返回 null |
-| `conversationForKey(key) → PianoConversation*` | 活会话查找（无则 null） |
+| `conversationForKey(key) → PianoConversation*` | 活会话查找（无则 null；终止中的旧槽不在活表） |
+| `conversationKeys() → QStringList` | 已被会话占用的宿主键（conversations.list 摘要 + 活槽/终止槽），供宿主铸新 sheet id 避让 |
+| `quitConversation(key)` | `/quit`：发 `abort {background:true}` 并收尾槽位（见 §3.2 状态机）；重复/未知 key 幂等；历史保留 |
 | `refreshConversations()` | 发 `conversations.list`，应答重建 `conversations` 模型 |
 | `refreshModels()` | 发 `models.list`，应答重建 `models` 模型（只收 `type == "chat"` 条目；`report.classifiers` 是分类器面） |
 | `refreshGraph(conversationId)` | 四期：发 `conversations.graph`，应答落 `forkGraph`（`{nodes, edges}`） |
@@ -219,6 +275,13 @@ AppRegistry 单例查 appId `piano` 的 sidecar 声明装配，manifest 未注�
   PianoLink 按会话键持有到进程生命周期结束，侧栏与重开的 sheet 读到的是活状态
   （运行继续，服务端侧不脱离；显式停止才 `conversation.abort()`）。重开 sheet
   再调 `attach(同一 key, 同一 root)` 返回**同一对象**。
+- **`/quit` = 停止并关闭页签（历史保留）**：见 §3.2。`PianoLink.quitConversation`
+  异步完成 abort ack → 关频道 → 摘槽并删除旧会话对象；`PianoSheet` 立即用
+  `ShellStore.forceCloseSheetById(sheetId)` 摘页签（不吃 drain busy），不做确认。
+  与 `/quit` 并发的立即重开由 terminating 槽按 conversationId 串行化：新槽先挂起
+  并返回新对象，旧槽 finalize 后再 open/attach，服务端 `attach {key, conversationId}`
+  同键同会话幂等不 Conflict。已打开的只读子会话页签不随父 `/quit` 关闭，保持展示
+  终止后的状态；子会话的 shell/后台作业随 ownership 级联停止。
 
 attach 装配序（QML 不需要感知，写测试/排查用）：
 

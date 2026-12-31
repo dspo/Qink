@@ -4,22 +4,24 @@ import QtCore
 import QtQuick.Controls.Basic
 import Steer
 
-// HistoryPopup —— 历史会话重开弹层内容件（Composer 持 Popover 基座，UsageBubble
+// HistoryPopup —— 历史会话重开弹层内容件（Composer 持 Popover 基座，ModelPicker
 // 同构：底板 / 锚定 / 开合归宿主 Popover，本件只管清单与行裁决）：
 // 列出 PianoLink.conversations（conversations.list 快照，最新在前），排除当前会话；
 // 搜索框过滤（title/cwd 子串，大小写不敏感）；↑/↓ 移选、Enter 激活（焦点留搜索框），
 // 点击行同路。行激活即宿主裁决（targetForRow）：
 //   conversationKey 非空且页签在场（ShellStore.handleFor(key).sheetId === key——
 //   handleFor 未登记 id 回 missingHandle 非 null，不能以 null 判在场）→
-//   focusSheet(key)；否则 instantiate("piano", activeNodeNid, {workspaceRoot:
-//   row.cwd, conversationId: row.conversationId}) 开新页签重开。裁决后收弹层。
+//   focusSheet(key)；否则 instantiateWithId("piano", activeNodeNid, key, {workspaceRoot:
+//   row.cwd, conversationId: row.conversationId}) 开新页签重开（不变量
+//   sheetId == piano.meta.key）；无键老会话 → instantiate 铸新键并绑定。裁决后收弹层。
 // 行面：标题（无标题回落「无标题」）· cwd（家目录缩略 ~）· 模型；busy 行加
 // 「运行中」徽标。相对时间不显示（ConversationSummary 无时间角色可读）。
 // 数据投影：ModelPicker 同款 Instantiator + revision（QAbstractListModel 在 QML
-// 无声明式行读取，此件是行投影边界）；过滤后的行数组喂 ListView（delegate
-// required var modelData，BND-1 例外——行对象是本件投影产物非跨边界契约）。
-// 隐高按「几何常量 × 行数」算术推出，不读子件布局结果（宿主是关闭态不 polish 的
-// Popup，选边与封顶要在开弹前拿到可信隐尺寸，ModelPicker 同纪律）。
+// 无声明式行读取，此件是行投影边界）；过滤后的行数组喂 Repeater + Column
+//（≤8 行无虚拟化收益；ScrollView 负责视口帽内滚动与键盘选中跟随）。
+// 几何单源：TextMetrics 实测行高推导 searchHeight/rowHeight/emptyHeight；关闭态
+// 隐高只由常量/行数算出（不读 parent.height，供 Popover 选边/封顶）；开态视口才
+// 按 parent.height - searchHeight - columnSpacing 收缩。
 Item {
     id: root
 
@@ -27,6 +29,8 @@ Item {
     property string currentConversationId: ""
     // 搜索过滤词（搜索框写入；开弹复位）
     property string filter: ""
+    // 键盘选中行（Repeater 自维护；不依赖 ListView.isCurrentItem）
+    property int currentIndex: 0
 
     // 行已激活（裁决已落地），请宿主收弹层
     signal closeRequested()
@@ -64,17 +68,69 @@ Item {
         function onModelReset() { root.revision++ }
     }
 
-    // ---- 尺寸算术（隐高不读布局）----
-    readonly property int searchHeight: 30
-    readonly property int rowHeight: 44
+    // ---- 尺寸几何单源（TextMetrics 实测行高 + padding 推导；与 delegate 同字体档）----
+    readonly property string rulerSample: "Ag上下文"
+    TextMetrics {
+        id: titleRuler
+        font.family: PianoTokens.sans
+        font.pixelSize: Theme.uiLg
+        font.weight: Theme.weightMedium
+        text: root.rulerSample
+    }
+    TextMetrics {
+        id: metaRuler
+        font.family: PianoTokens.sans
+        font.pixelSize: Theme.uiLg
+        font.weight: Theme.weightRegular
+        text: root.rulerSample
+    }
+    TextMetrics {
+        id: searchRuler
+        font.family: PianoTokens.sans
+        font.pixelSize: Theme.uiLg
+        font.weight: Theme.weightRegular
+        text: root.rulerSample
+    }
+    TextMetrics {
+        id: emptyRuler
+        font.family: PianoTokens.sans
+        font.pixelSize: Theme.uiLg
+        text: root.rulerSample
+    }
+
+    readonly property int titleLineHeight: Math.ceil(titleRuler.height)
+    readonly property int metaLineHeight: Math.ceil(metaRuler.height)
+    readonly property int searchLineHeight: Math.ceil(searchRuler.height)
+    readonly property int searchHeight: Math.max(30, searchLineHeight + 12)
+    readonly property int rowPaddingV: 5
+    readonly property int rowHeight: titleLineHeight + Theme.space1 + metaLineHeight
+        + rowPaddingV * 2
+    readonly property int busyBadgeHeight: Math.max(20, metaLineHeight + 4)
     readonly property int listMaxRows: 8
-    readonly property int emptyHeight: 64
+    readonly property int emptyHeight: Math.max(64, Math.ceil(emptyRuler.height)
+        + Theme.space5 * 2)
+    readonly property int columnSpacing: Theme.space3
     readonly property int listNaturalHeight: root.visibleRows.length * root.rowHeight
     readonly property int listMaxHeight: root.listMaxRows * root.rowHeight
     implicitWidth: 380
-    implicitHeight: root.searchHeight + Theme.space3
+    // 关闭态可读的隐高：只由常量/行数算出（无 parent.height；Popover 选边/封顶用）
+    implicitHeight: root.searchHeight + root.columnSpacing
         + (root.visibleRows.length > 0
             ? Math.min(root.listNaturalHeight, root.listMaxHeight) : root.emptyHeight)
+
+    // 开态实际视口（才读 parent.height）：Popover 被 sideRoom 封顶后列表随可用高度收缩
+    readonly property real availableListHeight: parent
+        ? Math.max(0, parent.height - root.searchHeight - root.columnSpacing) : 0
+    readonly property real listViewportHeight: root.visibleRows.length > 0
+        ? root.clampedViewport(root.listNaturalHeight, root.listMaxHeight,
+                               root.availableListHeight) : 0
+    readonly property real emptyViewportHeight: root.visibleRows.length === 0
+        ? root.clampedViewport(root.emptyHeight, root.emptyHeight,
+                               root.availableListHeight) : 0
+
+    function clampedViewport(naturalHeight, maxHeight, availableHeight) {
+        return Math.max(0, Math.min(naturalHeight, maxHeight, availableHeight))
+    }
 
     // ---- 纯函数面（qmltest 断言）----
 
@@ -128,12 +184,15 @@ Item {
         return out
     }
 
-    // 行激活裁决：宿主键在册 → 聚焦既有页签；否则同工作区 + 会话 id 重开新页签
+    // 行激活裁决：宿主键在册 → 聚焦既有页签；否则同工作区 + 会话 id 重开新页签。
+    // 已有会话键（非空）直接当作新 sheetId（不变量 sheetId == piano.meta.key）；
+    // 无键老会话/fork 保留现状：铸新 sheetId 并在 attach 时绑新键。
     function targetForRow(key, cid, cwd) {
-        if (String(key) !== ""
-                && ShellStore.handleFor(String(key)).sheetId === String(key))
-            return { action: "focus", key: String(key) }
-        return { action: "open", workspaceRoot: String(cwd),
+        const keyText = String(key)
+        if (keyText !== ""
+                && ShellStore.handleFor(keyText).sheetId === keyText)
+            return { action: "focus", key: keyText }
+        return { action: "open", sheetId: keyText, workspaceRoot: String(cwd),
             conversationId: String(cid) }
     }
 
@@ -142,12 +201,15 @@ Item {
     function openRow(row) {
         if (row === null || row === undefined) return
         const t = root.targetForRow(row.conversationKey, row.conversationId, row.cwd)
-        if (t.action === "focus")
-            ShellStore.focusSheet(t.key)
-        else
-            ShellStore.instantiate("piano", ShellStore.activeNodeNid,
-                { workspaceRoot: t.workspaceRoot, conversationId: t.conversationId })
+        if (t.action === "focus") ShellStore.focusSheet(t.key)
+        else root.openRowTarget(t)
         root.closeRequested()
+    }
+    function openRowTarget(t) {
+        if (t.sheetId !== "") ShellStore.instantiateWithId("piano", ShellStore.activeNodeNid, t.sheetId,
+            { workspaceRoot: t.workspaceRoot, conversationId: t.conversationId })
+        else ShellStore.instantiate("piano", ShellStore.activeNodeNid,
+            { workspaceRoot: t.workspaceRoot, conversationId: t.conversationId })
     }
 
     // Instantiator delegate 的 required 角色在 qmllint 6.12.1 不可推断（objectAt
@@ -165,25 +227,61 @@ Item {
     }
     // qmllint enable missing-property
 
+    // 行顶边（断言/键盘滚动共用）
+    function rowTop(index) {
+        return index * root.rowHeight
+    }
+
+    // 给定视口与内容高，返回让第 index 行完整入视口的目标 contentY（纯函数，可测）
+    function scrollTargetFor(index, viewTop, viewHeight, contentHeight) {
+        if (index < 0 || viewHeight <= 0) return viewTop
+        const rowStart = root.rowTop(index)
+        const rowEnd = rowStart + root.rowHeight
+        if (rowStart < viewTop) return rowStart
+        if (rowEnd > viewTop + viewHeight)
+            return Math.min(rowEnd - viewHeight, Math.max(0, contentHeight - viewHeight))
+        return viewTop
+    }
+
+    // 键盘选中行滚入视口：ScrollView.contentItem 是 Flickable（无 positionViewAtIndex）
+    // qmllint disable missing-property
+    function ensureCurrentVisible() {
+        if (root.currentIndex < 0 || root.currentIndex >= root.visibleRows.length)
+            return
+        const flick = listScroll.contentItem
+        if (!flick) return
+        const target = root.scrollTargetFor(root.currentIndex, flick.contentY,
+            listScroll.height, flick.contentHeight)
+        if (flick.contentY !== target) flick.contentY = target
+    }
+
+    function resetScroll() {
+        const flick = listScroll.contentItem
+        if (flick) flick.contentY = 0
+    }
+    // qmllint enable missing-property
+
     // 键道（焦点留搜索框）：↑/↓ 移选越界夹取
     function moveSelection(delta) {
         const n = root.visibleRows.length
         if (n === 0) return
-        list.currentIndex = Math.max(0, Math.min(n - 1, list.currentIndex + delta))
-        list.positionViewAtIndex(list.currentIndex, ListView.Contain)
+        root.currentIndex = Math.max(0, Math.min(n - 1, root.currentIndex + delta))
+        root.ensureCurrentVisible()
     }
 
     // Enter / 点击行同路：激活当前行
     function acceptCurrent() {
-        if (list.currentIndex < 0 || list.currentIndex >= root.visibleRows.length)
+        if (root.currentIndex < 0 || root.currentIndex >= root.visibleRows.length)
             return
-        root.openRow(root.visibleRows[list.currentIndex])
+        root.openRow(root.visibleRows[root.currentIndex])
     }
 
     // 开弹复位（宿主 Popover.onAboutToShow 调）：过滤词不跨开关持久、拉一次会话清单。
     // 焦点在开弹后落搜索框（宿主 onOpened 调 focusSearch）
     function reset() {
         search.text = ""
+        root.currentIndex = 0
+        root.resetScroll()
         PianoLink.refreshConversations()
     }
 
@@ -191,11 +289,11 @@ Item {
         search.forceActiveFocus()
     }
 
-    // 过滤 / 清单变化回顶：选中行重置、视口回顶（有意写点，BND-2——currentIndex
-    // 的键道写点与列表刷新复位不可共存绑定）
+    // 过滤 / 清单变化回顶：选中行重置、视口回顶（有意写点——currentIndex 的键道
+    // 写点与列表刷新复位不可共存绑定）
     onVisibleRowsChanged: {
-        list.currentIndex = 0
-        list.contentY = 0
+        root.currentIndex = 0
+        Qt.callLater(function() { root.resetScroll() })
     }
 
     Item {
@@ -203,7 +301,9 @@ Item {
         anchors.fill: parent
 
         Column {
+            id: column
             anchors.fill: parent
+            spacing: root.columnSpacing
 
             // 搜索框（ModelPicker 同款内衬/焦点边）
             TextField {
@@ -235,128 +335,149 @@ Item {
                 }
             }
 
-            // 会话清单：过滤后行数组（保序）；↑/↓ 移选、Enter / 点击激活
-            ListView {
-                id: list
-                objectName: "historyList"
-
+            // 清单/空态共用一个内容区：Column 只有「搜索框 + 内容区」两子件，
+            // spacing 恒一处，隐高算术与真实布局一致。
+            Item {
+                id: contentArea
                 width: parent.width
                 height: root.visibleRows.length > 0
-                    ? Math.min(root.listNaturalHeight, root.listMaxHeight) : 0
-                visible: root.visibleRows.length > 0
-                clip: true
-                interactive: false
-                keyNavigationEnabled: false
-                model: root.visibleRows
-                Accessible.role: Accessible.List
-                Accessible.name: qsTr("历史会话")
+                    ? root.listViewportHeight : root.emptyViewportHeight
 
-                ScrollBar.vertical: ScrollBar { }
+                ScrollView {
+                    id: listScroll
+                    objectName: "historyList"
+                    anchors.fill: parent
+                    visible: root.visibleRows.length > 0
+                    clip: true
+                    contentWidth: availableWidth
+                    ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                    ScrollBar.vertical: ScrollBar { }
 
-                delegate: Item {
-                    id: row
+                Column {
+                    id: listColumn
 
-                    required property var modelData
-                    required property int index
+                    width: listScroll.width
 
-                    width: list.width
-                    height: root.rowHeight
-                    Accessible.role: Accessible.ListItem
-                    Accessible.selectable: true
-                    Accessible.selected: row.ListView.isCurrentItem
-                    Accessible.name: root.rowTitle(row.modelData.title)
-                        + " " + root.abbreviateCwd(row.modelData.cwd)
+                    Repeater {
+                        model: root.visibleRows
 
-                    HoverHandler {
-                        id: rowHover
-                        cursorShape: Qt.PointingHandCursor
-                    }
-                    TapHandler {
-                        onTapped: root.openRow(row.modelData)
-                    }
+                        delegate: Item {
+                            id: row
 
-                    Rectangle {
-                        anchors.fill: parent
-                        anchors.margins: Theme.space1
-                        radius: Theme.radiusSmall
-                        visible: row.ListView.isCurrentItem || rowHover.hovered
-                        color: row.ListView.isCurrentItem ? Theme.accent : Theme.hover
-                        border.color: Theme.borderColor
-                        border.width: row.ListView.isCurrentItem ? 1 : 0
-                    }
+                            required property var modelData
+                            required property int index
+                            readonly property bool selected: root.currentIndex === row.index
+                            property bool hovered: false
 
-                    Column {
-                        x: Theme.space3
-                        width: parent.width - Theme.space3 * 2
-                        anchors.verticalCenter: parent.verticalCenter
-                        spacing: 2
+                            width: listColumn.width
+                            height: root.rowHeight
+                            Accessible.role: Accessible.ListItem
+                            Accessible.selectable: true
+                            Accessible.selected: row.selected
+                            Accessible.name: root.rowTitle(row.modelData.title)
+                                + " " + root.abbreviateCwd(row.modelData.cwd)
 
-                        Item {
-                            width: parent.width
-                            height: Math.max(titleText.implicitHeight, busyBadge.height)
-
-                            Text {
-                                id: titleText
-                                width: parent.width - (busyBadge.visible
-                                    ? busyBadge.width + Theme.space2 : 0)
-                                text: root.rowTitle(row.modelData.title)
-                                font.family: PianoTokens.sans
-                                font.pixelSize: Theme.uiLg
-                                font.weight: Theme.weightMedium
-                                color: Theme.foreground
-                                elide: Text.ElideRight
+                            HoverHandler {
+                                cursorShape: Qt.PointingHandCursor
+                                onHoveredChanged: row.hovered = hovered
+                            }
+                            TapHandler {
+                                onTapped: root.openRow(row.modelData)
                             }
 
-                            // 运行中徽标（busy 行）：右缘小旗
                             Rectangle {
-                                id: busyBadge
-                                objectName: "historyRowBusy"
-                                anchors.right: parent.right
+                                anchors.fill: parent
+                                anchors.margins: Theme.space1
+                                radius: Theme.radiusSmall
+                                visible: row.selected || row.hovered
+                                color: row.selected ? Theme.accent : Theme.hover
+                                border.color: Theme.borderColor
+                                border.width: row.selected ? 1 : 0
+                            }
+
+                            Column {
+                                x: Theme.space3
+                                width: parent.width - Theme.space3 * 2
                                 anchors.verticalCenter: parent.verticalCenter
-                                width: busyText.implicitWidth + Theme.space3 * 2
-                                height: 20
-                                radius: Theme.radiusFull
-                                visible: row.modelData.busy
-                                color: Theme.brandTint
-                                border.color: Theme.brand
+                                spacing: Theme.space1
+
+                                Item {
+                                    width: parent.width
+                                    height: Math.max(root.titleLineHeight, busyBadge.height)
+
+                                    Text {
+                                        id: titleText
+                                        width: parent.width - (busyBadge.visible
+                                            ? busyBadge.width + Theme.space2 : 0)
+                                        // 标题恒单行：超出宽度的尾部用 … 收尾（隐式高度按
+                                        // TextMetrics 行高取整，不随内容换行撑高行）
+                                        height: root.titleLineHeight
+                                        wrapMode: Text.NoWrap
+                                        maximumLineCount: 1
+                                        elide: Text.ElideRight
+                                        text: root.rowTitle(row.modelData.title)
+                                        font.family: PianoTokens.sans
+                                        font.pixelSize: Theme.uiLg
+                                        font.weight: Theme.weightMedium
+                                        color: Theme.foreground
+                                    }
+
+                                    // 运行中徽标（busy 行）：右缘小旗
+                                    Rectangle {
+                                        id: busyBadge
+                                        objectName: "historyRowBusy"
+                                        anchors.right: parent.right
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: busyText.implicitWidth + Theme.space3 * 2
+                                        height: root.busyBadgeHeight
+                                        radius: Theme.radiusFull
+                                        visible: row.modelData.busy
+                                        color: Theme.brandTint
+                                        border.color: Theme.brand
+
+                                        Text {
+                                            id: busyText
+                                            anchors.centerIn: parent
+                                            text: qsTr("运行中")
+                                            font.family: PianoTokens.sans
+                                            font.pixelSize: Theme.uiLg
+                                            color: Theme.primary
+                                        }
+                                    }
+                                }
 
                                 Text {
-                                    id: busyText
-                                    anchors.centerIn: parent
-                                    text: qsTr("运行中")
+                                    width: parent.width
+                                    text: root.abbreviateCwd(row.modelData.cwd)
+                                        + root.modelMetaSuffix(row.modelData)
                                     font.family: PianoTokens.sans
                                     font.pixelSize: Theme.uiLg
-                                    color: Theme.primary
+                                    font.weight: Theme.weightRegular
+                                    color: Theme.mutedForeground
+                                    elide: Text.ElideMiddle
                                 }
                             }
-                        }
-
-                        Text {
-                            width: parent.width
-                            text: root.abbreviateCwd(row.modelData.cwd)
-                                + root.modelMetaSuffix(row.modelData)
-                            font.family: PianoTokens.sans
-                            font.pixelSize: Theme.uiLg
-                            color: Theme.mutedForeground
-                            elide: Text.ElideMiddle
                         }
                     }
                 }
             }
 
-            // 空态：无历史或过滤无命中
-            Item {
-                width: parent.width
-                height: root.visibleRows.length > 0 ? 0 : root.emptyHeight
-                visible: root.visibleRows.length === 0
+                // 空态：无历史或过滤无命中（开态按剩余高度收缩；不盖过搜索框）
+                Item {
+                    id: emptyBlock
+                    objectName: "historyEmpty"
+                    width: parent.width
+                    height: parent.height
+                    visible: root.visibleRows.length === 0
 
-                Text {
-                    anchors.centerIn: parent
-                    text: root.rows.length === 0 ? qsTr("没有历史会话")
-                        : qsTr("没有匹配的会话")
-                    font.family: PianoTokens.sans
-                    font.pixelSize: Theme.uiLg
-                    color: Theme.faint
+                    Text {
+                        anchors.centerIn: parent
+                        text: root.rows.length === 0 ? qsTr("没有历史会话")
+                            : qsTr("没有匹配的会话")
+                        font.family: PianoTokens.sans
+                        font.pixelSize: Theme.uiLg
+                        color: Theme.faint
+                    }
                 }
             }
         }

@@ -101,6 +101,23 @@ struct FailedSpy {
     }
 };
 
+struct QuitSpy {
+    int count = 0;
+    bool ok = false;
+    QString errorName;
+    QString message;
+    void connect(steer::piano::PianoConversation &conversation) {
+        QObject::connect(&conversation, &steer::piano::PianoConversation::quitFinished,
+                         &conversation,
+                         [this](bool success, const QString &name, const QString &text) {
+                             ++count;
+                             ok = success;
+                             errorName = name;
+                             message = text;
+                         });
+    }
+};
+
 struct FinishedSpy {
     int count = 0;
     QString lastOp;
@@ -364,6 +381,124 @@ int main(int argc, char **argv) {
                                                      {QStringLiteral("docs"), QVariantMap{}}}}});
         check(conversation.attached() && sink.frames.size() == framesBefore + 1,
               "重连后只完成 attach，不补发陈旧草稿");
+    }
+
+    // ── /quit：abort {background:true} 独立请求 id + quitFinished ack/error ──
+    {
+        steer::piano::PianoConversation conversation;
+        FrameSink sink;
+        conversation.setTransport(&sink);
+        conversation.setConversationId(QStringLiteral("30"));
+        conversation.attach();
+        const QVariantMap attachView{
+            {QStringLiteral("conversation"), QVariantMap{{QStringLiteral("id"), 30}}},
+            {QStringLiteral("entries"), QVariantList{}},
+            {QStringLiteral("docs"), QVariantMap{}}};
+        deliverOk(
+            conversation, lastFrame(sink),
+            QVariantMap{{QStringLiteral("conversation"), QVariantMap{{QStringLiteral("id"), 30}}},
+                        {QStringLiteral("view"), attachView}});
+        QuitSpy quitSpy;
+        quitSpy.connect(conversation);
+
+        conversation.abort();
+        const QVariantMap stopFrame = lastFrame(sink);
+        check(stopFrame.value(QStringLiteral("op")).toString() == QLatin1String("abort") &&
+                  !stopFrame.contains(QStringLiteral("background")),
+              "abort: Stop 仍为裸 abort（无 background）");
+        conversation.quit();
+        const QVariantMap quitFrame = lastFrame(sink);
+        check(quitFrame.value(QStringLiteral("op")).toString() == QLatin1String("abort") &&
+                  quitFrame.value(QStringLiteral("background")).toBool() &&
+                  quitFrame.value(QStringLiteral("id")).toInt() !=
+                      stopFrame.value(QStringLiteral("id")).toInt(),
+              "quit: 发 abort {background:true} 且请求 id 独立");
+        // 在途重复 quit 幂等（不覆盖在途请求的 ack 归属）。
+        const qsizetype beforeDup = sink.frames.size();
+        conversation.quit();
+        check(sink.frames.size() == beforeDup, "quit: 在途重复调用幂等");
+        // Stop 的 abort 应答先回：不得误触发 quitFinished。
+        deliverOk(conversation, stopFrame, QVariantMap{});
+        check(quitSpy.count == 0, "quit: Stop abort 应答不触发 quitFinished");
+        // quit 的错误应答按自己的请求 id 回报。
+        deliverError(conversation, quitFrame, QStringLiteral("ConversationBusy"),
+                     QStringLiteral("忙"));
+        check(quitSpy.count == 1, "quit: 错误应答 quitFinished 计数");
+        check(!quitSpy.ok, "quit: 错误应答 quitFinished(false)");
+        check(quitSpy.errorName == QLatin1String("ConversationBusy") &&
+                  quitSpy.message == QStringLiteral("忙"),
+              "quit: 错误应答 quitFinished errorName/message");
+        // 失败后再次 quit：成功应答 → quitFinished(true)。
+        conversation.quit();
+        const QVariantMap quitAgain = lastFrame(sink);
+        check(quitAgain.value(QStringLiteral("background")).toBool(), "quit: 失败后可再次发起");
+        deliverOk(conversation, quitAgain,
+                  QVariantMap{{QStringLiteral("withdrawn"), QVariantList{}}});
+        check(quitSpy.count == 2 && quitSpy.ok, "quit: 成功应答经 quitFinished(true) 回报");
+    }
+
+    // ── quit 在 attach 前排队：attach 成功后补发；失败/断线也回报 ──
+    {
+        steer::piano::PianoConversation conversation;
+        FrameSink sink;
+        conversation.setTransport(&sink);
+        conversation.setConversationId(QStringLiteral("31"));
+        QuitSpy quitSpy;
+        quitSpy.connect(conversation);
+        conversation.quit();
+        check(sink.frames.isEmpty(), "quit 未 attach: 进入 pre-attach 队列");
+        conversation.attach();
+        const QVariantMap attachFrame = lastFrame(sink);
+        const QVariantMap attachView{
+            {QStringLiteral("conversation"), QVariantMap{{QStringLiteral("id"), 31}}},
+            {QStringLiteral("entries"), QVariantList{}},
+            {QStringLiteral("docs"), QVariantMap{}}};
+        deliverOk(
+            conversation, attachFrame,
+            QVariantMap{{QStringLiteral("conversation"), QVariantMap{{QStringLiteral("id"), 31}}},
+                        {QStringLiteral("view"), attachView}});
+        const QVariantMap queuedQuit = lastFrame(sink);
+        check(queuedQuit.value(QStringLiteral("op")).toString() == QLatin1String("abort") &&
+                  queuedQuit.value(QStringLiteral("background")).toBool(),
+              "quit 排队: attach 成功后补发 abort {background:true}");
+        deliverOk(conversation, queuedQuit, QVariantMap{});
+        check(quitSpy.count == 1 && quitSpy.ok, "quit 排队: 补发成功 ack");
+    }
+    {
+        steer::piano::PianoConversation conversation;
+        FrameSink sink;
+        conversation.setTransport(&sink);
+        conversation.setConversationId(QStringLiteral("32"));
+        QuitSpy quitSpy;
+        quitSpy.connect(conversation);
+        conversation.quit();
+        conversation.attach();
+        deliverError(conversation, lastFrame(sink), QStringLiteral("Forbidden"),
+                     QStringLiteral("不能附着"));
+        check(
+            quitSpy.count == 1 && !quitSpy.ok && quitSpy.errorName == QLatin1String("NotAttached"),
+            "quit 排队: attach 失败回报 NotAttached");
+    }
+    {
+        steer::piano::PianoConversation conversation;
+        FrameSink sink;
+        conversation.setTransport(&sink);
+        conversation.setConversationId(QStringLiteral("33"));
+        conversation.attach();
+        const QVariantMap attachView{
+            {QStringLiteral("conversation"), QVariantMap{{QStringLiteral("id"), 33}}},
+            {QStringLiteral("entries"), QVariantList{}},
+            {QStringLiteral("docs"), QVariantMap{}}};
+        deliverOk(
+            conversation, lastFrame(sink),
+            QVariantMap{{QStringLiteral("conversation"), QVariantMap{{QStringLiteral("id"), 33}}},
+                        {QStringLiteral("view"), attachView}});
+        QuitSpy quitSpy;
+        quitSpy.connect(conversation);
+        conversation.quit();
+        conversation.markDetached();
+        check(quitSpy.count == 1 && !quitSpy.ok && quitSpy.errorName == QLatin1String("Detached"),
+              "quit 在途: markDetached 回报 Detached");
     }
 
     // ── attach（按 key + cwd）：形状、NotFound 错误面、成功后 key 回存 ──
@@ -694,6 +829,22 @@ int main(int argc, char **argv) {
                       .value(QStringLiteral("thinkingLevel"))
                       .toString() == QLatin1String("high"),
               "setThinkingLevel: configure(change.thinkingLevel)");
+        conversation.setModelAndThinking(QStringLiteral("faux"), QStringLiteral("faux-3"),
+                                         QStringLiteral("max"));
+        f = lastFrame(sink);
+        check(f.value(QStringLiteral("op")).toString() == QLatin1String("configure") &&
+                  f.value(QStringLiteral("change"))
+                          .toMap()
+                          .value(QStringLiteral("model"))
+                          .toMap()
+                          .value(QStringLiteral("modelId"))
+                          .toString() == QLatin1String("faux-3") &&
+                  f.value(QStringLiteral("change"))
+                          .toMap()
+                          .value(QStringLiteral("thinkingLevel"))
+                          .toString() == QLatin1String("max") &&
+                  f.value(QStringLiteral("change")).toMap().size() == 2,
+              "setModelAndThinking: 单次 configure 同写 model + thinkingLevel");
         conversation.setTitle(QStringLiteral("新标题"));
         check(lastFrame(sink).value(QStringLiteral("title")).toString() == QStringLiteral("新标题"),
               "setTitle: title 携带");

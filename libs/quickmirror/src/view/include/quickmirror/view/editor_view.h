@@ -68,6 +68,7 @@
 #include <QHash>
 #include <QJSValue>
 #include <QPair>
+#include <QPointF>
 #include <QQuickItem>
 #include <QRectF>
 #include <QSet>
@@ -85,6 +86,8 @@
 #include <utility>
 #include <vector>
 
+class QFocusEvent;
+class QSGClipNode;
 class QSGGeometryNode;
 class QSGTextNode;
 class QInputMethodEvent;
@@ -103,6 +106,8 @@ class EditorView : public QQuickItem
     QML_ELEMENT
 
     Q_PROPERTY(QString text READ text WRITE setText NOTIFY textChanged FINAL)
+    // live 文本：含 IME preedit 的当前文档（text() 保留剔除 preedit 的读屏/兼容口径）。
+    Q_PROPERTY(QString liveText READ liveText NOTIFY liveTextChanged FINAL)
     Q_PROPERTY(int cursorPosition READ cursorPosition WRITE setCursorPosition NOTIFY
                    cursorPositionChanged FINAL)
     Q_PROPERTY(int selectionStart READ selectionStart NOTIFY selectionChanged FINAL)
@@ -120,6 +125,9 @@ class EditorView : public QQuickItem
     Q_PROPERTY(qreal contentHeight READ contentHeight NOTIFY contentHeightChanged FINAL)
     Q_PROPERTY(qreal contentY READ contentY WRITE setContentY NOTIFY contentYChanged FINAL)
     Q_PROPERTY(bool readOnly READ readOnly WRITE setReadOnly NOTIFY readOnlyChanged FINAL)
+    // 光标闪烁（有焦点时按 QGuiApplication::styleHints()->cursorFlashTime 闪烁；关闭则恒亮）。
+    Q_PROPERTY(bool cursorBlinkEnabled READ cursorBlinkEnabled WRITE setCursorBlinkEnabled NOTIFY
+                   cursorBlinkEnabledChanged FINAL)
     Q_PROPERTY(bool gutterVisible READ gutterVisible WRITE setGutterVisible NOTIFY
                    gutterVisibleChanged FINAL)
     Q_PROPERTY(int searchMatchCount READ searchMatchCount NOTIFY searchMatchesChanged FINAL)
@@ -153,6 +161,7 @@ public:
     // ---- QML 表面（对齐 spike 属性集；IME 相关钩子属 V3）----
 
     [[nodiscard]] QString text() const;
+    [[nodiscard]] QString liveText() const;
     void setText(const QString& text);
 
     // ---- 轻量文档查询（O(log N) / 行级，不物化整篇文本）----
@@ -202,6 +211,12 @@ public:
     // 内容宽度扣除 gutter。默认显示；关闭时行号不画，正文从 padding 开始。
     [[nodiscard]] bool gutterVisible() const { return m_gutterVisible; }
     void setGutterVisible(bool visible);
+
+    // 光标闪烁开关（Theme.reduceMotion 等由宿主决定）；缺省开。诊断面
+    // cursorVisible() 给出当前相位（无焦点时恒 true）。
+    [[nodiscard]] bool cursorBlinkEnabled() const { return m_cursorBlinkEnabled; }
+    void setCursorBlinkEnabled(bool enabled);
+    [[nodiscard]] bool cursorVisible() const { return m_cursorOn; }
 
     // 文档行（0-based）的正文行矩形：x 含 gutter 偏移，y 已扣 contentY，
     // 宽度为可用内容宽度，高度覆盖该行全部视觉行。
@@ -287,6 +302,8 @@ public:
     // 编辑器级编辑族（QML/宿主直调；与内置键道同语义）。
     Q_INVOKABLE void clear();
     Q_INVOKABLE void insertAt(int pos, const QString& text);
+    // 事务级区间替换（补全/选区编辑用）：保留 undo/折叠，一次事务、光标落替换文本末尾。
+    Q_INVOKABLE void replaceRange(int from, int to, const QString& text);
     Q_INVOKABLE void undo();
     Q_INVOKABLE void redo();
     Q_INVOKABLE void copy();
@@ -418,12 +435,15 @@ public:
 
 signals:
     void textChanged();
+    // 含 preedit 的 live 文档变化；preedit 暂态也发出（textChanged 仍只在提交后发）。
+    void liveTextChanged();
     void cursorPositionChanged();
     void selectionChanged();
     void composingChanged();
     void lineCountChanged();
     void displayLineCountChanged();
     void cursorRectangleChanged();
+    void cursorBlinkEnabledChanged();
     void fontFamilyChanged();
     void fontSizeChanged();
     void lineHeightChanged();
@@ -458,9 +478,13 @@ protected:
     // 键盘 / 鼠标 / IME（照 spike 的已验证通路）。
     void keyPressEvent(QKeyEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
+    void mouseDoubleClickEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
+    void mouseUngrabEvent() override;
     void wheelEvent(QWheelEvent* event) override;
+    void focusInEvent(QFocusEvent* event) override;
+    void focusOutEvent(QFocusEvent* event) override;
     void inputMethodEvent(QInputMethodEvent* event) override;
     [[nodiscard]] QVariant inputMethodQuery(Qt::InputMethodQuery query) const override;
 
@@ -481,6 +505,11 @@ private:
         int column = 0;
         int visualLine = 0;
     };
+
+    void selectWordAt(int pos);
+    void selectLineAt(int pos);
+    void stopDragAutoScroll();
+    void updateInputMethodState();
 
     [[nodiscard]] qreal contentWidth() const;
     [[nodiscard]] qreal rowPitch() const;
@@ -869,6 +898,14 @@ private:
     int m_preeditLength = 0;
 
     bool m_mouseSelecting = false;
+    // 拖选出视口自动滚动（CM6 编辑器惯例：拖到视口外持续滚动扩选）。
+    QTimer m_autoScrollTimer;
+    QPointF m_dragPoint;
+    int m_autoScrollDirection = 0;
+    // 多击（双击选词/三击选行）判定。
+    int m_clickCount = 0;
+    quint64 m_lastClickTimestamp = 0;
+    QPointF m_lastClickPoint;
 
     // DisplayMap 的测量会写回缓存，故在 const 查询里以 mutable 持有。
     mutable DisplayMap m_displayMap;
@@ -896,6 +933,14 @@ private:
     QRectF m_paintedCursorRect;
     bool m_paintedCursorValid = false;
 
+    // 光标闪烁：有 activeFocus 且开启时按 cursorFlashTime/2 翻相；失焦/关闭恒亮。
+    // 键入与光标移动重置相位为亮（与 QQuickTextInput 的 QWidgetLineControl 同口径）。
+    QTimer m_cursorBlinkTimer;
+    bool m_cursorBlinkEnabled = true;
+    bool m_cursorOn = true;
+    void restartCursorBlink();
+    void setCursorOn(bool on);
+
     // 调试/结构测试计数（仅在缓存未命中/真实重建路径递增）。
     mutable quint64 m_debugTextNodeRebuilds = 0;
     mutable quint64 m_debugDecorationRebuilds = 0;
@@ -911,6 +956,8 @@ private:
     QSGGeometryNode* m_backgroundNode = nullptr;
     // 装饰几何节点（QSGVertexColorMaterial，画在背景之后、文字之前）。
     QSGGeometryNode* m_decorationNode = nullptr;
+    // 自绘内容裁剪节点（decoration/text/gutter/cursor 挂在它下面，裁到 item 边界）。
+    QSGClipNode* m_clipNode = nullptr;
 
     // 装饰：按 source 存储 + 合并缓存（每次 set/clear 重建缓存）。
     QHash<QString, DecorationSet> m_decorations;

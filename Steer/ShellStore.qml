@@ -280,6 +280,17 @@ QtObject {
             closeTab(found.nid, found.index)
     }
 
+    // /quit 用的确定关闭入口：Piano 是 immediate（无需确认），且页签必须立即消失，
+    // 不能被 drain busy 吞掉（closeTab 在已有终止编排进行时会被忽略）。直接摘页签
+    // 并持久化；若某个 drain 的回调稍后触达同 id，locateSheetTab 落空即 no-op。
+    function forceCloseSheetById(id) {
+        const found = ShellDeriveLogic.locateSheetTab(layout, String(id))
+        if (!found.found)
+            return false
+        removeSheetById(String(id))
+        return true
+    }
+
     // 宿主侧的标题写入点：句柄（运行时权威，读侧即刻看到）+ 描述符 titleCache
     // （恢复初值）。persistContainer 只把 handle 现值写进落盘投影、不回写内存里的
     // 描述符表，所以内存这一份要在这里自己跟上，两处不再各说各话。
@@ -790,6 +801,14 @@ QtObject {
     function instantiate(kind, nodeNid, extraParams) {
         return ShellDeriveLogic.instantiateSheet(String(kind), String(nodeNid || ""),
             extraParams || {}, sheetHandles, sheetContainer, function() { return newNid() })
+    }
+
+    // 显式 sheetId 的 focus-or-create（历史/分叉图重开）：保持不变量
+    // sheetId == piano.meta.key，避免同会话重复开页签或新铸键复用旧历史键。
+    function instantiateWithId(kind, nodeNid, sheetId, extraParams) {
+        return ShellDeriveLogic.instantiateSheetWithId(String(kind), String(nodeNid || ""),
+            String(sheetId || ""), extraParams || {}, sheetHandles, sheetContainer,
+            function() { return newNid() })
     }
 
     // 外壳通道（Q37）的落点：在活动容器的活动组新开一个浏览器页并装载 url。

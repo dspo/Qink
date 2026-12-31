@@ -17,10 +17,14 @@
 #include <QGuiApplication>
 #include <QKeyEvent>
 #include <QMetaObject>
+#include <QMouseEvent>
 #include <QQmlComponent>
 #include <QQmlEngine>
+#include <QQuickWindow>
 #include <QSizeF>
 #include <QString>
+#include <QStyleHints>
+#include <QThread>
 #include <QVariantList>
 #include <QVariantMap>
 #include <algorithm>
@@ -248,6 +252,151 @@ int main(int argc, char **argv) {
     check(view.text().isEmpty() && view.composing(), "组合态 Return 不落文本");
     view.commitPreedit(QStringLiteral("你"));
     check(!view.composing() && view.text() == QStringLiteral("你"), "commitPreedit 提交落文");
+
+    // ---- liveText：含 preedit 的宿主即时文本面（text 保留剔 preedit 的兼容口径）----
+    {
+        view.setText(QString());
+        int liveSignals = 0;
+        const QMetaObject::Connection liveConn = QObject::connect(
+            &view, &EditorView::liveTextChanged, &view, [&liveSignals]() { ++liveSignals; });
+        view.composePreedit(QStringLiteral("hello"));
+        check(
+            view.liveText() == QStringLiteral("hello") && view.text().isEmpty() && liveSignals == 1,
+            "liveText：preedit 即时可见且发 liveTextChanged，text 仍剔 preedit");
+        view.composePreedit(QStringLiteral("hell"));
+        check(view.liveText() == QStringLiteral("hell") && liveSignals == 2,
+              "liveText：preedit 连续更新每次发信号");
+        view.commitPreedit(QStringLiteral("hello"));
+        check(view.liveText() == QStringLiteral("hello") &&
+                  view.text() == QStringLiteral("hello") && liveSignals >= 3,
+              "liveText：提交后 live/text 同值");
+        QObject::disconnect(liveConn);
+    }
+
+    // ---- replaceRange：事务级区间替换（补全/选区编辑；单步 undo）----
+    view.setText(QStringLiteral("abcdef"));
+    view.replaceRange(1, 4, QStringLiteral("XY"));
+    check(view.text() == QStringLiteral("aXYef") && view.cursorPosition() == 3,
+          "replaceRange 替换区间且光标落替换尾");
+    view.undo();
+    check(view.text() == QStringLiteral("abcdef"), "replaceRange 单步 undo 回退");
+
+    // ---- 滚动取整与缩高保光标 ----
+    {
+        view.setSize(QSizeF(200.0, 60.0));
+        QString manyLines;
+        for (int i = 0; i < 40; ++i) {
+            manyLines += QStringLiteral("line ") + QString::number(i) + QLatin1Char('\n');
+        }
+        view.setText(manyLines);
+        view.setContentY(10.4);
+        check(std::abs(view.contentY() - 10.0) < 0.01, "setContentY 量化到整数逻辑像素");
+        view.setCursorPosition(view.documentLength());
+        check(view.cursorRectangle().bottom() <= view.height() + 0.5, "长文本末尾光标滚动到视口内");
+        view.setSize(QSizeF(200.0, 32.0));
+        QCoreApplication::processEvents();
+        check(view.cursorRectangle().top() >= 0.0 &&
+                  view.cursorRectangle().bottom() <= view.height() + 0.5,
+              "视口缩高后光标仍在视口内");
+    }
+
+    // ---- 鼠标双击选词 / 三击选行 ----
+    {
+        view.setSize(QSizeF(300.0, 100.0));
+        view.setText(QStringLiteral("hello world"));
+        const QPointF p = view.pointFromPosition(1) + QPointF(0.5, 2.0);
+        QMouseEvent press(QEvent::MouseButtonPress, p, p, Qt::LeftButton, Qt::LeftButton,
+                          Qt::NoModifier);
+        QCoreApplication::sendEvent(&view, &press);
+        QMouseEvent release(QEvent::MouseButtonRelease, p, p, Qt::LeftButton, Qt::NoButton,
+                            Qt::NoModifier);
+        QCoreApplication::sendEvent(&view, &release);
+        QMouseEvent dbl(QEvent::MouseButtonDblClick, p, p, Qt::LeftButton, Qt::LeftButton,
+                        Qt::NoModifier);
+        QCoreApplication::sendEvent(&view, &dbl);
+        check(view.selectionStart() == 0 && view.selectionEnd() == 5, "双击选词（hello）");
+        QCoreApplication::sendEvent(&view, &dbl);
+        check(view.selectionStart() == 0 && view.selectionEnd() == 11, "三击选整行（hello world）");
+    }
+
+    // ---- 选区底纹几何（折行续行）：Qt QSGTextNode 在 lineStart>0 上不画选区，
+    // 底纹由 decoration 节点绘制，须按视觉行裁剪并落在对应视觉行 ----
+    {
+        view.setSize(QSizeF(200.0, 160.0));
+        QString longLine;
+        for (int i = 0; i < 120; ++i) longLine += QLatin1Char('a');
+        view.setText(longLine);
+        check(view.lineCount() == 1 && view.displayLineCount() >= 2,
+              "选区几何：单逻辑行折成多视觉行");
+        const int secondRowStart = view.positionFromPoint(QPointF(8.0, view.lineHeightPx() * 1.5));
+        check(secondRowStart > 0, "选区几何：第 2 视觉行起点可定位");
+        view.setCursorPosition(secondRowStart);
+        for (int i = 0; i < 9; ++i) sendKey(view, Qt::Key_Right, Qt::ShiftModifier, QString());
+        bool hasSelectionOnSecondRow = false;
+        for (const QVariant &value : view.debugDecorationRects()) {
+            const QVariantMap rect = value.toMap();
+            if (rect.value(QStringLiteral("kind")).toString() != QLatin1String("selection"))
+                continue;
+            if (std::abs(rect.value(QStringLiteral("y")).toDouble() - view.lineHeightPx()) < 0.5 &&
+                rect.value(QStringLiteral("width")).toDouble() > 1.0) {
+                hasSelectionOnSecondRow = true;
+            }
+        }
+        check(hasSelectionOnSecondRow, "选区几何：续行选区底纹落在第 2 视觉行");
+        // 跨视觉行：两段矩形分别落在两行
+        view.setCursorPosition(secondRowStart - 3);
+        for (int i = 0; i < 6; ++i) sendKey(view, Qt::Key_Right, Qt::ShiftModifier, QString());
+        int selectionRects = 0;
+        for (const QVariant &value : view.debugDecorationRects()) {
+            if (value.toMap().value(QStringLiteral("kind")).toString() ==
+                QLatin1String("selection"))
+                ++selectionRects;
+        }
+        check(selectionRects >= 2, "选区几何：跨视觉行选区拆成两段矩形");
+        view.setText(QString());
+        view.setSize(QSizeF(400.0, 200.0));
+    }
+
+    // ---- 光标闪烁：有焦点按 cursorFlashTime/2 翻相；失焦/关闭恒亮 ----
+    {
+        // 闪烁依赖 activeFocus（真实窗口的焦点链）；offscreen 窗口承载
+        QQuickWindow blinkWindow;
+        blinkWindow.setFlags(Qt::Window | Qt::FramelessWindowHint);
+        EditorView blinkView(blinkWindow.contentItem());
+        configurePlainView(blinkView);
+        blinkView.setText(QStringLiteral("abc"));
+        blinkWindow.show();
+        blinkView.forceActiveFocus();
+        QCoreApplication::processEvents();
+        check(blinkView.hasActiveFocus(), "闪烁：offscreen 窗口内取得 activeFocus");
+        check(blinkView.cursorVisible(), "闪烁：初始相位亮");
+        const int flashTime = QGuiApplication::styleHints()->cursorFlashTime();
+        check(flashTime > 0, "闪烁：系统 cursorFlashTime 可用");
+        // 等待超过一个半周期：相位应翻到灭（真实定时器路径）
+        const int half = std::max(1, flashTime / 2);
+        bool sawOff = false;
+        for (int waited = 0; waited < half * 2 + 400 && !sawOff; waited += 20) {
+            QCoreApplication::processEvents();
+            QThread::msleep(20);
+            sawOff = !blinkView.cursorVisible();
+        }
+        check(sawOff, "闪烁：有焦点经半周期后翻相为灭");
+        bool sawOnAgain = false;
+        for (int waited = 0; waited < half * 2 + 400 && !sawOnAgain; waited += 20) {
+            QCoreApplication::processEvents();
+            QThread::msleep(20);
+            sawOnAgain = blinkView.cursorVisible();
+        }
+        check(sawOnAgain, "闪烁：再经半周期翻回亮");
+        // 键入重置相位为亮
+        blinkView.setCursorBlinkEnabled(false);
+        check(blinkView.cursorVisible(), "闪烁：关闭闪烁时光标立即恒亮");
+        blinkView.setCursorBlinkEnabled(true);
+        QFocusEvent focusOut(QEvent::FocusOut, Qt::TabFocusReason);
+        QCoreApplication::sendEvent(&blinkView, &focusOut);
+        check(blinkView.cursorVisible(), "闪烁：失焦时恒亮（不进入闪烁）");
+        blinkWindow.hide();
+    }
 
     // ---- autoClose 开关 ----
     view.setText(QString());

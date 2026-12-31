@@ -59,6 +59,14 @@ export class ConversationTools {
   readonly jobs = new Map<number, BackgroundJob>();
   private shellValue: Shell | undefined;
   private readonly jobListeners = new Set<(event: ShellJobEvent) => void>();
+  private closed = false;
+  private closePromise: Promise<void> | undefined;
+  /** 首次 bash 已确保 durable shell session task（`PianoShellDoc`）。 */
+  sessionTaskEnsured = false;
+
+  get isClosed(): boolean {
+    return this.closed;
+  }
 
   constructor(
     private readonly natives: Natives,
@@ -74,7 +82,7 @@ export class ConversationTools {
    * 到 env.exec 路径或如实报错。
    */
   shellFor(env: ExecutionEnv): Shell | undefined {
-    if (!isLocalEnv(env)) return undefined;
+    if (this.closed || !isLocalEnv(env)) return undefined;
     if (this.shellValue === undefined) {
       this.shellValue = new this.natives.Shell();
       this.shellValue.onJobEvent((_error, event) => {
@@ -95,8 +103,33 @@ export class ConversationTools {
     };
   }
 
-  /** bash 调用结束时登记本次仍存活的作业（已终态的不登记）。 */
-  recordJobs(infos: readonly ShellJobInfo[]): BackgroundJob[] {
+  /** 终止单个后台作业（TERM→1s→KILL 整棵作业树）；shell 已关闭/不存在时 no-op。 */
+  cancelJob(token: number): boolean {
+    const shell = this.shellValue;
+    if (shell === undefined) return false;
+    try {
+      return shell.cancelJob(token);
+    } catch {
+      return false;
+    }
+  }
+
+  /** bash 调用结束时登记本次仍存活的作业（已终态的不登记）；关闭后晚到的作业立即取消不登记。 */
+  recordJobs(infos: readonly ShellJobInfo[], shell?: Shell): BackgroundJob[] {
+    if (this.closed) {
+      const target = shell ?? this.shellValue;
+      if (target !== undefined) {
+        for (const info of infos) {
+          try {
+            target.cancelJob(info.token);
+            target.releaseJob(info.token);
+          } catch {
+            // 已关闭/已释放：忽略
+          }
+        }
+      }
+      return [];
+    }
     const recorded: BackgroundJob[] = [];
     for (const info of infos) {
       const existing = this.jobs.get(info.token);
@@ -118,13 +151,52 @@ export class ConversationTools {
     return recorded;
   }
 
-  /** 终止会话 shell（连带它持有的后台作业）并释放快照。 */
-  async close(): Promise<void> {
-    this.jobListeners.clear();
-    this.editStore.clear();
+  /**
+   * 终止会话 shell 及其全部后台作业并释放快照。幂等、可重入：并发调用共享同一个 promise。
+   * cancelJob 是 TERM→1s→KILL（同步返回），这里做有界等待让 abort ack 后的 pid 断言稳定；
+   * 超时仍继续收尾，不挂死会话中止。
+   */
+  close(): Promise<void> {
+    if (this.closePromise !== undefined) return this.closePromise;
+    this.closed = true;
+    this.sessionTaskEnsured = false;
     const shell = this.shellValue;
     this.shellValue = undefined;
-    if (shell !== undefined) await shell.abort().catch(() => undefined);
+    const tokens = [...this.jobs.keys()];
+    const promise = (async () => {
+      if (shell !== undefined) {
+        for (const token of tokens) {
+          try {
+            shell.cancelJob(token);
+          } catch {
+            // 已终态/未知 token：忽略
+          }
+        }
+        await shell.abort().catch(() => undefined);
+        if (tokens.length > 0) {
+          const deadline = Date.now() + 1600;
+          while (Date.now() < deadline) {
+            const live = await shell.liveBackgroundJobCount().catch(() => 0);
+            if (live === 0) break;
+            await new Promise<void>((resolve) => {
+              setTimeout(resolve, 50);
+            });
+          }
+          for (const token of tokens) {
+            try {
+              shell.releaseJob(token);
+            } catch {
+              // 释放失败无碍收尾
+            }
+          }
+        }
+      }
+      this.jobs.clear();
+      this.jobListeners.clear();
+      this.editStore.clear();
+    })();
+    this.closePromise = promise;
+    return promise;
   }
 }
 
@@ -142,14 +214,27 @@ export class PianoToolState {
     private readonly options: PianoToolStateOptions = {},
   ) {}
 
-  /** 会话的工具状态，没有就建。 */
+  /** 会话的工具状态，没有就建（关闭后的旧状态视作不存在，重建新壳）。 */
   for(conversationId: number, cwd: string): ConversationTools {
     let state = this.conversations.get(conversationId);
-    if (state === undefined) {
+    if (state === undefined || state.isClosed) {
       state = new ConversationTools(this.natives, conversationId, cwd);
       this.conversations.set(conversationId, state);
     }
     return state;
+  }
+
+  /** 只查不建（abort handler / 诊断用）。 */
+  lookup(conversationId: number): ConversationTools | undefined {
+    const state = this.conversations.get(conversationId);
+    return state !== undefined && !state.isClosed ? state : undefined;
+  }
+
+  /** 释放单个会话的工具状态（`/quit` 的 ShellSessionTask abort handler 用）；幂等。 */
+  async closeConversation(conversationId: number): Promise<void> {
+    const state = this.conversations.get(conversationId);
+    this.conversations.delete(conversationId);
+    if (state !== undefined) await state.close();
   }
 
   /** replace 模式的 EditPolicy（omp `edit.mode: replace` + 本仓校准的阈值）。 */

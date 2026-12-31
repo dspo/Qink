@@ -7,7 +7,10 @@
 #include <QHash>
 #include <QList>
 #include <QObject>
+#include <QPointer>
+#include <QSet>
 #include <QString>
+#include <QStringList>
 #include <QUrl>
 #include <QVariantList>
 #include <QVariantMap>
@@ -17,10 +20,12 @@
 
 #include "PianoCatalogModels.h"
 #include "PianoConversation.h"
+#include "plugins/shell/SidecarChannel.h"
 #include "plugins/shell/SidecarDeclarations.h"
 
+class QTimer;
+
 namespace steer::plugin {
-class SidecarChannel;
 class SidecarProcess;
 }  // namespace steer::plugin
 
@@ -114,8 +119,15 @@ public:
     // 宿主侧槽位身份（频道装配 / 活会话复用按它索引），与协议 attach 的 key 无关。
     Q_INVOKABLE steer::piano::PianoConversation *attachObserved(const QString &slotKey,
                                                                 const QString &conversationId);
+    // /quit：发 abort {background:true} 并收尾槽位（关频道、摘 slot、删旧会话对象；
+    // 历史保留在 durable，重开走 attach 新槽）。立即返回：页签可先关，清理解耦。
+    // 重复调用/未知 key 幂等 no-op。
+    Q_INVOKABLE void quitConversation(const QString &key);
     // 活会话查找（无则 nullptr）。
     Q_INVOKABLE steer::piano::PianoConversation *conversationForKey(const QString &key) const;
+    // 已被会话占用的宿主键（conversations.list 摘要 + 活槽/终止槽）：宿主铸新
+    // sheet id 时避开，保证不把 /new 键复用成旧会话的 piano.meta.key。
+    Q_INVOKABLE QStringList conversationKeys() const;
     // 进程级目录刷新（conversations.list / models.list 应答重建模型）。
     Q_INVOKABLE void refreshConversations();
     Q_INVOKABLE void refreshModels();
@@ -182,10 +194,22 @@ signals:
 private:
     // 一个活会话的频道装配（键 = 宿主会话键）：会话与频道随进程生命周期存活。
     struct ConversationSlot {
+        quint64 slotId = 0;
+        QString key;
         PianoConversation *conversation = nullptr;
-        plugin::SidecarChannel *channel = nullptr;
+        // QPointer：QPointer 防止 close() 后 SidecarChannel deleteLater 造成裸指针悬空。
+        QPointer<plugin::SidecarChannel> channel;
         QVariantMap window;     // attach 窗口（重附着重放同一窗口）
         bool openSent = false;  // channel.open 在途/已开（退出即复位，防重复 open）
+        // /quit 终止状态机：terminating 槽从 m_slots 移入 m_terminatingSlots，
+        // 旧键可立即被重开的新槽占用；finalized 保证幂等收尾只走一次。
+        bool terminating = false;
+        bool finalized = false;
+        bool channelCloseRequested = false;
+        // 同 conversationId 旧槽尚未 finalize 时，新 attach 建的槽挂起等待该
+        // 槽 id（finalize 后唤醒 openSlotChannel），返回新 conversation 对象。
+        quint64 waitingForSlotId = 0;
+        QTimer *quitTimer = nullptr;
     };
     // /process 在途应答：id → op + ok 应答续体（可为空）。
     struct PendingOp {
@@ -215,11 +239,22 @@ private:
     // 只读观察不带——会话只持 conversationId
     [[nodiscard]] PianoConversation *attachSlot(const QString &key, const QString &workspaceRoot,
                                                 const QString &conversationId, bool bindHostKey);
+    [[nodiscard]] ConversationSlot *slotById(quint64 slotId);
+    [[nodiscard]] quint64 terminatingSlotFor(const QString &key,
+                                             const QString &conversationId) const;
+    void finalizeSlot(quint64 slotId);
+    void completeFinalizeSlot(quint64 slotId);
+    void wakeWaiters(quint64 slotId);
+    void onQuitTimeout(quint64 slotId);
 
     PianoConversationListModel *const m_conversationListModel;
     PianoModelModel *const m_modelModel;
     plugin::SidecarProcess *m_process = nullptr;
     QHash<QString, ConversationSlot> m_slots;
+    QHash<quint64, ConversationSlot> m_terminatingSlots;
+    QHash<QString, quint64> m_terminatingByConversation;
+    QSet<QString> m_knownConversationKeys;
+    quint64 m_nextSlotId = 1;
     QHash<int, PendingOp> m_pending;
     int m_nextRequestId = 1;
 

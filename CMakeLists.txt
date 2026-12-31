@@ -3829,6 +3829,7 @@ qt_add_qml_module(editor_shots
     QML_FILES
         script/editor/EditorShots.qml
         Steer/Theme.qml
+        Steer/piano/PianoTokens.qml
         Steer/piano/editor/EditorInput.qml
     IMPORTS
         TARGET quickmirror_editor
@@ -3913,6 +3914,11 @@ qt_add_qml_module(integrate_shots
         src/backend/piano/ImageViewerGeometry.h
         src/backend/piano/ImageViewerState.h
         src/backend/piano/ImageViewerState.cpp
+        # Composer 的历史/graph 弹层内容与 @ 文件补全真源（Composer 子件依赖）
+        Steer/piano/ForkGraphLayout.h
+        Steer/piano/ForkGraphLayout.cpp
+        src/backend/piano/WorkspaceFileIndex.h
+        src/backend/piano/WorkspaceFileIndex.cpp
     QML_FILES
         script/integrate/IntegrateShots.qml
         Steer/Theme.qml
@@ -3931,6 +3937,8 @@ qt_add_qml_module(integrate_shots
         Steer/PixelSpinner.qml
         Steer/piano/UsageBubble.qml
         Steer/piano/LoginCard.qml
+        Steer/piano/HistoryPopup.qml
+        Steer/piano/ForkGraphView.qml
         Steer/piano/suggest/SuggestTriggers.qml
         Steer/piano/suggest/SuggestWidget.qml
         Steer/piano/editor/EditorInput.qml
