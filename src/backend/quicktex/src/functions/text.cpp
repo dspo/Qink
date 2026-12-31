@@ -89,9 +89,9 @@ std::expected<mml::MathmlChild, ParseError> textMathmlBuilder(const Node &node,
 
 void registerText(Registry &registry) {
     FunctionSpec spec;
-    spec.type = NodeKind::Text;
+    spec.type = NodeKind::Textual;
     spec.numArgs = 1;
-    spec.argTypes = std::vector<ArgType>{ArgType::Text};
+    spec.argTypes = std::vector<ArgType>{ArgType::Textual};
     spec.allowedInArgument = true;
     spec.allowedInText = true;
     spec.handler = textHandler;

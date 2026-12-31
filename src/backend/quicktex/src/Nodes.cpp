@@ -34,7 +34,7 @@ std::string_view nodeKindName(const NodeKind kind) {
             return "supsub";
         case NodeKind::Tag:
             return "tag";
-        case NodeKind::Text:
+        case NodeKind::Textual:
             return "text";
         case NodeKind::Url:
             return "url";

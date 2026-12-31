@@ -36,8 +36,11 @@ bool isImplicitCommand(TextView name) {
            std::end(kImplicitCommands);
 }
 
-MacroExpander::MacroExpander(Text input, Settings settings, Mode mode)
-    : settings(std::move(settings)), lexer(std::move(input)), macros(builtinMacros()), mode(mode) {}
+MacroExpander::MacroExpander(Text input, Settings initialSettings, Mode initialMode)
+    : settings(std::move(initialSettings)),
+      lexer(std::move(input)),
+      macros(builtinMacros()),
+      mode(initialMode) {}
 
 void MacroExpander::feed(Text input) { lexer = Lexer(std::move(input)); }
 
@@ -333,7 +336,7 @@ std::expected<std::optional<Text>, ParseError> MacroExpander::expandMacroAsText(
 
 bool MacroExpander::isDefined(TextView name) const {
     return macros.has(name) || builtinRegistry().function(name) != nullptr ||
-           findSymbol(Mode::Math, name) != nullptr || findSymbol(Mode::Text, name) != nullptr ||
+           findSymbol(Mode::Math, name) != nullptr || findSymbol(Mode::Textual, name) != nullptr ||
            isImplicitCommand(name);
 }
 

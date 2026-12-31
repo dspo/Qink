@@ -45,7 +45,7 @@ std::optional<StyleStr> styleFromOrdinalText(const TextView text) {
     const int index = static_cast<int>(value);
     const TextView styl = kStylArray[static_cast<std::size_t>(index)];
     if (styl == u"display") return StyleStr::Display;
-    if (styl == u"text") return StyleStr::Text;
+    if (styl == u"text") return StyleStr::Textual;
     if (styl == u"script") return StyleStr::Script;
     return StyleStr::ScriptScript;
 }
@@ -119,7 +119,7 @@ std::expected<NodePtr, ParseError> genfracFracHandler(FunctionContext &context, 
     if (continued || funcName.starts_with(u"\\d")) {
         style = StyleStr::Display;
     } else if (funcName.starts_with(u"\\t")) {
-        style = StyleStr::Text;
+        style = StyleStr::Textual;
     }
 
     auto group = std::make_unique<GenfracNode>();
@@ -352,8 +352,8 @@ void registerGenfrac(Registry &registry) {
     genfracSpec.type = NodeKind::Genfrac;
     genfracSpec.numArgs = 6;
     genfracSpec.allowedInArgument = true;
-    genfracSpec.argTypes = std::vector<ArgType>{ArgType::Math, ArgType::Math, ArgType::Size,
-                                                ArgType::Text, ArgType::Math, ArgType::Math};
+    genfracSpec.argTypes = std::vector<ArgType>{ArgType::Math,    ArgType::Math, ArgType::Size,
+                                                ArgType::Textual, ArgType::Math, ArgType::Math};
     genfracSpec.handler = genfracGenfracHandler;
     registry.defineFunction(std::move(genfracSpec), FunctionBuilders{genfracMathmlBuilder},
                             {Text(u"\\genfrac")});

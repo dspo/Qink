@@ -294,7 +294,7 @@ void testVerb() {
     const NodePtr verbNode = single(parseTree(Text(u"\\verb|x|"), Settings{}), "\\verb|x|");
     const auto *verb = nodeAs<VerbNode>(verbNode.get());
     quicktex::test::check(verb != nullptr, "\\verb|x|: verb node");
-    quicktex::test::check(verb != nullptr && verb->mode == quicktex::Mode::Text,
+    quicktex::test::check(verb != nullptr && verb->mode == quicktex::Mode::Textual,
                           "\\verb|x|: text mode");
     quicktex::test::check(verb != nullptr && verb->body == u"x", "\\verb|x|: body x");
     quicktex::test::check(verb != nullptr && !verb->star, "\\verb|x|: no star");
@@ -351,14 +351,15 @@ void testLigatures() {
     // 文本模式连字（parser 直切 text 模式驱动 formLigatures）。
     auto parseTextMode = [](const Text &tex) {
         Parser parser(tex, Settings{});
-        parser.switchMode(quicktex::Mode::Text);
+        parser.switchMode(quicktex::Mode::Textual);
         return parser.parse();
     };
 
     const NodePtr dashNode = single(parseTextMode(Text(u"--")), "--");
     const auto *dash = nodeAs<TextOrdNode>(dashNode.get());
     quicktex::test::check(dash != nullptr && dash->text == u"--", "--: merged textord");
-    quicktex::test::check(dash != nullptr && dash->mode == quicktex::Mode::Text, "--: text mode");
+    quicktex::test::check(dash != nullptr && dash->mode == quicktex::Mode::Textual,
+                          "--: text mode");
     quicktex::test::check(
         dash != nullptr && dash->loc.has_value() && dash->loc->start == 0 && dash->loc->end == 2,
         "--: loc [0,2)");
@@ -399,7 +400,7 @@ void testUnsupportedCmd() {
         bool allMatch = true;
         for (std::size_t i = 0; i < 4; ++i) {
             const auto *unit = nodeAs<TextOrdNode>(text->body[i].get());
-            allMatch = allMatch && unit != nullptr && unit->mode == quicktex::Mode::Text &&
+            allMatch = allMatch && unit != nullptr && unit->mode == quicktex::Mode::Textual &&
                        unit->text == Text(1, expected[i]);
         }
         quicktex::test::check(allMatch, "\\foo no-throw: per-unit textords in text mode");
@@ -598,7 +599,7 @@ void testParseGroupOfType() {
         const auto *raw =
             r.has_value() && *r != nullptr ? nodeAs<quicktex::RawNode>(r->get()) : nullptr;
         quicktex::test::check(
-            raw != nullptr && raw->mode == quicktex::Mode::Text && raw->string == u"x",
+            raw != nullptr && raw->mode == quicktex::Mode::Textual && raw->string == u"x",
             "raw [x]: RawNode text mode");
     }
     {  // primitive 不可选。
@@ -616,7 +617,7 @@ void testParseGroupOfType() {
             parser.parseGroupOfType(Text(u"argument to 't'"), quicktex::ArgType::Hbox, false);
         const auto *styling =
             r.has_value() && *r != nullptr ? nodeAs<StylingNode>(r->get()) : nullptr;
-        quicktex::test::check(styling != nullptr && styling->style == quicktex::StyleStr::Text,
+        quicktex::test::check(styling != nullptr && styling->style == quicktex::StyleStr::Textual,
                               "hbox: styling text");
         quicktex::test::check(
             styling != nullptr && styling->resetFont.has_value() && *styling->resetFont,

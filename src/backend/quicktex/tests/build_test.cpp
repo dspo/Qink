@@ -256,7 +256,7 @@ void runGoldenTests() {
 void runHelperTests() {
     // 相邻 <mtext> 合并（mathvariant 均缺省视为相同）；上游对 \text{ab} 输出
     // 单一 <mtext>ab</mtext>。
-    const NodeList tree = listOf(textOrd(u"a", Mode::Text), textOrd(u"b", Mode::Text));
+    const NodeList tree = listOf(textOrd(u"a", Mode::Textual), textOrd(u"b", Mode::Textual));
     checkGolden(tree, u"ab", false,
                 u"<span class=\"katex\"><math xmlns=\"http://www.w3.org/1998/Math/MathML\">"
                 u"<semantics><mrow><mtext>ab</mtext></mrow>"
