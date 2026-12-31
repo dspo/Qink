@@ -120,6 +120,33 @@ Item {
         return false
     }
 
+    // 手工会话：三条工具调用分别处于运行中（槽位 running）/ 成功 / 失败，
+    // 用于状态图标与右侧状态文案回归。
+    function pushToolStates(conv) {
+        conv.handleFrame({ event: "view", value: {
+            conversation: {},
+            docs: { "pi.live": { tools: [{ callId: "run1", status: "running" }] } },
+            entries: [
+                { id: 1, kind: "pi.assistant", model: [{ role: "assistant",
+                    content: [
+                        { type: "toolCall", id: "run1", name: "bash",
+                          arguments: { command: "sleep 1" } },
+                        { type: "toolCall", id: "ok1", name: "read",
+                          arguments: { path: "/tmp/a.txt" } },
+                        { type: "toolCall", id: "bad1", name: "bash",
+                          arguments: { command: "false" } },
+                        { type: "toolCall", id: "argerr1", name: "write",
+                          arguments: {},
+                          argumentsError: "JSON Parse error: Unterminated string\n\nReceived arguments:\n{\"path\": \"/tmp/a.html\"" }
+                    ],
+                    stopReason: "toolUse" }] },
+                { id: 2, kind: "pi.tool-result", model: [{ role: "toolResult",
+                    toolCallId: "ok1", toolName: "read", content: [], isError: false }] },
+                { id: 3, kind: "pi.tool-result", model: [{ role: "toolResult",
+                    toolCallId: "bad1", toolName: "bash", content: [], isError: true }] }
+            ] } })
+    }
+
     Component {
         id: viewComp
 
@@ -313,6 +340,81 @@ Item {
             fallbackSpy.clear()
             mouseClick(card, card.width / 2, 12)
             compare(fallbackSpy.count, 0, "无 conversationId 不上抛直开意图")
+        }
+    }
+
+    TestCase {
+        name: "ToolCardStatusGlyphs"
+        when: windowShown
+
+        property var conv: null
+
+        function init() {
+            conv = root.loadMock("chat")
+            verify(conv !== null)
+            root.pushToolStates(conv)
+            compare(conv.toolCalls.count, 4, "四条工具调用成行")
+        }
+
+        function cleanup() {
+            if (conv !== null) conv.destroy()
+            conv = null
+        }
+
+        function test_running_uses_blue_loader_circle() {
+            const card = root.makeCard(conv, "run1")
+            verify(card.running, "槽位 running 且无结果 → 运行中")
+            const icon = findChild(card, "toolCardStatusIcon")
+            const spinner = findChild(card, "toolCardSpinner")
+            verify(icon !== null && spinner !== null, "状态图标/spinner 探针在场")
+            compare(icon.visible, false, "运行中不显终态图标")
+            compare(spinner.visible, true, "运行中显示 loader-circle")
+            compare(spinner.name, "loader-circle")
+            compare(spinner.tint, Theme.info, "loader-circle 蓝色")
+            card.destroy()
+        }
+
+        function test_done_uses_green_check() {
+            const card = root.makeCard(conv, "ok1")
+            verify(!card.running && !card.errored, "成功终态")
+            const icon = findChild(card, "toolCardStatusIcon")
+            const spinner = findChild(card, "toolCardSpinner")
+            compare(icon.visible, true)
+            compare(icon.name, "check", "成功图标 check")
+            compare(icon.tint, Theme.up, "成功绿色")
+            compare(spinner.visible, false)
+            card.destroy()
+        }
+
+        function test_arguments_error_is_terminal_error_not_running() {
+            const card = root.makeCard(conv, "argerr1")
+            verify(card.invalidArguments, "argumentsError 被识别")
+            verify(!card.running, "参数解析失败不能显示为运行中")
+            verify(card.errored, "参数解析失败进失败终态")
+            compare(card.icon, "exclamation-mark", "参数失败复用 exclamation-mark")
+            compare(card.statusColor, Theme.warn, "参数失败黄色")
+            const icon = findChild(card, "toolCardStatusIcon")
+            const spinner = findChild(card, "toolCardSpinner")
+            compare(icon.visible, true, "无 spinner，显示终态图标")
+            compare(icon.name, "exclamation-mark")
+            compare(spinner.visible, false, "不再旋转 loader-circle")
+            card.expanded = true
+            verify(root.textIn(card, "工具参数不完整"), "展开说明调用未执行")
+            card.destroy()
+        }
+
+        function test_failed_uses_yellow_exclamation_mark_without_right_status_text() {
+            const card = root.makeCard(conv, "bad1")
+            verify(card.errored, "结果 isError → 失败终态")
+            compare(card.icon, "exclamation-mark", "失败图标 exclamation-mark")
+            compare(card.statusColor, Theme.warn, "失败黄色")
+            const icon = findChild(card, "toolCardStatusIcon")
+            compare(icon.visible, true)
+            compare(icon.name, "exclamation-mark")
+            compare(icon.tint, Theme.warn)
+            verify(!root.textIn(card, "出错"), "失败不在右侧显示「出错」")
+            verify(!root.textIn(card, "失败"), "失败不在右侧显示状态文案")
+            card.destroy()
         }
     }
 

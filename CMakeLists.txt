@@ -1059,6 +1059,9 @@ qt_add_qml_module(Steer
         Steer/piano/UserMessageRail.qml
         Steer/piano/FindBar.qml
         Steer/piano/annotate/SelectionMenu.qml
+        Steer/piano/annotate/AnnotationBadge.qml
+        Steer/piano/annotate/AnnotationEditorCard.qml
+        Steer/piano/annotate/AnnotationMark.qml
         Steer/piano/annotate/QuoteChip.qml
         Steer/piano/annotate/QuoteComposer.qml
         # 数学块（P2）：TeX → QuickTeX（C++）→ MathML 布局树 → 递归 QML；KaTeX
@@ -3651,6 +3654,9 @@ if(TARGET Qt6::QuickTest)
         src/backend/piano/WorkspaceFileIndex.cpp
         src/backend/piano/PianoDiff.h
         src/backend/piano/PianoDiff.cpp
+        # QuoteComposer 的 PianoInboxModel 类型面（暂存批注绑定）
+        src/backend/piano/PianoInboxModel.h
+        src/backend/piano/PianoInboxModel.cpp
         Steer/piano/annotate/QuoteComposerLogic.h
         Steer/piano/annotate/QuoteComposerLogic.cpp
         # 转录图片引用装载（issues-1222 #3：行快照 imagesJson 的 id → 字节反解，LRU 有界）

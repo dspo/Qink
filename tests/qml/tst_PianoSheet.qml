@@ -177,6 +177,22 @@ Item {
                     "面板行数 = inbox 行数")
             compare(queueSheet.queuePanel.inbox, queueSheet.conversation.inbox, "面板直绑 inbox 模型")
         }
+
+        function test_queue_panel_shares_composer_width() {
+            replayToInbox()
+            verify(queueSheet.queuePanel.visible, "队列面板可见")
+            const widthBefore = queueSheet.width
+            queueSheet.width = 1200
+            wait(20)
+            compare(queueSheet.queuePanel.width, queueSheet.composerItem.width,
+                    "暂存区与 Composer 同宽（最大宽度受限）")
+            compare(queueSheet.queuePanel.x, queueSheet.composerItem.x,
+                    "暂存区左缘对齐 Composer")
+            verify(queueSheet.queuePanel.width <= queueSheet.transcriptView.presentation.columnWidth,
+                   "宽幅下暂存区不超过转录内容栏最大宽度")
+            queueSheet.width = widthBefore
+            wait(20)
+        }
     }
 
     // ---- 子会话只读页签（Piano 二期 #2）：seed.readOnly → 一切输入/改写面让位，
@@ -336,9 +352,8 @@ Item {
             compare(attachSpy.count, 0, "autoAttach=false 不走 link 级 attach")
         }
 
-        // 只读：选区菜单「引用并批注」不出场；quoteRequested 意图被 sheet 拦下
-        //（Composer 整面让位，没有可落的 QuoteComposer）
-        function test_selection_quote_hidden_and_intercepted() {
+        // 只读：选区菜单「引用并批注」不出场；非只读菜单正常提供批注
+        function test_selection_quote_hidden() {
             const menu = findChild(roSheet.transcriptView, "selectionMenu")
             verify(menu !== null, "选区菜单在场")
             compare(menu.commentEnabled, false, "只读：引用并批注不出场")
@@ -351,10 +366,101 @@ Item {
             compare(commentBtn.visible, false, "批注钮隐藏")
             compare(copyBtn.visible, true, "拷贝照常")
             menu.visible = false
-            roSheet.transcriptView.quoteRequested({ text: "t", anchors: [], blockCount: 1 })
-            compare(roSheet.composerItem.slotHasQuotes, false, "引用意图被拦下：QuoteComposer 不收")
-            // 非只读 sheet 的菜单不受影响
             compare(findChild(sheet.transcriptView, "selectionMenu").commentEnabled, true)
+        }
+    }
+
+    TestCase {
+        name: "PianoSheetAnnotationWiring"
+        when: windowShown
+
+        function cleanup() {
+            sheet.composerItem.clearDraft()
+            const qs = sheet.composerItem.quoteSource
+            if (qs !== null) {
+                qs.clearQuotes()
+                qs.sentRows = []
+            }
+        }
+
+        function test_restore_images_for_takeback() {
+            const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+            verify(sheet.composerItem.restoreImages([{ dataBase64: png, mimeType: "image/png" }]))
+            compare(sheet.composerItem.images.length, 1)
+            compare(sheet.composerItem.images[0].state, "ready")
+            compare(sheet.composerItem.images[0].width, 1)
+            compare(sheet.composerItem.images[0].height, 1)
+            verify(String(sheet.composerItem.images[0].thumb).length > 0, "恢复时生成缩略图")
+            sheet.composerItem.clearDraft()
+            compare(sheet.composerItem.images.length, 0)
+        }
+
+        function test_withQuotes_includes_comment() {
+            compare(sheet.withQuotes("正文", [{ text: "引文", comment: "批注" }]),
+                "> 引文\n>\n> 批注：批注\n\n正文")
+            compare(sheet.withQuotes("正文", [{ text: "引文" }]), "> 引文\n\n正文")
+        }
+
+        function test_click_outside_transcript_cancels_editor() {
+            const qs = sheet.composerItem.quoteSource
+            tryVerify(function() { return qs !== null }, 2000)
+            qs.clearQuotes()
+            qs.sentRows = []
+            qs.addQuoteWithComment({
+                text: "外部点击",
+                anchors: [{ rowId: "999:c0", blockId: "999:c0:0", start: 0, end: 2 }]
+            }, "评")
+            wait(100)
+            const edit = findChild(sheet.composerItem, "quoteChipEdit_0")
+            verify(edit !== null && edit.visible)
+            tryVerify(function() { return qs.height > 0 }, 2000)
+            mouseClick(edit, edit.width / 2, edit.height / 2)
+            const card = findChild(sheet.transcriptView, "annotationEditorCard")
+            tryVerify(function() { return card.visible }, 2000, "编辑卡打开")
+            mouseClick(sheet, sheet.width - 8, sheet.height - 8)
+            tryVerify(function() { return !card.visible }, 2000, "点击转录外收起编辑卡")
+            compare(qs.count, 1, "取消不删批注")
+            compare(qs.rows[0].comment, "评", "取消不改评论")
+        }
+
+        function test_chip_pencil_opens_editor_and_undo_restores() {
+            const qs = sheet.composerItem.quoteSource
+            tryVerify(function() { return qs !== null }, 2000, "QuoteComposer 槽位就绪")
+            qs.clearQuotes()
+            qs.sentRows = []
+            const res = qs.addQuoteWithComment({
+                text: "引用一句",
+                anchors: [{ rowId: "999:c0", blockId: "999:c0:0", start: 0, end: 2 }]
+            }, "初评")
+            verify(res.ok)
+            const chip = findChild(sheet.composerItem, "quoteChip_0")
+            verify(chip !== null, "chip 出现在 Composer 上方")
+            tryVerify(function() { return qs.height > 0 }, 2000, "QuoteComposer 完成布局")
+            const edit = findChild(sheet.composerItem, "quoteChipEdit_0")
+            verify(edit !== null, "铅笔编辑按钮在场")
+            mouseClick(edit, edit.width / 2, edit.height / 2)
+            const card = findChild(sheet.transcriptView, "annotationEditorCard")
+            tryVerify(function() { return card.visible }, 2000, "铅笔打开转录编辑卡")
+            const input = findChild(card, "annotationEditorInput")
+            verify(input !== null && input.text === "初评", "编辑卡回填批注")
+            input.text = "改评"
+            input.forceActiveFocus()
+            tryVerify(function() { return input.activeFocus }, 2000)
+            keyClick(Qt.Key_Return)
+            tryVerify(function() { return !card.visible }, 2000, "Enter 保存收起")
+            compare(qs.rows[0].comment, "改评", "编辑落回作用域")
+            const remove = findChild(sheet.composerItem, "quoteChipRemove_0")
+            verify(remove !== null, "叉号移除按钮在场")
+            mouseClick(remove, remove.width / 2, remove.height / 2)
+            compare(qs.count, 0, "移除清空作用域")
+            const toast = findChild(sheet, "annotationUndoToast")
+            tryVerify(function() { return toast.visible }, 2000, "撤销 toast 出现")
+            const undoBtn = findChild(sheet, "annotationUndoBtn")
+            verify(undoBtn !== null, "撤销按钮在场")
+            mouseClick(undoBtn, undoBtn.width / 2, undoBtn.height / 2)
+            tryVerify(function() { return qs.count === 1 }, 2000, "撤销恢复批注")
+            compare(qs.rows[0].comment, "改评")
+            tryVerify(function() { return !toast.visible }, 2000, "撤销后 toast 收起")
         }
     }
 

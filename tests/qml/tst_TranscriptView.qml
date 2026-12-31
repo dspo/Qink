@@ -37,6 +37,13 @@ Item {
         }
     }
 
+    QuoteComposer {
+        id: annotationProbe
+        x: 2000
+        width: 600
+        showInput: false
+    }
+
     Component {
         id: thoughtProbeComp
 
@@ -86,10 +93,25 @@ Item {
         }
     }
 
+    Component {
+        id: focusHostComp
+
+        Item {
+            x: 2000
+            y: 300
+            width: 40
+            height: 40
+            focus: false
+        }
+    }
+
     // 每用例自建实例（复用池/流式边界互不污染），用毕销毁。
     // 注：根级 helper 不在 TestCase 作用域内（verify/wait 不可用），失败显式抛错
-    function makeView(conv) {
-        const v = viewComp.createObject(root, { conversation: conv })
+    function makeView(conv, source) {
+        const v = viewComp.createObject(root, {
+            conversation: conv,
+            annotationSource: source !== undefined ? source : null
+        })
         if (v === null)
             throw new Error("view create failed")
         v.listView.forceLayout()
@@ -129,6 +151,17 @@ Item {
             if (edits.length > 0) return edits[0]
         }
         return null
+    }
+
+    function selectableEdits(view) {
+        const out = []
+        for (let i = 0; i < view.listView.count; i++) {
+            const gate = view.listView.itemAtIndex(i)
+            if (gate === null) continue
+            const edits = findAll(gate, function(o) { return o.objectName === "mdEdit" })
+            for (let j = 0; j < edits.length; j++) out.push(edits[j])
+        }
+        return out
     }
 
     // 长内容手工会话（follow/回底用）：600 段文本撑高内容
@@ -611,6 +644,205 @@ Item {
             sc.activated()
             compare(ClipboardFixture.text(), e0.selectedText, "拷贝处理链写剪贴板")
             compare(ClipboardFixture.markdown(), "", "部分块选区无 markdown 面")
+        }
+    }
+
+    TestCase {
+        name: "SelectionMenuFocus"
+        when: windowShown
+
+        property var conv: null
+        property var view: null
+
+        function cleanup() {
+            if (view !== null) view.destroy()
+            view = null
+            if (conv !== null) conv.destroy()
+            conv = null
+        }
+
+        function test_menu_dismisses_on_focus_loss() {
+            conv = root.loadMock("chat")
+            conv.replayAll()
+            view = root.makeView(conv)
+            view.listView.forceLayout()
+            wait(100)
+            const e0 = root.firstSelectableEdit(view)
+            verify(e0 !== null, "转录有可选文本块")
+            const p0 = e0.mapToItem(view, 6, 6)
+            const p1 = e0.mapToItem(view, 40, 6)
+            mouseDrag(view, p0.x, p0.y, p1.x - p0.x, p1.y - p0.y, Qt.LeftButton)
+            const menu = findChild(view, "selectionMenu")
+            verify(menu !== null, "选区菜单在场")
+            tryVerify(function() { return menu.visible }, 2000, "选区提交后浮条出现")
+            verify(view.listView.activeFocus, "选区提交后转录接管焦点")
+
+            const host = focusHostComp.createObject(root)
+            verify(host !== null, "失焦夹具装配")
+            host.forceActiveFocus()
+            tryVerify(function() { return !menu.visible }, 2000, "焦点移出后浮条收起")
+            const sc = findChild(view, "transcriptCopyShortcut")
+            compare(sc.enabled, true, "失焦仅收浮条，选区仍保留")
+
+            view.listView.forceActiveFocus()
+            tryVerify(function() { return view.listView.activeFocus }, 2000)
+            verify(!menu.visible, "焦点回归不自动重弹浮条")
+            host.destroy()
+        }
+    }
+
+    TestCase {
+        name: "AnnotationMarks"
+        when: windowShown
+
+        property var conv: null
+        property var view: null
+
+        function init() {
+            annotationProbe.clearQuotes()
+            annotationProbe.sentRows = []
+            conv = root.loadMock("chat")
+            conv.replayAll()
+            view = root.makeView(conv, annotationProbe)
+            view.listView.forceLayout()
+            wait(100)
+        }
+
+        function cleanup() {
+            if (view !== null) view.destroy()
+            view = null
+            if (conv !== null) conv.destroy()
+            conv = null
+            annotationProbe.clearQuotes()
+            annotationProbe.sentRows = []
+        }
+
+        function test_cross_message_selection_is_copy_only() {
+            const edits = root.selectableEdits(view)
+            verify(edits.length >= 2, "转录至少两块可选文本")
+            const first = edits[0]
+            const last = edits[edits.length - 1]
+            const p0 = first.mapToItem(view, 6, 6)
+            const p1 = last.mapToItem(view, 30, 6)
+            mouseDrag(view, p0.x, p0.y, p1.x - p0.x, p1.y - p0.y, Qt.LeftButton)
+            const menu = findChild(view, "selectionMenu")
+            tryVerify(function() { return menu.visible }, 2000, "跨消息选区菜单出现")
+            compare(menu.commentEnabled, false, "跨消息仅拷贝门禁")
+            const annotate = findChild(menu, "selectionMenuComment")
+            compare(annotate.visible, false, "批注钮不出场")
+            verify(findChild(menu, "selectionMenuCopy").visible, "拷贝钮在场")
+        }
+
+        function test_editor_shift_enter_inserts_newline() {
+            const edit = root.firstSelectableEdit(view)
+            verify(edit !== null)
+            const p0 = edit.mapToItem(view, 6, 6)
+            const p1 = edit.mapToItem(view, 70, 6)
+            mouseDrag(view, p0.x, p0.y, p1.x - p0.x, p1.y - p0.y, Qt.LeftButton)
+            const menu = findChild(view, "selectionMenu")
+            tryVerify(function() { return menu.visible }, 2000)
+            const annotate = findChild(menu, "selectionMenuComment")
+            mouseClick(annotate, annotate.width / 2, annotate.height / 2)
+            const card = findChild(view, "annotationEditorCard")
+            tryVerify(function() { return card.visible }, 2000)
+            const input = findChild(card, "annotationEditorInput")
+            input.text = "第一行"
+            input.cursorPosition = input.length
+            input.forceActiveFocus()
+            tryVerify(function() { return input.activeFocus }, 2000)
+            keyClick(Qt.Key_Return, Qt.ShiftModifier)
+            tryVerify(function() { return card.visible && input.text.indexOf("\n") >= 0 }, 2000,
+                "Shift+Enter 换行不保存")
+            input.text = "改完保存"
+            input.forceActiveFocus()
+            tryVerify(function() { return input.activeFocus }, 2000)
+            keyClick(Qt.Key_Return)
+            tryVerify(function() { return !card.visible }, 2000)
+            compare(annotationProbe.rows[0].comment, "改完保存")
+        }
+
+        function test_editor_marks_edit_cancel_and_sent() {
+            const edit = root.firstSelectableEdit(view)
+            verify(edit !== null, "转录有可选文本块")
+            const p0 = edit.mapToItem(view, 6, 6)
+            const p1 = edit.mapToItem(view, 70, 6)
+            mouseDrag(view, p0.x, p0.y, p1.x - p0.x, p1.y - p0.y, Qt.LeftButton)
+            const menu = findChild(view, "selectionMenu")
+            tryVerify(function() { return menu.visible }, 2000, "选区菜单出现")
+            const annotate = findChild(menu, "selectionMenuComment")
+            verify(annotate !== null && annotate.visible, "同消息内批注按钮可见")
+            mouseClick(annotate, annotate.width / 2, annotate.height / 2)
+            const card = findChild(view, "annotationEditorCard")
+            tryVerify(function() { return card.visible }, 2000, "编辑卡出现")
+            const input = findChild(card, "annotationEditorInput")
+            verify(input !== null, "编辑卡输入框在场")
+            input.text = "第一版批注"
+            input.forceActiveFocus()
+            tryVerify(function() { return input.activeFocus }, 2000, "输入框持焦")
+            keyClick(Qt.Key_Return)
+            tryVerify(function() { return !card.visible }, 2000, "Enter 保存并收起编辑卡")
+            compare(annotationProbe.count, 1, "批注进入 Composer 作用域")
+            const id = String(annotationProbe.rows[0].id)
+            compare(annotationProbe.rows[0].comment, "第一版批注")
+            compare(annotationProbe.markItems[0].variant, "comment")
+            const mark = findChild(view, "annotationMark_" + id)
+            verify(mark !== null, "正文标记出现")
+            tryVerify(function() { return mark.children.length >= 2 }, 2000,
+                "标记几何已算（下划线 + 编号气泡）")
+            view.openEditEditor(id)
+            tryVerify(function() { return card.visible && input.text === "第一版批注" }, 2000,
+                "编辑卡回填已提交批注")
+            input.text = ""
+            input.forceActiveFocus()
+            tryVerify(function() { return input.activeFocus }, 2000)
+            keyClick(Qt.Key_Return)
+            tryVerify(function() { return !card.visible }, 2000)
+            compare(annotationProbe.rows[0].comment, "", "清空评论保存为纯引用")
+            compare(annotationProbe.markItems[0].variant, "quote")
+
+            view.openEditEditor(id)
+            tryVerify(function() { return card.visible }, 2000)
+            input.text = "不应落盘"
+            input.forceActiveFocus()
+            tryVerify(function() { return input.activeFocus }, 2000)
+            keyClick(Qt.Key_Escape)
+            tryVerify(function() { return !card.visible }, 2000, "Esc 取消编辑")
+            compare(annotationProbe.rows[0].comment, "", "取消不写回缓存")
+
+            annotationProbe.markSent()
+            compare(annotationProbe.count, 0, "发送后现批注清空")
+            compare(annotationProbe.markItems.length, 1)
+            compare(annotationProbe.markItems[0].sent, true)
+            const sentMark = findChild(view, "annotationMarkSent_" + id)
+            verify(sentMark !== null, "已发送灰标出现")
+            tryVerify(function() { return sentMark.children.length >= 2 }, 2000,
+                "灰标几何已算（下划线 + 编号气泡）")
+        }
+
+        function test_editor_click_inside_keeps_draft_and_focus_loss_cancels() {
+            const edit = root.firstSelectableEdit(view)
+            verify(edit !== null)
+            const p0 = edit.mapToItem(view, 6, 6)
+            const p1 = edit.mapToItem(view, 70, 6)
+            mouseDrag(view, p0.x, p0.y, p1.x - p0.x, p1.y - p0.y, Qt.LeftButton)
+            const menu = findChild(view, "selectionMenu")
+            tryVerify(function() { return menu.visible }, 2000)
+            const annotate = findChild(menu, "selectionMenuComment")
+            mouseClick(annotate, annotate.width / 2, annotate.height / 2)
+            const card = findChild(view, "annotationEditorCard")
+            tryVerify(function() { return card.visible }, 2000)
+            const input = findChild(card, "annotationEditorInput")
+            input.text = "保留草稿"
+            mouseClick(card, 4, 4)
+            wait(20)
+            verify(card.visible, "点击编辑卡空白不误取消")
+            compare(input.text, "保留草稿", "草稿不丢")
+            const host = focusHostComp.createObject(root)
+            verify(host !== null)
+            host.forceActiveFocus()
+            tryVerify(function() { return !card.visible }, 2000, "焦点移出编辑卡后取消")
+            compare(annotationProbe.count, 0)
+            host.destroy()
         }
     }
 

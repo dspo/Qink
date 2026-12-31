@@ -56,6 +56,32 @@ QString ModelPickerLogic::formatContext(double tokens) const {
     return QString::number(static_cast<qint64>(kilo)) + QLatin1Char('K');
 }
 
+QString ModelPickerLogic::contextUsageReadout(double contextTokens, double contextWindow,
+                                              double inputTokens, double cacheReadTokens,
+                                              double cacheWriteTokens) const {
+    if (!std::isfinite(contextTokens) || contextTokens <= 0.0) return {};
+    if (!std::isfinite(contextWindow) || contextWindow <= 0.0) return {};
+    const auto compact = [this](double tokens) {
+        return tokens < 1000.0 ? formatTokens(tokens) : formatContext(tokens);
+    };
+    const QString used = compact(contextTokens);
+    const QString limit = compact(contextWindow);
+    if (used.isEmpty() || limit.isEmpty()) return {};
+    const auto nonNegative = [](double value) {
+        return std::isfinite(value) && value > 0.0 ? value : 0.0;
+    };
+    const double promptTokens =
+        nonNegative(inputTokens) + nonNegative(cacheReadTokens) + nonNegative(cacheWriteTokens);
+    const auto percent = [](double part, double whole) {
+        return static_cast<int>(std::min(100.0, std::max(0.0, std::round(part * 100.0 / whole))));
+    };
+    const int usedPercent = percent(contextTokens, contextWindow);
+    const int cachePercent =
+        promptTokens > 0.0 ? percent(nonNegative(cacheReadTokens), promptTokens) : 0;
+    return used + QLatin1Char('/') + limit + QLatin1Char(' ') + QString::number(usedPercent) +
+           QStringLiteral("% \u00b7 ") + QString::number(cachePercent) + QStringLiteral("% cache");
+}
+
 QStringList ModelPickerLogic::capabilityTags(const QVariantMap &model) const {
     QStringList tags;
     if (model.value(QStringLiteral("reasoning")).toBool()) tags.append(QStringLiteral("reasoning"));

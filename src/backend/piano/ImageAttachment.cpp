@@ -318,6 +318,36 @@ void ImageAttachment::clear() {
     emit imagesChanged();
 }
 
+bool ImageAttachment::restoreWireImages(const QVariantList &images) {
+    bool added = false;
+    for (const QVariant &entry : images) {
+        if (m_images.size() >= kMaxAttachments) break;
+        const QVariantMap wire = entry.toMap();
+        QString data = wire.value(QStringLiteral("dataBase64")).toString();
+        if (data.isEmpty()) data = wire.value(QStringLiteral("data")).toString();
+        if (data.isEmpty()) continue;
+        const QByteArray bytes = QByteArray::fromBase64(data.toLatin1());
+        QImage decoded;
+        if (!decoded.loadFromData(bytes)) continue;
+        QString mime = wire.value(QStringLiteral("mimeType")).toString();
+        if (mime.isEmpty()) mime = QStringLiteral("image/png");
+        QVariantMap item;
+        item.insert(QStringLiteral("type"), QStringLiteral("image"));
+        item.insert(QStringLiteral("data"), QString::fromLatin1(bytes.toBase64()));
+        item.insert(QStringLiteral("mimeType"), mime);
+        item.insert(QStringLiteral("width"), decoded.width());
+        item.insert(QStringLiteral("height"), decoded.height());
+        item.insert(QStringLiteral("byteLength"), static_cast<qlonglong>(bytes.size()));
+        item.insert(QStringLiteral("thumb"), QString::fromLatin1(encodeThumb(decoded).toBase64()));
+        item.insert(QStringLiteral("thumbMime"), QStringLiteral("image/jpeg"));
+        item.insert(QStringLiteral("state"), QString::fromLatin1(kStateReady));
+        m_images.append(item);
+        added = true;
+    }
+    if (added) emit imagesChanged();
+    return added;
+}
+
 QVariantList ImageAttachment::readyWireImages() const {
     QVariantList out;
     for (const QVariant &entry : m_images) {

@@ -6,7 +6,8 @@ import Steer
 // 锚定归 Popover，本件只交付内容）。数据面自持：conversation（PianoConversation）
 // 的 pi.usage 投影属性即真源（input/output/cacheRead/cacheWrite/reasoning/costUsd），
 // 无需刷新信号——用量随视图流即时 NOTIFY。contextWindowTokens 由宿主从当前模型行
-// 查找绑入（pi.live 无 contextTokens 时上下文行显「—」）。OpenCode Go 用量面
+// 查找绑入（上下文占用读 conversation.contextTokens：pi.live 优先，否则最近有效
+// assistant usage 推导；无数据时上下文行显「—」）。OpenCode Go 用量面
 //（四期）：PianoLink.goUsage（usage.go 应答原样），打开气泡时宿主拉取（60 s 内
 // 不重复），文案经 ModelPickerLogic.goUsageLines 格式化（含相对重置时间）。
 Item {
@@ -21,8 +22,7 @@ Item {
         && (root.conversation.inputTokens > 0 || root.conversation.outputTokens > 0
             || root.conversation.cacheReadTokens > 0 || root.conversation.cacheWriteTokens > 0)
 
-    // 上下文行：pi.live.contextTokens（协议现未携带 → 0）显「—」；带值后
-    // used / window（pct%）。
+    // 上下文行：conversation.contextTokens 为 0 显「—」；带值后 used / window（pct%）。
     readonly property string windowLine: {
         const c = root.conversation
         if (c === null || c.contextTokens <= 0)

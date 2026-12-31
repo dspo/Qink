@@ -30,7 +30,7 @@ Item {
     ListModel { id: rows }
 
     Component.onCompleted: {
-        rows.append({ rowId: "r1", text: "首段：跨块拖选由 SelectionController 协调多个只读 TextEdit 的 select(start,end) 完成。" })
+        rows.append({ rowId: "r1", text: "首段：跨块拖选由 SelectionController 协调多个只读 TextEdit 的 select(start,end) 完成。 这里是特意补充的很长一段中文文本，用来在测试视口宽度内折行成多行，验证逐行下划线几何与锚点文本校验是否正确工作。" })
         rows.append({ rowId: "r2", text: "次段：按下像素命中起选，越块按几何纵向距离吸附最近文本块续选，释放菜单贴并集锚点。" })
         rows.append({ rowId: "r3", text: "链接段：参考 [Qt 官网](https://example.org/qt) 的行为，无拖拽点击保留链接激活语义。" })
     }
@@ -159,6 +159,39 @@ Item {
             })
         }
 
+        function test_multiline_mark_geometry_and_text_validation() {
+            tryCompare(selector, "registeredCount", 3)
+            const b = blockMeta("r1:0")
+            const endPos = b.te.length
+            verify(selector.beginAtMeta("r1", "r1:0", 0), "beginAtMeta r1")
+            verify(selector.updateAtMeta("r1", "r1:0", endPos), "updateAtMeta to end")
+            selector.finishDrag()
+            verify(selector.current !== null, "选区提交")
+            const spans = JSON.stringify(selector.current.anchors)
+            const geom = selector.markGeometry(spans, 0)
+            let lines = 0
+            for (let i = 0; i < geom.length; i++)
+                if (geom[i].kind === "line") lines++
+            verify(lines > 1, "折行段落应产生多条 line rect，实际 " + lines)
+            compare(selector.markGeometry(spans, 7).length, geom.length, "revision 仅作绑定依赖")
+            const bad = []
+            for (let i = 0; i < selector.current.anchors.length; i++) {
+                const a = selector.current.anchors[i]
+                bad.push({ rowId: a.rowId, blockId: a.blockId, start: a.start,
+                    end: a.end, text: "被替换的文本" })
+            }
+            compare(selector.markGeometry(JSON.stringify(bad), 0).length, 0,
+                "原文变更后锚点失配应隐藏标记")
+            selector.clearSelection()
+        }
+
+        function test_menu_warning_text_accessibility() {
+            menu.warningText = "选区过长：单条不超过 8000 字符"
+            compare(menu.accessibleName, "选区过长 / 拷贝")
+            menu.warningText = ""
+            compare(menu.accessibleName, "批注 / 拷贝")
+        }
+
         function test_crossBlockDragMenuChips() {
             // 全链：mouseDrag 跨块拖选 → 菜单出现 → 点击菜单 → 引用入 chips
             tryCompare(selector, "registeredCount", 3)
@@ -170,6 +203,7 @@ Item {
             compare(selector.current.blockCount, 2)
             // 并集锚点：起拖块 r1:0 → 释放块 r2:0，两段文本非空、\n 拼接
             compare(selector.current.anchors.length, 2)
+            compare(selector.current.sameOwner, false, "跨消息行：仅拷贝门禁")
             compare(selector.current.anchors[0].blockId, "r1:0")
             compare(selector.current.anchors[1].blockId, "r2:0")
             verify(String(selector.current.text).indexOf("\n") > 0)
@@ -307,7 +341,10 @@ Item {
         }
     }
 
-    // ---- 泳道 A 修复回归：引用 chips 编辑态（D-301/D-2 聚焦 + I-1 行身份守卫）----
+    // ---- 批注作用域 chips：铅笔编辑 + 叉号移除 + 撤销 + markItems + 发送转灰 ----
+    SignalSpy { id: editSpy; target: composer; signalName: "editRequested" }
+    SignalSpy { id: undoSpy; target: composer; signalName: "undoStateChanged" }
+
     TestCase {
         id: quoteCase
 
@@ -317,59 +354,141 @@ Item {
         function init() {
             selector.clearSelection()
             composer.clearQuotes()
-            composer.activeIndex = -1
+            composer.sentRows = []
+            composer.queued = []
+            editSpy.clear()
+            undoSpy.clear()
         }
 
-        function addTwoQuotes() {
-            composer.addQuote({ text: "甲段引用文本", anchors: [{ rowId: "r1", blockId: "r1:0", start: 0, end: 2 }] })
-            composer.addQuote({ text: "乙段引用文本", anchors: [{ rowId: "r2", blockId: "r2:0", start: 0, end: 2 }] })
-            wait(0) // callLater 落 activeIndex（新 chip 即进编辑态）
+        function addQuote(text, comment, row) {
+            const info = {
+                text: text,
+                anchors: [{ rowId: row || "r1", blockId: (row || "r1") + ":0", start: 0, end: 2 }]
+            }
+            return composer.addQuoteWithComment(info, comment)
         }
 
-        function test_addQuote_focuses_new_chip_editor() {
-            // D-301/D-2：addQuote 后 activeIndex 置尾 + chip 创建即声明式聚焦
-            composer.addQuote({ text: "聚焦段文本", anchors: [{ rowId: "r1", blockId: "r1:0", start: 0, end: 3 }] })
-            tryCompare(composer, "activeIndex", 0)
-            const ed = findChild(composer, "quoteChipEditor_0")
-            verify(ed !== null)
-            tryVerify(function() { return ed.activeFocus })
-        }
-
-        function test_chip_draft_stays_with_own_row() {
-            // I-1：删前部 chip 触发 Repeater 迁挂，乙 chip 草稿不串行——
-            // 续写仍落在乙行，甲行草稿不越行
-            addTwoQuotes()
-            compare(composer.count, 2)
-            const ed1 = findChild(composer, "quoteChipEditor_1")
-            verify(ed1 !== null)
-            ed1.text = "乙批注"
-            compare(composer.quotes[1].comment, "乙批注")
-            compare(composer.quotes[0].comment, "")
-            composer.removeQuote(0)
-            tryCompare(composer, "count", 1)
-            const edB = findChild(composer, "quoteChipEditor_0")
-            verify(edB !== null, "乙 chip 迁挂到 0 位")
-            compare(edB.text, "乙批注", "草稿随行身份保持")
-            edB.text = "乙批注续"
-            compare(composer.quotes[0].comment, "乙批注续")
-        }
-
-        function test_draft_guard_blocks_stale_writes() {
-            // I-1 直接断言守卫语义：草稿归属标脏（迁挂瞬间）后编辑内容不回写
-            composer.addQuote({ text: "守卫段引用文本", anchors: [{ rowId: "r1", blockId: "r1:0", start: 0, end: 2 }] })
+        function test_add_renders_chip_with_pencil_and_remove() {
+            const res = addQuote("甲段引用文本", "批注甲")
+            verify(res.ok)
+            compare(composer.count, 1)
             wait(0)
             const chip = findChild(composer, "quoteChip_0")
-            const ed = findChild(composer, "quoteChipEditor_0")
-            verify(chip !== null && ed !== null)
-            ed.text = "草稿A"
-            compare(composer.quotes[0].comment, "草稿A")
-            chip.draftKey = "stale-row"
-            ed.text = "不该写入"
-            compare(composer.quotes[0].comment, "草稿A", "行身份失配不回写")
-            // 身份恢复后回写恢复
-            chip.draftKey = chip.rowKey
-            ed.text = "草稿B"
-            compare(composer.quotes[0].comment, "草稿B")
+            const edit = findChild(composer, "quoteChipEdit_0")
+            const remove = findChild(composer, "quoteChipRemove_0")
+            verify(chip !== null && edit !== null && remove !== null, "chip + 铅笔 + 叉号在场")
+            const header = findChild(composer, "quoteChipHeader")
+            verify(header.visible && header.text.indexOf("1 条批注") >= 0, "头行点名随下一条消息发送")
+            compare(composer.markItems.length, 1)
+            compare(composer.markItems[0].variant, "comment")
+            compare(composer.markItems[0].number, 1)
+            mouseClick(edit, edit.width / 2, edit.height / 2)
+            compare(editSpy.count, 1)
+            compare(editSpy.signalArguments[0][0], res.id)
+            composer.updateComment(res.id, "")
+            compare(composer.markItems[0].variant, "quote")
+            const updated = findChild(composer, "quoteChip_0")
+            compare(updated.hasComment, false, "清空评论回到纯引用")
+        }
+
+        function test_remove_undo_restores_position() {
+            const a = addQuote("甲段引用文本", "批注甲", "r1")
+            const b = addQuote("乙段引用文本", "批注乙", "r2")
+            verify(a.ok && b.ok)
+            compare(composer.count, 2)
+            composer.removeById(a.id)
+            compare(composer.count, 1)
+            verify(composer.undoAvailable, "移除后进入撤销窗")
+            verify(undoSpy.count >= 1)
+            composer.undoRemove()
+            compare(composer.count, 2)
+            compare(composer.quotes[0].text, "甲段引用文本")
+            compare(composer.quotes[0].comment, "批注甲")
+            compare(composer.quotes[1].text, "乙段引用文本")
+            verify(!composer.undoAvailable, "撤销后窗关闭")
+        }
+
+        function test_duplicate_same_segment_updates_comment() {
+            const a = addQuote("同一段", "旧评", "r1")
+            const b = addQuote("同一段", "新评", "r1")
+            verify(a.ok && b.ok && b.duplicate)
+            compare(composer.count, 1)
+            compare(composer.quotes[0].comment, "新评")
+        }
+
+        function test_markSent_moves_live_to_gray_sent() {
+            const a = addQuote("甲段引用文本", "批注甲", "r1")
+            const b = addQuote("乙段引用文本", "", "r2")
+            verify(a.ok && b.ok)
+            composer.markSent()
+            compare(composer.count, 0)
+            compare(composer.sentRows.length, 2)
+            compare(composer.markItems.length, 2)
+            compare(composer.markItems[0].sent, true)
+            compare(composer.markItems[0].variant, "sent-comment")
+            compare(composer.markItems[1].variant, "sent-quote")
+            const c = addQuote("甲段引用文本", "再批", "r1")
+            verify(c.ok)
+            compare(composer.markItems.length, 2, "现批注覆盖同段已发送标记")
+            compare(composer.markItems[1].sent, false)
+            compare(composer.markItems[1].variant, "comment")
+        }
+
+        function test_freeze_restore_drop_queued() {
+            const a = addQuote("甲段引用文本", "批注甲", "r1")
+            verify(a.ok)
+            composer.freezeQueued("正文", "> 甲段引用文本\n>\n> 批注：批注甲\n\n正文")
+            compare(composer.count, 0)
+            compare(composer.queued.length, 1)
+            const restored = composer.restoreQueued("", "> 甲段引用文本\n>\n> 批注：批注甲\n\n正文")
+            verify(restored !== null, "取回编辑恢复冻结批注")
+            compare(restored.bodyText, "正文")
+            compare(composer.count, 1)
+            compare(composer.quotes[0].comment, "批注甲")
+            compare(composer.queued.length, 0)
+            composer.freezeQueued("再改", "> 甲段引用文本\n\n再改")
+            composer.dropQueued("", "> 甲段引用文本\n\n再改")
+            compare(composer.queued.length, 0)
+            compare(composer.count, 0)
+            compare(composer.sentRows.length, 0)
+        }
+
+        function test_bind_accepted_submission() {
+            const a = addQuote("接受段", "评", "r1")
+            verify(a.ok)
+            composer.freezeQueued("正文", "> 接受段\n\n正文")
+            compare(composer.queued[0].submissionId, "")
+            composer.bindQueuedSubmission("> 接受段\n\n正文", "42", "steer")
+            compare(composer.queued[0].submissionId, "42")
+            compare(composer.queued[0].accepted, true)
+            compare(composer.queued[0].seenInInbox, false)
+            composer.recoverUnboundQueued()
+            compare(composer.count, 0, "已受理的暂存不按未绑定回滚")
+            composer.queued = []
+        }
+
+        function test_recover_unbound_queued() {
+            const a = addQuote("恢复段引用", "恢复评", "r1")
+            verify(a.ok)
+            composer.freezeQueued("原文", "> 恢复段引用\n>\n> 批注：恢复评\n\n原文")
+            compare(composer.count, 0)
+            compare(composer.queued.length, 1)
+            composer.recoverUnboundQueued()
+            compare(composer.queued.length, 0)
+            compare(composer.count, 1)
+            compare(composer.quotes[0].comment, "恢复评")
+        }
+
+        function test_failed_add_does_not_consume_id() {
+            const first = addQuote("第一段", "", "r1")
+            verify(first.ok)
+            const nextNumber = Number(String(first.id).slice(1)) + 1
+            composer.clearQuotes()
+            const bad = composer.addQuoteWithComment({ text: "长".repeat(8001), anchors: [] }, "")
+            verify(!bad.ok)
+            const second = addQuote("第二段", "", "r2")
+            verify(second.ok)
+            compare(second.id, "q" + nextNumber)
         }
     }
 

@@ -11,10 +11,13 @@ namespace {
 
 const QStringList &keys() {
     static const QStringList kKeys = {
-        QStringLiteral("callId"),    QStringLiteral("name"),       QStringLiteral("arguments"),
-        QStringLiteral("status"),    QStringLiteral("output"),     QStringLiteral("isError"),
-        QStringLiteral("hasResult"), QStringLiteral("resultText"), QStringLiteral("resultImages"),
-        QStringLiteral("details"),   QStringLiteral("entryId"),    QStringLiteral("resultEntryId"),
+        QStringLiteral("callId"),         QStringLiteral("name"),
+        QStringLiteral("arguments"),      QStringLiteral("status"),
+        QStringLiteral("output"),         QStringLiteral("isError"),
+        QStringLiteral("hasResult"),      QStringLiteral("resultText"),
+        QStringLiteral("resultImages"),   QStringLiteral("details"),
+        QStringLiteral("entryId"),        QStringLiteral("resultEntryId"),
+        QStringLiteral("argumentsError"),
     };
     return kKeys;
 }
@@ -86,6 +89,8 @@ QVariant PianoToolCallModel::data(const QModelIndex &index, int role) const {
             return row.entryId;
         case static_cast<int>(Role::ResultEntryIdRole):
             return row.resultEntryId;
+        case static_cast<int>(Role::ArgumentsErrorRole):
+            return row.argumentsError;
         default:
             return {};
     }
@@ -137,7 +142,12 @@ void PianoToolCallModel::rebuild(const QVariantList &entries, const QVariantMap 
                 row.callId = block.value(QStringLiteral("id")).toString();
                 row.name = block.value(QStringLiteral("name")).toString();
                 row.arguments = block.value(QStringLiteral("arguments")).toMap();
-                row.status = QStringLiteral("pending");
+                row.argumentsError = block.value(QStringLiteral("argumentsError")).toString();
+                // 参数 JSON 解析失败（如输出被 max_tokens 截断）时调用从未执行，
+                // 不能停留在 pending 让 ToolCard 永远画运行中。
+                row.status = row.argumentsError.isEmpty() ? QStringLiteral("pending")
+                                                          : QStringLiteral("invalid");
+                row.isError = !row.argumentsError.isEmpty();
                 row.entryId = entryId;
                 if (!rowAtByCallId.contains(row.callId))
                     rowAtByCallId.insert(row.callId, static_cast<int>(newRows.size()));
@@ -167,7 +177,10 @@ void PianoToolCallModel::rebuild(const QVariantList &entries, const QVariantMap 
         row.callId = block.value(QStringLiteral("id")).toString();
         row.name = block.value(QStringLiteral("name")).toString();
         row.arguments = block.value(QStringLiteral("arguments")).toMap();
-        row.status = QStringLiteral("pending");
+        row.argumentsError = block.value(QStringLiteral("argumentsError")).toString();
+        row.status =
+            row.argumentsError.isEmpty() ? QStringLiteral("pending") : QStringLiteral("invalid");
+        row.isError = !row.argumentsError.isEmpty();
         if (!rowAtByCallId.contains(row.callId))
             rowAtByCallId.insert(row.callId, static_cast<int>(newRows.size()));
         newRows.append(std::move(row));
@@ -270,6 +283,7 @@ bool PianoToolCallRef::hasResult() const { return m_row.hasResult; }
 QString PianoToolCallRef::resultText() const { return m_row.resultText; }
 QVariantList PianoToolCallRef::resultImages() const { return m_row.resultImages; }
 QVariantMap PianoToolCallRef::details() const { return m_row.details; }
+QString PianoToolCallRef::argumentsError() const { return m_row.argumentsError; }
 
 void PianoToolCallRef::refresh() {
     PianoToolCallModel::Row row;
@@ -321,6 +335,10 @@ void PianoToolCallRef::refresh() {
     if (row.details != m_row.details) {
         m_row.details = row.details;
         emit detailsChanged();
+    }
+    if (row.argumentsError != m_row.argumentsError) {
+        m_row.argumentsError = row.argumentsError;
+        emit argumentsErrorChanged();
     }
     m_row = row;
 }

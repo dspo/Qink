@@ -4,7 +4,8 @@
 // 组合→提交的 TextEdit 处理路径与真机同径）。
 //
 // 生产组件面：SuggestWidget（inputMethodComposing 守卫）× SelectionController
-// × StreamHostMarkdown × QuoteComposer（批注框）全经 Steer 模块直用生产版。
+// × StreamHostMarkdown × QuoteComposer（批注 chip 行）× AnnotationEditorCard
+// （锚定批注编辑卡）全经 Steer 模块直用生产版。
 //
 // 覆盖：
 //   1. suggest 组合态不触发：preedit 中的触发符不弹层；commit 后恢复评估弹层
@@ -130,6 +131,20 @@ Item {
         width: root.width - 24
     }
 
+    // 生产锚定批注编辑卡（TranscriptView 内同款组件）：批注输入 IME 组合守卫
+    AnnotationEditorCard {
+        id: commentCard
+        objectName: "imeCommentCard"
+        visible: composer.count > 0
+        x: 24
+        y: 240
+        number: 1
+        quoteText: "被引用的原文"
+        onSaveRequested: (comment) => {
+            if (composer.count > 0) composer.setComment(0, comment)
+        }
+    }
+
     TestCase {
         id: testCase
         when: windowShown
@@ -160,17 +175,14 @@ Item {
         }
 
         function commentEditor() {
-            // 批注输入框定位：QuoteChip 内 TextArea 无 objectName（他泳道文件），
-            // 按 placeholderText 鸭子类型深搜（注入面稳定：文案为生产契约）
-            const needle = "写批注"
-            const stack = [composer]
+            // 生产锚定编辑卡的批注输入框（objectName 契约）
+            const stack = [commentCard]
             while (stack.length > 0) {
                 const cur = stack.pop()
                 const kids = cur.children
                 for (let i = 0; i < kids.length; i++) {
                     const k = kids[i]
-                    if (k.placeholderText !== undefined
-                            && String(k.placeholderText).indexOf(needle) >= 0)
+                    if (k.objectName === "annotationEditorInput")
                         return k
                     stack.push(k)
                 }
@@ -263,7 +275,7 @@ Item {
         }
 
         function test_quoteCommentCommitKeepsCharacters() {
-            // 批注框 commit 不丢字：preedit 恰好被 commitString 替换，payload 同步
+            // 批注编辑卡 commit 不丢字：preedit 恰好被 commitString 替换，保存回填 chip 行
             composer.addQuote({ text: "被引用的原文", source: { rowId: "r1", blockId: "r1:0", start: 0, end: 6 } })
             tryCompare(composer, "count", 1)
             const cmt = commentEditor()
@@ -278,6 +290,7 @@ Item {
             verify(ImeInject.commit(cmt, "批注乙"))
             verify(!cmt.inputMethodComposing)
             compare(cmt.text, "批注乙")
+            keyClick(Qt.Key_Return)
             tryCompare(composer, "count", 1)
             compare(composer.quotes[0].comment, "批注乙")
 
@@ -285,6 +298,7 @@ Item {
             verify(ImeInject.preedit(cmt, "xy"))
             verify(ImeInject.commit(cmt, "续"))
             compare(cmt.text, "批注乙续")
+            keyClick(Qt.Key_Return)
             compare(composer.quotes[0].comment, "批注乙续")
         }
     }

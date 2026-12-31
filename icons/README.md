@@ -22,6 +22,8 @@
 - grip-vertical：lucide「grip-vertical」原样（24 盒，拖拽抓柄；ISC，见下方许可台账）。
 - 工具种类图标（Piano 工具卡专用，lucide 原样 24 盒）：bot、file-text、
   file-diff、file-pen、list-checks、wrench（ISC，见下方许可台账）。
+- 工具状态图标（Piano ToolCard）：loader-circle / exclamation-mark 为 lucide
+  原样（24 盒，ISC，见下方许可台账）；check 沿用 QML 系既有几何。
 - download（Piano 看图器「保存图片」钮，四期）：lucide「download」原样（24 盒，ISC，
   见下方许可台账）。
 - rotate-ccw（Piano 转录行「重试本轮」钮，四期）：lucide「rotate-ccw」原样（24 盒，
@@ -48,7 +50,7 @@ SVG path d → Canvas 调用序列：M/m L/l H/h V/v C/c S/s Q/q T/t A/a Z/z、
 
 | 来源 | 许可 | 用途 |
 |---|---|---|
-| lucide「settings」「grip-vertical」「download」「rotate-ccw」+ 工具种类图标几何（gear / grip-vertical / download / rotate-ccw / bot / file-text / file-diff / file-pen / list-checks / wrench，24 盒 path 原样） | ISC | 第三方几何；其余全部自绘 |
+| lucide「settings」「grip-vertical」「download」「rotate-ccw」「exclamation-mark」+ 工具种类图标几何（gear / grip-vertical / download / rotate-ccw / exclamation-mark / bot / file-text / file-diff / file-pen / list-checks / wrench，24 盒 path 原样） | ISC | 第三方几何；其余全部自绘 |
 | react（peer） | MIT | 组件运行时（宿主供给） |
 | typescript / @types/bun / @types/react（dev） | MIT / MIT / MIT | 工具链 |
 

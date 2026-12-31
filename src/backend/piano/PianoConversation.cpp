@@ -8,6 +8,9 @@
 #include <QStringList>
 #include <QUuid>
 #include <QVariant>
+#include <algorithm>
+#include <limits>
+#include <ranges>
 #include <utility>
 
 #include "PianoDiff.h"
@@ -61,6 +64,41 @@ qlonglong sumUsageField(const QVariantMap &usage, const QString &field) {
         if (value.isValid()) total += static_cast<qlonglong>(value.toDouble());
     }
     return total;
+}
+
+qlonglong usageCount(const QVariantMap &usage, const QString &field) {
+    const double value = usage.value(field).toDouble();
+    return value > 0.0 ? static_cast<qlonglong>(value) : 0;
+}
+
+// 单条 usage 描述的上下文占用：pi calculateContextTokens 口径
+// totalTokens || input+output+cacheRead+cacheWrite。
+qlonglong contextTokensOfUsage(const QVariantMap &usage) {
+    if (usage.isEmpty()) return 0;
+    const qlonglong total =
+        static_cast<qlonglong>(usage.value(QStringLiteral("totalTokens")).toDouble());
+    if (total > 0) return total;
+    return usageCount(usage, QStringLiteral("input")) +
+           usageCount(usage, QStringLiteral("output")) +
+           usageCount(usage, QStringLiteral("cacheRead")) +
+           usageCount(usage, QStringLiteral("cacheWrite"));
+}
+
+// 当前上下文占用：从最新条目倒扫，跳过 aborted/error/无有效 usage；遇到上下文
+// 边界（reset/compaction/head/edits）即停（新上下文尚无回复 → 0）。
+int latestContextTokens(const PianoEntryModel &entries) {
+    const QList<PianoEntryModel::Row> &rows = entries.rows();
+    for (const PianoEntryModel::Row &row : std::views::reverse(rows)) {
+        if (row.contextBoundary) return 0;
+        if (row.role != QLatin1String("assistant")) continue;
+        if (row.stopReason == QLatin1String("aborted") || row.stopReason == QLatin1String("error"))
+            continue;
+        const qlonglong tokens =
+            contextTokensOfUsage(row.message.value(QStringLiteral("usage")).toMap());
+        if (tokens > 0)
+            return static_cast<int>(std::min<qlonglong>(tokens, std::numeric_limits<int>::max()));
+    }
+    return 0;
 }
 
 double sumUsageCost(const QVariantMap &usage) {
@@ -288,7 +326,11 @@ void PianoConversation::submitInput(const QString &text, const QVariantList &ima
     QVariantMap body;
     body.insert(QStringLiteral("submission"), draft);
     body.insert(QStringLiteral("requestId"), requestId);
-    sendRequest(QStringLiteral("submit"), body, {});
+    sendRequest(QStringLiteral("submit"), body, [this, text, whenBusy](const QVariantMap &reply) {
+        const QVariantMap submission = reply.value(QStringLiteral("submission")).toMap();
+        const QString id = pianoIdToString(submission.value(QStringLiteral("id")).toDouble());
+        if (!id.isEmpty()) emit inputAccepted(id, text, whenBusy);
+    });
 }
 
 // ── 生命周期 ────────────────────────────────────────────────────────────
@@ -579,6 +621,18 @@ void PianoConversation::queueMove(const QString &id, const QString &beforeId) {
     sendRequest(QStringLiteral("inbox"), body, {});
 }
 
+void PianoConversation::sendNow(const QString &id) {
+    if (m_inbox->modeOf(id) == QLatin1String("write")) return;
+    const QString text = m_inbox->textOf(id);
+    const QVariantList images = m_inbox->imagesOf(id);
+    if (text.isEmpty() && images.isEmpty()) return;
+    queueRemove(id);
+    if (m_busy)
+        interruptAndSend(text, images);
+    else
+        send(text, images);
+}
+
 void PianoConversation::loadEarlier() {
     if (!m_canLoadEarlier || m_fetchingEarlier || m_replayMode) return;
     const QVariantList window = m_view.toMap().value(QStringLiteral("entries")).toList();
@@ -837,8 +891,10 @@ void PianoConversation::refreshDerived() {
     if (assignIfChanged(&m_compacting,
                         !live.value(QStringLiteral("compactions")).toList().isEmpty()))
         emit compactingChanged();
-    if (assignIfChanged(&m_contextTokens, live.value(QStringLiteral("contextTokens")).toInt()))
-        emit contextTokensChanged();
+    const int contextTokens = live.contains(QStringLiteral("contextTokens"))
+                                  ? live.value(QStringLiteral("contextTokens")).toInt()
+                                  : latestContextTokens(*m_entries);
+    if (assignIfChanged(&m_contextTokens, contextTokens)) emit contextTokensChanged();
 
     const QVariantMap model = agent.value(QStringLiteral("model")).toMap();
     if (assignIfChanged(&m_modelProvider, model.value(QStringLiteral("provider")).toString()))

@@ -3,10 +3,9 @@ import QtQuick
 import Steer
 
 // 工具行（原型定稿版 / Piano ToolCard 同形）：无外框、无卡片、无页脚。
-// 摘要条 = 行首图标 + 一行摘要（等宽 uiLg，次要色，hover 提亮）。运行中行首换成
-// 旋转 spinner（Lucide loader-circle，Theme.info）；完成换回工具图标；失败
-// circle-x / 出错 circle-alert（图标形状 + 颜色双通道，不单靠颜色）。
-// 子代理泳道：行首 bot + 主题 + 右端「新 sheet 查看」chevron（整行点击直开只读页签）。
+// 摘要条 = 行首状态图标 + 一行摘要（等宽 uiLg，次要色，hover 提亮）。
+// 运行中行首为旋转 loader-circle（Theme.info）；成功完成 check（Theme.up）；
+// 失败 exclamation-mark（Theme.warn）；子代理泳道用 bot 图标（整行点击直开只读页签）。
 // 点击摘要行展开详情：参数原样 mono 文本、文本 diff（DiffBlock）、运行中 ANSI 输出
 // （AnsiOutput）、结果代码（CodeCard，带换行/拷贝图标控件）、结果图片缩略行——
 // 统一排在 24px 缩进的展开列里（原型「无框 + 细竖线」语言，不套卡片外框）。
@@ -75,27 +74,22 @@ Rectangle {
         : qsTr("子代理 · %1").arg(root.subagentStatusLabel)
     readonly property string kindIcon: root._icon(root.ref.name)
     readonly property string subagentConversationId: root._idString(root.ref.details["conversationId"])
-    // 终态三分：running（槽位 pending/running，无结果） / done / error（isError 或
-    // details.status 为失败）——原型同形
+    // 终态三分：running（槽位 pending/running，无结果） / done / error（isError、
+    // details.status 为失败，或参数解析失败导致调用未执行；ask 走等待/回执分支）——原型同形
     readonly property bool running: !root.ref.hasResult && !root.askLane
         && (root.ref.status === "running" || root.ref.status === "pending")
     readonly property bool failed: String(root.ref.details["status"] || "") === "failed"
-    readonly property bool errored: root.ref.isError || root.failed
+    readonly property bool invalidArguments: root.ref.argumentsError !== ""
+    readonly property bool errored: root.ref.isError || root.failed || root.invalidArguments
     readonly property color statusColor: root.running ? Theme.info
-        : root.failed ? Theme.destructive
         : root.errored ? Theme.warn
         : root.askPendingLane ? Theme.warn
         : Theme.up
-    // 终态图标：失败 circle-x / 出错 circle-alert / 完成 circle-check-big；
-    // 运行中由 spinner 位接管
-    readonly property string icon: root.failed ? "circle-x"
-        : root.errored ? "circle-alert"
-        : root.askLane ? "message-circle-question"
-        : root.subagentLane ? "bot" : "circle-check-big"
-    readonly property string statusText: root.running ? ""
-        : root.failed ? qsTr("失败")
-        : root.errored ? qsTr("出错")
-        : root.askPendingLane ? qsTr("等待回答") : ""
+    // 终态图标（Lucide）：提问等待 message-circle-question / 失败 exclamation-mark（黄）/
+    // 完成 check（绿）/ 子代理 bot；运行中由 spinner 位接管（loader-circle，蓝）
+    readonly property string icon: root.askLane ? "message-circle-question"
+        : root.errored ? "exclamation-mark"
+        : root.subagentLane ? "bot" : "check"
     readonly property string summary: root.subagentLane
         ? root.subagentSummary
         : root.askPendingLane ? qsTr("向用户提问 · 等待回答")
@@ -195,7 +189,7 @@ Rectangle {
         height: root.compact ? 22 : 28
         visible: !root.askResultLane
 
-        // 行首：运行中 = 旋转 spinner；否则工具 / 子代理 / 失败图标
+        // 行首：运行中 = 旋转 spinner；否则状态图标（完成 check / 失败 exclamation-mark / 子代理 bot）
         Item {
             id: iconSlot
             x: 2
@@ -205,12 +199,14 @@ Rectangle {
 
             Glyph {
                 id: glyph
+                objectName: "toolCardStatusIcon" // qmltest 探针
                 anchors.centerIn: parent
                 visible: !root.running && !root.askPendingLane
                 name: root.icon
                 size: 14
-                tint: root.errored ? root.statusColor
-                    : root.hovered ? Theme.foreground : Theme.mutedForeground
+                tint: root.subagentLane && !root.errored
+                    ? (root.hovered ? Theme.foreground : Theme.mutedForeground)
+                    : root.statusColor
             }
 
             Glyph {
@@ -225,6 +221,7 @@ Rectangle {
             // loader-circle），持续旋转只表达「在进行」，不做进度
             Glyph {
                 id: spinner
+                objectName: "toolCardSpinner" // qmltest 探针
                 anchors.centerIn: parent
                 visible: root.running
                 name: "loader-circle"
@@ -260,25 +257,8 @@ Rectangle {
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
             spacing: 6
-
-            // 失败 / 出错：文字 + 图标双通道（颜色只是辅助）
-            visible: root.statusText !== "" || root.subagentLane
-            Text {
-                anchors.verticalCenter: parent.verticalCenter
-                visible: root.statusText !== ""
-                text: root.statusText
-                color: root.statusColor
-                font.family: PianoTokens.sans
-                font.pixelSize: Theme.uiLg
-                textFormat: Text.PlainText
-            }
-            Glyph {
-                anchors.verticalCenter: parent.verticalCenter
-                visible: root.statusText !== "" && !root.askPendingLane
-                name: root.icon
-                size: 13
-                tint: root.statusColor
-            }
+            visible: root.subagentLane
+            width: root.subagentLane ? 20 : 0
 
             // 子代理：「新 sheet 中查看」入口（chevron）
             Item {
@@ -313,7 +293,8 @@ Rectangle {
                 }
             }
             Accessible.role: Accessible.Button
-            Accessible.name: root.summary + (root.statusText !== "" ? " · " + root.statusText : "")
+            Accessible.name: root.summary +
+                (!root.subagentLane && root.errored ? " · " + qsTr("失败") : "")
             Accessible.onPressAction: root._activate()
         }
     }
@@ -340,6 +321,19 @@ Rectangle {
             wrapMode: Text.NoWrap
             elide: Text.ElideRight
             maximumLineCount: 3
+            textFormat: Text.PlainText
+        }
+
+        // 参数解析失败（如输出达到上限被截断）：调用从未执行，展开说明原因
+        Text {
+            objectName: "toolCardArgumentsError"
+            width: parent.width
+            visible: root.invalidArguments
+            text: qsTr("工具参数不完整，调用未执行：%1").arg(root._firstLine(root.ref.argumentsError))
+            color: Theme.warn
+            font.family: PianoTokens.mono
+            font.pixelSize: Theme.uiLg
+            wrapMode: Text.Wrap
             textFormat: Text.PlainText
         }
 

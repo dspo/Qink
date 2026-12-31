@@ -30,15 +30,16 @@ public:
         CallIdRole = Qt::UserRole + 1,
         NameRole,
         ArgumentsRole,  // toolCall.arguments（无则空 map）
-        StatusRole,     // 有结果 "done"，否则 pi.live 槽 status，否则 "pending"
+        StatusRole,     // 有结果 "done"；参数解析失败 "invalid"；否则槽 status，否则 "pending"
         OutputRole,     // 槽保留的运行中输出（缺省空串）
-        IsErrorRole,    // 结果 isError（无结果 false）
+        IsErrorRole,    // 结果 isError 或参数解析失败（否则 false）
         HasResultRole,
-        ResultTextRole,     // 结果 text 块拼接
-        ResultImagesRole,   // 结果 image 块原样（{ dataBase64?, mimeType, … } 不转译）
-        DetailsRole,        // 结果 details 优先，否则槽 details，否则空 map
-        EntryIdRole,        // 发起调用的 assistant 条目
-        ResultEntryIdRole,  // 结果条目（未到则空）
+        ResultTextRole,      // 结果 text 块拼接
+        ResultImagesRole,    // 结果 image 块原样（{ dataBase64?, mimeType, … } 不转译）
+        DetailsRole,         // 结果 details 优先，否则槽 details，否则空 map
+        EntryIdRole,         // 发起调用的 assistant 条目
+        ResultEntryIdRole,   // 结果条目（未到则空）
+        ArgumentsErrorRole,  // toolCall.argumentsError（模型输出截断/参数 JSON 解析失败）
     };
     Q_ENUM(Role)
 
@@ -55,6 +56,7 @@ public:
         QVariantMap details;
         QString entryId;
         QString resultEntryId;
+        QString argumentsError;
         bool operator==(const Row &) const = default;
     };
 
@@ -104,6 +106,7 @@ class PianoToolCallRef : public QObject {
     Q_PROPERTY(QString resultText READ resultText NOTIFY resultTextChanged)
     Q_PROPERTY(QVariantList resultImages READ resultImages NOTIFY resultImagesChanged)
     Q_PROPERTY(QVariantMap details READ details NOTIFY detailsChanged)
+    Q_PROPERTY(QString argumentsError READ argumentsError NOTIFY argumentsErrorChanged)
 
 public:
     explicit PianoToolCallRef(QObject *parent = nullptr);
@@ -122,6 +125,7 @@ public:
     [[nodiscard]] QString resultText() const;
     [[nodiscard]] QVariantList resultImages() const;
     [[nodiscard]] QVariantMap details() const;
+    [[nodiscard]] QString argumentsError() const;
 
 signals:
     void modelChanged();
@@ -136,6 +140,7 @@ signals:
     void resultTextChanged();
     void resultImagesChanged();
     void detailsChanged();
+    void argumentsErrorChanged();
 
 private slots:
     void refresh();

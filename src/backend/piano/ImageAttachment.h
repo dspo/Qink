@@ -92,6 +92,11 @@ public:
     Q_INVOKABLE void retry(int index);
     /** 清空（发送后 / 组件销毁前）。 */
     Q_INVOKABLE void clear();
+    /**
+     * 恢复 wire ImageInput 列表（takeBack 暂存行带图取回）：解码已在正文/收件箱里
+     * 归一化过的 base64、生成缩略图，直接落 ready 条目；超上限截断。返回是否有新增。
+     */
+    Q_INVOKABLE bool restoreWireImages(const QVariantList &images);
     /** 发送载荷：仅 ready 条目，剥展示字段 → [{type:"image",data,mimeType}]。 */
     [[nodiscard]] Q_INVOKABLE QVariantList readyWireImages() const;
     /**

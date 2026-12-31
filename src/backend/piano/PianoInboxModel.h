@@ -42,6 +42,7 @@ public:
         bool hasImages = false;
         QString entryKind;
         QString summary;
+        QVariantList images;  // 排队内容里的 image 块 → wire ImageInput（{dataBase64, mimeType}）
         bool operator==(const Row &) const = default;
     };
 
@@ -58,6 +59,8 @@ public:
     Q_INVOKABLE QString textOf(const QString &submissionId) const;
     Q_INVOKABLE QString modeOf(const QString &submissionId) const;
     Q_INVOKABLE bool hasImagesOf(const QString &submissionId) const;
+    // 暂存行图片（sendNow 立即发送时随文本一起重发；缺省空表）
+    Q_INVOKABLE QVariantList imagesOf(const QString &submissionId) const;
     // write 条目（上下文写入）的 kind 与人话摘要（QueuePanel 的 write 泳道用）；
     // 非 write 条目 / 无此 id 返回空串。
     Q_INVOKABLE QString entryKindOf(const QString &submissionId) const;

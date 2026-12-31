@@ -53,6 +53,9 @@ public:
         bool isError = false;
         QString stopReason;
         bool hasImages = false;
+        // 上下文边界（条目带 head / edits，或 pi.reset / pi.compaction）：该条目
+        // 起进入新上下文，此前 assistant usage 不再描述当前上下文。
+        bool contextBoundary = false;
         bool operator==(const Row &) const = default;
     };
 

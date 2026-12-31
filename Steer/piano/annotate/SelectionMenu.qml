@@ -14,13 +14,15 @@ Item {
 
     property var info: null
     property bool commentEnabled: true
+    property string warningText: ""
     property bool copied: false
 
     signal commentRequested()
     signal copyRequested()
 
     readonly property string accessibleName:
-        commentEnabled ? qsTr("批注 / 拷贝") : qsTr("拷贝")
+        root.warningText !== "" ? qsTr("选区过长 / 拷贝")
+        : commentEnabled ? qsTr("批注 / 拷贝") : qsTr("拷贝")
 
     implicitWidth: row.implicitWidth
     implicitHeight: 32
@@ -50,6 +52,20 @@ Item {
     Row {
         id: row
         anchors.fill: parent
+
+        // 超长选区警告（只给拷贝）
+        Text {
+            visible: root.warningText !== ""
+            height: row.height
+            verticalAlignment: Text.AlignVCenter
+            leftPadding: Theme.space6
+            rightPadding: Theme.space6
+            text: root.warningText
+            color: Theme.warn
+            font.family: PianoTokens.sans
+            font.pixelSize: Theme.uiSm
+            textFormat: Text.PlainText
+        }
 
         // 批注
         Item {
@@ -92,9 +108,9 @@ Item {
             }
         }
 
-        // 细分隔线（仅批注按钮在时）
+        // 细分隔线（批注按钮或超长警告在时）
         Rectangle {
-            visible: root.commentEnabled
+            visible: root.commentEnabled || root.warningText !== ""
             width: 1
             height: row.height
             color: Theme.borderColor

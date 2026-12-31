@@ -36,6 +36,8 @@ Item {
     // 会话端点：onCompleted 装配；attach 应答/回放就位前 attached=false
     property PianoConversation conversation: null
     readonly property int inboxCount: root.conversation !== null ? root.conversation.inbox.count : 0
+    // 批注删除撤销 toast（QuoteComposer.undoStateChanged 驱动）
+    property bool annotationUndoVisible: false
     readonly property bool failed: root.conversation !== null && root.conversation.runFailureReason !== ""
     // 瞬态行（同一浮条：commandFailed 的错误 / 导出成功的提示；后写覆盖前写，
     // transientIsError 决定底色）
@@ -97,13 +99,25 @@ Item {
 
     // 发送路由：引用以引用块并入正文（durable 只有文本输入）；忙碌按车道：
     // interrupt = abort 后发送，steer = 下一边界，followUp = 本轮结束
+    function undoAnnotation() {
+        if (composer.slotItem !== null && composer.slotItem.undoRemove)
+            composer.slotItem.undoRemove()
+    }
+
     function routeSend(text, quotes, sendMode, images) {
         if (root.conversation === null) return
         const body = withQuotes(text, quotes)
         const imageList = images !== null && images !== undefined ? images : []
         if (body.trim() === "" && imageList.length === 0) return
-        if (!root.conversation.busy || sendMode === "interrupt") transcript.scrollToBottom()
+        root._dispatchRouteSend(text, body, sendMode, imageList)
+    }
+
+    function _dispatchRouteSend(text, body, sendMode, imageList) {
         const lane = sendMode === undefined || sendMode === null || sendMode === "" ? "followUp" : String(sendMode)
+        const queued = root.conversation.busy && lane !== "interrupt"
+        if (queued) root.freezeQueuedQuotes(text, body)
+        else root.markQuotesSent()
+        if (!root.conversation.busy || lane === "interrupt") transcript.scrollToBottom()
         if (root.conversation.busy) root.sendOnLane(body, lane, imageList)
         else root.conversation.send(body, imageList)
     }
@@ -115,16 +129,21 @@ Item {
         else root.conversation.followUp(body, imageList)
     }
 
-    // 引用块：每条引用逐行加 "> "，引用之间空引用行隔开
+    function freezeQueuedQuotes(text, body) {
+        if (composer.slotItem !== null && composer.slotItem.freezeQueued)
+            composer.slotItem.freezeQueued(text, body)
+    }
+
+    function markQuotesSent() {
+        if (composer.slotItem !== null && composer.slotItem.markSent)
+            composer.slotItem.markSent()
+    }
+
+    // 引用块（含批注 comment）格式化单一源在 QuoteComposerLogic.composeMessage
     function withQuotes(text, quotes) {
         const list = quotes !== null && quotes !== undefined ? quotes : []
-        if (list.length === 0) return text
-        const lines = []
-        for (let i = 0; i < list.length; i++) {
-            const quoteText = String(list[i].text !== undefined ? list[i].text : list[i])
-            lines.push("> " + quoteText.split("\n").join("\n> "))
-        }
-        return lines.join("\n>\n") + "\n\n" + text
+        const raw = text === null || text === undefined ? "" : String(text)
+        return QuoteComposerLogic.composeMessage(raw, list)
     }
 
     // ---- 目录诊断（PianoLink.modelsReport → 空目录成因一句话，注入 Composer /
@@ -356,27 +375,40 @@ Item {
             root.subagentSeed(cwd, childConversationId))
     }
 
-    // 队列「立即发送」：撤回后按当前忙闲 steer / send（排队条目只回放文本）
+    // 队列「立即发送」：撤回后按当前忙闲立即打断 / 直发（核心在
+    // PianoConversation::sendNow；排队条目的文本与图片一并重发）
     function sendNow(submissionId) {
-        if (root.conversation === null) return
-        const text = root.conversation.inbox.textOf(submissionId)
-        if (text === "") return
-        root.conversation.queueRemove(submissionId)
-        if (root.conversation.busy) root.conversation.steer(text)
-        else root.conversation.send(text)
+        if (root.conversation !== null) root.conversation.sendNow(submissionId)
     }
 
-    function clearQueue() {
-        if (root.conversation === null) return
-        const ids = root.conversation.inbox.submissionIds()
-        for (let i = 0; i < ids.length; i++) root.conversation.queueRemove(ids[i])
+    function _restoreQueuedQuotes(submissionId, text) {
+        if (composer.slotItem !== null && composer.slotItem.restoreQueued)
+            return composer.slotItem.restoreQueued(submissionId, text)
+        return null
+    }
+
+    function _applyTakeBack(restored, text, images) {
+        if (images.length > 0) composer.restoreImages(images)
+        composer.insertText(restored !== null ? String(restored.bodyText || "") : text)
+        if (restored !== null || images.length > 0) composer.focusInput()
     }
 
     function takeBack(submissionId) {
         if (root.conversation === null) return
-        const text = root.conversation.inbox.textOf(submissionId)
+        const inbox = root.conversation.inbox
+        const text = inbox.textOf(submissionId)
+        const images = inbox.imagesOf(submissionId)
+        const restored = root._restoreQueuedQuotes(submissionId, text)
         root.conversation.queueRemove(submissionId)
-        composer.insertText(text)
+        root._applyTakeBack(restored, text, images)
+    }
+
+    function removeQueued(submissionId) {
+        if (root.conversation === null) return
+        const text = root.conversation.inbox.textOf(submissionId)
+        if (composer.slotItem !== null && composer.slotItem.dropQueued)
+            composer.slotItem.dropQueued(submissionId, text)
+        root.conversation.queueRemove(submissionId)
     }
 
     onShownChanged: root.publishHandleState()
@@ -399,7 +431,14 @@ Item {
             rewindDialog.restored = result.restored !== undefined ? result.restored : []
             rewindDialog.skipped = result.skipped !== undefined ? result.skipped : []
         }
+        function onInputAccepted(submissionId, text, whenBusy) {
+            if (composer.slotItem !== null && composer.slotItem.bindQueuedSubmission)
+                composer.slotItem.bindQueuedSubmission(text, submissionId, whenBusy)
+        }
         function onCommandFailed(op, errorName, message) {
+            if (op === "submit" && composer.slotItem !== null
+                    && composer.slotItem.recoverUnboundQueued)
+                composer.slotItem.recoverUnboundQueued()
             root.showErrorLine(op + " 失败：" + errorName + " " + message)
         }
     }
@@ -439,8 +478,11 @@ Item {
     }
 
     TranscriptView {
+        // 编辑卡打开时盖过 sheet 级外点 overlay；QueuePanel 同步抬到更高层
+        z: transcript.editorVisible ? 2 : 0
         id: transcript
         conversation: root.conversation
+        annotationSource: composer.quoteSource
         streamActive: root.shown && (!Window.window || Window.window.active)
         readOnly: root.readOnly
         anchors {
@@ -454,9 +496,6 @@ Item {
         // 抬转录底部补偿，末行不被面板盖住
         bottomInset: (queueStrip.visible ? queueStrip.height + Theme.space3 + 12 : 0)
             + (askCard.visible ? askCard.height + Theme.space3 : 0)
-        // 引用落 Composer 的 QuoteComposer：只读子会话没有可落的面（Composer 整面
-        // 让位），意图在此拦下（菜单侧同步不出场，见 TranscriptView 选区菜单）
-        onQuoteRequested: (info) => { if (!root.readOnly) composer.addQuote(info) }
         // 行级分叉：fork 出的新会话无键，经 forked(conversationId) 开新 sheet 绑定
         //（只读子会话拦截——fork 是对子会话历史的改写）
         onForkRequested: (entryId) => {
@@ -534,23 +573,32 @@ Item {
         }
     }
 
+    // 批注编辑卡打开时：转录外的 sheet 区域（Composer / 暂存 / 其它）点击一律取消编辑
+    Item {
+        id: annotationEditorOutsideCatcher
+        anchors.fill: parent
+        visible: transcript.editorVisible
+        z: 1
+        TapHandler { onTapped: transcript.cancelEditor() }
+    }
+
     // 暂存面板（pi.inbox）：有排队/引导条目才占位，堆在 Composer 正上方；空闲仍有
-    // 条目 = 打断后停靠（onAbort:"keep"），下一轮输入开头领取
+    // 条目 = 打断后停靠（onAbort:"keep"），下一轮输入开头领取。宽度与左缘对齐
+    // Composer（同转录内容栏最大宽度约束）
     QueuePanel {
         id: queueStrip
+        x: composer.x
+        width: composer.width
+        z: transcript.editorVisible ? 3 : 0
         anchors {
-            left: parent.left
-            right: parent.right
             bottom: composer.top
-            leftMargin: Theme.space6
-            rightMargin: Theme.space6
             bottomMargin: Theme.space3
         }
         visible: root.inboxCount > 0 && !root.readOnly
         inbox: root.conversation !== null ? root.conversation.inbox : null
         paused: root.conversation !== null && !root.conversation.busy && root.inboxCount > 0
         onEditRequested: (id) => root.takeBack(id)
-        onRemoveRequested: (id) => root.conversation.queueRemove(id)
+        onRemoveRequested: (id) => root.removeQueued(id)
         onModeChangeRequested: (id, mode) => root.conversation.queueSetMode(id, mode)
         onReorderRequested: (id, beforeId) => root.conversation.queueMove(id, beforeId)
         onSendNowRequested: (id) => {
@@ -558,7 +606,6 @@ Item {
             composer.focusInput()
         }
         onReturnToInput: composer.focusInput()
-        onClearRequested: root.clearQueue()
     }
 
     // 注入 Composer 引用槽位的 Component（托管模式：消息正文用 Composer 的输入框，
@@ -568,7 +615,11 @@ Item {
 
         QuoteComposer {
             showInput: false
+            inbox: root.conversation !== null ? root.conversation.inbox : null
+            inboxLive: root.conversation !== null && root.conversation.attached
             onCompose: (text, quotes) => root.routeSend(text, quotes, "", [])
+            onEditRequested: (id) => root.transcriptView.openEditEditor(id)
+            onUndoStateChanged: (available) => root.annotationUndoVisible = available
         }
     }
 
@@ -602,6 +653,65 @@ Item {
         onFocusQueueRequested: (id) => queueStrip.focusHead(id)
         onCommandRequested: (name, args) => root.runCommand(name, args)
         onSubagentOpenRequested: (cid) => root.openSubagentSheet(cid)
+    }
+
+    // 删除批注撤销 toast（6 秒窗在 QuoteComposer；此处只画浮条）
+    Rectangle {
+        id: annotationUndoToast
+        objectName: "annotationUndoToast"
+        visible: root.annotationUndoVisible && !transcript.editorVisible
+        z: 80
+        anchors.horizontalCenter: parent.horizontalCenter
+        y: composer.y - height - Theme.space4
+            - (queueStrip.visible ? queueStrip.height + Theme.space3 : 0)
+        width: undoToastRow.implicitWidth + Theme.space6 * 2
+        height: 36
+        radius: Theme.radiusControl
+        color: Theme.popover
+        border.width: 1
+        border.color: Theme.borderColor
+
+        Row {
+            id: undoToastRow
+            anchors.centerIn: parent
+            spacing: Theme.space6
+
+            Text {
+                text: qsTr("已删除批注")
+                color: Theme.foreground
+                font.family: PianoTokens.sans
+                font.pixelSize: Theme.uiBase
+                textFormat: Text.PlainText
+            }
+            Item {
+                id: undoToastBtn
+                objectName: "annotationUndoBtn"
+                width: undoToastLabel.implicitWidth
+                height: undoToastLabel.implicitHeight
+                activeFocusOnTab: true
+                Accessible.role: Accessible.Button
+                Accessible.name: qsTr("撤销")
+                Accessible.onPressAction: root.undoAnnotation()
+                Keys.onReturnPressed: root.undoAnnotation()
+                Keys.onEnterPressed: root.undoAnnotation()
+                Keys.onSpacePressed: root.undoAnnotation()
+
+                Text {
+                    id: undoToastLabel
+                    text: qsTr("撤销")
+                    color: Theme.info
+                    font.family: PianoTokens.sans
+                    font.pixelSize: Theme.uiBase
+                    font.weight: Theme.weightSemibold
+                    textFormat: Text.PlainText
+                }
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: root.undoAnnotation()
+                }
+            }
+        }
     }
 
     // 顶部横幅：sidecar 失败 / 会话未连接 / 上一轮失败（持久显示，非瞬态）

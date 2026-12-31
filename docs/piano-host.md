@@ -65,6 +65,7 @@ attach 的 ok 应答以 `view` 初始化整棵视图树，`conversation` 的 `ke
 | `setModel / setThinkingLevel` | `configure` | `AgentChange` 原词 |
 | `setTitle(title)` | `setTitle` | |
 | `queueRemove / queueSetMode / queueMove` | `inbox` | 一次提交一编辑（数值 id） |
+| `sendNow(id)` | `inbox` → `submit`（忙碌 `abort` → `submit`） | 暂存行「立即发送」：先撤回该条；忙碌立即打断当前轮（abort 应答后 submit），空闲直发；文本与图片一并重发；write / 空内容忽略 |
 | `loadEarlier()` | `entries` | 见 §5 |
 | `ask.answer`（内部） | `ask.answer` | `PianoAskController::submitRequested/cancelRequested` 自动发出；`{callId, response}`，`delivered:false` 复位 submitting，失败走 `commandFailed` |
 
@@ -102,8 +103,10 @@ callId: block.id }` 把一个 toolCall 块绑到调用行的类型化属性
 - 用量面：`pi.usage.models` 各桶（`"provider/modelId"`）求和——`inputTokens` /
   `outputTokens` / `cacheReadTokens` / `cacheWriteTokens` / `reasoningTokens`
   （`reasoning` 为可选计数，缺省 0）/ `costUsd`（`cost.total` 求和）。
-- `contextTokens`：契约现未携带该键（pi.live 无此字段），属性读
-  `pi.live.contextTokens` 缺省 0，协议带上即生效。
+- `contextTokens`：当前上下文占用（tokens）。`pi.live.contextTokens` 在场优先；否则
+  取当前上下文（最近 `head` / `edits` / `pi.reset` / `pi.compaction` 边界之后）最近一条
+  有效 assistant usage——`totalTokens || input+output+cacheRead+cacheWrite`（跳过
+  `aborted` / `error` 与全零 usage）；边界后尚无回复为 0。
 - 待答提问：`attach` 应答的 `ask.pending` 与 `{event:"ask"}` 事件经
   `PianoAskController::setPending()` 投影；控制器持当前题、逐题草稿与预览态
   （`pending / callId / total / page / previewMode / canPrev / lastQuestion /

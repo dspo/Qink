@@ -105,6 +105,11 @@ PianoEntryModel::Row PianoEntryModel::rowFromEntry(const QVariantMap &entry) {
     Row row;
     row.entryId = pianoIdToString(entry.value(QStringLiteral("id")).toDouble());
     row.kind = entry.value(QStringLiteral("kind")).toString();
+    const QVariant head = entry.value(QStringLiteral("head"));
+    row.contextBoundary = (head.isValid() && !head.isNull()) ||
+                          !entry.value(QStringLiteral("edits")).toList().isEmpty() ||
+                          row.kind == QLatin1String("pi.reset") ||
+                          row.kind == QLatin1String("pi.compaction");
     const QVariantList model = entry.value(QStringLiteral("model")).toList();
     if (!model.isEmpty()) row.message = model.first().toMap();
     row.role = row.message.value(QStringLiteral("role")).toString();

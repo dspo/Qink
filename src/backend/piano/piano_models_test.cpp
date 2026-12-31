@@ -449,6 +449,69 @@ int main(int argc, char **argv) {
         check(!ref.found() && ref.name().isEmpty(), "ref: unknown callId → not found");
     }
 
+    // ── PianoToolCallModel：输出截断留下的 argumentsError 不算运行中 ──
+    {
+        PianoToolCallModel model;
+        QVariantMap malformed = toolCallBlock(QStringLiteral("call-bad"), QStringLiteral("write"));
+        malformed.insert(QStringLiteral("arguments"), QVariantMap{});
+        malformed.insert(QStringLiteral("argumentsError"),
+                         QStringLiteral("JSON Parse error: Unterminated string"));
+        const QVariantList entries{assistantEntry(10, QVariantList{malformed})};
+        model.rebuild(entries, QVariantMap{});
+        const int statusRole = static_cast<int>(PianoToolCallModel::Role::StatusRole);
+        const int isErrorRole = static_cast<int>(PianoToolCallModel::Role::IsErrorRole);
+        const int hasResultRole = static_cast<int>(PianoToolCallModel::Role::HasResultRole);
+        const int errorRole = static_cast<int>(PianoToolCallModel::Role::ArgumentsErrorRole);
+        check(model.count() == 1, "tool: malformed toolCall still makes one row");
+        check(model.data(model.index(0, 0), statusRole).toString() == QLatin1String("invalid"),
+              "tool: argumentsError marks terminal invalid");
+        check(model.data(model.index(0, 0), isErrorRole).toBool() &&
+                  !model.data(model.index(0, 0), hasResultRole).toBool(),
+              "tool: argumentsError flags error without fabricating a result");
+        check(model.data(model.index(0, 0), errorRole).toString() ==
+                  QLatin1String("JSON Parse error: Unterminated string"),
+              "tool: argumentsError surfaces");
+        check(roleNameAt(model, errorRole) == QLatin1String("argumentsError"),
+              "tool: argumentsError role name");
+
+        PianoToolCallRef ref;
+        ref.setModel(&model);
+        ref.setCallId(QStringLiteral("call-bad"));
+        check(ref.status() == QLatin1String("invalid") && ref.isError() &&
+                  ref.argumentsError() == QLatin1String("JSON Parse error: Unterminated string"),
+              "ref: argumentsError fields surface");
+        // 若后续确有结果落地，结果仍覆盖 invalid（不把真实结果挡掉）。
+        QVariantList settled = entries;
+        settled.append(toolResultEntry(11, QStringLiteral("call-bad"), true,
+                                       QVariantList{textBlock(QStringLiteral("invalid args"))}));
+        model.rebuild(settled, QVariantMap{});
+        check(ref.hasResult() && ref.status() == QLatin1String("done") && ref.isError(),
+              "ref: real result overrides invalid state");
+    }
+
+    // ── PianoInboxModel：图片块 → sendNow 重发用的 wire images ──
+    {
+        PianoInboxModel model;
+        const QVariantList content{
+            QVariantMap{{QStringLiteral("type"), QStringLiteral("text")},
+                        {QStringLiteral("text"), QStringLiteral("看图")}},
+            QVariantMap{{QStringLiteral("type"), QStringLiteral("image")},
+                        {QStringLiteral("data"), QStringLiteral("aGVsbG8=")},
+                        {QStringLiteral("mimeType"), QStringLiteral("image/png")}}};
+        model.sync(QVariantList{QVariantMap{{QStringLiteral("id"), 1.0},
+                                            {QStringLiteral("mode"), QStringLiteral("followUp")},
+                                            {QStringLiteral("content"), content}}});
+        const QVariantList images = model.imagesOf(QStringLiteral("1"));
+        check(model.hasImagesOf(QStringLiteral("1")) && images.size() == 1 &&
+                  images.at(0).toMap().value(QStringLiteral("dataBase64")).toString() ==
+                      QStringLiteral("aGVsbG8=") &&
+                  images.at(0).toMap().value(QStringLiteral("mimeType")).toString() ==
+                      QStringLiteral("image/png"),
+              "inbox: imagesOf projects image blocks to wire ImageInput");
+        check(model.imagesOf(QStringLiteral("ghost")).isEmpty(),
+              "inbox: imagesOf unknown id empty");
+    }
+
     // ── PianoInboxModel：rowsMoved / 增删差分 ────────────────────
     {
         PianoInboxModel model;

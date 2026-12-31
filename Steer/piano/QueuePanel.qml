@@ -6,10 +6,8 @@ import QtQuick.Layouts
 import Steer
 
 // 暂存（待发）消息面板（pi-app StagingRows 同款）：堆放在 Composer 上方、逐行恒可见，
-// 无折叠/无芯片摘要/无行内编辑。数据面直绑 PianoInboxModel（pi.inbox.items → 排队
-// 提交行，角色 submissionId/mode/text/hasImages 即 durable 原词）：
-//   头部：暂存 · N +「已暂停」徽标（paused：空闲但条目在栏——abort 后 onAbort:"keep"
-//         的条目，不自动发送）+ 清空
+// 无折叠/无芯片摘要/无行内编辑/无头部标题与清空条。数据面直绑 PianoInboxModel
+//（pi.inbox.items → 排队提交行，角色 submissionId/mode/text/hasImages 即 durable 原词）：
 //   行：抓柄（拖拽同泳道重排）→ 队首圆点（index===0 高亮）→ 单行正文（elide +
 //       ToolTip；点击=编辑移回 composer）→ 图片角标 → 行尾四钮
 //       （引导开关 / 编辑 / 立即发送 / 移除；write 行仅「移除」，正文不可点击编辑）
@@ -33,7 +31,7 @@ Item {
 
     // 收件箱模型（sheet 注入：conversation.inbox）
     property PianoInboxModel inbox: null
-    // 已暂停（sheet 派生：!busy && inbox.count > 0）：仅徽标语义
+    // 已暂停（sheet 派生：!busy && inbox.count > 0）：抑制暂停态首次入列闪光
     property bool paused: false
 
     // ---- 行投影（泳道含在 map 内：QueueReorderLogic 以 lane 字段判泳道）----
@@ -129,7 +127,6 @@ Item {
     property bool _flashReady: false
 
     // ---- 尺寸常量 ----
-    readonly property real headerHeight: 24
     readonly property real rowHeight: 32
     readonly property int rowSpacing: Theme.space1
     readonly property real rowStride: root.rowHeight + root.rowSpacing
@@ -150,10 +147,9 @@ Item {
         if (head && root.items.length && String(root.items[0].id) === id)
             head.forceActiveFocus(Qt.OtherFocusReason)
     }
-    signal clearRequested()
 
     implicitWidth: 400
-    implicitHeight: Theme.space1 * 2 + root.headerHeight + root.rowsHeight
+    implicitHeight: root.rowsHeight
     Accessible.role: Accessible.Grouping
     Accessible.name: qsTr("暂存消息（%1 条）").arg(root.items.length)
 
@@ -256,105 +252,11 @@ Item {
         onTriggered: root.cancelDrag()
     }
 
-    // ---- 头部：暂存 · N + 已暂停徽标 + 清空 ----
-    Item {
-        id: header
-        x: 4
-        y: Theme.space1
-        width: parent.width - 8
-        height: root.headerHeight
-
-        Row {
-            anchors.verticalCenter: parent.verticalCenter
-            spacing: Theme.space3
-
-            Text {
-                text: qsTr("暂存 · %1").arg(root.items.length)
-                color: Theme.mutedForeground
-                font.family: PianoTokens.mono
-                font.pixelSize: Theme.uiLg
-                textFormat: Text.PlainText
-                anchors.verticalCenter: parent.verticalCenter
-            }
-
-            Rectangle {
-                id: pausedBadge
-                objectName: "queuePausedBadge"
-                visible: root.paused
-                width: pausedLabel.implicitWidth + 12
-                height: 20
-                radius: Theme.radiusFull
-                color: "transparent"
-                border.width: 1
-                border.color: Qt.alpha(Theme.warn, 0.4)
-                anchors.verticalCenter: parent.verticalCenter
-
-                Text {
-                    id: pausedLabel
-                    anchors.centerIn: parent
-                    text: qsTr("已暂停")
-                    color: Theme.warn
-                    font.family: PianoTokens.sans
-                    font.pixelSize: Theme.uiLg
-                    textFormat: Text.PlainText
-                }
-                HoverHandler { id: pausedHover }
-                ToolTip.visible: pausedHover.hovered
-                ToolTip.delay: 400
-                ToolTip.text: qsTr("停止后保留的条目不会自动发送")
-                Accessible.role: Accessible.StaticText
-                Accessible.name: qsTr("已暂停：停止后保留的条目不会自动发送")
-            }
-        }
-
-        Item {
-            id: clearBtn
-            objectName: "queueClearButton"
-            anchors.right: parent.right
-            anchors.verticalCenter: parent.verticalCenter
-            width: clearLabel.implicitWidth + 8
-            height: 20
-            opacity: clearMouse.pressed ? 0.6 : 1
-            activeFocusOnTab: true
-            Accessible.role: Accessible.Button
-            Accessible.name: qsTr("清空")
-            Accessible.onPressAction: root.clearRequested()
-            Keys.onReturnPressed: root.clearRequested()
-            Keys.onEnterPressed: root.clearRequested()
-            Keys.onSpacePressed: root.clearRequested()
-
-            Rectangle {
-                anchors.fill: parent
-                anchors.margins: -2
-                radius: Theme.radiusSmall
-                color: "transparent"
-                border.width: clearBtn.activeFocus ? 2 : 0
-                border.color: Theme.primary
-            }
-            Text {
-                id: clearLabel
-                anchors.centerIn: parent
-                text: qsTr("清空")
-                color: clearMouse.containsMouse ? Theme.foreground : Theme.mutedForeground
-                font.family: PianoTokens.mono
-                font.pixelSize: Theme.uiLg
-                textFormat: Text.PlainText
-            }
-            MouseArea {
-                id: clearMouse
-                anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onClicked: root.clearRequested()
-            }
-        }
-    }
-
     // ---- 行列表（逐行堆放；无滚动、无高度预算）----
     Item {
         id: rowsHost
         x: 4
-        y: Theme.space1 * 2 + root.headerHeight
+        y: 0
         width: parent.width - 8
         height: root.rowsHeight
 
@@ -397,8 +299,7 @@ Item {
                     Keys.onReturnPressed: row.confirm()
                     Keys.onEnterPressed: row.confirm()
                     function confirm() {
-                        if (!row.rowWrite && !row.rowHasImages)
-                            root.sendNowRequested(row.rowId)
+                        if (!row.rowWrite) root.sendNowRequested(row.rowId)
                     }
                     Accessible.role: Accessible.ListItem
                     Accessible.name: row.rowWrite ? row.rowDisplayText

@@ -18,7 +18,7 @@ const QStringList &keys() {
 }
 
 // content：字符串（user 输入常态）或块数组（Text | Image）。
-void collectInput(const QVariant &content, QString *text, bool *hasImages) {
+void collectInput(const QVariant &content, QString *text, bool *hasImages, QVariantList *images) {
     if (content.typeId() == QMetaType::QString) {
         *text = content.toString();
         return;
@@ -32,6 +32,13 @@ void collectInput(const QVariant &content, QString *text, bool *hasImages) {
             text->append(block.value(QStringLiteral("text")).toString());
         } else if (type == QLatin1String("image")) {
             *hasImages = true;
+            if (images == nullptr) continue;
+            QString data = block.value(QStringLiteral("data")).toString();
+            if (data.isEmpty()) data = block.value(QStringLiteral("dataBase64")).toString();
+            QString mime = block.value(QStringLiteral("mimeType")).toString();
+            if (mime.isEmpty()) mime = QStringLiteral("image/png");
+            images->append(QVariantMap{{QStringLiteral("dataBase64"), data},
+                                       {QStringLiteral("mimeType"), mime}});
         }
     }
 }
@@ -88,6 +95,11 @@ bool PianoInboxModel::hasImagesOf(const QString &submissionId) const {
     return row != nullptr && row->hasImages;
 }
 
+QVariantList PianoInboxModel::imagesOf(const QString &submissionId) const {
+    const Row *row = rowById(m_rows, submissionId);
+    return row != nullptr ? row->images : QVariantList{};
+}
+
 QString PianoInboxModel::entryKindOf(const QString &submissionId) const {
     const Row *row = rowById(m_rows, submissionId);
     return row != nullptr ? row->entryKind : QString();
@@ -131,7 +143,7 @@ PianoInboxModel::Row PianoInboxModel::rowFromItem(const QVariantMap &item) {
     Row row;
     row.submissionId = pianoIdToString(item.value(QStringLiteral("id")).toDouble());
     row.mode = item.value(QStringLiteral("mode")).toString();
-    collectInput(item.value(QStringLiteral("content")), &row.text, &row.hasImages);
+    collectInput(item.value(QStringLiteral("content")), &row.text, &row.hasImages, &row.images);
     // write 条目（上下文写入：排队的 reset / 压缩摘要）携带 entry 草稿
     //（{ kind, data?, model?, head? }）：kind 原词进 EntryKindRole；pi.reset 的
     // handoff 以 user 消息随 entry.model 携带（durable harness.reset 的写入形状），
@@ -147,7 +159,8 @@ PianoInboxModel::Row PianoInboxModel::rowFromItem(const QVariantMap &item) {
                     continue;
                 QString handoff;
                 bool ignoredImages = false;
-                collectInput(message.value(QStringLiteral("content")), &handoff, &ignoredImages);
+                collectInput(message.value(QStringLiteral("content")), &handoff, &ignoredImages,
+                             nullptr);
                 row.summary = handoff;
                 break;
             }

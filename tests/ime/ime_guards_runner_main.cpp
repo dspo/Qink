@@ -6,10 +6,13 @@
 #include <QtQuickTest/quicktest.h>
 
 #include "imeinject.h"
+#include "piano/PianoInboxModel.h"
 #include "steer_qml_runner_types.h"
 
 int main(int argc, char *argv[]) {
     registerSteerQmlRunnerTypes();
+    qmlRegisterUncreatableType<steer::piano::PianoInboxModel>(
+        "Steer", 1, 0, "PianoInboxModel", "PianoInboxModel 由 PianoConversation 持有");
     qmlRegisterSingletonType<ImeInject>(
         "SteerIme", 1, 0, "ImeInject", [](QQmlEngine *qmlEngine, QJSEngine *jsEngine) -> QObject * {
             // 所有权归 QML 引擎（Qt 单例惯例）。

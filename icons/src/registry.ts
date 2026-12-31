@@ -299,6 +299,8 @@ export const registry = {
   "circle-check-big": { box: 24, stroke: ["M21.801 10 A10 10 0 1 1 17 3.335", "M9 11 L12 14 L22 4"], fill: [] },
   "circle-x": { box: 24, stroke: [circlePath(12, 12, 10), "M15 9 L9 15", "M9 9 L15 15"], fill: [] },
   "circle-alert": { box: 24, stroke: [circlePath(12, 12, 10), "M12 8 L12 12", "M12 16 L12.01 16"], fill: [] },
+  // 工具失败状态（Piano ToolCard）：Lucide "exclamation-mark"（ISC），24 盒原路径。
+  "exclamation-mark": { box: 24, stroke: ["M12 15V4", "M12 20h.01"], fill: [] },
   "circle-pause": { box: 24, stroke: [circlePath(12, 12, 10), "M10 9 L10 15", "M14 9 L14 15"], fill: [] },
   "arrow-up": { box: 20, stroke: ["M10 15 L10 5.5 M6.5 9 L10 5.5 L13.5 9"], fill: [] },
   // arrow-up mirrored across y = 10

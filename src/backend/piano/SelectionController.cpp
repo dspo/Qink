@@ -4,14 +4,23 @@
 #include <QClipboard>
 #include <QGuiApplication>
 #include <QJSEngine>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonValue>
 #include <QMetaObject>
 #include <QMimeData>
 #include <QQmlEngine>
 #include <QQuickItem>
 #include <QQuickTextDocument>
+#include <QRegularExpression>
 #include <QStringList>
+#include <QTextBlock>
 #include <QTextCursor>
 #include <QTextDocument>
+#include <QTextLayout>
+#include <QTextLine>
+#include <algorithm>
 #include <cmath>
 #include <limits>
 
@@ -21,6 +30,18 @@ namespace {
 
 constexpr qreal kBlockSnapMargin = 2.0;
 constexpr qreal kNearestHorizontalWeight = 0.05;
+constexpr qreal kMarkBubbleSize = 18.0;
+constexpr qreal kMarkBubbleOverhang = 14.0;
+constexpr qreal kMarkEndInset = 3.0;
+
+// 消息归属键：助手消息内各 block 的 rowId 形如 <stableKey>:c<slot>，用户行是
+// entryId。去掉 :cN 后缀后同一条消息的多个块共享 owner（选区门禁同消息口径）。
+QString ownerFromRowId(const QString &rowId) {
+    static const QRegularExpression suffix(QStringLiteral(":c\\d+$"));
+    QString owner = rowId;
+    owner.remove(suffix);
+    return owner;
+}
 
 void invokeVoid(QObject *object, const char *method, int a, int b) {
     if (!object) return;
@@ -539,6 +560,8 @@ QVariantMap SelectionController::buildInfo(const QList<Part> &parts) const {
     QStringList pieces;
     QVariantList anchors;
     bool hasRect = false;
+    bool sameOwner = true;
+    QString owner;
     qreal x0 = 0;
     qreal y0 = 0;
     qreal x1 = 0;
@@ -562,14 +585,21 @@ QVariantMap SelectionController::buildInfo(const QList<Part> &parts) const {
         const Part &part = parts.at(i);
         const BlockPtr &block = part.block;
         if (!block || !block->te || !block->item) continue;
+        const QString blockOwner = ownerFromRowId(block->rowId);
+        if (i == 0)
+            owner = blockOwner;
+        else if (blockOwner != owner)
+            sameOwner = false;
         QObject *te = block->te.data();
         QQuickItem *teItem = block->item.data();
-        pieces.append(cleanText(getText(te, part.start, part.end)));
+        const QString piece = cleanText(getText(te, part.start, part.end));
+        pieces.append(piece);
         anchors.append(QVariantMap{
             {QStringLiteral("rowId"), block->rowId},
             {QStringLiteral("blockId"), block->blockId},
             {QStringLiteral("start"), part.start},
             {QStringLiteral("end"), part.end},
+            {QStringLiteral("text"), piece},
         });
         if (parts.size() == 1) {
             const int mid = (part.start + part.end) / 2;
@@ -603,8 +633,191 @@ QVariantMap SelectionController::buildInfo(const QList<Part> &parts) const {
              {QStringLiteral("height"), hasRect ? y1 - y0 : 0},
          }},
         {QStringLiteral("blockCount"), static_cast<int>(parts.size())},
+        {QStringLiteral("sameOwner"), sameOwner},
     };
 }
+
+QList<QRectF> SelectionController::anchorLineRects(const QVariantMap &anchor,
+                                                   QQuickItem *mapRoot) const {
+    QList<QRectF> out;
+    if (!mapRoot) return out;
+    const QString rowId = anchor.value(QStringLiteral("rowId")).toString();
+    const QString blockId = anchor.value(QStringLiteral("blockId")).toString();
+    QObject *te = nullptr;
+    for (const Registered &reg : m_registered) {
+        if (!reg.textEdit || reg.rowId != rowId || reg.blockId != blockId) continue;
+        te = reg.textEdit.data();
+        break;
+    }
+    auto *item = qobject_cast<QQuickItem *>(te);
+    if (!item || !item->isVisible()) return out;
+    const int limit = textLength(te);
+    if (limit <= 0) return out;
+    const int start = std::clamp(anchor.value(QStringLiteral("start")).toInt(), 0, limit);
+    const int end = std::clamp(anchor.value(QStringLiteral("end")).toInt(), 0, limit);
+    if (end <= start) return out;
+    const QString expected = anchor.value(QStringLiteral("text")).toString();
+    if (!expected.isEmpty() && cleanText(getText(te, start, end)) != expected) return out;
+
+    // 裁到最近的裁剪祖先（CodeCard 内滚动等），避免标记压出卡片。
+    QRectF clipRect;
+    bool hasClip = false;
+    for (QQuickItem *ancestor = item->parentItem(); ancestor && ancestor != mapRoot;
+         ancestor = ancestor->parentItem()) {
+        if (!ancestor->clip()) continue;
+        const QPointF topLeft = ancestor->mapToItem(mapRoot, QPointF(0, 0));
+        const QRectF rect(topLeft.x(), topLeft.y(), ancestor->width(), ancestor->height());
+        clipRect = hasClip ? clipRect.intersected(rect) : rect;
+        hasClip = true;
+    }
+
+    auto *quickDoc =
+        qobject_cast<QQuickTextDocument *>(te->property("textDocument").value<QObject *>());
+    QTextDocument *doc = quickDoc ? quickDoc->textDocument() : nullptr;
+    if (doc) {
+        int pos = start;
+        while (pos < end) {
+            const QTextBlock block = doc->findBlock(pos);
+            if (!block.isValid()) break;
+            const int blockStart = block.position();
+            const int blockEnd = blockStart + block.length();
+            if (QTextLayout *layout = block.layout()) {
+                for (int i = 0; i < layout->lineCount(); ++i) {
+                    const QTextLine line = layout->lineAt(i);
+                    if (!line.isValid()) continue;
+                    const int lineStart = blockStart + line.textStart();
+                    const int lineEnd = lineStart + line.textLength();
+                    const int segStart = std::max(start, lineStart);
+                    const int segEnd = std::min(end, lineEnd);
+                    if (segEnd <= segStart) continue;
+                    const int layoutStart = segStart - blockStart;
+                    const int layoutEnd = segEnd - blockStart;
+                    const qreal x1 = line.cursorToX(layoutStart);
+                    const qreal x2 = line.cursorToX(layoutEnd);
+                    const qreal width = std::abs(x2 - x1);
+                    if (width <= 0.01) continue;
+                    const QRectF cursor = positionToRectangle(te, segStart);
+                    const qreal height = cursor.height() > 0.5 ? cursor.height() : line.height();
+                    // RTL/双向文本 x2 < x1：以段首光标为右缘，向左取宽。
+                    const qreal leftDelta = x2 < x1 ? x2 - x1 : 0.0;
+                    const QRectF local(cursor.x() + leftDelta, cursor.y(), width, height);
+                    const QPointF mapped = item->mapToItem(mapRoot, local.topLeft());
+                    QRectF mappedRect(mapped, local.size());
+                    if (hasClip) mappedRect = mappedRect.intersected(clipRect);
+                    if (mappedRect.width() <= 0.01 || mappedRect.height() <= 0.01) continue;
+                    out.append(mappedRect);
+                }
+            }
+            if (blockEnd <= pos) break;
+            pos = std::min(end, blockEnd);
+        }
+    }
+    if (out.isEmpty()) {
+        const QRectF first = positionToRectangle(te, start);
+        const QRectF last = positionToRectangle(te, end - 1);
+        if (first.height() > 0.5) {
+            const qreal left = std::min(first.left(), last.left());
+            const qreal right = std::max(first.right(), last.right());
+            const QRectF local(left, first.y(), std::max<qreal>(right - left, 1.0), first.height());
+            const QPointF mapped = item->mapToItem(mapRoot, local.topLeft());
+            QRectF mappedRect(mapped, local.size());
+            if (hasClip) mappedRect = mappedRect.intersected(clipRect);
+            if (mappedRect.width() > 0.01 && mappedRect.height() > 0.01) out.append(mappedRect);
+        }
+    }
+    return out;
+}
+
+QVariantList SelectionController::markGeometry(const QString &spansJson, int revision) const {
+    Q_UNUSED(revision)
+    QVariantList out;
+    const QJsonDocument doc = QJsonDocument::fromJson(spansJson.toUtf8());
+    if (!doc.isArray()) return out;
+    QQuickItem *target = contentItem();
+    if (!target) target = m_coordinateRoot.data();
+    QRectF lastLine;
+    bool hasLine = false;
+    for (const auto &value : doc.array()) {
+        const QList<QRectF> lines = anchorLineRects(value.toObject().toVariantMap(), target);
+        for (const QRectF &line : lines) {
+            hasLine = true;
+            lastLine = line;
+            out.append(QVariantMap{{QStringLiteral("kind"), QStringLiteral("line")},
+                                   {QStringLiteral("x"), line.x()},
+                                   {QStringLiteral("y"), line.y()},
+                                   {QStringLiteral("width"), line.width()},
+                                   {QStringLiteral("height"), line.height()}});
+        }
+    }
+    if (hasLine) {
+        out.append(QVariantMap{
+            {QStringLiteral("kind"), QStringLiteral("bubble")},
+            {QStringLiteral("x"), lastLine.right() - kMarkEndInset},
+            {QStringLiteral("y"), lastLine.top() - kMarkBubbleOverhang},
+            {QStringLiteral("width"), kMarkBubbleSize},
+            {QStringLiteral("height"), kMarkBubbleSize},
+        });
+    }
+    return out;
+}
+
+QVariantMap SelectionController::markAnchor(const QString &spansJson) const {
+    QVariantMap out;
+    const QJsonDocument doc = QJsonDocument::fromJson(spansJson.toUtf8());
+    if (!doc.isArray()) return out;
+    QQuickItem *root = m_coordinateRoot ? m_coordinateRoot.data() : contentItem();
+    if (!root) return out;
+    QRectF lastLine;
+    bool hasLine = false;
+    for (const auto &value : doc.array()) {
+        const QList<QRectF> lines = anchorLineRects(value.toObject().toVariantMap(), root);
+        if (lines.isEmpty()) continue;
+        hasLine = true;
+        lastLine = lines.last();
+    }
+    if (!hasLine) return out;
+    const qreal left = lastLine.right() - kMarkEndInset;
+    const qreal top = lastLine.top() - kMarkBubbleOverhang;
+    out.insert(QStringLiteral("center"), left + kMarkBubbleSize / 2);
+    out.insert(QStringLiteral("top"), top);
+    out.insert(QStringLiteral("bottom"), top + kMarkBubbleSize);
+    return out;
+}
+
+QVariantMap SelectionController::selectionBounds(const QVariantList &anchors) const {
+    QVariantMap out;
+    QQuickItem *root = m_coordinateRoot ? m_coordinateRoot.data() : contentItem();
+    if (!root) return out;
+    bool has = false;
+    qreal x0 = 0;
+    qreal y0 = 0;
+    qreal x1 = 0;
+    qreal y1 = 0;
+    for (const QVariant &entry : anchors) {
+        const QList<QRectF> lines = anchorLineRects(entry.toMap(), root);
+        for (const QRectF &line : lines) {
+            if (!has) {
+                x0 = line.left();
+                y0 = line.top();
+                x1 = line.right();
+                y1 = line.bottom();
+                has = true;
+                continue;
+            }
+            x0 = std::min(x0, line.left());
+            y0 = std::min(y0, line.top());
+            x1 = std::max(x1, line.right());
+            y1 = std::max(y1, line.bottom());
+        }
+    }
+    if (!has) return out;
+    out.insert(QStringLiteral("center"), (x0 + x1) / 2);
+    out.insert(QStringLiteral("top"), y0);
+    out.insert(QStringLiteral("bottom"), y1);
+    return out;
+}
+
+void SelectionController::noteGeometryChanged() { emit geometryChanged(); }
 
 void SelectionController::finishDrag() {
     if (!m_dragging) return;

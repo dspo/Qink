@@ -73,9 +73,20 @@ public:
     Q_INVOKABLE void finishDrag();
     Q_INVOKABLE void cancelDrag();
     Q_INVOKABLE void clearSelection();
+    // 可滚动/换行的可选文本块几何变化时通知标记层重算（CodeCard 内滚动等）。
+    Q_INVOKABLE void noteGeometryChanged();
     Q_INVOKABLE QVariant describeCurrent() const;
     Q_INVOKABLE QVariantMap copyCurrent();
     Q_INVOKABLE QString linkAt(QObject *textEdit, qreal x, qreal y) const;
+    // 批注标记几何（坐标相对 list.contentItem，随内容滚动）：返回线段与气泡
+    // 图元列表 [{kind:"line"|"bubble", x, y, width, height}]；锚点解析不上时
+    // 安静跳过（不画错位）。revision 仅用于 QML 绑定重算依赖。
+    Q_INVOKABLE QVariantList markGeometry(const QString &spansJson, int revision) const;
+    // 同锚点气泡在 coordinateRoot 视口坐标的锚点 {center, top, bottom}；无则空表。
+    Q_INVOKABLE QVariantMap markAnchor(const QString &spansJson) const;
+    // 选区锚点集合的并集包围盒（coordinateRoot 视口坐标）：{center, top, bottom}；
+    // 新增编辑卡定位用（真实行矩形，避免用光标矩形导致的上下偏移）。
+    Q_INVOKABLE QVariantMap selectionBounds(const QVariantList &anchors) const;
 
 signals:
     void listViewChanged();
@@ -90,6 +101,7 @@ signals:
     void selectionUpdated();
     void selectionCommitted(const QVariantMap &info);
     void selectionCanceled();
+    void geometryChanged();
 
 private:
     struct Block {
@@ -146,6 +158,7 @@ private:
     void clearHighlight();
     void startDrag(const BlockPtr &block, qreal pos);
     QVariantMap buildInfo(const QList<Part> &parts) const;
+    QList<QRectF> anchorLineRects(const QVariantMap &anchor, QQuickItem *mapRoot) const;
 
     static QObject *objectFromVariant(const QVariant &value);
     static QString cleanText(const QString &text);

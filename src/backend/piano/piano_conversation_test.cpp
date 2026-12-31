@@ -144,6 +144,18 @@ QVariantMap assistantEntry(double id, const QVariantList &content) {
                                   {QStringLiteral("stopReason"), QStringLiteral("stop")}}}}};
 }
 
+QVariantMap assistantEntryWithUsage(double id, const QVariantMap &usage,
+                                    const QString &stopReason = QStringLiteral("stop")) {
+    return QVariantMap{
+        {QStringLiteral("id"), id},
+        {QStringLiteral("kind"), QStringLiteral("pi.assistant")},
+        {QStringLiteral("model"),
+         QVariantList{QVariantMap{{QStringLiteral("role"), QStringLiteral("assistant")},
+                                  {QStringLiteral("content"), QVariantList{textBlock("回答")}},
+                                  {QStringLiteral("stopReason"), stopReason},
+                                  {QStringLiteral("usage"), usage}}}}};
+}
+
 QVariantMap toolResultEntry(double id, const QString &callId, const QString &toolName,
                             const QString &text) {
     return QVariantMap{
@@ -440,6 +452,8 @@ int main(int argc, char **argv) {
         check(!conversation.busy() && !conversation.streaming(),
               "replay(chat): 收尾忙碌与流式均落 false");
         check(conversation.entries()->count() == 3, "replay(chat): 三条转录条目");
+        check(conversation.contextTokens() == 1496,
+              "replay(chat): contextTokens 取最近有效 assistant usage totalTokens");
         check(conversation.inputTokens() == 0 && conversation.outputTokens() == 38 &&
                   conversation.cacheReadTokens() == 0 && conversation.cacheWriteTokens() == 1458 &&
                   conversation.reasoningTokens() == 0 && conversation.costUsd() == 0.0,
@@ -448,6 +462,58 @@ int main(int argc, char **argv) {
                   settledSpy.status == QLatin1String("done") && settledSpy.reason.isEmpty(),
               "replay(chat): settled 事件原样转发");
         check(conversation.runFailureReason().isEmpty(), "replay(chat): 无运行失败");
+    }
+
+    // ── contextTokens：当前上下文占用派生（reset/compaction 边界与无效 usage）──
+    {
+        steer::piano::PianoConversation conversation;
+        conversation.loadRecording(QUrl::fromLocalFile(mockPath(QStringLiteral("chat.json"))));
+        conversation.replayAll();
+        const auto appendEntries = [&conversation](const QVariantList &entries) {
+            conversation.handleFrame(QVariantMap{
+                {QStringLiteral("event"), QStringLiteral("view")},
+                {QStringLiteral("ops"),
+                 QVariantList{QVariantList{QStringLiteral("p"),
+                                           QVariantList{QStringLiteral("entries")},
+                                           conversation.entries()->count(), 0, entries}}}});
+        };
+        appendEntries(QVariantList{QVariantMap{
+            {QStringLiteral("id"), 14.0},
+            {QStringLiteral("kind"), QStringLiteral("pi.reset")},
+            {QStringLiteral("head"), QStringLiteral("self")},
+            {QStringLiteral("model"),
+             QVariantList{QVariantMap{{QStringLiteral("role"), QStringLiteral("user")},
+                                      {QStringLiteral("content"), QStringLiteral("交接")}}}}}});
+        check(conversation.contextTokens() == 0, "contextTokens: reset 边界后无新 usage 归零");
+        const QVariantMap usage{{QStringLiteral("input"), 100.0},
+                                {QStringLiteral("output"), 20.0},
+                                {QStringLiteral("cacheRead"), 900.0},
+                                {QStringLiteral("cacheWrite"), 80.0},
+                                {QStringLiteral("totalTokens"), 1100.0}};
+        appendEntries(QVariantList{assistantEntryWithUsage(15.0, usage)});
+        check(conversation.contextTokens() == 1100, "contextTokens: 新上下文 assistant usage 派生");
+        appendEntries(
+            QVariantList{assistantEntryWithUsage(16.0,
+                                                 QVariantMap{{QStringLiteral("input"), 0.0},
+                                                             {QStringLiteral("output"), 0.0},
+                                                             {QStringLiteral("cacheRead"), 0.0},
+                                                             {QStringLiteral("cacheWrite"), 0.0},
+                                                             {QStringLiteral("totalTokens"), 0.0}},
+                                                 QStringLiteral("error"))});
+        check(conversation.contextTokens() == 1100,
+              "contextTokens: error/全零 usage 跳过，回落到上一条有效 usage");
+        appendEntries(
+            QVariantList{QVariantMap{{QStringLiteral("id"), 17.0},
+                                     {QStringLiteral("kind"), QStringLiteral("pi.compaction")},
+                                     {QStringLiteral("head"), 15.0}}});
+        check(conversation.contextTokens() == 0, "contextTokens: compaction 边界后尚无回复归零");
+        appendEntries(QVariantList{
+            assistantEntryWithUsage(18.0, QVariantMap{{QStringLiteral("input"), 100.0},
+                                                      {QStringLiteral("output"), 20.0},
+                                                      {QStringLiteral("cacheRead"), 900.0},
+                                                      {QStringLiteral("cacheWrite"), 80.0}})});
+        check(conversation.contextTokens() == 1100,
+              "contextTokens: totalTokens 缺失时按 input+output+cacheRead+cacheWrite 求和");
     }
 
     // ── tools 录制回放：工具槽 pending → done + 结果 ────────────────────
@@ -906,6 +972,187 @@ int main(int argc, char **argv) {
         check(
             submission.value(QStringLiteral("content")).toString() == QStringLiteral("打断后重说"),
             "interruptAndSend: submit 内容正确");
+    }
+
+    // ── sendNow：暂存行立即发送——忙碌打断（abort → submit），空闲直发 ──
+    {
+        const auto attachWithInbox = [](steer::piano::PianoConversation &conversation,
+                                        FrameSink &sink, bool busy) {
+            conversation.setConversationId(QStringLiteral("6"));
+            conversation.attach();
+            const QVariantMap inbox{
+                {QStringLiteral("items"),
+                 QVariantList{
+                     QVariantMap{{QStringLiteral("id"), 12.0},
+                                 {QStringLiteral("mode"), QStringLiteral("steer")},
+                                 {QStringLiteral("content"), QStringLiteral("立即发送这条")}}}}};
+            QVariantMap live;
+            if (busy)
+                live.insert(QStringLiteral("run"), QVariantMap{{QStringLiteral("taskId"), 1.0}});
+            const QVariantMap docs{{QStringLiteral("pi.live"), live},
+                                   {QStringLiteral("pi.inbox"), inbox}};
+            deliverOk(conversation, lastFrame(sink),
+                      QVariantMap{
+                          {QStringLiteral("conversation"), QVariantMap{{QStringLiteral("id"), 6}}},
+                          {QStringLiteral("view"),
+                           QVariantMap{{QStringLiteral("conversation"),
+                                        QVariantMap{{QStringLiteral("id"), 6}}},
+                                       {QStringLiteral("entries"), QVariantList{}},
+                                       {QStringLiteral("docs"), docs}}}});
+        };
+        {
+            steer::piano::PianoConversation conversation;
+            FrameSink sink;
+            conversation.setTransport(&sink);
+            attachWithInbox(conversation, sink, true);
+            check(conversation.busy() && conversation.inbox()->textOf(QStringLiteral("12")) ==
+                                             QStringLiteral("立即发送这条"),
+                  "sendNow(busy): 前置忙碌与暂存行就位");
+            const qsizetype before = sink.frames.size();
+            conversation.sendNow(QStringLiteral("12"));
+            check(sink.frames.size() == before + 2, "sendNow(busy): 撤回 + abort 两帧");
+            const QVariantMap removeFrame = sink.frames.at(before).toMap();
+            const QVariantMap edit =
+                removeFrame.value(QStringLiteral("edits")).toList().first().toMap();
+            check(removeFrame.value(QStringLiteral("op")).toString() == QLatin1String("inbox") &&
+                      edit.value(QStringLiteral("op")).toString() == QLatin1String("remove") &&
+                      edit.value(QStringLiteral("id")).toDouble() == 12.0,
+                  "sendNow(busy): 先撤回暂存条目");
+            const QVariantMap abortFrame = sink.frames.at(before + 1).toMap();
+            check(abortFrame.value(QStringLiteral("op")).toString() == QLatin1String("abort"),
+                  "sendNow(busy): 再发 abort 打断当前轮（不是 steer 排队）");
+            deliverOk(conversation, abortFrame,
+                      QVariantMap{{QStringLiteral("withdrawn"), QVariantList{}}});
+            const QVariantMap submitFrame = lastFrame(sink);
+            const QVariantMap submitted = submitFrame.value(QStringLiteral("submission")).toMap();
+            check(submitFrame.value(QStringLiteral("op")).toString() == QLatin1String("submit") &&
+                      submitted.value(QStringLiteral("content")).toString() ==
+                          QStringLiteral("立即发送这条") &&
+                      !submitted.contains(QStringLiteral("whenBusy")),
+                  "sendNow(busy): abort 应答后 submit 立即发出");
+        }
+        {
+            steer::piano::PianoConversation conversation;
+            FrameSink sink;
+            conversation.setTransport(&sink);
+            attachWithInbox(conversation, sink, false);
+            check(!conversation.busy(), "sendNow(idle): 前置空闲");
+            const qsizetype before = sink.frames.size();
+            conversation.sendNow(QStringLiteral("12"));
+            check(sink.frames.size() == before + 2 &&
+                      sink.frames.at(before).toMap().value(QStringLiteral("op")).toString() ==
+                          QLatin1String("inbox") &&
+                      lastFrame(sink).value(QStringLiteral("op")).toString() ==
+                          QLatin1String("submit") &&
+                      !lastFrame(sink)
+                           .value(QStringLiteral("submission"))
+                           .toMap()
+                           .contains(QStringLiteral("whenBusy")),
+                  "sendNow(idle): 撤回后直接 submit（无 abort）");
+        }
+        {
+            steer::piano::PianoConversation conversation;
+            FrameSink sink;
+            conversation.setTransport(&sink);
+            conversation.setConversationId(QStringLiteral("7"));
+            conversation.attach();
+            const QVariantList content{
+                QVariantMap{{QStringLiteral("type"), QStringLiteral("text")},
+                            {QStringLiteral("text"), QStringLiteral("带图")}},
+                QVariantMap{{QStringLiteral("type"), QStringLiteral("image")},
+                            {QStringLiteral("data"), QStringLiteral("aGVsbG8=")},
+                            {QStringLiteral("mimeType"), QStringLiteral("image/png")}}};
+            const QVariantMap inbox{
+                {QStringLiteral("items"),
+                 QVariantList{QVariantMap{{QStringLiteral("id"), 14.0},
+                                          {QStringLiteral("mode"), QStringLiteral("followUp")},
+                                          {QStringLiteral("content"), content}},
+                              QVariantMap{{QStringLiteral("id"), 15.0},
+                                          {QStringLiteral("mode"), QStringLiteral("followUp")},
+                                          {QStringLiteral("content"),
+                                           QVariantList{QVariantMap{
+                                               {QStringLiteral("type"), QStringLiteral("image")},
+                                               {QStringLiteral("data"), QStringLiteral("aGVsbG8=")},
+                                               {QStringLiteral("mimeType"),
+                                                QStringLiteral("image/png")}}}}}}}};
+            const QVariantMap docs{{QStringLiteral("pi.live"), QVariantMap{}},
+                                   {QStringLiteral("pi.inbox"), inbox}};
+            deliverOk(conversation, lastFrame(sink),
+                      QVariantMap{
+                          {QStringLiteral("conversation"), QVariantMap{{QStringLiteral("id"), 7}}},
+                          {QStringLiteral("view"),
+                           QVariantMap{{QStringLiteral("conversation"),
+                                        QVariantMap{{QStringLiteral("id"), 7}}},
+                                       {QStringLiteral("entries"), QVariantList{}},
+                                       {QStringLiteral("docs"), docs}}}});
+            const QVariantList images = conversation.inbox()->imagesOf(QStringLiteral("14"));
+            check(images.size() == 1 &&
+                      images.at(0).toMap().value(QStringLiteral("dataBase64")).toString() ==
+                          QStringLiteral("aGVsbG8="),
+                  "sendNow(images): inbox exposes image wire input");
+            const qsizetype before = sink.frames.size();
+            conversation.sendNow(QStringLiteral("14"));
+            const QVariantMap submission =
+                lastFrame(sink).value(QStringLiteral("submission")).toMap();
+            check(sink.frames.size() == before + 2 &&
+                      submission.value(QStringLiteral("content")).toString() ==
+                          QStringLiteral("带图") &&
+                      submission.value(QStringLiteral("images")).toList().size() == 1 &&
+                      submission.value(QStringLiteral("images"))
+                              .toList()
+                              .at(0)
+                              .toMap()
+                              .value(QStringLiteral("dataBase64"))
+                              .toString() == QStringLiteral("aGVsbG8="),
+                  "sendNow(images): text + image both resubmitted");
+            const qsizetype beforeImageOnly = sink.frames.size();
+            conversation.sendNow(QStringLiteral("15"));
+            const QVariantMap imageOnly =
+                lastFrame(sink).value(QStringLiteral("submission")).toMap();
+            check(sink.frames.size() == beforeImageOnly + 2 &&
+                      imageOnly.value(QStringLiteral("content")).toString().isEmpty() &&
+                      imageOnly.value(QStringLiteral("images")).toList().size() == 1,
+                  "sendNow(images): pure-image queued row is not dropped");
+        }
+    }
+
+    // ── inputAccepted：submit 受理应答回传 submission id / text / whenBusy ──
+    {
+        steer::piano::PianoConversation conversation;
+        FrameSink sink;
+        conversation.setTransport(&sink);
+        conversation.setConversationId(QStringLiteral("8"));
+        conversation.attach();
+        deliverOk(
+            conversation, lastFrame(sink),
+            QVariantMap{
+                {QStringLiteral("conversation"), QVariantMap{{QStringLiteral("id"), 8}}},
+                {QStringLiteral("view"),
+                 QVariantMap{
+                     {QStringLiteral("conversation"), QVariantMap{{QStringLiteral("id"), 8}}},
+                     {QStringLiteral("entries"), QVariantList{}},
+                     {QStringLiteral("docs"),
+                      QVariantMap{{QStringLiteral("pi.live"), QVariantMap{}},
+                                  {QStringLiteral("pi.inbox"),
+                                   QVariantMap{{QStringLiteral("items"), QVariantList{}}}}}}}}});
+        QString acceptedId;
+        QString acceptedText;
+        QString acceptedMode;
+        const QMetaObject::Connection conn = QObject::connect(
+            &conversation, &steer::piano::PianoConversation::inputAccepted, &conversation,
+            [&](const QString &id, const QString &text, const QString &mode) {
+                acceptedId = id;
+                acceptedText = text;
+                acceptedMode = mode;
+            });
+        conversation.steer(QStringLiteral("排队正文"), {});
+        deliverOk(
+            conversation, lastFrame(sink),
+            QVariantMap{{QStringLiteral("submission"), QVariantMap{{QStringLiteral("id"), 77.0}}}});
+        check(acceptedId == QLatin1String("77") && acceptedText == QStringLiteral("排队正文") &&
+                  acceptedMode == QLatin1String("steer"),
+              "inputAccepted: submit ack carries submission id/text/whenBusy");
+        QObject::disconnect(conn);
     }
 
     // ── ok:false 应答 → commandFailed；重复应答不重放 ────────────────────

@@ -1,0 +1,1388 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Piano Sheet · 批注交互原型</title>
+<style>
+@font-face {
+  font-family: "Geist";
+  src: url("../../theme/assets/fonts/geist/Geist-Variable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Geist Mono";
+  src: url("../../pi-app/dist/geist-mono-latin-wght-normal.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+:root {
+  --ground: #08080a;
+  --surface: #131316;
+  --card: #1b1b1f;
+  --popover: #1e1e23;
+  --inset: #101013;
+  --raised: #202024;
+  --muted: #232327;
+  --foreground: #e8e8ea;
+  --muted-foreground: #a0a0a8;
+  --faint: #6f6f78;
+  --primary: #8b7cf6;
+  --primary-fg: #14121c;
+  --accent: #2a2340;
+  --border: #2d2d33;
+  --line: #26262b;
+  --hover: #202025;
+  --warn: #ffb547;
+  --up: #45d49a;
+  --info: #7ea8ff;
+  --info-fg: #0c1220;
+  --destructive: #ff6170;
+  --ring: #6e6e78;
+  --track: #0e0e11;
+  --sans: "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --shadow: 0 24px 70px rgba(0, 0, 0, .48);
+}
+html[data-theme="light"] {
+  --ground: #f3f3f5;
+  --surface: #ffffff;
+  --card: #ffffff;
+  --popover: #ffffff;
+  --inset: #f7f7f9;
+  --raised: #f6f6f8;
+  --muted: #f2f2f4;
+  --foreground: #101014;
+  --muted-foreground: #66666b;
+  --faint: #8b8b91;
+  --primary: #6d5ae0;
+  --primary-fg: #ffffff;
+  --accent: #f1eefc;
+  --border: #dedee3;
+  --line: #e4e4e8;
+  --hover: #f0f0f3;
+  --warn: #b26a00;
+  --up: #1a8f5f;
+  --info: #3d63d1;
+  --info-fg: #ffffff;
+  --destructive: #d93848;
+  --ring: #b8b0e8;
+  --track: #ececef;
+  --shadow: 0 24px 70px rgba(20, 20, 26, .12);
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body {
+  background: var(--ground);
+  color: var(--foreground);
+  font-family: var(--sans);
+  font-size: 14px;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+  min-height: 100vh;
+}
+button, textarea { font: inherit; color: inherit; }
+button { appearance: none; }
+::selection { background: color-mix(in srgb, var(--primary) 34%, transparent); }
+html[data-theme="light"] ::selection { background: color-mix(in srgb, var(--info) 26%, transparent); }
+
+.icon { width: 16px; height: 16px; display: inline-block; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.icon.xs { width: 12px; height: 12px; }
+.icon.sm { width: 14px; height: 14px; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+
+.page { max-width: 1180px; margin: 0 auto; padding: 28px 20px 72px; }
+.topbar { display: flex; align-items: flex-end; gap: 16px; flex-wrap: wrap; padding-bottom: 18px; border-bottom: 1px solid var(--line); margin-bottom: 22px; }
+.topbar h1 { margin: 0; font-size: 22px; font-weight: 620; letter-spacing: -.02em; }
+.topbar p { margin: 4px 0 0; color: var(--muted-foreground); font-size: 13px; }
+.topbar .spacer { flex: 1; }
+.top-controls { display: flex; align-items: center; gap: 8px; }
+.ghost-btn { border: 1px solid var(--border); background: transparent; color: var(--muted-foreground); padding: 5px 10px; border-radius: 8px; cursor: pointer; font-size: 13px; }
+.ghost-btn:hover { background: var(--hover); color: var(--foreground); }
+
+.layout { display: grid; grid-template-columns: minmax(0, 840px) minmax(250px, 1fr); gap: 26px; align-items: start; }
+@media (max-width: 1040px) { .layout { grid-template-columns: minmax(0, 1fr); } }
+
+.stage-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+.stage-bar .hint { color: var(--faint); font-size: 12px; }
+.stage-bar .spacer { flex: 1; }
+.state-pill { font-family: var(--mono); font-size: 11px; color: var(--muted-foreground); border: 1px solid var(--border); background: var(--inset); padding: 2px 8px; border-radius: 999px; }
+.state-pill.editing { color: var(--info); border-color: color-mix(in srgb, var(--info) 45%, var(--border)); }
+
+/* ── mock Piano sheet ─────────────────────────────────────────── */
+.sheet {
+  display: flex;
+  flex-direction: column;
+  height: min(720px, calc(100vh - 170px));
+  min-height: 560px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.sheet-head { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--line); color: var(--muted-foreground); flex: none; }
+.sheet-head .dot { width: 7px; height: 7px; border-radius: 999px; background: var(--up); }
+.sheet-head .title { color: var(--foreground); font-weight: 500; }
+.sheet-head .crumb { font-family: var(--mono); font-size: 11px; color: var(--faint); margin-left: auto; }
+
+.transcript { position: relative; flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; }
+.transcript-inner { position: relative; padding: 20px 26px 28px; display: flex; flex-direction: column; gap: 20px; }
+.msg { position: relative; z-index: 1; }
+.msg-role { font-family: var(--mono); font-size: 11px; letter-spacing: .02em; color: var(--faint); margin-bottom: 5px; }
+.msg.assistant .msg-role { color: var(--faint); }
+.annot-body { color: var(--foreground); font-size: 14px; line-height: 1.72; -webkit-user-select: text; user-select: text; }
+.annot-body p { margin: 0 0 10px; }
+.annot-body p:last-child { margin-bottom: 0; }
+.annot-body code { font-family: var(--mono); font-size: 12.5px; background: var(--inset); border: 1px solid var(--line); border-radius: 4px; padding: 1px 4px; }
+.msg.user .annot-body { margin-left: auto; max-width: 86%; width: fit-content; background: var(--muted); border: 1px solid var(--line); border-radius: 12px; padding: 9px 13px; color: var(--foreground); }
+.msg.user .msg-role { text-align: right; }
+.msg.tool .annot-body { font-family: var(--mono); font-size: 12px; color: var(--muted-foreground); }
+
+.marks-layer { position: absolute; inset: 0; z-index: 2; pointer-events: none; }
+.mark-line { position: absolute; pointer-events: none; border-bottom: 1.5px solid var(--info); }
+.mark-line.quote { border-bottom-style: dotted; }
+.mark-line.sent-comment { border-bottom-color: var(--muted-foreground); }
+.mark-line.sent-quote { border-bottom-color: var(--muted-foreground); border-bottom-style: dotted; }
+.mark-bubble { position: absolute; width: 18px; height: 18px; pointer-events: none; }
+.mark-hit { position: absolute; left: 0; right: 0; top: 0; height: 14px; pointer-events: auto; cursor: pointer; }
+.mark-hit.sent { cursor: default; }
+
+/* ── number badge ─────────────────────────────────────────────── */
+.badge {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 16px; height: 16px; border-radius: 999px;
+  font-family: var(--sans); font-size: 10px; font-weight: 650; line-height: 16px;
+  font-variant-numeric: tabular-nums; flex: none; user-select: none;
+}
+.badge.badge-mark { width: 18px; height: 18px; font-size: 10px; line-height: 18px; }
+.badge.comment { background: var(--info); color: var(--info-fg); border: 0; }
+.badge.quote { background: transparent; color: var(--info); border: 1px solid var(--info); }
+.badge.pending { background: transparent; color: var(--info); border: 1px dashed var(--info); }
+.badge.sent-comment { background: var(--muted-foreground); color: var(--background); border: 0; }
+.badge.sent-quote { background: transparent; color: var(--muted-foreground); border: 1px solid var(--muted-foreground); }
+.badge.highlighted { box-shadow: 0 0 0 2px color-mix(in srgb, var(--info) 35%, transparent); }
+
+/* ── floating selection toolbar ───────────────────────────────── */
+.selection-toolbar {
+  position: fixed; z-index: 80; left: -9999px; top: -9999px;
+  display: flex; align-items: center; width: max-content; max-width: 360px;
+  overflow: hidden; border-radius: 8px; background: var(--popover); color: var(--foreground);
+  border: 1px solid color-mix(in srgb, var(--foreground) 12%, transparent);
+  box-shadow: 0 12px 34px rgba(0, 0, 0, .32);
+  font-size: 14px;
+}
+.selection-toolbar[hidden] { display: none; }
+.tb-warning { padding: 6px 12px; font-size: 12px; line-height: 16px; color: var(--warn); }
+.tb-btn { display: flex; align-items: center; gap: 6px; padding: 6px 12px; border: 0; background: transparent; cursor: pointer; font-size: 14px; white-space: nowrap; }
+.tb-btn:hover { background: var(--accent); }
+.tb-btn:active { opacity: .7; }
+.tb-btn .icon { color: var(--muted-foreground); }
+.tb-btn.copied .icon { color: var(--up); }
+.tb-sep { width: 1px; align-self: stretch; background: var(--border); }
+
+/* ── anchored editor card ─────────────────────────────────────── */
+.editor-card {
+  position: fixed; z-index: 85; left: -9999px; top: -9999px;
+  width: min(380px, calc(100vw - 24px));
+  display: flex; flex-direction: column; gap: 10px;
+  padding: 16px; border-radius: 8px; background: var(--popover); color: var(--foreground);
+  border: 1px solid color-mix(in srgb, var(--foreground) 12%, transparent);
+  box-shadow: 0 18px 44px rgba(0, 0, 0, .38);
+}
+.editor-card[hidden] { display: none; }
+.card-head { display: flex; align-items: center; gap: 10px; padding: 2px 8px 0; }
+.card-quote { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--muted-foreground); }
+.card-input {
+  width: 100%; min-height: 68px; max-height: 140px; resize: none; overflow-y: auto;
+  background: var(--background); color: var(--foreground);
+  border: 1px solid var(--border); border-radius: 6px; padding: 9px 10px;
+  font-family: var(--sans); font-size: 13.5px; line-height: 1.5; outline: none;
+}
+.card-input::placeholder { color: var(--faint); }
+.card-input:focus { border-color: var(--primary); box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 25%, transparent); }
+.card-error { padding: 0 8px; font-size: 12px; line-height: 16px; color: var(--warn); }
+.card-error[hidden] { display: none; }
+
+/* ── composer & chips ─────────────────────────────────────────── */
+.composer { flex: none; border-top: 1px solid var(--line); padding: 10px 16px 12px; background: var(--surface); }
+.chip-row { display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; }
+.chip-row[hidden] { display: none; }
+.chip-header { padding: 0 4px 2px; font-size: 12px; line-height: 16px; color: var(--faint); }
+.chip { display: flex; align-items: flex-start; gap: 10px; padding: 6px 10px; border-radius: 6px; background: color-mix(in srgb, var(--muted) 75%, transparent); transition: background-color .12s ease; }
+.chip.hovered, .chip:hover { background: var(--accent); }
+.chip-main { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
+.chip-quote { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; line-height: 16px; color: var(--muted-foreground); }
+.chip-quote.quote-only { color: var(--foreground); }
+.chip-comment { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; font-weight: 500; line-height: 16px; color: var(--foreground); }
+.chip-add-comment { display: inline-flex; align-items: center; gap: 4px; width: fit-content; border: 0; background: transparent; padding: 0; cursor: pointer; font-size: 12px; line-height: 16px; color: var(--info); }
+.chip-add-comment:hover { opacity: .8; }
+.chip-remove { display: flex; align-items: center; justify-content: center; width: 18px; height: 18px; margin-top: 1px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--muted-foreground); cursor: pointer; flex: none; }
+.chip-remove:hover { background: var(--accent); color: var(--foreground); }
+.chip-remove:active { opacity: .7; }
+
+.composer-box { display: flex; flex-direction: column; }
+#composerInput {
+  width: 100%; min-height: 46px; max-height: 120px; resize: none; border: 0; outline: none;
+  background: transparent; color: var(--foreground); font-family: var(--sans); font-size: 14px; line-height: 1.55;
+  padding: 4px 2px;
+}
+#composerInput::placeholder { color: var(--faint); }
+.composer-foot { display: flex; align-items: center; justify-content: flex-end; gap: 10px; padding-top: 4px; }
+.composer-foot .model { font-family: var(--mono); font-size: 11px; color: var(--faint); }
+.send-btn { border: 1px solid var(--border); background: var(--raised); color: var(--foreground); padding: 4px 12px; border-radius: 8px; cursor: pointer; font-size: 13px; }
+.send-btn:hover { background: var(--hover); }
+.send-btn:disabled { opacity: .4; cursor: default; }
+
+/* ── toast ────────────────────────────────────────────────────── */
+.toast {
+  position: fixed; z-index: 100; left: 50%; bottom: 24px; transform: translateX(-50%);
+  display: flex; align-items: center; gap: 12px; padding: 8px 12px;
+  border-radius: 8px; background: var(--popover); color: var(--foreground);
+  border: 1px solid var(--border); box-shadow: 0 12px 34px rgba(0, 0, 0, .35);
+  font-size: 13px; white-space: nowrap;
+}
+.toast[hidden] { display: none; }
+.toast button { border: 0; background: transparent; padding: 0; color: var(--info); cursor: pointer; font-weight: 600; font-size: 13px; }
+.toast button:hover { opacity: .8; }
+
+/* ── side notes ───────────────────────────────────────────────── */
+.notes { display: flex; flex-direction: column; gap: 14px; position: sticky; top: 24px; }
+.notes h2 { margin: 0; font-size: 15px; font-weight: 600; }
+.notes-card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }
+.notes-card h3 { margin: 0 0 8px; font-size: 13px; font-weight: 600; color: var(--foreground); }
+.notes-card ol { margin: 0; padding-left: 18px; color: var(--muted-foreground); font-size: 12.5px; line-height: 1.7; }
+.notes-card ol li + li { margin-top: 4px; }
+.notes-card p { margin: 0; color: var(--muted-foreground); font-size: 12.5px; line-height: 1.65; }
+.notes-card kbd { font-family: var(--mono); font-size: 11px; border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 4px; padding: 0 4px; color: var(--foreground); background: var(--inset); }
+.legend-row { display: flex; align-items: center; gap: 8px; margin-top: 7px; font-size: 12.5px; color: var(--muted-foreground); }
+.state-line { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 12.5px; color: var(--muted-foreground); }
+.state-line + .state-line { margin-top: 6px; }
+.state-line b { color: var(--foreground); font-variant-numeric: tabular-nums; }
+.notes-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+.notes-actions button { border: 1px solid var(--border); background: var(--card); color: var(--muted-foreground); padding: 5px 9px; border-radius: 7px; cursor: pointer; font-size: 12px; }
+.notes-actions button:hover { background: var(--hover); color: var(--foreground); }
+</style>
+</head>
+<body>
+<div class="page">
+  <header class="topbar">
+    <div>
+      <h1>Piano Sheet · 批注交互原型</h1>
+      <p>选区批注：正文就地编辑卡 + 原文编号标记 + Composer 上方 chip 行。<span style="font-family:var(--mono);font-size:11px">（可交互 HTML，待批注后再改 QML）</span></p>
+    </div>
+    <div class="spacer"></div>
+    <div class="top-controls">
+      <button class="ghost-btn" id="themeBtn" type="button">切换浅色</button>
+      <button class="ghost-btn" id="resetBtn" type="button">重置原型</button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <main>
+      <div class="stage-bar">
+        <span class="state-pill" id="statePill">空闲</span>
+        <span class="hint">在下方转录正文里拖选一句话试试；也可以在侧栏点「选中示例句子」。</span>
+      </div>
+
+      <section class="sheet" aria-label="Piano 对话批注原型">
+        <div class="sheet-head">
+          <span class="dot"></span>
+          <span class="title">Piano</span>
+          <span class="crumb">批注交互原型 · 可交互</span>
+        </div>
+
+        <div class="transcript" id="transcript">
+          <div class="transcript-inner" id="transcriptInner">
+            <div class="msg user annot-row" data-msg-id="u1" data-kind="user">
+              <div class="msg-role">你</div>
+              <div class="annot-body">
+                <p>把批注交互改成 pi-app 那样：在正文里直接框选文字写批注，提交后原文上留编号标记，草稿集中列在 Composer 上方。</p>
+              </div>
+            </div>
+
+            <div class="msg assistant annot-row" data-msg-id="a1" data-kind="assistant">
+              <div class="msg-role">Piano · assistant</div>
+              <div class="annot-body">
+                <p>选区批注的核心是三层联动：编辑卡锚在选区附近（优先上方，放不下翻到下方），正文标记锚在原文偏移，Composer 上方的 chip 行负责集中管理。同一行消息内可连同多段一起批注；跨消息或非正文行只给拷贝。</p>
+                <p>编辑卡里 Enter 保存、Shift+Enter 换行、Esc 取消；评论可以留空，留空就退化为纯引用。保存后编号气泡与下划线留在被批注的原文上：有评论是实心蓝，仅引用是空心蓝。</p>
+                <p>点正文里的编号气泡，或点 chip 里的「添加评论」，都能回到同一张编辑卡重新修改；把评论清空保存即回到纯引用。移除 chip 会留 6 秒撤销窗。</p>
+              </div>
+            </div>
+
+            <div class="msg assistant annot-row" data-msg-id="a2" data-kind="assistant">
+              <div class="msg-role">Piano · assistant</div>
+              <div class="annot-body">
+                <p>发送时，当前作用域里的批注随消息一起离开 Composer，正文标记转为只读的灰色「已发送」标记；悬停灰色气泡可以回看发送时的原文与评论。</p>
+                <p>如果之后又在同一段文字上添加新批注，新的蓝色现批注会覆盖旧的灰色标记；同段重复发送只保留最新一条。</p>
+              </div>
+            </div>
+
+            <div class="marks-layer" id="marksLayer"></div>
+          </div>
+        </div>
+
+        <div class="composer">
+          <div class="chip-row" id="chipRow" hidden></div>
+          <div class="composer-box">
+            <textarea id="composerInput" rows="2" placeholder="输入消息，或选中上方文字添加批注…"></textarea>
+            <div class="composer-foot">
+              <span class="model">deepseek-v4.1-flash</span>
+              <button class="send-btn" id="sendBtn" type="button" disabled>发送</button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <aside class="notes">
+      <div class="notes-card">
+        <h2>交互说明</h2>
+        <ol>
+          <li>在转录正文里拖选文字：同一条消息内浮出「批注｜拷贝」；跨消息仅显示「拷贝」。</li>
+          <li>点「批注」打开编辑卡，卡片贴近选区：<kbd>Enter</kbd> 保存、<kbd>Shift</kbd>+<kbd>Enter</kbd> 换行、<kbd>Esc</kbd> 或点卡外取消；评论可空。</li>
+          <li>保存后正文原文出现下划线与编号气泡，同时条目堆在 Composer 输入框上方。</li>
+          <li>点正文编号气泡或 chip 上的铅笔可再次编辑；悬停 chip 与正文气泡互相高亮。</li>
+          <li>点 chip 的 × 移除，底部出现 6 秒撤销 toast；点「发送」演示批注随消息发出、正文标记转灰。</li>
+        </ol>
+      </div>
+      <div class="notes-card">
+        <h3>编号气泡图例</h3>
+        <div class="legend-row"><span class="badge comment">1</span> 有评论（实心蓝）</div>
+        <div class="legend-row"><span class="badge quote">2</span> 仅引用、评论留空（空心蓝）</div>
+        <div class="legend-row"><span class="badge pending">3</span> 编辑卡新增中（虚线预占）</div>
+        <div class="legend-row"><span class="badge sent-comment">1</span> <span class="badge sent-quote">2</span> 已随消息发送（灰）</div>
+      </div>
+      <div class="notes-card">
+        <h3>原型状态</h3>
+        <div class="state-line"><span>待发送批注</span><b id="statLive">0</b></div>
+        <div class="state-line"><span>已发送标记</span><b id="statSent">0</b></div>
+        <div class="state-line"><span>当前悬停</span><b id="statHover">—</b></div>
+        <div class="notes-actions">
+          <button id="sampleBtn" type="button">选中示例句子</button>
+          <button id="demoSendBtn" type="button">演示发送转灰</button>
+        </div>
+      </div>
+    </aside>
+  </div>
+</div>
+
+<script>
+(() => {
+  'use strict';
+
+  const $ = (sel, root = document) => root.querySelector(sel);
+  const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+  const transcript = $('#transcript');
+  const transcriptInner = $('#transcriptInner');
+  const marksLayer = $('#marksLayer');
+  const chipRow = $('#chipRow');
+  const composerInput = $('#composerInput');
+  const sendBtn = $('#sendBtn');
+  const statePill = $('#statePill');
+  const statLive = $('#statLive');
+  const statSent = $('#statSent');
+  const statHover = $('#statHover');
+
+  const MAX_COUNT = 8;
+  const MAX_TOTAL = 20000;
+  const MAX_SINGLE = 8000;
+  const MAX_COMMENT = 2000;
+
+  const ICONS = {
+    messageSquarePlus: '<svg class="icon xs" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M12 7v6"/><path d="M9 10h6"/></svg>',
+    copy: '<svg class="icon xs" viewBox="0 0 24 24" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>',
+    check: '<svg class="icon xs" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>',
+    x: '<svg class="icon xs" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>',
+    plus: '<svg class="icon xs" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/><path d="M12 5v14"/></svg>',
+    pencil: '<svg class="icon xs" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>'
+  };
+
+  let live = [];
+  let sent = [];
+  let seq = 0;
+  let draft = null;
+  let menu = null;
+  let hoveredId = null;
+  let toolbarCopied = false;
+  let copyFlashTimer = null;
+  let toastState = null;
+  let toolbarEl = null;
+  let cardEl = null;
+  let toastEl = null;
+  let inspectRaf = null;
+  let layoutRaf = null;
+
+  function escapeHtml(value) {
+    return String(value).replace(/[&<>"']/g, (ch) => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    })[ch]);
+  }
+
+  function cssEscape(value) {
+    if (window.CSS && CSS.escape) return CSS.escape(value);
+    return String(value).replace(/[^a-zA-Z0-9_-]/g, (ch) => '\\' + ch);
+  }
+
+  function normalizeText(text) {
+    return String(text).replace(/\s+/g, '');
+  }
+
+  function commentVariant(comment) {
+    return String(comment || '').trim() ? 'comment' : 'quote';
+  }
+
+  function itemVariant(item) {
+    return commentVariant(item.comment);
+  }
+
+  function selectionKey(item) {
+    return item.anchor
+      ? [item.messageId, item.anchor.start, item.anchor.end].join(':')
+      : [item.messageId, item.text].join(':');
+  }
+
+  function applyComment(item, comment) {
+    const next = { ...item };
+    if (comment) next.comment = comment;
+    else delete next.comment;
+    return next;
+  }
+
+  function textNodesOf(root) {
+    const nodes = [];
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) nodes.push(node);
+    return nodes;
+  }
+
+  function offsetWithin(nodes, container, offset) {
+    let cursor = 0;
+    for (const node of nodes) {
+      if (node === container) return cursor + offset;
+      cursor += node.data.length;
+    }
+    if (container.nodeType !== Node.ELEMENT_NODE) return null;
+    const before = container.childNodes[offset] || null;
+    if (!before) return nodes.reduce((sum, node) => sum + node.data.length, 0);
+    cursor = 0;
+    for (const node of nodes) {
+      if (node === before || (before.nodeType === Node.ELEMENT_NODE && before.contains(node))) return cursor;
+      cursor += node.data.length;
+    }
+    return cursor;
+  }
+
+  function captureTextAnchor(root, range) {
+    if (!root.contains(range.startContainer) || !root.contains(range.endContainer)) return null;
+    const nodes = textNodesOf(root);
+    const start = offsetWithin(nodes, range.startContainer, range.startOffset);
+    const end = offsetWithin(nodes, range.endContainer, range.endOffset);
+    if (start === null || end === null || end <= start) return null;
+    return { start, end, text: normalizeText(range.toString()) };
+  }
+
+  function resolveTextAnchor(root, anchor) {
+    const nodes = textNodesOf(root);
+    let cursor = 0;
+    let startNode = null;
+    let endNode = null;
+    for (const node of nodes) {
+      const length = node.data.length;
+      if (!startNode && anchor.start < cursor + length) {
+        startNode = { node, offset: anchor.start - cursor };
+      }
+      if (anchor.end <= cursor + length) {
+        endNode = { node, offset: anchor.end - cursor };
+        break;
+      }
+      cursor += length;
+    }
+    if (!startNode || !endNode) return null;
+    const range = document.createRange();
+    try {
+      range.setStart(startNode.node, startNode.offset);
+      range.setEnd(endNode.node, endNode.offset);
+    } catch (_err) {
+      return null;
+    }
+    return normalizeText(range.toString()) === anchor.text ? range : null;
+  }
+
+  function blockAncestorOf(element) {
+    let block = element;
+    while (block.parentElement && getComputedStyle(block).display.startsWith('inline')) {
+      block = block.parentElement;
+    }
+    return block;
+  }
+
+  function lineRectsOf(range) {
+    const root = range.commonAncestorContainer.nodeType === Node.ELEMENT_NODE
+      ? range.commonAncestorContainer
+      : range.commonAncestorContainer.parentElement;
+    if (!root) return [];
+    const rects = [];
+    const probe = document.createRange();
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    walker.currentNode = range.startContainer;
+    const first = range.startContainer.nodeType === Node.TEXT_NODE ? range.startContainer : null;
+    for (let node = first || walker.nextNode(); node; node = walker.nextNode()) {
+      if (range.comparePoint(node, 0) > 0) break;
+      if (!range.intersectsNode(node)) continue;
+      const parent = node.parentElement;
+      if (!parent) continue;
+      if (getComputedStyle(parent).userSelect === 'none') continue;
+      const start = node === range.startContainer ? range.startOffset : 0;
+      const end = node === range.endContainer ? range.endOffset : node.data.length;
+      if (end <= start) continue;
+      probe.setStart(node, start);
+      probe.setEnd(node, end);
+      const block = blockAncestorOf(parent);
+      for (const rect of probe.getClientRects()) {
+        if (rect.width > 0.5 && rect.height > 0.5) {
+          rects.push({ left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom, block });
+        }
+      }
+    }
+    const lines = [];
+    for (const rect of rects) {
+      const line = lines.find((candidate) => {
+        if (candidate.block !== rect.block) return false;
+        const overlap = Math.min(candidate.bottom, rect.bottom) - Math.max(candidate.top, rect.top);
+        return overlap > Math.min(candidate.bottom - candidate.top, rect.bottom - rect.top) / 2;
+      });
+      if (line) {
+        line.left = Math.min(line.left, rect.left);
+        line.right = Math.max(line.right, rect.right);
+        line.top = Math.min(line.top, rect.top);
+        line.bottom = Math.max(line.bottom, rect.bottom);
+      } else {
+        lines.push({ ...rect });
+      }
+    }
+    return lines
+      .map(({ block: _block, ...line }) => line)
+      .sort((a, b) => a.top - b.top || a.left - b.left);
+  }
+
+  function closestRow(node) {
+    const element = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
+    return element ? element.closest('.annot-row') : null;
+  }
+
+  function rowById(id) {
+    return transcriptInner.querySelector(`.annot-row[data-msg-id="${cssEscape(id)}"]`);
+  }
+
+  function bodyOf(row) {
+    return row ? row.querySelector('.annot-body') : null;
+  }
+
+  function rangePointOf(range) {
+    const rect = range.getBoundingClientRect();
+    return { center: rect.left + rect.width / 2, top: rect.top, bottom: rect.bottom };
+  }
+
+  function followPointOf(follow) {
+    const row = rowById(follow.messageId);
+    const body = bodyOf(row);
+    if (!body) return null;
+    const range = resolveTextAnchor(body, follow.anchor);
+    if (!range) return null;
+    const lines = lineRectsOf(range);
+    if (!lines.length) return null;
+    const first = lines[0];
+    const last = lines[lines.length - 1];
+    return {
+      center: (first.left + last.right) / 2,
+      top: first.top,
+      bottom: last.bottom
+    };
+  }
+
+  function anchoredPosition(size, anchor) {
+    const margin = 12;
+    const gap = 8;
+    const maxWidth = window.innerWidth;
+    const maxHeight = window.innerHeight;
+    const left = Math.max(margin, Math.min(maxWidth - size.width - margin, anchor.center - size.width / 2));
+    const above = anchor.top - size.height - gap >= margin;
+    const preferred = above ? anchor.top - size.height - gap : anchor.bottom + gap;
+    const top = Math.max(margin, Math.min(maxHeight - size.height - margin, preferred));
+    return { left, top };
+  }
+
+  function markSources() {
+    const liveKeys = new Set(live.map(selectionKey));
+    const latestSent = new Map();
+    for (const item of sent) {
+      if (!item.anchor) continue;
+      const key = selectionKey(item);
+      if (liveKeys.has(key)) continue;
+      latestSent.delete(key);
+      latestSent.set(key, item);
+    }
+    const sources = [];
+    let sentNumber = 0;
+    for (const item of latestSent.values()) {
+      sentNumber += 1;
+      const variant = commentVariant(item.comment) === 'comment' ? 'sent-comment' : 'sent-quote';
+      sources.push({ id: 'sent:' + item.id, number: sentNumber, sent: true, item, variant });
+    }
+    live.forEach((item, index) => {
+      sources.push({ id: item.id, number: index + 1, sent: false, item, variant: itemVariant(item) });
+    });
+    return sources;
+  }
+
+  function renderMarks() {
+    const hostRect = transcriptInner.getBoundingClientRect();
+    const parts = [];
+    for (const source of markSources()) {
+      if (!source.item.anchor) continue;
+      const body = bodyOf(rowById(source.item.messageId));
+      if (!body) continue;
+      const range = resolveTextAnchor(body, source.item.anchor);
+      if (!range) continue;
+      const lines = lineRectsOf(range);
+      if (!lines.length) continue;
+      const rel = lines.map((line) => ({
+        left: line.left - hostRect.left,
+        top: line.top - hostRect.top,
+        width: line.right - line.left,
+        height: line.bottom - line.top
+      }));
+      const last = lines[lines.length - 1];
+      const bubbleLeft = last.right - hostRect.left - 3;
+      const bubbleTop = last.top - hostRect.top - 14;
+      const title = source.sent
+        ? `已随消息发送\n${source.item.text}${source.item.comment ? '\n——\n' + source.item.comment : ''}`
+        : '';
+      const hit = source.sent
+        ? `<div class="mark-hit sent" title="${escapeHtml(title)}"></div>`
+        : `<div class="mark-hit" data-live-id="${escapeHtml(source.id)}" aria-label="${source.number}"></div>`;
+      parts.push(
+        `<div class="mark" data-mark-id="${escapeHtml(source.id)}" data-live="${source.sent ? '0' : '1'}">` +
+        rel.map((line) =>
+          `<div class="mark-line ${source.variant}" style="left:${line.left.toFixed(1)}px;top:${line.top.toFixed(1)}px;width:${line.width.toFixed(1)}px;height:${line.height.toFixed(1)}px"></div>`
+        ).join('') +
+        `<div class="mark-bubble" style="left:${bubbleLeft.toFixed(1)}px;top:${bubbleTop.toFixed(1)}px">` +
+        `<span class="badge badge-mark ${source.variant}${hoveredId === source.id ? ' highlighted' : ''}">${source.number}</span>` +
+        hit + '</div></div>'
+      );
+    }
+    marksLayer.innerHTML = parts.join('');
+    $$('.mark-hit[data-live-id]', marksLayer).forEach((hit) => {
+      const id = hit.dataset.liveId;
+      hit.addEventListener('pointerenter', (event) => {
+        if (event.pointerType === 'touch') return;
+        setHovered(id);
+      });
+      hit.addEventListener('pointerleave', () => {
+        if (hoveredId === id) setHovered(null);
+      });
+      hit.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        const item = live.find((candidate) => candidate.id === id);
+        if (!item) return;
+        const rect = hit.parentElement.getBoundingClientRect();
+        openEdit(item.id, { center: rect.left + rect.width / 2, top: rect.top, bottom: rect.bottom });
+      });
+    });
+  }
+
+  function setHovered(id) {
+    if (hoveredId === id) return;
+    hoveredId = id;
+    $$('.chip', chipRow).forEach((chip) => {
+      chip.classList.toggle('hovered', chip.dataset.chipId === id);
+    });
+    $$('.mark', marksLayer).forEach((mark) => {
+      const badge = mark.querySelector('.badge');
+      if (badge) badge.classList.toggle('highlighted', mark.dataset.live === '1' && mark.dataset.markId === id);
+    });
+    updateState();
+  }
+
+  function menuContentKey(item) {
+    if (!item) return '';
+    return JSON.stringify([
+      item.limit || '',
+      item.text,
+      item.item
+        ? [item.item.messageId, item.item.text, item.item.anchor ? item.item.anchor.start : null, item.item.anchor ? item.item.anchor.end : null]
+        : null
+    ]);
+  }
+
+  function closeToolbar() {
+    menu = null;
+    if (toolbarEl) toolbarEl.hidden = true;
+    updateState();
+  }
+
+  function syncToolbar(candidate) {
+    if (!candidate) {
+      closeToolbar();
+      return;
+    }
+    const changed = menuContentKey(menu) !== menuContentKey(candidate);
+    menu = candidate;
+    if (!toolbarEl) {
+      toolbarEl = document.createElement('div');
+      toolbarEl.className = 'selection-toolbar';
+      toolbarEl.setAttribute('role', 'toolbar');
+      toolbarEl.addEventListener('pointerdown', (event) => event.preventDefault());
+      document.body.appendChild(toolbarEl);
+    }
+    toolbarEl.hidden = false;
+    if (changed) renderToolbarContent();
+    positionToolbar();
+    updateState();
+  }
+
+  function renderToolbarContent() {
+    if (!toolbarEl || !menu) return;
+    toolbarEl.innerHTML = '';
+    if (menu.limit === 'single') {
+      const warning = document.createElement('div');
+      warning.className = 'tb-warning';
+      warning.textContent = '选区过长：单条不超过 8000 字符';
+      toolbarEl.appendChild(warning);
+    }
+    if (menu.item) {
+      const annotate = document.createElement('button');
+      annotate.type = 'button';
+      annotate.className = 'tb-btn';
+      annotate.title = '批注';
+      annotate.setAttribute('aria-label', '批注');
+      annotate.innerHTML = ICONS.messageSquarePlus + '<span>批注</span>';
+      annotate.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        openAddFromMenu();
+      });
+      toolbarEl.appendChild(annotate);
+    }
+    if (menu.item || menu.limit === 'single') {
+      const sep = document.createElement('div');
+      sep.className = 'tb-sep';
+      toolbarEl.appendChild(sep);
+    }
+    const copy = document.createElement('button');
+    copy.type = 'button';
+    copy.className = 'tb-btn';
+    copy.dataset.action = 'copy';
+    copy.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      copyMenuText();
+    });
+    toolbarEl.appendChild(copy);
+    updateCopyButton();
+  }
+
+  function updateCopyButton() {
+    if (!toolbarEl || !menu) return;
+    const button = toolbarEl.querySelector('[data-action="copy"]');
+    if (!button) return;
+    button.classList.toggle('copied', toolbarCopied);
+    button.innerHTML = (toolbarCopied ? ICONS.check : ICONS.copy) +
+      '<span>' + (toolbarCopied ? '已复制' : '拷贝') + '</span>';
+    button.title = toolbarCopied ? '已复制' : '拷贝';
+    button.setAttribute('aria-label', toolbarCopied ? '已复制' : '拷贝');
+  }
+
+  function fallbackCopy(text) {
+    try {
+      const area = document.createElement('textarea');
+      area.value = text;
+      area.style.position = 'fixed';
+      area.style.left = '-9999px';
+      document.body.appendChild(area);
+      area.select();
+      document.execCommand('copy');
+      area.remove();
+    } catch (_err) { /* ignore */ }
+  }
+
+  function copyMenuText() {
+    if (!menu) return;
+    const text = menu.text;
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).catch(() => fallbackCopy(text));
+      } else {
+        fallbackCopy(text);
+      }
+    } catch (_err) {
+      fallbackCopy(text);
+    }
+    toolbarCopied = true;
+    updateCopyButton();
+    if (copyFlashTimer) clearTimeout(copyFlashTimer);
+    copyFlashTimer = setTimeout(() => {
+      copyFlashTimer = null;
+      toolbarCopied = false;
+      updateCopyButton();
+    }, 900);
+  }
+
+  function positionToolbar() {
+    if (!toolbarEl || !menu || toolbarEl.hidden) return;
+    const pos = anchoredPosition({ width: toolbarEl.offsetWidth, height: toolbarEl.offsetHeight }, menu.point);
+    toolbarEl.style.left = pos.left + 'px';
+    toolbarEl.style.top = pos.top + 'px';
+  }
+
+  function inspectSelection() {
+    if (draft) return;
+    const selection = window.getSelection();
+    if (!selection || selection.isCollapsed || selection.rangeCount !== 1) {
+      closeToolbar();
+      return;
+    }
+    const range = selection.getRangeAt(0);
+    const text = selection.toString();
+    if (!text.trim()) {
+      closeToolbar();
+      return;
+    }
+    if (!transcript.contains(range.startContainer) || !transcript.contains(range.endContainer)) {
+      closeToolbar();
+      return;
+    }
+    const startRow = closestRow(range.startContainer);
+    const endRow = closestRow(range.endContainer);
+    const sameRow = !!startRow && startRow === endRow;
+    const point = rangePointOf(range);
+    const trimmed = text.trim();
+    if (sameRow && trimmed.length > MAX_SINGLE) {
+      syncToolbar({ point, text, limit: 'single' });
+      return;
+    }
+    const body = sameRow ? bodyOf(startRow) : null;
+    const supported = !!(sameRow && body && body.contains(range.startContainer) && body.contains(range.endContainer));
+    if (!supported) {
+      syncToolbar({ point, text });
+      return;
+    }
+    const anchor = captureTextAnchor(body, range);
+    const messageId = startRow.dataset.msgId || '';
+    if (!messageId || !anchor) {
+      syncToolbar({ point, text });
+      return;
+    }
+    const candidate = { point, text, item: { messageId, text: trimmed, anchor } };
+    if (menu && menuContentKey(menu) === menuContentKey(candidate)) {
+      menu = candidate;
+      positionToolbar();
+      return;
+    }
+    syncToolbar(candidate);
+  }
+
+  function scheduleInspect() {
+    if (inspectRaf !== null) return;
+    inspectRaf = requestAnimationFrame(() => {
+      inspectRaf = null;
+      inspectSelection();
+    });
+  }
+
+  function openEditor(options) {
+    closeToolbar();
+    window.getSelection()?.removeAllRanges();
+    draft = options;
+    if (!cardEl) {
+      cardEl = document.createElement('div');
+      cardEl.className = 'editor-card';
+      cardEl.setAttribute('role', 'dialog');
+      document.body.appendChild(cardEl);
+    }
+    cardEl.hidden = false;
+    cardEl.setAttribute('aria-label', options.mode === 'edit' ? '编辑注释' : '添加注释 · 评论可选');
+    cardEl.innerHTML = '';
+
+    const head = document.createElement('div');
+    head.className = 'card-head';
+    const badge = document.createElement('span');
+    badge.className = 'badge ' + options.variant;
+    badge.textContent = String(options.number);
+    head.appendChild(badge);
+    if (options.quote) {
+      const quote = document.createElement('span');
+      quote.className = 'card-quote';
+      quote.textContent = options.quote;
+      quote.title = options.quote.length > 200 ? options.quote.slice(0, 200) + '…' : options.quote;
+      head.appendChild(quote);
+    }
+    cardEl.appendChild(head);
+
+    const input = document.createElement('textarea');
+    input.className = 'card-input';
+    input.rows = 3;
+    input.maxLength = MAX_COMMENT;
+    input.placeholder = '添加评论…（Enter 保存，留空仅引用）';
+    input.setAttribute('aria-label', '添加评论…（Enter 保存，留空仅引用）');
+    input.value = options.initialComment || '';
+    input.addEventListener('keydown', (event) => {
+      if (event.key !== 'Enter') return;
+      if (event.isComposing || event.keyCode === 229) return;
+      if (event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      saveDraft();
+    });
+    input.addEventListener('input', hideCardError);
+    cardEl.appendChild(input);
+
+    const error = document.createElement('div');
+    error.className = 'card-error';
+    error.setAttribute('role', 'alert');
+    error.hidden = true;
+    cardEl.appendChild(error);
+
+    positionCard();
+    requestAnimationFrame(() => {
+      if (draft === options && cardEl) {
+        cardEl.querySelector('.card-input')?.focus();
+        positionCard();
+      }
+    });
+    updateState();
+  }
+
+  function positionCard() {
+    if (!draft || !cardEl || cardEl.hidden) return;
+    const pos = anchoredPosition({ width: cardEl.offsetWidth, height: cardEl.offsetHeight }, draft.point);
+    cardEl.style.left = pos.left + 'px';
+    cardEl.style.top = pos.top + 'px';
+  }
+
+  function hideCardError() {
+    if (!cardEl) return;
+    const error = cardEl.querySelector('.card-error');
+    if (error) error.hidden = true;
+  }
+
+  function showCardError(message) {
+    if (!cardEl) return;
+    const error = cardEl.querySelector('.card-error');
+    if (error) {
+      error.textContent = message;
+      error.hidden = false;
+    }
+    positionCard();
+  }
+
+  function closeDraft() {
+    draft = null;
+    if (cardEl) {
+      cardEl.hidden = true;
+      cardEl.innerHTML = '';
+    }
+    updateState();
+  }
+
+  function cancelDraft() {
+    if (!draft) return;
+    closeDraft();
+  }
+
+  function appendSelectionComment(newItem, comment) {
+    const key = selectionKey(newItem);
+    const existingIndex = live.findIndex((item) => selectionKey(item) === key);
+    if (existingIndex >= 0) {
+      live = live.map((item, index) => index === existingIndex ? applyComment(item, comment) : item);
+      return { ok: true };
+    }
+    if (live.length >= MAX_COUNT) return { ok: false, reason: 'count' };
+    const total = live.reduce((sum, item) => sum + item.text.length, 0);
+    if (total + newItem.text.length > MAX_TOTAL) return { ok: false, reason: 'total' };
+    seq += 1;
+    const item = { id: 'sel:' + seq, ...newItem, ...(comment ? { comment } : {}) };
+    live = [...live, item];
+    return { ok: true };
+  }
+
+  function saveDraft() {
+    if (!draft || !cardEl) return;
+    const input = cardEl.querySelector('.card-input');
+    const comment = input ? input.value.trim() : '';
+    if (draft.mode === 'add') {
+      const result = appendSelectionComment(draft.item, comment);
+      if (!result.ok) {
+        showCardError(result.reason === 'count'
+          ? '批注已满（最多 8 条），先移除一条再试'
+          : '批注原文总长已满，先移除一条再试');
+        return;
+      }
+      closeDraft();
+      renderAll();
+      return;
+    }
+    if (draft.mode === 'edit') {
+      const itemId = draft.itemId;
+      live = live.map((item) => item.id === itemId ? applyComment(item, comment) : item);
+      closeDraft();
+      renderAll();
+    }
+  }
+
+  function openAddFromMenu() {
+    if (!menu || !menu.item) return;
+    const item = menu.item;
+    const existingIndex = live.findIndex((candidate) => selectionKey(candidate) === selectionKey(item));
+    openEditor({
+      mode: 'add',
+      point: menu.point,
+      follow: item.anchor ? { messageId: item.messageId, anchor: item.anchor } : null,
+      quote: item.text,
+      number: existingIndex >= 0 ? existingIndex + 1 : live.length + 1,
+      variant: 'pending',
+      initialComment: existingIndex >= 0 ? (live[existingIndex].comment || '') : '',
+      item
+    });
+  }
+
+  function openEdit(itemId, point) {
+    const index = live.findIndex((item) => item.id === itemId);
+    if (index < 0) return;
+    const item = live[index];
+    openEditor({
+      mode: 'edit',
+      itemId,
+      point,
+      follow: item.anchor ? { messageId: item.messageId, anchor: item.anchor } : null,
+      quote: item.text,
+      number: index + 1,
+      variant: itemVariant(item),
+      initialComment: item.comment || ''
+    });
+  }
+
+  function openEditFromChip(itemId, chipEl) {
+    const item = live.find((candidate) => candidate.id === itemId);
+    if (!item) return;
+    const markBubble = marksLayer.querySelector(`.mark[data-mark-id="${cssEscape(itemId)}"] .mark-bubble`);
+    let point;
+    if (markBubble) {
+      markBubble.scrollIntoView({ block: 'center' });
+      const rect = markBubble.getBoundingClientRect();
+      point = { center: rect.left + rect.width / 2, top: rect.top, bottom: rect.bottom };
+    } else {
+      const rect = chipEl.getBoundingClientRect();
+      point = { center: rect.left + rect.width / 2, top: rect.top, bottom: rect.bottom };
+    }
+    openEdit(itemId, point);
+  }
+
+  function renderChips() {
+    if (!live.length) {
+      chipRow.hidden = true;
+      chipRow.innerHTML = '';
+      return;
+    }
+    chipRow.hidden = false;
+    chipRow.innerHTML = '';
+    const header = document.createElement('div');
+    header.className = 'chip-header';
+    header.textContent = `将随下一条消息发送 ${live.length} 条批注`;
+    chipRow.appendChild(header);
+    live.forEach((item, index) => {
+      const comment = String(item.comment || '').trim();
+      const chip = document.createElement('div');
+      chip.className = 'chip';
+      chip.dataset.chipId = item.id;
+      chip.dataset.testid = 'selection-chip-' + (index + 1);
+      const badge = document.createElement('span');
+      badge.className = 'badge ' + commentVariant(comment);
+      badge.textContent = String(index + 1);
+      chip.appendChild(badge);
+
+      const main = document.createElement('div');
+      main.className = 'chip-main';
+      const quote = document.createElement('span');
+      quote.className = 'chip-quote' + (comment ? '' : ' quote-only');
+      quote.textContent = item.text;
+      quote.title = item.text;
+      main.appendChild(quote);
+      if (comment) {
+        const commentEl = document.createElement('span');
+        commentEl.className = 'chip-comment';
+        commentEl.textContent = comment;
+        commentEl.title = comment;
+        main.appendChild(commentEl);
+      }
+      chip.appendChild(main);
+
+      const edit = document.createElement('button');
+      edit.type = 'button';
+      edit.className = 'chip-remove';
+      edit.title = '编辑';
+      edit.setAttribute('aria-label', '编辑');
+      edit.innerHTML = ICONS.pencil;
+      edit.addEventListener('click', (event) => {
+        event.stopPropagation();
+        openEditFromChip(item.id, chip);
+      });
+      chip.appendChild(edit);
+
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'chip-remove';
+      remove.title = '移除批注';
+      remove.setAttribute('aria-label', '移除批注');
+      remove.innerHTML = ICONS.x;
+      remove.addEventListener('click', (event) => {
+        event.stopPropagation();
+        removeWithUndo(item.id);
+      });
+      chip.appendChild(remove);
+
+      chip.addEventListener('pointerenter', () => setHovered(item.id));
+      chip.addEventListener('pointerleave', () => {
+        if (hoveredId === item.id) setHovered(null);
+      });
+      chipRow.appendChild(chip);
+    });
+  }
+
+  function hideToast() {
+    if (toastState && toastState.timer) clearTimeout(toastState.timer);
+    toastState = null;
+    if (toastEl) {
+      toastEl.hidden = true;
+      toastEl.textContent = '';
+    }
+  }
+
+  function showToast(message, actionLabel, onAction, duration) {
+    if (toastState && toastState.timer) clearTimeout(toastState.timer);
+    if (!toastEl) {
+      toastEl = document.createElement('div');
+      toastEl.className = 'toast';
+      document.body.appendChild(toastEl);
+    }
+    toastEl.hidden = false;
+    toastEl.innerHTML = '';
+    const label = document.createElement('span');
+    label.textContent = message;
+    toastEl.appendChild(label);
+    const state = { timer: null };
+    if (actionLabel) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = actionLabel;
+      button.addEventListener('click', () => {
+        const action = onAction;
+        hideToast();
+        if (action) action();
+      });
+      toastEl.appendChild(button);
+    }
+    state.timer = setTimeout(() => {
+      if (toastState === state) hideToast();
+    }, duration);
+    toastState = state;
+  }
+
+  function removeWithUndo(itemId) {
+    const index = live.findIndex((item) => item.id === itemId);
+    if (index < 0) return;
+    const removed = live[index];
+    live = live.filter((item) => item.id !== itemId);
+    if (draft && draft.mode === 'edit' && draft.itemId === itemId) closeDraft();
+    if (hoveredId === itemId) hoveredId = null;
+    showToast('已删除批注', '撤销', () => {
+      if (live.length >= MAX_COUNT) return;
+      const total = live.reduce((sum, item) => sum + item.text.length, 0);
+      if (total + removed.text.length > MAX_TOTAL) return;
+      const at = Math.max(0, Math.min(index, live.length));
+      live = [...live.slice(0, at), removed, ...live.slice(at)];
+      renderAll();
+    }, 6000);
+    renderAll();
+  }
+
+  function sentMarkCount() {
+    const liveKeys = new Set(live.map(selectionKey));
+    const keys = new Set();
+    for (const item of sent) {
+      if (!item.anchor) continue;
+      const key = selectionKey(item);
+      if (!liveKeys.has(key)) keys.add(key);
+    }
+    return keys.size;
+  }
+
+  function sendComposer() {
+    const text = composerInput.value.trim();
+    if (!text && live.length === 0) return;
+    if (live.length > 0) {
+      for (const item of live) {
+        const key = selectionKey(item);
+        sent = sent.filter((existing) => selectionKey(existing) !== key);
+        sent.push({ ...item });
+      }
+      live = [];
+      hoveredId = null;
+      if (draft) closeDraft();
+      composerInput.value = '';
+      renderAll();
+      showToast('消息已发送，批注已随消息发出（正文标记转灰）', null, null, 3200);
+    } else {
+      composerInput.value = '';
+    }
+    updateSendButton();
+    updateState();
+  }
+
+  function updateSendButton() {
+    if (!sendBtn) return;
+    sendBtn.disabled = !(composerInput.value.trim() || live.length > 0);
+  }
+
+  function updateState() {
+    if (statePill) {
+      statePill.textContent = draft ? '编辑中' : menu ? '已选文本' : '空闲';
+      statePill.classList.toggle('editing', !!draft);
+    }
+    if (statLive) statLive.textContent = String(live.length);
+    if (statSent) statSent.textContent = String(sentMarkCount());
+    if (statHover) {
+      const item = live.find((candidate) => candidate.id === hoveredId);
+      statHover.textContent = item
+        ? `#${live.indexOf(item) + 1} ${item.text.slice(0, 12)}${item.text.length > 12 ? '…' : ''}`
+        : '—';
+    }
+    updateSendButton();
+  }
+
+  function renderAll() {
+    renderChips();
+    renderMarks();
+    updateState();
+  }
+
+  function scheduleLayout() {
+    if (layoutRaf !== null) return;
+    layoutRaf = requestAnimationFrame(() => {
+      layoutRaf = null;
+      renderMarks();
+      if (draft) {
+        if (draft.follow) {
+          const point = followPointOf(draft.follow);
+          if (point) draft.point = point;
+        }
+        positionCard();
+      } else if (menu) {
+        inspectSelection();
+      }
+    });
+  }
+
+  function onTranscriptScroll() {
+    if (draft) {
+      if (draft.follow) {
+        const point = followPointOf(draft.follow);
+        if (point) {
+          draft.point = point;
+          positionCard();
+        }
+      }
+      return;
+    }
+    if (menu) inspectSelection();
+  }
+
+  function onDocumentPointerDown(event) {
+    if (!draft) return;
+    if (cardEl && cardEl.contains(event.target)) return;
+    cancelDraft();
+  }
+
+  function onDocumentKeyDown(event) {
+    if (event.isComposing || event.keyCode === 229) return;
+    if (event.key !== 'Escape') return;
+    if (draft) {
+      event.preventDefault();
+      cancelDraft();
+    } else if (menu) {
+      event.preventDefault();
+      closeToolbar();
+      window.getSelection()?.removeAllRanges();
+    }
+  }
+
+  function selectSample() {
+    const body = bodyOf(rowById('a1'));
+    if (!body) return;
+    const needle = '编辑卡锚在选区附近';
+    for (const node of textNodesOf(body)) {
+      const index = node.data.indexOf(needle);
+      if (index < 0) continue;
+      const range = document.createRange();
+      range.setStart(node, index);
+      range.setEnd(node, index + needle.length);
+      const selection = window.getSelection();
+      if (!selection) return;
+      selection.removeAllRanges();
+      selection.addRange(range);
+      const row = closestRow(node);
+      if (row) row.scrollIntoView({ block: 'center' });
+      inspectSelection();
+      return;
+    }
+  }
+
+  function resetAll() {
+    live = [];
+    sent = [];
+    seq = 0;
+    hoveredId = null;
+    closeDraft();
+    closeToolbar();
+    hideToast();
+    window.getSelection()?.removeAllRanges();
+    composerInput.value = '';
+    renderAll();
+  }
+
+  document.addEventListener('selectionchange', scheduleInspect);
+  document.addEventListener('pointerdown', onDocumentPointerDown, true);
+  document.addEventListener('keydown', onDocumentKeyDown, true);
+  window.addEventListener('resize', scheduleLayout);
+  window.addEventListener('scroll', scheduleLayout, { passive: true });
+  transcript.addEventListener('scroll', onTranscriptScroll, { passive: true });
+  composerInput.addEventListener('input', updateSendButton);
+  sendBtn.addEventListener('click', sendComposer);
+
+  $('#themeBtn').addEventListener('click', () => {
+    const wasLight = document.documentElement.dataset.theme === 'light';
+    document.documentElement.dataset.theme = wasLight ? 'dark' : 'light';
+    $('#themeBtn').textContent = wasLight ? '切换浅色' : '切换深色';
+    scheduleLayout();
+  });
+  $('#resetBtn').addEventListener('click', resetAll);
+  $('#sampleBtn').addEventListener('click', selectSample);
+  $('#demoSendBtn').addEventListener('click', () => {
+    if (!live.length) {
+      showToast('先选中正文添加一条批注，再演示发送', null, null, 2400);
+      return;
+    }
+    sendComposer();
+  });
+  if (document.fonts && document.fonts.ready) {
+    document.fonts.ready.then(() => scheduleLayout());
+  }
+
+  renderAll();
+})();
+
+</script>
+</body>
+</html>

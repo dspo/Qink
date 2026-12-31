@@ -1,9 +1,9 @@
 // QueuePanel（pi-app StagingRows 同款）qmltest：数据面直绑 PianoInboxModel
 //（piano-harness/mock/queue.json 录制回放，无 sidecar 进程）。
 //   行投影（submissionId/mode/text/hasImages）、引导开关信号面（steer↔followUp）、
-//   编辑/立即发送/移除/清空信号、暂停徽标、泳道分隔线、拖拽重排（同泳道、钳制、
+//   编辑/立即发送/移除信号、泳道分隔线、拖拽重排（同泳道、钳制、
 //   松手 commit 视觉/模型回流复位/400ms 超时、拖拽中模型回流 cancelDrag 无信号）、
-//   单条抓柄禁用、入列闪光（paused 不闪）。
+//   单条抓柄禁用、入列闪光（paused 不闪）、无头部元素（只交付行）。
 // 收件箱行源：queue 录制事件 0–4（busy + steer/steer/followUp/followUp 四行，
 // id 12–15）；drain 事件未回放，行集确定性成立。
 pragma ComponentBehavior: Bound
@@ -42,7 +42,6 @@ Item {
     SignalSpy { id: removeSpy; target: panel; signalName: "removeRequested" }
     SignalSpy { id: reorderSpy; target: panel; signalName: "reorderRequested" }
     SignalSpy { id: sendNowSpy; target: panel; signalName: "sendNowRequested" }
-    SignalSpy { id: clearSpy; target: panel; signalName: "clearRequested" }
 
     // 拖拽坐标辅助：rowsColumn 局部 y → 场景 y（updateDrag 走 mapFromItem 反查）
     // Quick Test 的 findChild 是 TestCase 方法：经 tc 传入（root Item 无此方法）。
@@ -66,7 +65,6 @@ Item {
             removeSpy.clear()
             reorderSpy.clear()
             sendNowSpy.clear()
-            clearSpy.clear()
             root.conversation = queuedConversation()
             verify(root.conversation !== null, "回放会话装配")
             compare(root.conversation.inbox.count, 4, "收件箱 4 行")
@@ -103,12 +101,7 @@ Item {
             verify(face.height <= panel.rowStride, "行面高度不超行步长")
         }
 
-        function test_paused_badge_and_lane_separator() {
-            panel.paused = true
-            const badge = findChild(panel, "queuePausedBadge")
-            verify(badge !== null && badge.visible, "已暂停徽标可见（paused 入参）")
-            panel.paused = false
-            compare(badge.visible, false, "paused=false 徽标收起")
+        function test_lane_separator() {
             const sep = findChild(panel, "queueLaneSeparator")
             verify(sep !== null && sep.visible, "两泳道非空 → 分隔线可见")
             verify(sep.height <= 2, "分隔线落在 2px 行距内，不占步长")
@@ -137,15 +130,7 @@ Item {
                       "600ms 后闪光集清空")
         }
 
-        function test_clear_and_row_actions_tab_and_keys() {
-            const clear = findChild(panel, "queueClearButton")
-            verify(clear.activeFocusOnTab, "清空可 Tab 聚焦")
-            clear.forceActiveFocus()
-            tryVerify(function() { return clear.activeFocus })
-            clearSpy.clear()
-            keyClick(Qt.Key_Return)
-            compare(clearSpy.count, 1, "清空 Enter 触发")
-
+        function test_row_actions_tab_and_keys() {
             const toggle = findChild(panel, "queueSteerToggle_0")
             verify(toggle.activeFocusOnTab, "引导开关可 Tab 聚焦")
             toggle.forceActiveFocus()
@@ -219,11 +204,6 @@ Item {
             mouseClick(zap, 11, 11)
             compare(sendNowSpy.count, 1)
             compare(sendNowSpy.signalArguments[0][0], "13")
-
-            const clear = findChild(panel, "queueClearButton")
-            verify(clear !== null)
-            mouseClick(clear, 5, 5)
-            compare(clearSpy.count, 1)
         }
 
         function test_drag_reorder_flow_and_model_return() {
@@ -322,9 +302,9 @@ Item {
             verify(p !== null)
             wait(20)
             compare(p.items.length, 0, "无 inbox → 无行")
-            compare(p.implicitHeight, p.headerHeight + Theme.space1 * 2, "空面板只剩头部")
-            verify(findChild(p, "queuePausedBadge") !== null)
-            compare(findChild(p, "queuePausedBadge").visible, false)
+            compare(p.implicitHeight, 0, "空面板无头部不占位")
+            verify(findChild(p, "queuePausedBadge") === null, "头部已移除（无暂停徽标）")
+            verify(findChild(p, "queueClearButton") === null, "头部已移除（无清空钮）")
             p.destroy()
         }
     }

@@ -1,151 +1,172 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Controls.Basic
 import Steer
 
-// 一条引用 chip：冻结的引用摘要 + 可编辑批注 + 删除。
-// 引用文本在创建时固化（SelectionController 的 info.text 快照），
-// 流式/滚动/复用不会回写这里——锚定稳定的承重面。
+// 一条已提交批注的 Composer chip：编号 + 原文（两行截断）+ 评论（三行截断）+
+// 铅笔编辑 + 叉号移除。编号 = 作用域位置（与正文气泡、编辑卡共用）；悬停与正文
+// 气泡互相高亮。铅笔/叉号沿用暂存行同款 22px hover 图标按钮语言。
 Rectangle {
     id: root
 
+    required property string quoteId
     required property string quoteText
     required property string comment
-    required property string spansJson
-    required property int index
+    required property int number
+    required property bool hovered
+    property int chipIndex: 0
 
-    // 测试/台架探针（qmltest 按名定位批注输入框，评审 I-1/D-301 断言用）
-    objectName: "quoteChip_" + index
+    readonly property string trimmedComment: String(root.comment || "").trim()
+    readonly property bool hasComment: root.trimmedComment !== ""
 
-    property bool startEditing: false
-
-    signal commentEdited(string value)
+    signal editRequested()
     signal removeRequested()
+    signal hoverEntered()
+    signal hoverExited()
 
-    // 行身份（评审 I-1）：引用文本 + 锚点指纹唯一标定模型行——Repeater 移位
-    // 复用（删前部 chip 后行上移）时 delegate 实例跨行迁挂，编辑草稿只许
-    // 回写进草稿起笔时的那一行
-    readonly property string rowKey: quoteText + "\u0001" + spansJson
-    // 当前编辑草稿归属的行身份（起笔/重置时刷新）
-    property string draftKey: root.rowKey
-
-    implicitHeight: body.implicitHeight + 20
+    objectName: "quoteChip_" + root.chipIndex
+    width: parent ? parent.width : 0
+    height: row.implicitHeight + Theme.space6 * 2
     radius: Theme.radiusControl
-    color: Theme.inset
-    border.width: 1
-    border.color: editor.activeFocus ? Theme.primary : Theme.borderColor
+    color: root.hovered ? Theme.accent : Theme.muted
 
-    onStartEditingChanged: {
-        if (startEditing)
-            editor.forceActiveFocus()
+    HoverHandler {
+        id: chipHover
+        onHoveredChanged: {
+            if (chipHover.hovered) root.hoverEntered()
+            else root.hoverExited()
+        }
     }
 
-    // 创建即声明式聚焦（评审 D-301/D-2）：startEditing 在创建时已为 true 的
-    // 场景不发 changed 信号（初值绑定不触发），changed 面在此补齐第二层
-    Component.onCompleted: {
-        if (startEditing)
-            editor.forceActiveFocus()
-    }
+    Row {
+        id: row
+        x: Theme.space5
+        y: Theme.space6
+        width: root.width - Theme.space5 * 2
+        spacing: Theme.space5
 
-    onRowKeyChanged: {
-        // delegate 已迁挂到另一行：旧草稿随旧行作废，编辑器从模型按新行
-        // 身份重置——不把 A 行草稿串写进 B 行
-        draftKey = root.rowKey
-        editor.text = root.comment
-    }
+        AnnotationBadge {
+            value: root.number
+            variant: root.hasComment ? "comment" : "quote"
+            anchors.top: parent.top
+            anchors.topMargin: 1
+        }
 
-    Column {
-        id: body
-        x: 12
-        y: 10
-        width: root.width - 24
-        spacing: Theme.space3
-
-        Row {
-            width: parent.width
-            spacing: Theme.space3
+        Column {
+            id: textColumn
+            width: row.width - 16 - actions.width - row.spacing * 2
+            spacing: Theme.space1
 
             Text {
-                text: "❝"
-                color: Theme.primary
+                width: parent.width
+                text: root.quoteText
+                color: root.hasComment ? Theme.mutedForeground : Theme.foreground
                 font.family: PianoTokens.sans
-                font.pixelSize: Theme.uiLg
-                anchors.top: parent.top
-                anchors.topMargin: 1 // tuned: optical quote-mark alignment
+                font.pixelSize: Theme.uiSm
+                lineHeight: 1.33
+                lineHeightMode: Text.ProportionalHeight
+                wrapMode: Text.Wrap
+                maximumLineCount: 2
+                elide: Text.ElideRight
+                textFormat: Text.PlainText
             }
             Text {
-                width: parent.width - 40
-                text: root.quoteText
+                width: parent.width
+                visible: root.hasComment
+                text: root.trimmedComment
                 color: Theme.foreground
                 font.family: PianoTokens.sans
-                font.pixelSize: Theme.uiLg
+                font.pixelSize: Theme.uiSm
+                font.weight: Theme.weightMedium
+                lineHeight: 1.33
+                lineHeightMode: Text.ProportionalHeight
                 wrapMode: Text.Wrap
                 maximumLineCount: 3
                 elide: Text.ElideRight
-                lineHeight: 1.4
-                lineHeightMode: Text.ProportionalHeight
+                textFormat: Text.PlainText
             }
         }
 
-        TextArea {
-            id: editor
-            objectName: "quoteChipEditor_" + root.index // 测试/台架探针（I-1/D-301）
-            width: parent.width
-            height: Math.min(72, Math.max(30, contentHeight + 12))
-            text: root.comment
-            placeholderText: qsTr("写批注（可留空，随引用一起发送）")
-            placeholderTextColor: Theme.faint
-            color: Theme.foreground
-            font.family: PianoTokens.sans
-            font.pixelSize: Theme.uiLg
-            wrapMode: TextEdit.Wrap
-            selectByMouse: true
-            topPadding: 6
-            bottomPadding: 6
-            leftPadding: 8
-            rightPadding: 8
-            background: Rectangle {
-                radius: Theme.radiusSmall
-                color: Theme.card
-                border.width: 1
-                border.color: editor.activeFocus ? Theme.primary : Theme.borderColor
+        Row {
+            id: actions
+            spacing: 0
+            anchors.top: parent.top
+            anchors.topMargin: -2
+
+            // 编辑（回编辑卡；暂存消息同款 pencil 图标）
+            Item {
+                id: editBtn
+                objectName: "quoteChipEdit_" + root.chipIndex
+                width: 20
+                height: 20
+                opacity: editMouse.pressed ? 0.6 : 1
+                activeFocusOnTab: true
+                Accessible.role: Accessible.Button
+                Accessible.name: qsTr("编辑")
+                Accessible.onPressAction: root.editRequested()
+                Keys.onReturnPressed: root.editRequested()
+                Keys.onEnterPressed: root.editRequested()
+                Keys.onSpacePressed: root.editRequested()
+
+                HoverHandler { id: editHover }
+                Rectangle {
+                    anchors.fill: parent
+                    radius: Theme.radiusSmall
+                    color: editHover.hovered ? Theme.hover : Theme.hoverOff
+                    border.width: editBtn.activeFocus ? 1 : 0
+                    border.color: Theme.primary
+                }
+                Glyph {
+                    anchors.centerIn: parent
+                    name: "pencil"
+                    size: 12
+                    tint: Theme.mutedForeground
+                }
+                MouseArea {
+                    id: editMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: root.editRequested()
+                }
             }
-            onTextChanged: {
-                // 回写前比对行身份（评审 I-1）：迁挂瞬间以模型为准（上面
-                // onRowKeyChanged 已重置），旧草稿不越行
-                if (root.rowKey !== root.draftKey)
-                    return
-                if (text !== root.comment)
-                    root.commentEdited(text)
+
+            // 移除（叉号；删除后 Composer 给 6 秒撤销窗）
+            Item {
+                id: removeBtn
+                objectName: "quoteChipRemove_" + root.chipIndex
+                width: 20
+                height: 20
+                opacity: removeMouse.pressed ? 0.6 : 1
+                activeFocusOnTab: true
+                Accessible.role: Accessible.Button
+                Accessible.name: qsTr("移除批注")
+                Accessible.onPressAction: root.removeRequested()
+                Keys.onReturnPressed: root.removeRequested()
+                Keys.onEnterPressed: root.removeRequested()
+                Keys.onSpacePressed: root.removeRequested()
+
+                HoverHandler { id: removeHover }
+                Rectangle {
+                    anchors.fill: parent
+                    radius: Theme.radiusSmall
+                    color: removeHover.hovered ? Theme.hover : Theme.hoverOff
+                    border.width: removeBtn.activeFocus ? 1 : 0
+                    border.color: Theme.primary
+                }
+                Glyph {
+                    anchors.centerIn: parent
+                    name: "close"
+                    size: 12
+                    tint: removeHover.hovered ? Theme.destructive : Theme.mutedForeground
+                }
+                MouseArea {
+                    id: removeMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: root.removeRequested()
+                }
             }
-
-            Accessible.role: Accessible.EditableText
-            Accessible.name: qsTr("引用批注输入框")
         }
-    }
-
-    Glyph {
-        anchors {
-            right: parent.right
-            top: parent.top
-            margins: Theme.space3
-        }
-        name: "close"
-        size: 14
-        tint: removeMouse.containsMouse ? Theme.destructive : Theme.faint
-        opacity: removeMouse.pressed ? 0.6 : 1
-        Accessible.ignored: false
-
-        MouseArea {
-            id: removeMouse
-            anchors.fill: parent
-            anchors.margins: -4
-            hoverEnabled: true
-            cursorShape: Qt.PointingHandCursor
-            onClicked: root.removeRequested()
-        }
-
-        Accessible.role: Accessible.Button
-        Accessible.name: qsTr("删除引用")
     }
 }

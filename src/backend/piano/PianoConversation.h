@@ -73,7 +73,9 @@ class PianoConversation : public QObject {
     Q_PROPERTY(QString runFailureReason READ runFailureReason NOTIFY runFailureReasonChanged)
     Q_PROPERTY(QString runFailureDetail READ runFailureDetail NOTIFY runFailureDetailChanged)
     Q_PROPERTY(bool compacting READ compacting NOTIFY compactingChanged)
-    // pi.live.contextTokens（现契约未携带；在场即取，缺省 0）。
+    // 当前上下文占用（tokens）：pi.live.contextTokens 在场优先；否则取当前上下文
+    //（最近上下文边界之后）最近一条有效 assistant usage——
+    // totalTokens || input+output+cacheRead+cacheWrite（跳过 aborted/error/全零）。
     Q_PROPERTY(int contextTokens READ contextTokens NOTIFY contextTokensChanged)
     // pi.agent（AgentState 原词）：thinkingLevel 缺省 "off"（durable 的 Agent
     // 解析同款），maxTurns 缺省 0（未设上限）。
@@ -186,6 +188,9 @@ public:
     Q_INVOKABLE void queueRemove(const QString &id);
     Q_INVOKABLE void queueSetMode(const QString &id, const QString &mode);
     Q_INVOKABLE void queueMove(const QString &id, const QString &beforeId);
+    // 暂存行「立即发送」：撤回该条后按忙闲——忙碌立即 interruptAndSend（abort
+    // 应答后 submit，打断当前轮），空闲 send（排队条目的文本与图片一并重发；write/空内容忽略）。
+    Q_INVOKABLE void sendNow(const QString &id);
     // entries op：以模型持有最老条目的 id 上界翻一页降序页，升序前置。
     Q_INVOKABLE void loadEarlier();
 
@@ -204,6 +209,8 @@ public:
 
 signals:
     void attachedChanged();
+    // submit 被 durable 受理后回传 submissionId（暂存批注按 wire 文本精确绑定用）。
+    void inputAccepted(const QString &submissionId, const QString &text, const QString &whenBusy);
     void keyChanged();
     void conversationIdChanged();
     void titleChanged();

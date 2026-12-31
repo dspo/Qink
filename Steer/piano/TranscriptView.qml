@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import QtQuick.Window
 import Steer
 
 // The viewport owns geometry. No history scan, footer handoff or scroll timer.
@@ -20,10 +21,28 @@ Item {
     property bool findOpen: false
 
     readonly property alias listView: list
+    // 宿主窗口（Window.window 绑定可直接被 Connections 监听；失焦收起选区浮条用）
+    property QtObject hostWindow: Window.window
 
-    // 「引用并批注」意图上抛：sheet 负责把 info 装进 QuoteComposer（info 形状 =
-    // SelectionController.current：{rect, text, anchors, blockCount}）
-    signal quoteRequested(var info)
+    // 批注作用域（PianoSheet 注入 QuoteComposer）：正文标记 / 编辑卡共用
+    property QuoteComposer annotationSource: null
+    // 正文标记几何重算刻度（布局/挂载变化触发；标记画在内容坐标随滚动走）
+    property int marksTick: 0
+    // 批注编辑卡状态（新增/编辑共用；锚点坐标在 coordinateRoot = 本视图根）
+    property bool editorVisible: false
+    property string editorMode: "add"
+    property string editorEditId: ""
+    property string editorQuoteText: ""
+    property list<var> editorAnchors: []
+    property string editorInitialComment: ""
+    property string editorErrorText: ""
+    property string editorSpansJson: ""
+    property int editorNumber: 1
+    property string editorVariant: "pending"
+    property real editorAnchorCenter: 0
+    property real editorAnchorTop: 0
+    property real editorAnchorBottom: 0
+
     // 行级分叉意图上抛（assistant 行的 RowActions 透传）
     signal forkRequested(string entryId)
     // 重命名意图上抛（assistant 行 RowActions 的铅笔；rename = 会话标题，行只是入口）
@@ -64,7 +83,7 @@ Item {
     // 命中行内染色面（warn 同色低透明度铺底，与命中环同语义）
     readonly property color hitTint: Qt.alpha(Theme.warn, 0.12)
     // 选区控制器（本视图自持：listView + coordinateRoot 都在此装配；
-    // 引用/批注经 quoteRequested 上抛，QuoteComposer 契约不变）
+    // 批注经 QuoteComposer 作用域与锚定编辑卡落地）
     SelectionController {
         id: selectionCtl
         listView: list
@@ -85,7 +104,10 @@ Item {
         id: viewport
         source: root.timeline
         onAlign: top => list.alignTo(top)
-        onCountChanged: Qt.callLater(root.prefetch)
+        onCountChanged: {
+            root._bumpMarks()
+            Qt.callLater(root.prefetch)
+        }
     }
 
     function nearBottom(): bool { return list.contentY >= list.maximumY - 1 }
@@ -114,9 +136,28 @@ Item {
         activeIndex = lo - 1
     }
 
+    onAnnotationSourceChanged: root._bumpMarks()
+    onWidthChanged: {
+        root._bumpMarks()
+        root._followEditorAnchor()
+    }
+    onHeightChanged: {
+        root._bumpMarks()
+        root._followEditorAnchor()
+    }
     onFollowChanged: {
         if (timeline) timeline.reading = !follow
         list.forceLayout()
+    }
+
+    Timer {
+        id: marksBump
+        interval: 80
+        repeat: false
+        onTriggered: {
+            root.marksTick += 1
+            root._followEditorAnchor()
+        }
     }
     onStreamActiveChanged: if (streamActive) { list.forceLayout(); root.prefetch() }
     onTimelineChanged: {
@@ -236,6 +277,179 @@ Item {
         selectionMenu.visible = true
     }
 
+    // 选区浮条失焦收起：只隐匿菜单、保留选区（⌘C 与滚动/点击清选语义不变）
+    function _dismissSelectionMenu() {
+        selectionMenu.info = null
+        selectionMenu.visible = false
+    }
+
+    function _bumpMarks() {
+        if (!marksBump.running) marksBump.start()
+    }
+
+    function _resetEditor() {
+        root.editorVisible = false
+        root.editorMode = "add"
+        root.editorEditId = ""
+        root.editorQuoteText = ""
+        root.editorAnchors = []
+        root.editorInitialComment = ""
+        root.editorErrorText = ""
+        root.editorSpansJson = ""
+    }
+
+    function _editorAnchorFallback() {
+        root.editorAnchorCenter = root.width / 2
+        root.editorAnchorTop = root.height - 24
+        root.editorAnchorBottom = root.height - 24
+    }
+
+    function _applyEditorAnchor(center, top, bottom) {
+        root.editorAnchorCenter = Number(center)
+        root.editorAnchorTop = Number(top)
+        root.editorAnchorBottom = Number(bottom)
+    }
+
+    function _editorAnchorFromRect(rect) {
+        if (!rect) { root._editorAnchorFallback(); return }
+        root._applyEditorAnchor(Number(rect.x) + Number(rect.width) / 2,
+            Number(rect.y), Number(rect.y) + Number(rect.height))
+    }
+
+    function _editorAnchorFromMark(spansJson) {
+        const point = selectionCtl.markAnchor(spansJson)
+        if (!point || point.center === undefined) { root._editorAnchorFallback(); return }
+        root._applyEditorAnchor(point.center, point.top, point.bottom)
+    }
+
+    function _editorAnchorFromAnchors(anchors, rect) {
+        const bounds = selectionCtl.selectionBounds(anchors ? anchors : [])
+        if (!bounds || bounds.center === undefined) { root._editorAnchorFromRect(rect); return }
+        root._applyEditorAnchor(bounds.center, bounds.top, bounds.bottom)
+    }
+
+    function _editorBoundsFromAnchors() {
+        if (root.editorAnchors.length === 0) return null
+        const b = selectionCtl.selectionBounds(root.editorAnchors)
+        return b && b.center !== undefined ? b : null
+    }
+
+    function _editorBoundsFromSpans() {
+        if (root.editorSpansJson === "") return null
+        const p = selectionCtl.markAnchor(root.editorSpansJson)
+        return p && p.center !== undefined ? p : null
+    }
+
+    function _editorBounds() {
+        const a = root._editorBoundsFromAnchors()
+        return a !== null ? a : root._editorBoundsFromSpans()
+    }
+
+    function _followEditorAnchor() {
+        if (!root.editorVisible) return
+        const bounds = root._editorBounds()
+        if (bounds === null) return
+        root._applyEditorAnchor(bounds.center, bounds.top, bounds.bottom)
+    }
+
+    function _hostWindowActive() {
+        return Window.window !== null && Window.window.active
+    }
+
+    function _hostWindowFocusItem() {
+        return Window.window !== null ? Window.window.activeFocusItem : null
+    }
+
+    function _focusInsideEditor(item) {
+        let cursor = item
+        while (cursor !== null && cursor !== undefined) {
+            if (cursor === annotationEditor) return true
+            cursor = cursor.parent
+        }
+        return false
+    }
+
+    function _prepareAdd(info) {
+        root._resetEditor()
+        root.editorNumber = Number(root.annotationSource.count) + 1 // 重复段已分流到编辑卡
+        root.editorVariant = "pending"
+        root.editorQuoteText = String(info.text || "")
+        root.editorAnchors = info.anchors ? info.anchors : []
+        root._editorAnchorFromAnchors(info.anchors, info.rect)
+    }
+
+    function _startAddEditor(info) {
+        root._prepareAdd(info)
+        root.editorVisible = true
+    }
+
+    function openAddEditor(info) {
+        if (!root._canOpenAdd(info)) return
+        root._dismissSelectionMenu()
+        selectionCtl.clearSelection()
+        const dup = root.annotationSource.findDuplicate(info)
+        if (dup && dup.found) root.openEditEditor(String(dup.id))
+        else root._startAddEditor(info)
+    }
+
+    function _canOpenAdd(info) {
+        return root.annotationSource !== null && info !== null && info !== undefined
+    }
+
+    function _prepareEdit(row, id) {
+        root._resetEditor()
+        root.editorMode = "edit"; root.editorEditId = id
+        root.editorNumber = root.annotationSource.indexOf(id) + 1
+        root.editorQuoteText = String(row.quoteText || "")
+        root.editorInitialComment = String(row.comment || "")
+        root.editorVariant = String(row.comment || "").trim() !== "" ? "comment" : "quote"
+        root.editorSpansJson = String(row.spansJson || "[]")
+        root._editorAnchorFromMark(root.editorSpansJson)
+    }
+
+    function openEditEditor(id) {
+        if (root.annotationSource === null) return
+        const row = root.annotationSource.rowById(id)
+        if (row === null || row === undefined) return
+        root._dismissSelectionMenu()
+        selectionCtl.clearSelection()
+        root._prepareEdit(row, id)
+        root.editorVisible = true
+    }
+
+    function _saveEdit(text) {
+        root.annotationSource.updateComment(root.editorEditId, text)
+        root.closeEditor()
+    }
+
+    function _saveAdd(text) {
+        const info = { text: root.editorQuoteText, anchors: root.editorAnchors }
+        const res = root.annotationSource.addQuoteWithComment(info, text)
+        if (!res.ok) { root.editorErrorText = root._limitMessage(String(res.reason || "")); return }
+        root.closeEditor()
+    }
+
+    function saveEditor(text) {
+        if (root.annotationSource === null) { root.closeEditor(); return }
+        if (root.editorMode === "edit") { root._saveEdit(text); return }
+        root._saveAdd(text)
+    }
+
+    function _limitMessage(reason) {
+        if (reason === "single") return qsTr("选区过长：单条不超过 8000 字符")
+        if (reason === "count") return qsTr("批注已满（最多 8 条），先移除一条再试")
+        return qsTr("批注原文总长已满，先移除一条再试")
+    }
+
+    function closeEditor() {
+        root.editorVisible = false
+        root.editorErrorText = ""
+    }
+
+    function cancelEditor() {
+        root.closeEditor()
+    }
+
     Rectangle {
         anchors.fill: parent
         color: Theme.background
@@ -275,6 +489,10 @@ Item {
         flickableDirection: Flickable.VerticalFlick
         clip: true
         activeFocusOnTab: true
+        onActiveFocusChanged: {
+            if (!activeFocus && selectionCtl.current !== null)
+                root._dismissSelectionMenu()
+        }
         Accessible.role: Accessible.List
         Accessible.name: qsTr("会话转录")
 
@@ -342,8 +560,20 @@ Item {
         onDraggingChanged: if (dragging) root.follow = false
         onMovementStarted: if (maximumY > 0 && (dragging || flicking)) root.follow = false
         onMovementEnded: if (root.nearBottom() && wheelTravel === 0) root.follow = true
-        onHeightChanged: forceLayout()
+        onHeightChanged: {
+            forceLayout()
+            root._followEditorAnchor()
+        }
+        onContentHeightChanged: {
+            root._bumpMarks()
+            root._followEditorAnchor()
+        }
+        onWidthChanged: {
+            root._bumpMarks()
+            root._followEditorAnchor()
+        }
         onContentYChanged: {
+            root._followEditorAnchor()
             if (aligning) return
             if (!root.follow && !upward && moving && root.nearBottom()) root.follow = true
             forceLayout()
@@ -748,6 +978,45 @@ Item {
             DelegateChoice { TimelineRow { height: 0 } }
             }
         }
+
+        Item {
+            id: annotationMarksLayer
+            objectName: "annotationMarksLayer"
+            x: 0
+            y: 0
+            width: list.contentWidth
+            height: list.contentHeight
+            z: 100
+
+            Repeater {
+                model: root.annotationSource !== null ? root.annotationSource.markItems : []
+
+                delegate: AnnotationMark {
+                    required property var modelData
+
+                    objectName: modelData.sent
+                        ? "annotationMarkSent_" + String(modelData.id)
+                        : "annotationMark_" + String(modelData.id)
+                    controller: selectionCtl
+                    markId: modelData.sent ? "sent:" + String(modelData.id) : String(modelData.id)
+                    spansJson: String(modelData.spansJson || "[]")
+                    number: Number(modelData.number)
+                    variant: String(modelData.variant || "quote")
+                    sent: Boolean(modelData.sent)
+                    quoteText: String(modelData.quoteText || "")
+                    comment: String(modelData.comment || "")
+                    revision: root.marksTick
+                    highlighted: !modelData.sent && root.annotationSource !== null
+                        && root.annotationSource.hoveredId === String(modelData.id)
+                    onHoverEntered: if (root.annotationSource !== null)
+                        root.annotationSource.setHovered(String(modelData.id))
+                    onHoverExited: if (root.annotationSource !== null
+                        && root.annotationSource.hoveredId === String(modelData.id))
+                        root.annotationSource.setHovered("")
+                    onActivated: root.openEditEditor(String(modelData.id))
+                }
+            }
+        }
     }
 
     // 就地看图器组件：refs / index / focusRequest 由 user delegate 在 Loader.onLoaded
@@ -843,14 +1112,50 @@ Item {
         info: null
         visible: false
         commentEnabled: !root.readOnly
+            && (selectionMenu.info === null
+                || (selectionMenu.info.sameOwner !== false
+                    && String(selectionMenu.info.text || "").length <= 8000))
+        warningText: selectionMenu.info !== null
+            && String(selectionMenu.info.text || "").length > 8000
+            ? qsTr("选区过长：单条不超过 8000 字符") : ""
         onCommentRequested: {
-            if (selectionCtl.current !== null)
-                root.quoteRequested(selectionCtl.current)
+            const info = selectionCtl.current
+            if (info === null || info === undefined || info.sameOwner === false) return
+            if (String(info.text || "").length > 8000) return
+            root.openAddEditor(info)
         }
         onCopyRequested: {
             selectionCtl.copyCurrent()
             selectionMenu.flashCopied()
         }
+    }
+
+    // 批注编辑卡（新增/编辑共用）：转录内点卡外取消；卡面自身吞点击（见卡片
+    // AnnotationEditorCard），sheet 级外点由 PianoSheet overlay 收口
+    Item {
+        id: annotationEditorCatcher
+        anchors.fill: parent
+        visible: root.editorVisible
+        z: 54
+        TapHandler { onTapped: root.cancelEditor() }
+    }
+
+    AnnotationEditorCard {
+        id: annotationEditor
+        objectName: "annotationEditorCard"
+        visible: root.editorVisible
+        z: 55
+        mode: root.editorMode
+        number: root.editorNumber
+        variant: root.editorVariant
+        quoteText: root.editorQuoteText
+        initialComment: root.editorInitialComment
+        errorText: root.editorErrorText
+        anchorCenter: root.editorAnchorCenter
+        anchorTop: root.editorAnchorTop
+        anchorBottom: root.editorAnchorBottom
+        onSaveRequested: (comment) => root.saveEditor(comment)
+        onCancelRequested: root.cancelEditor()
     }
 
     // 选区拷贝快捷键（Piano 二期 #7）：存在已提交选区时响应 ⌘C/X 平台键；
@@ -892,13 +1197,41 @@ Item {
             if (selectionCtl.selectedItems.length > 0) root.follow = false
             selectionMenu.visible = false
         }
+        function onBlocksChanged() {
+            root._bumpMarks()
+        }
+        function onRegisteredCountChanged() {
+            root._bumpMarks()
+        }
+        function onGeometryChanged() {
+            root._bumpMarks()
+        }
         function onSelectionCommitted(info) {
+            // 选区提交后转录接管焦点：焦点转到 Composer / 其他面板或窗口失焦
+            // 时选区浮条随失焦收起
+            if (!list.activeFocus)
+                list.forceActiveFocus(Qt.MouseFocusReason)
             selectionMenu.info = info
             root._placeSelectionMenu(info)
         }
         function onSelectionCanceled() {
             selectionMenu.info = null
             selectionMenu.visible = false
+        }
+    }
+
+    // 窗口失焦 / 焦点移出转录：收起选区浮条（不主动清选，保留键盘拷贝与选区高亮）
+    Connections {
+        target: root.hostWindow
+
+        function onActiveChanged() {
+            if (!root._hostWindowActive()) root._dismissSelectionMenu()
+        }
+        function onActiveFocusItemChanged() {
+            const focused = root._hostWindowFocusItem()
+            if (selectionMenu.visible && focused !== list) root._dismissSelectionMenu()
+            if (root.editorVisible && focused !== null && !root._focusInsideEditor(focused))
+                root.cancelEditor()
         }
     }
 }

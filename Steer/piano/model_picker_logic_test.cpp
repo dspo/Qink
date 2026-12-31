@@ -70,6 +70,26 @@ int main(int argc, char *argv[]) {
     check(logic.formatContext(std::numeric_limits<double>::quiet_NaN()).isEmpty(),
           "formatContext NaN");
 
+    // ---- contextUsageReadout：Composer 底部右侧用量读数 ----
+    check(logic.contextUsageReadout(100000, 1000000, 0, 99000, 1000) ==
+              QStringLiteral("100K/1M 10% \u00b7 99% cache"),
+          "contextUsageReadout format + cache hit rate");
+    check(logic.contextUsageReadout(1496, 128000, 0, 0, 1458) ==
+              QStringLiteral("1K/128K 1% \u00b7 0% cache"),
+          "contextUsageReadout cacheWrite denominator keeps first turn at 0%");
+    check(logic.contextUsageReadout(8000, 100000, 1000, 8000, 1000) ==
+              QStringLiteral("8K/100K 8% \u00b7 80% cache"),
+          "contextUsageReadout cache rate divides input+cacheRead+cacheWrite");
+    check(logic.contextUsageReadout(2000000, 1000000, 1000, 0, 0) ==
+              QStringLiteral("2M/1M 100% \u00b7 0% cache"),
+          "contextUsageReadout clamps percent at 100");
+    check(logic.contextUsageReadout(500, 128000, 0, 0, 0) ==
+              QStringLiteral("500/128K 0% \u00b7 0% cache"),
+          "contextUsageReadout keeps sub-1K usage exact");
+    check(logic.contextUsageReadout(0, 1000000, 0, 0, 0).isEmpty() &&
+              logic.contextUsageReadout(100000, 0, 0, 0, 0).isEmpty(),
+          "contextUsageReadout drops missing usage/window");
+
     // ---- capabilityTags / metaLine：能力标签 · 上下文（缺的属性不出）----
     QVariantMap full = model(QStringLiteral("opencode-go"), QStringLiteral("OpenCode Go"),
                              QStringLiteral("glm"), QStringLiteral("GLM"));

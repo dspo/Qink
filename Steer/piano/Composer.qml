@@ -136,25 +136,13 @@ Rectangle {
         return name
     }
     // 用量读数（原型同款）：used/limit pct% · cache% cache（无用量时为空）
-    // 上下文占用：读 pi.live.contextTokens（当前上下文占用），不是 pi.usage 的
-    // 累计用量（累计 input+cacheRead 会超过窗口 → 1.1M/1M 那种假数据）；协议未
-    // 携带（0）或模型无窗口时不显示。缓存率取累计 cacheRead/(input+cacheRead)
+    // 上下文占用读 conversation.contextTokens（pi.live 优先，否则由最近有效
+    // assistant usage 推导）；缓存率按 pi 口径累计 cacheRead/(input+cacheRead+cacheWrite)。
     readonly property string usageReadout: {
         const conv = root.conversation
         if (conv === null) return ""
-        const used = conv.contextTokens || 0
-        const limit = root.currentContextWindow
-        if (used <= 0 || limit <= 0) return ""
-        const total = (conv.inputTokens || 0) + (conv.cacheReadTokens || 0)
-        const cacheRate = total > 0 ? Math.round(conv.cacheReadTokens * 100 / total) : 0
-        return root._compact(used) + "/" + root._compact(limit) + " "
-            + Math.min(100, Math.round(used * 100 / limit)) + "% · " + cacheRate + "% cache"
-    }
-    // 79.8K / 1M 这样的紧凑写法（原型同款）
-    function _compact(n) {
-        if (n >= 1000000) return (n / 1000000).toFixed(n % 1000000 === 0 ? 0 : 1).replace(/\.0$/, "") + "M"
-        if (n >= 1000) return (n / 1000).toFixed(n % 1000 === 0 ? 0 : 1).replace(/\.0$/, "") + "K"
-        return String(n)
+        return ModelPickerLogic.contextUsageReadout(conv.contextTokens, root.currentContextWindow,
+            conv.inputTokens, conv.cacheReadTokens, conv.cacheWriteTokens)
     }
 
     Instantiator {
@@ -215,6 +203,9 @@ Rectangle {
     readonly property bool hasQuotes: quotes !== null && quotes !== undefined && quotes.length > 0
     // 槽位组件实例（var 中转：QuoteComposer 为他泳道组件，成员动态访问）
     readonly property var slotItem: quoteSlot.status === Loader.Ready ? quoteSlot.item : null
+    // 托管 QuoteComposer 的强类型视图（TranscriptView.annotationSource 绑定用）
+    readonly property QuoteComposer quoteSource: quoteSlot.status === Loader.Ready
+        ? quoteSlot.item as QuoteComposer : null
     // 托管槽位有无批注（QuoteComposer.quotes 动态访问； chips 行条件显隐同源）
     readonly property bool slotHasQuotes: slotItem !== null && slotItem.quotes !== undefined
         && slotItem.quotes !== null && slotItem.quotes.length > 0
@@ -562,7 +553,7 @@ Rectangle {
                     objectName: "stopHint"
                     anchors.centerIn: parent
                     text: stopArm.running ? qsTr("再按 %1 停止").arg(root.stopShortcut) : root.usageReadout
-                    visible: stopArm.running || (text !== "" && colLayout.width > implicitWidth + 190)
+                    visible: text !== ""
                     color: stopArm.running ? Theme.warn : Theme.mutedForeground
                     font.family: PianoTokens.mono
                     font.pixelSize: Theme.uiLg
@@ -855,6 +846,12 @@ Rectangle {
         else
             attacher.addFromClipboard()
         return true
+    }
+
+    // 暂存行取回：把 inbox 留存的 wire 图片恢复进附件条（takeBack 用）
+    function restoreImages(images) {
+        if (images === null || images === undefined || images.length === 0) return false
+        return attacher.restoreWireImages(images)
     }
 
     // 拖拽落图：本地文件 url 逐个进附件管线（addFromPath 按内容判 mime；非图 url
@@ -1160,5 +1157,10 @@ Rectangle {
     function clearQuotes() {
         if (root.slotItem !== null && root.slotItem.clear)
             root.slotItem.clear()
+    }
+
+    function undoQuoteRemove() {
+        if (root.slotItem !== null && root.slotItem.undoRemove)
+            root.slotItem.undoRemove()
     }
 }

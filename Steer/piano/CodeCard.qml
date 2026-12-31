@@ -102,12 +102,25 @@ Rectangle {
     }
 
     onSegmentsChanged: syncSegments()
-    onBodyCodeChanged: if (root.wrap) refreshGutter()
-    onWrapChanged: if (root.wrap) refreshGutter()
-    onCodeWidthChanged: if (root.wrap) wrapGutterTimer.restart()
+    onBodyCodeChanged: {
+        if (root.wrap) refreshGutter()
+        root._notifyGeometry()
+    }
+    onWrapChanged: {
+        if (root.wrap) refreshGutter()
+        root._notifyGeometry()
+    }
+    onCodeWidthChanged: {
+        if (root.wrap) wrapGutterTimer.restart()
+        root._notifyGeometry()
+    }
     Component.onCompleted: {
         syncSegments()
         refreshGutter()
+    }
+
+    function _notifyGeometry() {
+        if (root.controller !== null) root.controller.noteGeometryChanged()
     }
 
     function syncSegments() {
@@ -239,8 +252,17 @@ Rectangle {
         interactive: contentHeight > height || contentWidth > width
         clip: true
         boundsBehavior: Flickable.StopAtBounds
-        onContentHeightChanged: root.clampBodyScroll()
-        onHeightChanged: root.clampBodyScroll()
+        onContentHeightChanged: {
+            root.clampBodyScroll()
+            root._notifyGeometry()
+        }
+        onContentXChanged: root._notifyGeometry()
+        onContentYChanged: root._notifyGeometry()
+        onWidthChanged: root._notifyGeometry()
+        onHeightChanged: {
+            root.clampBodyScroll()
+            root._notifyGeometry()
+        }
 
         // 段宽沿用 P1 单 Text 同款自引用（implicitWidth），不在 Column 上写
         // width 绑定——RichText 的 implicitWidth 依赖排版宽度，经 Column 中转
