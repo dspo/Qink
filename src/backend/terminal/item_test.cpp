@@ -80,10 +80,11 @@ bool waitUntil(const std::function<bool()> &cond, std::chrono::milliseconds time
     return cond();
 }
 
-#if defined(Q_OS_MACOS)
 // ---- 夹具 item：session 脚手架路径同步起（不经 item.start 的守卫/环境
 // 探针——键路径组不测启动面），echo 旁路挂 Pty readyRead（input_test 同款：
 // 同一信号第二连接，session 消费与断言面互不干扰）----
+// 夹具与就绪等待跨平台（组 4 取词/滚动锚定在全部平台编译）；只有下面的
+// 剪贴板 ⌘V 合成是 macOS 专属，进 Q_OS_MACOS guard。
 struct ScriptItem {
     std::unique_ptr<TerminalItem> item;
     QByteArray echoed;  // 原始 PTY 输出字节（rawOutput 观测面）
@@ -125,6 +126,7 @@ bool waitForFixtureReady(const ScriptItem &f) {
     return true;
 }
 
+#if defined(Q_OS_MACOS)
 // 图片-only 剪贴板（先清再贴，防平台残留文本混入断言面）
 void setClipboardImageOnly(QClipboard *clip) {
     clip->clear();
