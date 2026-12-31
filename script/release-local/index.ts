@@ -51,13 +51,15 @@ async function main(): Promise<number> {
       platform: cfg.platform,
       arch: cfg.arch,
       kind: cfg.packageKind,
+      schema: cfg.schema,
       root: cfg.root,
       notes: cfg.notes,
       signingKeyPath: cfg.signingKeyPath,
     });
     process.stdout.write(
-      `published ${result.manifest.tag} ${cfg.platform}/${cfg.arch}/${cfg.packageKind}\n`
+      `published ${result.manifest.tag} ${cfg.platform}/${cfg.arch}/${cfg.packageKind} (schema ${result.manifest.schemaVersion})\n`
       + `  asset:    ${result.assetPath}\n`
+      + (result.treeAssetPath ? `  tree:     ${result.treeAssetPath}\n` : "")
       + `  manifest: ${result.manifestPath}\n`
       + `  latest:   ${result.latestTag}\n`,
     );

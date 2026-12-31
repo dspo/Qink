@@ -97,6 +97,8 @@ qt_standard_project_setup(REQUIRES 6.12)
 # 更新下载/清单请求走 Qt6::Network；更新包 Ed25519 签名验证走 OpenSSL
 # （vcpkg 显式声明，链接面可审计）。
 find_package(OpenSSL REQUIRED)
+# schema 2 macOS zip 的 raw deflate 解压（系统 zlib；macOS SDK / Linux 均自带）
+find_package(ZLIB REQUIRED)
 
 # install 段的 CMAKE_INSTALL_BINDIR/DATADIR 依赖它；显式 include 不依赖
 # qt_standard_project_setup 顺手 include 的巧合（评审 r2 nit 2）
@@ -229,6 +231,53 @@ endif()
 
 set(BUILD_SHARED_LIBS "${STEER_BUILD_SHARED_LIBS_SAVED}")
 set(BUILD_TESTING "${STEER_BUILD_TESTING_SAVED}")
+
+# ---- zstd（schema 2 Linux 多帧 tar.zst 的客户端单帧解压）----
+# 优先 vcpkg 清单 / 系统 CMake 包（vcpkg.json 显式声明 zstd，随 baseline 1.6.0）；
+# flatpak 沙箱没有 vcpkg 清单时回退 FetchContent 1.6.0（URL+SHA256 双锚，见
+# third_party/zstd/README.md 与 docs/dependency-management.md D5）。
+option(STEER_ZSTD_FORCE_FETCHCONTENT
+    "Use FetchContent zstd instead of find_package(zstd) (flatpak offline staging pins 1.6.0)" OFF)
+set(STEER_ZSTD_TARGET "")
+if(NOT STEER_ZSTD_FORCE_FETCHCONTENT)
+    find_package(zstd CONFIG QUIET)
+    foreach(_steer_zstd_candidate zstd::libzstd zstd::libzstd_static zstd::libzstd_shared
+            libzstd_static libzstd)
+        if(TARGET ${_steer_zstd_candidate})
+            set(STEER_ZSTD_TARGET ${_steer_zstd_candidate})
+            break()
+        endif()
+    endforeach()
+endif()
+if(NOT STEER_ZSTD_TARGET)
+    set(ZSTD_BUILD_PROGRAMS OFF CACHE BOOL "" FORCE)
+    set(ZSTD_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+    set(ZSTD_BUILD_CONTRIB OFF CACHE BOOL "" FORCE)
+    set(ZSTD_BUILD_SHARED OFF CACHE BOOL "" FORCE)
+    set(ZSTD_BUILD_STATIC ON CACHE BOOL "" FORCE)
+    set(ZSTD_LEGACY_SUPPORT OFF CACHE BOOL "" FORCE)
+    set(ZSTD_MULTITHREAD_SUPPORT OFF CACHE BOOL "" FORCE)
+    FetchContent_Declare(zstd
+        URL https://github.com/facebook/zstd/releases/download/v1.6.0/zstd-1.6.0.tar.gz
+        URL_HASH SHA256=2ba599ae2a257976278e7e71e998433a387bfd18aa7b78678229fd5d84f5e9b8
+        SOURCE_SUBDIR build/cmake
+        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+        EXCLUDE_FROM_ALL
+    )
+    FetchContent_MakeAvailable(zstd)
+    if(TARGET libzstd_static)
+        set(STEER_ZSTD_TARGET libzstd_static)
+        get_target_property(_steer_zstd_inc libzstd_static INTERFACE_INCLUDE_DIRECTORIES)
+        if(_steer_zstd_inc)
+            set_target_properties(libzstd_static PROPERTIES
+                INTERFACE_SYSTEM_INCLUDE_DIRECTORIES "${_steer_zstd_inc}")
+        endif()
+        unset(_steer_zstd_inc)
+    endif()
+endif()
+if(NOT STEER_ZSTD_TARGET)
+    message(FATAL_ERROR "zstd library target not found (vcpkg/system package or FetchContent fallback)")
+endif()
 
 # 每个语法库编译为独立静态库；parser.c/scanner.c 是仓库内已生成产物，不经 CLI
 function(ts_add_grammar target source_dir)
@@ -562,7 +611,14 @@ qt_add_executable(Steer
 # tar 根 Helpers/），主应用退出后由它完成替换/解包/回滚/重启。Windows 不构建
 # 更新 helper（本仓更新范围仅 macOS/Linux）。
 if(UNIX)
-    add_executable(steer-updater src/updater/main.cpp)
+    add_executable(steer-updater
+        src/updater/main.cpp
+        src/updater/TreeFs.cpp
+        src/updater/TreeFs.h
+        src/backend/update/TreeManifest.cpp
+        src/backend/update/TreeManifest.h
+    )
+    target_include_directories(steer-updater PRIVATE src/backend)
     set_target_properties(steer-updater PROPERTIES
         OUTPUT_NAME "SteerUpdater"
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
@@ -866,6 +922,8 @@ qt_add_qml_module(Steer
         # 持久化见 docs/local-release-update.md。
         src/backend/update/UpdateProtocol.h
         src/backend/update/UpdateProtocol.cpp
+        src/backend/update/TreeManifest.h
+        src/backend/update/TreeManifest.cpp
         src/backend/update/UpdateController.h
         src/backend/update/UpdateController.cpp
         # 代码空间桥（本期只读预览）：进程内 QDir/QFile/QFileSystemWatcher，
@@ -1655,6 +1713,9 @@ target_link_libraries(Steer PRIVATE
     Qt6::Network
     # 更新包 Ed25519 签名验证
     OpenSSL::Crypto
+    # schema 2 更新：zip raw deflate（zlib）+ 多帧 tar.zst 单帧解压（zstd）
+    ZLIB::ZLIB
+    ${STEER_ZSTD_TARGET}
     # 代码空间桥 fs 任务走 QtConcurrent + QFutureWatcher，不阻 GUI 线程
     Qt6::Concurrent
     # QDesktopServices（ShellBridge 的外壳动作）+ 终端渲染核心（PR4a，
@@ -2216,6 +2277,7 @@ add_test(NAME settings_store COMMAND settings_store_test)
 qt_add_executable(update_protocol_test
     src/backend/update/update_protocol_test.cpp
     src/backend/update/UpdateProtocol.cpp
+    src/backend/update/TreeManifest.cpp
 )
 target_include_directories(update_protocol_test PRIVATE src/backend src/backend/update)
 target_compile_definitions(update_protocol_test PRIVATE
@@ -2234,6 +2296,7 @@ qt_add_executable(update_controller_test
     src/backend/update/update_controller_test.cpp
     src/backend/update/UpdateController.cpp
     src/backend/update/UpdateProtocol.cpp
+    src/backend/update/TreeManifest.cpp
     src/backend/host/StateRoot.cpp
 )
 target_include_directories(update_controller_test PRIVATE src/backend src/backend/update src/backend/host)
@@ -2246,13 +2309,33 @@ target_link_libraries(update_controller_test PRIVATE
     Qt6::Core
     Qt6::Network
     Qt6::Qml
+    Qt6::Concurrent
     OpenSSL::Crypto
+    ZLIB::ZLIB
+    ${STEER_ZSTD_TARGET}
 )
 set_target_properties(update_controller_test PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
     AUTOMOC ON
 )
 add_test(NAME update_controller COMMAND update_controller_test)
+
+if(UNIX)
+    # ---- updater_tree_test：SteerUpdater tree 物化/校验/哈希/xattr 纯 POSIX 回归 ----
+    # 不链接 Qt；覆盖已安装树物化（overlay/额外条目清理/只读目录最终权限/末位 chmod）、
+    # verifyTree 失败路径、SHA-256 与 macOS com.apple.cs.* xattr 清理/重写。
+    add_executable(updater_tree_test
+        src/updater/tree_fs_test.cpp
+        src/updater/TreeFs.cpp
+        src/backend/update/TreeManifest.cpp
+    )
+    target_include_directories(updater_tree_test PRIVATE src/backend src/updater)
+    target_link_libraries(updater_tree_test PRIVATE OpenSSL::Crypto)
+    set_target_properties(updater_tree_test PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+    )
+    add_test(NAME updater_tree COMMAND updater_tree_test)
+endif()
 
 # ---- sheet_exposure_test：SheetExposure 协议端点 headless 回归 ----
 qt_add_executable(sheet_exposure_test

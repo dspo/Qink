@@ -14,6 +14,7 @@ import { parseFetchDep } from "./progress";
 import { loadManifestText } from "../check-surface-dispatch";
 import * as macho from "./macho";
 import * as controls from "./controls-prune";
+import * as pack from "../release-local/pack";
 import { reclaimPlan, reclaimLine, freeBytes, formatBytes } from "./reclaim";
 import { requireUpdatePublicKey } from "./update-key";
 
@@ -391,6 +392,22 @@ export async function pipeline(ctx: Ctx): Promise<{ result: string; dmg: string 
     rmSync(cfg.dmg, { force: true });
     await runner.run("hdiutil: create dmg (retry)", dmgArgs);
   }
+  // schema 2 自动更新资产：从已签名 app bundle 打确定性 zip + tree manifest sidecar
+  //（dmg 继续作为人工/旧协议安装资产；zip/tree 供 schema 2 启用后自动更新使用）。
+  await runner.runFn(
+    "package: deterministic auto-update zip + tree manifest",
+    "package_zip",
+    (out) => {
+      const zipPath = `${cfg.outDir}/Steer.zip`;
+      const result = pack.buildZipPack({
+        rootDir: cfg.app,
+        outPath: zipPath,
+        rootPrefix: "Steer.app",
+      });
+      out(`zip package: ${result.packagePath} (${result.entries.length} tree entries)`);
+      out(`tree manifest: ${result.treePath}`);
+    },
+  );
   // 安装/打开排在所有打包步骤之后：/Applications 拿到的是完整签名产物
   let result = cfg.app;
   if (cfg.install) {

@@ -10,17 +10,20 @@ name: release
 #   bundle (macOS arm64, macos-26)
 #     install-qt-action 6.12.0（与 ci.yml / script/setup-qt.sh 的 QT_VERSION 双锚同源）
 #     → vcpkg 清单（baseline 同 ci.yml）→ script/bundle-mac --git-tag $TAG
-#     → 产物 Steer.dmg（内含 Contents/Helpers/SteerUpdater）。
+#     → 产物 Steer.dmg + Steer.zip/Steer.zip.tree（schema 2 自动更新资产；
+#       内含 Contents/Helpers/SteerUpdater）。
 #     bundle-mac 自带 6 阶段管线（依赖 → 构建 → 部署 → 自包含审计与 ad-hoc 签名
 #     → dmg），版本 = tag 本身（临时 worktree 干净检出），并以
 #     STEER_UPDATE_PUBLIC_KEY_B64 固定可信更新公钥（变量，非 secret——公钥本就要
 #     编进每个可分发二进制，日志可见无妨；缺失/仍是仓库 dev 夹具公钥由管线拒绝出包）。
 #
 #   publish
-#     script/local-release publish 把 dmg 复制为版本化资产名、流式计算 sha256、
-#     以 Ed25519 私钥（secret STEER_UPDATE_SIGNING_KEY）对
-#     steer-update-v1 规范载荷签名，合并同 tag 清单并原子写 steer-update.json——
-#     这是本地发布源与 GitHub 共用的同一份清单生成逻辑，不在 workflow 里重写。
+#     script/local-release publish 把产物复制为版本化资产名、流式计算 sha256、
+#     以 Ed25519 私钥（secret STEER_UPDATE_SIGNING_KEY）签名，合并同 tag 清单并
+#     原子写 steer-update.json——这是本地发布源与 GitHub 共用的同一份清单生成
+#     逻辑，不在 workflow 里重写。仓库 variable STEER_RELEASE_SCHEMA=1（缺省）
+#     发布旧协议 dmg；=2 发布 schema 2 的 zip + tree manifest（见
+#     docs/delta-update.md 的桥接版本切换步骤）。
 #     随后 gh release create --draft → 上传 dmg + steer-update.json → 发布：
 #     draft 期间 GitHub 的 releases/latest/download/* 不会指向该 release，客户端
 #     在资产齐全前看不到半成品；发布后 latest 路由自然切到新 tag。
@@ -207,14 +210,19 @@ jobs:
           set -euo pipefail
           tag="${{ steps.tag.outputs.tag }}"
           cp "$RUNNER_TEMP/dist/Steer.dmg" "$RUNNER_TEMP/Steer-${tag}-macos-arm64.dmg"
+          cp "$RUNNER_TEMP/dist/Steer.zip" "$RUNNER_TEMP/Steer-${tag}-macos-arm64.zip"
+          cp "$RUNNER_TEMP/dist/Steer.zip.tree" "$RUNNER_TEMP/Steer-${tag}-macos-arm64.zip.tree"
           ls -la "$RUNNER_TEMP"
 
-      - name: Upload dmg (workflow artifact)
-        # 干跑（publish=false）时这是唯一产物；正式发布时也保留一份便于排查。
+      - name: Upload bundle artifacts (workflow artifact)
+        # 干跑（publish=false）时这些是唯一产物；正式发布时也保留一份便于排查。
         uses: actions/upload-artifact@v4
         with:
           name: Steer-${{ steps.tag.outputs.tag }}-macos-arm64
-          path: ${{ runner.temp }}/Steer-${{ steps.tag.outputs.tag }}-macos-arm64.dmg
+          path: |
+            ${{ runner.temp }}/Steer-${{ steps.tag.outputs.tag }}-macos-arm64.dmg
+            ${{ runner.temp }}/Steer-${{ steps.tag.outputs.tag }}-macos-arm64.zip
+            ${{ runner.temp }}/Steer-${{ steps.tag.outputs.tag }}-macos-arm64.zip.tree
           if-no-files-found: error
           retention-days: 14
 
@@ -228,6 +236,9 @@ jobs:
       contents: write   # 只有本腿创建/上传/编辑 release；bundle 腿保持只读
     env:
       TAG: ${{ needs.bundle_macos.outputs.tag }}
+      # 1（缺省）= 旧协议 schemaVersion 1（dmg 全量，桥接版本仍用 1）；
+      # 2 = schemaVersion 2（zip + tree manifest，已安装树增量更新）。
+      STEER_RELEASE_SCHEMA: ${{ vars.STEER_RELEASE_SCHEMA || '1' }}
     steps:
       - name: Checkout
         # 按经校验的 tag 检出：local-release publish 的实现（script/release-local/）
@@ -257,7 +268,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq gh
 
-      - name: Download dmg
+      - name: Download bundle artifacts
         uses: actions/download-artifact@v5
         with:
           name: Steer-${{ env.TAG }}-macos-arm64
@@ -316,14 +327,38 @@ jobs:
       - name: Publish to release root (sha256 + Ed25519 manifest)
         # 复用本地发布源：复制为版本化资产名、流式 sha256、Ed25519 签名、写
         # releases/<tag>/steer-update.json（notes = 上一步生成的发布说明）。
+        # STEER_RELEASE_SCHEMA=1（缺省）走旧协议 dmg；=2 走 schema 2 zip + tree。
         run: |
           set -euo pipefail
-          script/local-release publish \
-            "$RUNNER_TEMP/dist/Steer-${TAG}-macos-arm64.dmg" \
-            --key "$RUNNER_TEMP/signing-key.pem" \
-            --tag "$TAG" --platform macos --arch arm64 --kind dmg \
-            --root "$RUNNER_TEMP/releases" \
-            --notes "$(cat "$RUNNER_TEMP/release-notes.md")"
+          schema="${STEER_RELEASE_SCHEMA:-1}"
+          case "$schema" in
+            1)
+              script/local-release publish \
+                "$RUNNER_TEMP/dist/Steer-${TAG}-macos-arm64.dmg" \
+                --schema 1 \
+                --key "$RUNNER_TEMP/signing-key.pem" \
+                --tag "$TAG" --platform macos --arch arm64 --kind dmg \
+                --root "$RUNNER_TEMP/releases" \
+                --notes "$(cat "$RUNNER_TEMP/release-notes.md")"
+              ;;
+            2)
+              test -f "$RUNNER_TEMP/dist/Steer-${TAG}-macos-arm64.zip" || {
+                echo "::error::schema 2 requires Steer-${TAG}-macos-arm64.zip"; exit 1; }
+              test -f "$RUNNER_TEMP/dist/Steer-${TAG}-macos-arm64.zip.tree" || {
+                echo "::error::schema 2 requires Steer-${TAG}-macos-arm64.zip.tree"; exit 1; }
+              script/local-release publish \
+                "$RUNNER_TEMP/dist/Steer-${TAG}-macos-arm64.zip" \
+                --schema 2 \
+                --key "$RUNNER_TEMP/signing-key.pem" \
+                --tag "$TAG" --platform macos --arch arm64 --kind zip \
+                --root "$RUNNER_TEMP/releases" \
+                --notes "$(cat "$RUNNER_TEMP/release-notes.md")"
+              ;;
+            *)
+              echo "::error::STEER_RELEASE_SCHEMA must be 1 or 2 (got '$schema')"
+              exit 1
+              ;;
+          esac
           cat "$RUNNER_TEMP/releases/releases/$TAG/steer-update.json"
 
       - name: Create or reuse draft GitHub Release
@@ -358,10 +393,20 @@ jobs:
         run: |
           set -euo pipefail
           release_dir="$RUNNER_TEMP/releases/releases/$TAG"
+          schema="${STEER_RELEASE_SCHEMA:-1}"
+          assets=(
+            "$RUNNER_TEMP/dist/Steer-${TAG}-macos-arm64.dmg"
+            "$release_dir/steer-update.json"
+          )
+          if [ "$schema" = "2" ]; then
+            assets+=(
+              "$release_dir/Steer-${TAG}-macos-arm64.zip"
+              "$release_dir/Steer-${TAG}-macos-arm64.zip.tree"
+            )
+          fi
           gh release upload "$TAG" \
             --repo "$GITHUB_REPOSITORY" --clobber \
-            "$release_dir/Steer-${TAG}-macos-arm64.dmg" \
-            "$release_dir/steer-update.json"
+            "${assets[@]}"
 
       - name: Publish release (draft → latest)
         # 两件资产齐全后再对外发布：draft → published 并标 latest，latest 路由
@@ -398,8 +443,19 @@ jobs:
           # 资产可下载且字节数与清单一致（同一条 macos/arm64 条目）
           file="$(jq -r '.packages[0].file' "$RUNNER_TEMP/verified.json")"
           declared="$(jq -r '.packages[0].size' "$RUNNER_TEMP/verified.json")"
-          curl -fsSL -o "$RUNNER_TEMP/pkg.dmg" \
+          curl -fsSL -o "$RUNNER_TEMP/pkg" \
             "https://github.com/${GITHUB_REPOSITORY}/releases/download/$TAG/$file"
-          actual="$(stat -c %s "$RUNNER_TEMP/pkg.dmg")"
+          actual="$(stat -c %s "$RUNNER_TEMP/pkg")"
           [ "$actual" = "$declared" ] || { echo "::error::size mismatch: downloaded $actual, manifest $declared"; exit 1; }
           echo "asset download ok: $file ($actual bytes)"
+
+          tree_file="$(jq -r '.packages[0].tree.file // empty' "$RUNNER_TEMP/verified.json")"
+          if [ -n "$tree_file" ]; then
+            tree_declared="$(jq -r '.packages[0].tree.size' "$RUNNER_TEMP/verified.json")"
+            curl -fsSL -o "$RUNNER_TEMP/pkg.tree" \
+              "https://github.com/${GITHUB_REPOSITORY}/releases/download/$TAG/$tree_file"
+            tree_actual="$(stat -c %s "$RUNNER_TEMP/pkg.tree")"
+            [ "$tree_actual" = "$tree_declared" ] || {
+              echo "::error::tree size mismatch: downloaded $tree_actual, manifest $tree_declared"; exit 1; }
+            echo "tree asset download ok: $tree_file ($tree_actual bytes)"
+          fi

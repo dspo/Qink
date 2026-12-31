@@ -10,7 +10,7 @@ web 侧（bun workspaces）不在此管辖，见根 package.json / bun.lock。
 | 层 | 取料路线 | 覆盖范围 | 钉法 |
 |---|---|---|---|
 | 1 | Qt 官方开源二进制（aqt / install-qt-action） | Qt 6.12.0（Core/Gui/Quick/Qml/QuickControls2/ShaderTools/WebEngine/WebChannel） | 版本号双锚：`script/setup-qt.sh` 的 `QT_VERSION` 与 `.github/workflows/ci.yml` install-qt-action `version`（互指同源，升级同 PR 同步改） |
-| 2 | vcpkg 清单模式（manifest mode） | OpenSSL / cmark-gfm | `vcpkg.json`：`builtin-baseline` 钉 registry 快照 commit + `overrides` 钉包版本（cmark-gfm 0.29.0.13；OpenSSL 随 baseline，不 override） |
+| 2 | vcpkg 清单模式（manifest mode） | OpenSSL / cmark-gfm / zlib / zstd | `vcpkg.json`：`builtin-baseline` 钉 registry 快照 commit + `overrides` 钉包版本（cmark-gfm 0.29.0.13；OpenSSL 随 baseline，不 override） |
 | 3 | FetchContent 兜底（URL+SHA256 钉上游发布工件） | vcpkg 没有合意版本的包：quickjs-ng、tree-sitter 族 | URL 指上游官方发布工件 + SHA256 双锚纪律（见下）；SOURCE_SUBDIR 指不存在目录 = 只解包不执行（tree-sitter 族先例） |
 | 4 | vendor / 资产 | 字体（JetBrains Mono / Geist / KaTeX）、vendor JS（mermaid / happy-dom）、ghostty-vt（D3 例外） | 各目录 README 台账，范围外不动；ghostty-vt 1.4.0 上游无官方预编译工件，三平台源码构建 vendored（见 D3） |
 
@@ -82,6 +82,8 @@ preset 不设 `CMAKE_BUILD_TYPE`，与改造前 `cmake -B build -G Ninja` 的开
 | Qt6（Quick/WebEngine/...） | 6.12.0（含 qtwebengine/qtwebchannel/qtshadertools/qtpositioning/qttasktree） | 第 1 层 | setup-qt.sh + ci.yml 双锚 | LGPL v3（动态链接） |
 | OpenSSL | 随 baseline | 第 2 层 | vcpkg.json 显式声明（Ed25519 验签） | Apache-2.0 |
 | cmark-gfm | 0.29.0.13（随 baseline） | 第 2 层 | vcpkg.json（StreamDown 解析内核，BSD-2-Clause；vcpkg port 已存在） | BSD-2-Clause（GitHub cmark-gfm；分发随附许可证文本） |
+| zlib | 随 baseline | 第 2 层 | vcpkg.json（`find_package(ZLIB)`，schema 2 zip raw deflate 解压；Windows/macOS 走 vcpkg `ZLIB::ZLIB`，Linux CI 需 `zlib1g-dev`，flatpak 的 `org.kde.Sdk` 自带 zlib 开发头/库） | zlib License |
+| zstd | 1.6.0（随 baseline） | 第 2 层（flatpak 无 vcpkg 时第 3 层兜底，例外 D5） | vcpkg.json + CMake `find_package(zstd CONFIG)`；兜底 FetchContent 1.6.0（`third_party/zstd/README.md` 双锚 SHA256） | BSD-3-Clause（Facebook/Meta zstd） |
 | quickjs-ng | v0.18.0 | 第 3 层例外 D1 | 根 CMakeLists FetchContent（mermaid 全语法服务消费） | MIT |
 | tree-sitter core | v0.27.2 | 第 3 层例外 D2 | 根 CMakeLists FetchContent | MIT |
 | tree-sitter 语法库 ×10 | 见根 CMakeLists 白名单注释 | 第 3 层例外 D2 | 根 CMakeLists FetchContent | MIT（逐仓实证） |
@@ -171,6 +173,7 @@ bump 复核清单：除 `third_party/ghostty-vt/README.md` 升级流程外，必
   模式由管线内放置校验保证）；下载/校验/缺许可即打包失败，履行 Apache-2.0 §4。平台
   验收范围 macOS arm64；Linux/Windows 盲写编译，缺省给出明确不可用提示，可经
   `STEER_QUICKIDEA_SIDECAR` 指定外部二进制。
+
 ### D4：QuickTeX——KaTeX 解析路径的树内 C++ 实现（取代 vendored katex-qml.js）
 
 原生公式管线原先靠 vendored 的 `katex-qml.js`（npm `katex@0.19.1` 压缩包
@@ -187,6 +190,16 @@ bump 复核清单：除 `third_party/ghostty-vt/README.md` 升级流程外，必
 - KaTeX 字体（OFL-1.1）与 `vendor/fontMetrics.json`（字体度量数据，MIT）
   不是 JS 依赖，QML 布局仍用，原样保留；pi-app 页面内的 `katex` 属 Web
   子应用依赖，不在此例外的范围。
+
+### D5：zstd 的 flatpak FetchContent 兜底（同版 1.6.0）
+
+zstd 在 vcpkg baseline 已有合意版本（1.6.0），按政策归第 2 层并在 `vcpkg.json`
+显式声明；macOS / Linux CI 与 Windows 走 vcpkg 的 `zstd::libzstd`。flatpak 构建
+沙箱不跑 vcpkg 清单且无网络，管线以 `-DSTEER_ZSTD_FORCE_FETCHCONTENT=ON` 固定走
+FetchContent（deps-fetch 在宿主拉取并校验后离线 staging 进沙箱），拉取**同版
+1.6.0** 官方发布工件（静态库），不依赖 KDE Sdk 的 zstd 版本；SHA256 与
+`third_party/zstd/README.md` 双锚一致（`2ba599ae…`）。它仅用于客户端多帧
+tar.zst 单帧解压；不随包新增动态库（静态链接进 Steer / 测试）。
 
 ## 例行刷新 SOP
 

@@ -20,7 +20,17 @@ namespace steer::update {
 
 inline constexpr const char *kDefaultEndpoint = "https://github.com/dspo/Qink";
 inline constexpr const char *kManifestAsset = "steer-update.json";
-inline constexpr int kManifestSchemaVersion = 1;
+// schema 1 = 旧协议（dmg/tar-zst 整包）；schema 2 = 已安装树差分协议
+//（macOS zip / Linux 多帧 tar-zst + tree manifest）。桥接版本同时支持两者。
+inline constexpr int kManifestSchemaVersionLegacy = 1;
+inline constexpr int kManifestSchemaVersion2 = 2;
+
+struct UpdateTree {
+    QString file;
+    qint64 size = 0;
+    QString sha256;
+    QString signature;
+};
 
 struct UpdatePackage {
     QString platform;
@@ -30,6 +40,7 @@ struct UpdatePackage {
     qint64 size = 0;
     QString sha256;
     QString signature;
+    std::optional<UpdateTree> tree;
 };
 
 struct UpdateManifest {
@@ -55,6 +66,8 @@ struct ReleaseEndpoint {
 [[nodiscard]] bool isStrictReleaseTag(const QString &tag);
 [[nodiscard]] bool isValidAssetName(const QString &file);
 [[nodiscard]] bool isValidPlatformKind(const QString &platform, const QString &kind);
+[[nodiscard]] bool isValidPlatformKindForSchema(int schemaVersion, const QString &platform,
+                                                const QString &kind);
 [[nodiscard]] bool isNewerVersion(const QString &candidateTag, const QString &installedVersion);
 
 // 更新说明展示归一化：把清单 notes（可能是 Markdown）收敛为更新卡片可直接显示的
@@ -72,10 +85,16 @@ struct ReleaseEndpoint {
 [[nodiscard]] QString canonicalSigningPayload(const QString &tag, const UpdatePackage &package);
 [[nodiscard]] bool verifyPackageSignature(const QString &tag, const UpdatePackage &package,
                                           const QString &publicKeyBase64);
+[[nodiscard]] QString canonicalTreeSigningPayload(const QString &tag, const UpdatePackage &package,
+                                                  const UpdateTree &tree);
+[[nodiscard]] bool verifyTreeSignature(const QString &tag, const UpdatePackage &package,
+                                       const UpdateTree &tree, const QString &publicKeyBase64);
 [[nodiscard]] QString defaultUpdatePublicKeyBase64();
 
 [[nodiscard]] QString currentPlatform();
 [[nodiscard]] QString currentArch();
 [[nodiscard]] QString expectedPackageKind();
+[[nodiscard]] QString expectedPackageKindForSchema(int schemaVersion,
+                                                   const QString &platform = QString());
 
 }  // namespace steer::update

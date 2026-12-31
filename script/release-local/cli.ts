@@ -3,7 +3,7 @@
 // publish/verify/serve/keys。
 import { homedir } from "node:os";
 import { resolve } from "node:path";
-import { DEFAULT_PORT, RELEASE_BASE_PATH, validateTag } from "./protocol";
+import { DEFAULT_PORT, RELEASE_BASE_PATH, validateKind, validateTag } from "./protocol";
 import type { Arch, PackageKind, Platform } from "./protocol";
 
 export interface PublishCli {
@@ -13,6 +13,7 @@ export interface PublishCli {
   platform: Platform;
   arch: Arch;
   packageKind: PackageKind;
+  schema: 1 | 2;
   root: string;
   notes?: string;
   signingKeyPath: string;
@@ -67,11 +68,15 @@ export const USAGE = `Usage: script/local-release <publish|verify|serve|keygen> 
       unit tests only and is rejected by packaged builds.
 
   publish <artifact> --tag vX.Y.Z --platform macos|linux --arch arm64|x86_64
-          --kind dmg|tar-zst --key FILE [--root DIR] [--notes TEXT]
+          --kind dmg|tar-zst|zip --key FILE [--schema 1|2] [--root DIR] [--notes TEXT]
       Copy the built artifact into <root>/releases/<tag>/, compute sha256 and
       Ed25519-sign its canonical metadata, then atomically update the tag
       manifest and <root>/latest. Default root: ~/SteerReleases. Signing key
       also read from STEER_UPDATE_SIGNING_KEY when --key is omitted.
+      --schema 1 (default) publishes the legacy protocol (macOS dmg / Linux
+      tar-zst). --schema 2 publishes the installed-tree delta protocol (macOS
+      zip / Linux multi-frame tar-zst) and requires a <artifact>.tree sidecar
+      tree manifest; package and tree metadata are signed separately.
 
   serve [--root DIR] [--port ${DEFAULT_PORT}]
       Start the read-only localhost release service at http://127.0.0.1:${DEFAULT_PORT}
@@ -140,6 +145,7 @@ export function parseCli(argv: string[], env: NodeJS.ProcessEnv = process.env): 
   if (command === "publish") {
     const config: Partial<PublishCli> = {
       kind: "publish",
+      schema: 1,
       root: env.STEER_RELEASE_ROOT || DEFAULT_ROOT,
       signingKeyPath: env.STEER_UPDATE_SIGNING_KEY ? resolve(env.STEER_UPDATE_SIGNING_KEY) : "",
     };
@@ -148,7 +154,7 @@ export function parseCli(argv: string[], env: NodeJS.ProcessEnv = process.env): 
       const arg = argv[i]!;
       if (arg === "-h" || arg === "--help") return { kind: "config", config: { kind: "help" } };
       if (arg === "--tag" || arg === "--platform" || arg === "--arch" || arg === "--kind"
-        || arg === "--root" || arg === "--notes" || arg === "--key") {
+        || arg === "--schema" || arg === "--root" || arg === "--notes" || arg === "--key") {
         const r = takeValue(argv, i, arg);
         if (r.error) return { kind: "error", message: r.error };
         const value = r.value!;
@@ -156,7 +162,10 @@ export function parseCli(argv: string[], env: NodeJS.ProcessEnv = process.env): 
         else if (arg === "--platform") config.platform = value as Platform;
         else if (arg === "--arch") config.arch = value as Arch;
         else if (arg === "--kind") config.packageKind = value as PackageKind;
-        else if (arg === "--root") config.root = resolve(value);
+        else if (arg === "--schema") {
+          if (value !== "1" && value !== "2") return { kind: "error", message: "--schema must be 1 or 2" };
+          config.schema = value === "2" ? 2 : 1;
+        } else if (arg === "--root") config.root = resolve(value);
         else if (arg === "--notes") config.notes = value;
         else if (arg === "--key") config.signingKeyPath = resolve(value);
         i = r.next;
@@ -178,15 +187,11 @@ export function parseCli(argv: string[], env: NodeJS.ProcessEnv = process.env): 
     if (config.arch !== "arm64" && config.arch !== "x86_64") {
       return { kind: "error", message: "--arch must be arm64 or x86_64" };
     }
-    if (config.packageKind !== "dmg" && config.packageKind !== "tar-zst") {
-      return { kind: "error", message: "--kind must be dmg or tar-zst" };
+    if (config.packageKind !== "dmg" && config.packageKind !== "tar-zst" && config.packageKind !== "zip") {
+      return { kind: "error", message: "--kind must be dmg, tar-zst or zip" };
     }
-    if (config.platform === "macos" && config.packageKind !== "dmg") {
-      return { kind: "error", message: "macos requires --kind dmg" };
-    }
-    if (config.platform === "linux" && config.packageKind !== "tar-zst") {
-      return { kind: "error", message: "linux requires --kind tar-zst" };
-    }
+    const kindError = validateKind(config.platform, config.packageKind, config.schema ?? 1);
+    if (kindError) return { kind: "error", message: kindError };
     if (!config.signingKeyPath) {
       return {
         kind: "error",

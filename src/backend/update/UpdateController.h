@@ -14,13 +14,18 @@
 #include <QtQml/qqml.h>
 
 #include <QCryptographicHash>
+#include <QFutureWatcher>
+#include <QNetworkReply>
 #include <QObject>
 #include <QPointer>
 #include <QString>
+#include <atomic>
 #include <functional>
 #include <memory>
 #include <optional>
+#include <vector>
 
+#include "TreeManifest.h"
 #include "UpdateProtocol.h"
 
 class QNetworkAccessManager;
@@ -119,6 +124,23 @@ private:
     void onDownloadFinished(QNetworkReply *reply);
     void failDownload(const QString &message);
     void cleanupDownload();
+    void beginFullPackageDownload();
+    void startTreeDownload();
+    void handleTreeFinished(QNetworkReply *reply, int status, QNetworkReply::NetworkError error);
+    void startInstalledTreePlan();
+    void onPlanFinished();
+    void sendNextDeltaFile();
+    void handleDeltaFileFinished(QNetworkReply *reply, int status,
+                                 QNetworkReply::NetworkError error);
+    void onDecodeFinished();
+    void finishDeltaReady();
+    void abortDownloadToAvailable();
+    void clearUnreadyDeltaState();
+    void cleanupDeltaTemp();
+    QString installedTreeRoot(QString *error) const;
+    QString updatesTagDir() const;
+    QString treeFilePathFor(const QString &tag) const;
+    QString overlayDirFor(const QString &tag) const;
     void resetPromptState();
     void setPhase(const QString &phase);
     void persistDismissedTag(const QString &tag) const;
@@ -161,13 +183,48 @@ private:
     QString m_abortReason;
     QString m_downloadFailure;
 
+    struct DownloadPlan {
+        bool fallbackFull = false;
+        QString error;
+        QList<int> downloadIndices;
+        qint64 totalDownloadBytes = 0;
+        quint64 generation = 0;
+    };
+
     QNetworkAccessManager *m_network = nullptr;
     QTimer *m_timeout = nullptr;
     QPointer<QNetworkReply> m_reply;
-    enum class ReplyKind { None, Check, Download };
+    enum class ReplyKind { None, Check, Download, Tree, DeltaFile };
     ReplyKind m_replyKind = ReplyKind::None;
     std::unique_ptr<QSaveFile> m_saveFile;
     std::unique_ptr<QCryptographicHash> m_hash;
+    QFutureWatcher<DownloadPlan> *m_planWatcher = nullptr;
+    std::shared_ptr<std::atomic_bool> m_planCancel;
+    quint64 m_planGeneration = 0;
+
+    struct DecodeResult {
+        bool ok = false;
+        QString error;
+        quint64 generation = 0;
+    };
+    QFutureWatcher<DecodeResult> *m_decodeWatcher = nullptr;
+    std::shared_ptr<std::atomic_bool> m_decodeCancel;
+    quint64 m_decodeGeneration = 0;
+    bool m_deltaRangeFallback = false;
+
+    // schema 2（已安装树差分）状态：ready 时保留 tree 路径 / overlay 目录 / 应用模式。
+    QString m_treePath;
+    QString m_overlayDir;
+    QString m_overlayTempDir;
+    QString m_applyMode;     // "full" | "delta"（schema 2 ready 态）
+    QString m_downloadMode;  // 本次下载目标模式（"full" | "delta"）
+    std::shared_ptr<const std::vector<steer::update::tree::Entry>> m_treeEntries =
+        std::make_shared<const std::vector<steer::update::tree::Entry>>();
+    QList<int> m_deltaIndices;
+    int m_deltaPos = 0;
+    int m_deltaEntryIndex = -1;
+    QByteArray m_deltaBuffer;
+    QByteArray m_treeText;
 };
 
 }  // namespace steer::update

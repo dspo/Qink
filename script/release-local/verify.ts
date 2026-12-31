@@ -3,7 +3,10 @@
 // 两侧共用 signingPayload 这一个事实源，载荷字段/顺序不可能漂移。
 // CI 的 release workflow 在发布后回读 latest 清单走这里，不在 yml 里内联验签脚本。
 import { createPublicKey, verify } from "node:crypto";
-import { signingPayload, type UpdateManifest, type UpdatePackage } from "./protocol";
+import {
+  signingPayload, treeSigningPayload, validateKind, type UpdateManifest, type UpdatePackage,
+  type UpdateTree,
+} from "./protocol";
 
 /**
  * raw 32-byte Ed25519 公钥的 Base64（仓库 variable / 打包注入的
@@ -34,6 +37,22 @@ export function verifyPackageSignature(
   );
 }
 
+/** 单个 tree 元数据的签名是否与 (tag, package, tree) 匹配。 */
+export function verifyTreeSignature(
+  tag: string,
+  pkg: Pick<UpdatePackage, "platform" | "arch" | "kind" | "file" | "size" | "sha256">,
+  tree: Pick<UpdateTree, "file" | "size" | "sha256" | "signature">,
+  publicKeyBase64: string,
+): boolean {
+  const key = ed25519PublicKeyFromBase64(publicKeyBase64);
+  return verify(
+    null,
+    Buffer.from(treeSigningPayload(tag, pkg, tree), "utf8"),
+    key,
+    Buffer.from(tree.signature, "base64"),
+  );
+}
+
 export interface VerifyOptions {
   /** 只验这个 platform/arch/kind 的条目（如 CI 的 macos/arm64/dmg）；缺省验全部。 */
   platform?: string;
@@ -42,7 +61,7 @@ export interface VerifyOptions {
 }
 
 /**
- * 校验整份清单：tag 严格、schema=1、至少一个匹配条目、每个匹配条目签名有效。
+ * 校验整份清单：tag 严格、schema=1/2、至少一个匹配条目、package（schema 2 含 tree）签名有效。
  * 任一失败 throw，返回匹配到的条目列表（供调用方进一步核对 size 等）。
  */
 export function verifyManifest(
@@ -50,7 +69,9 @@ export function verifyManifest(
   publicKeyBase64: string,
   opts: VerifyOptions = {},
 ): UpdatePackage[] {
-  if (manifest.schemaVersion !== 1) throw new Error(`unexpected manifest schemaVersion ${manifest.schemaVersion}`);
+  if (manifest.schemaVersion !== 1 && manifest.schemaVersion !== 2) {
+    throw new Error(`unexpected manifest schemaVersion ${manifest.schemaVersion}`);
+  }
   if (!/^v\d+\.\d+\.\d+$/.test(manifest.tag)) throw new Error(`manifest tag is not a strict release tag: ${manifest.tag}`);
   const matching = manifest.packages.filter(
     (p) =>
@@ -62,8 +83,20 @@ export function verifyManifest(
     throw new Error(`manifest has no package for ${opts.platform ?? "*"}/${opts.arch ?? "*"}/${opts.kind ?? "*"}`);
   }
   for (const pkg of matching) {
+    const kindError = validateKind(pkg.platform, pkg.kind, manifest.schemaVersion);
+    if (kindError) throw new Error(`manifest package invalid platform/kind: ${kindError}`);
     if (!verifyPackageSignature(manifest.tag, pkg, publicKeyBase64)) {
       throw new Error(`signature verification failed: ${pkg.platform}/${pkg.arch}/${pkg.kind} ${pkg.file}`);
+    }
+    if (manifest.schemaVersion === 2) {
+      const tree = pkg.tree;
+      if (!tree || typeof tree.file !== "string" || !Number.isInteger(tree.size) || tree.size <= 0 ||
+          !/^[0-9a-f]{64}$/.test(tree.sha256) || typeof tree.signature !== "string" || tree.signature.length === 0) {
+        throw new Error(`schema 2 package missing valid tree metadata: ${pkg.platform}/${pkg.arch}/${pkg.kind} ${pkg.file}`);
+      }
+      if (!verifyTreeSignature(manifest.tag, pkg, tree, publicKeyBase64)) {
+        throw new Error(`tree signature verification failed: ${pkg.platform}/${pkg.arch}/${pkg.kind} ${tree.file}`);
+      }
     }
   }
   return matching;

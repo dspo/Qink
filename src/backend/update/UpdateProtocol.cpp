@@ -132,6 +132,17 @@ bool isValidPlatformKind(const QString &platform, const QString &kind) {
            (platform == QLatin1String("linux") && kind == QLatin1String("tar-zst"));
 }
 
+bool isValidPlatformKindForSchema(int schemaVersion, const QString &platform, const QString &kind) {
+    if (schemaVersion == kManifestSchemaVersionLegacy) {
+        return isValidPlatformKind(platform, kind);
+    }
+    if (schemaVersion == kManifestSchemaVersion2) {
+        return (platform == QLatin1String("macos") && kind == QLatin1String("zip")) ||
+               (platform == QLatin1String("linux") && kind == QLatin1String("tar-zst"));
+    }
+    return false;
+}
+
 bool isNewerVersion(const QString &candidateTag, const QString &installedVersion) {
     static const QRegularExpression strict(QStringLiteral("^v(\\d+\\.\\d+\\.\\d+)$"));
     const QRegularExpressionMatch match = strict.match(candidateTag);
@@ -215,13 +226,16 @@ std::optional<UpdateManifest> parseUpdateManifest(const QByteArray &json, QStrin
         return std::nullopt;
     }
     const QJsonObject obj = doc.object();
-    if (!obj.value(QStringLiteral("schemaVersion")).isDouble() ||
-        obj.value(QStringLiteral("schemaVersion")).toInt(-1) != kManifestSchemaVersion) {
+    const QJsonValue schemaValue = obj.value(QStringLiteral("schemaVersion"));
+    if (!schemaValue.isDouble() ||
+        (schemaValue.toInt(-1) != kManifestSchemaVersionLegacy &&
+         schemaValue.toInt(-1) != kManifestSchemaVersion2) ||
+        std::floor(schemaValue.toDouble()) != schemaValue.toDouble()) {
         fail(error, QStringLiteral("unsupported update manifest schemaVersion"));
         return std::nullopt;
     }
     UpdateManifest manifest;
-    manifest.schemaVersion = kManifestSchemaVersion;
+    manifest.schemaVersion = schemaValue.toInt(-1);
     if (!requireString(obj, QStringLiteral("tag"), &manifest.tag, error) ||
         !requireString(obj, QStringLiteral("version"), &manifest.version, error)) {
         return std::nullopt;
@@ -258,7 +272,7 @@ std::optional<UpdateManifest> parseUpdateManifest(const QByteArray &json, QStrin
             !requireString(pkgObj, QStringLiteral("signature"), &pkg.signature, error)) {
             return std::nullopt;
         }
-        if (!isValidPlatformKind(pkg.platform, pkg.kind)) {
+        if (!isValidPlatformKindForSchema(manifest.schemaVersion, pkg.platform, pkg.kind)) {
             fail(error, QStringLiteral("manifest package platform/kind mismatch"));
             return std::nullopt;
         }
@@ -295,6 +309,45 @@ std::optional<UpdateManifest> parseUpdateManifest(const QByteArray &json, QStrin
             return std::nullopt;
         }
         pkg.size = static_cast<qint64>(rawSize);
+        if (manifest.schemaVersion == kManifestSchemaVersion2) {
+            const QJsonValue treeValue = pkgObj.value(QStringLiteral("tree"));
+            if (!treeValue.isObject()) {
+                fail(error, QStringLiteral("schema 2 package missing tree metadata"));
+                return std::nullopt;
+            }
+            const QJsonObject treeObj = treeValue.toObject();
+            UpdateTree tree;
+            if (!requireString(treeObj, QStringLiteral("file"), &tree.file, error) ||
+                !requireString(treeObj, QStringLiteral("sha256"), &tree.sha256, error) ||
+                !requireString(treeObj, QStringLiteral("signature"), &tree.signature, error)) {
+                return std::nullopt;
+            }
+            if (!isValidAssetName(tree.file) || !isHexSha256(tree.sha256)) {
+                fail(error,
+                     QStringLiteral("schema 2 tree metadata has invalid asset name or sha256"));
+                return std::nullopt;
+            }
+            tree.sha256 = tree.sha256.toLower();
+            QByteArray treeSig;
+            if (!decodeSignature(tree.signature, &treeSig)) {
+                fail(error,
+                     QStringLiteral("schema 2 tree signature must be base64 Ed25519 signature"));
+                return std::nullopt;
+            }
+            const QJsonValue treeSizeValue = treeObj.value(QStringLiteral("size"));
+            if (!treeSizeValue.isDouble()) {
+                fail(error, QStringLiteral("schema 2 tree size must be an integer"));
+                return std::nullopt;
+            }
+            const double treeRawSize = treeSizeValue.toDouble();
+            if (!std::isfinite(treeRawSize) || treeRawSize <= 0.0 ||
+                treeRawSize > kMaxPackageBytes || std::floor(treeRawSize) != treeRawSize) {
+                fail(error, QStringLiteral("schema 2 tree size out of range"));
+                return std::nullopt;
+            }
+            tree.size = static_cast<qint64>(treeRawSize);
+            pkg.tree = tree;
+        }
         for (const UpdatePackage &existing : manifest.packages) {
             if (existing.platform == pkg.platform && existing.arch == pkg.arch &&
                 existing.kind == pkg.kind) {
@@ -331,15 +384,13 @@ QString canonicalSigningPayload(const QString &tag, const UpdatePackage &package
         .join(QLatin1Char('\n'));
 }
 
-bool verifyPackageSignature(const QString &tag, const UpdatePackage &package,
-                            const QString &publicKeyBase64) {
-    if (!isStrictReleaseTag(tag) || !isValidAssetName(package.file)) return false;
+namespace {
+
+bool verifyEd25519Payload(const QByteArray &payload, const QString &signatureBase64,
+                          const QString &publicKeyBase64) {
     const QByteArray publicKey = QByteArray::fromBase64(publicKeyBase64.toLatin1());
     QByteArray signatureBytes;
-    if (publicKey.size() != 32 || !decodeSignature(package.signature, &signatureBytes))
-        return false;
-    const QByteArray payload = canonicalSigningPayload(tag, package).toUtf8();
-
+    if (publicKey.size() != 32 || !decodeSignature(signatureBase64, &signatureBytes)) return false;
     using PkeyPtr = std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)>;
     using MdCtxPtr = std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)>;
     const void *publicPtr = publicKey.constData();
@@ -357,6 +408,43 @@ bool verifyPackageSignature(const QString &tag, const UpdatePackage &package,
                             static_cast<size_t>(signatureBytes.size()),
                             static_cast<const unsigned char *>(payloadPtr),
                             static_cast<size_t>(payload.size())) == 1;
+}
+
+}  // namespace
+
+bool verifyPackageSignature(const QString &tag, const UpdatePackage &package,
+                            const QString &publicKeyBase64) {
+    if (!isStrictReleaseTag(tag) || !isValidAssetName(package.file)) return false;
+    return verifyEd25519Payload(canonicalSigningPayload(tag, package).toUtf8(), package.signature,
+                                publicKeyBase64);
+}
+
+QString canonicalTreeSigningPayload(const QString &tag, const UpdatePackage &package,
+                                    const UpdateTree &tree) {
+    return QStringList{
+        QStringLiteral("steer-update-tree-v1"),
+        tag,
+        package.platform,
+        package.arch,
+        package.kind,
+        package.file,
+        QString::number(package.size),
+        package.sha256,
+        tree.file,
+        QString::number(tree.size),
+        tree.sha256,
+    }
+        .join(QLatin1Char('\n'));
+}
+
+bool verifyTreeSignature(const QString &tag, const UpdatePackage &package, const UpdateTree &tree,
+                         const QString &publicKeyBase64) {
+    if (!isStrictReleaseTag(tag) || !isValidAssetName(package.file) ||
+        !isValidAssetName(tree.file)) {
+        return false;
+    }
+    return verifyEd25519Payload(canonicalTreeSigningPayload(tag, package, tree).toUtf8(),
+                                tree.signature, publicKeyBase64);
 }
 
 QString defaultUpdatePublicKeyBase64() { return QString::fromLatin1(STEER_UPDATE_PUBLIC_KEY_B64); }
@@ -383,13 +471,17 @@ QString currentArch() {
 }
 
 QString expectedPackageKind() {
-#if defined(Q_OS_MACOS)
-    return QStringLiteral("dmg");
-#elif defined(Q_OS_LINUX)
-    return QStringLiteral("tar-zst");
-#else
+    return expectedPackageKindForSchema(kManifestSchemaVersionLegacy, currentPlatform());
+}
+
+QString expectedPackageKindForSchema(int schemaVersion, const QString &platform) {
+    const QString resolvedPlatform = platform.isEmpty() ? currentPlatform() : platform;
+    if (resolvedPlatform == QLatin1String("macos")) {
+        return schemaVersion == kManifestSchemaVersion2 ? QStringLiteral("zip")
+                                                        : QStringLiteral("dmg");
+    }
+    if (resolvedPlatform == QLatin1String("linux")) return QStringLiteral("tar-zst");
     return QString();
-#endif
 }
 
 }  // namespace steer::update

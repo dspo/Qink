@@ -2,6 +2,9 @@
 
 本文是 Steer 自动更新的实施契约与操作手册：本地/局域发布工具链、GitHub Releases 兼容
 endpoint、QML 状态面、独立 apply helper `SteerUpdater` 以及 macOS/Linux 的安装与验收步骤。
+本文描述 **schema 1** 协议（当前 release workflow 缺省发布协议）；**schema 2** 的
+已安装树差分更新（tree manifest、zip/多帧 tar.zst、`STEER_RELEASE_SCHEMA=2` 切换步骤）见
+[delta-update.md](delta-update.md)。
 **范围：macOS + Linux（Wayland GNOME，用户级 tar.zst 安装树）**；Flatpak 仍是沙箱手动渠道，
 不做自替换（见 §8）。
 

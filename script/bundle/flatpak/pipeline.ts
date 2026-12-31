@@ -14,6 +14,7 @@ import type { Renderer } from "../events";
 import type { Runner } from "../run";
 import type { BuildSource } from "../source";
 import { auditElf, parseElfDynamic } from "./elf";
+import * as pack from "../../release-local/pack";
 import { WASMS } from "../macho";
 import { requireUpdatePublicKey } from "../update-key";
 
@@ -259,7 +260,12 @@ export async function pipeline(ctx: Ctx): Promise<{ result: string; bundle: stri
   const fcArgs = fcNames
     .map((n) => `-DFETCHCONTENT_SOURCE_DIR_${n.toUpperCase()}=/run/build/steer/staging/deps/${n}-src`)
     .join(" ");
-  writeFileSync(`${stageDir}/cmake-extra-args`, `${cfg.cmakeExtraArgs} ${fcArgs}`.trim());
+  // 沙箱无 vcpkg：强制 zstd 走 FetchContent 离线 pin（不依赖 KDE Sdk 的 zstd 版本，
+  // 也保证宿主 deps-fetch 与沙箱构建命中同一条 CMake 分支）。
+  writeFileSync(
+    `${stageDir}/cmake-extra-args`,
+    `${cfg.cmakeExtraArgs} -DSTEER_ZSTD_FORCE_FETCHCONTENT=ON ${fcArgs}`.trim(),
+  );
   r.emit({ t: "detail", text: `staged: qt6 (${dirSizeHuman(`${stageDir}/qt6`)}), bun, deps (${fcNames.length} fetchcontent), VERSION=${src.version}` });
 
   // ---- [4/6] Build（flatpak-builder 沙箱内组装 /app）---------------------
@@ -336,14 +342,20 @@ export async function pipeline(ctx: Ctx): Promise<{ result: string; bundle: stri
   // 相对 Prefix=..，使解包到 ~/.local/opt/Steer/<tag> 后 Qt 路径可重定位。
   const updateTar = `${cfg.outDir}/Steer-${src.version}-linux-x86_64.tar.zst`;
   rmSync(updateTar, { force: true });
+  rmSync(`${updateTar}.tree`, { force: true });
   mkdirSync(`${appDir}/bin`, { recursive: true });
   writeFileSync(`${appDir}/bin/qt.conf`, "[Paths]\nPrefix=..\n");
   writeFileSync(`${appDir}/VERSION`, `${src.version}\n`);
-  await runner.run(
-    `tar.zst: user-level update tree → ${updateTar}`,
-    ["tar", "--zstd", "-cf", updateTar, "-C", appDir, "."],
+  await runner.runFn(
+    `tar.zst: deterministic multi-frame user-level update tree → ${updateTar}`,
+    "pack_tar_zst",
+    (out) => {
+      const result = pack.buildTarZstPack({ rootDir: appDir, outPath: updateTar });
+      out(`multi-frame tar.zst: ${result.packagePath} (${result.entries.length} tree entries)`);
+      out(`tree manifest: ${result.treePath}`);
+    },
   );
-  r.emit({ t: "detail", text: `update tree ready: ${updateTar}` });
+  r.emit({ t: "detail", text: `update tree ready: ${updateTar} (+ ${updateTar}.tree)` });
   let result = cfg.bundle;
   if (cfg.install || cfg.open) {
     // -o 无 -i 时也必须先装（flatpak 应用只能从安装库启动）：静默补装
@@ -387,7 +399,8 @@ async function stageDeps(
       await runner.run(
         "cmake configure (deps-fetch): populate FetchContent deps on host",
         ["cmake", "-S", root, "-B", fetchBuild, "-G", "Ninja",
-         "-DCMAKE_BUILD_TYPE=Release", `-DCMAKE_PREFIX_PATH=${qtPrefix}`],
+         "-DCMAKE_BUILD_TYPE=Release", `-DCMAKE_PREFIX_PATH=${qtPrefix}`,
+         "-DSTEER_ZSTD_FORCE_FETCHCONTENT=ON"],
         { cwd: root },
       );
       detail(`fetchcontent deps: populated via ${fetchBuild}/_deps`);

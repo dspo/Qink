@@ -15,6 +15,7 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+#include <sys/xattr.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -29,13 +30,24 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
 
+#include "TreeFs.h"
+#include "update/TreeManifest.h"
+
 namespace fs = std::filesystem;
+namespace utee = steer::update::tree;
+
+using steer::updater::materializeTree;
+using steer::updater::sha256FileHex;
+using steer::updater::sha256Matches;
+using steer::updater::verifyTree;
 
 #ifndef STEER_UPDATE_PUBLIC_KEY_B64
 #define STEER_UPDATE_PUBLIC_KEY_B64 ""
@@ -58,6 +70,12 @@ struct Job {
     std::string installRoot;
     bool relaunch = false;
     std::int64_t oldPid = 0;
+    // schema 2：签名 tree 元数据与 apply 模式（full = 整包解包；delta = 已安装树 + overlay）
+    std::string treeFile;
+    std::string treeSha256;
+    std::string treeSignature;
+    std::string applyMode;
+    std::int64_t treeSize = 0;
 };
 
 std::string toHex(const std::string &value) {
@@ -173,17 +191,15 @@ bool base64Decode(const std::string &input, std::string *output) {
     return true;
 }
 
-bool verifyJobSignature(const Job &job, std::string *error) {
+bool verifyEd25519Payload(const std::string &payload, const std::string &signatureBase64,
+                          std::string *error) {
     std::string publicKey;
     std::string signature;
     if (!base64Decode(STEER_UPDATE_PUBLIC_KEY_B64, &publicKey) || publicKey.size() != 32 ||
-        !base64Decode(job.signature, &signature) || signature.size() != 64) {
+        !base64Decode(signatureBase64, &signature) || signature.size() != 64) {
         if (error) *error = "invalid embedded public key or job signature encoding";
         return false;
     }
-    const std::string payload = "steer-update-v1\n" + job.tag + "\n" + job.platform + "\n" +
-                                job.arch + "\n" + job.kind + "\n" + job.file + "\n" +
-                                std::to_string(job.size) + "\n" + job.sha256;
     using PkeyPtr = std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)>;
     using MdCtxPtr = std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)>;
     const void *publicPtr = publicKey.data();
@@ -212,6 +228,22 @@ bool verifyJobSignature(const Job &job, std::string *error) {
     return true;
 }
 
+bool verifyJobSignature(const Job &job, std::string *error) {
+    const std::string payload = "steer-update-v1\n" + job.tag + "\n" + job.platform + "\n" +
+                                job.arch + "\n" + job.kind + "\n" + job.file + "\n" +
+                                std::to_string(job.size) + "\n" + job.sha256;
+    return verifyEd25519Payload(payload, job.signature, error);
+}
+
+bool verifyTreeSignature(const Job &job, std::string *error) {
+    if (job.schema != 2) return true;
+    const std::string payload = "steer-update-tree-v1\n" + job.tag + "\n" + job.platform + "\n" +
+                                job.arch + "\n" + job.kind + "\n" + job.file + "\n" +
+                                std::to_string(job.size) + "\n" + job.sha256 + "\n" + job.treeFile +
+                                "\n" + std::to_string(job.treeSize) + "\n" + job.treeSha256;
+    return verifyEd25519Payload(payload, job.treeSignature, error);
+}
+
 bool isAllowedInstallRoot(const std::string &installRoot) {
     std::error_code ec;
     fs::path path = fs::weakly_canonical(fs::path(installRoot), ec);
@@ -227,12 +259,14 @@ bool isAllowedInstallRoot(const std::string &installRoot) {
 #endif
 }
 
+#if !defined(__APPLE__)
 std::optional<std::string> findExecutable(const std::vector<std::string> &candidates) {
     for (const std::string &candidate : candidates) {
         if (access(candidate.c_str(), X_OK) == 0) return candidate;
     }
     return std::nullopt;
 }
+#endif
 
 bool loadJob(const std::string &path, Job *job, std::string *error) {
     std::ifstream in(path);
@@ -262,7 +296,7 @@ bool loadJob(const std::string &path, Job *job, std::string *error) {
         return it != values.end() && parseInteger(it->second, out);
     };
     std::int64_t schema = 0;
-    if (!intField("schema", &schema) || schema != 1) {
+    if (!intField("schema", &schema) || (schema != 1 && schema != 2)) {
         *error = "unsupported apply job schema";
         return false;
     }
@@ -284,6 +318,21 @@ bool loadJob(const std::string &path, Job *job, std::string *error) {
         job->kind.empty() || job->sha256.size() != 64) {
         *error = "apply job has invalid field value";
         return false;
+    }
+    if (job->schema == 2) {
+        if (!stringField("tree_file", &job->treeFile) ||
+            !stringField("tree_sha256", &job->treeSha256) ||
+            !stringField("tree_signature", &job->treeSignature) ||
+            !stringField("apply_mode", &job->applyMode) || !intField("tree_size", &job->treeSize)) {
+            *error = "apply job missing schema 2 tree fields";
+            return false;
+        }
+        if (job->treeSize <= 0 || job->treeSha256.size() != 64 ||
+            (job->applyMode != "full" && job->applyMode != "delta") ||
+            job->treeFile.contains('/') || job->treeFile.contains('\\')) {
+            *error = "apply job has invalid schema 2 tree field value";
+            return false;
+        }
     }
     return true;
 }
@@ -356,36 +405,19 @@ bool runQuiet(const std::vector<std::string> &args, std::string *output, std::st
     return true;
 }
 
-bool sha256Matches(const std::string &path, const std::string &expected, std::string *error) {
-    std::vector<std::string> cmd;
-#if defined(__APPLE__)
-    const auto tool = findExecutable({"/usr/bin/shasum", "/bin/shasum"});
-    if (!tool) {
-        if (error) *error = "shasum not found";
+bool readTextFile(const std::string &path, std::string *out, std::string *error) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+        if (error) *error = "cannot read file: " + path;
         return false;
     }
-    cmd = {*tool, "-a", "256", path};
-#else
-    const auto tool =
-        findExecutable({"/usr/bin/sha256sum", "/bin/sha256sum", "/usr/local/bin/sha256sum"});
-    if (!tool) {
-        if (error) *error = "sha256sum not found";
+    std::ostringstream buffer;
+    buffer << in.rdbuf();
+    if (!in.good() && !in.eof()) {
+        if (error) *error = "read failed: " + path;
         return false;
     }
-    cmd = {*tool, path};
-#endif
-    std::string output;
-    if (!runQuiet(cmd, &output, error)) return false;
-    std::istringstream in(output);
-    std::string actual;
-    in >> actual;
-    std::transform(actual.begin(), actual.end(), actual.begin(), [](unsigned char c) {
-        return static_cast<char>(c >= 'A' && c <= 'F' ? c - 'A' + 'a' : c);
-    });
-    if (actual != expected) {
-        if (error) *error = "package sha256 mismatch";
-        return false;
-    }
+    *out = buffer.str();
     return true;
 }
 
@@ -410,18 +442,13 @@ bool waitForPidExit(std::int64_t oldPid, int timeoutSeconds) {
     return false;
 }
 
-bool copyTree(const std::string &source, const std::string &dest, std::string *error) {
 #if defined(__APPLE__)
+bool copyTree(const std::string &source, const std::string &dest, std::string *error) {
     std::error_code ec;
     fs::remove_all(dest, ec);
     return runQuiet({"/usr/bin/ditto", source, dest}, nullptr, error);
-#else
-    (void)source;
-    (void)dest;
-    if (error) *error = "copyTree is only used on macOS";
-    return false;
-#endif
 }
+#endif
 
 void removeTreeQuiet(const std::string &path) {
     std::error_code ec;
@@ -591,6 +618,133 @@ int applyMac(const Job &job, const std::string &stateDir) {
 }
 #endif
 
+#if defined(__APPLE__)
+int applyMacSchema2(const Job &job, const utee::Manifest &manifest, const std::string &stateDir) {
+    std::string error;
+    std::error_code ec;
+    if (job.platform != "macos" || job.kind != "zip") {
+        writeResult(stateDir, false, "apply job platform/kind mismatch for macOS schema 2",
+                    job.version);
+        return 1;
+    }
+    const fs::path installPath(job.installRoot);
+    if (!fs::is_directory(installPath, ec)) {
+        writeResult(stateDir, false, "install root does not exist", job.version);
+        return 2;
+    }
+    const fs::path staging =
+        installPath.parent_path() / (".Steer.app.update-" + std::to_string(getpid()));
+    const fs::path backup =
+        installPath.parent_path() / (".Steer.app.backup-" + std::to_string(getpid()));
+    std::string unpackPath;
+    bool unpacked = false;
+    auto cleanupUnpack = [&]() {
+        if (unpacked) {
+            removeTreeQuiet(unpackPath);
+            unpacked = false;
+        }
+    };
+    auto fail = [&](const std::string &message) {
+        removeTreeQuiet(staging.string());
+        cleanupUnpack();
+        writeResult(stateDir, false, message, job.version);
+        return 1;
+    };
+    auto expectedVersion = [&]() {
+        std::string expected = job.tag;
+        if (!expected.empty() && expected.front() == 'v') expected.erase(expected.begin());
+        return expected;
+    };
+    const fs::path overlayDir = fs::path(stateDir) / job.tag / "overlay";
+    if (job.applyMode == "full") {
+        if (!fs::is_regular_file(job.package, ec)) return fail("update package missing");
+        const auto actualSize = fs::file_size(job.package, ec);
+        if (ec || std::cmp_not_equal(actualSize, static_cast<std::uintmax_t>(job.size))) {
+            return fail("update package size mismatch");
+        }
+        if (!sha256Matches(job.package, job.sha256, &error)) return fail(error);
+        std::string unpackTemplate = "/tmp/steer-updater-unpack-XXXXXX";
+        std::vector<char> buffer(unpackTemplate.begin(), unpackTemplate.end());
+        buffer.push_back('\0');
+        char *dir = mkdtemp(buffer.data());
+        if (!dir) return fail("cannot create unpack directory");
+        unpackPath = dir;
+        unpacked = true;
+        if (!runQuiet({"/usr/bin/ditto", "-x", "-k", job.package, unpackPath}, nullptr, &error)) {
+            return fail(error);
+        }
+        const fs::path sourceApp = fs::path(unpackPath) / "Steer.app";
+        if (!fs::is_directory(sourceApp, ec)) return fail("zip does not contain Steer.app");
+        if (!materializeTree(sourceApp, manifest, fs::path(), false, &error)) return fail(error);
+        if (!verifyTree(sourceApp, manifest, &error)) return fail(error);
+        std::string versionOut;
+        if (!runQuiet({"/usr/bin/plutil", "-extract", "CFBundleShortVersionString", "raw",
+                       (sourceApp / "Contents/Info.plist").string()},
+                      &versionOut, &error)) {
+            return fail(error);
+        }
+        if (trim(versionOut) != expectedVersion()) {
+            return fail("zip app version does not match update tag");
+        }
+        if (!runQuiet({"/usr/bin/codesign", "--verify", "--deep", "--strict", sourceApp.string()},
+                      nullptr, &error)) {
+            return fail(error);
+        }
+        if (!fs::is_regular_file(sourceApp / "Contents/MacOS/Steer", ec)) {
+            return fail("zip app executable missing");
+        }
+        removeTreeQuiet(staging.string());
+        if (!copyTree(sourceApp.string(), staging.string(), &error)) return fail(error);
+        cleanupUnpack();
+    } else if (job.applyMode == "delta") {
+        if (!fs::is_directory(overlayDir, ec)) return fail("delta overlay directory missing");
+        if (!copyTree(installPath.string(), staging.string(), &error)) return fail(error);
+        if (!materializeTree(staging, manifest, overlayDir, true, &error)) return fail(error);
+        if (!verifyTree(staging, manifest, &error)) return fail(error);
+        std::string versionOut;
+        if (!runQuiet({"/usr/bin/plutil", "-extract", "CFBundleShortVersionString", "raw",
+                       (staging / "Contents/Info.plist").string()},
+                      &versionOut, &error)) {
+            return fail(error);
+        }
+        if (trim(versionOut) != expectedVersion()) {
+            return fail("delta app version does not match update tag");
+        }
+        if (!runQuiet({"/usr/bin/codesign", "--verify", "--deep", "--strict", staging.string()},
+                      nullptr, &error)) {
+            return fail(error);
+        }
+        if (!fs::is_regular_file(staging / "Contents/MacOS/Steer", ec)) {
+            return fail("delta app executable missing");
+        }
+    } else {
+        return fail("invalid apply mode");
+    }
+
+    removeTreeQuiet(backup.string());
+    bool movedOld = false;
+    bool installedNew = false;
+    fs::rename(installPath, backup, ec);
+    if (!ec) {
+        movedOld = true;
+        fs::rename(staging, installPath, ec);
+        if (!ec) installedNew = true;
+    }
+    if (!installedNew) {
+        if (movedOld) {
+            std::error_code rollbackEc;
+            fs::rename(backup, installPath, rollbackEc);
+        }
+        removeTreeQuiet(staging.string());
+        return fail("failed to atomically replace Steer.app");
+    }
+    removeTreeQuiet(backup.string());
+    writeResult(stateDir, true, "updated to " + job.version, job.version);
+    relaunchPath(job, installPath.string() + "/Contents/MacOS/Steer", true);
+    return 0;
+}
+#endif
+
 #if !defined(__APPLE__)
 int applyLinux(const Job &job, const std::string &stateDir) {
     std::string error;
@@ -715,6 +869,139 @@ int applyLinux(const Job &job, const std::string &stateDir) {
     relaunchPath(job, (installRoot / "current" / "bin" / "Steer").string(), true);
     return 3;
 }
+
+int applyLinuxSchema2(const Job &job, const utee::Manifest &manifest, const std::string &stateDir) {
+    std::string error;
+    std::error_code ec;
+    if (job.platform != "linux" || job.kind != "tar-zst") {
+        writeResult(stateDir, false, "apply job platform/kind mismatch for Linux schema 2",
+                    job.version);
+        return 1;
+    }
+    const fs::path installRoot(job.installRoot);
+    if (!fs::is_directory(installRoot, ec)) {
+        fs::create_directories(installRoot, ec);
+        if (ec) {
+            writeResult(stateDir, false, "cannot create install root", job.version);
+            return 2;
+        }
+    }
+    const std::string staging =
+        (installRoot / (".staging-" + job.tag + "-" + std::to_string(getpid()))).string();
+    auto fail = [&](const std::string &message) {
+        removeTreeQuiet(staging);
+        writeResult(stateDir, false, message, job.version);
+        return 1;
+    };
+    const std::string targetDir = (installRoot / job.tag).string();
+    const std::string backupDir =
+        (installRoot / (".backup-" + job.tag + "-" + std::to_string(getpid()))).string();
+    removeTreeQuiet(staging);
+    removeTreeQuiet(backupDir);
+    std::error_code iterEc;
+    for (fs::directory_iterator it(installRoot, iterEc), end; !iterEc && it != end;
+         it.increment(iterEc)) {
+        const std::string name = it->path().filename().string();
+        const bool staleBackup = name.rfind(".backup-" + job.tag + "-", 0) == 0;
+        const bool staleStaging = name.rfind(".staging-" + job.tag + "-", 0) == 0;
+        if (staleBackup || staleStaging) removeTreeQuiet(it->path().string());
+    }
+    if (!fs::create_directories(staging, ec) || ec) {
+        return fail("cannot create staging directory");
+    }
+    const fs::path overlayDir = fs::path(stateDir) / job.tag / "overlay";
+    if (job.applyMode == "full") {
+        if (!fs::is_regular_file(job.package, ec)) return fail("update package missing");
+        const auto actualSize = fs::file_size(job.package, ec);
+        if (ec || std::cmp_not_equal(actualSize, static_cast<std::uintmax_t>(job.size))) {
+            return fail("update package size mismatch");
+        }
+        if (!sha256Matches(job.package, job.sha256, &error)) return fail(error);
+        const auto tarTool = findExecutable({"/usr/bin/tar", "/bin/tar", "/usr/local/bin/tar"});
+        if (!tarTool) return fail("tar not found");
+        if (!runQuiet({*tarTool, "--zstd", "-xf", job.package, "-C", staging}, nullptr, &error)) {
+            return fail(error);
+        }
+        if (!materializeTree(staging, manifest, fs::path(), false, &error)) return fail(error);
+        if (!verifyTree(staging, manifest, &error)) return fail(error);
+    } else if (job.applyMode == "delta") {
+        if (!fs::is_directory(overlayDir, ec)) return fail("delta overlay directory missing");
+        const fs::path currentDir = installRoot / "current";
+        const fs::path resolvedCurrent = fs::weakly_canonical(currentDir, ec);
+        if (ec || !fs::is_directory(resolvedCurrent, ec)) {
+            return fail("current install tree missing");
+        }
+        const auto cpTool = findExecutable({"/bin/cp", "/usr/bin/cp", "/usr/local/bin/cp"});
+        if (!cpTool) return fail("cp not found");
+        if (!runQuiet({*cpTool, "-a", (resolvedCurrent / ".").string(), staging}, nullptr,
+                      &error)) {
+            return fail(error);
+        }
+        if (!materializeTree(staging, manifest, overlayDir, true, &error)) return fail(error);
+        if (!verifyTree(staging, manifest, &error)) return fail(error);
+    } else {
+        return fail("invalid apply mode");
+    }
+    if (!fs::is_regular_file(fs::path(staging) / "bin" / "Steer", ec) ||
+        access((fs::path(staging) / "bin" / "Steer").c_str(), X_OK) != 0) {
+        removeTreeQuiet(staging);
+        return fail("update archive does not contain executable bin/Steer");
+    }
+    std::ifstream versionFile(fs::path(staging) / "VERSION");
+    std::string versionText;
+    if (!versionFile || !std::getline(versionFile, versionText) || trim(versionText) != job.tag) {
+        removeTreeQuiet(staging);
+        return fail("update archive VERSION does not match update tag");
+    }
+    bool targetBackedUp = false;
+    if (fs::exists(targetDir, ec)) {
+        fs::rename(targetDir, backupDir, ec);
+        if (ec) {
+            removeTreeQuiet(staging);
+            return fail("cannot back up existing version directory");
+        }
+        targetBackedUp = true;
+    }
+    fs::rename(staging, targetDir, ec);
+    if (ec) {
+        if (targetBackedUp) {
+            std::error_code rollbackEc;
+            fs::rename(backupDir, targetDir, rollbackEc);
+        }
+        removeTreeQuiet(staging);
+        return fail("cannot move staged version into place");
+    }
+    const fs::path currentLink = installRoot / "current";
+    std::error_code linkEc;
+    const fs::path oldTarget = fs::read_symlink(currentLink, linkEc);
+    const fs::path tempLink = installRoot / (".current-" + std::to_string(getpid()));
+    std::error_code linkCleanupEc;
+    fs::remove(tempLink, linkCleanupEc);
+    fs::create_symlink(job.tag, tempLink, ec);
+    if (ec) {
+        removeTreeQuiet(targetDir);
+        if (targetBackedUp) {
+            std::error_code rollbackEc;
+            fs::rename(backupDir, targetDir, rollbackEc);
+        }
+        return fail("cannot create current symlink");
+    }
+    fs::rename(tempLink, currentLink, ec);
+    if (ec) {
+        std::error_code cleanupEc;
+        fs::remove(tempLink, cleanupEc);
+        removeTreeQuiet(targetDir);
+        if (targetBackedUp) {
+            std::error_code rollbackEc;
+            fs::rename(backupDir, targetDir, rollbackEc);
+        }
+        return fail("cannot atomically switch current symlink");
+    }
+    if (!oldTarget.empty()) logLine(stateDir, "previous=" + oldTarget.string());
+    writeResult(stateDir, true, "updated to " + job.version, job.version);
+    relaunchPath(job, (installRoot / "current" / "bin" / "Steer").string(), true);
+    return 3;
+}
 #endif
 
 }  // namespace
@@ -755,14 +1042,72 @@ int main(int argc, char **argv) {
         std::cerr << "apply job signature verification failed\n";
         return 2;
     }
-    const fs::path expectedPackage = fs::weakly_canonical(
-        (stateDirPath.empty() ? fs::path(".") : stateDirPath) / job.tag / job.file, canonEc);
-    const fs::path canonicalPackage = fs::weakly_canonical(fs::path(job.package), canonEc);
-    if (canonEc || job.file.contains('/') || job.file.contains('\\') ||
-        canonicalPackage != expectedPackage || !fs::is_regular_file(canonicalPackage, canonEc)) {
+    if (job.schema == 2 && !verifyTreeSignature(job, &error)) {
+        logLine(stateDir, "apply rejected: " + error);
+        std::cerr << "apply job tree signature verification failed\n";
+        return 2;
+    }
+    const fs::path updatesRoot = stateDirPath.empty() ? fs::path(".") : stateDirPath;
+    std::error_code pathEc;
+    const bool validTagPath = !job.tag.empty() && !job.tag.contains('/') &&
+                              !job.tag.contains('\\') && job.tag != "." && job.tag != "..";
+    const fs::path expectedPackage = fs::weakly_canonical(updatesRoot / job.tag / job.file, pathEc);
+    std::error_code packageEc;
+    const fs::path canonicalPackage = fs::weakly_canonical(fs::path(job.package), packageEc);
+    const bool needPackageFile = job.schema == 1 || job.applyMode == "full";
+    if (!validTagPath || pathEc || packageEc || job.file.contains('/') || job.file.contains('\\') ||
+        canonicalPackage != expectedPackage ||
+        (needPackageFile && !fs::is_regular_file(canonicalPackage, packageEc))) {
         logLine(stateDir, "apply rejected: package path outside updates/<tag>/<file>");
         std::cerr << "apply job package path rejected\n";
         return 2;
+    }
+    utee::Manifest treeManifest;
+    if (job.schema == 2) {
+        std::error_code treeEc;
+        const fs::path expectedTree =
+            fs::weakly_canonical(updatesRoot / job.tag / job.treeFile, treeEc);
+        if (!validTagPath || treeEc || !fs::is_regular_file(expectedTree, treeEc)) {
+            logLine(stateDir, "apply rejected: tree manifest path invalid or missing");
+            std::cerr << "apply job tree manifest rejected\n";
+            return 2;
+        }
+        const auto treeFileSize = fs::file_size(expectedTree, treeEc);
+        if (treeEc || std::cmp_not_equal(treeFileSize, static_cast<std::uintmax_t>(job.treeSize))) {
+            logLine(stateDir, "apply rejected: tree manifest size mismatch");
+            std::cerr << "apply job tree manifest size rejected\n";
+            return 2;
+        }
+        std::string treeDigest;
+        if (!sha256FileHex(expectedTree.string(), &treeDigest, &error) ||
+            treeDigest != job.treeSha256) {
+            logLine(stateDir, "apply rejected: tree manifest sha256 mismatch");
+            std::cerr << "apply job tree manifest hash rejected\n";
+            return 2;
+        }
+        std::string treeText;
+        if (!readTextFile(expectedTree.string(), &treeText, &error)) {
+            logLine(stateDir, "apply rejected: " + error);
+            std::cerr << "apply job tree manifest unreadable\n";
+            return 2;
+        }
+        std::string parseError;
+        const std::optional<utee::Manifest> parsed =
+            utee::parseTreeManifest(treeText, static_cast<std::uint64_t>(job.size), &parseError);
+        if (!parsed) {
+            logLine(stateDir, "apply rejected: invalid tree manifest: " + parseError);
+            std::cerr << "apply job tree manifest invalid\n";
+            return 2;
+        }
+        treeManifest = *parsed;
+        if (job.applyMode == "delta") {
+            const fs::path overlayDir = updatesRoot / job.tag / "overlay";
+            if (!fs::is_directory(overlayDir, treeEc)) {
+                logLine(stateDir, "apply rejected: delta overlay directory missing");
+                std::cerr << "apply job delta overlay missing\n";
+                return 2;
+            }
+        }
     }
     if (!isAllowedInstallRoot(job.installRoot)) {
         logLine(stateDir, "apply rejected: install root not allowed");
@@ -775,9 +1120,11 @@ int main(int argc, char **argv) {
         return 1;
     }
 #if defined(__APPLE__)
-    const int rc = applyMac(job, stateDir);
+    const int rc =
+        job.schema == 2 ? applyMacSchema2(job, treeManifest, stateDir) : applyMac(job, stateDir);
 #else
-    const int rc = applyLinux(job, stateDir);
+    const int rc = job.schema == 2 ? applyLinuxSchema2(job, treeManifest, stateDir)
+                                   : applyLinux(job, stateDir);
 #endif
     const bool ok = rc == 0 || rc == 3;
     if (!ok) relaunchOld(job);

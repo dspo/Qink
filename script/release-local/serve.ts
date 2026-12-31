@@ -47,6 +47,46 @@ function safeAsset(root: string, tag: string, file: string): string | null {
   }
 }
 
+type RangeResult =
+  | { kind: "none" }
+  | { kind: "ok"; start: number; end: number }
+  | { kind: "invalid" }
+  | { kind: "unsatisfiable" };
+
+function parseSingleRange(header: string | null, size: number): RangeResult {
+  if (header === null) return { kind: "none" };
+  const m = /^bytes=(\d*)-(\d*)$/.exec(header.trim());
+  if (!m) return { kind: "invalid" };
+  const startRaw = m[1] ?? "";
+  const endRaw = m[2] ?? "";
+  if (startRaw === "" && endRaw === "") return { kind: "invalid" };
+  if (startRaw === "") {
+    const suffix = Number(endRaw);
+    if (!Number.isSafeInteger(suffix) || suffix <= 0) return { kind: "invalid" };
+    if (suffix >= size) return { kind: "ok", start: 0, end: size - 1 };
+    return { kind: "ok", start: size - suffix, end: size - 1 };
+  }
+  const start = Number(startRaw);
+  if (!Number.isSafeInteger(start) || start < 0) return { kind: "invalid" };
+  if (start >= size) return { kind: "unsatisfiable" };
+  let end = endRaw === "" ? size - 1 : Number(endRaw);
+  if (!Number.isSafeInteger(end) || end < 0) return { kind: "invalid" };
+  if (end < start) return { kind: "invalid" };
+  end = Math.min(end, size - 1);
+  return { kind: "ok", start, end };
+}
+
+function rangeNotSatisfiable(size: number): Response {
+  return new Response("Range Not Satisfiable\n", {
+    status: 416,
+    headers: {
+      "Content-Type": "text/plain; charset=utf-8",
+      "Content-Range": `bytes */${size}`,
+      "Accept-Ranges": "bytes",
+    },
+  });
+}
+
 function notFound(): Response {
   return new Response("Not Found\n", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8" } });
 }
@@ -92,9 +132,26 @@ export function createHandler(root: string): (req: Request) => Promise<Response>
     const safe = safeAsset(root, tag, file);
     if (!safe) return notFound();
     const stat = statSync(safe);
+    const contentType =
+      file === MANIFEST_ASSET ? "application/json; charset=utf-8" : "application/octet-stream";
+    const range = parseSingleRange(req.headers.get("range"), stat.size);
+    if (range.kind === "invalid") return rangeNotSatisfiable(stat.size);
+    if (range.kind === "unsatisfiable") return rangeNotSatisfiable(stat.size);
+    if (range.kind === "ok") {
+      const length = range.end - range.start + 1;
+      const headers: Record<string, string> = {
+        "Content-Type": contentType,
+        "Content-Length": String(length),
+        "Content-Range": `bytes ${range.start}-${range.end}/${stat.size}`,
+        "Accept-Ranges": "bytes",
+      };
+      if (req.method === "HEAD") return new Response(null, { status: 206, headers });
+      return new Response(Bun.file(safe).slice(range.start, range.end + 1), { status: 206, headers });
+    }
     const headers: Record<string, string> = {
       "Content-Length": String(stat.size),
-      "Content-Type": file === MANIFEST_ASSET ? "application/json; charset=utf-8" : "application/octet-stream",
+      "Content-Type": contentType,
+      "Accept-Ranges": "bytes",
     };
     if (req.method === "HEAD") return new Response(null, { status: 200, headers });
     return new Response(Bun.file(safe), { status: 200, headers });

@@ -7,14 +7,17 @@
 #include <QStringList>
 #include <cstdio>
 
+#include "update/TreeManifest.h"
 #include "update/UpdateProtocol.h"
 
 using steer::update::canonicalSigningPayload;
+using steer::update::canonicalTreeSigningPayload;
 using steer::update::currentArch;
 using steer::update::currentPlatform;
 using steer::update::defaultReleaseEndpoint;
 using steer::update::defaultUpdatePublicKeyBase64;
 using steer::update::expectedPackageKind;
+using steer::update::expectedPackageKindForSchema;
 using steer::update::formatUpdateNotes;
 using steer::update::isNewerVersion;
 using steer::update::isStrictReleaseTag;
@@ -24,7 +27,9 @@ using steer::update::parseUpdateManifest;
 using steer::update::selectUpdatePackage;
 using steer::update::UpdateManifest;
 using steer::update::UpdatePackage;
+using steer::update::UpdateTree;
 using steer::update::verifyPackageSignature;
+using steer::update::verifyTreeSignature;
 
 namespace {
 
@@ -67,6 +72,56 @@ QJsonObject validManifest() {
 
 QByteArray bytesOf(const QJsonObject &obj) {
     return QJsonDocument(obj).toJson(QJsonDocument::Compact);
+}
+
+constexpr auto kPkgSha2 = "3e2b640c4a45777e3e885018961a7f04d722259075f43de7d0b0511d1547b2d8";
+constexpr auto kTreeSha2 = "87170a61e7f01a0cb60b328f4811352c0fdfa14aaba22ec4e0c23ead833abfbe";
+constexpr auto kPkgSig2 =
+    "4v8OfG+HlUFeIEJqj2MtJLDnTVc+G2pTawZHsmTdZxi+KFwK3kkwhJrPxbl+rRAf6oUIaoR7xIV/"
+    "d5194wrECQ==";
+constexpr auto kTreeSig2 =
+    "oV0AI9W9AOaAqwtSxAbHRIDDU/crf/K+XYMP35yDqkilnwcu+hooeY28MZDlr6VZs2tSPOk4BKijbcG+"
+    "NfdNDQ==";
+
+const char *kSchema2TreeText =
+    "steer-tree-v1\n"
+    "dir\t755\t436f6e74656e7473\n"
+    "file\t644\t8\tbdb76a222a49ddc0189065b7c0ecce50681728aa7f72a5a19ecaf485239b5fe1\t0\t8"
+    "\tnone\t436f6e74656e74732f496e666f2e706c697374\n"
+    "dir\t755\t436f6e74656e74732f4d61634f53\n"
+    "file\t755\t10\t3e2b640c4a45777e3e885018961a7f04d722259075f43de7d0b0511d1547b2d8\t0\t10"
+    "\tnone\t436f6e74656e74732f4d61634f532f5374656572\n";
+
+QJsonObject validTreeObj() {
+    return QJsonObject{
+        {QStringLiteral("file"), QStringLiteral("Steer-v0.1.9-macos-arm64.zip.tree")},
+        {QStringLiteral("size"), 328},
+        {QStringLiteral("sha256"), QString::fromLatin1(kTreeSha2)},
+        {QStringLiteral("signature"), QString::fromLatin1(kTreeSig2)},
+    };
+}
+
+QJsonObject validSchema2Package() {
+    return QJsonObject{
+        {QStringLiteral("platform"), QStringLiteral("macos")},
+        {QStringLiteral("arch"), QStringLiteral("arm64")},
+        {QStringLiteral("kind"), QStringLiteral("zip")},
+        {QStringLiteral("file"), QStringLiteral("Steer-v0.1.9-macos-arm64.zip")},
+        {QStringLiteral("size"), 10},
+        {QStringLiteral("sha256"), QString::fromLatin1(kPkgSha2)},
+        {QStringLiteral("signature"), QString::fromLatin1(kPkgSig2)},
+        {QStringLiteral("tree"), validTreeObj()},
+    };
+}
+
+QJsonObject validSchema2Manifest() {
+    return QJsonObject{
+        {QStringLiteral("schemaVersion"), 2},
+        {QStringLiteral("tag"), QStringLiteral("v0.1.9")},
+        {QStringLiteral("version"), QStringLiteral("v0.1.9")},
+        {QStringLiteral("notes"), QStringLiteral("schema 2 notes")},
+        {QStringLiteral("packages"), QJsonArray{validSchema2Package()}},
+    };
 }
 
 }  // namespace
@@ -156,7 +211,7 @@ int main(int argc, char **argv) {
     const UpdateManifest &manifest = *parsed;
     {
         QJsonObject bad = validManifest();
-        bad.insert(QStringLiteral("schemaVersion"), 2);
+        bad.insert(QStringLiteral("schemaVersion"), 3);
         check(!parseUpdateManifest(bytesOf(bad), &err), QStringLiteral("schemaVersion 不符拒绝"));
     }
     {
@@ -250,8 +305,139 @@ int main(int argc, char **argv) {
                   !isValidAssetName(QStringLiteral("../x")),
               QStringLiteral("资产文件名白名单"));
     }
+    // ---- schema 2 ----
+    {
+        auto parsed2 = parseUpdateManifest(bytesOf(validSchema2Manifest()), &err);
+        bool schema2TreeOk = false;
+        if (parsed2 && parsed2->schemaVersion == 2 && parsed2->packages.size() == 1) {
+            const auto &firstPkg = parsed2->packages[0];
+            if (const auto &firstTree = firstPkg.tree) schema2TreeOk = firstTree->size == 328;
+        }
+        check(schema2TreeOk, QStringLiteral("schema 2 清单解析（含 tree 元数据）"));
+        if (parsed2) {
+            const UpdatePackage &p2 = parsed2->packages[0];
+            auto selected2 = selectUpdatePackage(*parsed2, QStringLiteral("macos"),
+                                                 QStringLiteral("arm64"), QStringLiteral("zip"));
+            check(selected2.has_value(), QStringLiteral("schema 2 按 zip kind 选包"));
+            if (const auto &tree = p2.tree) {
+                const QString payload = canonicalTreeSigningPayload(parsed2->tag, p2, *tree);
+                check(payload ==
+                          QStringLiteral("steer-update-tree-v1\nv0.1.9\nmacos\narm64\nzip\n"
+                                         "Steer-v0.1.9-macos-arm64.zip\n10\n%1\n"
+                                         "Steer-v0.1.9-macos-arm64.zip.tree\n328\n%2")
+                              .arg(QString::fromLatin1(kPkgSha2), QString::fromLatin1(kTreeSha2)),
+                      QStringLiteral("tree 签名 canonical payload 字段顺序锁定"));
+                check(verifyPackageSignature(parsed2->tag, p2, defaultUpdatePublicKeyBase64()),
+                      QStringLiteral("schema 2 package 签名校验通过"));
+                check(verifyTreeSignature(parsed2->tag, p2, *tree, defaultUpdatePublicKeyBase64()),
+                      QStringLiteral("schema 2 tree 签名校验通过"));
+                UpdateTree tamperedTree = *tree;
+                tamperedTree.sha256 = QString(64, QLatin1Char('0'));
+                check(!verifyTreeSignature(parsed2->tag, p2, tamperedTree,
+                                           defaultUpdatePublicKeyBase64()),
+                      QStringLiteral("篡改 tree sha256 后 tree 签名校验失败"));
+                UpdatePackage tamperedPkg = p2;
+                tamperedPkg.sha256 = QString(64, QLatin1Char('0'));
+                check(!verifyTreeSignature(parsed2->tag, tamperedPkg, *tree,
+                                           defaultUpdatePublicKeyBase64()),
+                      QStringLiteral("篡改 package sha256 后 tree 签名校验失败"));
+                check(!verifyTreeSignature(QStringLiteral("v0.2.0"), p2, *tree,
+                                           defaultUpdatePublicKeyBase64()),
+                      QStringLiteral("错误 tag 的 tree 签名校验失败"));
+            }
+        }
+        QJsonObject noTree = validSchema2Manifest();
+        QJsonObject noTreePkg = validSchema2Package();
+        noTreePkg.remove(QStringLiteral("tree"));
+        noTree.insert(QStringLiteral("packages"), QJsonArray{noTreePkg});
+        check(!parseUpdateManifest(bytesOf(noTree), &err),
+              QStringLiteral("schema 2 缺 tree 元数据拒绝"));
+        QJsonObject badTreePkg = validSchema2Package();
+        QJsonObject badTree = validTreeObj();
+        badTree.insert(QStringLiteral("size"), 0);
+        badTreePkg.insert(QStringLiteral("tree"), badTree);
+        QJsonObject badTreeManifest = validSchema2Manifest();
+        badTreeManifest.insert(QStringLiteral("packages"), QJsonArray{badTreePkg});
+        check(!parseUpdateManifest(bytesOf(badTreeManifest), &err),
+              QStringLiteral("schema 2 非正 tree size 拒绝"));
+        QJsonObject badKindPkg = validSchema2Package();
+        badKindPkg.insert(QStringLiteral("kind"), QStringLiteral("dmg"));
+        QJsonObject badKindManifest = validSchema2Manifest();
+        badKindManifest.insert(QStringLiteral("packages"), QJsonArray{badKindPkg});
+        check(!parseUpdateManifest(bytesOf(badKindManifest), &err),
+              QStringLiteral("schema 2 macos/dmg kind 拒绝"));
+        QJsonObject badKindPkg2 = validSchema2Package();
+        badKindPkg2.insert(QStringLiteral("platform"), QStringLiteral("linux"));
+        badKindPkg2.insert(QStringLiteral("kind"), QStringLiteral("zip"));
+        QJsonObject badKindManifest2 = validSchema2Manifest();
+        badKindManifest2.insert(QStringLiteral("packages"), QJsonArray{badKindPkg2});
+        check(!parseUpdateManifest(bytesOf(badKindManifest2), &err),
+              QStringLiteral("schema 2 linux/zip kind 拒绝"));
+        QJsonObject schema3 = validSchema2Manifest();
+        schema3.insert(QStringLiteral("schemaVersion"), 3);
+        check(!parseUpdateManifest(bytesOf(schema3), &err), QStringLiteral("schemaVersion 3 拒绝"));
+        QJsonObject schema1Zip = validManifest();
+        QJsonObject zipPkg = validPackage();
+        zipPkg.insert(QStringLiteral("kind"), QStringLiteral("zip"));
+        schema1Zip.insert(QStringLiteral("packages"), QJsonArray{zipPkg});
+        check(!parseUpdateManifest(bytesOf(schema1Zip), &err),
+              QStringLiteral("schema 1 拒绝 zip kind"));
+    }
+    // ---- tree manifest parser ----
+    {
+        std::string treeErr;
+        const auto parsedTree =
+            steer::update::tree::parseTreeManifest(std::string(kSchema2TreeText), 10, &treeErr);
+        check(parsedTree && parsedTree->entries.size() == 4 &&
+                  parsedTree->entries[0].type == steer::update::tree::EntryType::Directory &&
+                  parsedTree->entries[1].type == steer::update::tree::EntryType::File &&
+                  parsedTree->entries[1].sha256 ==
+                      "bdb76a222a49ddc0189065b7c0ecce50681728aa7f72a5a19ecaf485239b5fe1" &&
+                  parsedTree->entries[2].path == "Contents/MacOS" &&
+                  parsedTree->entries[3].compression == steer::update::tree::Compression::None,
+              QStringLiteral("tree manifest 解析成功"));
+        check(!steer::update::tree::parseTreeManifest(std::string(kSchema2TreeText), 5, &treeErr),
+              QStringLiteral("tree manifest pack 区间越界拒绝"));
+        check(!steer::update::tree::parseTreeManifest("wrong-header\n", 10, &treeErr),
+              QStringLiteral("tree manifest 头不匹配拒绝"));
+        check(!steer::update::tree::parseTreeManifest("steer-tree-v1\ndir\t755\t62\ndir\t755\t61\n",
+                                                      10, &treeErr),
+              QStringLiteral("tree manifest 未排序拒绝"));
+        check(!steer::update::tree::parseTreeManifest(
+                  "steer-tree-v1\nfile\t644\t1\t" + std::string(64, '0') +
+                      "\t0\t1\tnone\t436f6e74656e74732f4d61634f532f5374656572\n",
+                  10, &treeErr),
+              QStringLiteral("tree manifest 缺父目录拒绝"));
+        check(!steer::update::tree::parseTreeManifest("steer-tree-v1\ndir\t755\t2e2e2f6576696c\n",
+                                                      10, &treeErr),
+              QStringLiteral("tree manifest 路径穿越拒绝"));
+        check(!steer::update::tree::parseTreeManifest(
+                  "steer-tree-v1\ndir\t755\t436f6e74656e7473\n\n", 10, &treeErr),
+              QStringLiteral("tree manifest 空行拒绝"));
+        const std::string xattrTree =
+            "steer-tree-v1\n"
+            "dir\t755\t61\n"
+            "file\t644\t1\t" +
+            std::string(64, '0') +
+            "\t0\t1\tnone\t612f62\t636f6d2e6170706c652e63732e54657374=00ff\n";
+        const auto parsedXattr = steer::update::tree::parseTreeManifest(xattrTree, 10, &treeErr);
+        check(parsedXattr && parsedXattr->entries.size() == 2 &&
+                  parsedXattr->entries[1].xattrs.size() == 1 &&
+                  parsedXattr->entries[1].xattrs[0].name == "com.apple.cs.Test" &&
+                  parsedXattr->entries[1].xattrs[0].value.size() == 2 &&
+                  static_cast<unsigned char>(parsedXattr->entries[1].xattrs[0].value[0]) == 0x00 &&
+                  static_cast<unsigned char>(parsedXattr->entries[1].xattrs[0].value[1]) == 0xff,
+              QStringLiteral("tree manifest xattr 字段解析成功"));
+        const std::string badXattrTree =
+            "steer-tree-v1\n"
+            "dir\t755\t61\n"
+            "file\t644\t1\t" +
+            std::string(64, '0') + "\t0\t1\tnone\t612f62\tzz\n";
+        check(!steer::update::tree::parseTreeManifest(badXattrTree, 10, &treeErr),
+              QStringLiteral("tree manifest 坏 xattr 编码拒绝"));
+    }
     check(!currentPlatform().isEmpty() && !currentArch().isEmpty() &&
-              !expectedPackageKind().isEmpty(),
+              !expectedPackageKind().isEmpty() && !expectedPackageKindForSchema(2).isEmpty(),
           QStringLiteral("当前平台/架构/kind 探测非空"));
 
     qDebug().noquote() << (s_failures == 0 ? QStringLiteral("ALL PASS")
