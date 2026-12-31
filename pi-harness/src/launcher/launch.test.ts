@@ -15,9 +15,13 @@ import {
   parseLaunchArgv,
   resolveLaunchCredential,
   resolveLaunchSelection,
-  runLaunch,
+  runLaunch as runLaunchWithDependencies,
   type LaunchDeps,
 } from "./launch";
+
+function runLaunch(argv: string[], deps: LaunchDeps): Promise<number> {
+  return runLaunchWithDependencies(argv, { which: () => "/usr/bin/fake", ...deps });
+}
 
 function provider(id: string, models: string[] = ["m1"]): LauncherProvider {
   return { id, api: "anthropic-messages", models: models.map((m) => ({ id: m })) };
@@ -307,6 +311,24 @@ describe("runLaunch 编排", () => {
     });
     expect(code).toBe(0);
     expect(askedModel).toBe("m1");
+  });
+
+  test("直连可执行文件不存在 → exit 2 且不 spawn", async () => {
+    const errors: string[] = [];
+    let spawned = false;
+    const code = await runLaunch(["--agent", "claude"], {
+      ...baseDeps(),
+      which: () => null,
+      resolvePlan: () => ({ ok: true, value: { program: "claude", args: [], env: {}, envRemove: [], summary: "s" } }),
+      spawnDirect: async () => {
+        spawned = true;
+        return 0;
+      },
+      err: (line) => errors.push(line),
+    });
+    expect(code).toBe(2);
+    expect(spawned).toBe(false);
+    expect(errors[0]).toContain("claude");
   });
 
   test("凭据/注入失败 → 结构化错误 exit 2", async () => {

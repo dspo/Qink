@@ -10,7 +10,7 @@
  * 纪律：夹具全在临时目录（PI_CODING_AGENT_DIR / STEER_STATE_DIR / cwd），
  * 绝不写真实 ~/.pi。
  */
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -24,9 +24,11 @@ import { zuStateDir } from "./settings";
 const roots: string[] = [];
 const envKeys = ["PI_CODING_AGENT_DIR", "STEER_STATE_DIR"] as const;
 let savedEnv: Partial<Record<(typeof envKeys)[number], string | undefined>> = {};
+let envBeforeUnitTests: Array<string | undefined>;
 
 afterEach(() => {
   for (const key of envKeys) {
+    if (!(key in savedEnv)) continue;
     const previous = savedEnv[key];
     if (previous === undefined) delete process.env[key];
     else process.env[key] = previous;
@@ -195,6 +197,10 @@ function loadoutOf(runtime: PiSessionRuntime): SessionLoadout {
 }
 
 describe("初始化 loadout（issue_21 阶段 A）", () => {
+  beforeAll(() => {
+    envBeforeUnitTests = envKeys.map((key) => process.env[key]);
+  });
+
   test("默认全量目录：六面投影 editable，boot payload 带三新面", async () => {
     const fx = fixture("zu-loadout-default-");
     try {
@@ -622,6 +628,10 @@ describe("初始化 loadout（issue_21 阶段 A）", () => {
     });
     expect(badOverride.ok).toBe(false);
     expect(state.getOverrides().size).toBe(0);
+  });
+
+  test("未使用环境夹具的用例不改变进程环境", () => {
+    expect(envKeys.map((key) => process.env[key])).toEqual(envBeforeUnitTests);
   });
 });
 
