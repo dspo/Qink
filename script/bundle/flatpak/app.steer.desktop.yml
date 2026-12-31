@@ -70,7 +70,8 @@ modules:
       # 在管线审计段兜底，先保正确性）
       - cp -a qt6/plugins /app/plugins
       # QML 模块整树（QtQuick/Controls/Shapes/labs/WebEngine/5Compat……应用
-      # 自身 QML 已静态编进二进制，这里只服务 Qt 官方模块的运行期 import）
+      # 自身 QML 已静态编进二进制，这里只服务 Qt 官方模块的运行期 import；
+      # 未使用的 Qt Quick Controls 风格在 steer 模块末尾统一裁剪）
       - cp -a qt6/qml /app/qml
       # WebEngine 运行期三件：helper 进程、icu/资源 pak、locale pak
       - cp -a qt6/libexec /app/libexec
@@ -113,6 +114,11 @@ modules:
       # 自动更新 helper（独立无 Qt，随 tar.zst 更新树安装到用户 home）
       - cp -a buildflat/SteerUpdater /app/Helpers/SteerUpdater
       - chmod 0755 /app/Helpers/SteerUpdater
+      # 裁剪未使用的 Qt Quick Controls 风格（只保留 Basic，Steer 显式 QQuickStyle
+      # Basic）：与 macOS bundle 管线共用 script/bundle/controls-prune.ts；Basic
+      # 必需件缺即让本步失败（flatpak-builder 导出 repo 前完成，flatpak 与 tar.zst
+      # 两个渠道同时瘦身）
+      - bun src/script/bundle/controls-prune.ts --platform linux --root /app
     sources:
       - type: dir
         path: ../../..

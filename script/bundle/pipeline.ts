@@ -13,6 +13,7 @@ import { git, type BuildSource } from "./source";
 import { parseFetchDep } from "./progress";
 import { loadManifestText } from "../check-surface-dispatch";
 import * as macho from "./macho";
+import * as controls from "./controls-prune";
 import { reclaimPlan, reclaimLine, freeBytes, formatBytes } from "./reclaim";
 import { requireUpdatePublicKey } from "./update-key";
 
@@ -257,6 +258,16 @@ export async function pipeline(ctx: Ctx): Promise<{ result: string; dmg: string 
     .split("\n")
     .filter((l) => l.startsWith("ERROR: Cannot resolve rpath")).length;
   if (noise > 0) r.emit({ t: "detail", text: `${noise} expected rpath warnings (optional Qt modules not imported by this app); pruned and verified by the self-containment audit — no action required` });
+  // Qt Quick Controls 瘦身：macdeployqt 随 Controls 根 qmldir 的 optional import 把
+  // 全部风格（QML/插件/framework + QtQuick.NativeStyle）带进包；只保留 Basic
+  // （src/main.cpp 显式 QQuickStyle Basic）。Basic 必需件由模块内断言 fail-closed。
+  await runner.runFn(
+    "prune unused Qt Quick Controls styles (keep Basic)",
+    "prune_controls_styles",
+    (out) => {
+      controls.pruneUnusedControlsStyles(controls.macControlsLayout(cfg.app), out);
+    },
+  );
   // WebEngine helper：符号链接指回主 Frameworks + 绝对引用重写 @rpath
   await runner.runFn(
     "WebEngine helper: symlink Frameworks, rewrite absolute references to @rpath",
