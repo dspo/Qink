@@ -197,6 +197,7 @@ settings.json；`models.list` 的 `report.settings` 给原值与解析失败原�
 | `todo` | — | `{ items: TodoItem[] }`——会话文档 `piano.todo` 的快照（`todo_read`/`todo_write` 工具写的同一份；自定义文档不进 `ConversationView.docs`，宿主读清单走这里；从未写过/分叉空白回空数组） |
 | `economizer` | — | `{ notice: LoopGuardNotice \| null, judge: JudgeVerdict \| null }`——对话级 loop guard 状态（二次卡死提示 / 最近 judge verdict）；repo 级状态与 restore/forget 走 `/process` `economizer.*` |
 | `setTitle` | `title` | `summary: ConversationSummary` |
+| `ask.answer` | `callId, response: AskResponse` | `{ delivered: boolean }`——向待答提问投递用户应答／忽略；无匹配待答项幂等回 `false`（§13） |
 
 `attach` 的寻址（会话身份归宿主）：给 `conversationId`（数值，诊断/工具路径）
 按 id 附着；给 `key` 则按 piano.meta.key 寻址——键已存在就附着既有会话（恢复
@@ -269,7 +270,8 @@ then 本身提交失败（durable 内部错误）**不回滚已提交的 fork**�
 
 ## 6. 视图流
 
-`attach` 应答携带首个完整 `ConversationView`（entries 窗口 + `docs`）。此后每次
+`attach` 应答携带首个完整 `ConversationView`（entries 窗口 + `docs`）与
+`ask: { pending: PendingAsk | null }`（`piano.ask` 文档初始快照，§13）。此后每次
 提交推送
 
 ```
@@ -298,6 +300,7 @@ path: (string | number)[]             对象键或数组下标；s/d/a/t 不作�
 
 ```
 { "event": "settled", "submissionId", "status": "done" | "unanswered", "reason"? }
+{ "event": "ask", "pending": PendingAsk | null }   // piano.ask 文档变化（§13）
 ```
 
 对应 `Submission.wait()` 的落定，宿主据此做未读与提示。
@@ -310,6 +313,11 @@ forkOrigin?: { conversationId, entryId, reason } }`。会话标题、宿主会�
 fork 来源标注的唯一存放处；`key` 在创建提交写入（`fork: "initial"` 的分叉起
 空白，默认无键），此后只读不改；`forkOrigin` 由 fork 的创建提交写入（每次
 分叉都写，reason 见 §5），此后只读不改。
+
+`piano.ask`（`defineDoc`，scope `conversation`，`history: "latest"`，
+`fork: "initial"`）：`{ pending: PendingAsk | null }`。待答提问的唯一存放处
+（§13）；新会话/分叉随创建提交物化初值（`pending: null`），分叉不继承父会话
+的待答项。
 
 ## 8. 会话存储
 
@@ -474,3 +482,48 @@ conversationId 应答 `NotFound`。家族覆盖多级分叉与「分叉再派子
 ```
 
 测试不打网络：`fetch` 可注入（faux fetch），origin 可注入或 env 覆盖。
+
+
+## 13. 结构化提问（ask_user_question）
+
+模型经 `ask_user_question` 工具发起 1–4 道结构化提问（每题 1–4 个选项，
+`header` ≤16、`question` ≤500、`label` ≤60、`description` ≤400、
+`recommendedReason` ≤160）；工具基于 durable 的 **park + signal** 实现，不占进程、
+无墙钟超时、重启后可续：
+
+- **参数**：`{ questions: [{ question, header, multiSelect?, options: [{ label,
+  description?, recommendedReason? }] }] }`。保留标签（`Other`、`Chat about this`、
+  `Discuss this...`、`None of these`、`Next →` 等）fail-closed 回错误结果；子会话
+  （`owner` 在场）无该工具且工具内再加守卫。`executionMode: "sequential"`、
+  `callers: ["model"]`、`replay: "safe"`。
+- **park**：fresh `execute` 在**一个提交**里写 `piano.ask.pending =
+  { callId, taskId, questions, createdAt }`，返回 `{ kind: "sleep", signals:
+  [AskAnswerSignal.key("ask:<callId>")] }`（不设 `until`）。答案信号
+  `defineSignal({ name: "piano.ask.answer", version: 1 })`，值 = `AskResponse`：
+  `{ action: "accept", answers: AskAnswer[] }` | `{ action: "cancel" }` |
+  `{ action: "supersede" }`。
+- **答案**：频道 `ask.answer` 校验 `response` 形状后，在一个提交里
+  `tx.signal(...)` 并清 `pending`（原子）；信号结果 `delivered`/`duplicate` 回
+  `delivered: true`，`closed`/`not_found` 清陈旧 pending 并回 `false`，无匹配
+  `callId` 幂等回 `false`；畸形响应 / `accept.answers` 长度不等于
+  `pending.questions` 长度一律 `Error`（不把协议 bug 伪装成用户跳过）。工具
+  wake 后读信号、按答案渲染
+  envelope（与旧 pi-harness 同措辞）并保证清掉自己的 pending（幂等）。
+- **结果 details**（宿主结果卡消费）：
+  - `{ kind: "answers", answers: AskAnswer[] }`——`answers` 与 `questions` 等长；
+    `option` 空 `labels` 且无 `text` 表示未答；`text` 为补充文字；`custom` 自由输入；
+    `discuss` 暂仅兼容解析/回执（本版 UI 不产出）；
+  - `{ kind: "cancelled" }`——用户「忽略」；
+  - `{ kind: "ack" }`——用户直接发新消息让位（工具带 `control: { terminate: true }`，
+    新输入接管下一轮）；
+  - `{ kind: "error" }`——保留标签 / 无 UI 等失败。
+- **让位**：频道 `submit` 收到 `type: "input"` 时，先查 `piano.ask.pending` 并投
+  `supersede` 信号（工具回 ack + terminate），再受理提交；`continue` 等非输入提交不
+  触发。
+- **abort**：park 中被 abort（Stop / 会话中止）不投信号，调度器跑工具 `cancel`
+  钩子清 pending（幂等）；重启时 parked 任务与 pending 文档一起持久化，重开后
+  照常可答。
+- **只读**：子会话的 `ask.answer` 与其它写 op 一样回 `Forbidden`。
+- **协议面**：`attach` 应答带 `ask.pending` 初始快照；`piano.ask` 文档变化经
+  `watchDoc` 推 `{ event: "ask", pending }`（与 `todo` 不同：提问需要即时反应，
+  所以有推送，不是纯拉取）。

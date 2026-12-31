@@ -450,9 +450,10 @@ Item {
             right: parent.right
             bottomMargin: Theme.space4
         }
-        // 队列面板浮在转录下缘（锚 composer.top，向上生长）：面板可见时抬转录
-        // 底部补偿，末行不被面板盖住
-        bottomInset: queueStrip.visible ? queueStrip.height + Theme.space3 + 12 : 0
+        // 队列面板 / 提问卡浮在转录下缘（锚 composer.top，向上生长）：可见时
+        // 抬转录底部补偿，末行不被面板盖住
+        bottomInset: (queueStrip.visible ? queueStrip.height + Theme.space3 + 12 : 0)
+            + (askCard.visible ? askCard.height + Theme.space3 : 0)
         // 引用落 Composer 的 QuoteComposer：只读子会话没有可落的面（Composer 整面
         // 让位），意图在此拦下（菜单侧同步不出场，见 TranscriptView 选区菜单）
         onQuoteRequested: (info) => { if (!root.readOnly) composer.addQuote(info) }
@@ -515,6 +516,22 @@ Item {
         }
         property string mode: "rename"
         property string editAt: ""
+    }
+
+    // 待答提问卡（契约 §13）：堆在队列面板/Composer 之上；卡片自持键盘与焦点，
+    // 只读子会话不显示（组件实例仍在、visible 关闭，无作答面）。宽度对齐转录内容栏。
+    AskCard {
+        id: askCard
+        objectName: "askCardHost"
+        ask: root.conversation !== null ? root.conversation.ask : null
+        visible: !root.readOnly && root.conversation !== null
+            && root.conversation.ask.pending
+        width: Math.max(0, Math.min(root.width - Theme.space6 * 2, transcript.listView.width))
+        x: transcript.contentLeft + Math.max(0, (transcript.listView.width - width) / 2)
+        anchors {
+            bottom: queueStrip.visible ? queueStrip.top : composer.top
+            bottomMargin: Theme.space3
+        }
     }
 
     // 暂存面板（pi.inbox）：有排队/引导条目才占位，堆在 Composer 正上方；空闲仍有
@@ -661,7 +678,8 @@ Item {
     Rectangle {
         anchors {
             horizontalCenter: parent.horizontalCenter
-            bottom: queueStrip.visible ? queueStrip.top : composer.top
+            bottom: askCard.visible ? askCard.top
+                : queueStrip.visible ? queueStrip.top : composer.top
             bottomMargin: Theme.space2
         }
         width: errorText.implicitWidth + Theme.space6

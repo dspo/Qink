@@ -9,11 +9,13 @@
 #include <QCoreApplication>
 #include <QFile>
 #include <QFileInfo>
+#include <QTemporaryFile>
 #include <QUrl>
 #include <QVariantList>
 #include <QVariantMap>
 #include <cstdio>
 
+#include "PianoAskResult.h"
 #include "PianoConversation.h"
 #include "PianoWire.h"
 
@@ -1065,6 +1067,292 @@ int main(int argc, char **argv) {
         // 未知事件忽略，不崩溃不发信号
         conversation.handleFrame(QVariantMap{{QStringLiteral("event"), QStringLiteral("report")}});
         check(settledSpy.count == 1, "settled: 未知事件忽略");
+    }
+
+    // ── ask_user_question：待答控制器 + 回执解析 + 频道帧 ──────────────────
+    {
+        auto question = [](const QString &header, const QString &text, bool multi,
+                           const QVariantList &options) {
+            return QVariantMap{{QStringLiteral("header"), header},
+                               {QStringLiteral("question"), text},
+                               {QStringLiteral("multiSelect"), multi},
+                               {QStringLiteral("options"), options}};
+        };
+        auto option = [](const QString &label, const QString &description,
+                         const QString &recommended = QString()) {
+            QVariantMap out{{QStringLiteral("label"), label},
+                            {QStringLiteral("description"), description}};
+            if (!recommended.isEmpty())
+                out.insert(QStringLiteral("recommendedReason"), recommended);
+            return out;
+        };
+        const QVariantList questions{
+            question(QStringLiteral("存储"), QStringLiteral("数据库选哪一个？"), false,
+                     QVariantList{option(QStringLiteral("PostgreSQL"), QStringLiteral("事务成熟"),
+                                         QStringLiteral("团队已熟悉")),
+                                  option(QStringLiteral("SQLite"), QStringLiteral("零运维"))}),
+            question(QStringLiteral("迁移"), QStringLiteral("采用哪些迁移方式？"), true,
+                     QVariantList{option(QStringLiteral("增量迁移"), QStringLiteral("可回滚")),
+                                  option(QStringLiteral("双写切换"), QStringLiteral("并行切换"))})};
+        const QVariantMap pending{{QStringLiteral("callId"), QStringLiteral("a1")},
+                                  {QStringLiteral("taskId"), 7},
+                                  {QStringLiteral("questions"), questions},
+                                  {QStringLiteral("createdAt"), 1}};
+
+        steer::piano::PianoAskController ask;
+        QString submittedCallId;
+        QVariantList submittedAnswers;
+        int cancelCount = 0;
+        QObject::connect(&ask, &steer::piano::PianoAskController::submitRequested, &ask,
+                         [&](const QString &callId, const QVariantList &answers) {
+                             submittedCallId = callId;
+                             submittedAnswers = answers;
+                         });
+        QObject::connect(&ask, &steer::piano::PianoAskController::cancelRequested, &ask,
+                         [&](const QString &) { ++cancelCount; });
+
+        ask.setPending(pending);
+        check(ask.pending() && ask.callId() == QLatin1String("a1") && ask.total() == 2 &&
+                  ask.header() == QStringLiteral("存储") &&
+                  ask.questionText() == QStringLiteral("数据库选哪一个？") && !ask.multiSelect() &&
+                  ask.options().size() == 2 &&
+                  ask.options().first().toMap().value(QStringLiteral("hasRecommended")).toBool() &&
+                  !ask.canPrev() && !ask.lastQuestion(),
+              "ask: pending 快照落控制器（题面/选项/推荐标记）");
+
+        // 单选：点选即推进；末题进预览
+        ask.pickOption(0);
+        check(!ask.previewMode() && ask.page() == 1 && ask.header() == QStringLiteral("迁移") &&
+                  ask.multiSelect() && ask.canPrev() && ask.lastQuestion(),
+              "ask: 单选点选自动进下一题");
+        ask.pickOption(0);
+        ask.pickOption(1);
+        check(ask.page() == 1 && ask.selectedAt(0) && ask.selectedAt(1) && ask.answeredCount() == 2,
+              "ask: 多选切换勾选不推进，answeredCount 汇总");
+        ask.next();
+        check(ask.previewMode() && ask.previewItems().size() == 2, "ask: 末题 next 进入预览");
+        const QVariantMap previewFirst = ask.previewItems().first().toMap();
+        const QVariantMap previewSecond = ask.previewItems().at(1).toMap();
+        check(previewFirst.value(QStringLiteral("indexText")).toString() == QLatin1String("01") &&
+                  previewFirst.value(QStringLiteral("answered")).toBool() &&
+                  previewFirst.value(QStringLiteral("labels")).toList().first().toString() ==
+                      QStringLiteral("PostgreSQL") &&
+                  previewSecond.value(QStringLiteral("labels")).toList().size() == 2,
+              "ask: 预览项投影（逐题答案/标签）");
+
+        // 预览点击任意一项回题修改；草稿保留
+        ask.editQuestion(0);
+        check(!ask.previewMode() && ask.page() == 0 && ask.selectedAt(0),
+              "ask: 预览点击回题且草稿保留");
+
+        // 单选 Other：与选项互斥；再看预览按 custom 呈现
+        ask.setOtherText(QStringLiteral("MySQL 也可以"));
+        check(ask.otherOn() && !ask.selectedAt(0) &&
+                  ask.otherText() == QStringLiteral("MySQL 也可以"),
+              "ask: 单选 Other 与选项互斥");
+        ask.next();
+        ask.next();
+        const QVariantMap customPreview = ask.previewItems().first().toMap();
+        check(
+            ask.previewMode() &&
+                customPreview.value(QStringLiteral("kind")).toString() == QLatin1String("custom") &&
+                customPreview.value(QStringLiteral("text")).toString() ==
+                    QStringLiteral("MySQL 也可以"),
+            "ask: Other 仅文字按 custom 进预览");
+        ask.submit();
+        check(
+            ask.submitting() && submittedCallId == QLatin1String("a1") &&
+                submittedAnswers.size() == 2 &&
+                submittedAnswers.first().toMap().value(QStringLiteral("kind")).toString() ==
+                    QLatin1String("custom") &&
+                submittedAnswers.at(1).toMap().value(QStringLiteral("kind")).toString() ==
+                    QLatin1String("option") &&
+                submittedAnswers.at(1).toMap().value(QStringLiteral("labels")).toList().size() == 2,
+            "ask: 预览提交构造逐题 AskAnswer payload");
+        ask.setPending({});
+        check(!ask.pending() && ask.total() == 0, "ask: pending null 清控制器");
+
+        // 翻页/预览/编辑都递增 selectionRevision（QML 选中态绑定依赖它）
+        ask.setPending(pending);
+        const int revBeforeNext = ask.selectionRevision();
+        ask.next();
+        check(ask.page() == 1 && ask.selectionRevision() > revBeforeNext,
+              "ask: 翻页递增 selectionRevision");
+        const int revBeforePreview = ask.selectionRevision();
+        ask.next();
+        check(ask.previewMode() && ask.selectionRevision() > revBeforePreview,
+              "ask: 进预览递增 selectionRevision");
+        const int revBeforeEdit = ask.selectionRevision();
+        ask.editQuestion(0);
+        check(ask.page() == 0 && ask.selectionRevision() > revBeforeEdit,
+              "ask: 预览回题递增 selectionRevision");
+        ask.setPending({});
+
+        // 键盘语义：↓ 选行、Space 选中、Enter 推进；Esc 首题=忽略；Tab 循环
+        ask.setPending(pending);
+        ask.handleKey(static_cast<int>(Qt::Key_Down), 0, false, false);
+        check(ask.activeRow() == 0, "ask key: ↓ 落到首行");
+        ask.handleKey(static_cast<int>(Qt::Key_Down), 0, false, false);
+        ask.handleKey(static_cast<int>(Qt::Key_Down), 0, false, false);
+        check(ask.activeRow() == 2, "ask key: ↓ 循环到 Other 行");
+        ask.handleKey(static_cast<int>(Qt::Key_Up), 0, false, false);
+        check(ask.activeRow() == 1, "ask key: ↑ 回到选项行");
+        ask.handleKey(static_cast<int>(Qt::Key_Return), 0, false, false);
+        check(ask.page() == 1, "ask key: Enter 单选选中并推进");
+        ask.handleKey(static_cast<int>(Qt::Key_Escape), 0, false, false);
+        check(ask.page() == 0, "ask key: Esc 回上一题");
+        ask.handleKey(static_cast<int>(Qt::Key_Escape), 0, false, false);
+        check(cancelCount == 1 && ask.submitting(), "ask key: 首题 Esc = 忽略");
+
+        // 回执解析：answers / quiet 终态
+        steer::piano::PianoAskResult result;
+        const QVariantMap arguments{{QStringLiteral("questions"), questions}};
+        const QVariantMap details{
+            {QStringLiteral("kind"), QStringLiteral("answers")},
+            {QStringLiteral("answers"),
+             QVariantList{
+                 QVariantMap{{QStringLiteral("kind"), QStringLiteral("option")},
+                             {QStringLiteral("labels"), QVariantList{QStringLiteral("PostgreSQL")}},
+                             {QStringLiteral("text"), QStringLiteral("沿用 15")}},
+                 QVariantMap{
+                     {QStringLiteral("kind"), QStringLiteral("option")},
+                     {QStringLiteral("labels"),
+                      QVariantList{QStringLiteral("增量迁移"), QStringLiteral("双写切换")}}}}}};
+        result.setData(arguments, details);
+        check(
+            !result.quiet() && result.kind() == QLatin1String("answers") &&
+                result.statusText() == QStringLiteral("已提交") && result.items().size() == 2 &&
+                result.items().first().toMap().value(QStringLiteral("text")).toString() ==
+                    QStringLiteral("沿用 15") &&
+                result.items().at(1).toMap().value(QStringLiteral("labels")).toList().size() == 2 &&
+                result.summary().contains(QStringLiteral("PostgreSQL")) &&
+                result.summary().contains(QStringLiteral("等 2 题")),
+            "ask result: answers 逐题回执与摘要");
+        result.setData(arguments,
+                       QVariantMap{{QStringLiteral("kind"), QStringLiteral("cancelled")}});
+        check(result.quiet() && result.kind() == QLatin1String("cancelled") &&
+                  result.title() == QStringLiteral("提问 · 已跳过") &&
+                  result.iconName() == QLatin1String("circle-slash"),
+              "ask result: cancelled 安静态");
+        result.setData(arguments, QVariantMap{{QStringLiteral("kind"), QStringLiteral("ack")}});
+        check(result.quiet() && result.kind() == QLatin1String("ack") &&
+                  result.title() == QStringLiteral("提问 · 已让位"),
+              "ask result: ack 安静态");
+        result.setData(arguments, QVariantMap{});
+        check(result.quiet() && result.kind() == QLatin1String("error") &&
+                  result.iconName() == QLatin1String("circle-alert"),
+              "ask result: 畸形 details 落回未完成态");
+        result.setData(arguments, QVariantMap{{QStringLiteral("kind"), QStringLiteral("answers")}});
+        check(result.quiet() && result.kind() == QLatin1String("error"),
+              "ask result: answers 缺失落回未完成态");
+        result.setData(arguments, QVariantMap{{QStringLiteral("kind"), QStringLiteral("answers")},
+                                              {QStringLiteral("answers"), QVariantList{}}});
+        check(result.quiet() && result.kind() == QLatin1String("error"),
+              "ask result: answers 长度不足落回未完成态");
+    }
+    {
+        steer::piano::PianoConversation conversation;
+        FrameSink sink;
+        conversation.setTransport(&sink);
+        conversation.setConversationId(QStringLiteral("2"));
+        conversation.attach();
+        const QVariantMap frame = lastFrame(sink);
+        const QVariantList questions{
+            QVariantMap{{QStringLiteral("header"), QStringLiteral("存储")},
+                        {QStringLiteral("question"), QStringLiteral("数据库选哪一个？")},
+                        {QStringLiteral("multiSelect"), false},
+                        {QStringLiteral("options"),
+                         QVariantList{QVariantMap{
+                             {QStringLiteral("label"), QStringLiteral("PostgreSQL")},
+                             {QStringLiteral("description"), QStringLiteral("事务成熟")}}}}}};
+        const QVariantMap pending{{QStringLiteral("callId"), QStringLiteral("a1")},
+                                  {QStringLiteral("taskId"), 7},
+                                  {QStringLiteral("questions"), questions},
+                                  {QStringLiteral("createdAt"), 1}};
+        deliverOk(
+            conversation, frame,
+            QVariantMap{
+                {QStringLiteral("conversation"), QVariantMap{{QStringLiteral("id"), 2}}},
+                {QStringLiteral("view"), QVariantMap{{QStringLiteral("conversation"),
+                                                      QVariantMap{{QStringLiteral("id"), 2}}},
+                                                     {QStringLiteral("entries"), QVariantList{}},
+                                                     {QStringLiteral("docs"), QVariantMap{}}}},
+                {QStringLiteral("ask"), QVariantMap{{QStringLiteral("pending"), pending}}}});
+        auto *ask = conversation.ask();
+        check(ask != nullptr && ask->pending() && ask->callId() == QLatin1String("a1"),
+              "ask attach: 应答快照落到控制器");
+        ask->pickOption(0);
+        check(ask->pending() && ask->page() == 0 && ask->previewMode(),
+              "ask attach: 单题选中直接进预览");
+        ask->submit();
+        const QVariantMap answerFrame = lastFrame(sink);
+        check(answerFrame.value(QStringLiteral("op")).toString() == QLatin1String("ask.answer") &&
+                  answerFrame.value(QStringLiteral("callId")).toString() == QLatin1String("a1") &&
+                  answerFrame.value(QStringLiteral("response"))
+                          .toMap()
+                          .value(QStringLiteral("action"))
+                          .toString() == QLatin1String("accept"),
+              "ask attach: 提交发 ask.answer op");
+        check(ask->submitting(), "ask attach: 提交置 submitting");
+        deliverError(conversation, answerFrame, QStringLiteral("Error"), QStringLiteral("bad"));
+        check(!ask->submitting(), "ask attach: ask.answer 失败复位 submitting");
+        const QVariantMap event{{QStringLiteral("event"), QStringLiteral("ask")},
+                                {QStringLiteral("pending"), QVariant()}};
+        conversation.handleFrame(event);
+        check(!conversation.ask()->pending(), "ask event: pending null 清卡");
+    }
+    // 录制回放：attach 应答带 ask.pending 时初始快照进入控制器
+    {
+        QTemporaryFile file;
+        check(file.open(), "ask replay: 临时录制文件可写");
+        file.write(R"({
+          "scenario": "ask",
+          "attach": {
+            "conversation": {"id": 2},
+            "summary": {"title": "录制"},
+            "view": {"conversation": {"id": 2}, "entries": [], "docs": {}},
+            "ask": {"pending": {
+              "callId": "r1", "taskId": 7, "createdAt": 1,
+              "questions": [{"header": "存储", "question": "选哪个？", "multiSelect": false,
+                "options": [{"label": "PostgreSQL", "description": "事务成熟"}]}]
+            }}
+          },
+          "events": []
+        })");
+        file.flush();
+        steer::piano::PianoConversation conversation;
+        check(conversation.loadRecording(QUrl::fromLocalFile(file.fileName())) &&
+                  conversation.ask() != nullptr && conversation.ask()->pending() &&
+                  conversation.ask()->callId() == QLatin1String("r1"),
+              "ask replay: attach.ask 快照落控制器");
+    }
+    // 未 attach 时提交的 ask.answer 被 attach 失败拒绝：submitting 复位
+    {
+        steer::piano::PianoConversation conversation;
+        FrameSink sink;
+        conversation.setTransport(&sink);
+        conversation.ask()->setPending(
+            QVariantMap{{QStringLiteral("callId"), QStringLiteral("a1")},
+                        {QStringLiteral("taskId"), 7},
+                        {QStringLiteral("questions"),
+                         QVariantList{QVariantMap{
+                             {QStringLiteral("header"), QStringLiteral("存储")},
+                             {QStringLiteral("question"), QStringLiteral("选哪个？")},
+                             {QStringLiteral("multiSelect"), false},
+                             {QStringLiteral("options"),
+                              QVariantList{QVariantMap{
+                                  {QStringLiteral("label"), QStringLiteral("PostgreSQL")},
+                                  {QStringLiteral("description"), QStringLiteral("事务成熟")}}}}}}},
+                        {QStringLiteral("createdAt"), 1}});
+        conversation.ask()->pickOption(0);
+        conversation.ask()->submit();
+        check(conversation.ask()->submitting(), "ask preAttach: 提交置 submitting");
+        conversation.setConversationId(QStringLiteral("9"));
+        conversation.attach();
+        deliverError(conversation, lastFrame(sink), QStringLiteral("NotFound"),
+                     QStringLiteral("no conversation"));
+        check(!conversation.ask()->submitting(),
+              "ask preAttach: attach 失败拒绝排队请求并复位 submitting");
     }
 
     std::printf("%s\n", s_failures == 0 ? "ALL PASS" : "FAILURES");

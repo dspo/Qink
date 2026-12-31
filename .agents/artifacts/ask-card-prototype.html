@@ -1,0 +1,1270 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Piano · ask_user_question 交互原型</title>
+<style>
+@font-face {
+  font-family: "Geist";
+  src: url("../../theme/assets/fonts/geist/Geist-Variable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Geist Mono";
+  src: url("../../pi-app/dist/geist-mono-latin-wght-normal.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+:root {
+  --ground: #08080a;
+  --surface: #131316;
+  --card: #1b1b1f;
+  --popover: #1e1e23;
+  --inset: #101013;
+  --raised: #202024;
+  --muted: #232327;
+  --foreground: #e8e8ea;
+  --muted-foreground: #a0a0a8;
+  --faint: #6f6f78;
+  --primary: #8b7cf6;
+  --primary-fg: #14121c;
+  --accent: #2a2340;
+  --border: #2d2d33;
+  --line: #26262b;
+  --hover: #202025;
+  --warn: #ffb547;
+  --up: #45d49a;
+  --info: #7ea8ff;
+  --destructive: #ff6170;
+  --ring: #6e6e78;
+  --track: #0e0e11;
+  --sans: "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --shadow: 0 24px 70px rgba(0, 0, 0, .48);
+}
+html[data-theme="light"] {
+  --ground: #f3f3f5;
+  --surface: #ffffff;
+  --card: #ffffff;
+  --popover: #ffffff;
+  --inset: #f7f7f9;
+  --raised: #f6f6f8;
+  --muted: #f2f2f4;
+  --foreground: #101014;
+  --muted-foreground: #66666b;
+  --faint: #8b8b91;
+  --primary: #6d5ae0;
+  --primary-fg: #ffffff;
+  --accent: #f1eefc;
+  --border: #dedee3;
+  --line: #e4e4e8;
+  --hover: #f0f0f3;
+  --warn: #b26a00;
+  --up: #1a8f5f;
+  --info: #3d63d1;
+  --destructive: #d93848;
+  --ring: #b8b0e8;
+  --track: #ececef;
+  --shadow: 0 24px 70px rgba(20, 20, 26, .12);
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body {
+  background: var(--ground);
+  color: var(--foreground);
+  font-family: var(--sans);
+  font-size: 14px;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+  min-height: 100vh;
+}
+button, textarea { font: inherit; color: inherit; }
+button { appearance: none; }
+::selection { background: color-mix(in srgb, var(--primary) 34%, transparent); }
+
+.icon { width: 16px; height: 16px; display: inline-block; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.icon.sm { width: 14px; height: 14px; }
+.icon.xs { width: 12px; height: 12px; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+
+/* ── page chrome ─────────────────────────────────────────────── */
+.page { max-width: 1160px; margin: 0 auto; padding: 28px 20px 72px; }
+.topbar { display: flex; align-items: flex-end; gap: 16px; flex-wrap: wrap; padding-bottom: 18px; border-bottom: 1px solid var(--line); margin-bottom: 24px; }
+.topbar h1 { margin: 0; font-size: 22px; font-weight: 620; letter-spacing: -.02em; }
+.topbar p { margin: 4px 0 0; color: var(--muted-foreground); }
+.topbar .spacer { flex: 1; }
+.top-controls { display: flex; align-items: center; gap: 8px; }
+.seg { display: inline-flex; padding: 2px; border: 1px solid var(--border); border-radius: 8px; background: var(--inset); }
+.seg button { border: 0; background: transparent; color: var(--muted-foreground); padding: 4px 10px; border-radius: 6px; cursor: pointer; font-size: 13px; }
+.seg button.on { background: var(--raised); color: var(--foreground); }
+.ghost-btn { border: 1px solid var(--border); background: transparent; color: var(--muted-foreground); padding: 5px 10px; border-radius: 8px; cursor: pointer; }
+.ghost-btn:hover { background: var(--hover); color: var(--foreground); }
+
+.layout { display: grid; grid-template-columns: minmax(0, 760px) minmax(250px, 1fr); gap: 28px; align-items: start; }
+@media (max-width: 980px) { .layout { grid-template-columns: minmax(0, 1fr); } }
+
+.stage-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+.stage-bar h2 { margin: 0; font-size: 15px; font-weight: 600; }
+.stage-bar .spacer { flex: 1; }
+.stage-bar .demo-btn { border: 1px solid var(--border); background: var(--card); color: var(--muted-foreground); padding: 4px 9px; border-radius: 7px; cursor: pointer; font-size: 12px; }
+.stage-bar .demo-btn:hover { background: var(--hover); color: var(--foreground); }
+.stage-bar .state-pill { font-family: var(--mono); font-size: 11px; color: var(--faint); border: 1px dashed var(--border); padding: 2px 7px; border-radius: 999px; }
+
+/* ── mock sheet ──────────────────────────────────────────────── */
+.sheet { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; box-shadow: var(--shadow); overflow: hidden; }
+.sheet-head { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--line); color: var(--muted-foreground); }
+.sheet-head .dot { width: 7px; height: 7px; border-radius: 999px; background: var(--up); }
+.sheet-head .title { color: var(--foreground); font-weight: 500; }
+.sheet-head .crumb { font-family: var(--mono); font-size: 12px; color: var(--faint); }
+.sheet-head .spacer { flex: 1; }
+.transcript { padding: 18px 20px 14px; display: flex; flex-direction: column; gap: 12px; min-height: 230px; }
+.bubble-user { background: var(--muted); border-radius: 4px; border-left: 3px solid var(--primary); padding: 8px 12px; line-height: 24px; color: var(--foreground); }
+.assistant-line { color: var(--foreground); line-height: 24px; padding: 0 2px; }
+.tool-row { display: flex; align-items: center; gap: 8px; color: var(--muted-foreground); padding: 2px 2px; min-height: 24px; }
+.tool-row .ti { color: var(--muted-foreground); }
+.tool-row .tname { font-family: var(--mono); font-size: 13px; }
+.tool-row .tstate { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; color: var(--warn); }
+.pulse-dot { width: 6px; height: 6px; border-radius: 999px; background: currentColor; animation: pulse 1.6s ease-in-out infinite; }
+@keyframes pulse { 0%, 100% { opacity: .35; transform: scale(.9); } 50% { opacity: 1; transform: scale(1.1); } }
+@media (prefers-reduced-motion: reduce) { .pulse-dot { animation: none; } }
+
+.dock { border-top: 1px solid var(--line); padding: 12px 16px 14px; display: flex; flex-direction: column; gap: 10px; background: var(--surface); }
+.composer-mock { background: var(--inset); border-radius: 10px; padding: 10px 12px 8px; display: flex; flex-direction: column; gap: 8px; }
+.composer-mock .placeholder { color: var(--faint); }
+.composer-mock .composer-bar { display: flex; align-items: center; gap: 8px; color: var(--muted-foreground); font-family: var(--mono); font-size: 12px; }
+.composer-mock .composer-bar .spacer { flex: 1; }
+.composer-mock .model { color: var(--info); }
+.composer-mock .effort { color: var(--warn); }
+.composer-mock .send-dot { width: 24px; height: 24px; border-radius: 7px; background: var(--raised); display: grid; place-items: center; color: var(--muted-foreground); }
+
+/* ── ask card ────────────────────────────────────────────────── */
+.ask-card {
+  background: var(--muted);
+  border-radius: 4px;
+  border-left: 3px solid var(--warn);
+  padding: 14px 16px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  outline: none;
+  max-height: 60vh;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+.ask-card::-webkit-scrollbar { display: none; }
+.ask-card:focus-visible { box-shadow: 0 0 0 2px var(--ring); }
+.ask-head { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.ask-head-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.ask-head-icon { color: var(--warn); }
+.ask-label { font-weight: 500; color: var(--muted-foreground); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 220px; }
+.ask-count { font-family: var(--mono); font-size: 12px; color: var(--faint); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pager-bars { display: inline-flex; gap: 3px; align-items: center; margin-left: 2px; }
+.pager-bars i { display: block; width: 16px; height: 2px; border-radius: 999px; background: var(--border); }
+.pager-bars i.done { background: var(--muted-foreground); opacity: .55; }
+.pager-bars i.cur { background: var(--foreground); opacity: .85; }
+.ask-nav { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; flex: none; }
+.icon-btn {
+  width: 28px; height: 28px; border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
+  background: color-mix(in srgb, var(--card) 42%, transparent);
+  color: var(--muted-foreground); cursor: pointer;
+  display: grid; place-items: center; transition: background .12s, color .12s, border-color .12s;
+}
+.icon-btn:hover:not(:disabled) { background: var(--hover); color: var(--foreground); }
+.icon-btn:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.icon-btn:disabled { opacity: .3; cursor: default; }
+.icon-btn.is-next-preview { color: var(--primary); border-color: color-mix(in srgb, var(--primary) 35%, transparent); background: color-mix(in srgb, var(--primary) 10%, transparent); }
+.icon-btn.is-next-preview:hover { background: color-mix(in srgb, var(--primary) 18%, transparent); color: var(--primary); }
+
+.ask-question { font-weight: 500; line-height: 22px; color: var(--foreground); padding: 0 1px; }
+.choice-list { display: flex; flex-direction: column; gap: 2px; }
+.choice {
+  width: 100%; display: flex; align-items: flex-start; gap: 10px;
+  padding: 7px 8px; border-radius: 6px; border: 1px solid transparent; background: transparent;
+  text-align: left; cursor: pointer; line-height: 22px; color: var(--foreground);
+  transition: background .12s, border-color .12s;
+}
+.choice:hover { background: color-mix(in srgb, var(--accent) 55%, transparent); }
+.choice.is-selected { background: var(--accent); }
+.choice.is-active { box-shadow: inset 0 0 0 2px var(--ring); }
+.choice:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+.choice-other { cursor: text; align-items: flex-start; }
+.choice-other:focus-within { box-shadow: inset 0 0 0 2px var(--ring); background: color-mix(in srgb, var(--accent) 45%, transparent); }
+.indicator {
+  width: 16px; height: 16px; border-radius: 999px; border: 1.5px solid var(--faint);
+  margin-top: 3px; flex: none; display: inline-grid; place-items: center;
+  color: var(--primary-fg); transition: background .12s, border-color .12s;
+}
+.indicator.multi { border-radius: 4px; }
+.indicator .indicator-check { opacity: 0; width: 11px; height: 11px; }
+.indicator.multi.is-on { background: var(--primary); border-color: var(--primary); }
+.indicator.multi.is-on .indicator-check { opacity: 1; }
+.indicator.single.is-on { border-color: var(--primary); }
+.indicator.single.is-on::after { content: ""; width: 8px; height: 8px; border-radius: 999px; background: var(--primary); }
+.choice-text { min-width: 0; flex: 1; display: flex; flex-direction: column; }
+.choice-line { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px; }
+.choice-label { color: var(--foreground); }
+.choice-desc { color: var(--muted-foreground); line-height: 22px; }
+.rec {
+  display: inline-flex; align-items: center; height: 20px; padding: 0 6px; border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--primary) 42%, transparent);
+  color: var(--primary); font-weight: 500; line-height: 20px; white-space: nowrap; cursor: help;
+}
+.other-input {
+  width: 100%; border: 0; background: transparent; outline: none; resize: none;
+  padding: 0; margin: 0; line-height: 22px; color: var(--foreground); overflow-y: auto; max-height: 92px;
+}
+.other-input::placeholder { color: var(--faint); }
+
+.ask-foot { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding-top: 2px; }
+.text-btn {
+  border: 0; background: transparent; color: var(--muted-foreground); cursor: pointer;
+  padding: 5px 8px; margin-left: -8px; border-radius: 6px; line-height: 22px;
+}
+.text-btn:hover { background: var(--hover); color: var(--foreground); }
+.text-btn:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.kbd-hint { color: var(--faint); margin-left: auto; line-height: 22px; }
+.primary-btn {
+  display: inline-flex; align-items: center; gap: 7px; border: 0; cursor: pointer;
+  background: var(--primary); color: var(--primary-fg); font-weight: 500;
+  padding: 7px 14px; border-radius: 8px; line-height: 22px;
+  transition: filter .12s, opacity .12s;
+}
+.primary-btn:hover:not(:disabled) { filter: brightness(1.06); }
+.primary-btn:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.primary-btn:disabled { opacity: .55; cursor: default; }
+.primary-btn .icon { width: 15px; height: 15px; }
+
+/* preview */
+.preview-head-icon { color: var(--up); }
+.preview-list { display: flex; flex-direction: column; gap: 2px; }
+.preview-row {
+  width: 100%; display: flex; align-items: flex-start; gap: 12px; text-align: left;
+  background: transparent; border: 1px solid transparent; border-radius: 6px;
+  padding: 8px 8px; cursor: pointer; line-height: 22px; transition: background .12s;
+}
+.preview-row:hover { background: color-mix(in srgb, var(--accent) 55%, transparent); }
+.preview-row:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+.preview-main { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 4px; }
+.preview-q { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.preview-idx { font-family: var(--mono); font-size: 12px; color: var(--faint); font-variant-numeric: tabular-nums; }
+.preview-header { font-weight: 500; color: var(--foreground); }
+.preview-text { color: var(--muted-foreground); }
+.preview-answer { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding-left: 26px; }
+.preview-edit { color: var(--faint); margin-top: 2px; opacity: .55; }
+.preview-row:hover .preview-edit { color: var(--muted-foreground); opacity: 1; }
+.ans-chip {
+  display: inline-flex; align-items: center; gap: 4px; border-radius: 4px;
+  border: 1px solid color-mix(in srgb, var(--primary) 36%, transparent);
+  background: color-mix(in srgb, var(--primary) 10%, transparent);
+  color: var(--foreground); padding: 1px 6px; line-height: 22px;
+}
+.ans-chip .icon { color: var(--up); }
+.ans-custom { color: var(--foreground); }
+.ans-supplement { color: var(--muted-foreground); }
+.ans-empty { color: var(--faint); }
+.preview-foot { padding-top: 4px; }
+.preview-foot .kbd-hint { margin-right: auto; margin-left: 0; }
+.foot-right { display: inline-flex; align-items: center; gap: 10px; margin-left: auto; }
+
+/* ── receipt card ────────────────────────────────────────────── */
+.receipt {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--card) 55%, transparent);
+  overflow: hidden;
+}
+.receipt-head {
+  width: 100%; display: flex; align-items: center; gap: 8px; padding: 8px 10px;
+  background: transparent; border: 0; text-align: left; cursor: pointer; color: var(--foreground);
+}
+.receipt-head:hover { background: var(--hover); }
+.receipt-head:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+.receipt-head.static { cursor: default; }
+.receipt-head.static:hover { background: transparent; }
+.receipt-icon { color: var(--muted-foreground); display: inline-grid; place-items: center; }
+.receipt-title { font-weight: 500; }
+.receipt-status { color: var(--up); font-weight: 500; margin-left: 2px; }
+.receipt-status.warn { color: var(--warn); }
+.receipt-status.muted { color: var(--muted-foreground); }
+.receipt-chevron { margin-left: auto; color: var(--faint); display: inline-grid; place-items: center; transition: transform .12s; }
+.receipt[data-open="true"] .receipt-chevron { transform: rotate(90deg); }
+.receipt-summary { padding: 0 10px 9px 34px; color: var(--muted-foreground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.receipt[data-open="true"] .receipt-summary { display: none; }
+.receipt-body { padding: 2px 12px 12px 12px; display: flex; flex-direction: column; gap: 0; }
+.receipt[data-open="false"] .receipt-body { display: none; }
+.receipt-q { padding: 9px 0; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 5px; }
+.receipt-q:first-child { border-top: 0; }
+.receipt-q-line { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.receipt-idx { font-family: var(--mono); font-size: 12px; color: var(--faint); font-variant-numeric: tabular-nums; }
+.receipt-q-header { color: var(--foreground); font-weight: 500; }
+.receipt-q-text { color: var(--muted-foreground); }
+.receipt-a { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding-left: 26px; }
+.receipt-quiet { background: transparent; }
+.receipt-quiet .receipt-title { color: var(--muted-foreground); }
+.receipt-quiet-text { padding: 0 10px 9px 34px; color: var(--faint); }
+.receipt-quiet[data-tone="danger"] .receipt-icon { color: var(--destructive); }
+.receipt-quiet[data-tone="danger"] .receipt-title { color: var(--destructive); }
+
+/* ── side notes ──────────────────────────────────────────────── */
+.side { display: flex; flex-direction: column; gap: 16px; position: sticky; top: 20px; }
+.panel { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; }
+.panel h3 { margin: 0 0 8px; font-size: 14px; font-weight: 600; }
+.panel p { margin: 0 0 8px; color: var(--muted-foreground); line-height: 22px; }
+.panel ul { margin: 0; padding-left: 18px; color: var(--muted-foreground); display: flex; flex-direction: column; gap: 6px; line-height: 22px; }
+.panel li b { color: var(--foreground); font-weight: 500; }
+.panel .kbd { font-family: var(--mono); font-size: 12px; color: var(--foreground); background: var(--inset); border: 1px solid var(--line); border-radius: 4px; padding: 1px 5px; }
+.live-state { font-family: var(--mono); font-size: 12px; color: var(--faint); margin-top: 10px; }
+.open-q { display: flex; flex-direction: column; gap: 10px; }
+.open-q .q { color: var(--muted-foreground); line-height: 22px; }
+.open-q .q .q-title { display: block; color: var(--foreground); font-weight: 500; }
+
+/* ── receipt gallery ─────────────────────────────────────────── */
+.gallery { margin-top: 34px; }
+.section-head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
+.section-head h2 { margin: 0; font-size: 16px; font-weight: 600; }
+.section-head p { margin: 0; color: var(--muted-foreground); }
+.gallery-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+@media (max-width: 760px) { .gallery-grid { grid-template-columns: minmax(0, 1fr); } }
+.gallery-item { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 12px; }
+.gallery-label { color: var(--faint); font-family: var(--mono); font-size: 11px; margin-bottom: 8px; }
+
+/* footer notes */
+.doc-notes { margin-top: 34px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+@media (max-width: 760px) { .doc-notes { grid-template-columns: minmax(0, 1fr); } }
+.doc-note { border-top: 1px solid var(--line); padding-top: 14px; }
+.doc-note h3 { margin: 0 0 8px; font-size: 14px; font-weight: 600; }
+.doc-note p, .doc-note li { color: var(--muted-foreground); line-height: 22px; }
+.doc-note ul { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
+.doc-note b { color: var(--foreground); font-weight: 500; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .001ms !important; transition-duration: .001ms !important; }
+}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-chevron-left" viewBox="0 0 20 20"><path d="M11.5 5 L7 10 L11.5 15"/></symbol>
+  <symbol id="i-chevron-right" viewBox="0 0 20 20"><path d="M8.5 5 L13 10 L8.5 15"/></symbol>
+  <symbol id="i-message-question" viewBox="0 0 24 24"><path d="M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092 10 10 0 1 0-4.777-4.719"/><path d="M9 9.5a3 2.5 0 0 1 6 0c0 2-2 2-3 3.5"/><path d="M12 17h.01"/></symbol>
+  <symbol id="i-check" viewBox="0 0 20 20"><path d="M4.5 10.5 L8 14 L15.5 6"/></symbol>
+  <symbol id="i-circle-check" viewBox="0 0 24 24"><path d="M21.801 10A10 10 0 1 1 17 3.335"/><path d="M9 11 L12 14 L22 4"/></symbol>
+  <symbol id="i-pencil" viewBox="0 0 20 20"><path d="M13.2 3.8l3 3L7.4 15.6 4 16l.4-3.4z"/></symbol>
+  <symbol id="i-circle-slash" viewBox="0 0 20 20"><circle cx="10" cy="10" r="6.5"/><path d="M5.4 14.6 L14.6 5.4"/></symbol>
+  <symbol id="i-circle-alert" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 8 L12 12"/><path d="M12 16 L12.01 16"/></symbol>
+  <symbol id="i-arrow-right" viewBox="0 0 20 20"><path d="M4 10 L16 10"/><path d="M11 5 L16 10 L11 15"/></symbol>
+  <symbol id="i-arrow-up" viewBox="0 0 20 20"><path d="M10 15 L10 5.5"/><path d="M6.5 9 L10 5.5 L13.5 9"/></symbol>
+</svg>
+
+<div class="page">
+  <header class="topbar">
+    <div>
+      <h1>Piano · ask_user_question 交互原型</h1>
+      <p>待答提问卡（分页 / 预览）· 键盘与 Other 交互 · 转录回执卡</p>
+    </div>
+    <div class="spacer"></div>
+    <div class="top-controls">
+      <div class="seg" role="group" aria-label="主题">
+        <button type="button" id="theme-dark" class="on">深色</button>
+        <button type="button" id="theme-light">浅色</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="layout">
+    <div>
+      <div class="stage-bar">
+        <h2>可交互演示</h2>
+        <span class="state-pill" id="state-pill">待回答 · 第 1 / 3 题</span>
+        <div class="spacer"></div>
+        <button type="button" class="demo-btn" data-demo="supersede">模拟直接发送消息（让位）</button>
+        <button type="button" class="demo-btn" data-demo="reset">重置</button>
+      </div>
+
+      <section class="sheet" aria-label="会话示例">
+        <div class="sheet-head">
+          <span class="dot"></span>
+          <span class="title">Piano</span>
+          <span class="crumb">本地优先笔记 / 技术选型</span>
+          <span class="spacer"></span>
+          <span class="crumb">示例会话</span>
+        </div>
+        <div class="transcript" id="transcript">
+          <div class="bubble-user">我准备做一个本地优先的桌面笔记应用，先帮我定几个技术选型，别一次做太大。</div>
+          <div class="assistant-line">先把关键选型确认一下，避免后面返工。</div>
+          <div class="tool-row" id="tool-row">
+            <span class="ti icon sm"><svg class="icon sm"><use href="#i-message-question"></use></svg></span>
+            <span class="tname">ask_user_question</span>
+            <span class="tstate"><span class="pulse-dot"></span>等待回答</span>
+          </div>
+          <div id="receipt-mount"></div>
+        </div>
+        <div class="dock">
+          <div id="ask-mount"></div>
+          <div class="composer-mock" aria-hidden="true">
+            <div class="placeholder">给会话发消息…</div>
+            <div class="composer-bar">
+              <span>完全访问</span>
+              <span class="model">OpenAI · gpt-5</span>
+              <span class="effort">high</span>
+              <span class="spacer"></span>
+              <span class="send-dot"><svg class="icon xs"><use href="#i-arrow-up"></use></svg></span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="gallery" aria-label="回执卡形态">
+        <div class="section-head">
+          <h2>回执卡 · 转录里的留档</h2>
+          <p>提交后卡片撤下，工具行原位换成可折叠回执；最后一题默认展开，其余折叠。</p>
+        </div>
+        <div class="gallery-grid">
+          <div class="gallery-item">
+            <div class="gallery-label">展开态 · 部分回答</div>
+            <div id="g-expanded"></div>
+          </div>
+          <div class="gallery-item">
+            <div class="gallery-label">折叠态 · 非最后一行</div>
+            <div id="g-collapsed"></div>
+          </div>
+          <div class="gallery-item">
+            <div class="gallery-label">用户忽略 · 已跳过</div>
+            <div id="g-skipped"></div>
+          </div>
+          <div class="gallery-item">
+            <div class="gallery-label">其他非答案终态</div>
+            <div id="g-quiet"></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="doc-notes" aria-label="交互说明">
+        <div class="doc-note">
+          <h3>顶部箭头与分页</h3>
+          <ul>
+            <li><b>&lt; / &gt;</b> 线性翻题，不做循环：首题 <b>&lt;</b> 禁用，末题 <b>&gt;</b> 变成预览入口（主色高亮）。</li>
+            <li>预览页 <b>&lt;</b> 回到末题；点击预览里的任意一题直接回到那一题。</li>
+            <li>卡片头始终显示当前题干回显与 <b>1 / 3</b>，并有三段细进度条辅助定位。</li>
+          </ul>
+        </div>
+        <div class="doc-note">
+          <h3>选择与推进</h3>
+          <ul>
+            <li>单选：点选即进入下一题，末题进入预览；多选：点选只切换，不推进。</li>
+            <li>Other：单选时与选项互斥（有字即选中 Other），多选时与勾选项并存为补充文字。</li>
+            <li>键盘：<span class="kbd">↑↓ / Tab</span> 选行，<span class="kbd">Space</span> 选中，<span class="kbd">Enter</span> 继续，<span class="kbd">← →</span> 翻题，<span class="kbd">Esc</span> 回退/忽略。</li>
+          </ul>
+        </div>
+        <div class="doc-note">
+          <h3>预览页</h3>
+          <ul>
+            <li>汇总所有题目的当前答案；未回答的明确显示 <b>未回答 · 将跳过</b>，提交时按跳过处理。</li>
+            <li>每题右侧有铅笔暗示可点回修改；底部主按钮为「提交答案」。</li>
+            <li>提交中按钮禁用并显示「提交中…」；成功后卡片撤下，回执展开。</li>
+          </ul>
+        </div>
+        <div class="doc-note">
+          <h3>回执卡</h3>
+          <ul>
+            <li>折叠：一行标题 + 一行首题摘要；展开：逐题列出题干与答案 chip / 自由文本 / 未回答。</li>
+            <li>非答案终态（跳过 / 让位 / 未完成）走安静的一行式，不展开、不显示英文 envelope。</li>
+            <li>颜色 + 图标双通道：已提交用 check，跳过用 circle-slash，未完成用 alert。</li>
+          </ul>
+        </div>
+      </section>
+    </div>
+
+    <aside class="side">
+      <div class="panel">
+        <h3>交互要点</h3>
+        <ul>
+          <li><b>不是对话框</b>：卡片留在对话流里，固定在 Composer 之上，答的是什么、前后文都在视野里。</li>
+          <li><b>等待态不画流式光标</b>：只在工具行显示「等待回答」，避免和模型出词混淆。</li>
+          <li><b>单选自动推进</b>：选完即下一题；末题选完进入预览，给一次确认机会。</li>
+          <li><b>空答案允许</b>：切到下一题不强迫作答；预览里如实标「未回答 · 将跳过」。</li>
+          <li><b>让位语义</b>：用户直接输入新消息时，提问让位；旧卡撤下，输入接管。</li>
+          <li><b>焦点即意图</b>：键盘导航过选项后按继续，自动补选当前高亮项；从未导航则空答案＝跳过。</li>
+        </ul>
+        <div class="live-state" id="live-state">view=question page=0/3 answers=0/3</div>
+      </div>
+
+      <div class="panel">
+        <h3>想和你确认的点</h3>
+        <div class="open-q">
+          <div class="q"><span class="q-title">1. 单题时是否仍进预览？</span>当前原型是「是」：流程一致，提交前总能确认。如果你觉得单题太啰嗦，可以单题直接把 <span class="kbd">&gt;</span> 变成提交。</div>
+          <div class="q"><span class="q-title">2. 「&gt;」遇到未作答题是否直接放行？</span>当前放行并在预览标注。另一选项是未答时 <span class="kbd">&gt;</span> 置灰，但模型提问里「跳过这题」本来就是有效答案，我倾向放行。</div>
+          <div class="q"><span class="q-title">3. 忽略要不要二次确认？</span>当前首题 <span class="kbd">Esc</span> 或底部「忽略提问」直接取消；如果误触成本高，可以改成按钮二次确认。</div>
+          <div class="q"><span class="q-title">4. 回执默认开合规则</span>当前跟 pi-app 一致：是最后一行时默认展开，之后自动折叠；用户手点过就遵循手动态。</div>
+        </div>
+      </div>
+    </aside>
+  </main>
+</div>
+
+<script>
+(() => {
+  "use strict";
+
+  // ── data ──────────────────────────────────────────────────────
+  const QUESTIONS = [
+    {
+      header: "存储",
+      question: "数据库选哪一个？",
+      multiSelect: false,
+      options: [
+        {
+          label: "PostgreSQL",
+          description: "事务、JSONB 与全文检索都成熟，部署也已被团队熟悉。",
+          recommendedReason: "团队已有生产运维经验，后续迁移风险最低。",
+        },
+        {
+          label: "SQLite",
+          description: "零外部依赖，单文件即可运行，适合本地优先。",
+        },
+        {
+          label: "MySQL",
+          description: "生态成熟，但 JSON 与全文搜索能力弱一档。",
+        },
+      ],
+    },
+    {
+      header: "迁移策略",
+      question: "准备采用哪些迁移方式？（可多选）",
+      multiSelect: true,
+      options: [
+        {
+          label: "增量迁移",
+          description: "按表逐步迁移，线上可回滚。",
+          recommendedReason: "风险可控，可以与现有系统并行一段时间。",
+        },
+        { label: "双写切换", description: "新旧库短期双写，验证后再切换读取。" },
+        { label: "停机迁移", description: "窗口内一次性迁移，简单但需要停服。" },
+      ],
+    },
+    {
+      header: "范围",
+      question: "第一版先做哪些端？",
+      multiSelect: false,
+      options: [
+        {
+          label: "macOS + Linux",
+          description: "优先覆盖主力桌面端。",
+          recommendedReason: "当前 beta 用户主要集中在两个平台。",
+        },
+        { label: "macOS + Linux + Windows", description: "三端一起推进，测试矩阵更大。" },
+        { label: "先只做 macOS", description: "最快拿到可用版本，再扩平台。" },
+      ],
+    },
+  ];
+
+  function freshDrafts() {
+    return QUESTIONS.map(() => ({ picked: null, checked: [], otherText: "", otherOn: false }));
+  }
+
+  const state = {
+    view: "question", // question | preview
+    page: 0,
+    drafts: freshDrafts(),
+    active: -1,
+    navigated: false,
+    submitting: false,
+    receipt: null,
+  };
+
+  // ── helpers ───────────────────────────────────────────────────
+  const $ = (sel, root = document) => root.querySelector(sel);
+  const esc = (value) => String(value)
+    .replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;").replaceAll("'", "&#39;");
+  const icon = (name, cls = "") => `<svg class="icon ${cls}" aria-hidden="true"><use href="#i-${name}"></use></svg>`;
+  const isLastPage = () => state.page === QUESTIONS.length - 1;
+
+  function draftEmpty(d) {
+    return d.picked === null && d.checked.length === 0 && !d.otherOn;
+  }
+
+  function answerOf(qi) {
+    const q = QUESTIONS[qi];
+    const d = state.drafts[qi];
+    const notes = d.otherOn ? d.otherText.trim() : "";
+    if (q.multiSelect) {
+      const labels = d.checked.slice().sort((a, b) => a - b).map((i) => q.options[i].label);
+      if (labels.length === 0) return notes ? { kind: "custom", text: notes } : { kind: "option", labels: [] };
+      return notes ? { kind: "option", labels, text: notes } : { kind: "option", labels };
+    }
+    if (d.picked !== null) return { kind: "option", labels: [q.options[d.picked].label] };
+    return notes ? { kind: "custom", text: notes } : { kind: "option", labels: [] };
+  }
+
+  function answerHasValue(a) {
+    if (!a) return false;
+    if (a.kind === "option") return (a.labels && a.labels.length > 0) || (a.text && a.text.trim() !== "");
+    if (a.kind === "custom") return Boolean(a.text && a.text.trim() !== "");
+    if (a.kind === "discuss") return true;
+    return false;
+  }
+
+  function answerSummary(a) {
+    if (!a) return "未回答";
+    if (a.kind === "option") {
+      if (!a.labels || a.labels.length === 0) return a.text && a.text.trim() ? a.text.trim() : "未回答";
+      return `${a.labels.join(" + ")}${a.text && a.text.trim() ? `（补充：${a.text.trim()}）` : ""}`;
+    }
+    if (a.kind === "custom") return a.text && a.text.trim() ? a.text.trim() : "未回答";
+    if (a.kind === "discuss") return `想先讨论${a.notes ? `：${a.notes}` : ""}`;
+    return "未回答";
+  }
+
+  function answerDisplay(a) {
+    if (!answerHasValue(a)) return `<span class="ans-empty">未回答 · 将跳过</span>`;
+    if (a.kind === "option") {
+      const chips = (a.labels || []).map((label) =>
+        `<span class="ans-chip">${icon("check", "xs")}${esc(label)}</span>`).join("");
+      const supplement = a.text && a.text.trim()
+        ? `<span class="ans-supplement">补充：${esc(a.text.trim())}</span>` : "";
+      return chips + supplement;
+    }
+    if (a.kind === "custom") return `<span class="ans-custom">${esc(a.text.trim())}</span>`;
+    if (a.kind === "discuss") {
+      const labels = (a.labels || []).map((label) => `<span class="ans-chip">${icon("check", "xs")}${esc(label)}</span>`).join("");
+      return `<span class="ans-supplement">想先讨论</span>${labels}${a.notes ? `<span class="ans-supplement">${esc(a.notes)}</span>` : ""}`;
+    }
+    return `<span class="ans-empty">未回答 · 将跳过</span>`;
+  }
+
+  function receiptAnswerDisplay(a) {
+    if (!answerHasValue(a)) return `<span class="ans-empty">未回答</span>`;
+    if (a.kind === "option") {
+      const chips = (a.labels || []).map((label) =>
+        `<span class="ans-chip">${icon("check", "xs")}${esc(label)}</span>`).join("");
+      const supplement = a.text && a.text.trim()
+        ? `<span class="ans-supplement">补充：${esc(a.text.trim())}</span>` : "";
+      return chips + supplement;
+    }
+    if (a.kind === "custom") return `<span class="ans-custom">${esc(a.text.trim())}</span>`;
+    if (a.kind === "discuss") {
+      const labels = (a.labels || []).map((label) => `<span class="ans-chip">${icon("check", "xs")}${esc(label)}</span>`).join("");
+      return `<span class="ans-supplement">想先讨论</span>${labels}${a.notes ? `<span class="ans-supplement">${esc(a.notes)}</span>` : ""}`;
+    }
+    return `<span class="ans-empty">未回答</span>`;
+  }
+
+  // ── ask card rendering ────────────────────────────────────────
+  function pagerBars() {
+    return `<span class="pager-bars" aria-hidden="true">${QUESTIONS.map((_, i) => {
+      const cls = i === state.page ? "cur" : i < state.page ? "done" : "";
+      return `<i class="${cls}"></i>`;
+    }).join("")}</span>`;
+  }
+
+  function indicatorHtml(multi, selected) {
+    return `<span class="indicator ${multi ? "multi" : "single"} ${selected ? "is-on" : ""}">${
+      multi ? icon("check", "indicator-check") : ""}</span>`;
+  }
+
+  function questionHtml() {
+    const qi = state.page;
+    const q = QUESTIONS[qi];
+    const d = state.drafts[qi];
+    const last = isLastPage();
+    const options = q.options.map((opt, i) => {
+      const selected = q.multiSelect ? d.checked.includes(i) : d.picked === i;
+      const active = state.active === i;
+      const rec = opt.recommendedReason
+        ? `<span class="rec" title="${esc(opt.recommendedReason)}">推荐</span>` : "";
+      return `<button type="button" class="choice ${selected ? "is-selected" : ""} ${active ? "is-active" : ""}"
+          data-action="option" data-index="${i}" role="${q.multiSelect ? "checkbox" : "radio"}" aria-checked="${selected}">
+        ${indicatorHtml(q.multiSelect, selected)}
+        <span class="choice-text">
+          <span class="choice-line">
+            <span class="choice-label">${esc(opt.label)}</span>${rec}
+          </span>
+          ${opt.description ? `<span class="choice-desc">${esc(opt.description)}</span>` : ""}
+        </span>
+      </button>`;
+    }).join("");
+
+    const otherActive = state.active === q.options.length;
+    const otherRow = `<div class="choice choice-other ${d.otherOn ? "is-selected" : ""} ${otherActive ? "is-active" : ""}"
+        data-action="other-row" role="group">
+      ${indicatorHtml(q.multiSelect, d.otherOn)}
+      <span class="choice-text">
+        <textarea class="other-input" rows="1" data-other aria-label="其他回答"
+          placeholder="其他：输入你自己的回答…">${esc(d.otherText)}</textarea>
+      </span>
+    </div>`;
+
+    return `<div class="ask-card" tabindex="0" role="group" aria-label="向用户提问">
+      <div class="ask-head">
+        <div class="ask-head-left">
+          ${icon("message-question", "ask-head-icon")}
+          <span class="ask-label">${esc(q.header)}</span>
+          <span class="ask-count">${qi + 1} / ${QUESTIONS.length}</span>
+          ${pagerBars()}
+        </div>
+        <div class="ask-nav">
+          <button type="button" class="icon-btn" data-action="prev" aria-label="上一题" title="上一题" ${qi === 0 ? "disabled" : ""}>${icon("chevron-left")}</button>
+          <button type="button" class="icon-btn ${last ? "is-next-preview" : ""}" data-action="next"
+            aria-label="${last ? "预览答案" : "下一题"}" title="${last ? "预览答案" : "下一题"}">${icon("chevron-right")}</button>
+        </div>
+      </div>
+      <div class="ask-question">${esc(q.question)}</div>
+      <div class="choice-list">${options}${otherRow}</div>
+      <div class="ask-foot">
+        <button type="button" class="text-btn" data-action="ignore">忽略提问</button>
+        <span class="kbd-hint">${last ? "↑↓ 选行 · ← 返回 · → 预览" : "↑↓ 选行 · ← → 切题 · Enter 继续"}</span>
+      </div>
+    </div>`;
+  }
+
+  function previewHtml() {
+    const answers = QUESTIONS.map((_, i) => answerOf(i));
+    const answeredCount = answers.filter(answerHasValue).length;
+    const rows = QUESTIONS.map((q, i) => `<button type="button" class="preview-row" data-action="edit" data-qi="${i}">
+      <span class="preview-main">
+        <span class="preview-q">
+          <span class="preview-idx">${String(i + 1).padStart(2, "0")}</span>
+          <span class="preview-header">${esc(q.header)}</span>
+          <span class="preview-text">${esc(q.question)}</span>
+        </span>
+        <span class="preview-answer">${answerDisplay(answers[i])}</span>
+      </span>
+      <span class="preview-edit" aria-hidden="true">${icon("pencil", "sm")}</span>
+    </button>`).join("");
+    return `<div class="ask-card preview-card" tabindex="0" role="group" aria-label="确认答案预览">
+      <div class="ask-head">
+        <div class="ask-head-left">
+          ${icon("circle-check", "ask-head-icon preview-head-icon")}
+          <span class="ask-label">确认答案</span>
+          <span class="ask-count">${answeredCount} / ${QUESTIONS.length} 已回答</span>
+        </div>
+        <div class="ask-nav">
+          <button type="button" class="icon-btn" data-action="prev" aria-label="返回修改" title="返回上一题">${icon("chevron-left")}</button>
+        </div>
+      </div>
+      <div class="preview-list">${rows}</div>
+      <div class="ask-foot preview-foot">
+        <button type="button" class="text-btn" data-action="ignore">忽略提问</button>
+        <span class="kbd-hint">点击任意一项可修改 · Esc 返回</span>
+        <span class="foot-right">
+          <button type="button" class="primary-btn" data-action="submit" ${state.submitting ? "disabled" : ""}>
+            ${state.submitting ? "提交中…" : `${icon("check")}提交答案`}
+          </button>
+        </span>
+      </div>
+    </div>`;
+  }
+
+  function renderAskCard(focusMode = "none") {
+    const mount = $("#ask-mount");
+    if (state.receipt) {
+      mount.innerHTML = "";
+      return;
+    }
+    mount.innerHTML = state.view === "preview" ? previewHtml() : questionHtml();
+    const card = $(".ask-card", mount);
+    if (!card) return;
+    if (focusMode === "card") {
+      requestAnimationFrame(() => card.focus({ preventScroll: true }));
+    } else if (focusMode === "other") {
+      requestAnimationFrame(() => {
+        const input = $("[data-other]", card);
+        if (!input) return;
+        input.focus({ preventScroll: true });
+        autoGrow(input);
+        const len = input.value.length;
+        input.setSelectionRange(len, len);
+      });
+    }
+  }
+
+  // ── receipt rendering ─────────────────────────────────────────
+  function receiptModel(questions, details) {
+    if (!details || typeof details !== "object") return { kind: "error", questions };
+    if (details.kind === "answers") {
+      const answers = Array.isArray(details.answers) ? details.answers : [];
+      return { kind: "answers", questions, answers: questions.map((_, i) => answers[i]) };
+    }
+    if (details.kind === "cancelled") return { kind: "cancelled", questions };
+    if (details.kind === "ack") return { kind: "ack", questions };
+    return { kind: "error", questions };
+  }
+
+  function quietReceiptHtml(model) {
+    let title = "提问 · 未完成";
+    let text = "这次提问没有完成，模型继续执行。";
+    let iconName = "circle-alert";
+    let tone = "danger";
+    if (model.kind === "cancelled") {
+      title = "提问 · 已跳过";
+      text = "你跳过了这次提问，模型继续执行。";
+      iconName = "circle-slash";
+      tone = "muted";
+    } else if (model.kind === "ack") {
+      title = "提问 · 已让位";
+      text = "你直接发送了新消息，这次提问已让位。";
+      iconName = "arrow-right";
+      tone = "muted";
+    }
+    return `<article class="receipt receipt-quiet" data-kind="${model.kind}" data-tone="${tone}">
+      <div class="receipt-head static">
+        <span class="receipt-icon">${icon(iconName, "sm")}</span>
+        <span class="receipt-title">${title}</span>
+      </div>
+      <div class="receipt-quiet-text">${text}</div>
+    </article>`;
+  }
+
+  function receiptHtml(questions, details, { open = true, toggleId = "" } = {}) {
+    const model = receiptModel(questions, details);
+    if (model.kind !== "answers") return quietReceiptHtml(model);
+
+    const answers = model.answers;
+    const answeredCount = answers.filter(answerHasValue).length;
+    const total = questions.length;
+    const allAnswered = answeredCount === total;
+    const statusText = allAnswered ? "已提交" : answeredCount === 0 ? "未回答" : `已回答 ${answeredCount}/${total}`;
+    const statusClass = allAnswered ? "" : answeredCount === 0 ? " muted" : " warn";
+    const first = questions[0];
+    const firstSummary = first
+      ? `${first.header || first.question}：${answerSummary(answers[0])}`
+      : "提问";
+    const summary = `${firstSummary}${total > 1 ? ` 等 ${total} 题` : ""}`;
+    const body = questions.map((q, i) => `<div class="receipt-q">
+      <div class="receipt-q-line">
+        <span class="receipt-idx">${String(i + 1).padStart(2, "0")}</span>
+        <span class="receipt-q-header">${esc(q.header)}</span>
+        <span class="receipt-q-text">${esc(q.question)}</span>
+      </div>
+      <div class="receipt-a">${receiptAnswerDisplay(answers[i])}</div>
+    </div>`).join("");
+    const toggleAttr = toggleId ? ` data-receipt-toggle="${esc(toggleId)}"` : "";
+    return `<article class="receipt" data-open="${open}" data-kind="answers">
+      <button type="button" class="receipt-head"${toggleAttr} aria-expanded="${open}">
+        <span class="receipt-icon">${icon("message-question", "sm")}</span>
+        <span class="receipt-title">提问 · ${total} 个问题</span>
+        <span class="receipt-status${statusClass}">${statusText}</span>
+        <span class="receipt-chevron" aria-hidden="true">${icon("chevron-right", "sm")}</span>
+      </button>
+      <div class="receipt-summary">${esc(summary)}</div>
+      <div class="receipt-body">${body}</div>
+    </article>`;
+  }
+
+  function renderTranscript() {
+    const toolRow = $("#tool-row");
+    const receiptMount = $("#receipt-mount");
+    if (!state.receipt) {
+      toolRow.style.display = "flex";
+      receiptMount.innerHTML = "";
+      return;
+    }
+    toolRow.style.display = "none";
+    receiptMount.innerHTML = receiptHtml(state.receipt.questions, state.receipt.details, { open: true });
+  }
+
+  function renderStatePill() {
+    const pill = $("#state-pill");
+    const live = $("#live-state");
+    const answers = QUESTIONS.map((_, i) => answerOf(i));
+    const answered = answers.filter(answerHasValue).length;
+    let pillText = "";
+    let liveText = "";
+    if (state.receipt) {
+      const kind = state.receipt.details.kind;
+      if (kind === "answers") {
+        pillText = `已提交 · 已回答 ${answered}/${QUESTIONS.length}`;
+        liveText = `receipt=answers answers=${answered}/${QUESTIONS.length}`;
+      } else if (kind === "cancelled") {
+        pillText = "已忽略";
+        liveText = "receipt=cancelled";
+      } else if (kind === "ack") {
+        pillText = "已让位";
+        liveText = "receipt=ack";
+      } else {
+        pillText = "未完成";
+        liveText = "receipt=error";
+      }
+    } else if (state.view === "preview") {
+      pillText = `预览 · ${answered}/${QUESTIONS.length} 已回答`;
+      liveText = `view=preview page=${state.page}/3 answers=${answered}/${QUESTIONS.length}`;
+    } else {
+      pillText = `待回答 · 第 ${state.page + 1} / ${QUESTIONS.length} 题`;
+      liveText = `view=question page=${state.page}/3 answers=${answered}/${QUESTIONS.length}`;
+    }
+    pill.textContent = pillText;
+    live.textContent = liveText;
+  }
+
+  function renderAll(focusMode = "none") {
+    renderTranscript();
+    renderAskCard(focusMode);
+    renderStatePill();
+  }
+
+  // ── interaction logic ─────────────────────────────────────────
+  function focusAsIntent() {
+    const qi = state.page;
+    const q = QUESTIONS[qi];
+    const d = state.drafts[qi];
+    if (!state.navigated || !draftEmpty(d)) return;
+    if (state.active >= 0 && state.active < q.options.length) {
+      if (q.multiSelect) {
+        if (!d.checked.includes(state.active)) d.checked.push(state.active);
+      } else {
+        d.picked = state.active;
+      }
+    }
+  }
+
+  function goNext() {
+    if (state.view === "preview") return;
+    focusAsIntent();
+    if (state.page < QUESTIONS.length - 1) {
+      state.page += 1;
+      state.active = -1;
+      state.navigated = false;
+      renderAskCard("card");
+    } else {
+      state.view = "preview";
+      state.active = -1;
+      state.navigated = false;
+      renderAskCard("card");
+    }
+    renderStatePill();
+  }
+
+  function goPrev() {
+    if (state.view === "preview") {
+      state.view = "question";
+      state.page = QUESTIONS.length - 1;
+      state.active = -1;
+      state.navigated = false;
+      renderAskCard("card");
+      renderStatePill();
+      return;
+    }
+    if (state.page > 0) {
+      state.page -= 1;
+      state.active = -1;
+      state.navigated = false;
+      renderAskCard("card");
+      renderStatePill();
+    }
+  }
+
+  function goBack() {
+    if (state.view === "preview") {
+      goPrev();
+      return;
+    }
+    if (state.page > 0) goPrev();
+    else ignoreAsk();
+  }
+
+  function pickOption(index) {
+    const qi = state.page;
+    const q = QUESTIONS[qi];
+    const d = state.drafts[qi];
+    state.active = index;
+    state.navigated = true;
+    if (q.multiSelect) {
+      const at = d.checked.indexOf(index);
+      if (at >= 0) d.checked.splice(at, 1);
+      else d.checked.push(index);
+      renderAskCard("card");
+      renderStatePill();
+      return;
+    }
+    d.picked = index;
+    d.otherOn = false;
+    goNext();
+  }
+
+  function moveActive(delta) {
+    const q = QUESTIONS[state.page];
+    const rows = q.options.length + 1;
+    const current = state.active;
+    const next = current < 0
+      ? (delta > 0 ? 0 : rows - 1)
+      : (current + delta + rows) % rows;
+    state.active = next;
+    state.navigated = true;
+    renderAskCard("card");
+  }
+
+  function focusOther() {
+    const q = QUESTIONS[state.page];
+    state.active = q.options.length;
+    state.navigated = true;
+    renderAskCard("other");
+  }
+
+  function continueOrAdvance() {
+    focusAsIntent();
+    goNext();
+  }
+
+  function syncQuestionVisuals() {
+    const card = $(".ask-card");
+    if (!card) return;
+    const qi = state.page;
+    const q = QUESTIONS[qi];
+    const d = state.drafts[qi];
+    card.querySelectorAll('[data-action="option"]').forEach((el) => {
+      const i = Number(el.dataset.index);
+      const selected = q.multiSelect ? d.checked.includes(i) : d.picked === i;
+      el.classList.toggle("is-selected", selected);
+      el.classList.toggle("is-active", state.active === i);
+      el.setAttribute("aria-checked", String(selected));
+      const ind = $(".indicator", el);
+      if (ind) ind.classList.toggle("is-on", selected);
+    });
+    const other = $(".choice-other", card);
+    if (other) {
+      other.classList.toggle("is-selected", d.otherOn);
+      other.classList.toggle("is-active", state.active === q.options.length);
+      const ind = $(".indicator", other);
+      if (ind) ind.classList.toggle("is-on", d.otherOn);
+    }
+  }
+
+  function autoGrow(input) {
+    input.style.height = "auto";
+    input.style.height = `${Math.min(input.scrollHeight, 92)}px`;
+  }
+
+  function submitAnswers() {
+    if (state.submitting || state.receipt) return;
+    state.submitting = true;
+    renderAskCard("card");
+    renderStatePill();
+    window.setTimeout(() => {
+      const answers = QUESTIONS.map((_, i) => answerOf(i));
+      state.submitting = false;
+      state.receipt = { questions: QUESTIONS, details: { kind: "answers", answers } };
+      renderAll();
+    }, 420);
+  }
+
+  function ignoreAsk() {
+    if (state.receipt) return;
+    state.submitting = false;
+    state.receipt = { questions: QUESTIONS, details: { kind: "cancelled" } };
+    renderAll();
+  }
+
+  function supersedeAsk() {
+    state.submitting = false;
+    state.receipt = { questions: QUESTIONS, details: { kind: "ack" } };
+    renderAll();
+  }
+
+  function resetDemo() {
+    state.view = "question";
+    state.page = 0;
+    state.drafts = freshDrafts();
+    state.active = -1;
+    state.navigated = false;
+    state.submitting = false;
+    state.receipt = null;
+    renderAll();
+  }
+
+  // ── event bindings ────────────────────────────────────────────
+  const askMount = $("#ask-mount");
+
+  askMount.addEventListener("click", (event) => {
+    const target = event.target.closest("[data-action]");
+    if (!target || state.receipt) return;
+    const action = target.dataset.action;
+    if (action === "prev") { goPrev(); return; }
+    if (action === "next") { goNext(); return; }
+    if (action === "ignore") { ignoreAsk(); return; }
+    if (action === "submit") { submitAnswers(); return; }
+    if (action === "option") { pickOption(Number(target.dataset.index)); return; }
+    if (action === "edit") {
+      state.view = "question";
+      state.page = Number(target.dataset.qi);
+      state.active = -1;
+      state.navigated = false;
+      renderAskCard("card");
+      renderStatePill();
+      return;
+    }
+    if (action === "other-row") {
+      const input = $("[data-other]", target);
+      if (input) {
+        state.active = QUESTIONS[state.page].options.length;
+        syncQuestionVisuals();
+        input.focus({ preventScroll: true });
+      }
+    }
+  });
+
+  askMount.addEventListener("input", (event) => {
+    const input = event.target.closest("[data-other]");
+    if (!input) return;
+    const qi = state.page;
+    const q = QUESTIONS[qi];
+    const d = state.drafts[qi];
+    d.otherText = input.value;
+    d.otherOn = input.value.trim().length > 0;
+    state.active = q.options.length;
+    if (d.otherOn && !q.multiSelect) d.picked = null;
+    if (d.otherOn) state.navigated = true;
+    autoGrow(input);
+    syncQuestionVisuals();
+    renderStatePill();
+  });
+
+  askMount.addEventListener("keydown", (event) => {
+    const card = $(".ask-card");
+    if (!card || state.receipt) return;
+    if (event.isComposing || event.keyCode === 229) return;
+    const inOther = event.target.matches && event.target.matches("[data-other]");
+    const qi = state.page;
+    const q = QUESTIONS[qi];
+    const d = state.drafts[qi];
+
+    if (state.view === "preview") {
+      if (event.key === "ArrowLeft" || event.key === "Escape") {
+        event.preventDefault();
+        goPrev();
+        return;
+      }
+      if (event.key === "Enter" && event.target.matches && event.target.matches(".ask-card")) {
+        event.preventDefault();
+        submitAnswers();
+        return;
+      }
+      return;
+    }
+
+    if (inOther) {
+      if (event.key === "Enter" && !event.shiftKey) {
+        event.preventDefault();
+        if (event.metaKey || event.ctrlKey) {
+          state.view = "preview";
+          state.active = -1;
+          state.navigated = false;
+          renderAskCard("card");
+          renderStatePill();
+        } else {
+          continueOrAdvance();
+        }
+        return;
+      }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        goBack();
+        return;
+      }
+      if (event.key === "ArrowUp" && event.target.selectionStart === 0 && event.target.selectionEnd === 0) {
+        event.preventDefault();
+        moveActive(-1);
+      }
+      return;
+    }
+
+    switch (event.key) {
+      case "ArrowDown":
+        event.preventDefault();
+        moveActive(1);
+        break;
+      case "ArrowUp":
+        event.preventDefault();
+        moveActive(-1);
+        break;
+      case "Tab":
+        event.preventDefault();
+        moveActive(event.shiftKey ? -1 : 1);
+        break;
+      case "ArrowRight":
+        event.preventDefault();
+        goNext();
+        break;
+      case "ArrowLeft":
+        event.preventDefault();
+        goPrev();
+        break;
+      case " ":
+        event.preventDefault();
+        if (state.active === q.options.length) focusOther();
+        else if (state.active >= 0) pickOption(state.active);
+        break;
+      case "Enter":
+        event.preventDefault();
+        if (state.active === q.options.length) focusOther();
+        else if (state.active >= 0 && !q.multiSelect) pickOption(state.active);
+        else continueOrAdvance();
+        break;
+      case "Escape":
+        event.preventDefault();
+        goBack();
+        break;
+      default:
+        break;
+    }
+  });
+
+  // receipt toggle anywhere (demo + gallery)
+  document.addEventListener("click", (event) => {
+    const toggle = event.target.closest("[data-receipt-toggle]");
+    if (!toggle) return;
+    const receipt = toggle.closest(".receipt");
+    if (!receipt) return;
+    const next = receipt.dataset.open !== "true";
+    receipt.dataset.open = String(next);
+    toggle.setAttribute("aria-expanded", String(next));
+  });
+
+  // demo buttons
+  document.addEventListener("click", (event) => {
+    const btn = event.target.closest("[data-demo]");
+    if (!btn) return;
+    if (btn.dataset.demo === "reset") resetDemo();
+    else if (btn.dataset.demo === "supersede") supersedeAsk();
+  });
+
+  // theme
+  function setTheme(theme) {
+    document.documentElement.dataset.theme = theme;
+    $("#theme-dark").classList.toggle("on", theme === "dark");
+    $("#theme-light").classList.toggle("on", theme === "light");
+  }
+  $("#theme-dark").addEventListener("click", () => setTheme("dark"));
+  $("#theme-light").addEventListener("click", () => setTheme("light"));
+
+  // ── gallery ───────────────────────────────────────────────────
+  function renderGallery() {
+    const questions = QUESTIONS;
+    const partialAnswers = [
+      { kind: "option", labels: ["PostgreSQL"] },
+      { kind: "option", labels: ["增量迁移", "双写切换"], text: "先灰度一周再切读" },
+      { kind: "option", labels: [] },
+    ];
+    const allAnswers = [
+      { kind: "option", labels: ["PostgreSQL"], text: "沿用团队现有的 15 版本" },
+      { kind: "option", labels: ["增量迁移"] },
+      { kind: "custom", text: "macOS 和 Linux，Windows 等 beta 后再补" },
+    ];
+    $("#g-expanded").innerHTML = receiptHtml(questions, { kind: "answers", answers: partialAnswers }, { open: true });
+    $("#g-collapsed").innerHTML = receiptHtml(questions, { kind: "answers", answers: allAnswers }, { open: false });
+    $("#g-skipped").innerHTML = receiptHtml(questions, { kind: "cancelled" }, {});
+    $("#g-quiet").innerHTML =
+      receiptHtml(questions, { kind: "ack" }, {}) +
+      `<div style="height:8px"></div>` +
+      receiptHtml(questions, { kind: "error" }, {});
+  }
+
+  renderGallery();
+  renderAll();
+})();
+</script>
+</body>
+</html>

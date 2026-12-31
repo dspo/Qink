@@ -35,6 +35,30 @@ Rectangle {
         callId: root.callId
     }
 
+    // ask_user_question：待答走紧凑等待行（提问卡在 sheet 底部），已答/失败走
+    // 可折叠回执卡（PianoAskResult 解析 details，畸形落回未完成态）。
+    readonly property bool askLane: root.ref.name === "ask_user_question"
+    readonly property bool askResultLane: root.askLane && root.ref.hasResult
+    readonly property bool askPendingLane: root.askLane && !root.ref.hasResult
+
+    PianoAskResult { id: askResult }
+
+    function refreshAskResult() {
+        if (root.ref.found && root.askResultLane)
+            askResult.setData(root.ref.arguments, root.ref.details)
+    }
+
+    Connections {
+        target: root.ref
+
+        function onFoundChanged() { root.refreshAskResult() }
+        function onArgumentsChanged() { root.refreshAskResult() }
+        function onDetailsChanged() { root.refreshAskResult() }
+        function onHasResultChanged() { root.refreshAskResult() }
+    }
+
+    Component.onCompleted: root.refreshAskResult()
+
     readonly property bool subagentLane: String(root.ref.details["kind"] || "") === "subagent"
         || root.ref.name === "subagent"
     readonly property string subagentTitle: String(root.ref.details["title"] || "")
@@ -53,23 +77,28 @@ Rectangle {
     readonly property string subagentConversationId: root._idString(root.ref.details["conversationId"])
     // 终态三分：running（槽位 pending/running，无结果） / done / error（isError 或
     // details.status 为失败）——原型同形
-    readonly property bool running: !root.ref.hasResult
+    readonly property bool running: !root.ref.hasResult && !root.askLane
         && (root.ref.status === "running" || root.ref.status === "pending")
     readonly property bool failed: String(root.ref.details["status"] || "") === "failed"
     readonly property bool errored: root.ref.isError || root.failed
     readonly property color statusColor: root.running ? Theme.info
         : root.failed ? Theme.destructive
         : root.errored ? Theme.warn
+        : root.askPendingLane ? Theme.warn
         : Theme.up
     // 终态图标：失败 circle-x / 出错 circle-alert / 完成 circle-check-big；
     // 运行中由 spinner 位接管
     readonly property string icon: root.failed ? "circle-x"
         : root.errored ? "circle-alert"
+        : root.askLane ? "message-circle-question"
         : root.subagentLane ? "bot" : "circle-check-big"
     readonly property string statusText: root.running ? ""
-        : root.failed ? qsTr("失败") : root.errored ? qsTr("出错") : ""
+        : root.failed ? qsTr("失败")
+        : root.errored ? qsTr("出错")
+        : root.askPendingLane ? qsTr("等待回答") : ""
     readonly property string summary: root.subagentLane
         ? root.subagentSummary
+        : root.askPendingLane ? qsTr("向用户提问 · 等待回答")
         : root._summary(root.ref.name, root.ref.arguments)
     // 兼容旧探针/外部断言名（= summary）
     readonly property string summaryText: root.summary
@@ -84,7 +113,9 @@ Rectangle {
     readonly property string resultLang: String(root.ref.details["lang"] || "")
 
     implicitWidth: 400
-    implicitHeight: root.subagentLane ? 24
+    implicitHeight: root.askResultLane ? askResultCard.height
+        : root.subagentLane ? 24
+        : root.askPendingLane ? head.height + 4
         : head.height + (root.expanded ? detail.height + 6 : 0) + 4
     color: "transparent"
     border.width: 0
@@ -97,6 +128,7 @@ Rectangle {
 
     // 摘要行激活（整行动作入口）：子代理泳道直开只读页签，其余展开/收起详情
     function _activate() {
+        if (root.askPendingLane) return
         if (root.subagentLane) {
             if (root.subagentConversationId !== "")
                 root.subagentOpenRequested(root.subagentConversationId)
@@ -161,6 +193,7 @@ Rectangle {
         y: 0
         width: parent.width
         height: root.compact ? 22 : 28
+        visible: !root.askResultLane
 
         // 行首：运行中 = 旋转 spinner；否则工具 / 子代理 / 失败图标
         Item {
@@ -173,11 +206,19 @@ Rectangle {
             Glyph {
                 id: glyph
                 anchors.centerIn: parent
-                visible: !root.running
+                visible: !root.running && !root.askPendingLane
                 name: root.icon
                 size: 14
                 tint: root.errored ? root.statusColor
                     : root.hovered ? Theme.foreground : Theme.mutedForeground
+            }
+
+            Glyph {
+                anchors.centerIn: parent
+                visible: root.askPendingLane
+                name: "message-circle-question"
+                size: 14
+                tint: Theme.warn
             }
 
             // 运行中 spinner：项目统一加载指示器（pi-app Spinner 同款，Lucide
@@ -233,7 +274,7 @@ Rectangle {
             }
             Glyph {
                 anchors.verticalCenter: parent.verticalCenter
-                visible: root.statusText !== ""
+                visible: root.statusText !== "" && !root.askPendingLane
                 name: root.icon
                 size: 13
                 tint: root.statusColor
@@ -281,7 +322,7 @@ Rectangle {
     Loader {
         id: detail
         objectName: "toolCardBody"
-        active: root.expanded && !root.subagentLane
+        active: root.expanded && !root.subagentLane && !root.askResultLane && !root.askPendingLane
         x: 24
         y: head.height + 2
         width: parent.width - 24
@@ -368,5 +409,15 @@ Rectangle {
             }
         }
         }
+    }
+    AskResultCard {
+        id: askResultCard
+        x: 0
+        y: 0
+        width: parent.width
+        visible: root.askResultLane
+        result: root.askLane ? askResult : null
+        open: root.expanded
+        onToggleRequested: root.expanded = !root.expanded
     }
 }

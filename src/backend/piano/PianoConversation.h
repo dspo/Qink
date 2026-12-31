@@ -11,6 +11,7 @@
 #include <QVariantMap>
 #include <functional>
 
+#include "PianoAskController.h"
 #include "PianoEntryModel.h"
 #include "PianoInboxModel.h"
 #include "PianoTimeline.h"
@@ -61,6 +62,7 @@ class PianoConversation : public QObject {
     Q_PROPERTY(steer::piano::PianoTimeline *timeline READ timeline CONSTANT)
     Q_PROPERTY(steer::piano::PianoToolCallModel *toolCalls READ toolCalls CONSTANT)
     Q_PROPERTY(steer::piano::PianoInboxModel *inbox READ inbox CONSTANT)
+    Q_PROPERTY(steer::piano::PianoAskController *ask READ ask CONSTANT)
 
     // 派生状态：每批 op 后从树上重读，等值守卫发 NOTIFY。
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
@@ -90,6 +92,8 @@ class PianoConversation : public QObject {
     // 翻页：视图带 before 即有更早条目；loadEarlier 页无 next 即到底。
     Q_PROPERTY(bool canLoadEarlier READ canLoadEarlier NOTIFY canLoadEarlierChanged)
     Q_PROPERTY(int replayRemaining READ replayRemaining NOTIFY replayRemainingChanged)
+    // 最新条目 id（十进制串）：回执卡判定「是否最后一行」的输入。
+    Q_PROPERTY(QString latestEntryId READ latestEntryId NOTIFY latestEntryIdChanged)
 
 public:
     explicit PianoConversation(QObject *parent = nullptr);
@@ -111,6 +115,7 @@ public:
     [[nodiscard]] PianoTimeline *timeline() const { return m_timeline; }
     [[nodiscard]] PianoToolCallModel *toolCalls();
     [[nodiscard]] PianoInboxModel *inbox();
+    [[nodiscard]] PianoAskController *ask();
     [[nodiscard]] bool busy() const;
     [[nodiscard]] bool streaming() const;
     [[nodiscard]] QString streamingText() const;
@@ -132,6 +137,7 @@ public:
     [[nodiscard]] double costUsd() const;
     [[nodiscard]] bool canLoadEarlier() const;
     [[nodiscard]] int replayRemaining() const;
+    [[nodiscard]] QString latestEntryId() const { return m_latestEntryId; }
 
     // 入站帧：应答（op + id + ok）按 id 匹配在途请求；事件（view / settled）
     // 应用到视图树或转发为信号。宿主传输回调里直接调用。
@@ -225,6 +231,7 @@ signals:
     void costUsdChanged();
     void canLoadEarlierChanged();
     void replayRemainingChanged();
+    void latestEntryIdChanged();
 
     // 提交落定（契约 §6 settled 事件原样转发；reason 仅 unanswered 携带）。
     void settled(const QString &submissionId, const QString &status, const QString &reason);
@@ -255,6 +262,7 @@ private:
     void flushPreAttachQueue();
     void rejectPreAttachQueue(const QString &reason);
     void submitInput(const QString &text, const QVariantList &images, const QString &whenBusy);
+    void answerAskRequest(const QString &callId, const QVariantMap &response);
     // fork 共面（forkFrom / retryFrom / editFrom 三入口同走；options 缺省无键，
     // 服务端 reason 缺省 "fork"）。应答续体共用 forked 投影。
     void forkWithOptions(const QString &entryId, const QVariantMap &options);
@@ -274,6 +282,7 @@ private:
     QVariantList m_toolWindow;
     PianoToolCallModel *const m_toolCalls;
     PianoInboxModel *const m_inbox;
+    PianoAskController *const m_ask;
 
     QVariant m_view;  // ConversationView：conversation / entries / before? / docs（map 形）
     QHash<int, ReplyContinuation> m_pending;
@@ -322,6 +331,8 @@ private:
     qlonglong m_cacheWriteTokens = 0;
     qlonglong m_reasoningTokens = 0;
     double m_costUsd = 0.0;
+    QString m_latestEntryId;
+    QString m_answeringAskCallId;
 };
 
 }  // namespace steer::piano

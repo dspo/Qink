@@ -59,6 +59,7 @@ import { applyModelsConfig, FileCredentialStore, loadModelsConfig, type LoadedMo
 import { MemoryCredentialStore } from "./credentials";
 import { createPianoCodingTools } from "./extensions/coding-tools";
 import { createPianoEconomizerExtension } from "./extensions/economizer";
+import { createAskExtension } from "./extensions/ask";
 import { createPianoContextExtension } from "./extensions/context";
 import { createMcpExtension, type McpExtension } from "./extensions/mcp";
 import { createRewindExtension } from "./extensions/rewind";
@@ -72,6 +73,7 @@ import { repositoryTop } from "./economizer/repo-key";
 import { restoreTool } from "./economizer/toolprune";
 import { configureNatives, loadNatives, nativesStatus, type NativesStatus } from "./natives";
 import { buildCatalogReport, readPiSettings, resolveUserDefaults, type CatalogReport, type UserDefaults } from "./pi-settings";
+import { PianoAskDoc } from "./ask/doc";
 import { PianoMetaDoc } from "./server/meta";
 import { PianoToolState } from "./tools/state";
 import { locateWasm } from "./wasm";
@@ -362,6 +364,7 @@ export async function openPianoHarness(options: PianoHarnessOptions): Promise<Pi
     // 二期扩展：todo、子代理、tool_search（MCP 工具按 durable 配方 deferred 发布，
     // 模型经 tool_search 按需加载）；MCP 按会话 cwd 惰性连接，close 收尾
     registry.install(createTodoExtension());
+    registry.install(createAskExtension());
     registry.install(createSubagentsExtension());
     registry.install(createToolSearchExtension());
     // 前镜像回卷扩展（契约 §12）：write/edit/ast_edit 捕获 <stateRoot>/rewind/…，rewind 双 op 同根
@@ -399,6 +402,7 @@ export async function openPianoHarness(options: PianoHarnessOptions): Promise<Pi
         // 给分叉一份空白初值，fork 不继承标题）
         conversationCreated: async (tx, conversation) => {
           await tx.doc(PianoMetaDoc, conversation.id);
+          await tx.doc(PianoAskDoc, conversation.id);
           const conv = await tx.doc(EconomizerConvDoc, conversation.id);
           const fresh = emptyConvState(options.now?.() ?? Date.now(), conversation.owner !== undefined);
           conv.createdAt = fresh.createdAt;

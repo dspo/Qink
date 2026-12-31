@@ -672,6 +672,10 @@ qt_add_qml_module(Steer
         src/backend/piano/PianoInboxModel.cpp
         src/backend/piano/PianoConversation.h
         src/backend/piano/PianoConversation.cpp
+        src/backend/piano/PianoAskController.h
+        src/backend/piano/PianoAskController.cpp
+        src/backend/piano/PianoAskResult.h
+        src/backend/piano/PianoAskResult.cpp
         # PianoLink（进程装配层，docs/piano-host.md）：QML 单例持有一个 piano
         # sidecar 进程句柄（SidecarProcess headless 直驱），/process 进程级 op +
         # login/report 事件投影、会话频道装配（mint → getChannel → 传输注入 →
@@ -991,6 +995,9 @@ qt_add_qml_module(Steer
         # 占位 body（后续块原地重写 TranscriptView/Composer 装配）；录制回放
         # recordingUrl 走 PianoReplay（bench/qmltest 的 mock 路径）
         Steer/piano/PianoSheet.qml
+        Steer/piano/AskCard.qml
+        Steer/piano/AskResultCard.qml
+        Steer/piano/AskNavButton.qml
         Steer/piano/PianoTokens.qml
         Steer/piano/TranscriptView.qml
         # P3-H 泳道：queue/steer 面板 + subagent 下钻卡（wave3-H）
@@ -2457,6 +2464,10 @@ qt_add_executable(piano_models_test
     # CatalogModels 持活会话的 QPointer<PianoConversation>，需其完整类型与实现
     src/backend/piano/PianoConversation.h
     src/backend/piano/PianoConversation.cpp
+    src/backend/piano/PianoAskController.h
+    src/backend/piano/PianoAskController.cpp
+    src/backend/piano/PianoAskResult.h
+    src/backend/piano/PianoAskResult.cpp
 )
 target_include_directories(piano_models_test PRIVATE src/backend)
 target_link_libraries(piano_models_test PRIVATE
@@ -2489,6 +2500,10 @@ qt_add_executable(piano_conversation_test
     src/backend/piano/PianoInboxModel.cpp
     src/backend/piano/PianoConversation.h
     src/backend/piano/PianoConversation.cpp
+    src/backend/piano/PianoAskController.h
+    src/backend/piano/PianoAskController.cpp
+    src/backend/piano/PianoAskResult.h
+    src/backend/piano/PianoAskResult.cpp
 )
 target_include_directories(piano_conversation_test PRIVATE src/backend)
 target_link_libraries(piano_conversation_test PRIVATE
@@ -2549,6 +2564,10 @@ qt_add_executable(piano_link_test
     src/backend/piano/PianoInboxModel.cpp
     src/backend/piano/PianoConversation.h
     src/backend/piano/PianoConversation.cpp
+    src/backend/piano/PianoAskController.h
+    src/backend/piano/PianoAskController.cpp
+    src/backend/piano/PianoAskResult.h
+    src/backend/piano/PianoAskResult.cpp
     src/backend/piano/PianoSidecarTransport.h
     src/backend/piano/PianoSidecarTransport.cpp
     src/backend/piano/PianoCatalogModels.h
@@ -2684,6 +2703,10 @@ qt_add_executable(steer_qml_runner
     src/backend/piano/PianoInboxModel.cpp
     src/backend/piano/PianoConversation.h
     src/backend/piano/PianoConversation.cpp
+    src/backend/piano/PianoAskController.h
+    src/backend/piano/PianoAskController.cpp
+    src/backend/piano/PianoAskResult.h
+    src/backend/piano/PianoAskResult.cpp
     src/backend/piano/PianoCatalogModels.h
     src/backend/piano/PianoCatalogModels.cpp
     src/backend/piano/PianoReplay.h
@@ -3559,6 +3582,10 @@ if(TARGET Qt6::QuickTest)
         src/backend/piano/PianoInboxModel.cpp
         src/backend/piano/PianoConversation.h
         src/backend/piano/PianoConversation.cpp
+        src/backend/piano/PianoAskController.h
+        src/backend/piano/PianoAskController.cpp
+        src/backend/piano/PianoAskResult.h
+        src/backend/piano/PianoAskResult.cpp
         src/backend/piano/PianoSidecarTransport.h
         src/backend/piano/PianoSidecarTransport.cpp
         src/backend/piano/PianoCatalogModels.h
@@ -3852,6 +3879,10 @@ qt_add_qml_module(integrate_shots
         src/backend/piano/PianoCatalogModels.cpp
         src/backend/piano/PianoConversation.h
         src/backend/piano/PianoConversation.cpp
+        src/backend/piano/PianoAskController.h
+        src/backend/piano/PianoAskController.cpp
+        src/backend/piano/PianoAskResult.h
+        src/backend/piano/PianoAskResult.cpp
         src/backend/piano/PianoReplay.h
         src/backend/piano/PianoReplay.cpp
         src/backend/piano/PianoSidecarTransport.h

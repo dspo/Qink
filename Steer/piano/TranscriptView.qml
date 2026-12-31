@@ -527,6 +527,7 @@ Item {
                             }
                             blocks: assistantGate.blocks
                             messageKey: assistantGate.stableKey
+                            entryId: assistantGate.entryId
                             turn: assistantGate.turnKey
                             live: assistantGate.live
                             foldMode: assistantGate.foldMode

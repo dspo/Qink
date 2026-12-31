@@ -19,6 +19,8 @@ import type { Provider } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { InboxDoc } from "@earendil-works/pi-durable";
 import { PianoTodoDoc } from "../todo/doc";
+import { PianoAskDoc } from "../ask/doc";
+import { ASK_CANCELLED_TEXT, ASK_SUPERSEDED_TEXT } from "../ask/types";
 import type { ImageProcessor } from "@earendil-works/pi-durable/tools";
 import { afterEach, describe, expect, test } from "bun:test";
 
@@ -1276,10 +1278,12 @@ describe("子会话", () => {
       expect(plain.some((c) => c.id === child.id)).toBe(false);
       const parentAgent = await chan(r, "ch-sub", "agent", {});
       expect((parentAgent.tools as Array<{ name: string }>).some((t) => t.name === "subagent")).toBe(true);
+      expect((parentAgent.tools as Array<{ name: string }>).some((t) => t.name === "ask_user_question")).toBe(true);
       r.server.openChannel("ch-sub-child");
       await chan(r, "ch-sub-child", "attach", { conversationId: child.id });
       const childAgent = await chan(r, "ch-sub-child", "agent", {});
       expect((childAgent.tools as Array<{ name: string }>).some((t) => t.name === "subagent")).toBe(false);
+      expect((childAgent.tools as Array<{ name: string }>).some((t) => t.name === "ask_user_question")).toBe(false);
 
       // 只读语义：attach 回的 summary 带 child；写操作 Forbidden，读操作照常
       r.server.openChannel("ch-sub-ro");
@@ -1292,6 +1296,7 @@ describe("子会话", () => {
         ["compact", {}],
         ["reset", {}],
         ["setTitle", { title: "改名" }],
+        ["ask.answer", { callId: "a1", response: { action: "cancel" } }],
       ] as const) {
         const reply = await chan(r, "ch-sub-ro", op, { ...args });
         expect(reply.ok).toBe(false);
@@ -1389,6 +1394,199 @@ describe("todo 读面（channel op）", () => {
     } finally {
       await r.server.close();
       await r.piano.close(context);
+    }
+  });
+});
+
+
+// ── 提问（ask，契约 §13）──────────────────────────────────────────────────────
+
+describe("提问（ask，契约 §13）", () => {
+  const ASK_QUESTIONS = [
+    {
+      question: "数据库选哪一个？",
+      header: "存储",
+      multiSelect: false,
+      options: [
+        { label: "PostgreSQL", description: "事务成熟" },
+        { label: "SQLite", description: "零运维" },
+      ],
+    },
+  ];
+
+  function askCall(id = "a1") {
+    return fauxAssistantMessage(
+      [fauxToolCall("ask_user_question", { questions: ASK_QUESTIONS }, { id })],
+      { stopReason: "toolUse" },
+    );
+  }
+
+  async function askFrame(r: Rig, address: string): Promise<Record<string, unknown> | undefined> {
+    return waitFor(() => {
+      const frames = parsedFrames(r, address);
+      const hit = frames.filter((frame) => frame.event === "ask" && (frame.pending as { callId?: string } | null)?.callId === "a1").at(-1);
+      return hit;
+    });
+  }
+
+  testWithTimeout("attach 带 ask 快照；park 推 ask 事件；ask.answer 投答案并清 pending（幂等）", async () => {
+    const r = await rig();
+    try {
+      const address = "ch-ask";
+      await attachNew(r, address);
+      // attach 应答带 ask 快照（初始 pending null）——用刚 attach 的应答无法直接取，重附着一次新频道
+      const created = (await call(r.server, "conversations.create", { model: { provider: "faux", modelId: "faux-1" } })).conversation as { id: number };
+      const address2 = "ch-ask2";
+      r.server.openChannel(address2);
+      const attachReply = await chan(r, address2, "attach", { conversationId: created.id });
+      expect(attachReply.ask).toEqual({ pending: null });
+
+      r.faux.setResponses([askCall(), fauxAssistantMessage("按 PostgreSQL 做。")]);
+      await chan(r, address2, "submit", { submission: { type: "input", content: "问一下" } });
+      const event = await askFrame(r, address2);
+      expect(event).toBeDefined();
+      const pending = event!.pending as { callId: string; taskId: number; questions: unknown[] };
+      expect(pending.callId).toBe("a1");
+      expect(pending.taskId).toBeGreaterThan(0);
+      expect(pending.questions).toEqual(ASK_QUESTIONS);
+
+      // accept 的 answers 与 pending.questions 不等长：协议错误而不是静默跳过
+      const mismatch = await chan(r, address2, "ask.answer", {
+        callId: "a1",
+        response: { action: "accept", answers: [] },
+      });
+      expect(mismatch.ok).toBe(false);
+      expect((mismatch.error as { message: string }).message).toContain("不一致");
+
+      // ask.answer 投递答案
+      const answered = await chan(r, address2, "ask.answer", {
+        callId: "a1",
+        response: { action: "accept", answers: [{ kind: "option", labels: ["PostgreSQL"] }] },
+      });
+      expect(answered.delivered).toBe(true);
+      const cleared = await waitFor(() => {
+        const frames = parsedFrames(r, address2);
+        const hit = frames.filter((frame) => frame.event === "ask" && frame.pending === null).at(-1);
+        return hit;
+      });
+      expect(cleared.event).toBe("ask");
+      // 幂等：再次投递 → delivered:false
+      const again = await chan(r, address2, "ask.answer", {
+        callId: "a1",
+        response: { action: "accept", answers: [{ kind: "option", labels: ["PostgreSQL"] }] },
+      });
+      expect(again.delivered).toBe(false);
+      // 畸形 response 报错
+      const bad = await chan(r, address2, "ask.answer", { callId: "a1", response: { action: "nope" } });
+      expect(bad.ok).toBe(false);
+
+      await waitFor(() => parsedFrames(r, address2).some((frame) => frame.event === "settled" && frame.status === "done") ? true : undefined);
+      const entries = await chan(r, address2, "entries", { query: { order: "descending" }, limit: 20 });
+      expect(JSON.stringify(entries.items)).toContain("PostgreSQL");
+    } finally {
+      await r.close();
+    }
+  });
+
+  testWithTimeout("attach 期间写 pending：attach 应答先于 ask 事件，最终快照不回滚", async () => {
+    const r = await rig();
+    try {
+      const created = (await call(r.server, "conversations.create", {
+        model: { provider: "faux", modelId: "faux-1" },
+      })).conversation as { id: number };
+      const address = "ch-ask-race";
+      r.server.openChannel(address);
+      const pending = {
+        callId: "race",
+        taskId: 7,
+        questions: ASK_QUESTIONS,
+        createdAt: 1,
+      };
+      // attach 与 pending 写并发：竞态窗口里 attach 内部多个 await 允许 commit 插队
+      const attachPromise = r.server.handleChannel(
+        address,
+        JSON.stringify({ op: "attach", id: 9001, conversationId: created.id }),
+      );
+      await r.piano.harness.commit(async (tx) => {
+        const doc = await tx.doc(PianoAskDoc, created.id as never);
+        doc.pending = pending as never;
+      }, context);
+      await attachPromise;
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      const frames = parsedFrames(r, address);
+      const attachIndex = frames.findIndex((frame) => frame.op === "attach" && frame.id === 9001);
+      expect(attachIndex).toBeGreaterThanOrEqual(0);
+      const askEvents = frames
+        .map((frame, index) => ({ frame, index }))
+        .filter(({ frame }) => frame.event === "ask");
+      for (const { index } of askEvents) expect(index).toBeGreaterThan(attachIndex);
+      let latest: unknown = (frames[attachIndex]!.ask as { pending?: unknown } | undefined)?.pending ?? null;
+      for (const { frame } of askEvents) latest = frame.pending;
+      expect(latest).toEqual(pending);
+    } finally {
+      await r.close();
+    }
+  });
+
+  testWithTimeout("submit 自动 supersede 待答提问：工具回 ack+terminate，新消息接管", async () => {
+    const r = await rig();
+    try {
+      const address = "ch-ask-supersede";
+      await attachNew(r, address);
+      r.faux.setResponses([askCall(), fauxAssistantMessage("收到新消息并继续。")]);
+      await chan(r, address, "submit", { submission: { type: "input", content: "先问一下" } });
+      await askFrame(r, address);
+
+      await chan(r, address, "submit", { submission: { type: "input", content: "换个话题吧" } });
+      await waitFor(() => parsedFrames(r, address).some((frame) => frame.event === "ask" && frame.pending === null) ? true : undefined);
+      const settled = await waitFor(() => {
+        const hits = parsedFrames(r, address).filter((frame) => frame.event === "settled" && frame.status === "done");
+        return hits.length >= 2 ? hits : undefined;
+      }, 20000);
+      expect(settled.length).toBeGreaterThanOrEqual(2);
+
+      const entries = await chan(r, address, "entries", { query: { order: "ascending" }, limit: 50 });
+      const all = JSON.stringify(entries.items);
+      expect(all).toContain(ASK_SUPERSEDED_TEXT.replace(/"/g, '\\"'));
+      expect(all).toContain("收到新消息并继续。");
+    } finally {
+      await r.close();
+    }
+  });
+
+  testWithTimeout("abort 中止 park 中提问：pending 清空、settled unanswered(aborted)", async () => {
+    const r = await rig();
+    try {
+      const address = "ch-ask-abort";
+      await attachNew(r, address);
+      r.faux.setResponses([askCall()]);
+      await chan(r, address, "submit", { submission: { type: "input", content: "问一下" } });
+      await askFrame(r, address);
+      await chan(r, address, "abort", {});
+      await waitFor(() => parsedFrames(r, address).some((frame) => frame.event === "ask" && frame.pending === null) ? true : undefined);
+      const settled = await waitFor(() => parsedFrames(r, address).find((frame) => frame.event === "settled") as { status: string; reason?: string } | undefined);
+      expect(settled.status).toBe("unanswered");
+      expect(settled.reason).toBe("aborted");
+    } finally {
+      await r.close();
+    }
+  });
+
+  testWithTimeout("cancel 应答：回 dismissed envelope", async () => {
+    const r = await rig();
+    try {
+      const address = "ch-ask-cancel";
+      await attachNew(r, address);
+      r.faux.setResponses([askCall(), fauxAssistantMessage("好的")]);
+      await chan(r, address, "submit", { submission: { type: "input", content: "问一下" } });
+      await askFrame(r, address);
+      const res = await chan(r, address, "ask.answer", { callId: "a1", response: { action: "cancel" } });
+      expect(res.delivered).toBe(true);
+      await waitFor(() => parsedFrames(r, address).some((frame) => frame.event === "settled" && frame.status === "done") ? true : undefined);
+      const entries = await chan(r, address, "entries", { query: { order: "descending" }, limit: 20 });
+      expect(JSON.stringify(entries.items)).toContain(ASK_CANCELLED_TEXT.replace(/"/g, '\\"'));
+    } finally {
+      await r.close();
     }
   });
 });

@@ -103,7 +103,18 @@ PianoConversation::PianoConversation(QObject *parent)
       m_entries(boundary::qt::createQt<PianoEntryModel>(this)),
       m_timeline(boundary::qt::createQt<PianoTimeline>(this)),
       m_toolCalls(boundary::qt::createQt<PianoToolCallModel>(this)),
-      m_inbox(boundary::qt::createQt<PianoInboxModel>(this)) {}
+      m_inbox(boundary::qt::createQt<PianoInboxModel>(this)),
+      m_ask(boundary::qt::createQt<PianoAskController>(this)) {
+    connect(m_ask, &PianoAskController::submitRequested, this,
+            [this](const QString &callId, const QVariantList &answers) {
+                answerAskRequest(callId,
+                                 QVariantMap{{QStringLiteral("action"), QStringLiteral("accept")},
+                                             {QStringLiteral("answers"), answers}});
+            });
+    connect(m_ask, &PianoAskController::cancelRequested, this, [this](const QString &callId) {
+        answerAskRequest(callId, QVariantMap{{QStringLiteral("action"), QStringLiteral("cancel")}});
+    });
+}
 
 void PianoConversation::setTransport(PianoChannelTransport *transport) { m_transport = transport; }
 
@@ -133,6 +144,7 @@ QString PianoConversation::lastError() const { return m_lastError; }
 PianoEntryModel *PianoConversation::entries() { return m_entries; }
 PianoToolCallModel *PianoConversation::toolCalls() { return m_toolCalls; }
 PianoInboxModel *PianoConversation::inbox() { return m_inbox; }
+PianoAskController *PianoConversation::ask() { return m_ask; }
 bool PianoConversation::busy() const { return m_busy; }
 bool PianoConversation::streaming() const { return m_streaming; }
 QString PianoConversation::streamingText() const { return m_streamingText; }
@@ -194,6 +206,9 @@ void PianoConversation::handleFrame(const QVariantMap &msg) {
                          msg.value(QStringLiteral("status")).toString(),
                          msg.value(QStringLiteral("reason")).toString());
         }
+        if (event == QLatin1String("ask")) {
+            m_ask->setPending(msg.value(QStringLiteral("pending")).toMap());
+        }
         return;  // 其余事件名不属于频道面：忽略
     }
 
@@ -211,6 +226,10 @@ void PianoConversation::handleFrame(const QVariantMap &msg) {
         if (errorName.isEmpty()) errorName = QStringLiteral("Error");
         const QString message = error.value(QStringLiteral("message")).toString();
         if (op == QLatin1String("attach")) m_attaching = false;
+        if (op == QLatin1String("ask.answer")) {
+            const QString failed = std::exchange(m_answeringAskCallId, QString());
+            if (m_ask->callId() == failed) m_ask->setSubmitting(false);
+        }
         setLastError(message);
         emit commandFailed(op, errorName, message);
         if (op == QLatin1String("attach")) rejectPreAttachQueue(message);
@@ -245,6 +264,18 @@ int PianoConversation::sendRequest(const QString &op, const QVariantMap &body,
     return id;
 }
 
+void PianoConversation::answerAskRequest(const QString &callId, const QVariantMap &response) {
+    QVariantMap body;
+    body.insert(QStringLiteral("callId"), callId);
+    body.insert(QStringLiteral("response"), response);
+    m_answeringAskCallId = callId;
+    sendRequest(QStringLiteral("ask.answer"), body, [this, callId](const QVariantMap &reply) {
+        if (m_answeringAskCallId == callId) m_answeringAskCallId.clear();
+        if (m_ask->callId() == callId && !reply.value(QStringLiteral("delivered")).toBool())
+            m_ask->setSubmitting(false);
+    });
+}
+
 void PianoConversation::submitInput(const QString &text, const QVariantList &images,
                                     const QString &whenBusy) {
     QVariantMap draft;
@@ -264,6 +295,8 @@ void PianoConversation::submitInput(const QString &text, const QVariantList &ima
 
 void PianoConversation::resetForAttach() {
     m_timeline->clearMemory();
+    m_answeringAskCallId.clear();
+    m_ask->setPending({});
     m_pending.clear();
     m_earlierPages.clear();
     m_entries->setEarlier({});
@@ -304,6 +337,8 @@ void PianoConversation::attach(const QVariantMap &window) {
         m_attached = true;
         emit attachedChanged();
         applySummary(reply.value(QStringLiteral("summary")).toMap());
+        m_ask->setPending(
+            reply.value(QStringLiteral("ask")).toMap().value(QStringLiteral("pending")).toMap());
         refreshAfterBatch(true);
         flushPreAttachQueue();
     });
@@ -317,14 +352,21 @@ void PianoConversation::flushPreAttachQueue() {
 
 void PianoConversation::rejectPreAttachQueue(const QString &reason) {
     const auto queued = std::exchange(m_preAttachQueue, {});
-    for (const auto &request : queued)
+    for (const auto &request : queued) {
+        if (request.op == QLatin1String("ask.answer")) {
+            m_answeringAskCallId.clear();
+            m_ask->setSubmitting(false);
+        }
         emit commandFailed(request.op, QStringLiteral("NotAttached"), reason);
+    }
 }
 
 void PianoConversation::markDetached() {
     rejectPreAttachQueue(QStringLiteral("会话已断开"));
     m_fetchingEarlier = false;
     m_pending.clear();
+    m_answeringAskCallId.clear();
+    m_ask->setSubmitting(false);
     m_attaching = false;  // 在途 attach 的应答不会再到
     if (assignIfChanged(&m_attached, false)) emit attachedChanged();
 }
@@ -607,6 +649,8 @@ bool PianoConversation::loadRecording(const QUrl &file) {
     m_attached = true;
     emit attachedChanged();
     applySummary(attach.value(QStringLiteral("summary")).toMap());
+    m_ask->setPending(
+        attach.value(QStringLiteral("ask")).toMap().value(QStringLiteral("pending")).toMap());
     refreshAfterBatch(true);
     emit replayRemainingChanged();
     return true;
@@ -722,6 +766,17 @@ void PianoConversation::refreshAfterBatch(bool rootReplaced) {
         }
     }
     m_entries->sync(window, m_earlierPages);
+    // 转录最后一行（跳过不自成行的 pi.tool-result）：供回执卡判断「是否最后一行」。
+    QString latest;
+    for (int row = m_entries->count() - 1; row >= 0; --row) {
+        const QModelIndex idx = m_entries->index(row, 0);
+        if (idx.data(static_cast<int>(PianoEntryModel::Role::KindRole)).toString() ==
+            QLatin1String("pi.tool-result"))
+            continue;
+        latest = idx.data(static_cast<int>(PianoEntryModel::Role::EntryIdRole)).toString();
+        break;
+    }
+    if (assignIfChanged(&m_latestEntryId, latest)) emit latestEntryIdChanged();
     const QVariantMap docs = view.value(QStringLiteral("docs")).toMap();
     const QVariantMap live = docs.value(QStringLiteral("pi.live")).toMap();
     if (m_earlierPages.isEmpty()) {

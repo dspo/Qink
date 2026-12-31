@@ -12,12 +12,14 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Op } from "@earendil-works/chord/delta";
 import type { WatchHandle } from "@earendil-works/chord/watch";
 import type { ImageContent, ModelThinkingLevel, Models, TextContent } from "@earendil-works/pi-ai";
-import type { AgentChange, Conversation, ConversationId, ConversationView, ConversationWindow, Cursor, EntryId, EntryQuery, Harness, SubmissionDraft, SubmissionId } from "@earendil-works/pi-durable";
+import type { AgentChange, Conversation, ConversationId, ConversationView, ConversationWindow, Cursor, DocumentWatch, EntryId, EntryQuery, Harness, SubmissionDraft, SubmissionId, TaskId } from "@earendil-works/pi-durable";
 import { InboxDoc } from "@earendil-works/pi-durable";
 import { imageLimits, type ImageProcessor } from "@earendil-works/pi-durable/tools";
 import { fitImage } from "@earendil-works/pi-durable/images/fit";
 import { CHILD_SESSION_READ_ONLY, conversationSummary, ConversationKeyIndex, readKey, truncateTitle, writeForkOrigin, writeKey, writeTitle } from "./meta";
 import { EconomizerConvDoc, emptyConvState, normalizeConvState } from "../economizer/docs";
+import { PianoAskDoc } from "../ask/doc";
+import { AskAnswerSignal, askSignalKey, parseAskResponse, pendingAskOf, type AskResponse, type PianoAskState } from "../ask/types";
 import { PianoTodoDoc, todoItemsOf } from "../todo/doc";
 import { rewindApply, rewindList } from "../rewind/ops";
 import { activeRewindStateRoot } from "../rewind/store";
@@ -60,6 +62,10 @@ interface ChannelSession {
   readonly address: string;
   conversation?: Conversation;
   watch?: WatchHandle<ConversationView>;
+  /** piano.ask 文档 watch（待答提问快照变化 → ask 事件）；detach/close 同停。 */
+  askWatch?: DocumentWatch<PianoAskState>;
+  /** attach 应答发出后才启动 watch（避免 watch 事件先于 attach 应答造成旧快照覆盖新状态）。 */
+  afterReply?: () => void;
   /** 同频道串行链：应答顺序 = 请求顺序。 */
   queue: Promise<unknown>;
   /** 已 close：此后任何帧（在途请求的应答、提交的 settled、watch 推送）都不再发往该地址。 */
@@ -106,7 +112,7 @@ export function isRootReplacement(ops: readonly Op[]): boolean {
 }
 
 /** 对子会话只读的 op（契约 §5）：宿主不能向子会话输入、中止或改配置。 */
-const CHILD_READ_ONLY_OPS = new Set(["submit", "submissionAbort", "abort", "configure", "compact", "reset", "fork", "setTitle", "rewind.list", "rewind.apply"]);
+const CHILD_READ_ONLY_OPS = new Set(["submit", "submissionAbort", "abort", "configure", "compact", "reset", "fork", "setTitle", "rewind.list", "rewind.apply", "ask.answer"]);
 
 export class ChannelLayer {
   private readonly channels = new Map<string, ChannelSession>();
@@ -131,6 +137,7 @@ export class ChannelLayer {
     this.channels.delete(address);
     channel.closed = true;
     if (channel.watch !== undefined) await channel.watch.stop().catch(() => undefined);
+    if (channel.askWatch !== undefined) await channel.askWatch.stop().catch(() => undefined);
     let timer: ReturnType<typeof setTimeout> | undefined;
     const bounded = new Promise<void>((resolve) => {
       timer = setTimeout(resolve, CLOSE_DRAIN_MS);
@@ -180,6 +187,9 @@ export class ChannelLayer {
     try {
       const result = await this.dispatchOp(channel, op, body);
       this.replyOk(channel, op, id, result);
+      const afterReply = channel.afterReply;
+      channel.afterReply = undefined;
+      if (afterReply !== undefined && !channel.closed) afterReply();
     } catch (error) {
       this.deps.log(`频道 ${channel.address} ${op} 失败：${errorMessage(error)}`);
       this.reply(channel, op, id, { name: error instanceof Error ? error.name : "Error", message: errorMessage(error) });
@@ -237,6 +247,8 @@ export class ChannelLayer {
         return { ...(await conversation.agent(CONTEXT)) };
       case "inbox":
         return await this.inbox(conversation.id, body);
+      case "ask.answer":
+        return await this.answerAsk(conversation.id, body);
       case "todo": {
         // piano.todo 不是挂载视图文档（ConversationView.docs 只有 durable 五个内建），
         // 宿主读清单走这里；清单为空（从未写过/分叉空白）返回空数组
@@ -299,22 +311,39 @@ export class ChannelLayer {
     // 子会话标记同取自此（owner 不可变，频道期缓存一次）
     const summary = await this.summaryOf(conversation.id);
     channel.child = summary.child === true;
-    // 之后每次提交 → view 事件（根替换发整值，其余发 ops；契约 §6）
-    watch.start(async (call) => {
-      if (call.kind !== "value") {
-        this.deps.log(`频道 ${channel.address} watch 失败：${errorMessage(call.error)}`);
-        return;
-      }
-      if (isRootReplacement(call.ops)) {
-        this.emit(channel, { event: "view", value: call.value });
-      } else {
-        this.emit(channel, { event: "view", ops: call.ops });
-      }
-    });
+    // piano.ask 文档（老会话可能还没有：先物化初值再挂 watch）
+    const askWatch = await this.ensureAskWatch(conversation.id);
+    channel.askWatch = askWatch;
+    // watch 延后到 attach 应答发出之后启动（dispatchOne 在 replyOk 后调用
+    // afterReply）：否则 start() 的 drain 微任务可能抢在应答前推送新事件，随后
+    // attach 应答里的 acquisition 旧快照又把宿主状态覆盖回去。
+    channel.afterReply = () => {
+      // 之后每次提交 → view 事件（根替换发整值，其余发 ops；契约 §6）
+      watch.start(async (call) => {
+        if (call.kind !== "value") {
+          this.deps.log(`频道 ${channel.address} watch 失败：${errorMessage(call.error)}`);
+          return;
+        }
+        if (isRootReplacement(call.ops)) {
+          this.emit(channel, { event: "view", value: call.value });
+        } else {
+          this.emit(channel, { event: "view", ops: call.ops });
+        }
+      });
+      // 待答提问文档变化 → ask 事件（与 attach 应答里的初始快照同源）
+      askWatch.start(async (call) => {
+        if (call.kind !== "value") {
+          this.deps.log(`频道 ${channel.address} ask watch 失败：${errorMessage(call.error)}`);
+          return;
+        }
+        this.emit(channel, { event: "ask", pending: pendingAskOf(call.value) });
+      });
+    };
     return {
       conversation: { ...first.conversation, ...(summary.key !== undefined ? { key: summary.key } : {}) },
       summary,
       view: first,
+      ask: { pending: pendingAskOf(askWatch.value) },
     };
   }
 
@@ -386,10 +415,81 @@ export class ChannelLayer {
 
   private async detach(channel: ChannelSession): Promise<Record<string, unknown>> {
     const watch = channel.watch;
+    const askWatch = channel.askWatch;
     channel.conversation = undefined;
     channel.watch = undefined;
+    channel.askWatch = undefined;
+    channel.afterReply = undefined;
     if (watch !== undefined) await watch.stop();
+    if (askWatch !== undefined) await askWatch.stop();
     return {};
+  }
+
+  /** 取 piano.ask 文档 watch；老会话（本特性前创建）没有文档时先物化初值。 */
+  private async ensureAskWatch(conversationId: ConversationId): Promise<DocumentWatch<PianoAskState>> {
+    let watch = await this.deps.harness.watchDoc(PianoAskDoc, conversationId, CONTEXT);
+    if (watch !== undefined) return watch;
+    await this.deps.harness.commit(async (tx) => {
+      await tx.doc(PianoAskDoc, conversationId);
+    }, CONTEXT);
+    watch = await this.deps.harness.watchDoc(PianoAskDoc, conversationId, CONTEXT);
+    if (watch === undefined) throw new Error(`piano.ask 文档无法 watch：${conversationId}`);
+    return watch;
+  }
+
+  /** 待答提问快照（给 ask.answer / submit supersede 用）。 */
+  private async pendingAsk(conversationId: ConversationId): Promise<ReturnType<typeof pendingAskOf>> {
+    const snap = await this.deps.harness.snapshot(PianoAskDoc, conversationId, CONTEXT);
+    return pendingAskOf(snap);
+  }
+
+  /**
+   * 一个 commit 内：投答案信号 + 清 pending（原子）。pending 已不匹配返回 false。
+   * 信号先于文档写（tx.signal 的 ReadAfterWrite 语义）；文档读不影响。
+   */
+  private async deliverAskAnswer(
+    conversationId: ConversationId,
+    callId: string,
+    response: AskResponse,
+  ): Promise<boolean> {
+    return await this.deps.harness.commit(async (tx) => {
+      const doc = await tx.doc(PianoAskDoc, conversationId);
+      const pending = pendingAskOf({ pending: doc.pending });
+      if (pending === null || pending.callId !== callId) return false;
+      const result = await tx.signal(
+        pending.taskId as unknown as TaskId,
+        AskAnswerSignal,
+        askSignalKey(callId),
+        response,
+      );
+      if (result === "invalid") return false;
+      if (doc.pending?.callId === callId) doc.pending = null;
+      return result === "delivered" || result === "duplicate";
+    }, CONTEXT);
+  }
+
+  /** ask.answer：页面/宿主投递用户应答。幂等：没有匹配的待答项返回 delivered:false。 */
+  private async answerAsk(conversationId: ConversationId, body: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const callId = typeof body.callId === "string" ? body.callId : "";
+    if (callId === "") throw namedError("Error", "ask.answer 需要非空 callId");
+    const response = parseAskResponse(body.response);
+    if (response === null) throw namedError("Error", "response 不是合法的 AskResponse");
+    const pending = await this.pendingAsk(conversationId);
+    if (pending === null || pending.callId !== callId) return { delivered: false };
+    if (response.action === "accept" && response.answers.length !== pending.questions.length) {
+      throw namedError(
+        "Error",
+        `accept answers 长度（${response.answers.length}）与待答题数（${pending.questions.length}）不一致`,
+      );
+    }
+    return { delivered: await this.deliverAskAnswer(conversationId, callId, response) };
+  }
+
+  /** 用户直接输入新消息：先把待答提问以 supersede 结算（工具回 ack+terminate，新输入接管）。 */
+  private async supersedePendingAsk(conversationId: ConversationId): Promise<void> {
+    const pending = await this.pendingAsk(conversationId);
+    if (pending === null) return;
+    await this.deliverAskAnswer(conversationId, pending.callId, { action: "supersede" });
   }
 
   // ── submit / fork / inbox ────────────────────────────────────────────────
@@ -424,6 +524,8 @@ export class ChannelLayer {
       ...(content !== undefined ? { content } : {}),
       ...(requestId !== undefined ? { requestId } : {}),
     } as SubmissionDraft;
+    // 用户发新消息 = 让待答提问让位（工具回 ack+terminate，这条输入接管下一轮）
+    if (wireDraft.type === "input") await this.supersedePendingAsk(conversation.id);
     const admitted = await conversation.submit(wireDraft, CONTEXT);
     // 落定推送（契约 §6 settled）：宿主据此做未读与提示
     void admitted

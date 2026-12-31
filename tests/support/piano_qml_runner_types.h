@@ -3,6 +3,8 @@
 #include <QtQml/qqml.h>
 
 #include "boundary/qt_ownership.h"
+#include "piano/PianoAskController.h"
+#include "piano/PianoAskResult.h"
 #include "piano/PianoConversation.h"
 #include "piano/PianoEntryModel.h"
 #include "piano/PianoInboxModel.h"
@@ -23,6 +25,9 @@ inline void registerPianoConversationQmlTypes() {
     qmlRegisterUncreatableType<steer::piano::PianoConversation>(
         "Steer", 1, 0, "PianoConversation",
         "PianoConversation 只能经 PianoLink.attach / PianoReplay.load 获取");
+    qmlRegisterUncreatableType<steer::piano::PianoAskController>(
+        "Steer", 1, 0, "PianoAskController", "PianoAskController 由 PianoConversation 持有");
+    qmlRegisterType<steer::piano::PianoAskResult>("Steer", 1, 0, "PianoAskResult");
     // 模型与引用类型：与生产模块同语义（模型不可创建，随控制器持有；引用可创建）
     qmlRegisterUncreatableType<steer::piano::PianoTimeline>(
         "Steer", 1, 0, "PianoTimeline", "PianoTimeline 由 PianoConversation 持有");

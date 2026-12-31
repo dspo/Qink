@@ -17,6 +17,8 @@ PianoEntryModel        视图窗口 + earlier 页 → 条目行（typed roles）
 PianoToolCallModel     转录 + pi.live.tools + 流式半成品的 toolCall 块 → 工具调用行
 PianoToolCallRef       按 callId 指进工具调用行的类型化引用（随模型变化重读）
 PianoInboxModel        pi.inbox.items → 排队提交行
+PianoAskController     待答提问卡状态机（分页/草稿/键盘/预览/提交 payload）
+PianoAskResult         已落定提问结果解析（回执卡数据面）
 PianoWire / PianoDiff  Chord op 应用器（纯函数）/ id 身份差分
 ```
 
@@ -64,6 +66,7 @@ attach 的 ok 应答以 `view` 初始化整棵视图树，`conversation` 的 `ke
 | `setTitle(title)` | `setTitle` | |
 | `queueRemove / queueSetMode / queueMove` | `inbox` | 一次提交一编辑（数值 id） |
 | `loadEarlier()` | `entries` | 见 §5 |
+| `ask.answer`（内部） | `ask.answer` | `PianoAskController::submitRequested/cancelRequested` 自动发出；`{callId, response}`，`delivered:false` 复位 submitting，失败走 `commandFailed` |
 
 `submit` 的 `requestId` 每次调用新铸 UUID（帧级 + draft 内各带一份）。`images`
 是 `QVariantList`（`{path, mimeType?}` 或 `{dataBase64, mimeType}`），原样透传给
@@ -101,6 +104,13 @@ callId: block.id }` 把一个 toolCall 块绑到调用行的类型化属性
   （`reasoning` 为可选计数，缺省 0）/ `costUsd`（`cost.total` 求和）。
 - `contextTokens`：契约现未携带该键（pi.live 无此字段），属性读
   `pi.live.contextTokens` 缺省 0，协议带上即生效。
+- 待答提问：`attach` 应答的 `ask.pending` 与 `{event:"ask"}` 事件经
+  `PianoAskController::setPending()` 投影；控制器持当前题、逐题草稿与预览态
+  （`pending / callId / total / page / previewMode / canPrev / lastQuestion /
+  answeredCount / previewItems / submitting` 与 `pickOption / moveActive /
+  focusOther / setOtherText / next / prev / back / ignore / submit / editQuestion /
+  handleKey`）。`latestEntryId` 为转录最后一行（跳过不自成行的 `pi.tool-result`），
+  供回执卡判断「最后一行默认展开」。
 - `title` 视图不携带（`ConversationRecord` 无 title；`piano.meta` 不在视图挂载面），
   来源是会话摘要（契约 §5 `ConversationSummary`）：attach / setTitle 应答各带一份，
   `PianoLink` 每次 `conversations.list` 刷新后把同键行的标题推给活会话——三处同走
@@ -115,6 +125,21 @@ callId: block.id }` 把一个 toolCall 块绑到调用行的类型化属性
 前置。`canLoadEarlier`：视图带 `before` 即 true；页无 `next` 即到底置 false。
 **根替换**（attach、整值 `view` 事件）时丢弃已取前置页并按新视图 `before` 重置
 ——reset/fork 可能改写历史，前置页不可跨根替换保留。
+
+### 5.1 待答提问卡与回执卡
+
+- `AskCard.qml`：挂在 `PianoSheet` 的 `QueuePanel` / `Composer` 上方（不是对话框），
+  左缘 3px `Theme.warn` 色条。头部 `<` / `>` 线性翻题（首题禁用，末题 `>` 主色
+  高亮 = 预览入口），题页与预览页共用同一张卡；单选点选自动进下一题（末题进预览），
+  多选切换不推进；Other 单选互斥 / 多选叠加；键盘 `↑↓/Tab/Space/Enter/←→/Esc`
+  经 `PianoAskController::handleKey` 处理（IME 组合期不抢键）；只读子会话隐藏（组件实例仍在、`visible` 关，无作答面）。
+- `AskResultCard.qml`：工具结果落定后替换 `ToolCard` 的通用摘要行；折叠态标题 +
+  状态 + 首题摘要，展开态逐题答案 chip / 补充文字 / 自由文本 / 未回答；非答案终态
+  （跳过 / 让位 / 未完成）走安静一行式。最后一行回执默认展开（`PianoMessageBlocks`
+  依 `conversation.latestEntryId` 与 block 位置注入，沿用 pi-app 规则），用户手点后
+  由 timeline 的展开记忆接管。
+- `PianoAskResult` 防御性解析 `arguments.questions` + `details`，畸形数据落回
+  「未完成」态，不把裸 JSON / 英文 envelope 画进转录。
 
 ## 6. 录制回放
 

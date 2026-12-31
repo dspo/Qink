@@ -18,6 +18,7 @@ import {
   type ToolRegistration,
 } from "@earendil-works/pi-durable";
 import type { Context } from "@earendil-works/chord/context";
+import { ASK_USER_QUESTION_TOOL_NAME } from "../ask/types";
 import { truncateTitle, writeTitle } from "../server/meta";
 import { readChildAnswer, readChildUsage } from "./read";
 import {
@@ -31,6 +32,11 @@ import {
 } from "./types";
 
 export const SUBAGENT_TOOL_NAME = "subagent";
+
+/** durable 的 AgentChange.tools.remove 运行时只读 `.name`；类型收口在这一个 helper。 */
+function removeToolByName(name: string): ToolRegistration {
+  return { name } as unknown as ToolRegistration;
+}
 
 /** pi-schema 未直依（不在 piano-harness 声明里），parameters 用普通 JSON Schema；durable 校验后 execute 里断言 SubagentParams。 */
 const SUBAGENT_PARAMETERS = {
@@ -136,7 +142,10 @@ export function createSubagentTool(): ToolRegistration {
           const record = await tx.createConversation({ ownership: { kind: "task", taskId: api.taskId } });
           await configure(tx, record.id, {
             ...(params.model !== undefined ? { model: { ...params.model } } : {}),
-            tools: { remove: [tool] },
+            // 一层隔离 + 交互隔离：子会话不可再派生子代理，也不能向用户提问
+            tools: {
+              remove: [tool, removeToolByName(ASK_USER_QUESTION_TOOL_NAME)],
+            },
           });
           await writeTitle(tx, record.id, title);
           return record.id;

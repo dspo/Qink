@@ -31,6 +31,7 @@ public:
     Q_INVOKABLE void reveal(int row);
     Q_INVOKABLE void toggle(int row);
     Q_INVOKABLE bool isOpen(const QString &key) const;
+    Q_INVOKABLE bool hasOpen(const QString &key) const;
     Q_INVOKABLE void remember(const QString &key, const QString &turn, bool open);
     void sync(const PianoEntryModel &entries, const QVariantMap &live);
     void clearMemory();
@@ -88,6 +89,7 @@ private:
     QVariantList m_navigation;
     QHash<QString, bool> m_folds;
     QHash<QString, QString> m_open;
+    QSet<QString> m_touched;
     bool m_reading = false;
     bool m_foldWork = true;
     QString m_anchor;

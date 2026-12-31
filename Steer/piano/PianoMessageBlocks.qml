@@ -6,6 +6,7 @@ Column {
     id: root
     required property list<var> blocks
     required property string messageKey
+    required property string entryId
     required property string turn
     required property bool live
     required property int foldMode
@@ -39,6 +40,14 @@ Column {
             readonly property string value: String(root.blocks[slot]?.text ?? "")
             readonly property string thought: String(root.blocks[slot]?.thinking ?? "")
             readonly property string call: String(root.blocks[slot]?.id ?? "")
+            // 回执卡默认开合（pi-app 规则）：ask_user_question 且是转录最后一行时
+            // 默认展开；之后有新行时由 tool 组件的 Connections 自动折回（手点过由
+            // timeline 的展开记忆接管）。
+            readonly property bool askLast: kind === "toolCall"
+                && slot === root.blocks.length - 1
+                && String(root.blocks[slot]?.name ?? "") === "ask_user_question"
+                && root.conversation !== null
+                && root.conversation.latestEntryId === root.entryId
             readonly property string key: root.messageKey + ":c" + slot
             readonly property PianoTimeline timeline: root.conversation ? root.conversation.timeline : null
             property bool restoring: false
@@ -59,7 +68,8 @@ Column {
             }
             function restore(item: QtObject, propertyName: string, fallback: bool) {
                 restoring = true
-                item[propertyName] = timeline?.isOpen(key) ?? fallback
+                item[propertyName] = timeline !== null && timeline.hasOpen(key)
+                    ? timeline.isOpen(key) : fallback
                 restoring = false
             }
             Component {
@@ -113,11 +123,19 @@ Column {
             Component {
                 id: tool
                 ToolCard {
+                    id: toolCard
                     width: part.width
                     callId: part.call
                     toolModel: root.conversation ? root.conversation.toolCalls : null
                     compact: root.presentation.compactTools
-                    Component.onCompleted: part.restore(this, "expanded", false)
+                    Component.onCompleted: part.restore(this, "expanded", part.askLast)
+                    Connections {
+                        target: part
+                        function onAskLastChanged() {
+                            if (!part.askLast && toolCard.expanded)
+                                toolCard.expanded = false
+                        }
+                    }
                     onExpandedChanged: part.remember(expanded)
                     onSubagentOpenRequested: cid => root.openAgent(cid)
                 }

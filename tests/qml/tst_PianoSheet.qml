@@ -436,4 +436,46 @@ Item {
                 "有凭据的 provider（zhipu）在目录里没有模型")
         }
     }
+    TestCase {
+        name: "PianoSheetAskCard"
+        when: windowShown
+
+        function pendingAsk() {
+            return {
+                callId: "a1",
+                taskId: 7,
+                questions: [{
+                    question: "数据库选哪一个？",
+                    header: "存储",
+                    multiSelect: false,
+                    options: [
+                        { label: "PostgreSQL", description: "事务成熟" },
+                        { label: "SQLite", description: "零运维" }
+                    ]
+                }],
+                createdAt: 1
+            }
+        }
+
+        function test_ask_card_visibility_and_readonly_guard() {
+            verify(sheet.conversation !== null, "演示会话已装配")
+            const host = findChild(sheet, "askCardHost")
+            verify(host !== null, "AskCard 宿主在场")
+            verify(!host.visible, "无待答提问时不显示")
+            sheet.conversation.handleFrame({ event: "ask", pending: pendingAsk() })
+            tryVerify(function() { return host.visible }, 1000, "pending 到达即显示")
+            verify(host.height > 0, "卡片有高度")
+            verify(host.y + host.height <= sheet.composerItem.y + 1, "卡片排在 Composer 之上")
+            // 只读子会话不挂载作答面
+            const roHost = findChild(roSheet, "askCardHost")
+            verify(roHost !== null)
+            roSheet.conversation.handleFrame({ event: "ask", pending: pendingAsk() })
+            wait(20)
+            verify(!roHost.visible, "只读子会话不显示提问卡")
+            // 清理，避免影响同会话其它用例
+            sheet.conversation.handleFrame({ event: "ask", pending: null })
+            roSheet.conversation.handleFrame({ event: "ask", pending: null })
+        }
+    }
+
 }

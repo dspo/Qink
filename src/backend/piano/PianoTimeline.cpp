@@ -115,6 +115,7 @@ QVariantList PianoTimeline::search(const QString &needle) const {
 void PianoTimeline::clearMemory() {
     m_folds.clear();
     m_open.clear();
+    m_touched.clear();
     m_reading = false;
     m_anchor.clear();
     m_revision = 0;
@@ -141,8 +142,10 @@ void PianoTimeline::setFoldWork(bool enabled) {
 }
 
 bool PianoTimeline::isOpen(const QString &key) const { return m_open.contains(key); }
+bool PianoTimeline::hasOpen(const QString &key) const { return m_touched.contains(key); }
 
 void PianoTimeline::remember(const QString &key, const QString &turn, bool open) {
+    m_touched.insert(key);
     if (open)
         m_open.insert(key, turn);
     else
