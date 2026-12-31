@@ -31,7 +31,8 @@ class MacroExpander {
 public:
     // 上游 constructor(input, settings, mode)：feed(input) 并建全局宏名字
     // 空间（builtins = builtinMacros()；上游另有 settings.macros，不移植）。
-    MacroExpander(Text input, Settings settings, Mode mode);
+    // 参数名避开同名公开字段（gcc -Wshadow 对构造参数遮蔽成员告警）。
+    MacroExpander(Text input, Settings initialSettings, Mode initialMode);
 
     // 公开状态（上游 public 字段；命名随上游）。
     Settings settings;

@@ -106,7 +106,7 @@ MacroOutcome ifnextcharMacro(MacroExpander &context) {
 MacroOutcome textOrMathMacro(MacroExpander &context) {
     auto args = context.consumeArgs(2);
     if (!args) return std::unexpected(args.error());
-    const std::size_t chosen = context.mode == Mode::Text ? 0 : 1;
+    const std::size_t chosen = context.mode == Mode::Textual ? 0 : 1;
     return MacroFunctionResult{MacroExpansion{.tokens = std::move((*args)[chosen]), .numArgs = 0}};
 }
 

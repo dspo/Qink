@@ -47,7 +47,7 @@ void registerHbox(Registry &registry) {
     FunctionSpec spec;
     spec.type = NodeKind::Hbox;
     spec.numArgs = 1;
-    spec.argTypes = std::vector<ArgType>{ArgType::Text};
+    spec.argTypes = std::vector<ArgType>{ArgType::Textual};
     spec.allowedInText = true;
     spec.primitive = true;
     spec.handler = hboxHandler;

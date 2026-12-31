@@ -81,7 +81,7 @@ std::expected<NodePtr, ParseError> textAccentHandler(FunctionContext &context, N
     Mode mode = context.parser->mode;
 
     if (mode == Mode::Math) {
-        mode = Mode::Text;
+        mode = Mode::Textual;
     }
 
     auto node = std::make_unique<AccentNode>();

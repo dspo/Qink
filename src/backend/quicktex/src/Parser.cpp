@@ -437,7 +437,7 @@ std::expected<NodeList, ParseError> Parser::parseExpression(
         }
         body.push_back(std::move(*atom));
     }
-    if (mode == Mode::Text) {
+    if (mode == Mode::Textual) {
         formLigatures(&body);
     }
     return handleInfixNodes(std::move(body));
@@ -461,7 +461,7 @@ std::expected<NodeList, ParseError> Parser::handleInfixNodes(NodeList body) {
     }
 
     if (overIndex == -1 || funcName.empty()) {
-        return std::move(body);
+        return body;
     }
 
     const std::size_t index = static_cast<std::size_t>(overIndex);
@@ -541,7 +541,7 @@ NodePtr Parser::formatUnsupportedCmd(const TextView text) const {
     NodeList textordArray;
     textordArray.reserve(text.size());
     for (const char16_t unit : text) {
-        textordArray.push_back(makeTextOrd(Mode::Text, Text(1, unit)));
+        textordArray.push_back(makeTextOrd(Mode::Textual, Text(1, unit)));
     }
 
     auto textNode = std::make_unique<TextNode>();
@@ -570,7 +570,7 @@ std::expected<NodePtr, ParseError> Parser::parseAtom(
     }
 
     // text 模式没有上下标。
-    if (mode == Mode::Text) {
+    if (mode == Mode::Textual) {
         return base;
     }
 
@@ -752,7 +752,7 @@ std::expected<NodePtr, ParseError> Parser::parseFunction(
         message += *name;
         return std::unexpected(makeError(message, token));
     }
-    if (mode == Mode::Text && !funcData->allowedInText) {
+    if (mode == Mode::Textual && !funcData->allowedInText) {
         Text message = u"Can't use function '";
         message += func;
         message += u"' in text mode";
@@ -881,8 +881,8 @@ std::expected<NodePtr, ParseError> Parser::parseGroupOfType(const TextView name,
             return parseUrlGroup(optional);
         case ArgType::Math:
             return parseArgumentGroup(optional, Mode::Math);
-        case ArgType::Text:
-            return parseArgumentGroup(optional, Mode::Text);
+        case ArgType::Textual:
+            return parseArgumentGroup(optional, Mode::Textual);
         case ArgType::Hbox:
             return parseHboxArg(optional);
         case ArgType::Raw:
@@ -897,14 +897,14 @@ std::expected<NodePtr, ParseError> Parser::parseGroupOfType(const TextView name,
 
 std::expected<NodePtr, ParseError> Parser::parseHboxArg(const bool optional) {
     // hbox 参数按 \hbox（等价 \text 但 \textstyle 字号、重置数学字体）。
-    auto group = parseArgumentGroup(optional, Mode::Text);
+    auto group = parseArgumentGroup(optional, Mode::Textual);
     if (!group.has_value()) return group;
     if (*group == nullptr) return nullptr;
     auto styling = std::make_unique<StylingNode>();
     styling->kind = StylingNode::kKind;
     styling->mode = (*group)->mode;
     styling->body.push_back(std::move(*group));
-    styling->style = StyleStr::Text;  // 模拟 \textstyle
+    styling->style = StyleStr::Textual;  // 模拟 \textstyle
     styling->resetFont = true;
     return styling;
 }
@@ -925,7 +925,7 @@ std::expected<NodePtr, ParseError> Parser::parseRawArg(const bool optional) {
     if (!token->has_value()) return nullptr;
     auto raw = std::make_unique<RawNode>();
     raw->kind = RawNode::kKind;
-    raw->mode = Mode::Text;
+    raw->mode = Mode::Textual;
     raw->string = (**token).text;
     return raw;
 }
@@ -1242,15 +1242,15 @@ void Parser::formLigatures(NodeList *group) {
             const Node *afterNext = i + 1 < n ? (*group)[index + 2].get() : nullptr;
             if (i + 1 < n && afterNext != nullptr && isNode<TextOrdNode>(afterNext) &&
                 nodeAs<TextOrdNode>(afterNext)->text == u"-") {
-                auto merged = makeTextOrd(Mode::Text, Text(u"---"),
+                auto merged = makeTextOrd(Mode::Textual, Text(u"---"),
                                           SourceLocation::range(a.loc, afterNext->loc));
                 auto first = group->begin() + i;
                 auto at = group->erase(first, first + 3);
                 group->insert(at, std::move(merged));
                 n -= 2;
             } else {
-                auto merged =
-                    makeTextOrd(Mode::Text, Text(u"--"), SourceLocation::range(a.loc, next->loc));
+                auto merged = makeTextOrd(Mode::Textual, Text(u"--"),
+                                          SourceLocation::range(a.loc, next->loc));
                 auto first = group->begin() + i;
                 auto at = group->erase(first, first + 2);
                 group->insert(at, std::move(merged));
@@ -1260,7 +1260,7 @@ void Parser::formLigatures(NodeList *group) {
         if ((v == u"'" || v == u"`") && nextText == v) {
             Text mergedText = v;
             mergedText += v;
-            auto merged = makeTextOrd(Mode::Text, std::move(mergedText),
+            auto merged = makeTextOrd(Mode::Textual, std::move(mergedText),
                                       SourceLocation::range(a.loc, next->loc));
             auto first = group->begin() + i;
             auto at = group->erase(first, first + 2);
@@ -1296,7 +1296,7 @@ std::expected<NodePtr, ParseError> Parser::parseSymbol() {
 
         auto node = std::make_unique<VerbNode>();
         node->kind = VerbNode::kKind;
-        node->mode = Mode::Text;
+        node->mode = Mode::Textual;
         node->body = std::move(arg);
         node->star = star;
         return node;
@@ -1346,7 +1346,7 @@ std::expected<NodePtr, ParseError> Parser::parseSymbol() {
     } else if (!text.empty() && static_cast<std::uint32_t>(text[0]) >= 0x80) {
         // ^ 之类没有符号；≥0x80 的字符上游按 text 模式 textord 渲染
         //（strict 的 unknownSymbol / unicodeTextInMathMode 告警不移植）。
-        symbol = makeTextOrd(Mode::Text, text, SourceLocation::range(nucleus.loc, std::nullopt));
+        symbol = makeTextOrd(Mode::Textual, text, SourceLocation::range(nucleus.loc, std::nullopt));
     } else {
         return nullptr;  // EOF、^、_、{、} 等
     }
@@ -1408,7 +1408,7 @@ std::expected<NodeList, ParseError> parseTree(const Text &expression, const Sett
         if (!tag.has_value()) return propagate(tag);
         auto tagNode = std::make_unique<TagNode>();
         tagNode->kind = TagNode::kKind;
-        tagNode->mode = Mode::Text;
+        tagNode->mode = Mode::Textual;
         tagNode->body = std::move(*tree);
         tagNode->tag = std::move(*tag);
         NodeList result;
