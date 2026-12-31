@@ -111,6 +111,9 @@ struct PaneSizing {
     std::optional<Size> sampled(Size proposed, int64_t nowMs);
     std::optional<int64_t> deadlineMs() const;
     std::optional<Size> due(int64_t nowMs);
+    // 权威 canonical size 变化（Resized 回包）后同步基线；不得丢掉已经
+    // sampled 但尚未到防抖期限的更新本地尺寸（只有与之相同的 pending 才清）。
+    void onAuthorityResized(Size size);
 };
 
 }  // namespace session

@@ -138,7 +138,7 @@ subapps/terminal.ts              manifest 保持 terminal surface / runtime nati
 7. **常量**：`DEFAULT_SCROLLBACK_LINES=10000`（native；wasm 不适用）、`MAX_PERSIST_SCROLLBACK=2000` 不用于持久化（D4）、`GHOSTTY_STD_PAGE_BYTES=392KiB`、scrollback max bytes 公式 `8+8*cols`（cols clamp 80..240，+2 pages slack）。
 8. **输入编码**：Ghostty key/mouse encoder（kitty keyboard flags 从终端同步）、`KeyInput/MouseInput` 类型、mods 掩码 `effective=mods & ~consumedMods`（Steer 既有）+ opencode `map_key_event` 语义（见 `terminal-ref-input-ui.md`）。
 9. **find / selection / marks**：ghostty search（`find/find_step`、`snapshot.find`）；`SelectionOp{Word,Line,All,Range,Extend,Nudge,Clear}` + `selected_text/html`；OSC 133 `marks.rs` 扫描 + `ScrollOp::Prompt`。
-10. **Shell integration**：5 壳 + Nushell；脚本 `bash.sh`/`pwsh.ps1` 直接采用（MIT，注明出处）；`terminal.marks` 设置。
+10. **Shell integration**：Windows 5 壳 + Nushell（按 `terminal.marks`）+ zsh（macOS/Linux 始终注入 prompt-redraw，marks 勾选附加 D）；脚本 `bash.sh`/`pwsh.ps1` 直接采用（MIT，注明出处）。
 11. **UI 行为**：链接 hover/点击/OSC8 确认/文件引用、右键菜单、粘贴保护、富文本复制、键盘滚动、Shift+滚轮旁路、alt-screen 滚轮箭头、滚动条、键入回底、preedit caret、主题跟随、a11y（见 `terminal-ui-parity-gaps.md`）。
 12. **steer 超集**：见 §6。
 

@@ -137,6 +137,7 @@ std::vector<ConnectionEffect> Connection::step(const ConnectionEvent &event) {
                 if (event.protocol != kProtocolVersion) return fail(this, Failure::Outdated);
                 std::vector<ConnectionEffect> effects;
                 if (event.size) {
+                    desired = *event.size;
                     ConnectionEffect e;
                     e.kind = ConnectionEffect::Kind::Resize;
                     e.size = *event.size;
@@ -146,7 +147,7 @@ std::vector<ConnectionEffect> Connection::step(const ConnectionEvent &event) {
                 }
                 kind = K::Replaying;
                 controller = event.controller;
-                // desired / held 保留
+                // held 保留；desired 同步权威快照尺寸，ReplayComplete 不再回拉旧尺寸
                 return effects;
             }
             if (event.kind == EK::Exited) {
@@ -175,6 +176,9 @@ std::vector<ConnectionEffect> Connection::step(const ConnectionEvent &event) {
 
         case K::Replaying:
             if (event.kind == EK::Resized && event.size) {
+                // 权威 canonical size 同步到 ReplayComplete 后的初始 pane 尺寸，
+                // 避免用旧 desired 回包把 PTY 再拉回旧尺寸。
+                desired = *event.size;
                 ConnectionEffect e;
                 e.kind = ConnectionEffect::Kind::Resize;
                 e.size = *event.size;
@@ -227,6 +231,13 @@ std::vector<ConnectionEffect> Connection::step(const ConnectionEvent &event) {
 
         case K::Live: {
             if (event.kind == EK::Resized && event.size) {
+                // 权威 canonical size 才是实际 PTY 尺寸：同步 pane，否则后续
+                // Input/Interacted/ControllerChanged 的 Send 帧仍携带旧尺寸，
+                // authority 会按帧内尺寸把 PTY 改回去。
+                const bool wasSized = pane.sized;
+                pane.sized = true;
+                pane.size = *event.size;
+                std::vector<ConnectionEffect> effects;
                 ConnectionEffect e;
                 e.kind = ConnectionEffect::Kind::Resize;
                 e.size = *event.size;
@@ -234,7 +245,13 @@ std::vector<ConnectionEffect> Connection::step(const ConnectionEvent &event) {
                                    ? std::optional<std::vector<uint8_t>>(event.checkpoint)
                                    : std::nullopt;
                 e.reset = true;
-                return {std::move(e)};
+                effects.push_back(std::move(e));
+                if (!wasSized) {
+                    auto flushed = flush(pane.size, controller, pane.held);
+                    pane.held = {};
+                    effects.insert(effects.end(), flushed.begin(), flushed.end());
+                }
+                return effects;
             }
             if (event.kind == EK::Exited) {
                 kind = K::Exited;
@@ -338,6 +355,17 @@ std::optional<Size> PaneSizing::due(int64_t nowMs) {
         return size;
     }
     return std::nullopt;
+}
+
+void PaneSizing::onAuthorityResized(Size authoritySize) {
+    kind = SizingKind::Sized;
+    size = authoritySize;
+    if (pendingSize && *pendingSize == authoritySize) {
+        pendingSize.reset();
+        pendingSinceMs.reset();
+    } else if (!pendingSize) {
+        pendingSinceMs.reset();
+    }
 }
 
 }  // namespace session

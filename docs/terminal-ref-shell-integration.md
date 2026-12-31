@@ -5,15 +5,15 @@
 
 ## 1. 范围
 
-- **做**：给 5 种 shell（PowerShell 7、Windows PowerShell、cmd、Git Bash、WSL）注入 OSC 133 标记启动脚本；Nushell 自带标记不处理；按 shell 的开关设置；视图侧解析 OSC 133 → `CommandMark{exit, ms}`；snapshot.marks；边距圆点渲染 + tooltip/a11y 文案；`Ctrl/⌘+Up/Down` 提示符跳转（`ScrollOp::Prompt`）。
-- **不做**：`terminal.marks` 之外的外观设置；opencode 的 bash 脚本"仅本机 server 可读文件"限制在 Steer 单进程下自然无（脚本路径 = 我们自己的数据目录）；不写用户 profile 文件（脚本只经 argv/init-file/EncodedCommand 注入）。
+- **做**：给 5 种 Windows shell（PowerShell 7、Windows PowerShell、cmd、Git Bash、WSL）按 `terminal.marks` 注入 OSC 133 标记启动脚本；Nushell 自带标记不处理；**zsh（macOS/Linux）始终注入**（`ZDOTDIR` 链式 `.zshenv`/`.zprofile`/`.zshrc`/`.zlogin`，用户配置完成后装 hook）：主 prompt 恒带 `OSC 133;A;redraw=1` / `133;B`，PS2 续行带 `A;redraw=0;k=c` / `B`，`C` 恒发，勾选 `zsh` 后再发 `D` 命令标记；视图侧解析 OSC 133 → `CommandMark{exit, ms}`；snapshot.marks；边距圆点渲染 + tooltip/a11y 文案；`Ctrl/⌘+Up/Down` 提示符跳转（`ScrollOp::Prompt`）。
+- **不做**：`terminal.marks` 之外的外观设置；opencode 的 bash 脚本"仅本机 server 可读文件"限制在 Steer 单进程下自然无（脚本路径 = 我们自己的数据目录）；不写用户 profile 文件（脚本只经 argv/init-file/EncodedCommand/ZDOTDIR 注入）。
 
 ## 2. 脚本与注入（对齐 `integration.rs`）
 
 脚本资产：`src/backend/terminal/integration/bash.sh`、`pwsh.ps1`（内容逐字取自 OpenCode，改 CRLF→LF 后落盘；`bash.sh` 内容：bash 的 `--init-file`，先执行用户 `~/.bashrc`（`OC_LOGIN` 时走 `/etc/profile` + `~/.bash_profile`/`~/.bash_login`/`~/.profile`），再安装 `PROMPT_COMMAND`（`D;<exit>` + OSC 7 cwd + `A`）、`PS1` 后缀 `133;B`、`PS0` 前缀 `133;C`；`pwsh.ps1`：包装 `prompt` 发 `D;exit`/`9;9;cwd`/`A`，包装 `PSConsoleHostReadLine` 发 `C`，不碰用户 profile）。
 
 `Shell::of(program)`（按可执行文件名判断）：
-- `pwsh` → Pwsh；`powershell` → PowerShell；`cmd` → Cmd；`wsl` → Wsl；
+- `pwsh` → Pwsh；`powershell` → PowerShell；`cmd` → Cmd；`wsl` → Wsl；`zsh` → Zsh；
 - `bash`：路径含 `\system32\`（Windows 自带 bash）→ WSL，否则 Git Bash；其他 → 不处理（Nushell 由自身发 marks）。
 
 `launch(shell, program, dir) -> {command, args}`：
@@ -23,10 +23,15 @@
 | Pwsh / PowerShell | `-NoExit -EncodedCommand <base64(UTF-16LE(pwsh.ps1))>` |
 | Git Bash | `--init-file <dir>/bash.sh`（路径 `/` 分隔） |
 | WSL | `wsl.exe -e sh -c "s=$(getent passwd \"$(id -un)\" | cut -d: -f7); case \"$s\" in */bash) OC_LOGIN=1 exec bash --init-file \"$(wslpath -u '<dir>/bash.sh')\" ;; *) exec \"${s:-sh}\" -l ;; esac"`（`bash.exe` 换成 `wsl.exe`；单引号转义 `'\''`；路径转 `/`） |
+| Zsh | `zsh -l` + env：`ZDOTDIR=<dir>/zsh`、`STEER_ZSH_ZDOTDIR`（原 ZDOTDIR，缺省=原本 unset）、`STEER_ZSH_MARKS=1`（仅 marks 勾选 zsh）；`<dir>/zsh/{.zshenv,.zprofile,.zshrc,.zlogin}` 链式执行用户同名文件（每段对用户文件给出真实 ZDOTDIR；用户 `.zshenv`/`.zprofile`/`.zshrc` 若修改/取消 ZDOTDIR，包装器把最终值与 export 属性传给后续包装），`.zshrc` 末尾（用户配置之后）安装 hook，登录 shell 再经 `.zlogin` 包装收尾（用户 `.zlogin` 重置 hook 数组后幂等重装）：主 PROMPT 包 `A;redraw=1`/`B`，PROMPT2(PS2) 包 `A;redraw=0;k=c`/`B`，`_steer_preexec_c` 恒发 `C`，`_steer_precmd_d` 仅 marks 开启发 `D;exit`（命令计时不含用户 precmd hook 耗时） |
 
-- `script_file(dir)`：确保 `<data dir>/shell-integration/bash.sh` 存在且内容一致（不一致则重写；`QStandardPaths::AppDataLocation` 风格的 Steer 数据目录，与现有 `shell_integration_dir()` 语义一致；写失败 → 该 shell 不注入 marks）。
+- `script_file(dir)`：确保 `<data dir>/shell-integration/bash.sh` 存在且内容一致（不一致则重写；`QStandardPaths::AppDataLocation` 风格的 Steer 数据目录，与现有 `shell_integration_dir()` 语义一致；写失败 → 该 shell 不注入 marks）；`zshScriptFile(dir)` 写 `<data dir>/shell-integration/zsh/{.zshenv,.zprofile,.zshrc,.zlogin}`（LF、漂移重写）。
+- zsh prompt-redraw：libghostty-vt 1.4.0 的 `clearPromptForRedraw` 在 `PageList.resize`（reflow）之后执行，宽 prompt 的尾部空格已折出额外行；authority 在宽度变更时若 VT 解析器不在 ground（半个转义/UTF-8 序列）先把 resize 延后到下次输出回到 ground 再落（避免视图 reset+checkpoint 丢掉未完成序列解析态）；ground 且 zsh 集成启用、`CURSOR_AT_PROMPT`、非 alt screen、非续行状态时，从光标行向上按屏幕行语义（`GHOSTTY_ROW_DATA_SEMANTIC_PROMPT`，经 grid ref 查询）找到最近的 `PROMPT` 主 prompt 首行，逐行 `CUP`+`EL 2` 清空 startRow..cursorRow（不用 `ED 0` 以免误擦下方既有内容），恢复光标列钳到新宽度 `min(cx, cols-1)`（避免缩窄时 libghostty 把光标折到下一行）后再重绘，避免 zsh 固定行数 `\e[3A` 重绘逐次留白累积。PS2/续行（PROMPT2 带 `redraw=0;k=c`，回调识别 continuation/secondary）跳过 pre-clear 且关闭库内 prompt redraw，避免 resize 抹掉主 prompt 与已输入行。
+- zsh 注入仅在 macOS/Linux 生效：Windows/MSYS/Cygwin zsh 的 ZDOTDIR 路径语义未适配、WSL 默认 shell 为 zsh 的分支未接入，二者保持原启动行为（不注入）。
+- zsh hooks：`_steer_precmd_d` 置于 `precmd_functions` 最前（先捕获 `$?` 发 `D;exit`，不计入用户 precmd hook 耗时），`_steer_preexec_c` 置于 `preexec_functions` 最前（发 `C`），`_steer_precmd_wrap` 置于 `precmd_functions` 最后（包裹最终 PROMPT/PROMPT2）；`_steer_install_hooks` 幂等重排且 KSH_ARRAYS 安全，`.zshrc` 末尾与 `.zlogin` 包装在用户 `.zlogin` 后调用。
+- 集成只覆盖 Steer 顶层启动的 zsh：终端内再启动的嵌套 zsh / tmux pane 沿用用户 ZDOTDIR 与启动文件，不携带 wrapper（原宽 prompt resize 修复不作用于嵌套会话）。
 - Windows 本地 `WSLENV`：追加 `COLORTERM`（`wslenv()`：去重；`WSLENV=COLORTERM` 或 `<existing>:COLORTERM`），让 WSL 内 shell 看到真彩色声明（Windows 只自动传 `TERM`）。
-- 只有当 `terminal.marks`（设置）包含该 shell 的 id **且** 程序名匹配 `Shell::of` 时才改写 command/args；否则原样启动用户 shell/命令。
+- Windows 5 壳：只有 `terminal.marks`（设置）包含该 shell 的 id **且** 程序名匹配 `Shell::of` 时才改写 command/args；zsh 例外：prompt-redraw 集成常开（不依赖 marks），`terminal.marks` 只决定是否加发 `D` 命令标记（`STEER_ZSH_MARKS=1`）。程序名不匹配 `Shell::of` 时原样启动。
 - 创建终端时的顺序（`TerminalService/TerminalLauncher`）：
   1. 确定 `program`：显式 `command`（指定了 command+args 时保留原样，不再注入）；否则 params.shell / `$SHELL` / 平台默认（沿用 Steer 现有 shell 解析）；
   2. 应用现有 `TermProfile`/`LoginShellEnv` env 注入（`TERM=xterm-ghostty`+terminfo、`TERM_PROGRAM=ghostty`、`COLORTERM=truecolor` 等）——保留 Steer 超集；
@@ -37,7 +42,7 @@
 ## 3. OSC 133 解析（视图侧 `Marks`，对齐 `marks.rs`）
 
 - 流式状态机（跨 chunk 边界）：匹配 `ESC ] 133 ; <body> (BEL | ESC \)`；`body`：
-  - `A`（可选参数 `A;...`）→ prompt 开始（`PromptEffect` 记录 prompt 行/时间点）
+  - `A`（可选参数 `A;...`；`k=p` 主 prompt、`k=r` 右 prompt、`k=c` 续行、`k=s` secondary/PS2）→ prompt 开始（`PromptEffect` 记录 prompt 行/时间点）；`k=c`/`k=s` 不覆盖主 prompt 行，`k=r` 仅在无活动主 prompt 时生效
   - `B` → prompt 结束（可选，一般不需处理）
   - `C` → 命令开始（记录时间点 `started`）
   - `D;<exit>`（`exit` 可缺省/非数字 → None）→ 命令结束：`CommandMark{exit: Option<int>, ms: u32}`，绑定到 prompt 行（`RowId`）并记录耗时（`C`→`D` 的毫秒，四舍五入；无 `C` 则 ms=0）；显示在 prompt 行 margin。
@@ -68,7 +73,8 @@ settings: {
       key: "marks",
       type: "string-set",
       label: "标记命令（OSC 133）",
-      description: "为所选 shell 注入提示符标记；Nushell 自带标记。",
+      description:
+        "为所选 shell 注入命令标记；zsh 默认启用提示符重绘，勾选后附加命令退出码/耗时标记；Nushell 自带标记。",
       default: [],
       enumValues: [
         { value: "pwsh", label: "PowerShell 7" },
@@ -76,13 +82,14 @@ settings: {
         { value: "cmd", label: "cmd" },
         { value: "gitbash", label: "Git Bash" },
         { value: "wsl", label: "WSL" },
+        { value: "zsh", label: "zsh" },
       ],
     }],
   }],
 }
 ```
 
-- 写入 `settings.json` 的 terminal 分区（`SettingsStore.set("terminal", …)`，键名与 `integration.rs::Shell::id()` 对齐：`pwsh/powershell/cmd/gitbash/wsl`）；默认 `[]`（不做标记，与 opencode 默认一致——只有用户勾选才注入）。
+- 写入 `settings.json` 的 terminal 分区（`SettingsStore.set("terminal", …)`，键名与 `ShellIntegration::Shell::id()` 对齐：`pwsh/powershell/cmd/gitbash/wsl/zsh`）；默认 `[]`（Windows 5 壳不注入；zsh prompt-redraw 集成常开，只有勾选 zsh 才额外发 `D` 命令标记）。
 - 不新增字体/字号设置（D8 / subapp-framework §10.2 #8）。
 - 注意：`settings` schema 的 key 落在 `settings.json` 的 `<section id>` 下（实现时核对 SettingsStore 的读写姿势，保证与 pi 的 `disabledExtensions` 同款路径）；terminal 启动时读取现值（设置变更只影响之后新建的终端，已有终端不重启注入）。
 

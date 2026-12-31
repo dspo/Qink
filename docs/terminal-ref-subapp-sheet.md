@@ -26,7 +26,7 @@ export default {
   // 可选（若本期落地 shell integration 开关）：settings 分区，见 terminal-ref-shell-integration.md §5
   // settings: { sections: [{ id: "terminal", title: "终端", fields: [
   //   { key: "marks", type: "string-set", label: "在以下 shell 标记命令", default: [],
-  //     enumValues: [pwsh, powershell, cmd, gitbash, wsl].map(...) },
+  //     enumValues: [pwsh, powershell, cmd, gitbash, wsl, zsh].map(...) },
   // ]}]}
 } satisfies SubAppManifest;
 ```

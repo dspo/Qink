@@ -1,7 +1,12 @@
 // terminal_core_test：新终端核心（Types/Marks/Selection/Find/Compress/Replay/
 // ConnectionState/Handoff/Authority/VtCore/Session worker）headless 回归。
 #include <QCoreApplication>
+#include <QDir>
 #include <QElapsedTimer>
+#include <QFile>
+#include <QFileInfo>
+#include <QStandardPaths>
+#include <QTemporaryDir>
 #include <QThread>
 #include <algorithm>
 #include <cstdio>
@@ -141,6 +146,18 @@ void testVtCore() {
     auto mark = marks.onRow(RowId{1, 0}, 42);
     check(mark && mark->exit == 0 && mark->ms == 240, "marks D;0 timing");
 
+    // 续行/secondary/right A 不覆盖当前主 prompt 行
+    Marks ps2Marks;
+    ps2Marks.step("A", RowId{2, 0}, 1000);
+    ps2Marks.step("A;redraw=0;k=c", RowId{9, 0}, 1010);
+    ps2Marks.step("A;redraw=0;k=s", RowId{10, 0}, 1020);
+    ps2Marks.step("A;redraw=1;k=r", RowId{11, 0}, 1030);
+    ps2Marks.step("C", std::nullopt, 1100);
+    ps2Marks.step("D;0", std::nullopt, 1200);
+    check(ps2Marks.onRow(RowId{2, 0}, 7) && !ps2Marks.onRow(RowId{9, 0}, 7) &&
+              !ps2Marks.onRow(RowId{10, 0}, 7) && !ps2Marks.onRow(RowId{11, 0}, 7),
+          "marks continuation/secondary/right A keeps primary prompt row");
+
     // 分块扫描
     Marks scan;
     std::string stream = "xx\x1b]133;D;130\x07yy";
@@ -273,6 +290,28 @@ void testReplayAndState() {
     check(eff.size() == 1 && eff[0].kind == ConnectionEffect::Kind::Resize && eff[0].reset &&
               eff[0].checkpoint && eff[0].checkpoint.value_or(std::vector<uint8_t>{}).size() == 3,
           "Resized -> Resize(reset=true, checkpoint)");
+    check(c.pane.sized && c.pane.size == (Size{90, 20}), "Resized syncs live pane size");
+    eff = c.step(ConnectionEvent::input({'b'}));
+    check(eff.size() == 1 && eff[0].kind == ConnectionEffect::Kind::Send && eff[0].input &&
+              eff[0].size == (Size{90, 20}),
+          "live Input after Resized sends canonical size");
+    Connection cr = Connection::initial();
+    eff = cr.step(ConnectionEvent::attached(true, Size{80, 24}));
+    eff = cr.step(ConnectionEvent::sizeChanged(Size{70, 20}));
+    eff = cr.step(ConnectionEvent::resized(Size{90, 20}, {}, false));
+    check(eff.size() == 1 && eff[0].kind == ConnectionEffect::Kind::Resize && eff[0].reset,
+          "Replaying Resized -> Resize(reset=true)");
+    eff = cr.step(ConnectionEvent::replayComplete());
+    check(cr.pane.sized && cr.pane.size == (Size{90, 20}) && eff.size() == 1 &&
+              eff[0].kind == ConnectionEffect::Kind::Send && eff[0].size == (Size{90, 20}),
+          "Replaying Resized syncs desired for ReplayComplete Send");
+    Connection ca = Connection::initial();
+    eff = ca.step(ConnectionEvent::sizeChanged(Size{80, 24}));
+    eff = ca.step(ConnectionEvent::attached(true, Size{90, 20}));
+    eff = ca.step(ConnectionEvent::replayComplete());
+    check(ca.pane.sized && ca.pane.size == (Size{90, 20}) && eff.size() == 1 &&
+              eff[0].kind == ConnectionEffect::Kind::Send && eff[0].size == (Size{90, 20}),
+          "Restoring Attached syncs desired for ReplayComplete Send");
     eff = c.step(ConnectionEvent::controllerChanged(false));
     check(!c.controller, "ControllerChanged observer");
     eff = c.step(ConnectionEvent::attached(false, Size{80, 24}, 2));
@@ -291,6 +330,17 @@ void testReplayAndState() {
     check(s.deadlineMs() == 1110, "sizing deadline +100ms");
     check(!s.due(1109), "sizing not due yet");
     check(s.due(1110) == Size{90, 24}, "sizing due");
+
+    // 权威 Resized 不得清掉更新的 pending；只有与之相同的 pending 才清
+    PaneSizing sa;
+    check(sa.sampled(Size{80, 24}, 1000) == Size{80, 24}, "sizing authority first immediate");
+    check(!sa.sampled(Size{90, 24}, 1010), "sizing authority later debounced");
+    sa.onAuthorityResized(Size{80, 24});
+    check(sa.deadlineMs() == 1110, "authority resized keeps newer pending");
+    check(sa.due(1110) == Size{90, 24}, "preserved pending still due");
+    check(!sa.sampled(Size{100, 24}, 1200), "sizing authority next debounced");
+    sa.onAuthorityResized(Size{100, 24});
+    check(!sa.deadlineMs() && !sa.due(1300), "authority resized clears matching pending");
 
     Handoff h;
     check(h.claim() == Handoff::Claim::Publish, "handoff first claim publishes");
@@ -742,6 +792,786 @@ void testAuthorityViewSnapshotParity() {
     TerminalService::instance().resetForTests();
 }
 
+void testProgramResizeOrdering() {
+    TerminalService::instance().resetForTests();
+    TerminalCreate create;
+    create.owner = "prog-resize-order";
+    create.command = "/bin/sh";
+    create.args = {"-c", "printf 'uniq-token\\033[8;5;30t'; sleep 0.2"};
+    create.cols = 40;
+    create.rows = 10;
+    auto handle = TerminalService::instance().ensure("prog-resize-order", create);
+    auto auth = handle.authority;
+    check(handle.id != 0 && auth, "prog-resize authority created");
+    if (!auth) return;
+    auto *view = new TerminalSession();
+    view->attachToAuthority(auth, handle.id, {}, true);
+    std::shared_ptr<const TerminalSnapshot> v;
+    const bool saw30 = waitUntil(
+        [&] {
+            v = view->snapshot();
+            return v && v->cols == 30 && v->rows == 5;
+        },
+        3000);
+    check(saw30, "program CSI 8t resize reaches view (30x5)");
+    // 同块尾部文本已含在 Resized checkpoint 中，排在它之前的 Output 不应
+    // 在 checkpoint 之后再被喂一次（否则同屏文本重复）。
+    pump(300);
+    v = view->snapshot();
+    int count = 0;
+    if (v) {
+        std::string text;
+        for (const auto &row : v->screen_rows) {
+            if (!row) continue;
+            text += row->trimmedText();
+            text.push_back('\n');
+        }
+        size_t pos = 0;
+        while ((pos = text.find("uniq-token", pos)) != std::string::npos) {
+            ++count;
+            pos += 10;
+        }
+    }
+    check(count == 1, "program resize output not duplicated across Resized checkpoint");
+    delete view;
+    TerminalService::instance().resetForTests();
+}
+
+void testOsc133PromptRowFreshness() {
+    VtCore core;
+    std::string err;
+    check(core.init(40, 12, 1000, TerminalTheme::opencodeDark(), &err),
+          "OSC133 A row freshness init");
+    core.setCellPixelSize(8, 18);
+    core.resize(40, 12, 8, 18);
+    TerminalSnapshot blank;
+    check(core.buildSnapshot(&blank), "OSC133 A row freshness blank snapshot");
+    const std::string raw = std::string("\x1b]133;A;redraw=1\x07\r\nP>") + std::string(35, ' ') +
+                            "\x1b]133;B\x07\x1b]133;A;redraw=0;k=c\x07"
+                            "dquote> \x1b]133;B\x07";
+    core.feed(reinterpret_cast<const uint8_t *>(raw.data()), raw.size());
+    TerminalSnapshot snap;
+    check(core.buildSnapshot(&snap), "OSC133 A row freshness snapshot");
+    std::string text;
+    for (const auto &row : snap.screen_rows) {
+        if (!row) continue;
+        text += row->trimmedText();
+        text.push_back('\n');
+    }
+    check(text.contains("P>") && text.contains("dquote>"),
+          "OSC133 A mid-feed keeps previously written rows fresh");
+}
+
+std::string screenText(const TerminalSnapshot &snap) {
+    std::string out;
+    for (const auto &row : snap.screen_rows) {
+        if (row) out += row->trimmedText();
+        out.push_back('\n');
+    }
+    return out;
+}
+
+bool writeFakeZshScript(const QString &path) {
+    QDir().mkpath(QFileInfo(path).absolutePath());
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) return false;
+    const char *script = R"SH(#!/bin/sh
+cols_now() {
+  sz=$(stty size 2>/dev/null)
+  cols=${sz##* }
+  [ -n "$cols" ] || cols=40
+}
+fill_line() {
+  n=$((cols - 3))
+  [ "$n" -lt 0 ] && n=0
+  printf 'P>'
+  i=0
+  while [ "$i" -lt "$n" ]; do printf ' '; i=$((i + 1)); done
+}
+draw_prompt() {
+  cols_now
+  printf '\033]133;A;redraw=1\007\r\n'
+  fill_line
+  printf '\r\n\r\n> \033]133;B\007'
+}
+redraw_prompt() {
+  printf '\r\r\033[3A\033[0m\033[27m\033[24m\033[J'
+  draw_prompt
+}
+case "${FAKE_ZSH_MODE:-prompt}" in
+  midseq)
+    draw_prompt
+    printf '\033]133;C\007'
+    printf '\033[38;2'
+    sleep 0.6
+    printf ';1;2;3mOK\033[0m'
+    while :; do sleep 0.05; done
+    ;;
+  ps2)
+    cols_now
+    printf '\033]133;A;redraw=1\007\r\n'
+    fill_line
+    printf '\r\n\r\n> echo "abc\033]133;B\007\r\n'
+    printf '\033]133;A;redraw=0;k=c\007dquote> \033]133;B\007'
+    trap 'printf "\r\r\033[0m\033[27m\033[24m\033[J\033]133;A;redraw=0;k=c\007dquote> \033]133;B\007"' WINCH
+    while :; do sleep 0.05; done
+    ;;
+  *)
+    trap redraw_prompt WINCH
+    draw_prompt
+    while :; do sleep 0.05; done
+    ;;
+esac
+)SH";
+    const bool written = f.write(script) >= 0;
+    f.close();
+    if (!written) return false;
+    QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner |
+                                    QFileDevice::ExeOwner | QFileDevice::ReadGroup |
+                                    QFileDevice::ExeGroup | QFileDevice::ReadOther |
+                                    QFileDevice::ExeOther);
+    return true;
+}
+
+void testZshPromptRedrawOnResize() {
+    QTemporaryDir tmp;
+    check(tmp.isValid(), "zsh prompt-redraw temp dir");
+    if (!tmp.isValid()) return;
+    const QString oldState = qEnvironmentVariable("STEER_STATE_ROOT");
+    qputenv("STEER_STATE_ROOT", tmp.filePath(QStringLiteral("state")).toUtf8());
+
+    const QString fakeDir = tmp.filePath(QStringLiteral("bin"));
+    QDir().mkpath(fakeDir);
+    const QString fakeZsh = QDir(fakeDir).filePath(QStringLiteral("zsh"));
+    check(writeFakeZshScript(fakeZsh), "fake zsh script written");
+
+    TerminalService::instance().resetForTests();
+    TerminalCreate create;
+    create.owner = "zsh-redraw-owner";
+    create.command = fakeZsh.toStdString();
+    // 非空 env 跳过 LoginShellEnv 登录探针，但仍走 loginShell + 集成注入路径
+    create.env = {{"STEER_TEST", "1"}};
+    create.cols = 40;
+    create.rows = 12;
+    auto handle = TerminalService::instance().ensure("zsh-redraw-owner", create);
+    auto auth = handle.authority;
+    check(handle.id != 0 && auth, "zsh-redraw authority created");
+    if (!auth) {
+        if (oldState.isEmpty())
+            qunsetenv("STEER_STATE_ROOT");
+        else
+            qputenv("STEER_STATE_ROOT", oldState.toUtf8());
+        return;
+    }
+    auto *view = new TerminalSession();
+    TerminalConfig cfg;
+    cfg.cols = 40;
+    cfg.rows = 12;
+    view->attachToAuthority(auth, handle.id, cfg, false, true);
+    std::shared_ptr<const TerminalSnapshot> snap;
+    auto layoutOk = [](const std::shared_ptr<const TerminalSnapshot> &s, int cols) {
+        if (!s || std::cmp_not_equal(s->cols, cols) || std::cmp_not_equal(s->rows, 12) ||
+            s->screen_rows.size() < size_t{4})
+            return false;
+        const auto &r0 = s->screen_rows[0];
+        const auto &r1 = s->screen_rows[1];
+        const auto &r2 = s->screen_rows[2];
+        const auto &r3 = s->screen_rows[3];
+        return r0 && r0->trimmedText().empty() && r1 && r1->trimmedText().starts_with("P>") && r2 &&
+               r2->trimmedText().empty() && r3 && r3->trimmedText().starts_with(">");
+    };
+    const bool ready = waitUntil(
+        [&] {
+            snap = view->snapshot();
+            return layoutOk(snap, 40);
+        },
+        3000);
+    check(ready, "zsh-redraw initial prompt layout");
+    // 连续调窄：若未在 reflow 前清 prompt，旧宽行折出额外行会让固定
+    // `\e[3A` 重绘逐次下移留白；pre-clear 后 prompt 始终留在 0..3 行。
+    for (int target : {30, 25, 20}) {
+        view->resize(target, 12);
+        const bool resized = waitUntil(
+            [&] {
+                snap = view->snapshot();
+                return layoutOk(snap, target);
+            },
+            3000);
+        check(resized, "zsh prompt redraw keeps layout on resize");
+    }
+    if (snap) check(snap->cursor.row == 3, "zsh-redraw cursor row preserved");
+    delete view;
+    TerminalService::instance().resetForTests();
+    if (oldState.isEmpty())
+        qunsetenv("STEER_STATE_ROOT");
+    else
+        qputenv("STEER_STATE_ROOT", oldState.toUtf8());
+}
+
+void testZshPromptRedrawEdgeCases() {
+    auto layoutOk = [](const std::shared_ptr<const TerminalSnapshot> &s, int cols) {
+        if (!s || std::cmp_not_equal(s->cols, cols) || std::cmp_not_equal(s->rows, 12) ||
+            s->screen_rows.size() < size_t{4})
+            return false;
+        const auto &r0 = s->screen_rows[0];
+        const auto &r1 = s->screen_rows[1];
+        const auto &r2 = s->screen_rows[2];
+        const auto &r3 = s->screen_rows[3];
+        return r0 && r0->trimmedText().empty() && r1 && r1->trimmedText().starts_with("P>") && r2 &&
+               r2->trimmedText().empty() && r3 && r3->trimmedText().starts_with(">");
+    };
+
+    // 1) VT 解析器停在半个 CSI 时 resize：pre-clear 必须因 VT_GROUND=false 跳过
+    {
+        QTemporaryDir tmp;
+        check(tmp.isValid(), "midseq temp dir");
+        if (!tmp.isValid()) return;
+        const QString oldState = qEnvironmentVariable("STEER_STATE_ROOT");
+        qputenv("STEER_STATE_ROOT", tmp.filePath(QStringLiteral("state")).toUtf8());
+        const QString fakeZsh = tmp.filePath(QStringLiteral("bin/zsh"));
+        check(writeFakeZshScript(fakeZsh), "midseq fake zsh written");
+        TerminalService::instance().resetForTests();
+        TerminalCreate create;
+        create.owner = "zsh-midseq";
+        create.command = fakeZsh.toStdString();
+        create.env = {{"STEER_TEST", "1"}, {"FAKE_ZSH_MODE", "midseq"}};
+        create.cols = 40;
+        create.rows = 12;
+        auto handle = TerminalService::instance().ensure("zsh-midseq", create);
+        auto *view = new TerminalSession();
+        TerminalConfig cfg;
+        cfg.cols = 40;
+        cfg.rows = 12;
+        view->attachToAuthority(handle.authority, handle.id, cfg, false, true);
+        std::shared_ptr<const TerminalSnapshot> snap;
+        const bool ready = waitUntil(
+            [&] {
+                snap = view->snapshot();
+                return layoutOk(snap, 40);
+            },
+            3000);
+        check(ready, "midseq prompt ready");
+        view->resize(30, 12);
+        const bool ok = waitUntil(
+            [&] {
+                snap = view->snapshot();
+                return snap && std::cmp_equal(snap->cols, 30) && screenText(*snap).contains("OK");
+            },
+            3000);
+        const std::string all = snap ? screenText(*snap) : std::string();
+        check(ok && !all.contains("38;2") && !all.contains("[3") && !all.contains(";") &&
+                  !all.contains("\xef\xbf\xbd"),
+              "mid-CSI resize defers until ground and keeps VT stream intact");
+        delete view;
+        TerminalService::instance().resetForTests();
+        if (oldState.isEmpty())
+            qunsetenv("STEER_STATE_ROOT");
+        else
+            qputenv("STEER_STATE_ROOT", oldState.toUtf8());
+    }
+
+    // 2) PS2 续行编辑中 resize：跳过 pre-clear（续行只重绘当前行），保留主 prompt 与输入
+    {
+        QTemporaryDir tmp;
+        check(tmp.isValid(), "ps2 temp dir");
+        if (!tmp.isValid()) return;
+        const QString oldState = qEnvironmentVariable("STEER_STATE_ROOT");
+        qputenv("STEER_STATE_ROOT", tmp.filePath(QStringLiteral("state")).toUtf8());
+        const QString fakeZsh = tmp.filePath(QStringLiteral("bin/zsh"));
+        check(writeFakeZshScript(fakeZsh), "ps2 fake zsh written");
+        TerminalService::instance().resetForTests();
+        TerminalCreate create;
+        create.owner = "zsh-ps2";
+        create.command = fakeZsh.toStdString();
+        create.env = {{"STEER_TEST", "1"}, {"FAKE_ZSH_MODE", "ps2"}};
+        create.cols = 40;
+        create.rows = 12;
+        auto handle = TerminalService::instance().ensure("zsh-ps2", create);
+        auto *view = new TerminalSession();
+        TerminalConfig cfg;
+        cfg.cols = 40;
+        cfg.rows = 12;
+        view->attachToAuthority(handle.authority, handle.id, cfg, false, true);
+        std::shared_ptr<const TerminalSnapshot> snap;
+        auto ps2Ok = [&](int cols) {
+            if (!snap || std::cmp_not_equal(snap->cols, cols)) return false;
+            int pCount = 0;
+            int dCount = 0;
+            int pRow = -1;
+            int inRow = -1;
+            int dRow = -1;
+            for (size_t i = 0; i < snap->screen_rows.size(); ++i) {
+                const auto &row = snap->screen_rows[i];
+                if (!row) continue;
+                const std::string text = row->trimmedText();
+                if (text.starts_with("P>")) {
+                    ++pCount;
+                    if (pRow < 0) pRow = static_cast<int>(i);
+                }
+                if (text.contains("> echo \"abc") && inRow < 0) inRow = static_cast<int>(i);
+                if (text.contains("dquote>")) {
+                    ++dCount;
+                    if (dRow < 0) dRow = static_cast<int>(i);
+                }
+            }
+            return pCount == 1 && dCount == 1 && pRow >= 0 && inRow > pRow && dRow > inRow;
+        };
+        const bool ready = waitUntil(
+            [&] {
+                snap = view->snapshot();
+                return ps2Ok(40);
+            },
+            3000);
+        check(ready, "ps2 initial prompt + continuation");
+        view->resize(30, 12);
+        const bool resized = waitUntil(
+            [&] {
+                snap = view->snapshot();
+                return ps2Ok(30);
+            },
+            3000);
+        check(resized, "PS2 resize preserves primary prompt/input/continuation");
+        delete view;
+        TerminalService::instance().resetForTests();
+        if (oldState.isEmpty())
+            qunsetenv("STEER_STATE_ROOT");
+        else
+            qputenv("STEER_STATE_ROOT", oldState.toUtf8());
+    }
+}
+
+void testRealZshZdotdirPropagation(const QString &zsh) {
+    QTemporaryDir tmp;
+    check(tmp.isValid(), "real zsh zdotdir temp dir");
+    if (!tmp.isValid()) return;
+    const QString oldState = qEnvironmentVariable("STEER_STATE_ROOT");
+    qputenv("STEER_STATE_ROOT", tmp.filePath(QStringLiteral("state")).toUtf8());
+    const QByteArray oldZdotdir = qgetenv("ZDOTDIR");
+    qunsetenv("ZDOTDIR");
+    const QString user = tmp.filePath(QStringLiteral("user"));
+    const QString custom = user + QStringLiteral("/.config/zsh");
+    QDir().mkpath(custom);
+    auto writeFile = [](const QString &path, const QByteArray &bytes) {
+        QFile f(path);
+        if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) return false;
+        const bool ok = f.write(bytes) >= 0;
+        f.close();
+        return ok;
+    };
+    const bool filesWritten =
+        writeFile(user + "/.zshenv",
+                  "print -r -- zshenv >> \"$HOME/order\"\n"
+                  "ZDOTDIR=\"$HOME/.config/zsh\"\n") &&
+        writeFile(custom + "/.zprofile", "print -r -- zprofile >> \"$HOME/order\"\n") &&
+        writeFile(custom + "/.zshrc",
+                  "print -r -- zshrc >> \"$HOME/order\"\n"
+                  "print -r -- \"${(t)ZDOTDIR}\" >> \"$HOME/zdot_type\"\n"
+                  "PROMPT='P> '\n"
+                  "precmd_functions=()\n");
+    check(filesWritten, "real zsh custom ZDOTDIR startup files written");
+
+    TerminalService::instance().resetForTests();
+    TerminalCreate create;
+    create.owner = "real-zsh-zdotdir";
+    create.command = zsh.toStdString();
+    create.env = {{"HOME", user.toStdString()}, {"STEER_TEST", "1"}};
+    create.cols = 40;
+    create.rows = 12;
+    auto handle = TerminalService::instance().ensure("real-zsh-zdotdir", create);
+    auto *view = new TerminalSession();
+    TerminalConfig cfg;
+    cfg.cols = 40;
+    cfg.rows = 12;
+    view->attachToAuthority(handle.authority, handle.id, cfg, false, true);
+    std::shared_ptr<const TerminalSnapshot> snap;
+    const bool ready = waitUntil(
+        [&] {
+            snap = view->snapshot();
+            return snap && screenText(*snap).contains("P>");
+        },
+        4000);
+    check(ready, "real zsh .zshenv ZDOTDIR prompt ready");
+    {
+        QFile orderFile(user + "/order");
+        const bool opened = orderFile.open(QIODevice::ReadOnly);
+        const QString order = opened ? QString::fromUtf8(orderFile.readAll()) : QString();
+        check(opened && order.contains("zshenv") && order.contains("zprofile") &&
+                  order.contains("zshrc"),
+              "real zsh .zshenv ZDOTDIR change propagates to .zprofile/.zshrc");
+        QFile typeFile(user + "/zdot_type");
+        const bool typeOpened = typeFile.open(QIODevice::ReadOnly);
+        const QString type =
+            typeOpened ? QString::fromUtf8(typeFile.readAll()).trimmed() : QString();
+        check(typeOpened && type == "scalar",
+              "real zsh .zshenv ZDOTDIR keeps non-export attribute");
+    }
+    view->write(QByteArrayLiteral("exit\r"));
+    pump(200);
+    delete view;
+    TerminalService::instance().resetForTests();
+    if (oldState.isEmpty())
+        qunsetenv("STEER_STATE_ROOT");
+    else
+        qputenv("STEER_STATE_ROOT", oldState.toUtf8());
+    if (oldZdotdir.isNull())
+        qunsetenv("ZDOTDIR");
+    else
+        qputenv("ZDOTDIR", oldZdotdir);
+}
+
+void testRealZshWrappedInputResize(const QString &zsh) {
+    QTemporaryDir tmp;
+    check(tmp.isValid(), "real zsh wrapped input temp dir");
+    if (!tmp.isValid()) return;
+    const QString oldState = qEnvironmentVariable("STEER_STATE_ROOT");
+    qputenv("STEER_STATE_ROOT", tmp.filePath(QStringLiteral("state")).toUtf8());
+    const QString user = tmp.filePath(QStringLiteral("user"));
+    QDir().mkpath(user);
+    auto writeFile = [](const QString &path, const QByteArray &bytes) {
+        QFile f(path);
+        if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) return false;
+        const bool ok = f.write(bytes) >= 0;
+        f.close();
+        return ok;
+    };
+    const bool filesWritten = writeFile(user + "/.zshenv", ":\n") &&
+                              writeFile(user + "/.zshrc",
+                                        "setopt PROMPT_SUBST\n"
+                                        "_u_prompt() {\n"
+                                        "  local n=$(( COLUMNS - 3 ))\n"
+                                        "  [ \"$n\" -lt 0 ] && n=0\n"
+                                        "  local pad=$(printf '%*s' \"$n\" '')\n"
+                                        "  print -nr -- \"P>${pad}\"$'\\n\\n'\"❯ \"\n"
+                                        "}\n"
+                                        "_u_precmd() { PROMPT='$(_u_prompt)' }\n"
+                                        "precmd_functions=()\n"
+                                        "precmd_functions+=(_u_precmd)\n");
+    check(filesWritten, "real zsh wrapped input startup files written");
+
+    TerminalService::instance().resetForTests();
+    TerminalCreate create;
+    create.owner = "real-zsh-wrap";
+    create.command = zsh.toStdString();
+    create.env = {
+        {"HOME", user.toStdString()}, {"ZDOTDIR", user.toStdString()}, {"STEER_TEST", "1"}};
+    create.cols = 40;
+    create.rows = 12;
+    auto handle = TerminalService::instance().ensure("real-zsh-wrap", create);
+    auto *view = new TerminalSession();
+    TerminalConfig cfg;
+    cfg.cols = 40;
+    cfg.rows = 12;
+    view->attachToAuthority(handle.authority, handle.id, cfg, false, true);
+    std::shared_ptr<const TerminalSnapshot> snap;
+    auto layoutOk = [](const std::shared_ptr<const TerminalSnapshot> &s, int cols) {
+        if (!s || std::cmp_not_equal(s->cols, cols) || std::cmp_not_equal(s->rows, 12) ||
+            s->screen_rows.size() < size_t{3})
+            return false;
+        int promptRows = 0;
+        for (const auto &row : s->screen_rows) {
+            if (row && row->trimmedText().starts_with("P>")) ++promptRows;
+        }
+        const auto &r0 = s->screen_rows[0];
+        const auto &r1 = s->screen_rows[1];
+        const auto &r2 = s->screen_rows[2];
+        return promptRows == 1 && r0 && r0->trimmedText().starts_with("P>") && r1 &&
+               r1->trimmedText().empty() && r2 && r2->trimmedText().starts_with("❯");
+    };
+    const bool ready = waitUntil(
+        [&] {
+            snap = view->snapshot();
+            return layoutOk(snap, 40);
+        },
+        4000);
+    check(ready, "real zsh wrapped input initial prompt layout");
+    auto joined = [](const TerminalSnapshot &s) {
+        std::string out;
+        for (const auto &row : s.screen_rows) {
+            if (row) out += row->trimmedText();
+        }
+        return out;
+    };
+    // 40 列单行 33 字符输入（光标列 35）缩到 30：恢复光标列必须钳到新宽度内
+    view->write(QByteArrayLiteral("echo 1234567890123456789012345678"));
+    const bool singleReady = waitUntil(
+        [&] {
+            snap = view->snapshot();
+            return snap && joined(*snap).contains("123456789012345678");
+        },
+        3000);
+    check(singleReady, "real zsh single-line input entered");
+    view->resize(30, 12);
+    const bool shrunk = waitUntil(
+        [&] {
+            snap = view->snapshot();
+            return layoutOk(snap, 30) && joined(*snap).contains("123456789012345678");
+        },
+        3000);
+    check(shrunk, "real zsh shrink clamps cursor column and keeps prompt layout");
+    // 继续输入使其折行，再连续缩窄：主 prompt 仍需按语义行定位
+    view->write(QByteArrayLiteral("abcdefghijklmnopqrstuvwxyz"));
+    const bool appended = waitUntil(
+        [&] {
+            snap = view->snapshot();
+            return snap && joined(*snap).contains("abcdefghijklmnop");
+        },
+        3000);
+    check(appended, "real zsh wrapped input appended");
+    for (int target : {24, 18}) {
+        view->resize(target, 12);
+        const bool resized = waitUntil(
+            [&] {
+                snap = view->snapshot();
+                return layoutOk(snap, target) && joined(*snap).contains("abcdefghijklmnop");
+            },
+            3000);
+        check(resized, "real zsh resize after wrapped input keeps prompt layout");
+    }
+    view->write(QByteArrayLiteral("\x03"));
+    pump(150);
+    view->write(QByteArrayLiteral("exit\r"));
+    pump(200);
+    delete view;
+    TerminalService::instance().resetForTests();
+    if (oldState.isEmpty())
+        qunsetenv("STEER_STATE_ROOT");
+    else
+        qputenv("STEER_STATE_ROOT", oldState.toUtf8());
+}
+
+void testRealZshZloginHooks(const QString &zsh) {
+    QTemporaryDir tmp;
+    check(tmp.isValid(), "real zsh zlogin temp dir");
+    if (!tmp.isValid()) return;
+    const QString oldState = qEnvironmentVariable("STEER_STATE_ROOT");
+    qputenv("STEER_STATE_ROOT", tmp.filePath(QStringLiteral("state")).toUtf8());
+    const QString user = tmp.filePath(QStringLiteral("user"));
+    QDir().mkpath(user);
+    auto writeFile = [](const QString &path, const QByteArray &bytes) {
+        QFile f(path);
+        if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) return false;
+        const bool ok = f.write(bytes) >= 0;
+        f.close();
+        return ok;
+    };
+    const bool filesWritten = writeFile(user + "/.zshenv", ":\n") &&
+                              writeFile(user + "/.zshrc",
+                                        "PROMPT='P> '\n"
+                                        "precmd_functions=()\n"
+                                        "preexec_functions=()\n") &&
+                              writeFile(user + "/.zlogin",
+                                        "precmd_functions=()\n"
+                                        "preexec_functions=()\n");
+    check(filesWritten, "real zsh zlogin hook reset fixtures written");
+    TerminalService::instance().resetForTests();
+    TerminalCreate create;
+    create.owner = "real-zsh-zlogin";
+    create.command = zsh.toStdString();
+    create.env = {
+        {"HOME", user.toStdString()}, {"ZDOTDIR", user.toStdString()}, {"STEER_TEST", "1"}};
+    create.cols = 40;
+    create.rows = 12;
+    auto handle = TerminalService::instance().ensure("real-zsh-zlogin", create);
+    auto *view = new TerminalSession();
+    QByteArray raw;
+    QObject::connect(view, &TerminalSession::rawOutput,
+                     [&raw](const QByteArray &bytes) { raw += bytes; });
+    view->setRawOutputTap(true);
+    TerminalConfig cfg;
+    cfg.cols = 40;
+    cfg.rows = 12;
+    view->attachToAuthority(handle.authority, handle.id, cfg, false, true);
+    std::shared_ptr<const TerminalSnapshot> snap;
+    const bool ready = waitUntil(
+        [&] {
+            snap = view->snapshot();
+            return snap && screenText(*snap).contains("P>");
+        },
+        4000);
+    check(ready, "real zsh .zlogin reset hooks prompt ready");
+    check(raw.contains("\x1b]133;A;redraw=1") && raw.contains("\x1b]133;B"),
+          "real zsh .zlogin hook reset still installs prompt marks");
+    raw.clear();
+    view->write(QByteArrayLiteral("echo hi\r"));
+    const bool preexec = waitUntil([&] { return raw.contains("\x1b]133;C"); }, 3000);
+    check(preexec, "real zsh .zlogin hook reset still installs preexec mark");
+    view->write(QByteArrayLiteral("exit\r"));
+    pump(200);
+    delete view;
+    TerminalService::instance().resetForTests();
+    if (oldState.isEmpty())
+        qunsetenv("STEER_STATE_ROOT");
+    else
+        qputenv("STEER_STATE_ROOT", oldState.toUtf8());
+}
+
+void testRealZshIntegration() {
+    const QString zsh = QStandardPaths::findExecutable(QStringLiteral("zsh"));
+    if (zsh.isEmpty()) {
+        std::printf("SKIP: real zsh integration (zsh not found)\n");
+        return;
+    }
+    QTemporaryDir tmp;
+    check(tmp.isValid(), "real zsh temp dir");
+    if (!tmp.isValid()) return;
+    const QString oldState = qEnvironmentVariable("STEER_STATE_ROOT");
+    qputenv("STEER_STATE_ROOT", tmp.filePath(QStringLiteral("state")).toUtf8());
+    const QString user = tmp.filePath(QStringLiteral("user"));
+    QDir().mkpath(user);
+    auto writeFile = [](const QString &path, const QByteArray &bytes) {
+        QFile f(path);
+        if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) return false;
+        const bool ok = f.write(bytes) >= 0;
+        f.close();
+        return ok;
+    };
+    const bool filesWritten =
+        writeFile(user + "/.zshenv",
+                  "print -r -- \"zshenv:${ZDOTDIR-<unset>}\" >> \"$HOME/order\"\n") &&
+        writeFile(user + "/.zprofile",
+                  "print -r -- \"zprofile:${ZDOTDIR-<unset>}\" >> \"$HOME/order\"\n") &&
+        writeFile(user + "/.zlogin",
+                  "print -r -- \"zlogin:${ZDOTDIR-<unset>}\" >> \"$HOME/order\"\n") &&
+        writeFile(user + "/.zshrc",
+                  "print -r -- \"zshrc:${ZDOTDIR-<unset>}\" >> \"$HOME/order\"\n"
+                  "setopt KSH_ARRAYS\n"
+                  "setopt PROMPT_SUBST\n"
+                  "_u_prompt() {\n"
+                  "  local n=$(( COLUMNS - 3 ))\n"
+                  "  [ \"$n\" -lt 0 ] && n=0\n"
+                  "  local pad=$(printf '%*s' \"$n\" '')\n"
+                  "  print -nr -- \"P>${pad}\"$'\\n\\n'\"❯ \"\n"
+                  "}\n"
+                  "_u_precmd() { PROMPT='$(_u_prompt)' }\n"
+                  "_u_hook2() { print -r -- hook2 >> \"$HOME/hook2.log\"; }\n"
+                  "precmd_functions=()\n"
+                  "precmd_functions+=(_u_precmd _u_hook2)\n");
+    check(filesWritten, "real zsh user startup files written");
+
+    TerminalService::instance().resetForTests();
+    TerminalCreate create;
+    create.owner = "real-zsh";
+    create.command = zsh.toStdString();
+    create.env = {
+        {"HOME", user.toStdString()}, {"ZDOTDIR", user.toStdString()}, {"STEER_TEST", "1"}};
+    create.cols = 40;
+    create.rows = 12;
+    auto handle = TerminalService::instance().ensure("real-zsh", create);
+    auto *view = new TerminalSession();
+    QByteArray raw;
+    QObject::connect(view, &TerminalSession::rawOutput,
+                     [&raw](const QByteArray &bytes) { raw += bytes; });
+    view->setRawOutputTap(true);
+    TerminalConfig cfg;
+    cfg.cols = 40;
+    cfg.rows = 12;
+    view->attachToAuthority(handle.authority, handle.id, cfg, false, true);
+    std::shared_ptr<const TerminalSnapshot> snap;
+    auto layoutOk = [](const std::shared_ptr<const TerminalSnapshot> &s, int cols) {
+        if (!s || std::cmp_not_equal(s->cols, cols) || std::cmp_not_equal(s->rows, 12) ||
+            s->screen_rows.size() < size_t{3})
+            return false;
+        const auto &r0 = s->screen_rows[0];
+        const auto &r1 = s->screen_rows[1];
+        const auto &r2 = s->screen_rows[2];
+        return r0 && r0->trimmedText().starts_with("P>") && r1 && r1->trimmedText().empty() && r2 &&
+               r2->trimmedText().starts_with("❯");
+    };
+    const bool ready = waitUntil(
+        [&] {
+            snap = view->snapshot();
+            return layoutOk(snap, 40);
+        },
+        4000);
+    check(ready, "real zsh initial prompt layout (user precmd rebuilds PROMPT)");
+    check(raw.contains("\x1b]133;A;redraw=1") && raw.contains("\x1b]133;B"),
+          "real zsh first prompt carries redraw marks (hook ordering)");
+    {
+        QFile orderFile(user + "/order");
+        const bool opened = orderFile.open(QIODevice::ReadOnly);
+        const QString order = opened ? QString::fromUtf8(orderFile.readAll()) : QString();
+        check(opened && order.contains("zshenv:" + user) && order.contains("zprofile:" + user) &&
+                  order.contains("zshrc:" + user) && order.contains("zlogin:" + user),
+              "real zsh ZDOTDIR chain sources user startup files");
+    }
+    for (int target : {30, 24}) {
+        view->resize(target, 12);
+        const bool resized = waitUntil(
+            [&] {
+                snap = view->snapshot();
+                return layoutOk(snap, target);
+            },
+            3000);
+        check(resized, "real zsh prompt layout preserved on resize");
+    }
+    raw.clear();
+    view->write(QByteArrayLiteral("echo \"abc"));
+    pump(200);
+    view->write(QByteArrayLiteral("\r"));
+    auto ps2LayoutOk = [](const std::shared_ptr<const TerminalSnapshot> &s, int cols) {
+        if (!s || std::cmp_not_equal(s->cols, cols) || std::cmp_not_equal(s->rows, 12) ||
+            s->screen_rows.size() < size_t{4})
+            return false;
+        int pCount = 0;
+        int ps2Count = 0;
+        int pRow = -1;
+        int inputRow = -1;
+        int ps2Row = -1;
+        for (size_t i = 0; i < s->screen_rows.size(); ++i) {
+            const auto &row = s->screen_rows[i];
+            if (!row) continue;
+            const std::string text = row->trimmedText();
+            if (text.starts_with("P>")) {
+                ++pCount;
+                if (pRow < 0) pRow = static_cast<int>(i);
+            }
+            if (text.starts_with("❯") && text.contains("echo \"abc") && inputRow < 0)
+                inputRow = static_cast<int>(i);
+            if (text.contains("dquote>")) {
+                ++ps2Count;
+                if (ps2Row < 0) ps2Row = static_cast<int>(i);
+            }
+        }
+        return pCount == 1 && ps2Count == 1 && inputRow > pRow && ps2Row > inputRow;
+    };
+    const bool ps2 = waitUntil(
+        [&] {
+            snap = view->snapshot();
+            return ps2LayoutOk(snap, 24);
+        },
+        3000);
+    check(ps2 && raw.contains("\x1b]133;A;redraw=0;k=c"),
+          "real zsh enters PS2 with continuation mark");
+    view->resize(18, 12);
+    const bool ps2Resized = waitUntil(
+        [&] {
+            snap = view->snapshot();
+            return ps2LayoutOk(snap, 18);
+        },
+        3000);
+    check(ps2Resized, "real zsh PS2 resize preserves prompt/input/continuation layout");
+    view->write(QByteArrayLiteral("\x03"));
+    const bool hookSurvives = waitUntil(
+        [&] {
+            QFile hookFile(user + "/hook2.log");
+            if (!hookFile.open(QIODevice::ReadOnly)) return false;
+            return QString::fromUtf8(hookFile.readAll()).count(QStringLiteral("hook2")) >= 2;
+        },
+        3000);
+    check(hookSurvives, "real zsh precmd hook survives KSH_ARRAYS reorder");
+    view->write(QByteArrayLiteral("exit\r"));
+    pump(200);
+    delete view;
+    TerminalService::instance().resetForTests();
+    if (oldState.isEmpty())
+        qunsetenv("STEER_STATE_ROOT");
+    else
+        qputenv("STEER_STATE_ROOT", oldState.toUtf8());
+    testRealZshZdotdirPropagation(zsh);
+    testRealZshWrappedInputResize(zsh);
+    testRealZshZloginHooks(zsh);
+}
+
 void testLateAttachExited() {
     TerminalService::instance().resetForTests();
     TerminalCreate create;
@@ -799,6 +1629,11 @@ int main(int argc, char **argv) {
     testVtOpsAndCompress();
     testStreamSessionAndAuthorityRoles();
     testAuthorityViewSnapshotParity();
+    testProgramResizeOrdering();
+    testOsc133PromptRowFreshness();
+    testZshPromptRedrawOnResize();
+    testZshPromptRedrawEdgeCases();
+    testRealZshIntegration();
     testLateAttachExited();
     std::printf("\n%d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;

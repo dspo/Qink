@@ -183,6 +183,11 @@ bool GhosttyTerminal::init(uint16_t cols, uint16_t rows, GhosttyCallbacks callba
         ghostty_terminal_set(m_terminal, GHOSTTY_TERMINAL_OPT_RESET,
                              steer::boundary::ffi::callbackPointer(&GhosttyTerminal::onReset));
     }
+    if (m_state->callbacks.semanticPrompt) {
+        ghostty_terminal_set(
+            m_terminal, GHOSTTY_TERMINAL_OPT_SEMANTIC_PROMPT,
+            steer::boundary::ffi::callbackPointer(&GhosttyTerminal::onSemanticPrompt));
+    }
     if (m_state->callbacks.notification) {
         ghostty_terminal_set(
             m_terminal, GHOSTTY_TERMINAL_OPT_DESKTOP_NOTIFICATION,
@@ -460,6 +465,18 @@ std::optional<std::string> GhosttyTerminal::hyperlinkAt(uint16_t col, uint32_t r
     return out;
 }
 
+std::optional<GhosttyRowSemanticPrompt> GhosttyTerminal::rowSemanticPrompt(uint32_t row) const {
+    if (!m_terminal) return std::nullopt;
+    GhosttyGridRef ref{};
+    if (!gridRef(GHOSTTY_POINT_TAG_VIEWPORT, 0, row, &ref)) return std::nullopt;
+    GhosttyRow gridRow = 0;
+    if (ghostty_grid_ref_row(&ref, &gridRow) != GHOSTTY_SUCCESS) return std::nullopt;
+    GhosttyRowSemanticPrompt semantic = GHOSTTY_ROW_SEMANTIC_NONE;
+    if (ghostty_row_get(gridRow, GHOSTTY_ROW_DATA_SEMANTIC_PROMPT, &semantic) != GHOSTTY_SUCCESS)
+        return std::nullopt;
+    return semantic;
+}
+
 std::string GhosttyTerminal::formatPlain(bool unwrap, bool trim) const {
     return formatTerminalInternal(m_terminal, GHOSTTY_FORMATTER_FORMAT_PLAIN, unwrap, trim, false);
 }
@@ -543,6 +560,13 @@ void GhosttyTerminal::onResizeWindow(GhosttyTerminalRaw, void *userdata,
                                      const GhosttyTerminalResizeWindow *request) {
     auto *st = stateOf(userdata);
     if (st && st->callbacks.resizeWindow) st->callbacks.resizeWindow(request);
+}
+
+void GhosttyTerminal::onSemanticPrompt(GhosttyTerminalRaw, void *userdata,
+                                       const GhosttyTerminalSemanticPrompt *event) {
+    auto *st = stateOf(userdata);
+    if (!st || !st->callbacks.semanticPrompt || !event) return;
+    st->callbacks.semanticPrompt(event->kind, event->prompt_kind);
 }
 
 void GhosttyTerminal::onReset(GhosttyTerminalRaw, void *userdata) {

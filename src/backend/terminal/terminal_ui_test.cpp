@@ -130,6 +130,7 @@ TerminalSnapshot makeSnap(int cols, std::vector<std::string> lines, const std::s
 void testShellIntegration() {
     using ShellIntegration::allShells;
     using ShellIntegration::applyToLaunch;
+    using ShellIntegration::applyZshEnv;
     using ShellIntegration::configuredMarks;
     using ShellIntegration::defaultDataDir;
     using ShellIntegration::id;
@@ -144,18 +145,22 @@ void testShellIntegration() {
     using ShellIntegration::Shell;
     using ShellIntegration::shellIntegrationDir;
     using ShellIntegration::wslenv;
+    using ShellIntegration::zshDotDir;
+    using ShellIntegration::zshScriptFile;
     check(of("/bin/bash") == Shell::GitBash, "Shell::of(/bin/bash) → GitBash");
     check(of("C:\\Windows\\System32\\bash.exe") == Shell::Wsl,
           "Shell::of(System32\\bash.exe) → Wsl");
     check(of("/usr/bin/pwsh") == Shell::Pwsh && of("powershell.exe") == Shell::PowerShell &&
               of("cmd.exe") == Shell::Cmd && of("wsl.exe") == Shell::Wsl,
           "Shell::of 5 壳识别");
-    check(!of("/bin/zsh") && !of("/usr/bin/fish") && !of("nu"), "Shell::of 未知/Nushell 不处理");
+    check(of("/bin/zsh") == Shell::Zsh && of("/usr/local/bin/zsh") == Shell::Zsh,
+          "Shell::of(/bin/zsh) → Zsh");
+    check(!of("/usr/bin/fish") && !of("nu"), "Shell::of 未知/Nushell 不处理");
     check(id(Shell::Pwsh) == "pwsh" && id(Shell::GitBash) == "gitbash" && id(Shell::Wsl) == "wsl" &&
-              label(Shell::Cmd) == "cmd",
+              id(Shell::Zsh) == "zsh" && label(Shell::Cmd) == "cmd" && label(Shell::Zsh) == "zsh",
           "Shell id / label");
-    check(allShells().size() == 5 && readsFile(Shell::GitBash) && readsFile(Shell::Wsl) &&
-              !readsFile(Shell::Cmd),
+    check(allShells().size() == 6 && readsFile(Shell::GitBash) && readsFile(Shell::Wsl) &&
+              !readsFile(Shell::Cmd) && !readsFile(Shell::Zsh),
           "allShells / readsFile");
 
     QTemporaryDir tmp;
@@ -230,6 +235,88 @@ void testShellIntegration() {
     auto wsl2 = launch(Shell::Wsl, "/usr/bin/wsl.exe", dir);
     check(wsl2 && wsl2->command == "/usr/bin/wsl.exe", "WSL 保留非 bash.exe 程序名");
 
+    // zsh：prompt-redraw 集成常开，经由 ZDOTDIR 链式包装 .zshenv/.zprofile/.zshrc/.zlogin
+    auto zshLaunch = launch(Shell::Zsh, "/bin/zsh", dir);
+    check(zshLaunch && zshLaunch->command == "/bin/zsh" && zshLaunch->args == QStringList{"-l"},
+          "Zsh launch 保留程序并带 -l");
+    const QString zshEnvFile = zshDotDir(dir) + "/.zshenv";
+    const QString zshProfileFile = zshDotDir(dir) + "/.zprofile";
+    const QString zshRcFile = zshDotDir(dir) + "/.zshrc";
+    const QString zshLoginFile = zshDotDir(dir) + "/.zlogin";
+    {
+        QFile f(zshEnvFile);
+        check(f.open(QIODevice::ReadOnly), "zsh .zshenv 可读");
+        const QByteArray body = f.readAll();
+        check(body.contains("STEER_ZSH_ZDOTDIR") &&
+                  body.contains("STEER_ZSH_ZDOTDIR=\"$ZDOTDIR\"") && body.contains(".zshenv") &&
+                  !body.contains('\r'),
+              "zsh .zshenv 链入用户启动文件并传播最终 ZDOTDIR 且为 LF");
+    }
+    {
+        QFile f(zshProfileFile);
+        check(f.open(QIODevice::ReadOnly), "zsh .zprofile 可读");
+        const QByteArray body = f.readAll();
+        check(body.contains(".zprofile") && body.contains("ZDOTDIR") &&
+                  body.contains("STEER_ZSH_ZDOTDIR") && !body.contains('\r'),
+              "zsh .zprofile 转发用户 profile 并传播 ZDOTDIR 且为 LF");
+    }
+    {
+        QFile f(zshRcFile);
+        check(f.open(QIODevice::ReadOnly), "zsh .zshrc 可读");
+        const QByteArray body = f.readAll();
+        check(body.contains("133;A;redraw=1") && body.contains("133;B") && body.contains("133;C") &&
+                  body.contains("133;A;redraw=0;k=c") && body.contains("STEER_ZSH_MARKS") &&
+                  body.contains("${precmd_functions[@]:#_steer_precmd_wrap}") &&
+                  body.contains("_steer_install_hooks") && body.contains(".zshrc") &&
+                  !body.contains('\r'),
+              "zsh .zshrc 链入用户配置并含 prompt-redraw 标记与 KSH_ARRAYS 安全重排且为 LF");
+    }
+    {
+        QFile f(zshLoginFile);
+        check(f.open(QIODevice::ReadOnly), "zsh .zlogin 可读");
+        const QByteArray body = f.readAll();
+        check(body.contains(".zlogin") && body.contains("_steer_install_hooks") &&
+                  body.contains("STEER_ZSH_ZDOTDIR") && !body.contains('\r'),
+              "zsh .zlogin 链入用户登录文件并幂等重装 hooks 且为 LF");
+    }
+    {
+        for (const QString &file : {zshEnvFile, zshProfileFile, zshRcFile, zshLoginFile}) {
+            QFile f(file);
+            if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) f.write("junk");
+            f.close();
+        }
+        const auto rewritten = zshScriptFile(dir);
+        bool restored = rewritten.has_value();
+        if (restored) {
+            for (const QString &file :
+                 {rewritten.value(), zshProfileFile, zshRcFile, zshLoginFile}) {
+                QFile f(file);
+                if (!f.open(QIODevice::ReadOnly) || f.readAll().contains("junk")) {
+                    restored = false;
+                }
+            }
+        }
+        check(restored, "zsh 包装脚本漂移重写");
+    }
+    {
+        QMap<QString, QString> env;
+        env.insert(QStringLiteral("ZDOTDIR"), QStringLiteral("/home/u/.config/zsh"));
+        applyZshEnv(&env, dir, false);
+        check(env.value(QStringLiteral("ZDOTDIR")) == zshDotDir(dir) &&
+                  env.value(QStringLiteral("STEER_ZSH_ZDOTDIR")) ==
+                      QStringLiteral("/home/u/.config/zsh") &&
+                  !env.contains(QStringLiteral("STEER_ZSH_MARKS")),
+              "applyZshEnv 保存原 ZDOTDIR 且默认不发命令 marks");
+        applyZshEnv(&env, dir, true);
+        check(env.value(QStringLiteral("STEER_ZSH_MARKS")) == QStringLiteral("1"),
+              "applyZshEnv commandMarks=1 设置 STEER_ZSH_MARKS");
+        QMap<QString, QString> bare;
+        applyZshEnv(&bare, dir, false);
+        check(!bare.contains(QStringLiteral("STEER_ZSH_ZDOTDIR")) &&
+                  bare.value(QStringLiteral("ZDOTDIR")) == zshDotDir(dir),
+              "applyZshEnv 原环境无 ZDOTDIR 时不虚构 STEER_ZSH_ZDOTDIR");
+    }
+
     check(wslenv("") == "COLORTERM", "wslenv 空 → COLORTERM");
     check(wslenv("FOO") == "FOO:COLORTERM", "wslenv 追加");
     check(wslenv("COLORTERM:FOO") == "COLORTERM:FOO", "wslenv 去重");
@@ -242,7 +329,7 @@ void testShellIntegration() {
     qputenv("STEER_STATE_ROOT", stateDir.toUtf8());
     {
         QJsonObject terminal;
-        terminal.insert("marks", QJsonArray{"pwsh", "gitbash"});
+        terminal.insert("marks", QJsonArray{"pwsh", "gitbash", "zsh"});
         QJsonObject root;
         root.insert("terminal", terminal);
         QFile f(stateDir + "/settings.json");
@@ -251,9 +338,11 @@ void testShellIntegration() {
         f.close();
     }
     const auto configured = configuredMarks();
-    check(configured.size() == 2 && configured[0] == Shell::Pwsh && configured[1] == Shell::GitBash,
+    check(configured.size() == 3 && configured[0] == Shell::Pwsh &&
+              configured[1] == Shell::GitBash && configured[2] == Shell::Zsh,
           "configuredMarks 读 terminal.marks");
     check(isConfigured(stateDir + "/settings.json", Shell::Pwsh) &&
+              isConfigured(stateDir + "/settings.json", Shell::Zsh) &&
               !isConfigured(stateDir + "/settings.json", Shell::Cmd),
           "isConfigured 单壳判断");
     QString prog = "/bin/bash";
@@ -263,9 +352,17 @@ void testShellIntegration() {
     QString prog2 = "/bin/bash";
     QStringList args2{"-l"};
     check(!applyToLaunch(&prog2, &args2, dir, configured), "applyToLaunch 已有 args 不重写");
-    QString prog3 = "/bin/zsh";
+    QString prog3 = "/usr/bin/fish";
     QStringList args3;
     check(!applyToLaunch(&prog3, &args3, dir, configured), "applyToLaunch 未配置 shell 不改写");
+    QString zprog = "/bin/zsh";
+    QStringList zargs;
+#if defined(Q_OS_WIN)
+    check(!applyToLaunch(&zprog, &zargs, dir, {}), "Windows 不注入 zsh（ZDOTDIR 路径未适配）");
+#else
+    check(applyToLaunch(&zprog, &zargs, dir, {}), "applyToLaunch zsh 不依赖 marks 常开");
+    check(zargs == QStringList{"-l"}, "applyToLaunch zsh 注入 -l");
+#endif
     if (oldRoot.isEmpty())
         qunsetenv("STEER_STATE_ROOT");
     else

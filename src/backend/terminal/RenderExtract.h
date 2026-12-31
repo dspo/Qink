@@ -6,6 +6,7 @@
 
 #include <deque>
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -35,6 +36,10 @@ public:
     // 更新 render state 并构建快照（由 VtCore::snapshot 调用；调用方持有
     // VtCore 的独占访问）。
     bool buildSnapshot(VtCore *core, TerminalSnapshot *out);
+
+    // 用同一个 render state 更新并读取当前 cursor 所在行 RowId（OSC 133 A 的
+    // promptRow 绑定用）；不 clean，不触碰 TerminalRow 缓存。
+    std::optional<RowId> cursorRowId(VtCore *core);
 
     void trimRowCache();
     bool hasCachedRows() const;

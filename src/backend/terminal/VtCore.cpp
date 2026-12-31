@@ -240,40 +240,11 @@ void VtCore::feed(const uint8_t *bytes, size_t len) {
         // prompt 行 id：若 body 是 'A'，需要 cursor 所在行 RowId。
         std::optional<RowId> promptRow;
         if (!hit->body.empty() && hit->body[0] == 'A') {
-            // 更新 render state 以读取当前光标行的 RowId（cold path）。
-            // 使用一次轻量 render update 并定位 viewport cursor 行。
-            GhosttyRenderState rs = nullptr;
-            if (ghostty_render_state_new(nullptr, &rs) == GHOSTTY_SUCCESS && rs) {
-                if (ghostty_render_state_update(rs, m_term.raw()) == GHOSTTY_SUCCESS) {
-                    GhosttyRenderStateCursor cursor = GHOSTTY_INIT_SIZED(GhosttyRenderStateCursor);
-                    ghostty_render_state_get(rs, GHOSTTY_RENDER_STATE_DATA_CURSOR, &cursor);
-                    if (cursor.viewport_has_value) {
-                        GhosttyRenderStateRowIterator it = nullptr;
-                        if (ghostty_render_state_row_iterator_new(nullptr, &it) ==
-                                GHOSTTY_SUCCESS &&
-                            it) {
-                            GhosttyRenderStateRowIterator itPtr = it;
-                            if (ghostty_render_state_get(rs, GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR,
-                                                         static_cast<void *>(&itPtr)) ==
-                                GHOSTTY_SUCCESS) {
-                                uint32_t idx = 0;
-                                while (ghostty_render_state_row_iterator_next(it)) {
-                                    if (idx == cursor.viewport_y) {
-                                        GhosttyRenderStateRowId rid{};
-                                        ghostty_render_state_row_get(
-                                            it, GHOSTTY_RENDER_STATE_ROW_DATA_ID, &rid);
-                                        promptRow = RowId{rid.bits[0], rid.bits[1]};
-                                        break;
-                                    }
-                                    ++idx;
-                                }
-                            }
-                            ghostty_render_state_row_iterator_free(it);
-                        }
-                    }
-                }
-                ghostty_render_state_free(rs);
-            }
+            // 走 RenderExtract 的同一个 render state 取光标行 RowId（避免另建
+            // render state 的 update 消费终端行脏位，导致后续 buildSnapshot
+            // 拿到陈旧行）；本次 update 已提前消费脏位，置位全量重抽本帧。
+            m_forceRowRefresh = true;
+            promptRow = m_render.cursorRowId(this);
         }
         if (m_marks.step(hit->body, promptRow)) {
             m_snapshotDirty = SnapshotDirty::Dirty;

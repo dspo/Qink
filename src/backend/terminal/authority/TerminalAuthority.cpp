@@ -17,6 +17,7 @@
 #include <future>
 #include <mutex>
 #include <unordered_map>
+#include <utility>
 
 #include "../GhosttyTerminal.h"
 #include "../GhosttyVt.h"
@@ -236,10 +237,27 @@ public:
             m_pendingCols = static_cast<int>(request->value.grid.columns);
             m_pendingRows = static_cast<int>(request->value.grid.rows);
         };
+        cb.semanticPrompt = [this](GhosttySemanticPromptKind kind,
+                                   GhosttySemanticPromptPromptKind promptKind) {
+            if (kind == GHOSTTY_SEMANTIC_PROMPT_PROMPT_START) {
+                if (promptKind == GHOSTTY_SEMANTIC_PROMPT_PROMPT_PRIMARY ||
+                    (!m_promptActive && promptKind == GHOSTTY_SEMANTIC_PROMPT_PROMPT_RIGHT)) {
+                    m_promptActive = true;
+                } else if (promptKind == GHOSTTY_SEMANTIC_PROMPT_PROMPT_CONTINUATION ||
+                           promptKind == GHOSTTY_SEMANTIC_PROMPT_PROMPT_SECONDARY) {
+                    // PS2/续行不得按主 prompt 起清屏（zsh 续行重绘只重画当前续行）
+                    m_promptActive = false;
+                }
+            } else if (kind == GHOSTTY_SEMANTIC_PROMPT_OUTPUT_START ||
+                       kind == GHOSTTY_SEMANTIC_PROMPT_COMMAND_END) {
+                m_promptActive = false;
+            }
+        };
         cb.reset = [this]() {
             m_oscTitle.clear();
             m_pwd.clear();
             m_colorSchemeReportEnabled = false;
+            m_promptActive = false;
             publishTitleIfChanged();
             publishInfo();
         };
@@ -665,12 +683,24 @@ private:
             drainAuthorityWrites();
             // mode 2031 由应用置位后库不会自发首报，块边界检测上升沿补发。
             syncColorSchemeReportMode();
-            if (m_hasPendingResize) applyPendingProgramResize();
-            // 内核内 resize（DECCOLM 等）后同步 canonical size/PTY/视图
-            reconcileTerminalSize();
+            // 块内可能触发了程序化 resize（CSI 8t/DECCOLM 等）：必须先把
+            // 本块已 feed 的输出排在 Resized checkpoint 之前发出，否则视图
+            // 会先喂 checkpoint（已含本块内容）再喂同一批 Output 字节而重复。
+            // 没有尺寸变化时保持输出批合并（不逐块 flush）。
+            const bool terminalResized =
+                m_term.valid() && m_term.cols() > 0 && m_term.rows() > 0 &&
+                (m_term.cols() != m_info.size.cols || m_term.rows() != m_info.size.rows);
+            queueOutput(raw + pos, chunk, startOffset + pos);
+            if (m_hasPendingResize || terminalResized) {
+                flushOutput();
+                if (m_hasPendingResize) applyPendingProgramResize();
+                // 内核内 resize（DECCOLM 等）后同步 canonical size/PTY/视图
+                reconcileTerminalSize();
+            }
+            if (m_deferredResize && terminalAtGround()) maybeApplyDeferredResize();
             pos += chunk;
         }
-        queueOutput(raw, len, startOffset);
+        maybeApplyDeferredResize();
         publishInfo();
     }
 
@@ -783,12 +813,35 @@ private:
         m_colorSchemeReportEnabled = enabled;
     }
 
+    bool terminalAtGround() const {
+        if (!m_term.valid()) return false;
+        bool ground = false;
+        return ghostty_terminal_get(m_term.raw(), GHOSTTY_TERMINAL_DATA_VT_GROUND, &ground) ==
+                   GHOSTTY_SUCCESS &&
+               ground;
+    }
+
+    void maybeApplyDeferredResize() {
+        if (!m_deferredResize || !terminalAtGround()) return;
+        const uint16_t cols = m_deferredCols;
+        const uint16_t rows = m_deferredRows;
+        m_deferredResize = false;
+        applyCanonicalResize(cols, rows);
+    }
+
     void reconcileTerminalSize() {
         if (!m_term.valid() || !m_pty || !m_pty->running()) return;
         const uint16_t cols = m_term.cols();
         const uint16_t rows = m_term.rows();
         if (cols == 0 || rows == 0 || (cols == m_info.size.cols && rows == m_info.size.rows))
             return;
+        if (!terminalAtGround()) {
+            m_deferredResize = true;
+            m_deferredCols = cols;
+            m_deferredRows = rows;
+            return;
+        }
+        flushOutput();
         m_info.size.cols = cols;
         m_info.size.rows = rows;
         ++m_generation;
@@ -811,15 +864,96 @@ private:
         applyCanonicalResize(cols, rows);
     }
 
+    // 在宽度变更 reflow 前把当前 prompt/输入区清空：libghostty-vt 1.4.0 的
+    // prompt 清理在 PageList.resize 之后才执行，reflow 已把宽 prompt 的尾部
+    // 空格折出额外行，zsh 收到 SIGWINCH 按固定行数上移重绘就会在 prompt 上方
+    // 留白并逐次累积。提前逐行清空 startRow..cursorRow 后 reflow 无内容可折，
+    // shell 重绘回到原行数；不用 ED 0 以免误擦 prompt 下方的既有可见内容。
+    // 仅 zsh 集成、VT 处于 ground、光标仍在语义 prompt/输入区且非 alt screen 时启用。
+    bool clearPromptBeforeResize(uint16_t newCols) {
+        if (!m_promptRedraw || !m_promptActive || !m_term.valid()) return false;
+        bool ground = false;
+        if (ghostty_terminal_get(m_term.raw(), GHOSTTY_TERMINAL_DATA_VT_GROUND, &ground) !=
+                GHOSTTY_SUCCESS ||
+            !ground)
+            return false;
+        bool atPrompt = false;
+        if (ghostty_terminal_get(m_term.raw(), GHOSTTY_TERMINAL_DATA_CURSOR_AT_PROMPT, &atPrompt) !=
+                GHOSTTY_SUCCESS ||
+            !atPrompt)
+            return false;
+        if (m_term.meta().altScreen) return false;
+        uint16_t cx = 0;
+        uint16_t cy = 0;
+        if (ghostty_terminal_get(m_term.raw(), GHOSTTY_TERMINAL_DATA_CURSOR_X, &cx) !=
+                GHOSTTY_SUCCESS ||
+            ghostty_terminal_get(m_term.raw(), GHOSTTY_TERMINAL_DATA_CURSOR_Y, &cy) !=
+                GHOSTTY_SUCCESS)
+            return false;
+        const int cursorRow = std::clamp<int>(
+            static_cast<int>(cy), 0, std::max<int>(static_cast<int>(m_term.rows()) - 1, 0));
+        // 按屏幕行语义找当前主 prompt 首行：输入折行/滚动后锚点仍准确
+        // （折行输入行是 PROMPT_CONTINUATION，向上直到最近的 PROMPT 行）。
+        int startRow = -1;
+        for (int row = cursorRow; row >= 0; --row) {
+            const auto semantic = m_term.rowSemanticPrompt(static_cast<uint32_t>(row));
+            if (semantic && *semantic == GHOSTTY_ROW_SEMANTIC_PROMPT) {
+                startRow = row;
+                break;
+            }
+        }
+        if (startRow < 0) return false;
+        // 缩窄后恢复列必须钳到新宽度内，否则 libghostty resize 会把光标折到下一行。
+        const int maxCol = std::max<int>(static_cast<int>(newCols) - 1, 0);
+        const int restoreCol = std::clamp<int>(static_cast<int>(cx), 0, maxCol);
+        std::string seq;
+        for (int row = startRow; row <= cursorRow; ++row) {
+            seq += "\x1b[" + std::to_string(row + 1) + ";1H\x1b[2K";
+        }
+        seq += "\x1b[" + std::to_string(cursorRow + 1) + ";" + std::to_string(restoreCol + 1) + "H";
+        feedInternalSequence(seq);
+        return true;
+    }
+
+    // 权威 VT 的内部写入（非 PTY 输入）：调用方必须保证 VT 处于 ground，
+    // 避免截断流中的半个转义/UTF-8 序列。
+    void feedInternalSequence(const std::string &seq) {
+        const auto *bytes = steer::boundary::ffi::bytesOf(seq.data());
+        m_term.feed(bytes, seq.size());
+        drainAuthorityWrites();
+    }
+
     void applyCanonicalResize(uint16_t cols, uint16_t rows) {
         cols = std::max<uint16_t>(cols, 1);
         rows = std::max<uint16_t>(rows, 1);
-        if (cols == m_info.size.cols && rows == m_info.size.rows) return;
+        if (cols == m_info.size.cols && rows == m_info.size.rows) {
+            m_deferredResize = false;
+            return;
+        }
+        // 解析器停在半个转义/UTF-8 序列时不能 resize/checkpoint：view 会
+        // reset+feed checkpoint 丢掉未完成序列的解析态，后续字节会变可见乱码
+        // （注入 pre-clear 也会破坏流）。等下一次输出回到 ground 再落。
+        if (!terminalAtGround()) {
+            m_deferredResize = true;
+            m_deferredCols = cols;
+            m_deferredRows = rows;
+            return;
+        }
+        m_deferredResize = false;
+        // 已 feed 进权威 VT 但还在输出批合并缓冲里的字节先于 checkpoint 发出：
+        // 若晚于 Resized 事件送达，视图会重复喂入（checkpoint 已含它们）。
+        flushOutput();
+        const bool clearedPrompt = cols != m_info.size.cols && clearPromptBeforeResize(cols);
         m_info.size.cols = cols;
         m_info.size.rows = rows;
         ++m_generation;
         m_term.resize(cols, rows, m_cellWPx, m_cellHPx);
         drainAuthorityWrites();
+        if (clearedPrompt) {
+            // prompt 已清空，等 shell 在 SIGWINCH 后重绘并重新发 A 锚点；期间
+            // 再次 resize 跳过 pre-clear（空行 reflow 不再增长）。
+            m_promptActive = false;
+        }
         if (m_pty && m_pty->running()) m_pty->resize(cols, rows);
         std::string checkpoint = m_term.formatVt();
         publishInfo();
@@ -852,8 +986,9 @@ private:
         for (const auto &a : m_create.args) args << QString::fromStdString(a);
         const QString cwd = QString::fromStdString(m_create.cwd);
         bool marked = false;
+        std::vector<ShellIntegration::Shell> marks;
         if (args.isEmpty() && m_create.loginShell) {
-            const auto marks = ShellIntegration::configuredMarks();
+            marks = ShellIntegration::configuredMarks();
             marked = ShellIntegration::applyToLaunch(
                 &program, &args, ShellIntegration::shellIntegrationDir(), marks);
             if (!marked) {
@@ -880,6 +1015,16 @@ private:
         for (const auto &[k, v] : m_create.env)
             merged.insert(QString::fromStdString(k), QString::fromStdString(v));
         LoginShellEnv::ensureLocale(&merged);
+        if (marked) {
+            const auto shell = ShellIntegration::of(program);
+            if (shell && *shell == ShellIntegration::Shell::Zsh) {
+                const bool commandMarks = std::find(marks.begin(), marks.end(),
+                                                    ShellIntegration::Shell::Zsh) != marks.end();
+                ShellIntegration::applyZshEnv(&merged, ShellIntegration::shellIntegrationDir(),
+                                              commandMarks);
+                m_promptRedraw = true;
+            }
+        }
 #if defined(Q_OS_WIN)
         if (marked) {
             const QString existing = merged.value(QStringLiteral("WSLENV"));
@@ -914,6 +1059,13 @@ private:
     bool m_hasPendingResize = false;
     int m_pendingCols = 0;
     int m_pendingRows = 0;
+    bool m_deferredResize = false;
+    uint16_t m_deferredCols = 0;
+    uint16_t m_deferredRows = 0;
+    // zsh prompt-redraw 工作区（libghostty-vt 1.4.0 的 prompt 清理在 reflow 之后，
+    // 见 clearPromptBeforeResize 注释）
+    bool m_promptRedraw = false;
+    bool m_promptActive = false;
 
     std::string m_oscTitle;
     std::string m_pwd;

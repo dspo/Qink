@@ -609,7 +609,10 @@ void TerminalItem::rebuildFrame() {
             const auto snapStart = std::chrono::steady_clock::now();
             if (auto snap = m_session->snapshot()) {
                 m_snap = std::move(snap);
-                m_snapGen = m_session->generation();
+                // 记取快照前读到的代次：若 fetch 期间 worker 又发布了新代，
+                // 旧代次留待下一轮 polish 再取（绝不把旧快照标成新代次而长期
+                // 跳过刷新——`generation()` 是发布后才自增的）。
+                m_snapGen = gen;
             }
             snapshotNs += static_cast<qint64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
                                                   std::chrono::steady_clock::now() - snapStart)
@@ -890,11 +893,22 @@ void TerminalItem::syncGridSize() {
                                   .arg(isVisible())
                                   .arg(traceSheetId(this));
     }
-    if (cols != m_cols || rows != m_rows) {
-        m_cols = cols;
-        m_rows = rows;
-        emit colsChanged();
-        emit rowsChanged();
+    if (cols != m_viewportCols || rows != m_viewportRows) {
+        m_viewportCols = cols;
+        m_viewportRows = rows;
+        // 首帧权威快照到达前（启动期），视口折算网格就是当前网格：
+        // cols/rows 属性跟随它供启动防线与启动参数使用；首帧快照到达后
+        // 改由 rebuildFrame 跟随权威 canonical size（CSI 8t/peer resize）。
+        if (!m_snap) {
+            if (cols != m_cols) {
+                m_cols = cols;
+                emit colsChanged();
+            }
+            if (rows != m_rows) {
+                m_rows = rows;
+                emit rowsChanged();
+            }
+        }
         m_session->setCellPixelSize(m_atlas.cellWidth(), m_atlas.cellHeight());
         // 单一防抖层在 worker 侧（session::PaneSizing 100ms trailing；首次定版
         // 立即应用，continuous resize 只在停手 100ms 后落 authority/PTY）：
@@ -906,7 +920,7 @@ void TerminalItem::syncGridSize() {
     // 就重进本函数重计）；几何未到（折算出的 1×1 只是占位）只等，上限归
     // m_startFallback
     if (m_startRequested) {
-        if (m_cols >= kStartupMinCols && m_rows >= kStartupMinRows)
+        if (cols >= kStartupMinCols && rows >= kStartupMinRows)
             startPendingSession();
         else if (width() > 0 && height() > 0)
             m_startSettle->start();
@@ -930,7 +944,8 @@ void TerminalItem::startPendingSession() {
                               : m_pendingShellPath;
     m_startedIn = m_pendingCwd.isEmpty() ? QDir::currentPath() : m_pendingCwd;
     m_session->setOwnerKey(m_ownerKey);
-    m_session->start(shell, m_pendingCwd, {}, (std::max)(1, m_cols), (std::max)(1, m_rows));
+    m_session->start(shell, m_pendingCwd, {}, (std::max)(1, m_viewportCols),
+                     (std::max)(1, m_viewportRows));
 }
 
 void TerminalItem::geometryChange(const QRectF &newGeometry, const QRectF &oldGeometry) {
@@ -1803,10 +1818,13 @@ void TerminalItem::openFind() {
     emit findOpenChanged();
     std::optional<std::string> prefill;
     {
+        const uint64_t gen = m_session->generation();
         auto snap = latestPublishedSnapshot(m_session, m_snap);
         if (!m_snap && snap) {
             m_snap = snap;
-            m_snapGen = m_session->generation();
+            // 与 rebuildFrame 同口径：记取快照前读到的代次，fetch 期间若又有
+            // 新发布，下一轮 polish 会再取一次，不把旧快照标成新代次。
+            m_snapGen = gen;
         }
         if (auto sel = snapshotSelectedText(snap.get())) prefill = sel;
     }
@@ -1930,7 +1948,7 @@ bool TerminalItem::followLinkAt(const QPoint &cell, Qt::KeyboardModifiers mods) 
     } else if (auto fresh = m_session->snapshot()) {
         snap = fresh;
         m_snap = fresh;
-        m_snapGen = m_session->generation();
+        m_snapGen = gen;
     }
     if (!snap) return false;
     const auto target =

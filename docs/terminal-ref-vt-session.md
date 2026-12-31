@@ -164,7 +164,7 @@ void clear_scrollback(); void set_theme(TerminalTheme); // 单进程内隐藏/�
 - `VtCore::find(needle)`：`ghostty` search 创建/销毁（`SearchState`）；`find_step(older)` 选上/下一匹配；`FindView{total, selected, hits[{row,start,end,selected}]}` 进 snapshot（仅 viewport 内 hits 合并成 runs）；随输出更新（搜索状态跨 feed 保留）；视图 UI 见 qt-rendering/input-ui refs。
 
 ### 5.3 Marks（OSC 133，对齐 `marks.rs`）
-- 视图 VT 喂字节时并行扫描 OSC 133（`ESC ] 133 ; <body> (BEL | ESC \)`，跨 chunk 边界的状态机）：`A` prompt / `C` 命令开始 / `D;<exit>` 命令结束；记录 `(row id, CommandMark{exit: Option<int>, ms: u32})`；耗时由 `C`→`D` 计算；按 RowId 保留（跨滚动跟随行）；裁剪到 `keep_rows`（内存核算 `estimated_bytes`）。
+- 视图 VT 喂字节时并行扫描 OSC 133（`ESC ] 133 ; <body> (BEL | ESC \)`，跨 chunk 边界的状态机）：`A` prompt / `C` 命令开始 / `D;<exit>` 命令结束；记录 `(row id, CommandMark{exit: Option<int>, ms: u32})`；耗时由 `C`→`D` 计算；按 RowId 保留（跨滚动跟随行）；裁剪到 `keep_rows`（内存核算 `estimated_bytes`）。`A` 的 `k=c`/`k=s`（续行/PS2）与有活动主 prompt 时的 `k=r` 右 prompt 不覆盖主 prompt 行，保证多行命令的命令标记仍挂在主 prompt 行。
 - snapshot.marks 仅暴露 viewport 内 marks（`(row, mark)`）。
 - 不做：权威侧 marks（权威只做 checkpoint/text；marks 属视图显示）。
 

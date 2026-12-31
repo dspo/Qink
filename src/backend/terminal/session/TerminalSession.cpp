@@ -1200,10 +1200,7 @@ private:
                     m_core->resize(e.size.cols, e.size.rows, m_cellWPx, m_cellHPx);
                     if (e.checkpoint && !e.checkpoint->empty())
                         m_core->feed(e.checkpoint->data(), e.checkpoint->size());
-                    m_sizing.kind = session::SizingKind::Sized;
-                    m_sizing.size = e.size;
-                    m_sizing.pendingSize.reset();
-                    m_sizing.pendingSinceMs.reset();
+                    m_sizing.onAuthorityResized(e.size);
                     markDirty(session::Urgency::Immediate);
                     break;
                 }

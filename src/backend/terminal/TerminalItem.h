@@ -411,6 +411,12 @@ private:
     qreal m_appliedFontSize = -1.0;
     int m_cols = 0;
     int m_rows = 0;
+    // 视口几何 × 字形度量折算出的网格尺寸：只用于判断是否要把新尺寸下发给
+    // session，不能拿 m_cols/m_rows 去重——后者会跟随权威快照回写（含程序化
+    // CSI 8t resize / 其他 controller），拿它去重会在视口拖回快照尺寸时漏发，
+    // 让先前的 pending 尺寸迟到生效，造成 PTY 宽与视口不一致。
+    int m_viewportCols = 0;
+    int m_viewportRows = 0;
     bool m_softwareFallback = false;
     // 剪贴板快捷键的 press 归属（#11）：press 被快捷键路径吞掉时记下分类，
     // release 对称吞掉，避免半截 key-up 进编码器；非 macOS 的

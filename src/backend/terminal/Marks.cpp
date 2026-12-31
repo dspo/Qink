@@ -17,6 +17,24 @@ uint64_t steadyMs() {
         duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count());
 }
 
+// OSC 133 A 的 prompt kind 参数：k=p 主 prompt（缺省）、k=r 右 prompt、
+// k=c 续行、k=s secondary（PS2）。
+char promptKindOf(const std::string &body) {
+    size_t pos = 1;
+    while (pos < body.size()) {
+        if (body[pos] == ';') {
+            ++pos;
+            continue;
+        }
+        const size_t end = body.find(';', pos);
+        const size_t len = (end == std::string::npos ? body.size() : end) - pos;
+        if (len == 3 && body[pos] == 'k' && body[pos + 1] == '=') return body[pos + 2];
+        if (end == std::string::npos) break;
+        pos = end + 1;
+    }
+    return 'p';
+}
+
 std::optional<int> parseExit(const std::string &body) {
     const size_t semi = body.find(';');
     if (semi == std::string::npos) return std::nullopt;
@@ -114,6 +132,10 @@ bool Marks::step(const std::string &body, std::optional<RowId> promptRow, uint64
     const uint64_t now = nowMs != 0 ? nowMs : steadyMs();
     const char tag = body[0];
     if (tag == 'A') {
+        const char promptKind = promptKindOf(body);
+        // 续行/右 prompt 不覆盖活动主 prompt 行，命令标记仍挂在主 prompt 上。
+        if (promptKind == 'c' || promptKind == 's') return false;
+        if (promptKind == 'r' && m_prompt) return false;
         if (promptRow)
             m_prompt = ActivePrompt{*promptRow, false, 0};
         else

@@ -154,6 +154,10 @@ private:
     std::string m_pwd;
     bool m_hasSelection = false;
     SnapshotDirty m_snapshotDirty = SnapshotDirty::Dirty;
+    // OSC 133 A 的 promptRow 冷路径会临时调用 ghostty_render_state_update，
+    // 可能清掉终端行脏位；置位后下一次 buildSnapshot 全量重抽本帧行，
+    // 避免 RenderExtract 按 rowDirty 复用到旧行（prompt/PS2 重绘后丢内容）。
+    bool m_forceRowRefresh = false;
     Marks m_marks;
     size_t m_scrollbackLines = kDefaultScrollbackLines;
     size_t m_scrollbackMaxBytes = 0;

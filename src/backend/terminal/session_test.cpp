@@ -271,6 +271,17 @@ void testSessionInteractiveAndResize() {
               },
               4000),
           "CSI 8t canonical resize reflected in view snapshot");
+    // 程序化 canonical resize 后继续输入：输入帧必须携带新尺寸；若仍带旧
+    // pane.size，authority input() 会把 canonical size/PTY 改回旧值。
+    s->write(QByteArrayLiteral("echo AFTER-CSI\r"));
+    check(waitUntil(
+              [&] {
+                  auto snap = s->snapshot();
+                  return snap && snapshotText(*snap).contains("AFTER-CSI") && snap->cols == 70 &&
+                         snap->rows == 20;
+              },
+              4000),
+          "input after CSI 8t resize keeps canonical size");
 
     // authority query ownership: DA VT520 answered once by authority
     // 程序输出查询并由 sleep 占住前台（避免交互 shell 的 line editor 吃掉

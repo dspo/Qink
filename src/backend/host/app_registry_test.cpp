@@ -286,8 +286,8 @@ int main(int argc, char *argv[]) {
                 marks.value(QStringLiteral("default")).toList().isEmpty() &&
                 enumIds == QStringList({QStringLiteral("pwsh"), QStringLiteral("powershell"),
                                         QStringLiteral("cmd"), QStringLiteral("gitbash"),
-                                        QStringLiteral("wsl")}),
-            QStringLiteral("terminal 分区只含 terminal.marks string-set（5 壳枚举，默认空）"));
+                                        QStringLiteral("wsl"), QStringLiteral("zsh")}),
+            QStringLiteral("terminal 分区只含 terminal.marks string-set（6 壳枚举，默认空）"));
     }
     {
         QVariantMap quickideaSection;

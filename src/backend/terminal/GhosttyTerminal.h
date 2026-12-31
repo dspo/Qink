@@ -11,7 +11,7 @@
 //   * WRITE_PTY 应答统一收集到 ptyWrites 队列，由调用方在 vt_write/resize
 //     返回后消费：权威层写回 PTY，视图层直接丢弃（对齐 opencode 双 VT）。
 //   * 回调/选项面由 GhosttyCallbacks 显式选择：权威层接
-//     WRITE_PTY/DA/SIZE/XT checksum/RESIZE_WINDOW/TITLE/PWD/RESET；
+//     WRITE_PTY/DA/SIZE/XT checksum/RESIZE_WINDOW/SEMANTIC_PROMPT/TITLE/PWD/RESET；
 //     视图层接 WRITE_PTY(丢)/BELL/TITLE/PWD/RENDER_HOLD/COLOR_SCHEME/
 //     CLIPBOARD/NOTIFICATION/PROGRESS/RESET。视图不接 DA/SIZE/checksum/
 //     resize_window，避免与权威双应答。
@@ -40,6 +40,8 @@ struct GhosttyCallbacks {
     std::function<bool(GhosttyDeviceAttributes *out)> deviceAttributes;
     std::function<void(bool held)> renderHold;
     std::function<void(const GhosttyTerminalResizeWindow *request)> resizeWindow;
+    std::function<void(GhosttySemanticPromptKind kind, GhosttySemanticPromptPromptKind promptKind)>
+        semanticPrompt;
     std::function<void()> reset;
     std::function<void(std::string title, std::string body)> notification;
     std::function<void(int state, int percent)> progress;
@@ -113,6 +115,8 @@ public:
     uint16_t rows() const;
 
     std::optional<std::string> hyperlinkAt(uint16_t col, uint32_t row) const;
+    // 视口行语义提示（OSC 133 A 标记）：PROMPT / PROMPT_CONTINUATION / NONE。
+    std::optional<GhosttyRowSemanticPrompt> rowSemanticPrompt(uint32_t row) const;
     bool gridRef(GhosttyPointTag tag, uint16_t col, uint32_t row, GhosttyGridRef *out) const;
     bool pointFromGridRef(const GhosttyGridRef &ref, GhosttyPointTag tag, uint16_t *col,
                           uint32_t *row) const;
@@ -139,6 +143,8 @@ private:
     static void onRenderHold(GhosttyTerminalRaw terminal, void *userdata, bool held);
     static void onResizeWindow(GhosttyTerminalRaw terminal, void *userdata,
                                const GhosttyTerminalResizeWindow *request);
+    static void onSemanticPrompt(GhosttyTerminalRaw terminal, void *userdata,
+                                 const GhosttyTerminalSemanticPrompt *event);
     static void onReset(GhosttyTerminalRaw terminal, void *userdata);
     static void onDesktopNotification(GhosttyTerminalRaw terminal, void *userdata,
                                       const GhosttyTerminalDesktopNotification *notification);

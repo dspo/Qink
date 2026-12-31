@@ -481,6 +481,31 @@ std::shared_ptr<TerminalRow> RenderExtract::extractRow(
     return row;
 }
 
+std::optional<RowId> RenderExtract::cursorRowId(VtCore *core) {
+    if (!m_state || !core || !core->m_term.valid()) return std::nullopt;
+    if (ghostty_render_state_update(m_state, core->m_term.raw()) != GHOSTTY_SUCCESS)
+        return std::nullopt;
+    GhosttyRenderStateCursor cursor = GHOSTTY_INIT_SIZED(GhosttyRenderStateCursor);
+    ghostty_render_state_get(m_state, GHOSTTY_RENDER_STATE_DATA_CURSOR, &cursor);
+    if (!cursor.viewport_has_value) return std::nullopt;
+    GhosttyRenderStateRowIterator iter = m_rowIter;
+    GhosttyRenderStateRowIterator iterPtr = iter;
+    if (ghostty_render_state_get(m_state, GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR,
+                                 static_cast<void *>(&iterPtr)) != GHOSTTY_SUCCESS ||
+        iterPtr != iter)
+        return std::nullopt;
+    uint32_t idx = 0;
+    while (ghostty_render_state_row_iterator_next(iter)) {
+        if (idx == cursor.viewport_y) {
+            GhosttyRenderStateRowId rid{};
+            ghostty_render_state_row_get(iter, GHOSTTY_RENDER_STATE_ROW_DATA_ID, &rid);
+            return RowId{rid.bits[0], rid.bits[1]};
+        }
+        ++idx;
+    }
+    return std::nullopt;
+}
+
 bool RenderExtract::buildSnapshot(VtCore *core, TerminalSnapshot *outPtr) {
     TerminalSnapshot &out = *outPtr;
     if (!m_state) return false;
@@ -496,7 +521,8 @@ bool RenderExtract::buildSnapshot(VtCore *core, TerminalSnapshot *outPtr) {
     ghostty_render_state_get(m_state, GHOSTTY_RENDER_STATE_DATA_CURSOR, &cursor);
 
     const GhosttyTerminalMeta termMeta = core->m_term.meta();
-    const bool scrollOnly = core->m_snapshotDirty == VtCore::SnapshotDirty::Clean;
+    const bool forceRefresh = core->m_forceRowRefresh;
+    const bool scrollOnly = !forceRefresh && core->m_snapshotDirty == VtCore::SnapshotDirty::Clean;
     const Rgb defaultFg = fromFfi(colors.foreground);
     const bool hasSelection = core->m_hasSelection;
 
@@ -542,7 +568,7 @@ bool RenderExtract::buildSnapshot(VtCore *core, TerminalSnapshot *outPtr) {
         auto prevHit = findPrev(rowIdx, id);
 
         std::shared_ptr<TerminalRow> reused;
-        if (!rowDirty || scrollOnly) {
+        if ((!rowDirty && !forceRefresh) || scrollOnly) {
             reused = prevHit;
             if (!reused && !hasSelection) {
                 auto it = m_rowCache.find(id);
@@ -656,6 +682,7 @@ bool RenderExtract::buildSnapshot(VtCore *core, TerminalSnapshot *outPtr) {
     evictRowCache(cacheCap);
     m_lastViewportRows = screenRows;
     core->m_snapshotDirty = VtCore::SnapshotDirty::Clean;
+    core->m_forceRowRefresh = false;
 
     out.cols = cols;
     out.rows = rows;
