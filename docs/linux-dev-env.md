@@ -1,6 +1,6 @@
 # Linux 开发环境（Fedora，用户态可复现）
 
-回答的问题：在这台 Fedora 机器上从零把 Linux 开发/打包环境搭起来，需要哪些工具、从哪来、有什么坑。除 libcurl-devel 主路径走 `sudo dnf install`（无 sudo 环境的备选见工具链清单）外，其余工具全程落用户目录、**不需要 sudo**。
+回答的问题：在这台 Fedora 机器上从零把 Linux 开发/打包环境搭起来，需要哪些工具、从哪来、有什么坑。全部工具全程落用户目录、**不需要 sudo**。
 
 ## 工具链清单
 
@@ -12,7 +12,6 @@
 | uv + aqtinstall | uv 0.13.13 / aqt 3.3.0 | uv 装 [astral.sh](https://astral.sh)；`uv venv ~/.venvs/aqt --python 3.13` + `uv pip install aqtinstall` | 安装官方 Qt 二进制 |
 | Qt | 6.12.0（gcc_64） | `aqt install-qt linux desktop 6.12.0 linux_gcc_64 -m qtwebengine qtshadertools qtwebchannel qtpositioning qttasktree --outputdir ~/Qt` | 宿主 dev 构建 + flatpak 打包的 Qt 源 |
 | zig | 0.17.1 | 官方 tarball `~/.local/opt` | **仅** vendoring ghostty-vt Linux slice 时用（见 `third_party/ghostty-vt/README.md`），日常开发不碰 |
-| libcurl（宿主 dev） | 系统包 / 8.24.0 | 主路径：`sudo dnf install -y libcurl-devel`；无 sudo 环境的备选：curl.se 源码自编 `./configure --prefix=$HOME/.local/opt/curl`（openssl/on、其余外部依赖全 off） | 宿主 dev 构建：`src/thinking` 的 `find_package(CURL REQUIRED)` 需要 libcurl 头与库。flatpak 打包不受此项影响（沙箱用 KDE Sdk 自带的 libcurl-devel） |
 | flatpak | 1.18.4 | 系统自带 | 打包/分发 |
 | org.flatpak.Builder | — | `flatpak install --user flathub org.flatpak.Builder` | 沙箱化打包器（系统无 flatpak-builder 包时的正解） |
 | org.kde Platform/Sdk | 6.11 | `flatpak install --user flathub org.kde.Platform/x86_64/6.11 org.kde.Sdk/x86_64/6.11` | 打包 runtime/构建 SDK |
@@ -43,16 +42,10 @@ cmake 4.4.4，与 runtime 同 libc）。Qt 6.12.0 官方二进制 RHEL 9.6 构�
 ## 宿主 dev 构建（非打包）的 cmake 形态
 
 ```sh
-# 有 libcurl-devel（dnf）时：
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_PREFIX_PATH="$HOME/Qt/6.12.0/gcc_64"
 cmake --build build
-
-# 无 sudo、走用户前缀 curl 时，CMAKE_PREFIX_PATH 追加一项：
-#   -DCMAKE_PREFIX_PATH="$HOME/Qt/6.12.0/gcc_64;$HOME/.local/opt/curl"
 ```
-
-缺 curl 头/库时 `src/thinking` configure 失败（`find_package(CURL REQUIRED)`）。
 
 ## 打包
 

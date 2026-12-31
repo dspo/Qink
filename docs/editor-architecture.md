@@ -88,7 +88,7 @@ Core 层的 rope / ChangeSet / Selection / 扩展机制 / history 移植自 Code
 | `sh script/integrate-shots.sh` | `integrate_shots`：完整 Composer（工具条 + suggest + 外点收起 + IME）真装配截图与断言 |
 | `sh script/composer-shots.sh` | qml 直跑台架（QuickMirror.Editor 同签名垫片）：Composer 视觉帧 |
 | `sh script/run-qml-tests.sh` | QML 测例（编辑器垫片；ComposingGuards 等） |
-| `STEER_SELFTEST_THINKING_SHEET=1` | thinking sheet 总装端到端 + TH5.7 行高 21px 断言（`lineHeightPx` 真引擎实测） |
+| `QT_QPA_PLATFORM=offscreen STEER_SELFTEST=1 STEER_SELFTEST_PIANO=1 ./build/Steer.app/Contents/MacOS/Steer` | Piano 子应用总装端到端（真实 piano-harness sidecar + PianoSheet；Composer 编辑器真引擎） |
 
 注：offscreen 平台的 Qt Quick 默认落 software 后端，只绘制文本等基础节点；
 `EditorView` 的 `QSGGeometryNode` 光标/选区/自绘背景在真实窗口（cocoa / Metal /

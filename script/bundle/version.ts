@@ -8,7 +8,7 @@
 //   （即使 HEAD 恰在 tag 上，如 v0.1.2-f6c819b）；有未提交改动追加 -dirty
 //   （诚实标记不静默）；无任何版本 tag 回落 v0.0.0-<hash>（dirty 同构追加）。
 //   「最近」= git describe 语义的最近可达祖先 tag，限 --match 'v*'
-//   （排除 archive/thinking-subtree 等非版本 tag）。
+//   （排除 archive/* 等非版本 tag）。
 
 export type VersionInput =
   | { kind: "tag"; tag: string }

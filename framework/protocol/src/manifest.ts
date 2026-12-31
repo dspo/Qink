@@ -82,7 +82,7 @@ export const RuntimeDecl = Type.Union([
     bundle: Type.Optional(SidecarBundleDecl),
   }, STRICT),
   Type.Object({
-    // 进程内 JS 引擎（thinkingjs / quickjs-ng）
+    // 进程内 JS 引擎（quickjs-ng）
     type: Type.Literal("in-process-engine"),
     engine: Type.String(),
   }, STRICT),

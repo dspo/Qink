@@ -2,11 +2,10 @@
  * 会话上下文扩展：cwd / platform / date / agents_md 四个 system prompt
  * section（每次请求前渲染，输出变化才追加 pi.system 条目）。
  *
- * AGENTS.md 发现逻辑移植自 src/thinking/business/src/project_context.ts
- * （本仓自有代码）：从会话 cwd 向上走到 git work-tree 根（含 .git 的那一层，
+ * AGENTS.md 发现逻辑：从会话 cwd 向上走到 git work-tree 根（含 .git 的那一层，
  * worktree 的 .git 是文件同样算）或文件系统根，收集沿途的 AGENTS.md，
  * 按「根先叶后」排序渲染；每个文件 32 KiB UTF-8 护栏，超限截断并附显式
- * 标记行。全部读取走请求的 ExecutionEnv（不再有旧实现注入的 engine:* seam）。
+ * 标记行。全部读取走请求的 ExecutionEnv。
  * 一个都找不到时省略整个 section（prompt 装配不因环境缺项失败）。
  */
 

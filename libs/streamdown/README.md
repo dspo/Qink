@@ -1,6 +1,6 @@
 # StreamDown
 
-C++/QML streaming Markdown rendering library for Steer Thinking sheets.
+C++/QML streaming Markdown rendering library for Steer's Piano transcript and QuickIdea Markdown views.
 
 ## Layout
 
@@ -35,25 +35,21 @@ C++/QML streaming Markdown rendering library for Steer Thinking sheets.
 
 ## Host integration
 
-- `TranscriptRowModel` owns two `StreamDocument`s per assistant row
-  (`thoughts`/`text`); `TranscriptStore` deltas call `appendText` → document
-  append directly.
-- `TranscriptViewportModel` flattens row×block into viewport entries (non-assistant
-  rows passthrough; assistant rows expand to `thinkingHead`, block entries,
-  streaming caret, actions); `TranscriptView`'s outer ListView virtualizes at
-  block granularity and exposes `itemIndexForRow` / `anchorIndexForRow` /
-  `itemIndexForRowEntry` / `blockIndexForRow` helpers.
-- `ThinkingSheet` toggles row documents via
-  `TranscriptRowModel::setStreamActive(shown && window.active)`; hidden sheets
-  buffer deltas without parsing or emitting model signals.
-- `Steer/piano/StreamHost*.qml` injects `MathDoc.setHtml` (inline math
-  `data-tex` spans through `StreamSelectableTextEdit` with copy/cut math rebuild
-  and cross-block selection drag), QuickTex `MathBlock`, `CodeCard`/TsHighlighter,
-  and theme tokens. Truncated documents show a visible notice in assistant rows.
+- `Steer/piano/PianoMarkdown.qml` wraps `StreamDocument`/`StreamMarkdown` for
+  assistant text (paced reveal via `advanceTo`, final state via
+  `finishStreaming()`); `UserBubble.qml` renders user Markdown through
+  `StreamDocument`.
+- `TranscriptView.qml` toggles `streamActive` (`PianoSheet.qml` passes
+  `shown && window.active`), which drives `StreamDocument.active`; hidden sheets
+  freeze streaming deltas without parsing or emitting model signals.
+- `Steer/piano/StreamHost*.qml` injects `StreamSelectableTextEdit` (inline math
+  `data-tex` spans, copy/cut math rebuild and cross-block selection drag),
+  QuickTex `MathBlock`, `CodeCard`/TsHighlighter, mermaid/svg fences, and theme
+  tokens. Truncated documents show a visible notice in assistant rows.
 - Raw HTML is always escaped as literal text. QuickIdea's hover/signature popups
   and Markdown preview render inline content through `StreamRichText` (block
   layout stays with `MarkdownDocument`). The former `MarkdownCompat` +
-  `Text.MarkdownText` bridge, `ThinkingCard`, `StreamMathText` and the old
+  `Text.MarkdownText` bridge, `StreamMathText` and the old
   `MarkdownBlocks`/`MarkdownSplit`/`MathRichText` paths are removed.
 
 ## Build & tests

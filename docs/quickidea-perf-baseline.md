@@ -231,8 +231,8 @@ python3 script/perf-compare.py .perf-runs/before.render8.json .perf-runs/after.r
   QT_QPA_PLATFORM=offscreen ./build/Steer.app/Contents/MacOS/Steer`）全绿，
   覆盖真实 sidecar 端到端与 fake server 失败/重命名/冲突路径。
 - C++ 与 QML 门禁：`script/lint-cpp.sh`、`script/check-cpp-boundaries.py`、
-  `script/check-thinking-boundary.sh`、`script/check-host-boundary.sh`、
-  `script/lint.sh`、`script/check-qml-js-hygiene.py` 全部通过。
+  `script/check-host-boundary.sh`、`script/lint.sh`、
+  `script/check-qml-js-hygiene.py` 全部通过。
 
 ## 7. MR2 进展（同机改前/改后，2026-12-22）
 
@@ -293,4 +293,4 @@ python3 script/perf-compare.py .perf-runs/mr2-before.render6.json .perf-runs/mr2
 
 - `quickmirror_editor_test`：全量 PASS（新增 marks 行索引/跨行/优先级/多 source/四样式/清空/更新、格式缓存失效、inlay/widget 局部布局/测量、增量布局单行/换行/删行/多段/undo/redo、折叠、共享视图、多光标、DisplayMap 局部失效、`debugCacheStats` 结构断言）。
 - `quickmirror_bench --gate`：13/13；`ctest -R "quickmirror_editor_test|quickmirror_bench_gate|quickidea_editor_layout|quickidea_server|quickidea_navigation"`：5/5。
-- `script/lint-cpp.sh`（clang-format + clang-tidy）、`script/check-cpp-boundaries.py`、`script/check-thinking-boundary.sh`、`script/check-host-boundary.sh`、`script/check-qml-js-hygiene.py`、`script/lint.sh` 全部通过（`lint.sh` 在 rebase 到最新 main 后补齐同版 `Steer.qmltypes/qmldir` 复验）。
+- `script/lint-cpp.sh`（clang-format + clang-tidy）、`script/check-cpp-boundaries.py`、`script/check-host-boundary.sh`、`script/check-qml-js-hygiene.py`、`script/lint.sh` 全部通过（`lint.sh` 在 rebase 到最新 main 后补齐同版 `Steer.qmltypes/qmldir` 复验）。

@@ -154,7 +154,7 @@ export async function pipeline(ctx: Ctx): Promise<{ result: string; dmg: string 
 
   // ---- [2/6] 依赖（下载 + 就位）-----------------------------------------
   // 先下载依赖再编译：bun install 装 JS 依赖；configure 内 FetchContent 拉 C++ 依赖，
-  // 清单包（libuv/simdjson/xxhash/curl）由 vcpkg 工具链按 vcpkg.json 安装。
+  // 清单包（openssl / cmark-gfm）由 vcpkg 工具链按 vcpkg.json 安装。
   r.emit({ t: "phase", index: 2, total: PHASES, title: "Dependencies" });
   // 构建树全清：旧 CMakeCache 可能指向别的 Qt，旧目标文件也不留
   rmSync(cfg.buildDir, { recursive: true, force: true });

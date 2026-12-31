@@ -157,7 +157,7 @@ jobs:
         run: sh vcpkg/bootstrap-vcpkg.sh
 
       - name: vcpkg binary cache (files backend)
-        # 与 ci.yml 同款：清单不变即命中，省掉 OpenSSL/curl 首编的 15–30 分钟。
+        # 与 ci.yml 同款：清单不变即命中，省掉 OpenSSL 首编的 15–30 分钟。
         uses: actions/cache@v6
         with:
           path: vcpkg-binary-cache

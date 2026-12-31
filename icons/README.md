@@ -20,7 +20,7 @@
   pulse、pi、check、plus、minus（diff 保留 QML 加减线几何）。
 - gear：lucide「settings」原样（24 盒，见下方许可台账）。
 - grip-vertical：lucide「grip-vertical」原样（24 盒，拖拽抓柄；ISC，见下方许可台账）。
-- 工具种类图标（thinking 工具卡专用，lucide 原样 24 盒）：bot、file-text、
+- 工具种类图标（Piano 工具卡专用，lucide 原样 24 盒）：bot、file-text、
   file-diff、file-pen、list-checks、wrench（ISC，见下方许可台账）。
 - download（Piano 看图器「保存图片」钮，四期）：lucide「download」原样（24 盒，ISC，
   见下方许可台账）。

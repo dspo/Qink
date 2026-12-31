@@ -1,7 +1,6 @@
-// piano 子应用 manifest。Piano 取代 thinking sheet（subapps/thinking.ts 已随
-// ThinkingSheet 退役删除）：会话侧从进程内 QuickJS harness（thinkingjs）迁到
-// Bun 单文件 sidecar（piano-harness），宿主侧 C++ 装配层 PianoLink /
-// PianoConversation 已就位（docs/piano-host.md），body 是 Steer/piano/PianoSheet.qml。
+// piano 子应用 manifest：会话侧是 Bun 单文件 sidecar（piano-harness），宿主侧
+// C++ 装配层 PianoLink / PianoConversation（docs/piano-host.md），body 是
+// Steer/piano/PianoSheet.qml。
 import type { SubAppManifest } from "@steer/protocol";
 
 export default {

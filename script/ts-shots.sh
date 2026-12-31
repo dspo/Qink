@@ -2,8 +2,6 @@
 # P2 高亮验收台架（offscreen，不弹窗）：ts vs 词法器对照截图（深/浅）+
 # 1000 行性能数字 + SPDX 清单，产物落 build/shots/ts/。
 # 用法：script/ts-shots.sh（需先完成一次 cmake 构建）
-#（CodeCard/AnsiOutput/DiffBlock 的生产路径帧原由 script/thinking-shots.sh 产出，
-# ThinkingSheet 已退役删除；Piano 转录重写后再补。）
 set -e
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
@@ -16,7 +14,7 @@ mkdir -p "$SHOTS_DIR"
 
 # ---- SPDX 清单（逐仓 tag LICENSE 实证；Unicode-DFS 例外如实披露）----
 cat > "$SHOTS_DIR/spdx-manifest.txt" <<'EOF'
-# Steer thinking 高亮第三方 SPDX 清单（P2，方案 §3.2/§3.5）
+# Steer 高亮第三方 SPDX 清单（P2，方案 §3.2/§3.5）
 # 形态：FetchContent URL+SHA256 固定 tag tarball；LICENSE 逐仓 tag 实证。
 # 本清单由 script/ts-shots.sh 生成；版本锚点见根 CMakeLists.txt。
 

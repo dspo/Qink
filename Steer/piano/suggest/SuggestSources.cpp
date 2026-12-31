@@ -181,7 +181,7 @@ const QStringList &mockFiles() {
         QStringList out = {
             QStringLiteral("src/session/composer-editor.ts"),
             QStringLiteral("src/session/slash.ts"),
-            QStringLiteral("src/session/thinking-port.ts"),
+            QStringLiteral("src/session/trace/thinking.tsx"),
             QStringLiteral("src/ui/app.tsx"),
             QStringLiteral("src/ui/composer.tsx"),
             QStringLiteral("src/store/sessions.ts"),
@@ -193,7 +193,7 @@ const QStringList &mockFiles() {
             QStringLiteral("lab/Composer.qml"),
             QStringLiteral("docs/pi-harness-frontend.md"),
             QStringLiteral("docs/suggest-widget.md"),
-            QStringLiteral("docs/thinking-sheet-ui.md"),
+            QStringLiteral("docs/piano-host.md"),
             QStringLiteral("package.json"),
             QStringLiteral("AGENTS.md"),
             QStringLiteral("README.md"),

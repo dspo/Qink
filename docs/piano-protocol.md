@@ -103,8 +103,8 @@
 `type == "chat"`。
 
 `CatalogReport`（`models.list` 的 `report`）：agentDir 实况诊断。providers 为空
-时宿主 UI 不该只说「没有可用模型」——用它说明真实原因与确切路径（历史教训：
-上一个 Thinking subapp 死于宿主只拿到空清单，UI 却声称「models.json 不存在」）。
+时宿主 UI 不该只说「没有可用模型」——用它说明真实原因与确切路径（空清单也要
+如实报出诊断，不要含糊地声称「models.json 不存在」）。
 
 ```
 {

@@ -9,8 +9,6 @@
 # 产物落 build/shots/fixc/：
 #   ⑤ Composer busy 极档 320/384 容纳断言 + 思考档位/发送道菜单开态
 #     （U3/I-206，controls 同款通路；访问模式菜单随沙箱面 Phase 2 摘除）
-# （①–④ 转录/查找/queue 断言原走 ThinkingBench + 生产 ThinkingSheet，该 sheet
-# 已退役删除；Piano 转录重写落地后按新 body 补回。）
 # 断言行以 "ASSERT ...=PASS/FAIL" 打印；任一 FAIL 台架非零退出，脚本直通
 # 退出码（评审三轮阻断项 5：断言是判据，不是截图装饰）。
 set -e

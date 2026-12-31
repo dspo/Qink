@@ -10,7 +10,7 @@ web 侧（bun workspaces）不在此管辖，见根 package.json / bun.lock。
 | 层 | 取料路线 | 覆盖范围 | 钉法 |
 |---|---|---|---|
 | 1 | Qt 官方开源二进制（aqt / install-qt-action） | Qt 6.12.0（Core/Gui/Quick/Qml/QuickControls2/ShaderTools/WebEngine/WebChannel） | 版本号双锚：`script/setup-qt.sh` 的 `QT_VERSION` 与 `.github/workflows/ci.yml` install-qt-action `version`（互指同源，升级同 PR 同步改） |
-| 2 | vcpkg 清单模式（manifest mode） | libuv / simdjson / xxhash / curl / cmark-gfm | `vcpkg.json`：`builtin-baseline` 钉 registry 快照 commit + `overrides` 钉包版本（首轮与原工程 FetchContent 同版）；curl 不 override，取 baseline 最新 |
+| 2 | vcpkg 清单模式（manifest mode） | OpenSSL / cmark-gfm | `vcpkg.json`：`builtin-baseline` 钉 registry 快照 commit + `overrides` 钉包版本（cmark-gfm 0.29.0.13；OpenSSL 随 baseline，不 override） |
 | 3 | FetchContent 兜底（URL+SHA256 钉上游发布工件） | vcpkg 没有合意版本的包：quickjs-ng、tree-sitter 族 | URL 指上游官方发布工件 + SHA256 双锚纪律（见下）；SOURCE_SUBDIR 指不存在目录 = 只解包不执行（tree-sitter 族先例） |
 | 4 | vendor / 资产 | 字体（JetBrains Mono / Geist / KaTeX）、vendor JS（mermaid / happy-dom）、ghostty-vt（D3 例外） | 各目录 README 台账，范围外不动；ghostty-vt 1.4.0 上游无官方预编译工件，三平台源码构建 vendored（见 D3） |
 
@@ -20,10 +20,8 @@ web 侧（bun workspaces）不在此管辖，见根 package.json / bun.lock。
   Windows 的 Qt 官方二进制是 /MD 运行时，因此 Windows preset 钉
   `VCPKG_TARGET_TRIPLET=x64-windows-static-md`（静态第三方库但 MD 兼容 CRT，
   与 Qt 同运行时混链才成立）。osx / linux 默认 triplet 已是静态，不写死。
-- curl 的 TLS 后端：走 vcpkg 端口的默认 `ssl` feature（按平台解析）：Windows
-  = schannel + sspi（系统 TLS，免 OpenSSL 交叉合规面）；macOS / Linux 默认
-  OpenSSL 后端（Apache-2.0，无许可证红线）。端口无独立 schannel feature，
-  清单里不写 features（语义已由端口默认给足）。
+- OpenSSL：vcpkg 清单显式依赖（`find_package(OpenSSL)`，Ed25519 验签）；
+  Apache-2.0，无许可证红线。cmark-gfm 为 StreamDown 解析内核（BSD-2-Clause）。
 
 ### vcpkg checkout 的安放与解析（机器级）
 
@@ -47,7 +45,7 @@ config 等），混居有误删与版本演进风险。
 
 ### 二进制缓存（CI 的慢包提速）
 
-vcpkg 清单 install 的大头是 OpenSSL / curl 的首次源码构建（15–30 分钟）。两腿
+vcpkg 清单 install 的大头是 OpenSSL 的首次源码构建（15–30 分钟）。两腿
 都用 **files 后端 + `actions/cache`**：
 
 - job 级 `VCPKG_BINARY_SOURCES: "clear;files,${{ github.workspace }}/vcpkg-binary-cache,read-write"`；
@@ -58,14 +56,14 @@ vcpkg 清单 install 的大头是 OpenSSL / curl 的首次源码构建（15–30
 **不要用 `x-gha` 后端**：vcpkg 在其后续版本里已移除该后端（本仓 pin 的
 baseline `3a05e73` 直接报 `The 'x-gha' binary caching backend has been
 removed`）。需要共享缓存时可换 NuGet feed（vcpkg 文档的下一步建议），但对本
-工程四包规模，files + `actions/cache` 已足够且不引外部服务。缓存缺失属非致命：
+工程两包清单规模，files + `actions/cache` 已足够且不引外部服务。缓存缺失属非致命：
 vcpkg 回退源码构建，CI 只是变慢不会变红。
 
 ### 构建类型（无 CMAKE_BUILD_TYPE 时的口径）
 
 preset 不设 `CMAKE_BUILD_TYPE`，与改造前 `cmake -B build -G Ninja` 的开发口径
-一致（全工程未优化）。相应地 vcpkg 解析 **debug** 变体静态库（链接行可见
-`libcurl-d.a` 与 `debug/lib/libuv.a`），与未优化的自身代码同档；分发走
+一致（全工程未优化）。相应地 vcpkg 解析 **debug** 变体静态库，与未优化的
+自身代码同档；分发走
 `script/bundle-mac`，它在 `script/bundle/pipeline.ts` 里显式传
 `-DCMAKE_BUILD_TYPE=Release`，届时自动取 release 变体。要调优化档就改一处，
 两边（自身代码与 vcpkg 包）同时对齐，不会出现混合配置。
@@ -82,10 +80,9 @@ preset 不设 `CMAKE_BUILD_TYPE`，与改造前 `cmake -B build -G Ninja` 的开
 | 依赖 | 版本 | 路线 | 钉法位置 | 许可 |
 |---|---|---|---|---|
 | Qt6（Quick/WebEngine/...） | 6.12.0（含 qtwebengine/qtwebchannel/qtshadertools/qtpositioning/qttasktree） | 第 1 层 | setup-qt.sh + ci.yml 双锚 | LGPL v3（动态链接） |
-| OpenSSL | 随 baseline | 第 2 层 | vcpkg.json 显式声明（Ed25519 验签；此前经 curl 的 ssl feature 传递带入，curl 随 thinking harness 退役后改显式） | Apache-2.0 |
+| OpenSSL | 随 baseline | 第 2 层 | vcpkg.json 显式声明（Ed25519 验签） | Apache-2.0 |
 | cmark-gfm | 0.29.0.13（随 baseline） | 第 2 层 | vcpkg.json（StreamDown 解析内核，BSD-2-Clause；vcpkg port 已存在） | BSD-2-Clause（GitHub cmark-gfm；分发随附许可证文本） |
-| ~~libuv / simdjson / xxhash / curl / sqlite3~~ | — | — | 已随 thinkingjs harness 退役从 vcpkg.json 移除（2026-12；唯一消费方是已删除的 src/thinking） | — |
-| quickjs-ng | v0.18.0 | 第 3 层例外 D1 | 根 CMakeLists FetchContent（mermaid 全语法服务消费；原 src/thinking 承载已随该子项目退役迁入根工程） | MIT |
+| quickjs-ng | v0.18.0 | 第 3 层例外 D1 | 根 CMakeLists FetchContent（mermaid 全语法服务消费） | MIT |
 | tree-sitter core | v0.27.2 | 第 3 层例外 D2 | 根 CMakeLists FetchContent | MIT |
 | tree-sitter 语法库 ×10 | 见根 CMakeLists 白名单注释 | 第 3 层例外 D2 | 根 CMakeLists FetchContent | MIT（逐仓实证） |
 | QuickMirror（本仓自研） | 随主仓（原隔离 spike，完成后搬回） | 本仓代码（libs/quickmirror），非第三方依赖 | 随主仓源码；README/LICENSE/NOTICE 同目录 | 随主仓 Apache-2.0；其中 `src/core/` 的 rope/ChangeSet/Selection/扩展机制/history 移植自 CodeMirror 6（MIT，Marijn Haverbeke），`src/core/NOTICE` 保留出处，NOTICE 随分发 |
@@ -106,10 +103,10 @@ URL 必须指上游官方发布工件（发布页 / 官网直下，不用第三�
 ### D1：quickjs-ng 保持源码吸收（FetchContent v0.18.0）
 
 vcpkg 端口停留在 0.16.2（滞后两个 minor），不满足「与现工程同版或更新」的
-合意口径，按政策归第 3 层。harness 侧对 qjs 保留 BUILD/INSTALL 双面
-（quickjs 仍是源码吸收，安装态依赖同前缀的 qjsConfig.cmake）。
+合意口径，按政策归第 3 层。根 CMakeLists 走 FetchContent 源码吸收 v0.18.0
+（`QJS_ENABLE_INSTALL OFF`），mermaid 全语法服务直链库目标 qjs。
 **回迁触发器：vcpkg 端口 ≥ 0.18 时迁第 2 层**（vcpkg.json overrides + 删
-FetchContent_Declare），届时同步收敛 BUILD/INSTALL 双面。
+FetchContent_Declare）。
 
 ### D2：tree-sitter 族整体保持 FetchContent（零改动）
 
@@ -198,16 +195,16 @@ bump 复核清单：除 `third_party/ghostty-vt/README.md` 升级流程外，必
 1. `git ls-remote https://github.com/microsoft/vcpkg HEAD` 取新 commit；
 2. `vcpkg.json` 的 `builtin-baseline` 改为新值，`script/setup-vcpkg.sh` 重跑
    （fetch + checkout 幂等）；
-3. overrides 按需提升（见下）；curl 等未 override 包自动随 baseline；
+3. overrides 按需提升（见下）；OpenSSL 等未 override 包自动随 baseline；
 4. 干净 configure + 全量 ctest 过绿后提交（同时核对 macOS/Linux 两侧端口
    在新 baseline 可构建）。
 
 ### overrides 提升
 
 overrides 的语义是「钉住不动」，提升 = 显式改版本号并过回归；不写 overrides
-的包（curl）跟随 baseline 漂浮，属预期行为。首轮 overrides 与原工程
-FetchContent 版本一致（libuv 1.53.0 / simdjson 3.13.0 / xxhash 0.8.4），
-后续提升按「喜新厌旧、最新稳定版」政策逐包推进，一次一包过 ctest。
+的包（OpenSSL）跟随 baseline 漂浮，属预期行为。首轮 cmark-gfm override 与
+原工程版本一致（0.29.0.13），后续提升按「喜新厌旧、最新稳定版」政策逐包推进，
+一次一包过 ctest。
 
 ### Qt 6.12.x 小步跟升
 
@@ -238,11 +235,8 @@ FetchContent 版本一致（libuv 1.53.0 / simdjson 3.13.0 / xxhash 0.8.4），
   原 Scintilla 引擎及其 FetchContent/胶水/许可随包链路整体移除，新增
   `quickmirror-LICENSE` + `quickmirror-NOTICE` 随包分发。
 - 2026-12：引入 vcpkg 清单模式 + CMakePresets + setup 脚本；
-  ghostty-vt 迁第 3 层；libuv/simdjson/xxhash/curl 迁第 2 层。
-  此前形态：libuv/simdjson/xxhash/quickjs 全走 src/thinking 的
-  FetchContent（GIT_TAG 钉版），ghostty-vt 为 vendor 源码树（git 历史可查）。
-  （src/thinking 子项目已随 thinkingjs 引擎退役删除；quickjs-ng 迁根
-  CMakeLists，libuv/simdjson/xxhash 不再被任何目标消费。历史记录保留。）
+  ghostty-vt 迁第 3 层；OpenSSL / cmark-gfm 走第 2 层（vcpkg）；
+  quickjs-ng 与 tree-sitter 族走根 CMakeLists FetchContent。
 - 2026-12（vcpkg sibling MR）：checkout 安放位从 `~/.steer-tools/vcpkg`
   迁主仓根平级 `<主仓名>.vcpkg`（拓扑约定而非全局常量）；三处消费方
   （setup 脚本 / bundle 管线 / 根 CMakeLists）统一解析顺序 env → 规范位，

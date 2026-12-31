@@ -31,8 +31,8 @@
 
 - **过不了门禁。** 原样写法（`property string sheetId: parent.sheetId` 等）在本项目 `.qmllint.ini`（`MaxWarnings=0`、`MissingProperty=warning`）下报三条 `[missing-property]`，rc=255。要过门得给每个 body 的每条注入加 `as` 转型到带声明属性的宿主类型。
 - **`required` 必须全拆。** `required` 加 `source` 绑定直接失败：`Required property sheetId was not initialized`，Loader 进 Error，item 为 null。7 个 body 的 `required` 契约要全部改成可写属性。
-- **「夹具不受影响」不成立（L482）。** 显式赋值只保护夹具显式写了的属性。夹具式父项下 `shown` 从默认 `true` 翻成 `false`，并打出 `Unable to assign [undefined] to bool`。`ThinkingSheet` 的 4 处直接实例化（`tests/qml/tst_Wave3H.qml:270`、`script/FixaShots.qml:86`、`script/ThinkingBench.qml:320`、`script/ComposerShots.qml:206`）都没有显式写 `shown`。
-- **自检探针丢失。** 宿主在 `Steer/SheetHost.qml:186` 设的 `objectName: "thinkingBody"` 是自检的 UI 探针，新模型没有通道把它送到 body。
+- **「夹具不受影响」不成立（L482）。** 显式赋值只保护夹具显式写了的属性。夹具式父项下 `shown` 从默认 `true` 翻成 `false`，并打出 `Unable to assign [undefined] to bool`。既有 sheet body 的 4 处直接实例化夹具都没有显式写 `shown`。
+- **自检探针丢失。** 宿主在 `Steer/SheetHost.qml` 设的 `objectName: "pianoBody"` 是自检的 UI 探针，新模型没有通道把它送到 body。
 - **动态作用域回流。** URL 加载的 body 能裸名访问宿主文件的 id 与根属性，只剩 qmllint 的 `[unqualified]` 在兜。现状的内联 `Component` 配 `pragma ComponentBehavior: Bound` 是编译期隔离。
 
 换来的是删掉 `Steer/SheetHost.qml:106-111` 的 6 行分派。这些内联 `Component` 本身就是每个 kind 必须手写的类型化适配器，也是全仓 `Steer/` 下 191 处 `required property` 在用的 Qt 6 推荐范式（项目 Skills `qt-qml-review` DEL-1）。
@@ -68,7 +68,7 @@
 - **manifest 用 TS 而不是 JSON（L108）。** `Steer/SheetRegistry.qml:25-53` 每条 spec 的决策理由（如 subsession 的 restore never 是 User 拍板）在 JSON 里无处安放，JSON 也谈不上 typecheck。
 - **框架 op 走专用路由（L369-373）。** 现在靠保留字与应用 op 共用一个命名空间。新增 op 走专用路由是纯增量，更贴合红线 1；`hello` 作为历史例外留在 `/process`。
 - **`@steer/protocol` 的「零运行时依赖」与 TypeBox 冲突（L505）。** 拆子路径：根入口纯类型与纯函数，manifest 校验单独一个子路径、只给构建脚本用。钉哪个版本也要写明：仓库现为 1.3.27（`pi-harness/package.json:8`，随 pi-coding-agent），npm 最新为 1.4.8【探查】，不同版本在 bun 的 isolated 布局下是两个实例。
-- **`MetricsBus` 线程归属未定义（L420-423）。** `ThinkingLink` 的 worker 线程和终端 PTY 线程都是生产者。需写明只在 GUI 线程 `report`，worker 经 queued 信号投递。
+- **`MetricsBus` 线程归属未定义（L420-423）。** `PiSessionLink` 的 worker 线程和终端 PTY 线程都是生产者。需写明只在 GUI 线程 `report`，worker 经 queued 信号投递。
 - **风险 3 实测不成立（L710）。** 子类实例上的 `WebChannel.id` 被正常解析，发布面含继承的属性与方法。PR1 可删掉这个 spike 和组合退路。
 - **dev 假桥「统一」是行为决策（L566-569）。** pi-app 只在 transport 缺失时降级（`pi-app/src/store/sessions.ts:1024-1033`），codespace 在 DEV 下连接失败也降级（`codespace-app/src/bridge/connect.ts:9-19`）。统一成后者会让 pi-app 的真实连接失败被假桥吞掉。
 
@@ -98,7 +98,7 @@
 - **单例纪律（§5.1）：** 在 6.12.1 上实测成立，带默认构造就不走 `create()`。
 - **web-sdk 的去重目标（§7.3）：** 是实的。两份 `qwebchannel.ts` 的 `loadQWebChannelScript` 与 `connectChannel` 函数体经 diff 确认完全相同。
 - **终止与句柄协议**：`docs/sheet-handle-protocol.md`、`docs/sheet-termination-protocol.md` 都不规定注入机制，所以 §6.2 的两种做法都不违约。
-- **依赖方向守卫（§3.2 红线 3）：** `script/check-thinking-boundary.sh` 已接入 `make lint` 与 CI，`check-host-boundary.sh` 照搬即可。
+- **依赖方向守卫（§3.2 红线 3）：** 既有应用边界守卫已接入 `make lint` 与 CI，`check-host-boundary.sh` 照搬即可。
 
 ## 术语
 
@@ -124,7 +124,7 @@
 - **L439 · [P1] 设置路径与既有 `settings.json` 同根并存** — 建议 `SettingsStore` 做这个文件缺失的写者。
 - **L451-485 · [P1] §6.2 建议改用退路作主方案** — 见「必须改」第 1 条。
 - **L475 · [P2] 示例与现状不一致** — `initialUrl` 的回退属于行为变更，与 PR1「行为保持」冲突。
-- **L482 · [P2] 夹具兼容性论断不成立** — `ThinkingSheet` 的 4 处夹具都没有显式写 `shown`。
+- **L482 · [P2] 夹具兼容性论断不成立** — 既有 sheet body 的 4 处夹具都没有显式写 `shown`。
 - **L505 · [P2]「纯 TS，零运行时依赖」与 TypeBox 冲突** — 拆子路径；写明钉哪个版本。
 - **L522 · [P3] hoist 措辞** — bun 是 isolated 布局。根 `package.json` 的 test 与 typecheck 链要加新包。
 - **L566-569 · [P2] dev 假桥「统一」是行为决策** — 统一成 codespace 的语义会让 pi-app 的真实连接失败被吞掉。

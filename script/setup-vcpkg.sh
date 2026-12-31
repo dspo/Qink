@@ -60,7 +60,7 @@ configure 无需 export：cmake --preset 与 script/bundle-mac 都会自动解�
     cmake --preset $preset
 自定义 vcpkg 安装才需要：export VCPKG_ROOT=<你的 checkout>。
 
-首次 configure 会在清单模式触发 vcpkg install（4 包 + OpenSSL 首编，15–30
+首次 configure 会在清单模式触发 vcpkg install（OpenSSL 等清单依赖首编，15–30
 分钟属预期），之后走 VCPKG_DEFAULT_BINARY_CACHE / CI 二进制缓存提速。
 
 EOF

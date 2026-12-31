@@ -680,7 +680,7 @@ SheetLifecycle（终止契约）、ContainerDrain（两相编排）、Workspaces
 |---|---|
 | qmllint 门禁 | `property …: parent.xxx` 原样写法报 3 条 `[missing-property]`，rc=255（MaxWarnings=0）；要过门须每条注入加 `as` 转型到带声明属性的宿主类型 |
 | required 契约 | `required` + `source` 绑定直接失败（Required property not initialized，Loader Error、item null）；7 个 body 的 required 全拆 |
-| 夹具兼容 | 「显式赋值保护夹具」不成立：夹具式父项下 shown 从默认 true 翻 false + `Unable to assign [undefined] to bool`（历史证据：退役前的 ThinkingSheet 4 处直接实例化都没显式写 shown） |
+| 夹具兼容 | 「显式赋值保护夹具」不成立：夹具式父项下 shown 从默认 true 翻 false + `Unable to assign [undefined] to bool`（历史证据：既有 sheet body 的 4 处直接实例化都没显式写 shown） |
 | 自检探针 | objectName 探针没有通道送进 URL 加载的 body |
 | 作用域 | URL body 裸名可见宿主文件 id 与根属性（动态作用域回流），只剩 qmllint `[unqualified]` 兜 |
 
@@ -959,7 +959,7 @@ SettingsWindow 按 AppRegistry.settingsSections() 列分区；字段变更 → S
 新增：
 
 - `framework/protocol/`（根入口纯类型纯函数 + `/manifest` TypeBox 子路径，钉 1.3.27）；frame.ts 自 contracts 迁入（re-export 垫片，测试随迁）。
-- `subapps/{pi,codespace,terminal,browser,mermaid}.ts`（thinking 已随其 sheet 退役删除，现为 `piano.ts`）：逐字转录现 AppRegistry.surfaceSpec + kindSpecs，**决策理由注释随迁**。
+- `subapps/{browser,codespace,mermaid,pi,piano,quickidea,terminal}.ts`：逐字转录现 AppRegistry.surfaceSpec + kindSpecs，**决策理由注释随迁**。
 - `script/gen-app-registry.ts` + CMake configure 期 execute_process + qt_add_resources（二进制目录产物，不入库）。
 - `src/backend/host/{AppRegistry,SidecarRuntime,SheetBridgeBase}.{h,cpp}`（基类收窄 dark/title，QML_UNCREATABLE）。
 
@@ -1124,7 +1124,7 @@ SettingsWindow 按 AppRegistry.settingsSections() 列分区；字段变更 → S
 - **框架词汇四词封闭集**：`steer.attention` / `steer.attentionCleared`（可对账边沿）+ `steer.workCompleted` / `steer.workFailed`（一次性发生事实）；`steer.` 保留前缀强制；不为单个应用加框架词；权限口只在插件 `permit("event")`。
 - **Pi 发射两类来源**：attention 边沿来自 mux 折叠状态机（含首份快照 waiting）；`work*` 来自 runtime `agent_settled` 领域事实（aborted 不发、失败带 `lastErrorMessage`、落定时仍在等用户不发完成）。
 - **宿主唯一注意力投影 `AttentionRegistry`**：ShellStore 写入（来源解析 + 存活对账），toast / 系统通知 / dock badge 的呈现策略只读它，不各维护一份。
-- **撤销「否框架层统一 pi/thinking 事件词汇」**：按 P1 判据（是否依赖具体子应用，而非实例数）该理由不成立；「否现在就抽 EngineLink 基类」按同一判据重看：issue_8 后宿主已无 Pi 文件，无第三实例且策略各异，结论维持。
+- **撤销「否框架层统一应用事件词汇」**：按 P1 判据（是否依赖具体子应用，而非实例数）该理由不成立；「否现在就抽 EngineLink 基类」按同一判据重看：issue_8 后宿主已无 Pi 文件，无第三实例且策略各异，结论维持。
 
 ### 定（系统通知，2026-12-16，issues-1208 issue_6）
 
@@ -1145,12 +1145,12 @@ SettingsWindow 按 AppRegistry.settingsSections() 列分区；字段变更 → S
 ### 否
 
 - 否「一个子应用一个 sheet」的捆版模型（pi 双 kind、mermaid 无 sheet 反例）。
-- 否三种 runtime 统一数据面接口（terminal 过 JSON 行协议是性能自杀，thinking 假装 sidecar 是无谓序列化）。
+- 否各种 runtime 统一数据面接口（terminal 过 JSON 行协议是性能自杀，sidecar 类应用强套统一封装是无谓序列化）。
 - 否现在就抽 EngineLink 基类（仅两个实例且策略各异，第三个出现再提炼）。（2026-12-16 按 P1 判据重看：issue_8 后宿主已无 Pi 文件，无第三实例且策略各异，结论维持）
 - 否运行时动态加载 / 第三方分发（qrc 打包模型不支持，License 合规未审）。
 - 否生成 QML 分派代码 / Loader.source + parent 绑定 / setSource 一次性注入（评审实测：门禁、required、夹具、探针、作用域五处代价，换 6 行三元链不值）。
 - 否 manifest co-locate 各实现目录（pi 横跨三目录无唯一归属）。
-- ~~否框架层统一 pi/thinking 事件词汇（同构是应用层契约）~~ **已撤销**（见 2026-12-16「宿主事件/事实面 EventBus」的定：按 P1 判据，框架级事件词汇归框架；宿主只认封闭通用词汇，不认应用词汇）。
+- ~~否框架层统一应用事件词汇（同构是应用层契约）~~ **已撤销**（见 2026-12-16「宿主事件/事实面 EventBus」的定：按 P1 判据，框架级事件词汇归框架；宿主只认封闭通用词汇，不认应用词汇）。
 - 否配置页由子应用自画再嵌入。
 - 否 instanceId（sheetId/sessionId）作指标维度（无界基数；明细归清单面）。
 - 否宿主 Link 解析信纸计业务数（宪法；监视器方案「信封层可见」是事实错误）。

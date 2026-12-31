@@ -1,7 +1,5 @@
 #!/bin/sh
 # P2 泳道 N 验收截图：注释矩阵（生产 StreamHostMarkdown 块面 × 生产 annotate 组件）。
-# （生产转录面 rail / find / recap 三帧原走 ThinkingBench + 生产 ThinkingSheet，
-# ThinkingSheet 已随 thinking sheet 退役删除；Piano 转录重写后再补生产面帧。）
 # 用法：script/annotate-shots.sh（需先完成一次 cmake 构建）
 # 产物落 build/shots/annotate/：
 #   01-single-block-menu.png  单块跨行选区 + 菜单
@@ -32,7 +30,7 @@ sed -e '/^prefer /d' -e '/^linktarget /d' -e '/^optional plugin /d' \
     build/StreamDown/qmldir > "$BENCH_DIR/StreamDown/qmldir"
 cp Steer/*.qml "$BENCH_DIR/Steer/"
 cp Steer/piano/*.qml "$BENCH_DIR/Steer/piano/"
-# 生产 thinking 子树（math/mermaid/annotate/suggest）整树必须随拷贝
+# 生产 piano 子树（math/mermaid/annotate/suggest）整树必须随拷贝
 rm -rf "$BENCH_DIR/Steer/piano/math" "$BENCH_DIR/Steer/piano/mermaid"
 cp -R Steer/piano/math "$BENCH_DIR/Steer/piano/math"
 cp -R Steer/piano/mermaid "$BENCH_DIR/Steer/piano/mermaid"

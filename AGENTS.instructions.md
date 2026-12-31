@@ -120,7 +120,7 @@
 
 | 边界 ID | 隔离位置 | 允许项 | 对外形态 |
 | --- | --- | --- | --- |
-| BND-SYS | `src/backend/boundary/system.h` | `try/catch` 包裹标准库/第三方可能抛异常构造（`std::thread`、`std::jthread`、`std::future::get`、simdjson 等）；`std::system_error` / `std::future_error` 转换 | 返回 `std::expected<T, E>` 或 `bool` + 错误枚举；头文件不暴露异常细节 |
+| BND-SYS | `src/backend/boundary/system.h` | `try/catch` 包裹标准库/第三方可能抛异常构造（`std::thread`、`std::jthread`、`std::future::get` 等）；`std::system_error` / `std::future_error` 转换 | 返回 `std::expected<T, E>` 或 `bool` + 错误枚举；头文件不暴露异常细节 |
 | BND-FFI | 与 C/QuickJS/OS ABI 直接交接的适配器文件（如 QuickJS opaque/finalizer 封装、`reinterpret_cast` 到 C 缓冲/ghostty-vt 适配） | `reinterpret_cast`、与 FFI 生命周期绑定的裸 `new`/`delete`、`JS_SetOpaque`/finalizer 释放 | 对上层只暴露 RAII 句柄/回调/`std::expected`；文件或函数标注 `BND-FFI` 注释 |
 | BND-QT-OVERRIDE | `src/backend/terminal/TerminalRenderer.cpp` 等实现 Qt 虚函数的适配类 | 非 const 引用参数（必须带 `override` 且签名由 Qt 决定） | 仅 override 签名本身；内部 helper 不用 `T&` 输出参数 |
 | BND-LOG | Qt 日志适配处 | `std::print` 不在 Qt 应用代码直接使用；工具链支持 `<print>` 的纯 C++ CLI 目标可用 | Qt 层用 `qCDebug`/`qCWarning`；纯 C++ 层用 `std::format` |

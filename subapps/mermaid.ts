@@ -9,7 +9,7 @@ export default {
   version: "0.1.2",
   surfaces: [],
   // 独立 quickjs-ng 实例（边界守卫不变）；图表渲染供给走 C++ seam，
-  // 与 thinking 同款 archetype，不发 Bun SDK（§7.4）。
+  // 不发 Bun SDK（§7.4）。
   runtime: { type: "in-process-engine", engine: "quickjs-ng" },
   capabilities: [],
 } satisfies SubAppManifest;

@@ -33,7 +33,7 @@ cp "$QMLMOD/qmldir" "$TESTMOD/Steer/qmldir"
 cp "$QMLMOD/Steer.qmltypes" "$TESTMOD/Steer/Steer.qmltypes"
 cp Steer/*.qml "$TESTMOD/Steer/"
 cp Steer/piano/*.qml "$TESTMOD/Steer/piano/"
-# 生产 thinking 子树（math/mermaid/annotate/suggest）整树随拷贝
+# 生产 piano 子树（math/mermaid/annotate/suggest）整树随拷贝
 #（目录已重建，无幽灵残留，直接 cp -R）
 cp -R Steer/piano/math "$TESTMOD/Steer/piano/math"
 cp -R Steer/piano/mermaid "$TESTMOD/Steer/piano/mermaid"

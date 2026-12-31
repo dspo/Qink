@@ -15,7 +15,7 @@
 ```sh
 brew install cmake ninja pkg-config llvm@22
 sh script/setup-qt.sh      # Qt 官方二进制 6.12.0 到 ~/Qt（首次约 2GB 下载）
-sh script/setup-vcpkg.sh   # vcpkg 清单依赖（libuv/simdjson/xxhash/curl + openssl；curl 端口用 pkg-config 探测系统库）
+sh script/setup-vcpkg.sh   # vcpkg 清单依赖（openssl + cmark-gfm）
 sh script/install-hooks.sh # 安装 pre-commit / pre-merge-commit 规约门禁钩子（所有 worktree 共享）
 ```
 

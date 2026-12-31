@@ -24,10 +24,9 @@ QString diagramKind(const QString &source);
 //
 // 进程内独立 quickjs-ng 实例跑 mermaid 全语法（happy-dom + 宿主
 // QFontMetricsF 度量注入 + htmlLabels:false/look:classic + tspan/
-// foreignObject 扁平化 + 节点标签 dy 居中补偿），与 thinking 的
-// QuickJS（thinkingjs::harness）零共享——只复用同名第三方库目标 qjs
-// 的静态库代码，JSRuntime/JSContext 全部由本服务自建（边界守卫，
-// script/check-thinking-boundary.sh 断言不 reach thinking 内部）。
+// foreignObject 扁平化 + 节点标签 dy 居中补偿），只复用同名第三方库目标 qjs
+// 的静态库代码，JSRuntime/JSContext 全部由本服务自建（边界守卫断言不
+// reach 其他内部实现）。
 //
 // 生命周期：lazy init——首个 render() 请求才起 worker 线程并装载
 // happy-dom + mermaid（首载约 0.6s，不进启动路径）；SVG 产物按

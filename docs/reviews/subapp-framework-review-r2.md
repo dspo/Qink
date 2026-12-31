@@ -275,5 +275,5 @@ FINAL pid1=49737 alive1=0 pid2=49813 samePid=0 helpers=49813(renderer)
 
 - `WebEngineView.renderProcessPid`：Qt 文档为 `qint64`，只读，since QtWebEngine 1.11；无渲染进程时返回 0。
 - `lifecycleState` 在 `Steer/`、`src/`、`tests/`、`script/` 下零使用。
-- `src/backend/ThinkingChannel.h` 头注确认「Qt 无关核心，供 headless 测试直驱」。
+- 既有 Qt 无关核心的头注确认「Qt 无关核心，供 headless 测试直驱」。
 - 仓库 Makefile 的 `STEER_SELFTEST_CODESPACE` 与 `STEER_SELFTEST_SUBSESSION` 自检以 `QT_QPA_PLATFORM=offscreen` 运行，是 WebEngine 离屏的既有先例。

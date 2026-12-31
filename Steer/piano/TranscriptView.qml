@@ -8,7 +8,7 @@ Item {
 
     // ---- 会话端点（sheet 注入）----
     property PianoConversation conversation: null
-    // shown && window active；false 冻结流式 markdown 增量（旧 setStreamActive 语义）
+    // shown && window active；false 冻结流式 markdown 增量
     property bool streamActive: true
     // 子会话只读页签（PianoSheet 注入）：行级改写动作（fork/继续）隐藏
     property bool readOnly: false

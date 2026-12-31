@@ -134,8 +134,7 @@ jobs:
       - name: Install system dependencies
         # aqt 的 Qt 自带 Qt 库本身，缺的是 WebEngine(Chromium) 的系统运行时：
         # NSS 是硬依赖，ALSA/X11 扩展是 Chromium 的链接面；ubuntu-24.04 镜像
-        # 已带 mesa/GL 与基础 X11 栈。（libcurl 由 vcpkg 清单提供，不再装
-        # libcurl4-openssl-dev。）索引过期才 update（镜像自带索引基本够用）。
+        # 已带 mesa/GL 与基础 X11 栈。索引过期才 update（镜像自带索引基本够用）。
         run: |
           pkgs=(
             libnss3 libnspr4 libasound2t64
@@ -172,7 +171,7 @@ jobs:
       - name: vcpkg binary cache (files backend)
         # vcpkg 二进制缓存：files 后端写本地目录，actions/cache 负责跨 run 持久化。
         # key 里 hashFiles('vcpkg.json') 同时覆盖 baseline 与 overrides——清单不变
-        # 即命中（OpenSSL/curl 首编 15–30 分钟随之省掉）。
+        # 即命中（OpenSSL 首编 15–30 分钟随之省掉）。
         uses: actions/cache@v6
         with:
           path: vcpkg-binary-cache

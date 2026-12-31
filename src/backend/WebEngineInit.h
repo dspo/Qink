@@ -26,7 +26,7 @@ class WebEngineInit : public QObject {
     QML_SINGLETON
 
 public:
-    // QML 单例入口（ThinkingLink 同款惯例：所有权归 QML 引擎，C++ 侧勿自行 new）。
+    // QML 单例入口（所有权归 QML 引擎，C++ 侧勿自行 new）。
     static QObject *create(QQmlEngine *qmlEngine, QJSEngine *jsEngine);
 
     explicit WebEngineInit(QObject *parent = nullptr);

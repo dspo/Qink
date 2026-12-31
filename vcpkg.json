@@ -4,7 +4,7 @@
   "dependencies": [
     {
       "name": "openssl",
-      "$comment": "Ed25519 签名验证（UpdateProtocol / steer-updater，find_package(OpenSSL)）。此前经 curl 的 ssl feature 传递带入；curl 是已退役 thinking harness 的依赖，随其删除改为显式声明。"
+      "$comment": "Ed25519 签名验证（UpdateProtocol / steer-updater，find_package(OpenSSL)）。"
     },
     {
       "name": "cmark-gfm",

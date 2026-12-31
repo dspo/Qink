@@ -229,7 +229,7 @@ cmake --build build
    loadout ×/⟲/⚙ hover 底色、按住变暗；保存钮 hover/按住；正文链接 hover
    变淡；附图缩略图 hover 变淡；队列/计划/上下文面板各行按住变暗。
 6. **契约**：loadout 行 hover 扫过整行宽度恒等、ops 浮现允许遮字不挤行。
-7. **thinking 会话页**（Steer/piano）：引用 chip × hover 变红/按住变淡；思考卡/
+7. **Piano 会话页**（Steer/piano）：引用 chip × hover 变红/按住变淡；思考卡/
    工具卡/轮头/子代理行 hover 底色、按住变暗；查找条 ↑/↓/× 按住变淡；队列 chip/
    编辑/删除/模式徽标按住变淡；行动作 改/重试/分叉/回卷 与代码卡 换行/复制 hover
    底色浮现（此前内建钮无 hover）；Composer 各钮按住变暗。
@@ -238,7 +238,7 @@ cmake --build build
 
 ## 6. 未覆盖面（如实标注）
 
-- ~~`codespace-app/`~~ 与 ~~`Steer/piano/**`~~：评审返工已补齐覆盖，见 §7（thinking
+- ~~`codespace-app/`~~ 与 ~~`Steer/piano/**`~~：评审返工已补齐覆盖，见 §7（piano
   子树）与 §8（codespace-app）。
 - QML 修复面 #21–24、#29–32、#35 无注入级单测（C++ 单例依赖，qmltestrunner
   注不了），以构建＋lint＋selftest＋目视验收承跑（§4）。
@@ -266,7 +266,7 @@ HoverHandler + 内建 Controls（Button/ToolButton/MenuItem/ItemDelegate/TextAre
 | # | 面 | 文件 | 修复 |
 |---|---|---|---|
 | T1 | 引用 chip × 删除 | annotate/QuoteChip.qml | × 文字 hover→destructive、pressed opacity 0.6；MouseArea 加 id+hoverEnabled |
-| T2 | 思考卡开合 | TranscriptView.qml（thinkingHead delegate） | head Row pressed opacity 0.7；sparkles Glyph tint 与标题色 hover→foreground；MouseArea 点击与 Accessible.onPressAction（本 MR 补，键盘/读屏 toggle 入口）开合。ThinkingCard 已随 streamdown 退役，思考卡开合见 TranscriptView thinkingHead（回归：tst_TranscriptView `ThinkingBlockWiring`） |
+| T2 | 思考卡开合 | TranscriptView.qml（thinkingHead delegate） | head Row pressed opacity 0.7；sparkles Glyph tint 与标题色 hover→foreground；MouseArea 点击与 Accessible.onPressAction（本 MR 补，键盘/读屏 toggle 入口）开合。思考卡开合见 TranscriptView thinkingHead（回归：tst_TranscriptView） |
 | T3 | 队列收起 chip | QueuePanel.qml | chip hover 底色、pressed opacity 0.7 |
 | T4 | 队列收起面部 | QueuePanel.qml | chipFace pressed opacity 0.7；▸ hover→primary |
 | T5 | 队列列表头 | QueuePanel.qml | listHeader pressed opacity 0.7；▾ hover→primary |
@@ -308,15 +308,15 @@ HoverHandler + 内建 Controls（Button/ToolButton/MenuItem/ItemDelegate/TextAre
 | 各 TextArea/TextField 输入面 | QuoteChip/QuoteComposer/FindBar/QueuePanel/RowActions | 聚焦描边反馈，非按钮面 |
 | EditorInput 编辑包装 | editor/EditorInput.qml | caret 即焦点指示，非按钮面 |
 | MarkdownBlocks 拖选面 | MarkdownBlocks.qml | IBeamCursor 文本拖选（选区语义），非按钮面 |
-| SubagentCard/UserBubble/PerfMeter/ThinkingSheet/ThinkingPort | thinking/*.qml | 无独立可点件（展示/组合/复用 ActionButton） |
-| math/** mermaid/** 渲染件 + MathGrabTest/MathShots/MermaidShots/SuggestBench | thinking/math、mermaid、suggest | 数学/图表渲染与验收台架，非生产交互面 |
+| UserBubble/PianoThought 等展示/组合件 | Steer/piano/*.qml | 无独立可点件（展示/组合/复用 ActionButton） |
+| math/** mermaid/** 渲染件 + MathGrabTest/MathShots/MermaidShots/SuggestBench | Steer/piano/math、Steer/piano/mermaid、Steer/piano/suggest | 数学/图表渲染与验收台架，非生产交互面 |
 
 ### 7.3 hover 揭示布局契约自查（issue_6）
 
-thinking 子树 hover 揭示件（TurnNavigator hover 气泡、SelectionMenu 浮层）均
+piano 子树 hover 揭示件（TurnNavigator hover 气泡、SelectionMenu 浮层）均
 绝对定位浮层（气泡移根层负 x 渲进转录区、菜单贴选区包围盒），不占布局槽；
 QueuePanel chip/row 宽度内容驱动恒定，hover 只切底色/描边/透明度。
-**结论：thinking 子树契约零违例。**
+**结论：piano 子树契约零违例。**
 
 ## 8. codespace-app 清单（评审返工补覆盖）
 
@@ -362,11 +362,11 @@ codespace app.css 无 `display:none` 尺寸切换；blame 占位用 visibility:h
 
 - codespace-app：`src/feedback-audit.test.ts` 4 例（CSS 审查），先红 2 fail／
   修复后全绿；全套 **401 pass**（基线 397＋新增 4）、typecheck 干净。
-- thinking QML：`tests/qml/tst_ThinkingFeedback.qml` 5 例注入级（QuoteChip ×/
-  ThinkingCard/SelectionMenu/FindBar ×/QuoteComposer 发送），先红 5 fail／修复后
-  全绿（ThinkingCard 例已随组件退役迁 `tst_TranscriptView.qml` ThinkingBlockWiring）；qmltestrunner 全套 **173 pass**（含首轮 166＋新增 7 条目）。
-- 依赖 C++ 单例的 thinking 修复面（TranscriptView/ToolCard/Composer/AnsiOutput/
+- Piano QML：反馈回归用例并入 `tests/qml/tst_TranscriptView.qml` 等（QuoteChip ×/
+  思考卡开合/SelectionMenu/FindBar ×/QuoteComposer 发送）；qmltestrunner 全套
+  **173 pass**（含首轮 166＋新增 7 条目）。
+- 依赖 C++ 单例的 Piano 修复面（TranscriptView/ToolCard/Composer/AnsiOutput/
   CodeCard/RowActions 运维面）qmltestrunner 注不了，由构建＋qmllint＋STEER_SELFTEST
-  承跑（tst_ThinkingFeedback 覆盖可实例化件）。
+  承跑（可实例化件由 `tst_TranscriptView.qml` 等覆盖）。
 - pi-app 全套 **892 pass** 不回归、typecheck 干净；QML 构建过、script/lint.sh
   qmllint 零诊断、STEER_SELFTEST offscreen SELFTEST OK。
