@@ -871,6 +871,48 @@ std::string screenText(const TerminalSnapshot &snap) {
     return out;
 }
 
+// real zsh 夹具的子进程环境：一次性 HOME/ZDOTDIR 隔离用户配置。Debian/Ubuntu 的
+// /etc/zsh/zshrc 在 ID=ubuntu 时每次交互启动都跑 compinit，一次性 HOME 下 .zcompdump
+// 每回重建，CI runner 上要好几秒，首个提示符被推出用例的等待预算（ubuntu 首跑 16 红）。
+// 用 Debian 约定的开关跳过全局 compinit——这组用例验证的是 Steer 的 ZDOTDIR 链，
+// 不是发行版补全。
+std::vector<std::pair<std::string, std::string>> realZshEnv(const QString &user, bool zdotdir) {
+    std::vector<std::pair<std::string, std::string>> env{{"HOME", user.toStdString()}};
+    if (zdotdir) env.emplace_back("ZDOTDIR", user.toStdString());
+    env.emplace_back("STEER_TEST", "1");
+    env.emplace_back("skip_global_compinit", "1");
+    return env;
+}
+
+// 失败现场：real zsh 组在 CI 上曾只有裸 FAIL 行，分不清「没就绪」与「布局不对」。
+// 布局/标记类断言失败时把屏幕行（trim 后）与 raw 概要打到 stderr。
+void dumpScreen(const std::shared_ptr<const TerminalSnapshot> &s) {
+    if (!s) {
+        std::fprintf(stderr, "  screen: <null>\n");
+        return;
+    }
+    std::fprintf(stderr, "  screen %ux%u cursor=%u,%u\n", static_cast<unsigned>(s->cols),
+                 static_cast<unsigned>(s->rows), static_cast<unsigned>(s->cursor.col),
+                 static_cast<unsigned>(s->cursor.row));
+    for (size_t i = 0; i < s->screen_rows.size(); ++i) {
+        const auto &row = s->screen_rows[i];
+        std::fprintf(stderr, "  [%2zu] |%s|\n", i, row ? row->trimmedText().c_str() : "<null>");
+    }
+}
+
+void checkScreen(bool ok, const char *what, const std::shared_ptr<const TerminalSnapshot> &s) {
+    check(ok, what);
+    if (!ok) dumpScreen(s);
+}
+
+void checkMarks(bool ok, const char *what, const QByteArray &raw) {
+    check(ok, what);
+    if (!ok)
+        std::fprintf(stderr, "  raw %lld bytes, first OSC133 A at %lld\n",
+                     static_cast<long long>(raw.size()),
+                     static_cast<long long>(raw.indexOf("\x1b]133;A")));
+}
+
 bool writeFakeZshScript(const QString &path) {
     QDir().mkpath(QFileInfo(path).absolutePath());
     QFile f(path);
@@ -1174,7 +1216,7 @@ void testRealZshZdotdirPropagation(const QString &zsh) {
     TerminalCreate create;
     create.owner = "real-zsh-zdotdir";
     create.command = zsh.toStdString();
-    create.env = {{"HOME", user.toStdString()}, {"STEER_TEST", "1"}};
+    create.env = realZshEnv(user, false);
     create.cols = 40;
     create.rows = 12;
     auto handle = TerminalService::instance().ensure("real-zsh-zdotdir", create);
@@ -1190,20 +1232,22 @@ void testRealZshZdotdirPropagation(const QString &zsh) {
             return snap && screenText(*snap).contains("P>");
         },
         4000);
-    check(ready, "real zsh .zshenv ZDOTDIR prompt ready");
+    checkScreen(ready, "real zsh .zshenv ZDOTDIR prompt ready", snap);
     {
         QFile orderFile(user + "/order");
         const bool opened = orderFile.open(QIODevice::ReadOnly);
         const QString order = opened ? QString::fromUtf8(orderFile.readAll()) : QString();
-        check(opened && order.contains("zshenv") && order.contains("zprofile") &&
-                  order.contains("zshrc"),
-              "real zsh .zshenv ZDOTDIR change propagates to .zprofile/.zshrc");
+        const bool chainOk = opened && order.contains("zshenv") && order.contains("zprofile") &&
+                             order.contains("zshrc");
+        check(chainOk, "real zsh .zshenv ZDOTDIR change propagates to .zprofile/.zshrc");
+        if (!chainOk) std::fprintf(stderr, "  order file: %s\n", qPrintable(order));
         QFile typeFile(user + "/zdot_type");
         const bool typeOpened = typeFile.open(QIODevice::ReadOnly);
         const QString type =
             typeOpened ? QString::fromUtf8(typeFile.readAll()).trimmed() : QString();
-        check(typeOpened && type == "scalar",
-              "real zsh .zshenv ZDOTDIR keeps non-export attribute");
+        const bool typeOk = typeOpened && type == "scalar";
+        check(typeOk, "real zsh .zshenv ZDOTDIR keeps non-export attribute");
+        if (!typeOk) std::fprintf(stderr, "  zdot_type: %s\n", qPrintable(type));
     }
     view->write(QByteArrayLiteral("exit\r"));
     pump(200);
@@ -1252,8 +1296,7 @@ void testRealZshWrappedInputResize(const QString &zsh) {
     TerminalCreate create;
     create.owner = "real-zsh-wrap";
     create.command = zsh.toStdString();
-    create.env = {
-        {"HOME", user.toStdString()}, {"ZDOTDIR", user.toStdString()}, {"STEER_TEST", "1"}};
+    create.env = realZshEnv(user, true);
     create.cols = 40;
     create.rows = 12;
     auto handle = TerminalService::instance().ensure("real-zsh-wrap", create);
@@ -1283,7 +1326,7 @@ void testRealZshWrappedInputResize(const QString &zsh) {
             return layoutOk(snap, 40);
         },
         4000);
-    check(ready, "real zsh wrapped input initial prompt layout");
+    checkScreen(ready, "real zsh wrapped input initial prompt layout", snap);
     auto joined = [](const TerminalSnapshot &s) {
         std::string out;
         for (const auto &row : s.screen_rows) {
@@ -1299,7 +1342,7 @@ void testRealZshWrappedInputResize(const QString &zsh) {
             return snap && joined(*snap).contains("123456789012345678");
         },
         3000);
-    check(singleReady, "real zsh single-line input entered");
+    checkScreen(singleReady, "real zsh single-line input entered", snap);
     view->resize(30, 12);
     const bool shrunk = waitUntil(
         [&] {
@@ -1307,7 +1350,7 @@ void testRealZshWrappedInputResize(const QString &zsh) {
             return layoutOk(snap, 30) && joined(*snap).contains("123456789012345678");
         },
         3000);
-    check(shrunk, "real zsh shrink clamps cursor column and keeps prompt layout");
+    checkScreen(shrunk, "real zsh shrink clamps cursor column and keeps prompt layout", snap);
     // 继续输入使其折行，再连续缩窄：主 prompt 仍需按语义行定位
     view->write(QByteArrayLiteral("abcdefghijklmnopqrstuvwxyz"));
     const bool appended = waitUntil(
@@ -1325,7 +1368,7 @@ void testRealZshWrappedInputResize(const QString &zsh) {
                 return layoutOk(snap, target) && joined(*snap).contains("abcdefghijklmnop");
             },
             3000);
-        check(resized, "real zsh resize after wrapped input keeps prompt layout");
+        checkScreen(resized, "real zsh resize after wrapped input keeps prompt layout", snap);
     }
     view->write(QByteArrayLiteral("\x03"));
     pump(150);
@@ -1367,8 +1410,7 @@ void testRealZshZloginHooks(const QString &zsh) {
     TerminalCreate create;
     create.owner = "real-zsh-zlogin";
     create.command = zsh.toStdString();
-    create.env = {
-        {"HOME", user.toStdString()}, {"ZDOTDIR", user.toStdString()}, {"STEER_TEST", "1"}};
+    create.env = realZshEnv(user, true);
     create.cols = 40;
     create.rows = 12;
     auto handle = TerminalService::instance().ensure("real-zsh-zlogin", create);
@@ -1388,9 +1430,9 @@ void testRealZshZloginHooks(const QString &zsh) {
             return snap && screenText(*snap).contains("P>");
         },
         4000);
-    check(ready, "real zsh .zlogin reset hooks prompt ready");
-    check(raw.contains("\x1b]133;A;redraw=1") && raw.contains("\x1b]133;B"),
-          "real zsh .zlogin hook reset still installs prompt marks");
+    checkScreen(ready, "real zsh .zlogin reset hooks prompt ready", snap);
+    checkMarks(raw.contains("\x1b]133;A;redraw=1") && raw.contains("\x1b]133;B"),
+               "real zsh .zlogin hook reset still installs prompt marks", raw);
     raw.clear();
     view->write(QByteArrayLiteral("echo hi\r"));
     const bool preexec = waitUntil([&] { return raw.contains("\x1b]133;C"); }, 3000);
@@ -1452,8 +1494,7 @@ void testRealZshIntegration() {
     TerminalCreate create;
     create.owner = "real-zsh";
     create.command = zsh.toStdString();
-    create.env = {
-        {"HOME", user.toStdString()}, {"ZDOTDIR", user.toStdString()}, {"STEER_TEST", "1"}};
+    create.env = realZshEnv(user, true);
     create.cols = 40;
     create.rows = 12;
     auto handle = TerminalService::instance().ensure("real-zsh", create);
@@ -1483,16 +1524,18 @@ void testRealZshIntegration() {
             return layoutOk(snap, 40);
         },
         4000);
-    check(ready, "real zsh initial prompt layout (user precmd rebuilds PROMPT)");
-    check(raw.contains("\x1b]133;A;redraw=1") && raw.contains("\x1b]133;B"),
-          "real zsh first prompt carries redraw marks (hook ordering)");
+    checkScreen(ready, "real zsh initial prompt layout (user precmd rebuilds PROMPT)", snap);
+    checkMarks(raw.contains("\x1b]133;A;redraw=1") && raw.contains("\x1b]133;B"),
+               "real zsh first prompt carries redraw marks (hook ordering)", raw);
     {
         QFile orderFile(user + "/order");
         const bool opened = orderFile.open(QIODevice::ReadOnly);
         const QString order = opened ? QString::fromUtf8(orderFile.readAll()) : QString();
-        check(opened && order.contains("zshenv:" + user) && order.contains("zprofile:" + user) &&
-                  order.contains("zshrc:" + user) && order.contains("zlogin:" + user),
-              "real zsh ZDOTDIR chain sources user startup files");
+        const bool chainOk = opened && order.contains("zshenv:" + user) &&
+                             order.contains("zprofile:" + user) &&
+                             order.contains("zshrc:" + user) && order.contains("zlogin:" + user);
+        check(chainOk, "real zsh ZDOTDIR chain sources user startup files");
+        if (!chainOk) std::fprintf(stderr, "  order file: %s\n", qPrintable(order));
     }
     for (int target : {30, 24}) {
         view->resize(target, 12);
@@ -1502,7 +1545,7 @@ void testRealZshIntegration() {
                 return layoutOk(snap, target);
             },
             3000);
-        check(resized, "real zsh prompt layout preserved on resize");
+        checkScreen(resized, "real zsh prompt layout preserved on resize", snap);
     }
     raw.clear();
     view->write(QByteArrayLiteral("echo \"abc"));
@@ -1540,8 +1583,8 @@ void testRealZshIntegration() {
             return ps2LayoutOk(snap, 24);
         },
         3000);
-    check(ps2 && raw.contains("\x1b]133;A;redraw=0;k=c"),
-          "real zsh enters PS2 with continuation mark");
+    checkScreen(ps2 && raw.contains("\x1b]133;A;redraw=0;k=c"),
+                "real zsh enters PS2 with continuation mark", snap);
     view->resize(18, 12);
     const bool ps2Resized = waitUntil(
         [&] {
@@ -1549,7 +1592,7 @@ void testRealZshIntegration() {
             return ps2LayoutOk(snap, 18);
         },
         3000);
-    check(ps2Resized, "real zsh PS2 resize preserves prompt/input/continuation layout");
+    checkScreen(ps2Resized, "real zsh PS2 resize preserves prompt/input/continuation layout", snap);
     view->write(QByteArrayLiteral("\x03"));
     const bool hookSurvives = waitUntil(
         [&] {
