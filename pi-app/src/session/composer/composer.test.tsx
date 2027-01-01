@@ -25,8 +25,7 @@ import { ChatComposer } from "./composer";
 import { resetInteractionModality } from "./focus-return";
 import { bindBridge, cancelUi, resetStore, stagingFor, usageFor, viewFor, views } from "@/store/sessions";
 import { askJumpSeq } from "@/store/ask-drafts";
-import { appendSelectionComment, selectionComments, selectionCommentsFor } from "@/store/selection-comments";
-import { composerFor } from "@/store/composer";
+import { appendSelectionComment, selectionCommentsFor } from "@/store/selection-comments";
 import { setLocale } from "@/ui/i18n";
 import { openModelMenuRequest, slashCommands } from "@/session/slash";
 
@@ -239,8 +238,6 @@ describe("Composer 发送三态与三条发送道", () => {
   test("空草稿发送禁用；打字后可发送，prompt 经桥发出", async () => {
     const { bridge, page } = await mount();
     const send = page.queryByTestId("session-send") as HTMLButtonElement;
-    // TEMP DIAG
-    console.log(`DIAG composer: disabled=${send.disabled} draft=${JSON.stringify(composerFor(SESSION).draft)} attachments=${composerFor(SESSION).attachments?.length} selComments=${JSON.stringify(selectionComments.value)} view=${JSON.stringify(viewFor(SESSION))?.slice(0, 400)}`);
     expect(send.disabled).toBe(true);
     type(page, "你好");
     expect((page.queryByTestId("session-send") as HTMLButtonElement).disabled).toBe(false);
