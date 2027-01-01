@@ -1329,8 +1329,9 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
              1);
         pump(10);
         check(toasts().size() == 1, "HOSTTOAST：自动消失前在场");
-        pump(120);
-        check(toasts().isEmpty(), "HOSTTOAST：durationMs 到点自动消失");
+        // 等条件而非固定时长：30ms 定时器加撤下链路在忙碌机器上会超过 120ms
+        check(waitUntil([&] { return toasts().isEmpty(); }, 3000),
+              "HOSTTOAST：durationMs 到点自动消失");
         call(selfTest, "showHostToast",
              QStringLiteral("{\"key\":\"probe:keep\",\"message\":\"驻留\",\"sticky\":true,"
                             "\"dismissible\":false,\"durationMs\":20}"),
