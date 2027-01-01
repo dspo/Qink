@@ -411,7 +411,7 @@ std::optional<LinkTarget> at(const TerminalSnapshot &snap, uint16_t col, uint16_
     // ASCII fast path
     if (tr.ascii_1to1 && col < tr.cells.size() &&
         (row <= 0 || !snap.screen_rows[row - 1] || !snap.screen_rows[row - 1]->wrapped) &&
-        (!tr.wrapped || row + 1 >= snap.screen_rows.size())) {
+        (!tr.wrapped || std::cmp_greater_equal(row + 1, snap.screen_rows.size()))) {
         const std::string &text = tr.text;
         const auto range = tokenRange(text, col);
         if (!range) return std::nullopt;
@@ -475,7 +475,7 @@ std::vector<LinkRun> span(const TerminalSnapshot &snap, uint16_t col, uint16_t r
     if (!at(snap, col, row, resolver)) return runs;
     if (tr.ascii_1to1 && col < tr.cells.size() &&
         (row <= 0 || !snap.screen_rows[row - 1] || !snap.screen_rows[row - 1]->wrapped) &&
-        (!tr.wrapped || row + 1 >= snap.screen_rows.size())) {
+        (!tr.wrapped || std::cmp_greater_equal(row + 1, snap.screen_rows.size()))) {
         const std::string &text = tr.text;
         const auto range = tokenRange(text, col);
         if (!range) return runs;
