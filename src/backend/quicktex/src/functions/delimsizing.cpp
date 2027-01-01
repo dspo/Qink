@@ -282,7 +282,7 @@ std::expected<mml::MathmlChild, ParseError> middleMathmlBuilder(const Node &node
     // is in the fence part of the operator dictionary. So we need to
     // avoid U+2223 and use plain "|" instead.
     mml::MathmlChild textNode = (group.delim == u"\\vert" || group.delim == u"|")
-                                    ? mml::makeText(u"|", Mode::Text, nullptr)
+                                    ? mml::makeText(u"|", Mode::Textual, nullptr)
                                     : mml::makeText(group.delim, group.mode, nullptr);
     mml::MathNode middleNode(mml::MathNodeType::Mo, {std::move(textNode)});
     middleNode.setAttribute(u"fence", u"true");

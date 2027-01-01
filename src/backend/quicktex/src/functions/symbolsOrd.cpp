@@ -62,7 +62,7 @@ std::expected<mml::MathmlChild, ParseError> textordMathmlBuilder(const Node &nod
     const Text variant = mml::getVariant(group, options).value_or(Text(u"normal"));
 
     mml::MathNodeType type = mml::MathNodeType::Mi;
-    if (group.mode == Mode::Text) {
+    if (group.mode == Mode::Textual) {
         type = mml::MathNodeType::Mtext;
     } else if (containsAsciiDigit(group.text)) {
         type = mml::MathNodeType::Mn;
