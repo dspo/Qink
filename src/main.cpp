@@ -56,7 +56,7 @@ int main(int argc, char *argv[]) {
 #ifndef Q_OS_MACOS
     QIcon appIcon(QStringLiteral(":/steer/brand/app-icon.png"));
     appIcon.addFile(QStringLiteral(":/steer/brand/app-icon@2x.png"), QSize(256, 256));
-    app.setWindowIcon(appIcon);
+    QGuiApplication::setWindowIcon(appIcon);  // 静态成员经类名访问
 #endif
 
     // 子进程环境预热（§4.1/§4.7，异步不阻启动）：登录 shell 环境探针与

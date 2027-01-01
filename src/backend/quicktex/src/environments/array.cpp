@@ -189,13 +189,13 @@ std::expected<NodePtr, ParseError> parseArray(Parser &parser, const ArrayOpts &o
                 auto tag =
                     parser.subparse(std::vector<Token>{Token(Text(u"\\df@tag"), std::nullopt)});
                 if (!tag.has_value()) return std::unexpected(tag.error());
-                tags->push_back(ArrayRowTag{std::move(*tag)});
+                tags->emplace_back(std::move(*tag));
                 parser.gullet.macros.set(u"\\df@tag", std::nullopt, true);
             } else {
                 const std::optional<MacroDefinition> eqnsw = parser.gullet.macros.get(u"\\@eqnsw");
                 const bool eqnswIsOne = eqnsw.has_value() && std::holds_alternative<Text>(*eqnsw) &&
                                         std::get<Text>(*eqnsw) == u"1";
-                tags->push_back(ArrayRowTag{opts.autoTag == AutoTag::True && eqnswIsOne});
+                tags->emplace_back(opts.autoTag == AutoTag::True && eqnswIsOne);
             }
         }
         return {};
