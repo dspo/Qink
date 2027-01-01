@@ -1348,8 +1348,10 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest) {
                 failChannel3->send(probe("61", "get_state"));
             }
             pump(600);
+            // 拉黑路径的 startFailed 原因是人类可读的「握手失败（…）」（974d516 起，
+            // 此前是 "handshake-blacklisted program path"）；中文串须用 QStringLiteral
             check(!process->running() && hs.exitCode() == -1 &&
-                      hs.startFailedReason().contains(QLatin1String("blacklisted")) &&
+                      hs.startFailedReason().contains(QStringLiteral("握手失败")) &&
                       hs.pendingDropped(),
                   "握手失败后不再自动重启（再发两条命令仍不拉起，经 startFailed 作废）");
             qunsetenv("STUB_PROTOCOL_VERSION");

@@ -26,12 +26,17 @@ const envKeys = ["PI_CODING_AGENT_DIR", "STEER_STATE_DIR"] as const;
 let savedEnv: Partial<Record<(typeof envKeys)[number], string | undefined>> = {};
 
 afterEach(() => {
-  for (const key of envKeys) {
-    const previous = savedEnv[key];
-    if (previous === undefined) delete process.env[key];
-    else process.env[key] = previous;
+  // 只在本次测试保存过时恢复：不经过保存的用例（纯函数断言）跑完后 savedEnv 为空，
+  // 无条件恢复会把上一轮恢复好的值（含预载钉的 PI_CODING_AGENT_DIR）当"原本不存在"
+  // 删掉，殃及同 worker 里后续文件——bun test 的文件共享 process.env。
+  if (Object.keys(savedEnv).length > 0) {
+    for (const key of envKeys) {
+      const previous = savedEnv[key];
+      if (previous === undefined) delete process.env[key];
+      else process.env[key] = previous;
+    }
+    savedEnv = {};
   }
-  savedEnv = {};
   while (roots.length > 0) rmSync(roots.pop()!, { recursive: true, force: true });
 });
 
