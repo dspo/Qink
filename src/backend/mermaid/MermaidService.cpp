@@ -233,6 +233,12 @@ public slots:
     void render(int id, const QString &source, bool dark) {
         double initMs = 0;
         QString error;
+        // QuickJS 的栈溢出检查拿「创建 runtime 那条线程」的栈顶减去上限做下限，
+        // 本对象却在 GUI 线程构造（JS_NewRuntime 在此）、在工作线程执行 JS：
+        // Linux 的线程栈落在比主栈低得多的 mmap 区，sp 直接低于下限，装载
+        // happy-dom/mermaid 的首次深递归就报 Maximum call stack size exceeded
+        // （macOS 的地址布局碰巧不触发）。每次进入工作线程执行前重设栈顶基准。
+        if (m_runtime) JS_UpdateStackTop(m_runtime);
         if (!ensureHost(&initMs, &error)) {
             emit rendered(id, QUrl(), 0, 0, false, 0, 0, error, initMs, true);
             return;

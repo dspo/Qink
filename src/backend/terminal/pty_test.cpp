@@ -6,7 +6,7 @@
 //   3. resize：同尺寸 no-op + 变尺寸 syscall，不崩、正常退出
 //   4. terminate 宽限：terminate(500) 在宽限内 exited
 //   5. 进程树清理：terminate 后 leader 与整个进程组消亡（kill(pid,0) 断言）
-//   6. 背压洪泛：yes|head 20 万行——批次合并到达、事件循环不饿死、字节收全
+//   6. 背压洪泛：yes|head 100 万行——批次合并到达、事件循环不饿死、字节收全
 //   7. spawn 后立即可读 winsize：子进程首指令 stty size 读到请求的 rows/cols
 //      （macOS slave 首开归零坑；20 连发版归 ptysize_test 专测）
 #include "Pty.h"
@@ -232,11 +232,13 @@ private:
         });
         connect(p, &Pty::exited, this, [this, p](int code) {
             const int ticks = m_ticks - m_ticksAtStart;
-            // 20 万行；tty 输出侧 ONLCR 把 "y\n" 翻成 "y\r\n" → 3 字节/行 = 600000。
+            // 100 万行；tty 输出侧 ONLCR 把 "y\n" 翻成 "y\r\n" → 3 字节/行 = 3000000。
             // 批次数不设上限：单飞合并保证的是「队列深度恒 ≤1、数据零丢失」，
             // GUI 消费越快批次越小越多（每批≈两次 drain 之间的增量），这是设计行为；
-            // 防饿死由心跳拍数证明
-            const bool ok = code == 0 && m_acc.size() >= 590000 && m_acc.size() <= 650000 &&
+            // 防饿死由心跳拍数证明（50ms 一拍，≥4 拍即相位 ≥200ms）：洪泛量须让
+            // 快机器也跑满这个时长——此前 20 万行在 12 核台机上不到 150ms 就收完，
+            // 心跳只跳得出 2 拍，断言把「太快」误判成「饿死」。
+            const bool ok = code == 0 && m_acc.size() >= 2950000 && m_acc.size() <= 3250000 &&
                             m_batches >= 2 && ticks >= 4;
             if (ok)
                 pass(QStringLiteral(
@@ -253,7 +255,7 @@ private:
             p->deleteLater();
         });
         p->start(QStringLiteral("/bin/sh"), QString(), m_env, 80, 24,
-                 {QStringLiteral("-c"), QStringLiteral("yes | head -n 200000")});
+                 {QStringLiteral("-c"), QStringLiteral("yes | head -n 1000000")});
     }
 
     void phaseWinsize() {

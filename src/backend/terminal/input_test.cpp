@@ -302,14 +302,16 @@ int main(int argc, char *argv[]) {
         check(ctrlShiftA.mods == (GHOSTTY_MODS_CTRL | GHOSTTY_MODS_SHIFT) &&
                   ctrlShiftA.consumedMods == 0,
               "⌃⇧A：Shift 不消费（组合的一部分）");
-        // macOS Option 产字：ALT 被消费（kitty 规范 consumed 语义）
+#if defined(Q_OS_MACOS)
+        // macOS Option 产字：ALT 被消费（kitty 规范 consumed 语义）。与
+        // TerminalItem.cpp 的 Option 产字分支同在 Q_OS_MACOS 内——非 macOS 走
+        // 下面的 #else（裸 ALT 不消费）。
         const auto optionA = TerminalItem::mapKeyEvent(
             GHOSTTY_KEY_ACTION_PRESS,
             keyPress(Qt::Key_A, Qt::AltModifier, QString(QChar(0xE5)) /* å */));
         check(optionA.mods == GHOSTTY_MODS_ALT && optionA.consumedMods == GHOSTTY_MODS_ALT &&
                   optionA.utf8 == QByteArray("\xC3\xA5"),
               "Option+A（\"å\"）：ALT 记入 consumedMods，文本原样");
-#if defined(Q_OS_MACOS)
         // Option+Shift+A（US 布局 "Å"）：Option 产字先消费 ALT，剩下只有
         // Shift 且字符变了 → 两个都消费，文本原样上屏
         const auto optionShiftA = TerminalItem::mapKeyEvent(

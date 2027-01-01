@@ -226,6 +226,7 @@ private:
     void phaseCachedReuse() {
         beginPhase("3. requestEnvironment 缓存复用（夹具已删金丝雀仍在）", 30000);
         QFile::remove(m_fakeHome + QStringLiteral("/.zprofile"));
+        QFile::remove(m_fakeHome + QStringLiteral("/.bash_profile"));
         QFile::remove(m_fakeHome + QStringLiteral("/.profile"));
         LoginShellEnv::requestEnvironment(this, [this](const QMap<QString, QString> &env) {
             const bool ok =
@@ -251,8 +252,15 @@ private:
             QDir::tempPath() +
             QStringLiteral("/steer-envtest-home-%1").arg(QCoreApplication::applicationPid());
         QDir().mkpath(m_fakeHome);
+        // 夹具按登录 shell 分册：zsh 读 .zprofile（金丝雀）+ .profile（登录态）；
+        // bash 读 .bash_profile——且它存在时就不再读 .profile，所以登录态回显也得
+        // 在它里面。探针跑的是真实 $SHELL（CI runner 与多数 Linux 是 bash），
+        // 只写 zsh 分册时金丝雀必空。
         if (!writeFile(m_fakeHome + QStringLiteral("/.zprofile"),
                        QByteArrayLiteral("export STEER_ENV_TEST_CANARY=from-probe\n")) ||
+            !writeFile(m_fakeHome + QStringLiteral("/.bash_profile"),
+                       QByteArrayLiteral("export STEER_ENV_TEST_CANARY=from-probe\n"
+                                         "echo LOGIN_OK\n")) ||
             !writeFile(m_fakeHome + QStringLiteral("/.profile"),
                        QByteArrayLiteral("echo LOGIN_OK\n"))) {
             fail(QStringLiteral("假 HOME 夹具写不了：%1").arg(m_fakeHome));

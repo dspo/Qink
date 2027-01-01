@@ -3845,6 +3845,15 @@ target_link_libraries(quickmirror_editor_test PRIVATE
     Qt6::Quick
     QuickMirror::Editor
 )
+# 视觉行切分断言（inlay-boundary / 软换行）依赖 JetBrains Mono 的精确度量：与
+# Steer 同一份内嵌字体（同 qrc 前缀，TerminalFont.cpp 的路径），测试启动时注册。
+# 此前只 setFontFamily("JetBrains Mono") 而不带字体，机器上装没装全凭运气——
+# 没装就回落系统等宽，精确视觉行计数失准（ubuntu runner / Fedora 都没有）。
+qt_add_resources(quickmirror_editor_test "terminal-fonts"
+    PREFIX "/steer/fonts/jetbrains-mono"
+    BASE "${STEER_TERMINAL_FONT_DIR}"
+    FILES ${STEER_TERMINAL_FONT_FILES}
+)
 set_target_properties(quickmirror_editor_test PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
 )
