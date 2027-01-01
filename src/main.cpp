@@ -4,6 +4,7 @@
 #include <QDir>
 #include <QIcon>
 #include <QLockFile>
+#include <QLocale>
 #include <QQmlApplicationEngine>
 #include <QQuickGraphicsConfiguration>
 #include <QQuickStyle>
@@ -27,6 +28,17 @@ int main(int argc, char *argv[]) {
 
     // 跨端一致的控件外观
     QQuickStyle::setStyle("Basic");
+
+    // 自检按中文页面写断言（SC 组对页面文案的大量 includes/contains 断言，装载块
+    // 摘要、visualize 提示、派发卡动词……），页面 locale 取 navigator.language，
+    // WebEngine 从系统 locale（LANG）派生：runner 是英文环境时整组必红。自检进程
+    // 在 QApplication 构造前把 locale 钉成中文，不依赖宿主语言。只在 STEER_SELFTEST
+    // 下生效，正常运行跟随系统。
+    if (qEnvironmentVariableIsSet("STEER_SELFTEST")) {
+        qputenv("LANG", QByteArrayLiteral("zh_CN.UTF-8"));
+        qputenv("LC_ALL", QByteArrayLiteral("zh_CN.UTF-8"));
+        QLocale::setDefault(QLocale(QLocale::Chinese, QLocale::SimplifiedChineseScript));
+    }
 
     // QApplication（而非 QGuiApplication）：Qt.labs.platform 托盘在无原生实现
     // 的平台走 Widgets 回退，Qt 文档要求使用该模块的应用以 QApplication 起步

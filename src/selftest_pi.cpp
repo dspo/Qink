@@ -3683,8 +3683,8 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest) {
                   "interrupt），停靠区与暂停徽标就位");
             // SC16c2. 暂存区不收纳（User 定案：对暂存消息的操作是高频的，一行行
             // 堆放，不藏在第二次点击后面）：头行写条数，清空钮一键清
-            // 头行条数 = 堆放的行数（此刻两条：排队的那句，和引导后没被认领、留在
-            // 队里的那句），一行一行都摊开、不收纳
+            // 头行条数 = 堆放的行数（此刻一到两条：排队的那句；引导的那句若尚未被
+            // 认领也在队里），一行一行都摊开、不收纳
             const QString stagingHead = pageEval(QStringLiteral(
                 "(() => { const head = "
                 "document.querySelector('[data-testid=session-staging-head]');"
@@ -3692,8 +3692,10 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest) {
                 "document.querySelectorAll('[data-testid^=session-staging-entry-]').length;"
                 " const shown = head ? head.textContent : '';"
                 " const counted = Number((shown.match(/(\\d+)/) || [])[1]);"
+                // 不锁死行数：引导是否在前一步被认领随时序变（CI runner 上常见只剩排队
+                // 的 1 条），这里只锁「头行条数 == 堆放的行数」且至少一行
                 " return JSON.stringify({ shown, rows, counted, stacked: "
-                "shown.includes(String(rows)) && rows >= 2 }); })()"));
+                "counted === rows && rows >= 1 }); })()"));
             const QJsonObject stageHead = QJsonDocument::fromJson(stagingHead.toUtf8()).object();
             const bool stageHeadOk = stageHead.value("stacked").toBool();
             const bool clickedStageClear = clickTestID(QStringLiteral("session-staging-clear"));

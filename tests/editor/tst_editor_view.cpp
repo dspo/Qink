@@ -29,6 +29,7 @@
 #include <QVariantList>
 #include <QVariantMap>
 #include <algorithm>
+#include <cstdio>
 #include <utility>
 #include <vector>
 
@@ -48,7 +49,9 @@ namespace {
 int failures = 0;
 
 void check(bool ok, const char *name) {
-    std::print("{} {}\n", ok ? "PASS" : "FAIL", name);
+    // std::printf 而非 std::print：<print> 要 libstdc++ 14+（gcc 14）/ libc++ 18+
+    // 的 C++23 库支持，CI 的 ubuntu-24.04 gcc 13 与 Apple Clang 都没有
+    std::printf("%s %s\n", ok ? "PASS" : "FAIL", name);
     if (!ok) {
         ++failures;
     }
