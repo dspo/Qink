@@ -1909,7 +1909,9 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest) {
                                "document.querySelector('[data-testid=loadout-block-summary]');"
                                " const trouble = "
                                "document.querySelector('[data-testid=loadout-block-trouble]');"
-                               " return summary && summary.textContent.includes('技能') && trouble "
+                               // 摘要文案随页面 locale（navigator.language：zh 中文、其余英文），
+                               // 不能找「技能」；脚本后端给的技能数 126 两边都在
+                               " return summary && summary.textContent.includes('126') && trouble "
                                "&& trouble.textContent.trim() === '1'"
                                " ? 'true' : 'false'; })()")) == QLatin1String("true");
                 },
