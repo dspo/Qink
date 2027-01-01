@@ -1633,12 +1633,12 @@ EditorInput {
         // 推进；同位光标经 EditorSelection::create 归一为单光标。⇧ 变体各 range 保留 anchor
         //（extendSel），以多光标插入替换各 range 验证。
         const auto headsAre = [&wv](const std::vector<int> &expected) {
-            const QVariantList heads = wv.cursorPositions();
-            if (std::cmp_not_equal(heads.size(), expected.size())) {
+            const QVariantList actual = wv.cursorPositions();
+            if (std::cmp_not_equal(actual.size(), expected.size())) {
                 return false;
             }
             for (std::size_t i = 0; i < expected.size(); ++i) {
-                if (heads.at(static_cast<qsizetype>(i)).toInt() != expected[i]) {
+                if (actual.at(static_cast<qsizetype>(i)).toInt() != expected[i]) {
                     return false;
                 }
             }
@@ -1808,15 +1808,15 @@ EditorInput {
             check(tl.displayLineCount() >= 2 && tl.lineCount() == 1,
                   "inlay-tail: 行尾 inlay 撑出额外视觉行（前置）");
             // 连按到位置不再变化（上限兜底防死循环）：返回含起点的停点序列。
-            const auto walkUntilStable = [](EditorView &view, int key, int from) {
+            const auto walkUntilStable = [](EditorView &target, int key, int from) {
                 std::vector<int> path{from};
-                view.setCursorPosition(from);
+                target.setCursorPosition(from);
                 for (int presses = 0; presses < 16; ++presses) {
-                    sendKey(view, key, Qt::NoModifier, QString());
-                    if (path.back() == view.cursorPosition()) {
+                    sendKey(target, key, Qt::NoModifier, QString());
+                    if (path.back() == target.cursorPosition()) {
                         break;
                     }
-                    path.push_back(view.cursorPosition());
+                    path.push_back(target.cursorPosition());
                 }
                 return path;
             };
