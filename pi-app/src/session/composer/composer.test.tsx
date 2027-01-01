@@ -25,7 +25,8 @@ import { ChatComposer } from "./composer";
 import { resetInteractionModality } from "./focus-return";
 import { bindBridge, cancelUi, resetStore, stagingFor, usageFor, viewFor, views } from "@/store/sessions";
 import { askJumpSeq } from "@/store/ask-drafts";
-import { appendSelectionComment, selectionCommentsFor } from "@/store/selection-comments";
+import { appendSelectionComment, resetSelectionComments, selectionCommentsFor } from "@/store/selection-comments";
+import { resetComposers } from "@/store/composer";
 import { setLocale } from "@/ui/i18n";
 import { openModelMenuRequest, slashCommands } from "@/session/slash";
 
@@ -199,6 +200,11 @@ globalFlags.BASE_UI_ANIMATIONS_DISABLED = true;
 
 beforeEach(() => {
   resetStore();
+  // composer 与对话批注各有独立 store，resetStore 不碰它们：本文件的用例会往
+  // 同一个 SESSION 写草稿/批注（quotes-only 发送门等），不重置会漏给后面的用例
+  // （空草稿却可发送）。selection.test.tsx 同款。
+  resetComposers();
+  resetSelectionComments();
   shellCloses = 0;
   delete shellObjects.shell;
   window.qt = { webChannelTransport: {} };
