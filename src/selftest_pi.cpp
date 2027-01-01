@@ -4461,6 +4461,22 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest) {
                                        bgCardShown && clickedBgStop && bgStopSent &&
                                        clickedBgToggle && bgTerminalShown && bgTurnSettled &&
                                        dispatchVerbDone && dispatchSettled;
+            if (!promptCardsOk) {
+                // 落点取证：停止钮是否在、页面是否发出了 _zu/tasks/stop、后端应答形态
+                qDebug().noquote()
+                    << "    [SC20 取证] stopBtn ="
+                    << pageEval(QStringLiteral(
+                           "(() => { const b = document.querySelector('[data-testid=bg-stop]');"
+                           " return b ? ('present:' + (b.disabled ? 'disabled' : 'enabled')) : "
+                           "'absent';"
+                           " })()"))
+                    << "stopFrames =" << rec.papers().size();
+                for (const QJsonObject &o : rec.papers()) {
+                    if (o.value("command").toString() == QLatin1String("_zu/tasks/stop"))
+                        qDebug().noquote() << "    [SC20 取证] stop 帧应答 ="
+                                           << QJsonDocument(o).toJson(QJsonDocument::Compact);
+                }
+            }
             if (!promptCardsOk)
                 qDebug().noquote()
                     << "    [SC20 诊断] elicitInTranscript =" << elicitInTranscript
