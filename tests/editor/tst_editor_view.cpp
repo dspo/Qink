@@ -1764,8 +1764,8 @@ EditorInput {
             inlayEndStops.push_back(il.cursorPosition());
             if (il.cursorPosition() == inlayDocEnd) break;
         }
-        bool endStopsOk =
-            std::cmp_less_equal(inlayEndStops.size(), inlayRows) && inlayEndStops.back() == inlayDocEnd;
+        bool endStopsOk = std::cmp_less_equal(inlayEndStops.size(), inlayRows) &&
+                          inlayEndStops.back() == inlayDocEnd;
         for (const int stop : inlayEndStops) {
             bool isRowEnd = stop == inlayDocEnd;  // 末视觉行右端 = 逻辑行尾
             for (int k = 1; k < inlayRows && !isRowEnd; ++k) {

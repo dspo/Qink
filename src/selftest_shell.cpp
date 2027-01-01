@@ -1324,12 +1324,15 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
         pump(10);
         check(toasts().isEmpty() && call(selfTest, "hostToastProbeActionsCount").toInt() == 1,
               "HOSTTOAST：点击通用 toast 先撤再执行动作回调");
+        // 先用长时长证明「在场」不受时长竞态影响：短时长 toast 的计时器由卡片
+        // delegate 启动，快机器上 pump(10) 的嵌套事件循环可能已跨过 30ms（macOS
+        // runner 实测），「在场」断言就会读到已撤下。在场与消失分开验证。
         call(selfTest, "showHostToast",
-             QStringLiteral("{\"key\":\"probe:auto\",\"message\":\"短暂\",\"durationMs\":30}"), {},
+             QStringLiteral("{\"key\":\"probe:auto\",\"message\":\"短暂\",\"durationMs\":400}"), {},
              1);
-        pump(10);
-        check(toasts().size() == 1, "HOSTTOAST：自动消失前在场");
-        // 等条件而非固定时长：30ms 定时器加撤下链路在忙碌机器上会超过 120ms
+        check(waitUntil([&] { return toasts().size() == 1; }, 2000) && toasts().size() == 1,
+              "HOSTTOAST：自动消失前在场");
+        // 等条件而非固定时长：计时器加撤下链路在忙碌机器上会超过固定 pump 的时长
         check(waitUntil([&] { return toasts().isEmpty(); }, 3000),
               "HOSTTOAST：durationMs 到点自动消失");
         call(selfTest, "showHostToast",

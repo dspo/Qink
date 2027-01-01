@@ -3,8 +3,8 @@
 #include <QApplication>
 #include <QDir>
 #include <QIcon>
-#include <QLockFile>
 #include <QLocale>
+#include <QLockFile>
 #include <QQmlApplicationEngine>
 #include <QQuickGraphicsConfiguration>
 #include <QQuickStyle>
@@ -37,6 +37,8 @@ int main(int argc, char *argv[]) {
     if (qEnvironmentVariableIsSet("STEER_SELFTEST")) {
         qputenv("LANG", QByteArrayLiteral("zh_CN.UTF-8"));
         qputenv("LC_ALL", QByteArrayLiteral("zh_CN.UTF-8"));
+        // Qt 把默认 locale 交给 WebEngine 作 Chromium 的界面语言（navigator.language
+        // 从它派生）；只改环境变量不够——QApplication 构造时已经读过了系统 locale
         QLocale::setDefault(QLocale(QLocale::Chinese, QLocale::SimplifiedChineseScript));
     }
 
