@@ -76,7 +76,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
         with:
-          # lint-cpp / 卫生守卫按推送区间比较 base（event.before / PR base），需要完整引用。
+          # 卫生守卫按推送区间比较 base（event.before / PR base），需要完整引用。
           fetch-depth: 0
 
       - name: C++ boundary guard
