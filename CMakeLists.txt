@@ -2391,6 +2391,14 @@ target_link_libraries(browser_test PRIVATE
     # BrowserScripts 读 :/qtwebchannel/qwebchannel.js（QtWebChannel qrc 资源）
     Qt6::WebChannel
 )
+# QtWebChannel 只为它的 qrc 资源而链（本目标零符号引用）：资源由库内静态初始化器
+# 注册，Ubuntu 的 binutils 默认 --as-needed 会把「没引用任何符号」的库从 DT_NEEDED
+# 丢掉，运行时 :/qtwebchannel/qwebchannel.js 不存在（Fedora/macOS 的 ld 默认不丢，
+# 所以本地过、ubuntu CI 红）。
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_link_options(browser_test PRIVATE "-Wl,--no-as-needed")
+    target_link_libraries(browser_test PRIVATE "-Wl,--as-needed")
+endif()
 set_target_properties(browser_test PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
 )
