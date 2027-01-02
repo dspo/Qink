@@ -54,6 +54,12 @@ sha256_file() {
     fi
 }
 
+# 取哈希工具二选一都没有时当场点名：否则失败会以「校验和不匹配、实际为空」的面目出现
+if ! command -v sha256sum >/dev/null 2>&1 && ! command -v shasum >/dev/null 2>&1; then
+    echo "error: 找不到 sha256sum / shasum（校验 sidecar 制品的 sha256 需要）" >&2
+    exit 1
+fi
+
 if [[ "$VERIFY_ONLY" -eq 1 ]]; then
     if [[ ! -f "$DEST" ]]; then
         echo "error: 找不到 sidecar 制品：$DEST" >&2
