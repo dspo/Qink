@@ -244,9 +244,9 @@ jobs:
   verify_macos:
     name: verify (macOS arm64)
     runs-on: macos-26
-    # make selftest-all 内含全量构建（~31 分）+ 自检全组合（~9 分），45 分只剩
-    # 几分钟余量
-    timeout-minutes: 60
+    # make selftest-all 内含全量构建（~31 分）+ 自检全组合（~9 分起，-k 跑完
+    # 全部 21 个组合只多不少）
+    timeout-minutes: 90
     env:
       # 不让自检窗口弹到 runner 的 GUI 会话上；Makefile 明确 offscreen 可用，
       # grabWindow 抓帧也不受影响。
@@ -354,8 +354,11 @@ jobs:
       # make selftest-all 串行跑全量组合（含 REAL_HARNESS、RESTORE 重启环与
       # QUICKIDEA 真 sidecar；判据含退出码）；make 会先 cmake --preset macos
       # （vcpkg 工具链 + QT_ROOT_DIR 已在环境里）再 build，然后跑自检。
-      - name: Selftest (all combinations)
-        run: make selftest-all
+      # -k：跑完全部组合再汇总失败（退出码仍非 0）——否则每个组合一个一层，
+      # 一轮 CI 只揭一层红（2027-01-02 实证：SCRIPTED 绿后才第一次跑到
+      # TERMINATE 组）。组合仍是串行的，-k 不开并行。
+      - name: Selftest (all combinations, keep going)
+        run: make -k selftest-all
 
       - name: C++ lint (changed files)
         # 同 Linux 腿：make selftest-all 已生成 build/compile_commands.json。

@@ -79,6 +79,20 @@ int runTerminate(QQuickItem *selfTest) {
                waitUntil([&] { return process->findChannel(id) != nullptr && process->running(); },
                          10000);
     };
+    // 归档裁决读频道最近一次状态快照：会话刚建时页面还在加载、running=true 未到，
+    // 此时请求归档会按「不忙」静默走 drain 而非进询问相。在跑夹具归档前一律等
+    // busy 落地（macOS runner 上页面慢，T3/T8 没等而实证红）
+    auto waitBusy = [&](const QString &sheetId) {
+        return waitUntil(
+            [&] {
+                const QJsonObject st =
+                    QJsonDocument::fromJson(
+                        call(selfTest, "sheetStatusJson", sheetId, {}, 1).toString().toUtf8())
+                        .object();
+                return st.value("busy").toBool() && !st.value("failed").toBool();
+            },
+            8000);
+    };
     auto phase = [&] { return call(selfTest, "drainPhase").toString(); };
     auto archived = [&](const QString &cid) {
         return call(selfTest, "isArchived", cid, {}, 1).toBool();
@@ -102,17 +116,7 @@ int runTerminate(QQuickItem *selfTest) {
     waitSession(QStringLiteral("busy-1"));
     // activity 端到端（协议 §4.2）：桩对 busy- 前缀发 running=true，
     // 频道状态 → WebAppSheet 写 handle.busy（容器行 spinner 的数据源）
-    const bool t2busy = waitUntil(
-        [&] {
-            const QJsonObject st =
-                QJsonDocument::fromJson(
-                    call(selfTest, "sheetStatusJson", QStringLiteral("session:busy-1"), {}, 1)
-                        .toString()
-                        .toUtf8())
-                    .object();
-            return st["busy"].toBool() && !st["failed"].toBool();
-        },
-        5000);
+    const bool t2busy = waitBusy(QStringLiteral("session:busy-1"));
     check(t2busy, "TERMINATE/activity：后端 running=true 经频道状态写到 handle.busy");
     const QString t2cid = call(selfTest, "activeContainerId").toString();
     call(selfTest, "archiveContainer", t2cid, {}, 1);
@@ -126,6 +130,7 @@ int runTerminate(QQuickItem *selfTest) {
     // T3. 在跑会话归档取消：容器原样（不归档、仍是活动容器）
     call(selfTest, "setupSessionId", QStringLiteral("session:busy-2"), {}, 1);
     waitSession(QStringLiteral("busy-2"));
+    waitBusy(QStringLiteral("session:busy-2"));
     const QString t3cid = call(selfTest, "activeContainerId").toString();
     call(selfTest, "archiveContainer", t3cid, {}, 1);
     waitUntil([&] { return phase() == QLatin1String("adjudicate"); }, 8000);
@@ -234,6 +239,7 @@ int runTerminate(QQuickItem *selfTest) {
     // 在跑会话跳过询问相直接归档——用户已在按钮上确认过，drain 不得再弹模态
     call(selfTest, "setupSessionId", QStringLiteral("session:busy-3"), {}, 1);
     waitSession(QStringLiteral("busy-3"));
+    waitBusy(QStringLiteral("session:busy-3"));
     const QString t7cid = call(selfTest, "activeContainerId").toString();
     call(selfTest, "archiveContainerConfirmed", t7cid, {}, 1);
     bool t7sawAsk = false;
@@ -250,9 +256,11 @@ int runTerminate(QQuickItem *selfTest) {
     // 被忽略（返回 false、不归档），既有语义不因 confirmed 改变
     call(selfTest, "setupSessionId", QStringLiteral("session:busy-5"), {}, 1);
     waitSession(QStringLiteral("busy-5"));
+    waitBusy(QStringLiteral("session:busy-5"));
     const QString t8other = call(selfTest, "activeContainerId").toString();
     call(selfTest, "setupSessionId", QStringLiteral("session:busy-4"), {}, 1);
     waitSession(QStringLiteral("busy-4"));
+    waitBusy(QStringLiteral("session:busy-4"));
     const QString t8cid = call(selfTest, "activeContainerId").toString();
     call(selfTest, "archiveContainer", t8cid, {}, 1);
     const bool t8ask = waitUntil([&] { return phase() == QLatin1String("adjudicate"); }, 8000);

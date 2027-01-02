@@ -187,13 +187,17 @@ Item {
         }
 
         function test_row_actions_emit_signals() {
-            const editBtn = findChild(panel, "queueEditBtn")
+            // 行内按钮每行同名：按行取，不赌 findChild 的树序——闪光/重挂后 Column
+            // 子对象的树序不再等于行序（macOS runner 实证：抓到的是 id 15 的钮）
+            const row0 = findChild(panel, "queueRow_0")
+            verify(row0 !== null)
+            const editBtn = findChild(row0, "queueEditBtn")
             verify(editBtn !== null)
             mouseClick(editBtn, 11, 11)
             compare(editSpy.count, 1)
             compare(editSpy.signalArguments[0][0], "12", "编辑移回只带 id")
 
-            const delBtn = findChild(panel, "queueDeleteBtn")
+            const delBtn = findChild(row0, "queueDeleteBtn")
             verify(delBtn !== null)
             mouseClick(delBtn, 11, 11)
             compare(removeSpy.count, 1)
