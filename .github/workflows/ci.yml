@@ -119,7 +119,9 @@ jobs:
   verify_linux_native:
     name: verify (linux amd64, native)
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    # 构建 ~17 分 + lint-cpp/ctest/qmllint ~5 分 + 六组自检（软件渲染慢），
+    # 45 分撑不到自检跑完
+    timeout-minutes: 75
     env:
       # 无头自检三件套：offscreen 平台、Quick 软件渲染（不赌 runner 的 GL 栈）、
       # WebEngine 关沙箱（runner 无 userns/apparmor 放行，chromium 沙箱起不来）。
