@@ -207,7 +207,12 @@ void testAuthorityAttachDrainsPendingBatch() {
     TerminalCreate create;
     create.owner = "auth-pending";
     create.command = "/bin/sh";
-    create.args = {"-c", "i=0; while [ $i -lt 200000 ]; do printf 'p%d\\n' $i; i=$((i+1)); done"};
+    // 流按时间而不是次数限界：macOS 的 /bin/sh 是 bash，循环慢，按次数的流几秒就
+    // 流尽、attach 轮次还没跑完（Linux 的 dash 快得多）；30s 够跑完，失败路径由
+    // remove 终止，不会挂着不退
+    create.args = {"-c",
+                   "end=$((SECONDS + 30)); while [ $SECONDS -lt $end ]; do printf 'p%d\\n' $i; "
+                   "i=$((i+1)); done"};
     create.cols = 40;
     create.rows = 10;
     auto handle = TerminalService::instance().ensure("auth-pending", create);
@@ -221,7 +226,7 @@ void testAuthorityAttachDrainsPendingBatch() {
     int liveSeen = 0;
     QElapsedTimer total;
     total.start();
-    for (int round = 0; round < kRounds && total.elapsed() < 6000; ++round) {
+    for (int round = 0; round < kRounds && total.elapsed() < 15000; ++round) {
         const std::string id = "pending-obs-" + std::to_string(round);
         auto res = auth->attach(id, 0, Role::Observer, false);
         auto sub = res.subscription;
@@ -230,7 +235,7 @@ void testAuthorityAttachDrainsPendingBatch() {
         int liveBatches = 0;
         QElapsedTimer wait;
         wait.start();
-        while (wait.elapsed() < 500 && (liveBatches < 3 || !replayDone)) {
+        while (wait.elapsed() < 1000 && (liveBatches < 3 || !replayDone)) {
             AuthorityEvent ev;
             while (sub->tryPop(&ev)) {
                 if (ev.kind == AuthorityEvent::Kind::ReplayComplete) replayDone = true;

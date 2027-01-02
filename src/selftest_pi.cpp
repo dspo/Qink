@@ -1639,6 +1639,26 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest) {
                 }
                 return shown && clickTestID(testID);
             };
+            // 点到生效为止：真实点击受开合动画/行高沉降影响会落空（macOS runner 上
+            // SC5b/SC16/SC20 轮换红），点完按 effect 验效，没生效就再滚再点。只用于
+            // 幂等可验效的开关类目标（effect 用 aria-expanded / 聚焦态），生效即停
+            // ——再点会关回去；确认/停止这类一次性行为不经此处
+            auto clickUntil = [&](const QString &testID, const QString &effectJs) -> bool {
+                for (int round = 0; round < 3; ++round) {
+                    if (!revealAndClickTestID(testID)) continue;
+                    if (waitUntil([&] { return pageEval(effectJs) == QLatin1String("true"); }, 800))
+                        return true;
+                }
+                return false;
+            };
+            // 常用验效：目标按钮的 aria-expanded
+            auto expandedIs = [](const QString &testID) {
+                return QStringLiteral(
+                           "(() => { const el = document.querySelector('[data-testid=%1]');"
+                           " return el && el.getAttribute('aria-expanded') === 'true' ? 'true' : "
+                           "'false'; })()")
+                    .arg(testID);
+            };
 
             // SC1. 页面走到对话态（快照落地，加载面撤下）
             const bool sConversation = waitUntil(
@@ -1912,7 +1932,9 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest) {
                 "   window.__scEvents.push(type + ':' + (el ? el.getAttribute('data-testid') : "
                 "(e.target instanceof Element ? e.target.tagName : '?'))); }, true);"
                 " return 'ok'; })()"));
-            const bool sBlockToggled = revealAndClickTestID(QStringLiteral("loadout-block-toggle"));
+            const bool sBlockToggled =
+                clickUntil(QStringLiteral("loadout-block-toggle"),
+                           expandedIs(QStringLiteral("loadout-block-toggle")));
             const bool sBlockOpen = waitUntil(
                 [&] {
                     return pageEval(QStringLiteral(
@@ -2906,7 +2928,8 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest) {
                                "'false'; })()")) == QLatin1String("true");
                 },
                 10000);
-            const bool clickedBanner = clickTestID(QStringLiteral("agent-plan-banner"));
+            const bool clickedBanner = clickUntil(QStringLiteral("agent-plan-banner"),
+                                                  expandedIs(QStringLiteral("agent-plan-banner")));
             const bool panelOpen = waitUntil(
                 [&] {
                     return pageEval(QStringLiteral(
@@ -2926,17 +2949,17 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest) {
                 },
                 5000);
             // 非模态：没有遮罩/背板元素；composer 输入框仍可聚焦（真实点击）——
-            // 面板开着不影响对话的任何交互
+            // 面板开着不影响对话的任何交互。节展开有开合动画、composer 跟着挪位，
+            // 点到聚焦为止
             const bool noScrim =
                 pageEval(QStringLiteral(
                     "!document.querySelector('[data-testid=plan-backdrop]') ? 'true' : 'false'")) ==
                 QLatin1String("true");
-            const bool clickedComposerInput = clickTestID(QStringLiteral("session-input"));
-            const bool composerFocusable =
-                pageEval(QStringLiteral(
+            const bool composerFocusable = clickUntil(
+                QStringLiteral("session-input"),
+                QStringLiteral(
                     "(() => { const el = document.querySelector('[data-testid=session-input]');"
-                    " return el && document.activeElement === el ? 'true' : 'false'; })()")) ==
-                QLatin1String("true");
+                    " return el && document.activeElement === el ? 'true' : 'false'; })()"));
             // 几何约束（composer dock 架构）：计划节是停靠栈内的折叠节，摘要行
             // 在 composer dock 内、输入道上方（bar 堆在发丝线上方，docs/composer-dock.md §2）
             const QString panelGeometry = pageEval(QStringLiteral(
@@ -3058,17 +3081,15 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest) {
                 },
                 5000);
             const bool todosOk = todosSettled && bannerShown && clickedBanner && panelOpen &&
-                                 panelHasItem && noScrim && clickedComposerInput &&
-                                 composerFocusable && geometryOk && addToggleShown &&
-                                 clickedAddToggle && addEditorShown && typedAdd && clickedAdd &&
-                                 addApplied && addItemShown && addEditorClosed &&
+                                 panelHasItem && noScrim && composerFocusable && geometryOk &&
+                                 addToggleShown && clickedAddToggle && addEditorShown && typedAdd &&
+                                 clickedAdd && addApplied && addItemShown && addEditorClosed &&
                                  clickedPlanToggle && updateApplied && toggleRepainted;
             if (!todosOk)
                 qDebug().noquote()
                     << "    [SC16 诊断] settled =" << todosSettled << "banner =" << bannerShown
                     << "openClick =" << clickedBanner << "panel =" << panelOpen
                     << "item =" << panelHasItem << "noScrim =" << noScrim
-                    << "composerClick =" << clickedComposerInput
                     << "composerFocus =" << composerFocusable << "geometry =" << panelGeometry
                     << "addToggle =" << addToggleShown << "addToggleClick =" << clickedAddToggle
                     << "addEditor =" << addEditorShown << "typed =" << typedAdd
@@ -3501,21 +3522,12 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest) {
             // 记用 dataset——被裁重挂是新节点，标记丢失即判负
             bool probeVisible = false;
             bool probePicked = false;
-            double probeTop = 0;
-            double probeInset = 0;
             double blockH = 0;
             QString probePick;
+            QString probeState;
             const bool sc19BlockOpened =
-                revealAndClickTestID(QStringLiteral("loadout-block-toggle")) &&
-                waitUntil(
-                    [&] {
-                        return pageEval(QStringLiteral(
-                                   "(() => { const t = "
-                                   "document.querySelector('[data-testid=loadout-block-toggle]');"
-                                   " return t && t.getAttribute('aria-expanded') === 'true' ? "
-                                   "'true' : 'false'; })()")) == QLatin1String("true");
-                    },
-                    5000);
+                clickUntil(QStringLiteral("loadout-block-toggle"),
+                           expandedIs(QStringLiteral("loadout-block-toggle")));
             const bool sc19SkillsOpened =
                 clickTestID(QStringLiteral("init-loadout-face-head-skills"));
             pump(250);
@@ -3547,40 +3559,51 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest) {
                 const QJsonObject attempt = QJsonDocument::fromJson(probePick.toUtf8()).object();
                 if (!attempt.contains("error")) {
                     probePicked = true;
-                    probeTop = attempt.value("top").toDouble();
-                    probeInset = attempt.value("inset").toDouble();
                     blockH = attempt.value("blockH").toDouble();
                     break;
                 }
             }
             if (probePicked) {
-                // 把该行滚到视口顶下 4px：scroll 事件驱动 reflow，真实窗口重挂
-                pageEval(
-                    QStringLiteral("(() => { const sc = "
-                                   "document.querySelector('[data-testid=session-transcript]');"
-                                   " sc.scrollTop = %1; return 'ok'; })()")
-                        .arg(QString::number(probeInset + probeTop - 4.0, 'f', 1)));
-                probeVisible = waitUntil(
-                    [&] {
-                        return pageEval(QStringLiteral(
-                                   "(() => { const sc = "
-                                   "document.querySelector('[data-testid=session-transcript]');"
-                                   " if (!sc) return 'missing'; const sr = "
-                                   "sc.getBoundingClientRect();"
-                                   " const found = sc.querySelector('[data-sc-probe=\"1\"]');"
-                                   " if (!found) return 'culled';"
-                                   " const r = found.getBoundingClientRect();"
-                                   " return (r.top >= sr.top - 2 && r.top <= sr.top + 60) ? "
-                                   "'visible' : 'moved'; })()")) == QLatin1String("visible");
-                    },
-                    5000);
+                // 把该行滚到视口顶下 4px：scroll 事件驱动 reflow，真实窗口重挂。
+                // 位置在滚动的那一次求值里现量（量与滚之间没有布局漂移的缝）；
+                // 滚完行若只是「挪了位」（上方行实测高度回填让偏移表重算），
+                // 再量再滚——行被裁才是死带回归：重挂是新节点，标记已丢，再滚也
+                // 找不回，就地停
+                const QString scrollProbeToTop = QStringLiteral(
+                    "(() => { const sc = "
+                    "document.querySelector('[data-testid=session-transcript]');"
+                    " if (!sc) return 'missing'; const found = "
+                    "sc.querySelector('[data-sc-probe=\"1\"]');"
+                    " if (!found) return 'culled';"
+                    " sc.scrollTop = found.parentElement.parentElement.getBoundingClientRect().top"
+                    " - sc.getBoundingClientRect().top + sc.scrollTop - 4; return 'ok'; })()");
+                const QString probeStateJs = QStringLiteral(
+                    "(() => { const sc = "
+                    "document.querySelector('[data-testid=session-transcript]');"
+                    " if (!sc) return 'missing'; const sr = sc.getBoundingClientRect();"
+                    " const found = sc.querySelector('[data-sc-probe=\"1\"]');"
+                    " if (!found) return 'culled';"
+                    " const r = found.getBoundingClientRect();"
+                    " if (r.top >= sr.top - 2 && r.top <= sr.top + 60) return 'visible';"
+                    " return 'moved:' + Math.round(r.top - sr.top); })()");
+                for (int attempt = 0; attempt < 3 && !probeVisible; ++attempt) {
+                    pageEval(scrollProbeToTop);
+                    probeVisible = waitUntil(
+                        [&] {
+                            probeState = pageEval(probeStateJs);
+                            return probeState == QLatin1String("visible");
+                        },
+                        1500);
+                    if (probeState.startsWith(QLatin1String("culled"))) break;
+                }
             }
             // 前提门：装载块必须真的高过 overscan 覆盖（填充技能在撑），否则探针空转
             const bool blockTall = sc19BlockOpened && sc19SkillsOpened && blockH >= 380.0;
             const bool sc19Ok = blockTall && probeVisible;
             if (!sc19Ok)
                 qDebug().noquote() << "    [SC19 诊断] pick =" << probePick
-                                   << "visible =" << probeVisible << "blockH =" << blockH;
+                                   << "visible =" << probeVisible << "state =" << probeState
+                                   << "blockH =" << blockH << "skillsOpened =" << sc19SkillsOpened;
             check(sc19Ok,
                   "SCRIPTED：高装载块（inset ≫ overscan）下滚到视口顶的行仍挂载可见（reflow 扣 "
                   "inset，死带回归）");
@@ -4463,7 +4486,10 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest) {
                                    .toString() == QLatin1String("killed");
                 },
                 0, 8000);
-            const bool clickedBgToggle = revealAndClickTestID(QStringLiteral("bg-toggle"));
+            const bool clickedBgToggle =
+                clickUntil(QStringLiteral("bg-toggle"), expandedIs(QStringLiteral("bg-toggle")));
+            // xterm 按需加载：首次展开才动态 import；任务已停时还要先把输出头读完
+            // 才建终端（OutputTerminal），给足余量
             const bool bgTerminalShown = waitUntil(
                 [&] {
                     return pageEval(QStringLiteral(
@@ -4472,7 +4498,7 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest) {
                                " return !!(t && t.querySelector('.xterm')); })()")) ==
                            QLatin1String("true");
                 },
-                15000);
+                20000);
             const bool bgTurnSettled =
                 waitUntil([&] { return settledCount() > settledAfterConfirmAsk + 1; }, 30000);
             const int settledBeforeDispatch = settledCount();
@@ -4518,6 +4544,23 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest) {
                     << "bgSettled =" << bgTurnSettled << "dispatchVerb =" << dispatchVerbDone
                     << "dispatchSettled =" << dispatchSettled << "body ="
                     << pageEval(QStringLiteral("document.body.innerText.slice(0, 300)"));
+            if (!promptCardsOk && !bgTerminalShown)
+                // 预览终端没出来时再看一眼卡片面：开合态、终端宿主/加载态/失败态
+                // 在不在——区分「点没开」与「开了但 xterm 没挂」
+                qDebug().noquote() << "    [SC20 终端取证] card ="
+                                   << pageEval(QStringLiteral(
+                                          "(() => { const q = (t) => "
+                                          "document.querySelector('[data-testid=' + t + ']');"
+                                          " const tg = q('bg-toggle'); const body = q('bg-body'); "
+                                          "const host = q('bg-terminal');"
+                                          " const failed = q('bg-terminal-failed');"
+                                          " return JSON.stringify({ expanded: tg ? "
+                                          "tg.getAttribute('aria-expanded') : null,"
+                                          " body: !!body, host: !!host, hostChildren: host ? "
+                                          "host.firstElementChild"
+                                          " ? host.firstElementChild.childElementCount : -1 : -1,"
+                                          " loading: !!q('bg-terminal-loading'),"
+                                          " failed: failed ? failed.textContent : null }); })()"));
             check(
                 promptCardsOk,
                 "SCRIPTED：扩展的确认请求画在转录末尾（页面没有对话框），点确认后端收到 confirmed；"
