@@ -3955,7 +3955,8 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest) {
                 },
                 5000);
             const bool rosterFinishedClicked =
-                revealAndClickTestID(QStringLiteral("agent-finished-toggle"));
+                clickUntil(QStringLiteral("agent-finished-toggle"),
+                           expandedIs(QStringLiteral("agent-finished-toggle")));
             const bool finishedRevealed = waitUntil(
                 [&] {
                     return pageEval(QStringLiteral(

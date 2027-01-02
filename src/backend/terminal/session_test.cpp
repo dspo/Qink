@@ -210,9 +210,10 @@ void testAuthorityAttachDrainsPendingBatch() {
     // 流按时间而不是次数限界：macOS 的 /bin/sh 是 bash，循环慢，按次数的流几秒就
     // 流尽、attach 轮次还没跑完（Linux 的 dash 快得多）；30s 够跑完，失败路径由
     // remove 终止，不会挂着不退
-    create.args = {"-c",
-                   "end=$((SECONDS + 30)); while [ $SECONDS -lt $end ]; do printf 'p%d\\n' $i; "
-                   "i=$((i+1)); done"};
+    create.args = {
+        "-c",
+        "i=0; end=$((SECONDS + 30)); while [ $SECONDS -lt $end ]; do printf 'p%d\\n' $i; "
+        "i=$((i+1)); done"};
     create.cols = 40;
     create.rows = 10;
     auto handle = TerminalService::instance().ensure("auth-pending", create);
