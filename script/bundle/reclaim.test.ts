@@ -38,11 +38,14 @@ describe("reclaim disk (STEER_BUNDLE_RECLAIM)", () => {
     ]);
   });
   test("freeBytes: positive on an existing dir, also via a not-yet-existing path on the same volume", () => {
-    const direct = freeBytes(base);
-    expect(direct).not.toBeNull();
-    expect(direct!).toBeGreaterThan(0);
-    const viaAncestor = freeBytes(`${base}/dist/Steer.dmg`);
-    expect(viaAncestor).toBe(direct);
+    // ?? 0：expect(...).not.toBeNull() 不收窄类型；null 时后面的断言也会红
+    const direct = freeBytes(base) ?? 0;
+    expect(direct).toBeGreaterThan(0);
+    const viaAncestor = freeBytes(`${base}/dist/Steer.dmg`) ?? 0;
+    expect(viaAncestor).toBeGreaterThan(0);
+    // 同一卷的两次 statfs 之间可用空间会漂移（共享 runner 上别的进程在写盘，
+    // 实测 8 KB），不能断言逐字节相等；跨卷才会有量级差异。
+    expect(Math.abs(viaAncestor - direct)).toBeLessThan(64 * 1024 * 1024);
   });
   test("formatBytes / reclaimLine", () => {
     expect(formatBytes(14_500_000_000)).toBe("14.50 GB");

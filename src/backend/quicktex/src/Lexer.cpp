@@ -50,9 +50,11 @@ std::size_t consumeCombiningMarks(const TextView input, std::size_t j) {
 }
 
 // 单码元分支 "[!-\[\\]-\u2027\u202A-\uD7FF\uF900-\uFFFF]"。
+// 末段上界 \uFFFF 即 char16_t 的类型上限，不再显式比较（恒真比较触发 gcc
+// -Wtype-limits）。
 bool matchesSingleCodeUnit(const char16_t unit) {
     return (unit >= 0x21 && unit <= 0x5B) || (unit >= 0x5D && unit <= 0x2027) ||
-           (unit >= 0x202A && unit <= 0xD7FF) || (unit >= 0xF900 && unit <= 0xFFFF);
+           (unit >= 0x202A && unit <= 0xD7FF) || unit >= 0xF900;
 }
 
 // input[start..] 是否等于字面量 literal。

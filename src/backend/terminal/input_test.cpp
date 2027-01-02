@@ -37,6 +37,7 @@
 #include <QVariantMap>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <utility>
 #include <vector>
 
@@ -78,8 +79,11 @@ struct FixtureSession {
     bool ok = false;
 };
 
+// beforeStart：在夹具起跑前先接信号。startFixture 要转事件循环等 started，起得快的
+// sh（ubuntu 的 dash）会在返回前就把一闪而过的信号（OSC 标题）投递完，之后再接就漏。
 FixtureSession startFixture(int cols, int rows, const char *cmd, const QString &cwd,
-                            const QVariantMap &env) {
+                            const QVariantMap &env,
+                            const std::function<void(TerminalSession &)> &beforeStart = nullptr) {
     FixtureSession f;
     f.session = std::make_unique<TerminalSession>();
     bool started = false;
@@ -90,6 +94,7 @@ FixtureSession startFixture(int cols, int rows, const char *cmd, const QString &
     QObject::connect(f.session.get(), &TerminalSession::rawOutput, f.session.get(),
                      [&f](const QByteArray &b) { f.echoed += b; });
     f.session->setRawOutputTap(true);
+    if (beforeStart) beforeStart(*f.session);
     f.session->start(QStringLiteral("/bin/sh"), cwd, env, cols, rows,
                      {QStringLiteral("-c"), QString::fromUtf8(cmd)});
     QElapsedTimer startTimer;
@@ -302,14 +307,16 @@ int main(int argc, char *argv[]) {
         check(ctrlShiftA.mods == (GHOSTTY_MODS_CTRL | GHOSTTY_MODS_SHIFT) &&
                   ctrlShiftA.consumedMods == 0,
               "⌃⇧A：Shift 不消费（组合的一部分）");
-        // macOS Option 产字：ALT 被消费（kitty 规范 consumed 语义）
+#if defined(Q_OS_MACOS)
+        // macOS Option 产字：ALT 被消费（kitty 规范 consumed 语义）。与
+        // TerminalItem.cpp 的 Option 产字分支同在 Q_OS_MACOS 内——非 macOS 走
+        // 下面的 #else（裸 ALT 不消费）。
         const auto optionA = TerminalItem::mapKeyEvent(
             GHOSTTY_KEY_ACTION_PRESS,
             keyPress(Qt::Key_A, Qt::AltModifier, QString(QChar(0xE5)) /* å */));
         check(optionA.mods == GHOSTTY_MODS_ALT && optionA.consumedMods == GHOSTTY_MODS_ALT &&
                   optionA.utf8 == QByteArray("\xC3\xA5"),
               "Option+A（\"å\"）：ALT 记入 consumedMods，文本原样");
-#if defined(Q_OS_MACOS)
         // Option+Shift+A（US 布局 "Å"）：Option 产字先消费 ALT，剩下只有
         // Shift 且字符变了 → 两个都消费，文本原样上屏
         const auto optionShiftA = TerminalItem::mapKeyEvent(
@@ -770,19 +777,22 @@ int main(int argc, char *argv[]) {
     // ---- 组 8：RESET 回调（标题源清 + 进度重同步）----
     {
         std::printf("---- 组 8：RESET（RIS）回调 ----\n");
+        QStringList titleLog;
+        std::vector<std::pair<int, int>> progressLog;
+        // 先接信号再起夹具：标题在第一拍就读到，起跑后再接会漏
         FixtureSession f = startFixture(
             80, 24,
             // 单字节流定序：OSC 标题 → OSC 9;4 进度 → RIS（vt 顺序处理，
             // 无需 sleep 编排）；随后常驻等待 terminate
-            "printf '\\033]0;MyTitle\\007\\033]9;4;1;50\\007\\033c'; exec sleep 30", cwd, env);
+            "printf '\\033]0;MyTitle\\007\\033]9;4;1;50\\007\\033c'; exec sleep 30", cwd, env,
+            [&](TerminalSession &session) {
+                QObject::connect(&session, &TerminalSession::titleChanged,
+                                 [&titleLog](const QString &t) { titleLog << t; });
+                QObject::connect(&session, &TerminalSession::progressChanged, &session, [&] {
+                    progressLog.emplace_back(session.progressState(), session.progressPercent());
+                });
+            });
         check(f.ok, "reset 夹具启动");
-        QStringList titleLog;
-        std::vector<std::pair<int, int>> progressLog;
-        QObject::connect(f.session.get(), &TerminalSession::titleChanged,
-                         [&titleLog](const QString &t) { titleLog << t; });
-        QObject::connect(f.session.get(), &TerminalSession::progressChanged, [&] {
-            progressLog.emplace_back(f.session->progressState(), f.session->progressPercent());
-        });
         // 单次 drain 定序完成（OSC/进度/RIS 同批），轮询进度 REMOVE 落定
         bool progressRemoved = false;
         QElapsedTimer timer;

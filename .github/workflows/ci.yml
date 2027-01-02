@@ -3,14 +3,20 @@ name: ci
 # GitHub 承接静态复核与跨平台验证（ /  同款编排：多腿并行 +
 # checks_pass fan-in 作唯一 required check + 独立的 no-coauthor.yml 提交卫生）。
 # CI 跑的就是本地门禁那几条命令（make selftest-all / make lint / ctest / bun test），
-# 拆成两条互补的腿 + 一条 fan-in：
+# 拆成三条互补的腿 + 一条 fan-in：
 #
-#   verify (linux amd64, ubuntu-24.04):  boundary guard → bun install → typecheck →
-#                                        bun test → 构建原生 app → ctest → qmllint →
-#                                        自检（桩 / 桩+
-#                                        QUIT_OPEN / 脚本化后端 / RESTORE，offscreen +
-#                                        软件渲染 + WebEngine 关沙箱）
-#     bun 侧测试与类型检查只跑这条腿（纯 Node 语义，跑两遍是浪费）；
+#   verify (linux amd64, node, ubuntu-24.04):    boundary guard → bun install →
+#                                               typecheck → bun test
+#   verify (linux amd64, native, ubuntu-24.04):  构建原生 app → ctest → qmllint →
+#                                               自检（桩 / 桩+
+#                                               QUIT_OPEN / 脚本化后端 / RESTORE /
+#                                               PIANO 真侧车，offscreen + 软件渲染 +
+#                                               WebEngine 关沙箱）
+#     Linux 两条并行：此前是一条串行长链，bun test 红了后面全部 skip——gcc 下的
+#     原生构建连续两周未被验证而无人察觉（macOS 腿是 Apple Clang：不报 gcc 的
+#     -Wshadow / -Wmissing-field-initializers，ld64 对 GNU ld 敏感的静态库顺序
+#     也不敏感）。node 腿失败不再遮蔽 native 腿的结果，checks_pass 两条都要绿。
+#     bun 侧测试与类型检查只在 node 腿跑（纯 Node 语义，跑两遍是浪费）；
 #     Linux 独有价值是 glibc / GCC / apt 的 Qt WebEngine 运行时链接面。
 #   verify (macOS arm64, macos-26):      产 sidecar（bun --compile darwin-arm64
 #                                        + 随包技能）→ smoke:dist → 显式构建
@@ -62,26 +68,15 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  verify_linux:
-    name: verify (linux amd64)
+  verify_linux_node:
+    name: verify (linux amd64, node)
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    env:
-      # 无头自检三件套：offscreen 平台、Quick 软件渲染（不赌 runner 的 GL 栈）、
-      # WebEngine 关沙箱（runner 无 userns/apparmor 放行，chromium 沙箱起不来）。
-      QT_QPA_PLATFORM: offscreen
-      QT_QUICK_BACKEND: software
-      QTWEBENGINE_CHROMIUM_FLAGS: "--no-sandbox --disable-gpu --disable-dev-shm-usage"
-      # vcpkg 清单模式（根 CMakeLists 从本变量解析工具链文件）+ 二进制缓存。
-      # 缓存用 files 后端挂 actions/cache（见下方 vcpkg binary cache 步骤）：
-      # x-gha 后端已被 vcpkg 移除（本 pin 的 baseline 直接报 removed），不要用。
-      VCPKG_ROOT: ${{ github.workspace }}/vcpkg
-      VCPKG_BINARY_SOURCES: "clear;files,${{ github.workspace }}/vcpkg-binary-cache,readwrite"
+    timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@v7
         with:
-          # lint-cpp / 卫生守卫按推送区间比较 base（event.before / PR base），需要完整引用。
+          # 卫生守卫按推送区间比较 base（event.before / PR base），需要完整引用。
           fetch-depth: 0
 
       - name: C++ boundary guard
@@ -120,6 +115,39 @@ jobs:
 
       - name: bun test（bun run test，包集合随根脚本演进）
         run: bun run test
+
+  verify_linux_native:
+    name: verify (linux amd64, native)
+    runs-on: ubuntu-24.04
+    # 构建 ~17 分 + lint-cpp/ctest/qmllint ~5 分 + 六组自检（软件渲染慢），
+    # 45 分撑不到自检跑完
+    timeout-minutes: 75
+    env:
+      # 无头自检三件套：offscreen 平台、Quick 软件渲染（不赌 runner 的 GL 栈）、
+      # WebEngine 关沙箱（runner 无 userns/apparmor 放行，chromium 沙箱起不来）。
+      QT_QPA_PLATFORM: offscreen
+      QT_QUICK_BACKEND: software
+      QTWEBENGINE_CHROMIUM_FLAGS: "--no-sandbox --disable-gpu --disable-dev-shm-usage"
+      # vcpkg 清单模式（根 CMakeLists 从本变量解析工具链文件）+ 二进制缓存。
+      # 缓存用 files 后端挂 actions/cache（见下方 vcpkg binary cache 步骤）：
+      # x-gha 后端已被 vcpkg 移除（本 pin 的 baseline 直接报 removed），不要用。
+      VCPKG_ROOT: ${{ github.workspace }}/vcpkg
+      VCPKG_BINARY_SOURCES: "clear;files,${{ github.workspace }}/vcpkg-binary-cache,readwrite"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          # lint-cpp 按推送区间比较 base（event.before / PR base），需要完整引用。
+          fetch-depth: 0
+
+      - name: Install bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+
+      # configure 期 CMake 会构建 pi-app / codespace-app 前端（vite），需要 node_modules。
+      - name: bun install
+        run: bun install --frozen-lockfile
 
       # piano-harness 的编译目标按宿主平台选（scripts/build.mjs：linux → bun-linux-x64），
       # 不像 pi-harness 硬编码 darwin-arm64；Linux 腿构建真 sidecar，供 smoke:dist 与
@@ -226,10 +254,13 @@ jobs:
         # （selftest_piano 按 STEER_SOURCE_DIR/piano-harness/dist 定位；产物缺席时
         # 如实 SKIP，所以这一步绿不等于侧车跑了——smoke:dist 步是产物在场的硬门）。
         # app 是 Linux 裸二进制（MACOSX_BUNDLE 只在 mac 生效），
-        # 所以不经 make（它的 APP_BIN 是 mac bundle 路径）。
+        # 所以不经 make（它的 APP_BIN 是 mac bundle 路径）。每个组合都必须带
+        # STEER_SELFTEST=1：裸 ./build/Steer 是真实启动，不自检也永不退出，整个
+        # job 只能撞 timeout-minutes 变成无声的 cancelled（2027-01-02 首次跑到
+        # 这一步即如此）。
         run: |
           set -euo pipefail
-          ./build/Steer
+          STEER_SELFTEST=1 ./build/Steer
           STEER_SELFTEST=1 STEER_SELFTEST_QUIT_OPEN=1 ./build/Steer
           STEER_SELFTEST=1 STEER_SELFTEST_SCRIPTED_HARNESS=1 ./build/Steer
           STEER_SELFTEST=1 STEER_SELFTEST_RESTORE=1 ./build/Steer
@@ -239,7 +270,9 @@ jobs:
   verify_macos:
     name: verify (macOS arm64)
     runs-on: macos-26
-    timeout-minutes: 45
+    # make selftest-all 内含全量构建（~31 分）+ 自检全组合（~9 分起，-k 跑完
+    # 全部 21 个组合只多不少）
+    timeout-minutes: 90
     env:
       # 不让自检窗口弹到 runner 的 GUI 会话上；Makefile 明确 offscreen 可用，
       # grabWindow 抓帧也不受影响。
@@ -347,8 +380,11 @@ jobs:
       # make selftest-all 串行跑全量组合（含 REAL_HARNESS、RESTORE 重启环与
       # QUICKIDEA 真 sidecar；判据含退出码）；make 会先 cmake --preset macos
       # （vcpkg 工具链 + QT_ROOT_DIR 已在环境里）再 build，然后跑自检。
-      - name: Selftest (all combinations)
-        run: make selftest-all
+      # -k：跑完全部组合再汇总失败（退出码仍非 0）——否则每个组合一个一层，
+      # 一轮 CI 只揭一层红（2027-01-02 实证：SCRIPTED 绿后才第一次跑到
+      # TERMINATE 组）。组合仍是串行的，-k 不开并行。
+      - name: Selftest (all combinations, keep going)
+        run: make -k selftest-all
 
       - name: C++ lint (changed files)
         # 同 Linux 腿：make selftest-all 已生成 build/compile_commands.json。
@@ -410,7 +446,7 @@ jobs:
   # 用 toJSON(needs) 遍历而不是点名，以后加腿不会被静默漏掉。
   checks_pass:
     name: checks_pass
-    needs: [verify_linux, verify_macos]
+    needs: [verify_linux_node, verify_linux_native, verify_macos]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5

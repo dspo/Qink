@@ -18,10 +18,15 @@ target_include_directories(streamdown_core
     PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
+# cmark-gfm 静态库的链接顺序：extensions 的 table.c 引用 core 的 arena API
+# （cmark_arena_push/pop），GNU ld 对静态库单遍解析，被依赖的 core 必须排在
+# extensions 之后（Apple ld64 多遍扫描 archive，顺序不敏感——macOS 下此前的
+# 反序也能链过，Linux 下报 undefined reference）。vcpkg 导出的 extensions
+# imported target 未携带对 core 的 INTERFACE_LINK_LIBRARIES，顺序由这里保证。
 if(TARGET libcmark-gfm_static AND TARGET libcmark-gfm-extensions_static)
-    set(_streamdown_cmark_targets libcmark-gfm_static libcmark-gfm-extensions_static)
+    set(_streamdown_cmark_targets libcmark-gfm-extensions_static libcmark-gfm_static)
 elseif(TARGET libcmark-gfm AND TARGET libcmark-gfm-extensions)
-    set(_streamdown_cmark_targets libcmark-gfm libcmark-gfm-extensions)
+    set(_streamdown_cmark_targets libcmark-gfm-extensions libcmark-gfm)
 else()
     message(FATAL_ERROR
         "cmark-gfm imported targets not found (expected libcmark-gfm[_static] and extensions)")

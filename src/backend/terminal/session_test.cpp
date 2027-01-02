@@ -197,6 +197,69 @@ void testAuthorityLifecycleAndRoles() {
     check(!TerminalService::instance().remove(handle.id, 0), "remove idempotent second");
 }
 
+// attach 落定在线批（回归：osc_wiring 的 bell 偶发 bells=2）：readyRead 时字节已进
+// replay 缓冲，在线 Output 却延后批量广播（queueOutput 的 kOutputBatchDelayMs）。
+// 窗口内 attach 的附件若直接取快照，会先从缓冲回放这批字节，再收到延迟广播的
+// 同一区间——双投递。小写连续输出让 pending 几乎恒非空，流中反复 attach 观察者，
+// 断言每个订阅收到的 Output 区间首尾相接、无重叠。
+void testAuthorityAttachDrainsPendingBatch() {
+    TerminalService::instance().resetForTests();
+    TerminalCreate create;
+    create.owner = "auth-pending";
+    create.command = "/bin/sh";
+    // 流按时间而不是次数限界：macOS 的 /bin/sh 是 bash，循环慢，按次数的流几秒就
+    // 流尽、attach 轮次还没跑完（Linux 的 dash 快得多）。计时用 date +%s 每 5 万行
+    // 比一次（dash 没有 SECONDS；fork 开销可忽略），30s 自停、次数上限兜底（快 sh
+    // 30s 也流不到 2000 万行）；失败路径由 remove 终止，不会挂着不退
+    create.args = {
+        "-c",
+        "i=0; start=$(date +%s); while [ $i -lt 20000000 ]; do printf 'p%d\\n' $i; "
+        "i=$((i+1));"
+        " [ $((i % 50000)) -eq 0 ] && [ $(($(date +%s) - start)) -ge 30 ] && break; done"};
+    create.cols = 40;
+    create.rows = 10;
+    auto handle = TerminalService::instance().ensure("auth-pending", create);
+    check(handle.id != 0 && handle.authority, "ensure authority (pending batch)");
+    auto auth = handle.authority;
+    check(waitUntil([&] { return auth->replayTail() > 0; }, 4000), "stream started");
+
+    constexpr int kRounds = 40;
+    int rounds = 0;
+    int overlaps = 0;
+    int liveSeen = 0;
+    QElapsedTimer total;
+    total.start();
+    for (int round = 0; round < kRounds && total.elapsed() < 15000; ++round) {
+        const std::string id = "pending-obs-" + std::to_string(round);
+        auto res = auth->attach(id, 0, Role::Observer, false);
+        auto sub = res.subscription;
+        uint64_t lastEnd = 0;
+        bool replayDone = false;
+        int liveBatches = 0;
+        QElapsedTimer wait;
+        wait.start();
+        while (wait.elapsed() < 1000 && (liveBatches < 3 || !replayDone)) {
+            AuthorityEvent ev;
+            while (sub->tryPop(&ev)) {
+                if (ev.kind == AuthorityEvent::Kind::ReplayComplete) replayDone = true;
+                if (ev.kind != AuthorityEvent::Kind::Output) continue;
+                if (ev.start < lastEnd) ++overlaps;
+                lastEnd = ev.end;
+                if (replayDone) ++liveBatches;
+            }
+            pump(1);
+        }
+        liveSeen += liveBatches;
+        ++rounds;
+        auth->detach(id);
+    }
+    check(TerminalService::instance().remove(handle.id, 0), "remove pending-batch authority");
+    check(rounds == kRounds && liveSeen >= 3 * kRounds,
+          "pending-batch: stream alive across attach rounds");
+    std::printf("INFO: pending-batch overlaps=%d\n", overlaps);
+    check(overlaps == 0, "attach drains pending output batch: no overlapping Output ranges");
+}
+
 void testSessionViewFlow() {
     TerminalService::instance().resetForTests();
     auto *s = new TerminalSession();
@@ -426,6 +489,7 @@ int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     testVtSnapshotAndTheme();
     testAuthorityLifecycleAndRoles();
+    testAuthorityAttachDrainsPendingBatch();
     testSessionViewFlow();
     testSessionInteractiveAndResize();
     testThemeColorQueries();

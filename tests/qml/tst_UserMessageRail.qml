@@ -58,6 +58,16 @@ Item {
             wait(100)
         }
 
+        // 等气泡收起：leave 后的 80ms 定时器要靠 hover leave 起步，固定 wait 赌的是
+        // leave 同步送达。按状态等，超时把内部索引一并带进失败信息。
+        function verifyCollapsed(pop, what) {
+            const deadline = Date.now() + 1000
+            while (pop.visible && Date.now() < deadline)
+                wait(20)
+            verify(!pop.visible, what + "（hover=" + rail._hoverIndex + " focus=" + rail._focusIndex
+                        + " open=" + rail._openIndex + "）")
+        }
+
         function test_hover_preview_and_click() {
             const pop = findChild(rail, "railPopover")
             verify(pop !== null, "popover exists")
@@ -69,11 +79,10 @@ Item {
             tryVerify(function() { return pop.visible }, 600)
             jumpSpy.clear()
             mouseClick(rail, 12, 95)
-            compare(jumpSpy.count, 1)
+            tryCompare(jumpSpy, "count", 1)
             compare(jumpSpy.signalArguments[0][0], 0)
             mouseMove(rail, 12, 280)
-            wait(150)
-            compare(pop.visible, false, "leave 后 80ms 收起")
+            verifyCollapsed(pop, "leave 后 80ms 收起")
         }
 
         function test_same_length_replace_resets_hover() {
@@ -88,8 +97,7 @@ Item {
             mouseMove(rail, 12, 95)
             tryVerify(function() { return pop.visible }, 600)
             mouseMove(rail, 12, 280)
-            wait(150)
-            compare(pop.visible, false)
+            verifyCollapsed(pop, "替换后离开收起")
         }
 
         function test_keyboard_focus_and_activation() {
@@ -112,16 +120,14 @@ Item {
             compare(jumpSpy.signalArguments[0][0], 7)
             // 焦点移出刻度（模拟 Tab 离开）后气泡应收起
             root.forceActiveFocus()
-            wait(150)
-            compare(pop.visible, false)
+            verifyCollapsed(pop, "焦点移出后收起")
             // 鼠标路径保留：点击第 2 枚也 jump
             mouseMove(rail, 12, 155)
             wait(30)
             mouseClick(rail, 12, 155)
-            compare(jumpSpy.count, 2)
+            tryCompare(jumpSpy, "count", 2)
             mouseMove(rail, 12, 280)
-            wait(200)
-            compare(pop.visible, false)
+            verifyCollapsed(pop, "点击后离开收起")
         }
 
         function test_overflow_scrolls_active_tick_into_view() {

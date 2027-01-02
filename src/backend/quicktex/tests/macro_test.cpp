@@ -220,8 +220,8 @@ void testTokenStackBasics() {
     fed.feed(T("\\m"));
     auto t = fed.expandNextToken();
     check(t.has_value() && t->text == u"x", "feed replaces input, macros persist");
-    fed.switchMode(Mode::Text);
-    check(fed.mode == Mode::Text, "switchMode changes mode");
+    fed.switchMode(Mode::Textual);
+    check(fed.mode == Mode::Textual, "switchMode changes mode");
 
     MacroExpander spaced(T("  x"), Settings{}, Mode::Math);
     check(spaced.consumeSpaces().has_value(), "consumeSpaces ok");
@@ -392,12 +392,12 @@ void testArgSelectionMacros() {
     checkExpansion(expandAll(T("\\@secondoftwo{a}{b}")), T("b"), "\\@secondoftwo picks second");
     checkExpansion(expandAll(T("\\TextOrMath{t}{m}")), T("m"), "\\TextOrMath math branch");
     {
-        MacroExpander e(T("\\TextOrMath{t}{m}"), Settings{}, Mode::Text);
+        MacroExpander e(T("\\TextOrMath{t}{m}"), Settings{}, Mode::Textual);
         checkExpansion(expandAllOf(e), T("t"), "\\TextOrMath text branch");
     }
     {
         MacroExpander e(T("\\TextOrMath{t}{m}"), Settings{}, Mode::Math);
-        e.switchMode(Mode::Text);
+        e.switchMode(Mode::Textual);
         checkExpansion(expandAllOf(e), T("t"), "\\TextOrMath follows switchMode");
     }
 }

@@ -307,14 +307,17 @@ public:
         Multi,
     };
 
-    FacetProviderImpl(std::vector<Slot> dependencies, std::shared_ptr<const FacetBase> facet,
-                      Type type, std::shared_ptr<void> staticValue,
-                      std::function<std::shared_ptr<void>(const EditorState&)> getter)
-        : dependencies(std::move(dependencies))
-        , facet(std::move(facet))
-        , type(type)
-        , staticValue(std::move(staticValue))
-        , getter(std::move(getter))
+    // 参数名避开同名公开字段：本头被应用侧目标以 -Wshadow 编译（gcc 对构造参数
+    // 遮蔽成员告警，clang 的 -Wshadow-field-in-constructor 默认关），QuickMirror
+    // 自身的警告集不含 -Wshadow 所以库内看不出来。
+    FacetProviderImpl(std::vector<Slot> dependencySlots, std::shared_ptr<const FacetBase> facetDef,
+                      Type providerType, std::shared_ptr<void> value,
+                      std::function<std::shared_ptr<void>(const EditorState&)> valueGetter)
+        : dependencies(std::move(dependencySlots))
+        , facet(std::move(facetDef))
+        , type(providerType)
+        , staticValue(std::move(value))
+        , getter(std::move(valueGetter))
         , m_id(detail::nextExtensionId())
     {
     }

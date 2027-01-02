@@ -1,6 +1,14 @@
 #include "AnsiHighlighter.h"
 
-#include <ghostty/vt.h>
+// 只取 SGR 解析所需的 C 头（sgr.h 及其传递依赖 allocator/color/types），不拉
+// 总头 <ghostty/vt.h>：总头会带进 terminal.h 的 GhosttyTerminal typedef，与本
+// 仓库同名 C++ RAII 类存在冲突隐患（见 backend/terminal/GhosttyVt.h 头注）。
+// Qt 的 emit 关键字宏会吃掉 types.h 等 C 头里的同名字段（预处理后剩下无声明符
+// 的声明：gcc 直接报错，clang 仅告警），包含期间按 GhosttyVt.h 同款摘掉再还原。
+#pragma push_macro("emit")
+#undef emit
+#include <ghostty/vt/sgr.h>
+#pragma pop_macro("emit")
 
 #include <QColor>
 #include <QVariantMap>

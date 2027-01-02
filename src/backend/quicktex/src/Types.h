@@ -20,13 +20,27 @@ namespace quicktex {
 
 // ---- types/index.ts ----
 
-enum class Mode : std::uint8_t { Math, Text };
+// 各枚举里对应上游 "text" 的值（Mode / ArgType / StyleStr / Style / NodeKind）统一
+// 命名为 Textual 而非 Text：scoped 枚举值虽不注入外层作用域，gcc 的 -Wshadow 仍
+// 对「枚举值遮蔽同 namespace 的类型别名 quicktex::Text」告警（clang 不报），
+// 严格警告门禁下整库编译失败。
+enum class Mode : std::uint8_t { Math, Textual };
 
 // LaTeX 参数类型。`Original` 即上游 "original"（undefined 的实义形式见 README）。
-enum class ArgType : std::uint8_t { Color, Size, Url, Math, Text, Hbox, Raw, Primitive, Original };
+enum class ArgType : std::uint8_t {
+    Color,
+    Size,
+    Url,
+    Math,
+    Textual,
+    Hbox,
+    Raw,
+    Primitive,
+    Original
+};
 
 // 上游 StyleStr："text" | "display" | "script" | "scriptscript"。
-enum class StyleStr : std::uint8_t { Text, Display, Script, ScriptScript };
+enum class StyleStr : std::uint8_t { Textual, Display, Script, ScriptScript };
 
 // 上游 MathClass："mord" | "mop" | "mbin" | "mrel" | "mopen" | "mclose" | "mpunct" | "minner"。
 enum class MathClass : std::uint8_t { Ord, Bin, Op, Rel, Open, Close, Punct, Inner };
@@ -65,7 +79,7 @@ enum class ColSeparationType : std::uint8_t { Align, Alignat, Gather, Small, Cd 
 enum class Style : std::uint8_t {
     Display,              // D  (id 0, size 0, uncramped)
     DisplayCramped,       // Dc (id 1, size 0, cramped)
-    Text,                 // T  (id 2, size 1, uncramped)
+    Textual,              // T  (id 2, size 1, uncramped)
     TextCramped,          // Tc (id 3, size 1, cramped)
     Script,               // S  (id 4, size 2, uncramped)
     ScriptCramped,        // Sc (id 5, size 2, cramped)
@@ -74,7 +88,7 @@ enum class Style : std::uint8_t {
 };
 
 inline constexpr Style kDisplayStyle = Style::Display;            // 上游 Style.DISPLAY
-inline constexpr Style kTextStyle = Style::Text;                  // 上游 Style.TEXT
+inline constexpr Style kTextStyle = Style::Textual;               // 上游 Style.TEXT
 inline constexpr Style kScriptStyle = Style::Script;              // 上游 Style.SCRIPT
 inline constexpr Style kScriptScriptStyle = Style::ScriptScript;  // 上游 Style.SCRIPTSCRIPT
 
@@ -88,7 +102,7 @@ constexpr int styleSize(const Style style) {
         case Style::Display:
         case Style::DisplayCramped:
             return 0;
-        case Style::Text:
+        case Style::Textual:
         case Style::TextCramped:
             return 1;
         case Style::Script:
@@ -117,7 +131,7 @@ constexpr Style styleSub(const Style style) {
     return kSub[styleId(style)];
 }
 constexpr Style styleFracNum(const Style style) {
-    constexpr Style kNum[8] = {Style::Text,         Style::TextCramped,
+    constexpr Style kNum[8] = {Style::Textual,      Style::TextCramped,
                                Style::Script,       Style::ScriptCramped,
                                Style::ScriptScript, Style::ScriptScriptCramped,
                                Style::ScriptScript, Style::ScriptScriptCramped};
@@ -138,9 +152,9 @@ constexpr Style styleCramp(const Style style) {
     return kCramp[styleId(style)];
 }
 constexpr Style styleText(const Style style) {
-    constexpr Style kText[8] = {Style::Display,     Style::DisplayCramped, Style::Text,
-                                Style::TextCramped, Style::Text,           Style::TextCramped,
-                                Style::Text,        Style::TextCramped};
+    constexpr Style kText[8] = {Style::Display,     Style::DisplayCramped, Style::Textual,
+                                Style::TextCramped, Style::Textual,        Style::TextCramped,
+                                Style::Textual,     Style::TextCramped};
     return kText[styleId(style)];
 }
 
@@ -152,7 +166,7 @@ constexpr Style styleFromStyleStr(const StyleStr styleStr) {
     switch (styleStr) {
         case StyleStr::Display:
             return kDisplayStyle;
-        case StyleStr::Text:
+        case StyleStr::Textual:
             return kTextStyle;
         case StyleStr::Script:
             return kScriptStyle;
@@ -165,7 +179,7 @@ constexpr Style styleFromStyleStr(const StyleStr styleStr) {
 // 上游 isStyleStr：解析出的样式串是否合法（styling handler 用）。
 [[nodiscard]] inline std::optional<StyleStr> styleStrFromString(const TextView name) {
     if (name == u"display") return StyleStr::Display;
-    if (name == u"text") return StyleStr::Text;
+    if (name == u"text") return StyleStr::Textual;
     if (name == u"script") return StyleStr::Script;
     if (name == u"scriptscript") return StyleStr::ScriptScript;
     return std::nullopt;
