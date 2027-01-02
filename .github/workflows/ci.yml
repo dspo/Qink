@@ -65,7 +65,9 @@ jobs:
   verify_linux:
     name: verify (linux amd64)
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    # 构建 ~17 分 + lint-cpp/ctest/qmllint ~5 分 + 六组自检（软件渲染慢），
+    # 45 分撑不到自检跑完
+    timeout-minutes: 75
     env:
       # 无头自检三件套：offscreen 平台、Quick 软件渲染（不赌 runner 的 GL 栈）、
       # WebEngine 关沙箱（runner 无 userns/apparmor 放行，chromium 沙箱起不来）。
@@ -226,10 +228,13 @@ jobs:
         # （selftest_piano 按 STEER_SOURCE_DIR/piano-harness/dist 定位；产物缺席时
         # 如实 SKIP，所以这一步绿不等于侧车跑了——smoke:dist 步是产物在场的硬门）。
         # app 是 Linux 裸二进制（MACOSX_BUNDLE 只在 mac 生效），
-        # 所以不经 make（它的 APP_BIN 是 mac bundle 路径）。
+        # 所以不经 make（它的 APP_BIN 是 mac bundle 路径）。每个组合都必须带
+        # STEER_SELFTEST=1：裸 ./build/Steer 是真实启动，不自检也永不退出，整个
+        # job 只能撞 timeout-minutes 变成无声的 cancelled（2027-01-02 首次跑到
+        # 这一步即如此）。
         run: |
           set -euo pipefail
-          ./build/Steer
+          STEER_SELFTEST=1 ./build/Steer
           STEER_SELFTEST=1 STEER_SELFTEST_QUIT_OPEN=1 ./build/Steer
           STEER_SELFTEST=1 STEER_SELFTEST_SCRIPTED_HARNESS=1 ./build/Steer
           STEER_SELFTEST=1 STEER_SELFTEST_RESTORE=1 ./build/Steer
@@ -239,7 +244,9 @@ jobs:
   verify_macos:
     name: verify (macOS arm64)
     runs-on: macos-26
-    timeout-minutes: 45
+    # make selftest-all 内含全量构建（~31 分）+ 自检全组合（~9 分起，-k 跑完
+    # 全部 21 个组合只多不少）
+    timeout-minutes: 90
     env:
       # 不让自检窗口弹到 runner 的 GUI 会话上；Makefile 明确 offscreen 可用，
       # grabWindow 抓帧也不受影响。
@@ -347,8 +354,11 @@ jobs:
       # make selftest-all 串行跑全量组合（含 REAL_HARNESS、RESTORE 重启环与
       # QUICKIDEA 真 sidecar；判据含退出码）；make 会先 cmake --preset macos
       # （vcpkg 工具链 + QT_ROOT_DIR 已在环境里）再 build，然后跑自检。
-      - name: Selftest (all combinations)
-        run: make selftest-all
+      # -k：跑完全部组合再汇总失败（退出码仍非 0）——否则每个组合一个一层，
+      # 一轮 CI 只揭一层红（2027-01-02 实证：SCRIPTED 绿后才第一次跑到
+      # TERMINATE 组）。组合仍是串行的，-k 不开并行。
+      - name: Selftest (all combinations, keep going)
+        run: make -k selftest-all
 
       - name: C++ lint (changed files)
         # 同 Linux 腿：make selftest-all 已生成 build/compile_commands.json。

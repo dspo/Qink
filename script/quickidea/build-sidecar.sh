@@ -56,9 +56,26 @@ openidea_repo=${OPENIDEA_REPO_URL:-https://github.com/l0ng-ai/openidea.git}
 openidea_commit=${OPENIDEA_COMMIT:-521e991cbaa7539e617fc8765d4eb698074d2d43}
 expected_source_pin=$(printf '%s\n%s' "$openidea_repo" "$openidea_commit")
 
+# sha256 取哈希：coreutils 的 sha256sum 优先（Linux 发行版自带），回落 Perl 的
+# shasum -a 256（macOS 自带）。Fedora 把 shasum 拆进 perl-Digest-SHA 子包，最小
+# 安装上不存在；与 script/ghostty-vt-build.sh 的 sha256_file 同款。
+sha256_file() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" | awk '{print $1}'
+    else
+        shasum -a 256 "$1" | awk '{print $1}'
+    fi
+}
+
 if [ "$print_dist_dir" = 1 ]; then
     printf '%s\n' "$out_dir"
     exit 0
+fi
+
+# 取哈希工具二选一都没有时当场点名：否则失败会以「校验和不匹配、实际为空」的面目出现
+if ! command -v sha256sum >/dev/null 2>&1 && ! command -v shasum >/dev/null 2>&1; then
+    echo "error: 找不到 sha256sum / shasum（校验 sidecar 制品的 sha256 需要）" >&2
+    exit 1
 fi
 
 if [ ! -f "$prebuilt_file" ]; then
@@ -91,7 +108,7 @@ verify_checksum() {
         return 1
     fi
     expected=$(awk -v rel="$rel" '$2 == rel { print $1 }' "$checksums")
-    actual=$(shasum -a 256 "$dest" | awk '{ print $1 }')
+    actual=$(sha256_file "$dest")
     if [ -z "$expected" ]; then
         echo "error: CHECKSUMS 中没有 $rel 条目" >&2
         return 1
@@ -144,7 +161,7 @@ if ! curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors --connect-timeout 2
     echo "error: 预构建 sidecar 下载失败：$prebuilt_url" >&2
     exit 1
 fi
-archive_actual=$(shasum -a 256 "$prebuilt_archive" | awk '{ print $1 }')
+archive_actual=$(sha256_file "$prebuilt_archive")
 if [ "$archive_actual" != "$prebuilt_sha256" ]; then
     echo "error: 预构建 sidecar 压缩包 sha256 校验失败" >&2
     echo "  期望 $prebuilt_sha256" >&2
@@ -154,7 +171,7 @@ fi
 gzip -dc "$prebuilt_archive" > "$tmp"
 chmod +x "$tmp"
 expected=$(awk -v rel="$rel" '$2 == rel { print $1 }' "$checksums" 2>/dev/null || true)
-actual=$(shasum -a 256 "$tmp" | awk '{ print $1 }')
+actual=$(sha256_file "$tmp")
 if [ -z "$expected" ] || [ "$expected" != "$actual" ]; then
     echo "error: 预构建 sidecar 二进制与 CHECKSUMS 不一致（$rel）" >&2
     echo "  期望 ${expected:-<无条目>}" >&2

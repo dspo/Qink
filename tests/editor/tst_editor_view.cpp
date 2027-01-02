@@ -14,6 +14,7 @@
 #include <QClipboard>
 #include <QColor>
 #include <QCoreApplication>
+#include <QFontDatabase>
 #include <QGuiApplication>
 #include <QKeyEvent>
 #include <QMetaObject>
@@ -28,7 +29,7 @@
 #include <QVariantList>
 #include <QVariantMap>
 #include <algorithm>
-#include <print>
+#include <cstdio>
 #include <utility>
 #include <vector>
 
@@ -48,7 +49,9 @@ namespace {
 int failures = 0;
 
 void check(bool ok, const char *name) {
-    std::print("{} {}\n", ok ? "PASS" : "FAIL", name);
+    // std::printf 而非 std::print：<print> 要 libstdc++ 14+（gcc 14）/ libc++ 18+
+    // 的 C++23 库支持，CI 的 ubuntu-24.04 gcc 13 与 Apple Clang 都没有
+    std::printf("%s %s\n", ok ? "PASS" : "FAIL", name);
     if (!ok) {
         ++failures;
     }
@@ -197,6 +200,15 @@ bool hasDecorationKindColor(const quickmirror::view::EditorView &view, const cha
 int main(int argc, char **argv) {
     qputenv("QT_QPA_PLATFORM", "offscreen");
     QGuiApplication app(argc, argv);
+
+    // 注册内嵌的 JetBrains Mono（Steer 同款 qrc）：下面的视觉行断言依赖它的精确
+    // 字宽，不能依赖机器上装没装。四个字面都注册，Qt 按需匹配粗体/斜体。
+    for (const char *file : {"JetBrainsMono-Regular.ttf", "JetBrainsMono-Bold.ttf",
+                             "JetBrainsMono-Italic.ttf", "JetBrainsMono-BoldItalic.ttf"}) {
+        const QString path = QStringLiteral(":/steer/fonts/jetbrains-mono/") + QLatin1String(file);
+        if (QFontDatabase::addApplicationFont(path) < 0)
+            qWarning("tst_editor_view: 内嵌字体注册失败 %s", qPrintable(path));
+    }
 
     quickmirror::view::EditorView view;
     view.setSize(QSizeF(400, 200));
@@ -1623,12 +1635,12 @@ EditorInput {
         // 推进；同位光标经 EditorSelection::create 归一为单光标。⇧ 变体各 range 保留 anchor
         //（extendSel），以多光标插入替换各 range 验证。
         const auto headsAre = [&wv](const std::vector<int> &expected) {
-            const QVariantList heads = wv.cursorPositions();
-            if (std::cmp_not_equal(heads.size(), expected.size())) {
+            const QVariantList actual = wv.cursorPositions();
+            if (std::cmp_not_equal(actual.size(), expected.size())) {
                 return false;
             }
             for (std::size_t i = 0; i < expected.size(); ++i) {
-                if (heads.at(static_cast<qsizetype>(i)).toInt() != expected[i]) {
+                if (actual.at(static_cast<qsizetype>(i)).toInt() != expected[i]) {
                     return false;
                 }
             }
@@ -1725,30 +1737,35 @@ EditorInput {
         il.setCursorPosition(inlayPos);
         sendKey(il, Qt::Key_Home, Qt::NoModifier, QString());
         check(il.cursorPosition() < inlayPos, "inlay-boundary: 纯 inlay 行内 Home 落前一视觉行首");
-        // Home 序列：每个停点严格递减，恰按视觉行数次到 0。
+        // Home 序列：每个停点严格递减，到列 0 即止。纯 inlay 视觉行共享同一文档位，
+        // 不构成独立停点（editor_view.cpp visualLineEndTarget；下方行尾 inlay 同理），
+        // 所以停点数 ≤ 视觉行数而非恒等——字形度量随平台文本引擎（CoreText /
+        // FreeType）的像素舍入变化，纯 inlay 能撑出的视觉行数不是固定值。
         std::vector<int> inlayHomeStops;
         il.setCursorPosition(inlayDocEnd);
         for (int k = 0; k < inlayRows; ++k) {
             sendKey(il, Qt::Key_Home, Qt::NoModifier, QString());
             inlayHomeStops.push_back(il.cursorPosition());
+            if (il.cursorPosition() == 0) break;
         }
-        bool homeStopsOk = std::cmp_equal(inlayHomeStops.size(), inlayRows);
+        bool homeStopsOk = std::cmp_less_equal(inlayHomeStops.size(), inlayRows);
         int previous = inlayDocEnd;
         for (const int stop : inlayHomeStops) {
             homeStopsOk = homeStopsOk && stop < previous;
             previous = stop;
         }
         check(homeStopsOk && il.cursorPosition() == 0,
-              "inlay-boundary: Home 逐视觉行推进，恰按视觉行数次到列 0");
-        // End 序列：恰按视觉行数次到逻辑行尾；每次停点都是某个视觉行的右端点（不跳行）。
+              "inlay-boundary: Home 停点严格递减，不超视觉行数次到列 0");
+        // End 序列：到逻辑行尾即止；每次停点都是某个视觉行的右端点（不跳行）。
         std::vector<int> inlayEndStops;
         il.setCursorPosition(0);
         for (int k = 0; k < inlayRows; ++k) {
             sendKey(il, Qt::Key_End, Qt::NoModifier, QString());
             inlayEndStops.push_back(il.cursorPosition());
+            if (il.cursorPosition() == inlayDocEnd) break;
         }
-        bool endStopsOk =
-            std::cmp_equal(inlayEndStops.size(), inlayRows) && inlayEndStops.back() == inlayDocEnd;
+        bool endStopsOk = std::cmp_less_equal(inlayEndStops.size(), inlayRows) &&
+                          inlayEndStops.back() == inlayDocEnd;
         for (const int stop : inlayEndStops) {
             bool isRowEnd = stop == inlayDocEnd;  // 末视觉行右端 = 逻辑行尾
             for (int k = 1; k < inlayRows && !isRowEnd; ++k) {
@@ -1757,7 +1774,7 @@ EditorInput {
             endStopsOk = endStopsOk && isRowEnd;
         }
         check(endStopsOk, "inlay-boundary: End 每次都停在某个视觉行右端点，不跳行");
-        // End 序列严格递增、经视觉行数次到逻辑行尾；含起点的 End 序列与 Home 序列互为逆序
+        // End 序列严格递增；含起点的 End 序列与 Home 序列互为逆序
         //（纯 inlay 行的行尾与光标同文档位、不作独立停点，见 editor_view.cpp
         // visualLineEndTarget）。
         bool endStopsIncreasing = !inlayEndStops.empty();
@@ -1793,15 +1810,15 @@ EditorInput {
             check(tl.displayLineCount() >= 2 && tl.lineCount() == 1,
                   "inlay-tail: 行尾 inlay 撑出额外视觉行（前置）");
             // 连按到位置不再变化（上限兜底防死循环）：返回含起点的停点序列。
-            const auto walkUntilStable = [](EditorView &view, int key, int from) {
+            const auto walkUntilStable = [](EditorView &target, int key, int from) {
                 std::vector<int> path{from};
-                view.setCursorPosition(from);
+                target.setCursorPosition(from);
                 for (int presses = 0; presses < 16; ++presses) {
-                    sendKey(view, key, Qt::NoModifier, QString());
-                    if (path.back() == view.cursorPosition()) {
+                    sendKey(target, key, Qt::NoModifier, QString());
+                    if (path.back() == target.cursorPosition()) {
                         break;
                     }
-                    path.push_back(view.cursorPosition());
+                    path.push_back(target.cursorPosition());
                 }
                 return path;
             };

@@ -108,7 +108,10 @@ Item {
             cancelSpy.target = conv.ask
             submitSpy.clear()
             cancelSpy.clear()
-            wait(20)
+            // 卡片翻页/进预览后行是重建的：没排版前叠在一起，点哪行都命中最后
+            // 一行（threaded 渲染下本机 RHI 复现）。等一帧渲染再点；polish 在同帧
+            // 渲染之前，waitForPolish 对子树不生效
+            verify(waitForRendering(card), "ask 卡片首帧落定")
         }
 
         function cleanup() {
@@ -146,7 +149,7 @@ Item {
             mouseClick(option0, option0.width / 2, option0.height / 2)
             compare(conv.ask.page, 1, "单选点选自动下一题")
             verify(conv.ask.selectedAt(0) === false, "当前页取消旧选择态")
-            wait(10)
+            verify(waitForRendering(card), "翻页后的选项行落定")
             const multi0 = findChild(card, "askOptionRow_0")
             const multi1 = findChild(card, "askOptionRow_1")
             verify(multi0 !== null && multi1 !== null)
@@ -157,7 +160,7 @@ Item {
             const next = findChild(card, "askNextButton")
             mouseClick(next, next.width / 2, next.height / 2)
             verify(conv.ask.previewMode, "末题 > 进入预览")
-            wait(30)
+            verify(waitForRendering(card), "预览页落定")
             compare(conv.ask.previewItems.length, 2)
             verify(conv.ask.answeredCount === 2)
             const submit = findChild(card, "askSubmitButton")
@@ -176,7 +179,7 @@ Item {
             conv.ask.pickOption(0)
             conv.ask.next()
             verify(conv.ask.previewMode)
-            wait(10)
+            verify(waitForRendering(card), "预览页落定")
             const row = findChild(card, "askPreviewRow_1")
             verify(row !== null, "预览行存在")
             mouseClick(row, row.width / 2, row.height / 2)

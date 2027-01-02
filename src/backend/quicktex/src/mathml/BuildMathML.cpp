@@ -166,7 +166,7 @@ MathmlChild makeRow(std::vector<MathmlChild> body) {
 
 std::optional<Text> getVariant(const SymbolNode &group, const TexOptions &options) {
     // 上游：\text… 字体说明符尽量映射到 MathML 的 mathvariant。
-    if (group.mode == Mode::Text) {
+    if (group.mode == Mode::Textual) {
         if (options.fontFamily == u"texttt") return Text(u"monospace");
         if (options.fontFamily == u"textsf") {
             if (options.fontShape == u"textit" && options.fontWeight == u"textbf") {

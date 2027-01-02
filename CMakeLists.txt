@@ -61,7 +61,7 @@ if(NOT DEFINED VCPKG_TOOLCHAIN)
         "未检测到 vcpkg 工具链（VCPKG_TOOLCHAIN 未定义）。请按序执行：\n"
         "  sh script/setup-vcpkg.sh   # 引导 vcpkg 到主仓根平级 <主仓名>.vcpkg 并钉 baseline\n"
         "                            # （configure 自动解析该位置，无需 export）\n"
-        "  sh script/setup-qt.sh      # Qt 官方二进制 6.12.1\n"
+        "  sh script/setup-qt.sh      # Qt 官方二进制 6.12.0\n"
         "  export QT_ROOT_DIR=...     # 取上一条脚本末尾打印的值\n"
         "然后以 cmake --preset macos|linux|windows configure。\n"
         "自定义 vcpkg 安装可改用 export VCPKG_ROOT=<你的 checkout>。\n"
@@ -77,7 +77,7 @@ elseif(STEER_PRESET_CONFIGURE AND NOT DEFINED ENV{QT_ROOT_DIR})
     # 且 macOS 上允许回落 CMake 默认搜索的 Homebrew Qt），不受本守卫约束。
     message(FATAL_ERROR
         "QT_ROOT_DIR 未设置（preset 用它给 CMAKE_PREFIX_PATH）。先执行：\n"
-        "  sh script/setup-qt.sh     # 安装 Qt 官方二进制 6.12.1\n"
+        "  sh script/setup-qt.sh     # 安装 Qt 官方二进制 6.12.0\n"
         "  export QT_ROOT_DIR=...    # 取脚本末尾打印的值（含 lib/cmake/Qt6 的目录）\n"
         "否则 CMake 会在 find_package(Qt6) 处报含糊错误。"
         "政策见 docs/dependency-management.md。")
@@ -2391,6 +2391,14 @@ target_link_libraries(browser_test PRIVATE
     # BrowserScripts 读 :/qtwebchannel/qwebchannel.js（QtWebChannel qrc 资源）
     Qt6::WebChannel
 )
+# QtWebChannel 只为它的 qrc 资源而链（本目标零符号引用）：资源由库内静态初始化器
+# 注册，Ubuntu 的 binutils 默认 --as-needed 会把「没引用任何符号」的库从 DT_NEEDED
+# 丢掉，运行时 :/qtwebchannel/qwebchannel.js 不存在（Fedora/macOS 的 ld 默认不丢，
+# 所以本地过、ubuntu CI 红）。
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_link_options(browser_test PRIVATE "-Wl,--no-as-needed")
+    target_link_libraries(browser_test PRIVATE "-Wl,--as-needed")
+endif()
 set_target_properties(browser_test PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
 )
@@ -3844,6 +3852,15 @@ target_link_libraries(quickmirror_editor_test PRIVATE
     Qt6::Gui
     Qt6::Quick
     QuickMirror::Editor
+)
+# 视觉行切分断言（inlay-boundary / 软换行）依赖 JetBrains Mono 的精确度量：与
+# Steer 同一份内嵌字体（同 qrc 前缀，TerminalFont.cpp 的路径），测试启动时注册。
+# 此前只 setFontFamily("JetBrains Mono") 而不带字体，机器上装没装全凭运气——
+# 没装就回落系统等宽，精确视觉行计数失准（ubuntu runner / Fedora 都没有）。
+qt_add_resources(quickmirror_editor_test "terminal-fonts"
+    PREFIX "/steer/fonts/jetbrains-mono"
+    BASE "${STEER_TERMINAL_FONT_DIR}"
+    FILES ${STEER_TERMINAL_FONT_FILES}
 )
 set_target_properties(quickmirror_editor_test PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"

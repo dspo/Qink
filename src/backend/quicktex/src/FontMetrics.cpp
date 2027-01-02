@@ -235,7 +235,7 @@ const tables::CharacterMetrics *getCharacterMetrics(const TextView character, co
         }
     }
 
-    if (metrics == nullptr && mode == Mode::Text) {
+    if (metrics == nullptr && mode == Mode::Textual) {
         // 无度数的支持脚本（如 CJK）在 text 模式按 'M' 的度量兜底。
         if (supportedCodepoint(static_cast<char32_t>(ch))) {
             metrics = lookupMetrics(entries, 77);  // 'M'

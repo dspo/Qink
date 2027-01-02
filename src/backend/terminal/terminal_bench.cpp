@@ -531,8 +531,8 @@ FrameBenchResult benchFullRedraw(const char *name, uint16_t cols, uint16_t rows,
             snap = makeDenseAsciiSnapshot(cols, rows, salt);
         for (size_t r = 0; r < snap->screen_rows.size(); ++r) {
             auto &row = snap->screen_rows[r];
-            row->id.lo = static_cast<uint64_t>(i) * 100000ull + r + 1;
-            row->content_hash ^= static_cast<uint64_t>(i + 1) * 0x9e3779b97f4a7c15ull;
+            row->id.lo = static_cast<uint64_t>(i) * UINT64_C(100000) + r + 1;
+            row->content_hash ^= static_cast<uint64_t>(i + 1) * UINT64_C(0x9e3779b97f4a7c15);
         }
         snaps.push_back(std::move(snap));
     }
@@ -544,7 +544,7 @@ FrameBenchResult benchFullRedraw(const char *name, uint16_t cols, uint16_t rows,
     for (int i = 0; i < count; ++i) {
         const auto t0 = std::chrono::steady_clock::now();
         buildTerminalFrame(*snaps[static_cast<size_t>(i)], atlas, &frame, options, &rowCache,
-                           100ull + static_cast<uint64_t>(i));
+                           UINT64_C(100) + static_cast<uint64_t>(i));
         const auto t1 = std::chrono::steady_clock::now();
         samples.push_back(static_cast<double>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count()));
@@ -699,7 +699,7 @@ QJsonObject benchColdAtlasJson(const char *name, const TerminalSnapshot &snap, i
         TerminalFrameData frame;
         const auto t0 = std::chrono::steady_clock::now();
         const bool ok = buildTerminalFrame(snap, &cold, &frame, options, &cache,
-                                           2000ull + static_cast<uint64_t>(i));
+                                           UINT64_C(2000) + static_cast<uint64_t>(i));
         const auto t1 = std::chrono::steady_clock::now();
         if (!ok) continue;
         const GlyphAtlas::Stats stats = cold.stats();

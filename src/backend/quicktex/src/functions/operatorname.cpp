@@ -129,7 +129,7 @@ void registerOperatorname(Registry &registry) {
 std::expected<mathml::MathmlChild, ParseError> functiondetail::makeOperatorApplication(
     mathml::MathNode identifier, const bool parentIsSupSub) {
     mml::MathNode applyFunction(mml::MathNodeType::Mo,
-                                {mml::makeText(Text(u"\u2061"), Mode::Text, nullptr)});
+                                {mml::makeText(Text(u"\u2061"), Mode::Textual, nullptr)});
     if (parentIsSupSub) {
         return mml::MathmlChild{mml::MathNode(
             mml::MathNodeType::Mrow,
