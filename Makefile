@@ -74,30 +74,71 @@ quickidea-sidecar:
 # 另有 STEER_SELFTEST_SHOT_DIR=<目录>：在切页签的瞬间抓帧序存进该目录
 # （QQuickWindow::grabWindow 读回渲染帧，offscreen 下也能用），用来目检
 # sheet 滑动中间态与页签条几何，不需要真实屏幕。
-selftest-all:
+# 每个组合一个目标，selftest-all 按上面的顺序以前置引用它们（构建在最前）：
+#   make selftest-all       第一个红的组合处停（本地门禁的既有行为）
+#   make -k selftest-all    跑完全部组合再汇总失败——CI macOS 腿用这个：二十来个
+#                           组合一轮揭完所有红，而不是一轮揭一层（make 退出码仍非 0）
+# 组合之间不得 -j：串行纪律见上。
+selftest-build:
 	@[ -f $(BUILD_DIR)/CMakeCache.txt ] || cmake --preset macos
 	cmake --build $(BUILD_DIR)
+
+SELFTEST_COMBOS := selftest-stub selftest-quit-open selftest-scripted selftest-restore \
+    selftest-terminate selftest-terminal-sheet selftest-terminal-sheet-software \
+    selftest-placeholder selftest-codespace selftest-subsession selftest-settings \
+    selftest-capabilities selftest-events selftest-notify selftest-browser-context \
+    selftest-sheet-api selftest-badge selftest-quickidea selftest-piano \
+    selftest-real-harness selftest-real-harness-quit-open
+
+.PHONY: selftest-build $(SELFTEST_COMBOS)
+
+$(SELFTEST_COMBOS): selftest-build
+
+selftest-stub:
 	STEER_SELFTEST=1 ./$(APP_BIN)
+selftest-quit-open:
 	STEER_SELFTEST=1 STEER_SELFTEST_QUIT_OPEN=1 ./$(APP_BIN)
+selftest-scripted:
 	STEER_SELFTEST=1 STEER_SELFTEST_SCRIPTED_HARNESS=1 ./$(APP_BIN)
+selftest-restore:
 	STEER_SELFTEST=1 STEER_SELFTEST_RESTORE=1 ./$(APP_BIN)
+selftest-terminate:
 	STEER_SELFTEST=1 STEER_SELFTEST_TERMINATE=1 ./$(APP_BIN)
+selftest-terminal-sheet:
 	QT_QPA_PLATFORM=offscreen STEER_SELFTEST=1 STEER_SELFTEST_TERMINAL_SHEET=1 ./$(APP_BIN)
+selftest-terminal-sheet-software:
 	QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software STEER_SELFTEST=1 STEER_SELFTEST_TERMINAL_SHEET=1 ./$(APP_BIN)
+selftest-placeholder:
 	QT_QPA_PLATFORM=offscreen STEER_SELFTEST=1 STEER_SELFTEST_PLACEHOLDER=1 ./$(APP_BIN)
+selftest-codespace:
 	QT_QPA_PLATFORM=offscreen STEER_SELFTEST=1 STEER_SELFTEST_CODESPACE=1 ./$(APP_BIN)
+selftest-subsession:
 	QT_QPA_PLATFORM=offscreen STEER_SELFTEST=1 STEER_SELFTEST_SUBSESSION=1 ./$(APP_BIN)
+selftest-settings:
 	QT_QPA_PLATFORM=offscreen STEER_SELFTEST=1 STEER_SELFTEST_SETTINGS=1 ./$(APP_BIN)
+selftest-capabilities:
 	QT_QPA_PLATFORM=offscreen STEER_SELFTEST=1 STEER_SELFTEST_CAPABILITIES=1 ./$(APP_BIN)
+selftest-events:
 	QT_QPA_PLATFORM=offscreen STEER_SELFTEST=1 STEER_SELFTEST_EVENTS=1 ./$(APP_BIN)
+selftest-notify:
 	QT_QPA_PLATFORM=offscreen STEER_SELFTEST=1 STEER_SELFTEST_NOTIFY=1 ./$(APP_BIN)
+selftest-browser-context:
 	QT_QPA_PLATFORM=offscreen STEER_SELFTEST=1 STEER_SELFTEST_BROWSER_CONTEXT=1 ./$(APP_BIN)
+selftest-sheet-api:
 	QT_QPA_PLATFORM=offscreen STEER_SELFTEST=1 STEER_SELFTEST_SHEET_API=1 ./$(APP_BIN)
+selftest-badge:
 	QT_QPA_PLATFORM=offscreen STEER_SELFTEST=1 STEER_SELFTEST_BADGE=1 ./$(APP_BIN)
+selftest-quickidea:
 	QT_QPA_PLATFORM=offscreen STEER_SELFTEST=1 STEER_SELFTEST_QUICKIDEA=1 ./$(APP_BIN)
+selftest-piano:
 	QT_QPA_PLATFORM=offscreen STEER_SELFTEST=1 STEER_SELFTEST_PIANO=1 ./$(APP_BIN)
+selftest-real-harness:
 	STEER_SELFTEST=1 STEER_SELFTEST_REAL_HARNESS=1 ./$(APP_BIN)
+selftest-real-harness-quit-open:
 	STEER_SELFTEST=1 STEER_SELFTEST_REAL_HARNESS=1 STEER_SELFTEST_QUIT_OPEN=1 ./$(APP_BIN)
+
+selftest-all: $(SELFTEST_COMBOS)
+	@echo "selftest-all: $(words $(SELFTEST_COMBOS)) 个组合全部通过"
 
 # 终端测试一条命令（ctest 注册组 + render_test DPR 双腿 + 真窗 sheet 自检）：
 #   1) ctest 终端注册组：GPU-free 回归（pty/ptysize/session/env/experience/

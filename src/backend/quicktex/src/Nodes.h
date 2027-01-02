@@ -37,7 +37,7 @@ enum class NodeKind : std::uint8_t {
     Styling,
     Supsub,
     Tag,
-    Text,
+    Textual,
     Url,
     Verb,
     Atom,
@@ -206,7 +206,7 @@ struct SizeNode : Node {
 
 struct StylingNode : Node {
     static constexpr NodeKind kKind = NodeKind::Styling;
-    StyleStr style = StyleStr::Text;
+    StyleStr style = StyleStr::Textual;
     std::optional<bool> resetFont;
     NodeList body;
 };
@@ -227,7 +227,7 @@ struct TagNode : Node {
 
 // 解析节点 "text"（MathML 树的同名节点在 quicktex::mathml 命名空间）。
 struct TextNode : Node {
-    static constexpr NodeKind kKind = NodeKind::Text;
+    static constexpr NodeKind kKind = NodeKind::Textual;
     NodeList body;
     std::optional<Text> font;
 };

@@ -48,7 +48,7 @@ std::expected<NodePtr, ParseError> openMathHandler(FunctionContext &context, Nod
     auto node = std::make_unique<StylingNode>();
     node->kind = StylingNode::kKind;
     node->mode = parser->mode;
-    node->style = StyleStr::Text;
+    node->style = StyleStr::Textual;
     node->resetFont = true;
     node->body = std::move(*body);
     return node;
@@ -77,7 +77,7 @@ void registerMath(Registry &registry) {
     registry.defineFunction(std::move(openSpec), FunctionBuilders{}, {Text(u"\\("), Text(u"$")});
 
     FunctionSpec closeSpec;
-    closeSpec.type = NodeKind::Text;
+    closeSpec.type = NodeKind::Textual;
     closeSpec.numArgs = 0;
     closeSpec.allowedInText = true;
     closeSpec.allowedInMath = false;

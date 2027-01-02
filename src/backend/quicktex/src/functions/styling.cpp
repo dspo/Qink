@@ -76,7 +76,7 @@ std::expected<mml::MathmlChild, ParseError> stylingMathmlBuilder(const Node &nod
             result.setAttribute(u"scriptlevel", u"0");
             result.setAttribute(u"displaystyle", u"true");
             break;
-        case StyleStr::Text:
+        case StyleStr::Textual:
             result.setAttribute(u"scriptlevel", u"0");
             result.setAttribute(u"displaystyle", u"false");
             break;

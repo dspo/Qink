@@ -372,7 +372,11 @@ Item {
             const res = addQuote("甲段引用文本", "批注甲")
             verify(res.ok)
             compare(composer.count, 1)
-            wait(0)
+            // chips 区是 clip 的 Flickable，高度绑定 chipsColumn.implicitHeight——chip 首次
+            // 实例化后要到一次 polish 才非零。wait(0) 只跑一圈事件循环，赌不上帧请求时
+            // 铅笔整个落在裁剪区外，注入点击被投递层裁掉（ubuntu 首跑即红）。等一帧渲染
+            // 落定（polish 在同帧渲染之前）；waitForPolish(composer) 对子树不生效，等不到。
+            verify(waitForRendering(composer), "chips 布局随帧落定")
             const chip = findChild(composer, "quoteChip_0")
             const edit = findChild(composer, "quoteChipEdit_0")
             const remove = findChild(composer, "quoteChipRemove_0")
@@ -383,7 +387,7 @@ Item {
             compare(composer.markItems[0].variant, "comment")
             compare(composer.markItems[0].number, 1)
             mouseClick(edit, edit.width / 2, edit.height / 2)
-            compare(editSpy.count, 1)
+            tryCompare(editSpy, "count", 1)
             compare(editSpy.signalArguments[0][0], res.id)
             composer.updateComment(res.id, "")
             compare(composer.markItems[0].variant, "quote")

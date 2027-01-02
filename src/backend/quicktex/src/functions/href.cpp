@@ -77,7 +77,7 @@ std::expected<NodePtr, ParseError> urlHandler(FunctionContext &context, NodeList
         }
         auto textOrd = std::make_unique<TextOrdNode>();
         textOrd->kind = TextOrdNode::kKind;
-        textOrd->mode = Mode::Text;
+        textOrd->mode = Mode::Textual;
         textOrd->text = std::move(c);
         chars.push_back(std::move(textOrd));
     }

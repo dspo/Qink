@@ -95,8 +95,8 @@ int main(int argc, char **argv) {
         ctx, global, "__hostRead",
         JS_NewCFunction(
             ctx,
-            +[](JSContext *c, JSValueConst, int argc, JSValueConst *argv) -> JSValue {
-                const char *path = argc > 0 ? JS_ToCString(c, argv[0]) : nullptr;
+            +[](JSContext *c, JSValueConst, int nArgs, JSValueConst *args) -> JSValue {
+                const char *path = nArgs > 0 ? JS_ToCString(c, args[0]) : nullptr;
                 // host.js 用 "qrc:///mermaid/..." 形式取文件：原样交给 QFile
                 const QString text =
                     path ? QString::fromUtf8(readResource(QString::fromUtf8(path))) : QString();
@@ -105,20 +105,21 @@ int main(int argc, char **argv) {
                 return JS_NewStringLen(c, utf8.constData(), static_cast<size_t>(utf8.size()));
             },
             "__hostRead", 1));
-    JS_SetPropertyStr(ctx, global, "__hostLog",
-                      JS_NewCFunction(
-                          ctx,
-                          +[](JSContext *c, JSValueConst, int argc, JSValueConst *argv) -> JSValue {
-                              for (int i = 0; i < argc; ++i) {
-                                  const char *t = JS_ToCString(c, argv[i]);
-                                  if (t) {
-                                      std::printf("[js] %s\n", t);
-                                      JS_FreeCString(c, t);
-                                  }
-                              }
-                              return JS_UNDEFINED;
-                          },
-                          "__hostLog", 1));
+    JS_SetPropertyStr(
+        ctx, global, "__hostLog",
+        JS_NewCFunction(
+            ctx,
+            +[](JSContext *c, JSValueConst, int nArgs, JSValueConst *args) -> JSValue {
+                for (int i = 0; i < nArgs; ++i) {
+                    const char *t = JS_ToCString(c, args[i]);
+                    if (t) {
+                        std::printf("[js] %s\n", t);
+                        JS_FreeCString(c, t);
+                    }
+                }
+                return JS_UNDEFINED;
+            },
+            "__hostLog", 1));
     JS_SetPropertyStr(ctx, global, "__hostNow",
                       JS_NewCFunction(
                           ctx,
@@ -127,21 +128,21 @@ int main(int argc, char **argv) {
                                   c, static_cast<double>(QDateTime::currentMSecsSinceEpoch()));
                           },
                           "__hostNow", 0));
-    JS_SetPropertyStr(ctx, global, "__hostMeasureText",
-                      JS_NewCFunction(
-                          ctx,
-                          +[](JSContext *c, JSValueConst, int argc, JSValueConst *argv) -> JSValue {
-                              // 探针：固定度量（MathJax 的 SVG 输出不依赖宿主文字度量，字形来自内置 TeX 字体）
-                              const char *t = argc > 0 ? JS_ToCString(c, argv[0]) : nullptr;
-                              const double w =
-                                  t ? static_cast<double>(QString::fromUtf8(t).size()) * 8.0 : 0.0;
-                              if (t) JS_FreeCString(c, t);
-                              JSValue o = JS_NewObject(c);
-                              JS_SetPropertyStr(c, o, "width", JS_NewFloat64(c, w));
-                              JS_SetPropertyStr(c, o, "height", JS_NewFloat64(c, 16.0));
-                              return o;
-                          },
-                          "__hostMeasureText", 4));
+    JS_SetPropertyStr(
+        ctx, global, "__hostMeasureText",
+        JS_NewCFunction(
+            ctx,
+            +[](JSContext *c, JSValueConst, int nArgs, JSValueConst *args) -> JSValue {
+                // 探针：固定度量（MathJax 的 SVG 输出不依赖宿主文字度量，字形来自内置 TeX 字体）
+                const char *t = nArgs > 0 ? JS_ToCString(c, args[0]) : nullptr;
+                const double w = t ? static_cast<double>(QString::fromUtf8(t).size()) * 8.0 : 0.0;
+                if (t) JS_FreeCString(c, t);
+                JSValue o = JS_NewObject(c);
+                JS_SetPropertyStr(c, o, "width", JS_NewFloat64(c, w));
+                JS_SetPropertyStr(c, o, "height", JS_NewFloat64(c, 16.0));
+                return o;
+            },
+            "__hostMeasureText", 4));
     JS_SetPropertyStr(ctx, global, "__hostQtVersion", JS_NewString(ctx, qVersion()));
     JS_FreeValue(ctx, global);
 

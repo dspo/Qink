@@ -119,7 +119,7 @@ AutoTag getAutoTag(const TextView name) {
 
 // 上游 dCellStyle(envName)：环境名以 'd' 开头则 display 单元格样式。
 StyleStr dCellStyle(const TextView envName) {
-    return !envName.empty() && envName.front() == u'd' ? StyleStr::Display : StyleStr::Text;
+    return !envName.empty() && envName.front() == u'd' ? StyleStr::Display : StyleStr::Textual;
 }
 
 // 上游 ArrayRowTag（AnyParseNode[] | boolean）的真值：数组恒真（空数组亦真）。
@@ -189,13 +189,13 @@ std::expected<NodePtr, ParseError> parseArray(Parser &parser, const ArrayOpts &o
                 auto tag =
                     parser.subparse(std::vector<Token>{Token(Text(u"\\df@tag"), std::nullopt)});
                 if (!tag.has_value()) return std::unexpected(tag.error());
-                tags->push_back(ArrayRowTag{std::move(*tag)});
+                tags->emplace_back(std::move(*tag));
                 parser.gullet.macros.set(u"\\df@tag", std::nullopt, true);
             } else {
                 const std::optional<MacroDefinition> eqnsw = parser.gullet.macros.get(u"\\@eqnsw");
                 const bool eqnswIsOne = eqnsw.has_value() && std::holds_alternative<Text>(*eqnsw) &&
                                         std::get<Text>(*eqnsw) == u"1";
-                tags->push_back(ArrayRowTag{opts.autoTag == AutoTag::True && eqnswIsOne});
+                tags->emplace_back(opts.autoTag == AutoTag::True && eqnswIsOne);
             }
         }
         return {};
@@ -919,7 +919,7 @@ void registerArray(Registry &registry) {
     // 且无 builders：Registry 只在给出 builder 时登记，不会覆盖 text 节点的
     // 既有 builder。
     FunctionSpec hlineSpec;
-    hlineSpec.type = NodeKind::Text;
+    hlineSpec.type = NodeKind::Textual;
     hlineSpec.numArgs = 0;
     hlineSpec.allowedInText = true;
     hlineSpec.allowedInMath = true;

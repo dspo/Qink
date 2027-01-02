@@ -68,7 +68,18 @@ Item {
             root.conversation = queuedConversation()
             verify(root.conversation !== null, "回放会话装配")
             compare(root.conversation.inbox.count, 4, "收件箱 4 行")
-            wait(20)
+            // 等行投影落定到收件箱序，再等一帧渲染：Column 没排版前四行都叠在
+            // y=0，点行 0 的位置命中的是最上面的最后一行（macOS runner 与本机均
+            // 实证：点行 0 的开关发出了 15 的 id）。polish 在同帧渲染之前，
+            // waitForRendering 之后行位才可靠；waitForPolish 对子树不生效
+            tryVerify(function() {
+                if (panel.items.length !== 4) return false
+                const r0 = findChild(panel, "queueRow_0")
+                const r3 = findChild(panel, "queueRow_3")
+                return String(panel.items[0].id) === "12" && String(panel.items[3].id) === "15"
+                    && r0 !== null && r3 !== null && r0.rowId === "12" && r3.rowId === "15"
+            }, 2000, "行投影落定到收件箱序")
+            verify(waitForRendering(panel), "队列面板排版落定（行位随帧落定）")
         }
 
         function cleanup() {
@@ -187,13 +198,17 @@ Item {
         }
 
         function test_row_actions_emit_signals() {
-            const editBtn = findChild(panel, "queueEditBtn")
+            // 行内按钮每行同名：按行取，不赌 findChild 的树序（init 已等行投影落定，
+            // 行 0 就是 id 12）
+            const row0 = findChild(panel, "queueRow_0")
+            verify(row0 !== null)
+            const editBtn = findChild(row0, "queueEditBtn")
             verify(editBtn !== null)
             mouseClick(editBtn, 11, 11)
             compare(editSpy.count, 1)
             compare(editSpy.signalArguments[0][0], "12", "编辑移回只带 id")
 
-            const delBtn = findChild(panel, "queueDeleteBtn")
+            const delBtn = findChild(row0, "queueDeleteBtn")
             verify(delBtn !== null)
             mouseClick(delBtn, 11, 11)
             compare(removeSpy.count, 1)

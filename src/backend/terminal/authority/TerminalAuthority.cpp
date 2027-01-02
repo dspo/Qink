@@ -381,6 +381,13 @@ public:
         }
         result.role = assigned;
 
+        // 快照前先落定在线批：readyRead 时字节已进 replay 缓冲，在线 Output 却是
+        // 延后批量广播的（queueOutput）。此刻若直接取快照，新附件会先从缓冲回放
+        // 这批字节，随后延迟广播的同一区间再送达一次——双投递（osc_wiring 的 bell
+        // 偶发 bells=2：dash 起 printf '\a' 快，正落在窗口里）。先广播给既有附件
+        // （新订阅尚未登记，收不到），新附件只经回放拿到这批字节，恰好一次。
+        flushOutput();
+
         auto sub = makeSubscription(attachmentId, assigned);
         result.subscription = sub;
 

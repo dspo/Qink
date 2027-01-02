@@ -740,8 +740,8 @@ private:
         }
         if (res.info.status == ProcessStatusKind::Running && res.info.pid >= 0)
             deliverStartedOnce();
-        if (res.info.status == ProcessStatusKind::Exited)
-            handleExited(res.info.exit_code.value_or(-1));
+        // 已退出的终端同理不在 attach 返回时就收尾：订阅队列里 Exited 排在回放
+        // 输出之后，由 processAuthorityEvents 按序消费（见 handleAuthorityEvent）
 
         // 先给恢复后的画面一张快照（handoff 标记未读；UI 读走后继续发布）。
         m_dirty = true;
@@ -1287,8 +1287,10 @@ private:
                     deliverStartedOnce();
                 if (ev.info.status == ProcessStatusKind::Failed)
                     markFailed(QString::fromStdString(ev.info.failed_message));
-                else if (ev.info.status == ProcessStatusKind::Exited)
-                    handleExited(ev.info.exit_code.value_or(-1));
+                // 已退出的终端不在这里收尾：authority 在 replay 之后补发 Exited
+                //（attach 的既定语义），那时回放的输出已喂完。这里抢先 handleExited
+                // 会让 exited 先于回放里的铃声/最终输出——进程跑得快、视图附加得慢
+                // 时，在 exited 处数铃为 0（osc_wiring 的 bell 在 macOS runner 实证）
                 markDirty(session::Urgency::Immediate);
                 break;
             }

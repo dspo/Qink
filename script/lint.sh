@@ -41,8 +41,16 @@ rm -rf "$LINT_DIR"
 mkdir -p "$LINT_DIR/piano/suggest" "$LINT_DIR/piano/annotate" "$LINT_DIR/piano/editor"
 mkdir -p "$LINT_DIR/quickidea"
 
-cp build/Steer/qmldir "$LINT_DIR/qmldir"
-cp build/Steer/Steer.qmltypes "$LINT_DIR/Steer.qmltypes"
+# 模块产物目录分平台：Linux 的可执行文件占用了 build/Steer，QML 模块挪到
+# build/Steer-qml（CMakeLists 的 STEER_QML_MODULE_DIR；run-qml-tests.sh 同款取法）
+QMLMOD=build/Steer
+[ "$(uname)" = "Darwin" ] || QMLMOD=build/Steer-qml
+if [ ! -f "$QMLMOD/qmldir" ] || [ ! -f "$QMLMOD/Steer.qmltypes" ]; then
+    echo "需先完成一次 cmake 构建（$QMLMOD/qmldir）" >&2
+    exit 1
+fi
+cp "$QMLMOD/qmldir" "$LINT_DIR/qmldir"
+cp "$QMLMOD/Steer.qmltypes" "$LINT_DIR/Steer.qmltypes"
 cp Steer/*.qml "$LINT_DIR/"
 # 模块根 .js（GlyphTable.js 字形表）：qmldir 条目与相对 import 的解析落点
 # piano/ 子目录同构拷贝（qmldir 里条目是 Steer/piano/X.qml，改写后相对路径命中）

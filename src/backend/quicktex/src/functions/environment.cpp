@@ -94,7 +94,7 @@ void registerEnvironment(Registry &registry) {
     FunctionSpec spec;
     spec.type = NodeKind::Environment;
     spec.numArgs = 1;
-    spec.argTypes = std::vector<ArgType>{ArgType::Text};
+    spec.argTypes = std::vector<ArgType>{ArgType::Textual};
     spec.handler = environmentHandler;
     registry.defineFunction(std::move(spec), FunctionBuilders{},
                             {Text(u"\\begin"), Text(u"\\end")});
