@@ -3642,8 +3642,13 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest) {
                            o.value("success").toBool();
                 },
                 0, 8000);
-            // 打断：⇧⌘Enter → _zu/interrupt（后端收到），队列保留
-            const bool typedInterrupt = typeEnter(QStringLiteral("打断一句"), true, true);
+            // 打断：⇧⌘Enter → _zu/interrupt（后端收到），队列保留。打断消息本身
+            // 起接管回合（harness：abort → 等落定 → runScript(message)），这里用
+            // long 剧本让它持续流：默认文本剧本只有几段，快机器上几十毫秒就自然
+            // 落定，而正常落定按产品语义自动投递暂存——「队列保留」与「停止后
+            // 暂停」都来不及验（macOS runner 两轮确定性红）。接管回合长流期间
+            // 引导条目也不会被认领（harness 只在回合落定后 dequeueNext）
+            const bool typedInterrupt = typeEnter(QStringLiteral("long:打断一句"), true, true);
             const bool interruptSent = rec.waitPaper(
                 [](const QJsonObject &o) {
                     return o.value("type").toString() == QLatin1String("response") &&
@@ -3683,8 +3688,11 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest) {
                   "interrupt），停靠区与暂停徽标就位");
             // SC16c2. 暂存区不收纳（User 定案：对暂存消息的操作是高频的，一行行
             // 堆放，不藏在第二次点击后面）：头行写条数，清空钮一键清
-            // 头行条数 = 堆放的行数（此刻一到两条：排队的那句；引导的那句若尚未被
-            // 认领也在队里），一行一行都摊开、不收纳
+            // 头行条数 = 堆放的行数，此刻恰好两条：排队的那句与引导的那句——
+            // 引导条目要等接管回合落定才被认领退休，long 接管回合把它钉在场，
+            // 停止（中止落定，不投递）后两条都留在暂停的暂存区。两条在场才能
+            // 抓住「收纳成折叠条目」的回归（头行报真实总数、条目藏进二级点击）：
+            // 一条时头行与行数恒等，抓不住
             const QString stagingHead = pageEval(QStringLiteral(
                 "(() => { const head = "
                 "document.querySelector('[data-testid=session-staging-head]');"
@@ -3692,10 +3700,8 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest) {
                 "document.querySelectorAll('[data-testid^=session-staging-entry-]').length;"
                 " const shown = head ? head.textContent : '';"
                 " const counted = Number((shown.match(/(\\d+)/) || [])[1]);"
-                // 不锁死行数：引导是否在前一步被认领随时序变（CI runner 上常见只剩排队
-                // 的 1 条），这里只锁「头行条数 == 堆放的行数」且至少一行
                 " return JSON.stringify({ shown, rows, counted, stacked: "
-                "counted === rows && rows >= 1 }); })()"));
+                "counted === rows && rows === 2 }); })()"));
             const QJsonObject stageHead = QJsonDocument::fromJson(stagingHead.toUtf8()).object();
             const bool stageHeadOk = stageHead.value("stacked").toBool();
             const bool clickedStageClear = clickTestID(QStringLiteral("session-staging-clear"));

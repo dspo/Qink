@@ -252,10 +252,12 @@ private:
             QDir::tempPath() +
             QStringLiteral("/steer-envtest-home-%1").arg(QCoreApplication::applicationPid());
         QDir().mkpath(m_fakeHome);
-        // 夹具按登录 shell 分册：zsh 读 .zprofile（金丝雀）+ .profile（登录态）；
-        // bash 读 .bash_profile——且它存在时就不再读 .profile，所以登录态回显也得
-        // 在它里面。探针跑的是真实 $SHELL（CI runner 与多数 Linux 是 bash），
-        // 只写 zsh 分册时金丝雀必空。
+        // 夹具按启动文件分工，两条来源各读各的：金丝雀来自探针跑的真实 $SHELL
+        // -l（zsh 读 .zprofile；bash 读 .bash_profile——CI runner 与多数 Linux 的
+        // $SHELL 是 bash，只写 zsh 分册时金丝雀必空，这就是补 .bash_profile 的原因）；
+        // 登录态回显来自会话的 /bin/sh 登录 shell（dash 读 .profile；bash-as-sh 读
+        // .bash_profile，且它存在时不再读 .profile，所以 LOGIN_OK 两处都写）。
+        // zsh 既不读 .profile 也不读 .bash_profile。
         if (!writeFile(m_fakeHome + QStringLiteral("/.zprofile"),
                        QByteArrayLiteral("export STEER_ENV_TEST_CANARY=from-probe\n")) ||
             !writeFile(m_fakeHome + QStringLiteral("/.bash_profile"),
