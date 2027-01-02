@@ -1605,14 +1605,39 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest) {
                 return true;
             };
             // 先把目标滚进视口再点。装载块在转录开头，而热重开后转录停在底部：
-            // 页脚的装载钮已退役（回看装载状态是低频操作），自检自己滚回去
+            // 页脚的装载钮已退役（回看装载状态是低频操作），自检自己滚回去。
+            // 两处等待都省不得（macOS runner 一轮实证红）：① 热重开后转录先出
+            // 容器、条目（含开头的装载块）稍后才落——元素不在时 scrollIntoView
+            // 静默跳过、clickTestID 查不到就落空，之后整段点击都落在视口外；
+            // ② 滚完后行高实测到位可能再触发一次钉底把它翻回去——滚完等它真的
+            // 留在视口里，被翻回去就再滚
             auto revealAndClickTestID = [&](const QString &testID) -> bool {
-                pageEval(QStringLiteral(
-                             "(() => { const el = document.querySelector('[data-testid=%1]');"
-                             " if (el) el.scrollIntoView({ block: 'start' }); return 'ok'; })()")
-                             .arg(testID));
-                pump(150);
-                return clickTestID(testID);
+                const bool mounted = waitUntil(
+                    [&] {
+                        return pageEval(
+                                   QStringLiteral(
+                                       "(!!document.querySelector('[data-testid=%1]') ? 'true' : "
+                                       "'false')")
+                                       .arg(testID)) == QLatin1String("true");
+                    },
+                    5000);
+                if (!mounted) return false;
+                const QString inView = QStringLiteral(
+                    "(() => { const el = document.querySelector('[data-testid=%1]');"
+                    " if (!el) return 'false'; const r = el.getBoundingClientRect();"
+                    " return r.top >= 0 && r.bottom <= window.innerHeight ? 'true' : 'false'; "
+                    "})()");
+                bool shown = false;
+                for (int attempt = 0; attempt < 6 && !shown; ++attempt) {
+                    pageEval(
+                        QStringLiteral(
+                            "(() => { const el = document.querySelector('[data-testid=%1]');"
+                            " if (el) el.scrollIntoView({ block: 'start' }); return 'ok'; })()")
+                            .arg(testID));
+                    pump(150);
+                    shown = pageEval(inView.arg(testID)) == QLatin1String("true");
+                }
+                return shown && clickTestID(testID);
             };
 
             // SC1. 页面走到对话态（快照落地，加载面撤下）

@@ -65,7 +65,9 @@ jobs:
   verify_linux:
     name: verify (linux amd64)
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    # 构建 ~17 分 + lint-cpp/ctest/qmllint ~5 分 + 六组自检（软件渲染慢），
+    # 45 分撑不到自检跑完
+    timeout-minutes: 75
     env:
       # 无头自检三件套：offscreen 平台、Quick 软件渲染（不赌 runner 的 GL 栈）、
       # WebEngine 关沙箱（runner 无 userns/apparmor 放行，chromium 沙箱起不来）。
@@ -226,10 +228,13 @@ jobs:
         # （selftest_piano 按 STEER_SOURCE_DIR/piano-harness/dist 定位；产物缺席时
         # 如实 SKIP，所以这一步绿不等于侧车跑了——smoke:dist 步是产物在场的硬门）。
         # app 是 Linux 裸二进制（MACOSX_BUNDLE 只在 mac 生效），
-        # 所以不经 make（它的 APP_BIN 是 mac bundle 路径）。
+        # 所以不经 make（它的 APP_BIN 是 mac bundle 路径）。每个组合都必须带
+        # STEER_SELFTEST=1：裸 ./build/Steer 是真实启动，不自检也永不退出，整个
+        # job 只能撞 timeout-minutes 变成无声的 cancelled（2027-01-02 首次跑到
+        # 这一步即如此）。
         run: |
           set -euo pipefail
-          ./build/Steer
+          STEER_SELFTEST=1 ./build/Steer
           STEER_SELFTEST=1 STEER_SELFTEST_QUIT_OPEN=1 ./build/Steer
           STEER_SELFTEST=1 STEER_SELFTEST_SCRIPTED_HARNESS=1 ./build/Steer
           STEER_SELFTEST=1 STEER_SELFTEST_RESTORE=1 ./build/Steer
@@ -239,7 +244,9 @@ jobs:
   verify_macos:
     name: verify (macOS arm64)
     runs-on: macos-26
-    timeout-minutes: 45
+    # make selftest-all 内含全量构建（~31 分）+ 自检全组合（~9 分），45 分只剩
+    # 几分钟余量
+    timeout-minutes: 60
     env:
       # 不让自检窗口弹到 runner 的 GUI 会话上；Makefile 明确 offscreen 可用，
       # grabWindow 抓帧也不受影响。
